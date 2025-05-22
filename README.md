@@ -6,6 +6,8 @@ A design for a Distributed File System built using Go and Cloudflare (Workers, D
 **Client**: Go + FUSE (`cgofuse`)  
 **Backend**: Cloudflare Workers, Durable Objects (DOs), R2
 
+**Note:** This design was generated from a long running "conversation" on this topic with ChatGPT so there are some inconsistencies within the design document. 
+
 ---
 
 ## 🧭 Overview
