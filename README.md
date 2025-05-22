@@ -1,5 +1,5 @@
 
-# DOFS
+# FlareFS
 
 A design for a Distributed File System built using Go and Cloudflare (Workers, Distributed Objects and R2)
 
