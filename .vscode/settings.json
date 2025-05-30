@@ -1,5 +1,11 @@
 {
     "terminal.integrated.env.windows": {
-        "CGO_ENABLED": "0"
+        "CPATH": "C:\\Program Files (x86)\\WinFsp\\inc\\fuse"
+    },
+    "go.testEnvVars": {
+        "CPATH": "C:\\Program Files (x86)\\WinFsp\\inc\\fuse"
+    },
+    "go.toolsEnvVars": {
+        "CPATH": "C:\\Program Files (x86)\\WinFsp\\inc\\fuse"
     }
 }
