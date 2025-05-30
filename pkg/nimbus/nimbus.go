@@ -111,23 +111,31 @@ func (f *FS) unChunkData(chunks []Chunk, w io.Writer) error {
 }
 
 func (self *FS) Open(path string, flags int) (errc int, fh uint64) {
-	fmt.Printf("Open(\"%s\", %d)\n", path, flags)
+	fmt.Printf("Open(\"%s\", %d) ", path, flags)
 	switch path {
 	case "/" + self.filename:
-		t, err := os.CreateTemp("", path+"*")
+		t, err := os.CreateTemp("", "*")
 		if err != nil {
+			fmt.Printf("(%d %d): %s\n", -fuse.EIO, ^uint64(0), err)
+
 			return -fuse.EIO, ^uint64(0)
 		}
 
 		if err := self.unChunkData(self.chunks, t); err != nil {
 			t.Close()
+			fmt.Printf("(%d %d): %s\n", -fuse.EIO, ^uint64(0), err)
+
 			return -fuse.EIO, ^uint64(0)
 		}
 
 		fh, _ := self.fha.AllocateFile(path, t)
 
+		fmt.Printf("(%d %d): %s\n", 0, fh, t.Name())
+
 		return 0, fh
 	default:
+		fmt.Printf("(%d %d)\n", -fuse.ENOENT, ^uint64(0))
+
 		return -fuse.ENOENT, ^uint64(0)
 	}
 }
