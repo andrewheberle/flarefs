@@ -40,5 +40,5 @@ func (fs *MemoryFS) Open(name string) (*chunked.File, error) {
 		return nil, &os.PathError{Op: "open", Path: name, Err: os.ErrNotExist}
 	}
 
-	return chunked.NewChunkedFile(metadata, fs.chunker, fs.store, fs.hasher), nil
+	return chunked.NewFile(name, metadata.Chunks(), fs.store), nil
 }

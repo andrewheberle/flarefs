@@ -19,7 +19,7 @@ func NewInMemoryChunkStore() *InMemoryChunkStore {
 }
 
 // Put stores a chunk in the in-memory map.
-func (s *InMemoryChunkStore) Put(hash string, data []byte) error {
+func (s *InMemoryChunkStore) Put(hash string, _ int64, data []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.store[hash] = data
@@ -37,4 +37,12 @@ func (s *InMemoryChunkStore) Get(hash string) ([]byte, error) {
 	}
 	// log.Printf("ChunkStore: Retrieved chunk %s (size: %d)\n", hash[:8], len(data))
 	return data, nil
+}
+
+func (s *InMemoryChunkStore) Init() error {
+	return nil
+}
+
+func (s *InMemoryChunkStore) Close() error {
+	return nil
 }

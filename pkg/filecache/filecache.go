@@ -33,11 +33,11 @@ func (cache *FileCache) Init() error {
 	return nil
 }
 
-func (cache *FileCache) Put(hash string, length uint, data []byte) error {
+func (cache *FileCache) Put(hash string, length int64, data []byte) error {
 	chunkPath := filepath.Join(cache.path, chunkName(hash))
 
 	// skip re-writing chunks that already exist and have the correct size
-	if stat, err := os.Stat(chunkPath); err == nil && !stat.IsDir() && stat.Size() == int64(length) {
+	if stat, err := os.Stat(chunkPath); err == nil && !stat.IsDir() && stat.Size() == length {
 		fmt.Printf("Chunk %s already existed in cache. Skipping...\n", hash)
 		return nil
 	}

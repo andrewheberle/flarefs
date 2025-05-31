@@ -1,10 +1,12 @@
 package chunked
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"sync"
+	"time"
 )
 
 // Hasher defines an interface for hashing data.
@@ -23,7 +25,9 @@ type Chunker interface {
 
 // Store defines the interface for storing and retrieving data chunks.
 type Store interface {
-	Put(hash string, data []byte) error
+	Init() error
+	Close() error
+	Put(hash string, length int64, data []byte) error
 	Get(hash string) ([]byte, error)
 }
 
@@ -32,6 +36,20 @@ type Chunk struct {
 	Offset uint
 	Length uint
 	Hash   string
+}
+
+type File struct {
+	mu            sync.RWMutex
+	store         Store
+	chunks        []Chunk
+	closed        bool
+	currentOffset int64
+
+	Name  string
+	Size  int64
+	Atime time.Time
+	Ctime time.Time
+	Mtime time.Time
 }
 
 type Metadata interface {
@@ -101,20 +119,8 @@ type FS interface {
 	ReadFile(name string) ([]byte, error)
 }
 
-// File represents a file whose content is stored in chunks,
-// with writes buffered to a temporary store and committed on Flush/Close.
-type File struct {
-	mu       sync.RWMutex
-	metadata Metadata
-	chunker  Chunker
-	store    Store
-	hasher   Hasher
-	tempFile *os.File
-	closed   bool
-}
-
-func NewChunkedFile(metadata Metadata, chunker Chunker, store Store, hasher Hasher) *File {
-	return &File{metadata: metadata, chunker: chunker, store: store, hasher: hasher, closed: false}
+func NewFile(name string, chunks []Chunk, store Store) *File {
+	return &File{Name: name, chunks: chunks, store: store, closed: false, currentOffset: 0, Size: int64(chunks[len(chunks)-1].Offset + chunks[len(chunks)-1].Length)}
 }
 
 // Read reads up to len(b) bytes into b from the File.
@@ -123,10 +129,13 @@ func (f *File) Read(b []byte) (n int, err error) {
 		return 0, os.ErrClosed
 	}
 
-	f.mu.Lock() // Lock for Read/Write operations
-	defer f.mu.Unlock()
+	f.mu.RLock()
+	defer f.mu.RUnlock()
 
-	return f.tempFile.Read(b)
+	n, err = f.ReadAt(b, f.currentOffset)
+	f.currentOffset += int64(n)
+
+	return n, err
 }
 
 // ReadAt reads len(b) bytes into b starting at offset off.
@@ -135,70 +144,93 @@ func (f *File) ReadAt(b []byte, off int64) (n int, err error) {
 		return 0, os.ErrClosed
 	}
 
-	f.mu.RLock() // Use RLock for ReadAt
+	f.mu.RLock()
 	defer f.mu.RUnlock()
 
-	return f.tempFile.ReadAt(b, off)
-}
-
-// Write writes len(b) bytes from b to the File.
-func (f *File) Write(b []byte) (n int, err error) {
-	if f.closed {
-		return 0, os.ErrClosed
+	if off < 0 {
+		return 0, errors.New("ReadAt: negative offset")
+	}
+	if len(b) == 0 {
+		return 0, nil // Nothing to read
 	}
 
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	return f.tempFile.Write(b)
-}
-
-// WriteAt writes len(p) bytes from p to the File starting at offset off.
-func (f *File) WriteAt(b []byte, off int64) (n int, err error) {
-	if f.closed {
-		return 0, os.ErrClosed
+	if off > f.Size {
+		return 0, io.EOF
 	}
 
-	f.mu.Lock()
-	defer f.mu.Unlock()
+	var bytesRead int // Total bytes read into p
 
-	return f.tempFile.WriteAt(b, off)
-}
+	// Iterate through chunks to find the relevant ones
+	for _, chunk := range f.chunks {
+		// Check if the current chunk is relevant to the requested read range
+		chunkEnd := chunk.Offset + chunk.Length
+		readEnd := off + int64(len(b))
 
-// Seek sets the offset for the next Read or Write.
-func (f *File) Seek(offset int64, whence int) (int64, error) {
-	if f.closed {
-		return 0, os.ErrClosed
+		// If the chunk is entirely before the read offset, skip it
+		if chunkEnd <= uint(off) {
+			continue
+		}
+
+		// If the chunk is entirely after the read range, we've gone too far
+		if chunk.Offset >= uint(readEnd) {
+			break // No more relevant chunks
+		}
+
+		// Calculate the intersection of the read range and the current chunk
+		overlapStart := max(off, int64(chunk.Offset))
+		overlapEnd := min(readEnd, int64(chunkEnd))
+
+		// If there's no overlap, continue (shouldn't happen if the above logic is correct)
+		if overlapStart >= overlapEnd {
+			continue
+		}
+
+		// Get the chunk data from the store
+		chunkData, err := f.store.Get(chunk.Hash)
+		if err != nil {
+			return bytesRead, err // Propagate error from store
+		}
+
+		// Calculate the offset within the chunk data
+		offsetInChunk := overlapStart - int64(chunk.Offset)
+		bytesToCopy := overlapEnd - overlapStart
+
+		// Ensure we don't read beyond the available chunk data
+		if offsetInChunk < 0 || offsetInChunk+bytesToCopy > int64(len(chunkData)) {
+			// This indicates an inconsistency, likely in chunk definitions
+			return bytesRead, errors.New("ReadAt: internal error: invalid chunk data access")
+		}
+
+		// Calculate the destination offset in the buffer 'p'
+		destOffset := overlapStart - off
+		if destOffset < 0 || destOffset+bytesToCopy > int64(len(b)) {
+			// This also indicates an inconsistency
+			return bytesRead, errors.New("ReadAt: internal error: invalid buffer write access")
+		}
+
+		// Copy the relevant part of the chunk data into the buffer 'p'
+		copy(b[destOffset:destOffset+bytesToCopy], chunkData[offsetInChunk:offsetInChunk+bytesToCopy])
+		bytesRead += int(bytesToCopy)
+
+		// If we've read enough bytes to fill 'p', we're done
+		if bytesRead == len(b) {
+			break
+		}
 	}
 
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	return f.tempFile.Seek(offset, whence)
-}
-
-// Truncate changes the logical size of the file.
-func (f *File) Truncate(size int64) error {
-	if f.closed {
-		return os.ErrClosed
+	// Check if we reached the end of the file before filling 'p'
+	if bytesRead < len(b) && bytesRead > 0 {
+		return bytesRead, io.EOF // Partial read before EOF
+	} else if bytesRead == 0 && int64(len(b)) > 0 {
+		// If no bytes were read and 'p' is not empty, it implies we tried to read beyond EOF
+		// or starting at an offset past the end of the file.
+		fileSize := f.Size
+		if off >= fileSize {
+			return 0, io.EOF
+		}
 	}
 
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	return f.tempFile.Truncate(size)
-}
-
-// Flush performs the actual chunking, hashing, and storing of buffered data.
-func (f *File) Flush() error {
-	if f.closed {
-		return os.ErrClosed
-	}
-
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	return f.tempFile.Sync()
+	return bytesRead, nil
 }
 
 // Close closes the File, flushing any pending writes.
@@ -209,45 +241,6 @@ func (f *File) Close() error {
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
-
-	if err := f.Flush(); err != nil {
-		return fmt.Errorf("failed to flush on close: %w", err)
-	}
-
-	// seek back to start of file
-	f.tempFile.Seek(0, 0)
-
-	chunks := make([]Chunk, 0)
-	if err := f.chunker.Split(f.tempFile, func(offset, length uint, chunk []byte) error {
-		hash := f.hasher.Hash(chunk)
-		chunks = append(chunks, Chunk{Offset: offset, Length: length, Hash: hash})
-		return f.store.Put(hash, chunk)
-	}); err != nil {
-		return err
-	}
-
-	if err := f.chunker.Finalize(func(offset uint, length uint, chunk []byte) error {
-		hash := f.hasher.Hash(chunk)
-		chunks = append(chunks, Chunk{Offset: offset, Length: length, Hash: hash})
-
-		// update size based on length and offset of last chunk
-		f.metadata.SetSize(uint64(offset) + uint64(length))
-
-		return f.store.Put(hash, chunk)
-	}); err != nil {
-		return err
-	}
-
-	// update chunks list in metadata
-	f.metadata.SetChunks(chunks)
-
-	// update metadata
-	f.metadata.Save()
-
-	// Clean up temporary resources (e.g., close the underlying tempFile if it was os.File)
-	if err := f.tempFile.Close(); err != nil {
-		return err
-	}
 
 	// signal things are properly closed
 	f.closed = true
