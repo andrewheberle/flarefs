@@ -1,12 +1,17 @@
 package chunked
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"sync"
 	"time"
+
+	"github.com/tigerwill90/fastcdc"
+	"github.com/zeebo/blake3"
 )
 
 // Hasher defines an interface for hashing data.
@@ -46,81 +51,74 @@ type File struct {
 	currentOffset int64
 
 	Name  string
-	Size  int64
 	Atime time.Time
 	Ctime time.Time
 	Mtime time.Time
 }
 
-type Metadata interface {
-	Save() error
-	SetSize(uint64)
-	Size() uint64
-	Chunks() []Chunk
-	SetChunks([]Chunk)
-	IsDir() bool
+type WritableFile struct {
+	*File
+
+	chunker  *fastcdc.FastCDC
+	tempFile *os.File
 }
 
-type LocalMetdata struct {
-	mu     sync.RWMutex
-	chunks []Chunk
-	size   uint64
-	isDir  bool
+type SortedChunks []Chunk
+
+func (c SortedChunks) Len() int {
+	return len(c)
 }
 
-func (m *LocalMetdata) Save() error {
-	for _, chunk := range m.chunks {
-		fmt.Printf("%d:%d:%s\n", chunk.Offset, chunk.Length, chunk.Hash)
-	}
-
-	return nil
+func (c SortedChunks) Less(a, b int) bool {
+	return c[a].Offset < c[b].Offset
 }
 
-func (m *LocalMetdata) SetSize(size uint64) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	m.size = size
-}
-
-func (m *LocalMetdata) Size() uint64 {
-	m.mu.RLock()
-	defer m.mu.Unlock()
-
-	return m.size
-}
-
-func (m *LocalMetdata) SetChunks(chunks []Chunk) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	m.chunks = chunks
-}
-
-func (m *LocalMetdata) Chunks() []Chunk {
-	m.mu.RLock()
-	defer m.mu.Unlock()
-
-	return m.chunks
-}
-
-func (m *LocalMetdata) IsDir() bool {
-	return m.isDir
-}
-
-// The FS interface is our filesystem
-type FS interface {
-	Open(name string) (*File, error)
-	Create(name string) (*File, error)
-	Mkdir(name string, perm os.FileMode) error
-	MkdirAll(path string, perm os.FileMode) error
-	Remove(name string) error
-	ReadDir(name string) ([]os.DirEntry, error)
-	ReadFile(name string) ([]byte, error)
+func (c SortedChunks) Swap(a, b int) {
+	c[a], c[b] = c[b], c[a]
 }
 
 func NewFile(name string, chunks []Chunk, store Store) *File {
-	return &File{Name: name, chunks: chunks, store: store, closed: false, currentOffset: 0, Size: int64(chunks[len(chunks)-1].Offset + chunks[len(chunks)-1].Length)}
+	sort.Sort(SortedChunks(chunks))
+	return &File{Name: name, chunks: chunks, store: store, closed: false, currentOffset: 0}
+}
+
+func (f *File) Writable() (*WritableFile, error) {
+	chunker, err := fastcdc.NewChunker(context.Background(), fastcdc.With64kChunks(), fastcdc.WithStreamMode())
+	if err != nil {
+		return nil, err
+	}
+
+	temp, err := os.CreateTemp("", "")
+	if err != nil {
+		return nil, err
+	}
+
+	for _, chunk := range f.chunks {
+		b, err := f.store.Get(chunk.Hash)
+		if err != nil {
+			return nil, err
+		}
+
+		n, err := temp.Write(b)
+		if err != nil {
+			return nil, err
+		}
+
+		if n < int(chunk.Length) {
+			return nil, fmt.Errorf("short write to temp file")
+		}
+	}
+	temp.Seek(0, 0)
+
+	return &WritableFile{
+		f,
+		chunker,
+		temp,
+	}, nil
+}
+
+func (f *File) Size() int64 {
+	return int64(f.chunks[len(f.chunks)-1].Offset + f.chunks[len(f.chunks)-1].Length)
 }
 
 // Read reads up to len(b) bytes into b from the File.
@@ -128,9 +126,6 @@ func (f *File) Read(b []byte) (n int, err error) {
 	if f.closed {
 		return 0, os.ErrClosed
 	}
-
-	f.mu.RLock()
-	defer f.mu.RUnlock()
 
 	n, err = f.ReadAt(b, f.currentOffset)
 	f.currentOffset += int64(n)
@@ -144,9 +139,6 @@ func (f *File) ReadAt(b []byte, off int64) (n int, err error) {
 		return 0, os.ErrClosed
 	}
 
-	f.mu.RLock()
-	defer f.mu.RUnlock()
-
 	if off < 0 {
 		return 0, errors.New("ReadAt: negative offset")
 	}
@@ -154,7 +146,7 @@ func (f *File) ReadAt(b []byte, off int64) (n int, err error) {
 		return 0, nil // Nothing to read
 	}
 
-	if off > f.Size {
+	if off > f.Size() {
 		return 0, io.EOF
 	}
 
@@ -224,7 +216,7 @@ func (f *File) ReadAt(b []byte, off int64) (n int, err error) {
 	} else if bytesRead == 0 && int64(len(b)) > 0 {
 		// If no bytes were read and 'p' is not empty, it implies we tried to read beyond EOF
 		// or starting at an offset past the end of the file.
-		fileSize := f.Size
+		fileSize := f.Size()
 		if off >= fileSize {
 			return 0, io.EOF
 		}
@@ -239,11 +231,66 @@ func (f *File) Close() error {
 		return os.ErrClosed
 	}
 
-	f.mu.Lock()
-	defer f.mu.Unlock()
+	// signal things are properly closed
+	f.closed = true
+
+	return nil
+}
+
+// Read
+func (f *WritableFile) Read(b []byte) (n int, err error) {
+	if f.closed {
+		return 0, os.ErrClosed
+	}
+
+	return f.tempFile.Read(b)
+}
+
+// ReadAt
+func (f *WritableFile) ReadAt(b []byte, off int64) (n int, err error) {
+	if f.closed {
+		return 0, os.ErrClosed
+	}
+
+	return f.tempFile.ReadAt(b, off)
+}
+
+// Close closes the File, flushing any pending writes.
+func (f *WritableFile) Close() error {
+	if f.closed {
+		return os.ErrClosed
+	}
+
+	f.tempFile.Seek(0, 0)
+
+	chunks := make([]Chunk, 0)
+	if err := f.chunker.Split(f.tempFile, func(offset, length uint, chunk []byte) error {
+		// hash chunk data and add to list
+		hash := fmt.Sprintf("%x", blake3.Sum256(chunk))
+		chunks = append(chunks, Chunk{Offset: offset, Length: length, Hash: hash})
+		return f.store.Put(hash, int64(length), chunk)
+	}); err != nil {
+		return err
+	}
+
+	if err := f.chunker.Finalize(func(offset, length uint, chunk []byte) error {
+		// hash chunk data and add to list
+		hash := fmt.Sprintf("%x", blake3.Sum256(chunk))
+		chunks = append(chunks, Chunk{Offset: offset, Length: length, Hash: hash})
+		return f.store.Put(hash, int64(length), chunk)
+	}); err != nil {
+		return err
+	}
+
+	if err := f.tempFile.Close(); err != nil {
+		return err
+	}
 
 	// signal things are properly closed
 	f.closed = true
+
+	// update chunks in file
+	f.chunks = chunks
 
 	return nil
 }
