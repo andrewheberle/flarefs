@@ -1,7 +1,9 @@
 package nimbus
 
 import (
+	"errors"
 	"fmt"
+	gopath "path"
 	"sync"
 
 	"github.com/andrewheberle/flarefs/pkg/locker"
@@ -9,7 +11,7 @@ import (
 
 type PathRegistry interface {
 	Get(path string) (MetadataManager, error)
-	Create(path string, parent *Metadata) error
+	Create(path string) error
 	Delete(path string) error
 }
 
@@ -22,7 +24,6 @@ type MemoryPathRegistry struct {
 func NewMemoryPathRegistry() (*MemoryPathRegistry, error) {
 	registry := make(map[string]*MemoryMetadataManager)
 	registry["/"] = &MemoryMetadataManager{
-		parent:   nil,
 		children: make([]*Metadata, 0),
 	}
 	return &MemoryPathRegistry{registry: registry}, nil
@@ -40,15 +41,28 @@ func (m *MemoryPathRegistry) Get(path string) (MetadataManager, error) {
 	return nil, fmt.Errorf("not found")
 }
 
-func (m *MemoryPathRegistry) Create(path string, parent *Metadata) error {
+func (m *MemoryPathRegistry) Create(path string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	return m.create(path)
+}
+
+func (m *MemoryPathRegistry) create(path string) error {
 	if _, found := m.registry[path]; found {
 		return fmt.Errorf("path already exists")
 	}
 
-	m.registry[path] = NewMemoryMetadataManager(parent)
+	parentpath := gopath.Dir(path)
+	if parentpath == path {
+		return errors.New("parent path is same as path")
+	}
+
+	if _, found := m.registry[parentpath]; found {
+		return errors.New("parent path not found")
+	}
+
+	m.registry[path] = NewMemoryMetadataManager()
 
 	return nil
 }

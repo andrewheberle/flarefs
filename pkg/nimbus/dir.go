@@ -83,7 +83,7 @@ func (self *FS) Mkdir(path string, mode uint32) (errc int) {
 	}
 
 	// create directory in registry
-	if err := self.registry.Create(path, parent.Parent()); err != nil {
+	if err := self.registry.Create(path); err != nil {
 		logger.Debug("could not create path", "error", err)
 		return -fuse.EIO
 	}
