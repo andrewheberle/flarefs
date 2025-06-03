@@ -28,7 +28,7 @@ func TestFS_chunkData(t *testing.T) {
 		return
 	}
 
-	fs, err := New(cache)
+	fs, err := New(cache, nil, nil)
 	if err != nil {
 		t.Errorf("New() error = %v", err)
 		return
@@ -59,9 +59,9 @@ func TestFS_chunkData(t *testing.T) {
 
 func TestFS_unChunkData(t *testing.T) {
 	chunks := []chunked.Chunk{
-		{0, 32857, "4b6ff197488670d84f29a5082875407cefdaca1e144a7dfff2966f10d66fd86e"},
-		{32857, 16408, "7cb732359ebf01d77e24996b014830ba2757278b9b271cccc2d573bf6b791455"},
-		{49265, 60201, "5d5fe55ddc7dce5105e76ead6d1aab9022fdc1d7e817409a89c9479c5b6a0e12"},
+		{Offset: 0, Length: 32857, Hash: "4b6ff197488670d84f29a5082875407cefdaca1e144a7dfff2966f10d66fd86e"},
+		{Offset: 32857, Length: 16408, Hash: "7cb732359ebf01d77e24996b014830ba2757278b9b271cccc2d573bf6b791455"},
+		{Offset: 49265, Length: 60201, Hash: "5d5fe55ddc7dce5105e76ead6d1aab9022fdc1d7e817409a89c9479c5b6a0e12"},
 	}
 
 	cache, err := filecache.New(filepath.Join("..", "..", ".cache"))
@@ -70,7 +70,7 @@ func TestFS_unChunkData(t *testing.T) {
 		return
 	}
 
-	fs, err := New(cache)
+	fs, err := New(cache, nil, nil)
 	if err != nil {
 		t.Errorf("New() error = %v", err)
 		return

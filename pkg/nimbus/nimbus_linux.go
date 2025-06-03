@@ -1,7 +1,9 @@
 package nimbus
 
-import "github.com/winfsp/cgofuse/fuse"
+func dirFlags() uint32 {
+	return 0
+}
 
-func (fs *FS) Getattr(path string, stat *fuse.Stat_t, fh uint64) int {
+func fileFlags() uint32 {
 	return 0
 }

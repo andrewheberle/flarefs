@@ -2,24 +2,32 @@ package locker
 
 import (
 	"fmt"
-	"os"
 	"sync"
+
+	"github.com/andrewheberle/flarefs/pkg/chunked"
 )
 
 type Lock struct {
 	mu sync.RWMutex
 }
 
-type Locker struct {
+type Locker interface {
+	Lock(name string) error
+	Unlock(name string) error
+	RLock(name string) error
+	RUnlock(name string) error
+}
+
+type LocalLocker struct {
 	mu    sync.Mutex
 	locks map[string]*Lock
 }
 
-func NewLocker() *Locker {
-	return &Locker{locks: map[string]*Lock{}}
+func NewLocalLocker() *LocalLocker {
+	return &LocalLocker{locks: map[string]*Lock{}}
 }
 
-func (l *Locker) Lock(name string) error {
+func (l *LocalLocker) Lock(name string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
@@ -39,7 +47,7 @@ func (l *Locker) Lock(name string) error {
 	return nil
 }
 
-func (l *Locker) Unlock(name string) error {
+func (l *LocalLocker) Unlock(name string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
@@ -55,7 +63,7 @@ func (l *Locker) Unlock(name string) error {
 	return nil
 }
 
-func (l *Locker) RLock(name string) error {
+func (l *LocalLocker) RLock(name string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
@@ -75,7 +83,7 @@ func (l *Locker) RLock(name string) error {
 	return nil
 }
 
-func (l *Locker) RUnlock(name string) error {
+func (l *LocalLocker) RUnlock(name string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
@@ -94,9 +102,36 @@ func (l *Locker) RUnlock(name string) error {
 	return nil
 }
 
+type LockMode int
+
+const (
+	LockModeRead = iota
+	LockModeWrite
+	LockModeReadWrite
+	LockModeExclusive
+	LockModeDir = iota << 1
+)
+
+func (mode LockMode) String() string {
+	switch mode {
+	case LockModeRead:
+		return "read"
+	case LockModeWrite:
+		return "write"
+	case LockModeReadWrite:
+		return "read/write"
+	case LockModeExclusive:
+		return "exclusive"
+	case LockModeDir:
+		return "directory"
+	}
+
+	return "invalid"
+}
+
 type FileHandle struct {
 	Path string
-	File *os.File
+	File chunked.FileInterface
 }
 
 // FileHandleAllocator manages the allocation and deallocation of file handles.
@@ -105,23 +140,40 @@ type FileHandleAllocator struct {
 	nextFH      uint64                 // The next available file handle ID
 	activeFHs   map[uint64]*FileHandle // Map of active FHs to their internal state
 	recycledFHs []uint64
+	locker      Locker
 }
 
 // New creates a new Allocator.
-func NewFileHandleAllocator() *FileHandleAllocator {
+func NewFileHandleAllocator(locker Locker) *FileHandleAllocator {
 	return &FileHandleAllocator{
 		nextFH:      1, // Start with 1, as 0 can sometimes be special or a default error value
 		activeFHs:   make(map[uint64]*FileHandle),
 		recycledFHs: make([]uint64, 0),
+		locker:      locker,
 	}
 }
 
 // Allocate allocates a new file handle.
 // It tries to reuse a recycled handle first, otherwise generates a new one.
 // It returns the allocated FH ID and a pointer to the FileHandle object.
-func (fha *FileHandleAllocator) Allocate(path string) (uint64, *FileHandle) {
+func (fha *FileHandleAllocator) Allocate(path string, mode LockMode, file chunked.FileInterface) (uint64, error) {
 	fha.mu.Lock()
 	defer fha.mu.Unlock()
+
+	if fha.locker != nil {
+		switch mode {
+		case LockModeRead:
+			if err := fha.locker.RLock(path); err != nil {
+				return ^uint64(0), err
+			}
+		case LockModeReadWrite, LockModeWrite, LockModeExclusive:
+			fmt.Printf("fha.Allocate(\"%s\", %s, %v) ", path, mode, file)
+			if err := fha.locker.Lock(path); err != nil {
+				fmt.Printf("(%d, %v): error = %s\n", ^uint64(0), nil, err)
+				return ^uint64(0), err
+			}
+		}
+	}
 
 	var newFHID uint64
 	if len(fha.recycledFHs) > 0 {
@@ -137,35 +189,12 @@ func (fha *FileHandleAllocator) Allocate(path string) (uint64, *FileHandle) {
 
 	fh := &FileHandle{
 		Path: path,
+		File: file,
 	}
 
 	fha.activeFHs[newFHID] = fh
-	return newFHID, fh
-}
 
-func (fha *FileHandleAllocator) AllocateFile(path string, f *os.File) (uint64, *FileHandle) {
-	fha.mu.Lock()
-	defer fha.mu.Unlock()
-
-	var newFHID uint64
-	if len(fha.recycledFHs) > 0 {
-		// Reuse a recycled handle
-		lastIdx := len(fha.recycledFHs) - 1
-		newFHID = fha.recycledFHs[lastIdx]
-		fha.recycledFHs = fha.recycledFHs[:lastIdx] // Pop from stack
-	} else {
-		// No recycled handles, generate a new one
-		newFHID = fha.nextFH
-		fha.nextFH++
-	}
-
-	fh := &FileHandle{
-		Path: path,
-		File: f,
-	}
-
-	fha.activeFHs[newFHID] = fh
-	return newFHID, fh
+	return newFHID, nil
 }
 
 // Get retrieves an active FileHandle by its ID.
@@ -185,14 +214,31 @@ func (fha *FileHandleAllocator) Release(fh uint64) bool {
 	defer fha.mu.Unlock()
 
 	if handle, exists := fha.activeFHs[fh]; exists {
+		// close open file
 		if handle.File != nil {
 			if err := handle.File.Close(); err != nil {
 				return false
 			}
-			defer os.Remove(handle.File.Name())
 		}
+
+		// release lock on file
+		if fha.locker != nil {
+			if handle.File.IsWritable() {
+				if err := fha.locker.Unlock(handle.Path); err != nil {
+					return false
+				}
+			} else {
+				if err := fha.locker.RUnlock(handle.Path); err != nil {
+					return false
+				}
+			}
+		}
+
+		// delete from list of file handles
 		delete(fha.activeFHs, fh)
-		fha.recycledFHs = append(fha.recycledFHs, fh) // Push onto stack
+
+		// Push onto stack of recyclable handles
+		fha.recycledFHs = append(fha.recycledFHs, fh)
 		return true
 	}
 

@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 
 	"github.com/andrewheberle/flarefs/pkg/filecache"
@@ -43,20 +44,30 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 	}
 	defer cache.Close()
 
-	fs, err := nimbus.New(cache)
+	registry, err := nimbus.NewMemoryPathRegistry()
+	if err != nil {
+		fmt.Printf("Error setting up path registry: %s\n", err)
+		os.Exit(1)
+	}
+
+	logLevel := new(slog.LevelVar)
+	h := slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: logLevel})
+	logger := slog.New(h)
+
+	fs, err := nimbus.New(cache, registry, logger)
 	if err != nil {
 		fmt.Printf("Error setting up: %s\n", err)
 		os.Exit(1)
 	}
 
-	opts := make([]string, 0)
+	// enable debug logging
 	if c.debug {
-		opts = append(opts, "-o", "debug")
+		logLevel.Set(slog.LevelDebug)
 	}
 
 	host := fuse.NewFileSystemHost(fs)
 	host.SetCapReaddirPlus(true)
-	if !host.Mount(c.mountPoint, opts) {
+	if !host.Mount(c.mountPoint, nil) {
 		return fmt.Errorf("problem during mount")
 	}
 

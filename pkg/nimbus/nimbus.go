@@ -4,7 +4,10 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
+	gopath "path"
+	"time"
 
 	"github.com/andrewheberle/flarefs/pkg/chunked"
 	"github.com/andrewheberle/flarefs/pkg/locker"
@@ -13,21 +16,118 @@ import (
 	"github.com/zeebo/blake3"
 )
 
+const (
+	FuseOK               = 0
+	FuseErrNotFound      = -fuse.ENOENT
+	FuseErrBadFileHandle = -fuse.EBADF
+	FuseNoHandle         = ^uint64(0)
+)
+
+type Metadata struct {
+	name  string
+	atime time.Time
+	ctime time.Time
+	mtime time.Time
+	IsDir bool
+
+	chunks []chunked.Chunk
+}
+
+func (m *Metadata) Name() string {
+	return m.name
+}
+
+func (m *Metadata) Atime() time.Time {
+	return m.atime
+}
+
+func (m *Metadata) Ctime() time.Time {
+	return m.ctime
+}
+
+func (m *Metadata) Mtime() time.Time {
+	return m.mtime
+}
+
+func (m *Metadata) Chunks() []chunked.Chunk {
+	return m.chunks
+}
+
+func (m *Metadata) Update(chunks []chunked.Chunk) {
+	m.chunks = chunks
+}
+
+func (m *Metadata) File(store chunked.Store) *chunked.File {
+	if m.IsDir {
+		return nil
+	}
+
+	return chunked.NewFile(m, store)
+}
+
+func (m *Metadata) WritableFile(store chunked.Store) (*chunked.WritableFile, error) {
+	if m.IsDir {
+		return nil, fmt.Errorf("not a file")
+	}
+
+	return chunked.NewFile(m, store).Writable()
+}
+
+func (m *Metadata) Size() int64 {
+	if m.IsDir {
+		return 0
+	}
+
+	chunks := m.Chunks()
+
+	return int64(chunks[len(chunks)-1].Offset + chunks[len(chunks)-1].Length)
+}
+
+func (m *Metadata) Mode() uint32 {
+	if m.IsDir {
+		return fuse.S_IFDIR | 0777
+	}
+
+	return fuse.S_IFREG | 0666
+}
+
+func (m *Metadata) Flags() uint32 {
+	if m.IsDir {
+		return dirFlags()
+	}
+
+	return fileFlags()
+}
+
+func (m *Metadata) Stat_t() *fuse.Stat_t {
+	return &fuse.Stat_t{
+		Mode:  m.Mode(),
+		Size:  m.Size(),
+		Flags: m.Flags(),
+		Atim:  fuse.NewTimespec(m.Atime()),
+		Ctim:  fuse.NewTimespec(m.Ctime()),
+		Mtim:  fuse.NewTimespec(m.Mtime()),
+	}
+}
+
 type FS struct {
 	client  *http.Client
 	chunker *fastcdc.FastCDC
 
-	file *chunked.File
+	file *Metadata
 
 	locker *locker.Locker
 	fha    *locker.FileHandleAllocator
 
-	store chunked.Store
+	store    chunked.Store
+	registry PathRegistry
+
+	logger *slog.Logger
 
 	fuse.FileSystemBase
 }
 
-func New(store chunked.Store) (*FS, error) {
+func New(store chunked.Store, registry PathRegistry, logger *slog.Logger) (*FS, error) {
 	if err := store.Init(); err != nil {
 		return nil, fmt.Errorf("error setting up chunk store: %w", err)
 	}
@@ -43,12 +143,25 @@ func New(store chunked.Store) (*FS, error) {
 		{Offset: 49265, Length: 60201, Hash: "5d5fe55ddc7dce5105e76ead6d1aab9022fdc1d7e817409a89c9479c5b6a0e12"},
 	}
 
+	m, err := registry.Get("/")
+	if err != nil {
+		return nil, err
+	}
+	m.Update([]*Metadata{
+		{name: "SekienAkashita.jpg", chunks: chunks},
+	})
+
+	// dont do any logging
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+
 	return &FS{
-		chunker: chunker,
-		store:   store,
-		file:    chunked.NewFile("SekienAkashita.jpg", chunks, store),
-		fha:     locker.NewFileHandleAllocator(),
-		locker:  locker.NewLocker(),
+		chunker:  chunker,
+		store:    store,
+		registry: registry,
+		fha:      locker.NewFileHandleAllocator(locker.NewLocalLocker()),
+		logger:   logger,
 	}, nil
 }
 
@@ -95,74 +208,45 @@ func (f *FS) unChunkData(chunks []chunked.Chunk, w io.Writer) error {
 	return nil
 }
 
-func (self *FS) Open(path string, flags int) (errc int, fh uint64) {
-	fmt.Printf("Open(\"%s\", %d) ", path, flags)
-	switch path {
-	case "/" + self.file.Name:
-		fh, _ := self.fha.Allocate(path)
+func (self *FS) Getattr(path string, stat *fuse.Stat_t, fh uint64) int {
+	logger := self.logger.With("op", "Getattr", "path", path, "fh", fh, "handles", self.fha.Count())
 
-		return 0, fh
-	default:
-		fmt.Printf("(%d %d)\n", -fuse.ENOENT, ^uint64(0))
-
-		return -fuse.ENOENT, ^uint64(0)
-	}
-}
-
-func (self *FS) Getattr(path string, stat *fuse.Stat_t, fh uint64) (errc int) {
-
-	switch path {
-	case "/":
-		stat.Mode = fuse.S_IFDIR | 0555
-
-		fmt.Printf("Getattr(\"%s\", %v, %d)\n", path, stat, fh)
-		return 0
-	case "/" + self.file.Name:
-		stat.Mode = fuse.S_IFREG | 0444
-		stat.Size = self.file.Size
-
-		fmt.Printf("Getattr(\"%s\", %v, %d)\n", path, stat, fh)
-
-		return 0
-	default:
-		fmt.Printf("Getattr(\"%s\", %v, %d)\n", path, stat, fh)
-
-		return -fuse.ENOENT
-	}
-}
-
-func (self *FS) Read(path string, buff []byte, off int64, fh uint64) (n int) {
-	fmt.Printf("Read(\"%s\", %d, %d, %d)\n", path, len(buff), off, fh)
-
-	// check that file handle is valid and is for this file
-	handle := self.fha.Get(fh)
-	if handle == nil || handle.Path != path {
-		return 0
+	if path == "/" {
+		stat.Flags = dirFlags()
+		stat.Mode = fuse.S_IFDIR | 0777
+		logger.Debug("handling root")
+		return FuseOK
 	}
 
-	n, err := self.file.ReadAt(buff, off)
+	// check that file handle is valid and is for this path
+	if fh != FuseNoHandle {
+		handle := self.fha.Get(fh)
+		if handle == nil || handle.Path != path {
+			logger.Debug("file handle not found or invalid")
+			return FuseErrBadFileHandle
+		}
+	}
+
+	// always get parent
+	parent, err := self.registry.Get(gopath.Dir(path))
 	if err != nil {
-		fmt.Printf("ReadAt error: %s\n", err)
-		return n
+		// parent not found
+		logger.Debug("path not found")
+		return FuseErrNotFound
 	}
 
-	return n
-}
-
-func (self *FS) Readdir(path string, fill func(name string, stat *fuse.Stat_t, off int64) bool, off int64, fh uint64) (errc int) {
-	fmt.Printf("Readdir(\"%s\", fill, %d, %d)\n", path, off, fh)
-	fill(".", nil, 0)
-	fill("..", nil, 0)
-	fill(self.file.Name, &fuse.Stat_t{Mode: fuse.S_IFREG | 0444, Size: self.file.Size}, 0)
-
-	return 0
-}
-
-func (self *FS) Release(path string, fh uint64) (errc int) {
-	fmt.Printf("Release(\"%s\", %d)\n", path, fh)
-	if self.fha.Release(fh) {
-		return 0
+	// find in children
+	filename := gopath.Base(path)
+	child, found := parent.Has(filename)
+	if !found {
+		// didn't find file
+		logger.Debug("path not found")
+		return FuseErrNotFound
 	}
 
-	return -fuse.ENOSYS
+	// set stat data
+	stat = child.Stat_t()
+
+	logger.Debug("path found", "stat", stat)
+	return FuseOK
 }

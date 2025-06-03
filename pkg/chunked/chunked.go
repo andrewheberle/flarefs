@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"sort"
 	"sync"
 	"time"
 
@@ -36,6 +35,25 @@ type Store interface {
 	Get(hash string) ([]byte, error)
 }
 
+type FileInterface interface {
+	IsWritable() bool
+	Size() int64
+	Read(b []byte) (n int, err error)
+	ReadAt(b []byte, off int64) (n int, err error)
+	Write(b []byte) (n int, err error)
+	WriteAt(b []byte, off int64) (n int, err error)
+	Close() error
+}
+
+type Metadata interface {
+	Name() string
+	Atime() time.Time
+	Ctime() time.Time
+	Mtime() time.Time
+	Chunks() []Chunk
+	Update(chunks []Chunk)
+}
+
 // --- File Metadata ---
 type Chunk struct {
 	Offset uint
@@ -46,14 +64,10 @@ type Chunk struct {
 type File struct {
 	mu            sync.RWMutex
 	store         Store
-	chunks        []Chunk
 	closed        bool
 	currentOffset int64
-
-	Name  string
-	Atime time.Time
-	Ctime time.Time
-	Mtime time.Time
+	writable      bool
+	metadata      Metadata
 }
 
 type WritableFile struct {
@@ -77,9 +91,14 @@ func (c SortedChunks) Swap(a, b int) {
 	c[a], c[b] = c[b], c[a]
 }
 
-func NewFile(name string, chunks []Chunk, store Store) *File {
-	sort.Sort(SortedChunks(chunks))
-	return &File{Name: name, chunks: chunks, store: store, closed: false, currentOffset: 0}
+func NewFile(metadata Metadata, store Store) *File {
+	return &File{
+		store:         store,
+		closed:        false,
+		currentOffset: 0,
+		metadata:      metadata,
+		writable:      false,
+	}
 }
 
 func (f *File) Writable() (*WritableFile, error) {
@@ -93,7 +112,7 @@ func (f *File) Writable() (*WritableFile, error) {
 		return nil, err
 	}
 
-	for _, chunk := range f.chunks {
+	for _, chunk := range f.metadata.Chunks() {
 		b, err := f.store.Get(chunk.Hash)
 		if err != nil {
 			return nil, err
@@ -105,10 +124,13 @@ func (f *File) Writable() (*WritableFile, error) {
 		}
 
 		if n < int(chunk.Length) {
-			return nil, fmt.Errorf("short write to temp file")
+			return nil, io.ErrShortWrite
 		}
 	}
 	temp.Seek(0, 0)
+
+	// mark as writable
+	f.writable = true
 
 	return &WritableFile{
 		f,
@@ -118,7 +140,12 @@ func (f *File) Writable() (*WritableFile, error) {
 }
 
 func (f *File) Size() int64 {
-	return int64(f.chunks[len(f.chunks)-1].Offset + f.chunks[len(f.chunks)-1].Length)
+	chunks := f.metadata.Chunks()
+	return int64(chunks[len(chunks)-1].Offset + chunks[len(chunks)-1].Length)
+}
+
+func (f *File) IsWritable() bool {
+	return f.writable
 }
 
 // Read reads up to len(b) bytes into b from the File.
@@ -153,7 +180,7 @@ func (f *File) ReadAt(b []byte, off int64) (n int, err error) {
 	var bytesRead int // Total bytes read into p
 
 	// Iterate through chunks to find the relevant ones
-	for _, chunk := range f.chunks {
+	for _, chunk := range f.metadata.Chunks() {
 		// Check if the current chunk is relevant to the requested read range
 		chunkEnd := chunk.Offset + chunk.Length
 		readEnd := off + int64(len(b))
@@ -225,6 +252,14 @@ func (f *File) ReadAt(b []byte, off int64) (n int, err error) {
 	return bytesRead, nil
 }
 
+func (f *File) WriteAt(b []byte, off int64) (n int, err error) {
+	return 0, os.ErrInvalid
+}
+
+func (f *File) Write(b []byte) (n int, err error) {
+	return 0, os.ErrInvalid
+}
+
 // Close closes the File, flushing any pending writes.
 func (f *File) Close() error {
 	if f.closed {
@@ -253,6 +288,24 @@ func (f *WritableFile) ReadAt(b []byte, off int64) (n int, err error) {
 	}
 
 	return f.tempFile.ReadAt(b, off)
+}
+
+// Read
+func (f *WritableFile) Write(b []byte) (n int, err error) {
+	if f.closed {
+		return 0, os.ErrClosed
+	}
+
+	return f.tempFile.Write(b)
+}
+
+// WriteAt
+func (f *WritableFile) WriteAt(b []byte, off int64) (n int, err error) {
+	if f.closed {
+		return 0, os.ErrClosed
+	}
+
+	return f.tempFile.WriteAt(b, off)
 }
 
 // Close closes the File, flushing any pending writes.
@@ -289,8 +342,8 @@ func (f *WritableFile) Close() error {
 	// signal things are properly closed
 	f.closed = true
 
-	// update chunks in file
-	f.chunks = chunks
+	// update chunks in file and parent
+	f.metadata.Update(chunks)
 
 	return nil
 }

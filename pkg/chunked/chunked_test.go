@@ -7,17 +7,45 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/andrewheberle/flarefs/pkg/filecache"
 )
 
-func TestFile_ReadAt(t *testing.T) {
-	store, err := filecache.New(filepath.Join("..", "..", ".cache"))
-	file := NewFile("SekienAkashita.jpg", []Chunk{
+type testMetadata struct {
+	chunks []Chunk
+}
+
+func (t *testMetadata) Name() string {
+	return "SekienAkashita.jpg"
+}
+
+func (t *testMetadata) Chunks() []Chunk {
+	return []Chunk{
 		{Offset: 0, Length: 32857, Hash: "4b6ff197488670d84f29a5082875407cefdaca1e144a7dfff2966f10d66fd86e"},
 		{Offset: 32857, Length: 16408, Hash: "7cb732359ebf01d77e24996b014830ba2757278b9b271cccc2d573bf6b791455"},
 		{Offset: 49265, Length: 60201, Hash: "5d5fe55ddc7dce5105e76ead6d1aab9022fdc1d7e817409a89c9479c5b6a0e12"},
-	}, store)
+	}
+}
+
+func (t *testMetadata) Atime() time.Time {
+	return time.Now()
+}
+
+func (t *testMetadata) Ctime() time.Time {
+	return time.Now()
+}
+
+func (t *testMetadata) Mtime() time.Time {
+	return time.Now()
+}
+
+func (t *testMetadata) Update(chunks []Chunk) {
+}
+
+func TestFile_ReadAt(t *testing.T) {
+	store, err := filecache.New(filepath.Join("..", "..", ".cache"))
+	file := NewFile(&testMetadata{}, store)
 
 	if err != nil {
 		t.Errorf("filecache.New() error = %v, want %v", err, nil)

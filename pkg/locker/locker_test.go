@@ -6,7 +6,7 @@ import (
 )
 
 func TestFileHandleAllocator(t *testing.T) {
-	fha := NewFileHandleAllocator()
+	fha := NewFileHandleAllocator(nil)
 
 	allocateTests := []struct {
 		name   string
@@ -22,7 +22,7 @@ func TestFileHandleAllocator(t *testing.T) {
 
 	for _, tt := range allocateTests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, gotfh := fha.Allocate(tt.path)
+			got, gotfh := fha.Allocate(tt.path, LockModeRead, nil)
 			if got != tt.want {
 				t.Errorf("FileHandleAllocator.Allocate() got = %v, want %v", got, tt.want)
 			}
@@ -58,7 +58,7 @@ func TestFileHandleAllocator(t *testing.T) {
 	}
 
 	// Allocate (should reuse 3)
-	if n, _ := fha.Allocate("/another.txt"); n != 3 {
+	if n, _ := fha.Allocate("/another.txt", LockModeRead, nil); n != 3 {
 		t.Errorf("FileHandleAllocator.Count() got = %v, want %v", n, 3)
 	}
 }
