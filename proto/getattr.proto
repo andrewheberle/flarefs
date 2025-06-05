@@ -1,10 +1,13 @@
 edition = "2023";
 
+package fs;
+option go_package = "github.com/andrewheberle/flarefs/pkg/fs";
+
 import "common.proto";
 
 message GetattrRequest {
     string path = 1;
-    unit64 fh = 1;
+    uint64 fh = 2;
 }
 
 message GetattrResponse {

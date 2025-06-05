@@ -1,0 +1,19 @@
+edition = "2023";
+
+package fs;
+option go_package = "github.com/andrewheberle/flarefs/pkg/fs";
+
+import "common.proto";
+
+message ReadRequest {
+    string path = 1;
+    int64 offset = 2;
+    int64 size = 3;
+    uint64 fh = 4;
+}
+
+message ReadResponse {
+    ErrorCode error_code = 1;
+    bytes data = 2;
+    int32 bytes_read = 3;
+}

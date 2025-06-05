@@ -1,5 +1,8 @@
 edition = "2023";
 
+package fs;
+option go_package = "github.com/andrewheberle/flarefs/pkg/fs";
+
 import "google/protobuf/timestamp.proto";
 
 message StatInfo {
@@ -10,7 +13,7 @@ message StatInfo {
     uint32 gid = 5;
     int64 size = 6;
     google.protobuf.Timestamp atime = 7;
-    google.protobuf.Timestampt mtime = 8;
+    google.protobuf.Timestamp mtime = 8;
     google.protobuf.Timestamp ctime = 9;
     int64 blksize = 10;
     int64 blocks = 11;
