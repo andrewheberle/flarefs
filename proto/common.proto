@@ -1,0 +1,44 @@
+edition = "2023";
+
+import "google/protobuf/timestamp.proto";
+
+message StatInfo {
+    uint64 ino = 1;
+    uint32 mode = 2;
+    uint32 nlink = 3;
+    uint32 uid = 4;
+    uint32 gid = 5;
+    int64 size = 6;
+    google.protobuf.Timestamp atime = 7;
+    google.protobuf.Timestampt mtime = 8;
+    google.protobuf.Timestamp ctime = 9;
+    int64 blksize = 10;
+    int64 blocks = 11;
+    google.protobuf.Timestamp birthtime = 12;
+    uint32 flags = 13;
+}
+
+enum DirEntryType {
+    FILE = 0;
+    DIRECTORY = 1;
+}
+
+message DirEntry {
+    string name = 1;
+    DirEntryType type = 2;
+    string do_id = 3; 
+    StatInfo stat = 4;
+}
+
+enum ErrorCode {
+    NO_ERROR = 0;
+
+    NO_SUCH_FILE_OR_DIRECTORY = 2;
+    IO_ERROR = 5;
+    BAD_FILE_DESCRIPTOR = 9;
+    RESOURCE_UNAVAILABLE = 11;
+    FILE_EXISTS = 17;
+    NOT_A_DIRECTORY = 20;
+    IS_A_DIRECTORY = 21;
+    FUNCTION_NOT_IMPLEMENTED = 40;
+}

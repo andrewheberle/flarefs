@@ -7,6 +7,7 @@ import (
 	"os"
 
 	"github.com/andrewheberle/flarefs/pkg/filecache"
+	"github.com/andrewheberle/flarefs/pkg/memory"
 	"github.com/andrewheberle/flarefs/pkg/nimbus"
 	"github.com/andrewheberle/simplecommand"
 	"github.com/bep/simplecobra"
@@ -44,7 +45,7 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 	}
 	defer cache.Close()
 
-	registry, err := nimbus.NewMemoryPathRegistry()
+	registry, err := memory.NewMemoryPathRegistry()
 	if err != nil {
 		fmt.Printf("Error setting up path registry: %s\n", err)
 		os.Exit(1)

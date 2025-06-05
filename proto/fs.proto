@@ -1,0 +1,8 @@
+edition = "2023";
+
+package fs;
+
+import "google/protobuf/go_features.proto";
+option features.(pb.go).api_level = API_OPAQUE;
+
+import "readdir.proto";

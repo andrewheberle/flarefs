@@ -1,0 +1,14 @@
+edition = "2023";
+
+import "common.proto";
+
+message GetattrRequest {
+    string path = 1;
+    unit64 fh = 1;
+}
+
+message GetattrResponse {
+    ErrorCode error_code = 1;
+    DirEntryType type = 2;
+    StatInfo stat = 3;
+}

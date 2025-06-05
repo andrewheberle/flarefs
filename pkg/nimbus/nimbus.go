@@ -7,127 +7,54 @@ import (
 	"log/slog"
 	"net/http"
 	gopath "path"
-	"time"
 
 	"github.com/andrewheberle/flarefs/pkg/chunked"
 	"github.com/andrewheberle/flarefs/pkg/locker"
+	"github.com/andrewheberle/flarefs/pkg/nimbus/metadata"
+	"github.com/andrewheberle/flarefs/pkg/nimbus/registry"
 	"github.com/tigerwill90/fastcdc"
 	"github.com/winfsp/cgofuse/fuse"
 	"github.com/zeebo/blake3"
 )
 
 const (
-	FuseOK               = 0
-	FuseErrNotFound      = -fuse.ENOENT
-	FuseErrBadFileHandle = -fuse.EBADF
-	FuseNoHandle         = ^uint64(0)
+	FuseOK = 0
+
+	// errors
+	FuseErrNotFound            = -fuse.ENOENT
+	FuseErrBadFileHandle       = -fuse.EBADF
+	FuseErrExists              = -fuse.EEXIST
+	FuseErrIO                  = -fuse.EIO
+	FuseErrNotDir              = -fuse.ENOTDIR
+	FuseErrNotImplemented      = -fuse.ENOSYS
+	FuseErrIsDir               = -fuse.EISDIR
+	FuseErrResourceUnavailable = -fuse.EAGAIN
+
+	// access modes for open
+	FuseOpenAccessMode = fuse.O_ACCMODE
+
+	// invalid file handle
+	FuseNoHandle = ^uint64(0)
 )
-
-type Metadata struct {
-	name  string
-	atime time.Time
-	ctime time.Time
-	mtime time.Time
-	IsDir bool
-
-	chunks []chunked.Chunk
-}
-
-func (m *Metadata) Name() string {
-	return m.name
-}
-
-func (m *Metadata) Atime() time.Time {
-	return m.atime
-}
-
-func (m *Metadata) Ctime() time.Time {
-	return m.ctime
-}
-
-func (m *Metadata) Mtime() time.Time {
-	return m.mtime
-}
-
-func (m *Metadata) Chunks() []chunked.Chunk {
-	return m.chunks
-}
-
-func (m *Metadata) Update(chunks []chunked.Chunk) {
-	m.chunks = chunks
-}
-
-func (m *Metadata) File(store chunked.Store) *chunked.File {
-	if m.IsDir {
-		return nil
-	}
-
-	return chunked.NewFile(m, store)
-}
-
-func (m *Metadata) WritableFile(store chunked.Store) (*chunked.WritableFile, error) {
-	if m.IsDir {
-		return nil, fmt.Errorf("not a file")
-	}
-
-	return chunked.NewFile(m, store).Writable()
-}
-
-func (m *Metadata) Size() int64 {
-	if m.IsDir {
-		return 0
-	}
-
-	chunks := m.Chunks()
-
-	return int64(chunks[len(chunks)-1].Offset + chunks[len(chunks)-1].Length)
-}
-
-func (m *Metadata) Mode() uint32 {
-	if m.IsDir {
-		return fuse.S_IFDIR | 0777
-	}
-
-	return fuse.S_IFREG | 0666
-}
-
-func (m *Metadata) Flags() uint32 {
-	if m.IsDir {
-		return dirFlags()
-	}
-
-	return fileFlags()
-}
-
-func (m *Metadata) Stat_t() *fuse.Stat_t {
-	return &fuse.Stat_t{
-		Mode:  m.Mode(),
-		Size:  m.Size(),
-		Flags: m.Flags(),
-		Atim:  fuse.NewTimespec(m.Atime()),
-		Ctim:  fuse.NewTimespec(m.Ctime()),
-		Mtim:  fuse.NewTimespec(m.Mtime()),
-	}
-}
 
 type FS struct {
 	client  *http.Client
 	chunker *fastcdc.FastCDC
 
-	file *Metadata
+	file *metadata.Metadata
 
 	locker *locker.Locker
 	fha    *locker.FileHandleAllocator
 
 	store    chunked.Store
-	registry PathRegistry
+	registry registry.Registry
 
 	logger *slog.Logger
 
 	fuse.FileSystemBase
 }
 
-func New(store chunked.Store, registry PathRegistry, logger *slog.Logger) (*FS, error) {
+func New(store chunked.Store, registry registry.Registry, logger *slog.Logger) (*FS, error) {
 	if err := store.Init(); err != nil {
 		return nil, fmt.Errorf("error setting up chunk store: %w", err)
 	}
@@ -147,8 +74,8 @@ func New(store chunked.Store, registry PathRegistry, logger *slog.Logger) (*FS, 
 	if err != nil {
 		return nil, err
 	}
-	m.Update([]*Metadata{
-		{name: "SekienAkashita.jpg", chunks: chunks},
+	m.Update([]*metadata.Metadata{
+		metadata.NewMetadata("SekienAkashita.jpg", chunks),
 	})
 
 	// dont do any logging
@@ -209,12 +136,12 @@ func (f *FS) unChunkData(chunks []chunked.Chunk, w io.Writer) error {
 }
 
 func (self *FS) Getattr(path string, stat *fuse.Stat_t, fh uint64) int {
-	logger := self.logger.With("op", "Getattr", "path", path, "fh", fh, "handles", self.fha.Count())
-
+	// handle root
 	if path == "/" {
-		stat.Flags = dirFlags()
+		stat.Flags = metadata.DirFlags()
 		stat.Mode = fuse.S_IFDIR | 0777
-		logger.Debug("handling root")
+		stat.Nlink = 2
+
 		return FuseOK
 	}
 
@@ -222,16 +149,15 @@ func (self *FS) Getattr(path string, stat *fuse.Stat_t, fh uint64) int {
 	if fh != FuseNoHandle {
 		handle := self.fha.Get(fh)
 		if handle == nil || handle.Path != path {
-			logger.Debug("file handle not found or invalid")
 			return FuseErrBadFileHandle
 		}
 	}
 
 	// always get parent
-	parent, err := self.registry.Get(gopath.Dir(path))
+	parentpath := gopath.Dir(path)
+	parent, err := self.registry.Get(parentpath)
 	if err != nil {
 		// parent not found
-		logger.Debug("path not found")
 		return FuseErrNotFound
 	}
 
@@ -240,13 +166,25 @@ func (self *FS) Getattr(path string, stat *fuse.Stat_t, fh uint64) int {
 	child, found := parent.Has(filename)
 	if !found {
 		// didn't find file
-		logger.Debug("path not found")
 		return FuseErrNotFound
 	}
 
 	// set stat data
-	stat = child.Stat_t()
+	stat.Atim = fuse.NewTimespec(child.Atime())
+	stat.Ctim = fuse.NewTimespec(child.Ctime())
+	stat.Mtim = fuse.NewTimespec(child.Mtime())
+	stat.Birthtim = fuse.NewTimespec(child.Ctime())
+	stat.Mode = child.Mode()
+	stat.Size = child.Size()
+	stat.Flags = child.Flags()
+	stat.Nlink = child.Nlink()
 
-	logger.Debug("path found", "stat", stat)
 	return FuseOK
+}
+
+func (self *FS) Statfs(path string, stat *fuse.Statfs_t) int {
+	logger := self.logger.With("op", "Statfs", "path", path)
+	logger.Debug("not implemented")
+
+	return FuseErrNotImplemented
 }

@@ -1,0 +1,12 @@
+edition = "2023";
+
+import "common.proto";
+
+message MkdirRequest {
+    string path = 1;
+    uint32 mode = 2;
+}
+
+message MkdirResponse {
+    ErrorCode error_code = 1;
+}

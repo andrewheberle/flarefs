@@ -1,0 +1,14 @@
+edition = "2023";
+
+import "common.proto";
+
+message ReaddirRequest {
+    string path = 1;
+    int64 offset = 2;
+    unit64 fh = 3;
+}
+
+message ReaddirResponse {
+    ErrorCode error_code = 1;
+    repeated DirEntry entries = 2;
+}

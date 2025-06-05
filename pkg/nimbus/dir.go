@@ -1,15 +1,27 @@
 package nimbus
 
 import (
-	gopath "path"
-	"time"
+	"errors"
 
 	"github.com/andrewheberle/flarefs/pkg/locker"
+	"github.com/andrewheberle/flarefs/pkg/nimbus/registry"
 	"github.com/winfsp/cgofuse/fuse"
 )
 
 func (self *FS) Opendir(path string) (errc int, fh uint64) {
 	logger := self.logger.With("op", "Opendir", "path", path, "handles", self.fha.Count())
+
+	// handle root
+	if path == "/" {
+		fh, err := self.fha.Allocate(path, locker.LockModeDir, nil)
+		if err != nil {
+			logger.Debug("file handle not allocated", "err", err)
+			return FuseErrNotFound, FuseNoHandle
+		}
+
+		logger.Debug("opened ok", "fh", fh)
+		return FuseOK, fh
+	}
 
 	_, err := self.registry.Get(path)
 	if err != nil {
@@ -17,13 +29,14 @@ func (self *FS) Opendir(path string) (errc int, fh uint64) {
 		return FuseErrNotFound, FuseNoHandle
 	}
 
-	if fh, err := self.fha.Allocate(path, locker.LockModeDir, nil); err != nil {
+	fh, err = self.fha.Allocate(path, locker.LockModeDir, nil)
+	if err != nil {
 		logger.Debug("file handle not allocated", "err", err)
 		return FuseErrNotFound, FuseNoHandle
-	} else {
-		logger.Debug("opened ok", "fh", fh)
-		return FuseOK, fh
 	}
+
+	logger.Debug("opened ok", "fh", fh)
+	return FuseOK, fh
 }
 
 func (self *FS) Readdir(path string, fill func(name string, stat *fuse.Stat_t, off int64) bool, off int64, fh uint64) (errc int) {
@@ -42,12 +55,23 @@ func (self *FS) Readdir(path string, fill func(name string, stat *fuse.Stat_t, o
 		return FuseErrBadFileHandle
 	}
 
-	fill(".", nil, 0)
-	fill("..", nil, 0)
+	if off == 0 {
+		off++
+		fill(".", nil, off)
+	}
+	if off == 1 {
+		off++
+		fill("..", nil, off)
+	}
 
-	for _, child := range manager.Children() {
-		logger.Debug("child object", "name", child.Name(), "stat", child.Stat_t(), "dir", child.IsDir)
-		fill(child.Name(), child.Stat_t(), 0)
+	for n, child := range manager.Children()[off-2:] {
+		stat := child.Stat_t()
+
+		if !fill(child.Name(), &stat, int64(n+1)) {
+			logger.Debug("buffer full", "name", child.Name(), "stat", stat, "dir", child.IsDir())
+			break
+		}
+		logger.Debug("child item", "name", child.Name(), "stat", stat, "dir", child.IsDir())
 	}
 
 	return FuseOK
@@ -69,34 +93,20 @@ func (self *FS) Releasedir(path string, fh uint64) (errc int) {
 func (self *FS) Mkdir(path string, mode uint32) (errc int) {
 	logger := self.logger.With("op", "Mkdir", "path", path)
 
-	_, err := self.registry.Get(path)
-	if err == nil {
-		logger.Debug("path already exists")
-		return -fuse.EALREADY
-	}
-
-	parentpath := gopath.Dir(path)
-	parent, err := self.registry.Get(parentpath)
-	if err != nil {
-		logger.Debug("parent path not found", "parentpath", parentpath)
-		return FuseErrNotFound
-	}
-
 	// create directory in registry
 	if err := self.registry.Create(path); err != nil {
 		logger.Debug("could not create path", "error", err)
-		return -fuse.EIO
+		switch {
+		case errors.Is(err, registry.ErrExists):
+			return FuseErrExists
+		case errors.Is(err, registry.ErrParentNotFound):
+			return FuseErrNotFound
+		case errors.Is(err, registry.ErrFileExists):
+			return FuseErrNotDir
+		default:
+			return FuseErrIO
+		}
 	}
-
-	// update metdata of parent
-	updated := append(parent.Children(), &Metadata{
-		atime: time.Now(),
-		ctime: time.Now(),
-		mtime: time.Now(),
-		name:  gopath.Base(path),
-		IsDir: true,
-	})
-	parent.Update(updated)
 
 	return FuseOK
 }

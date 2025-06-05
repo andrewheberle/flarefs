@@ -11,58 +11,46 @@ import (
 )
 
 func (self *FS) Open(path string, flags int) (errc int, fh uint64) {
-	logger := self.logger.With("op", "Open", "path", path, "handles", self.fha.Count())
 	filename := gopath.Base(path)
 	dirname := gopath.Dir(path)
 	manager, err := self.registry.Get(dirname)
 	if err != nil {
-		logger.Debug("parent directory not found", "error", err)
 		return FuseErrNotFound, FuseNoHandle
 	}
 
-	for _, child := range manager.Children() {
-		if filename == child.Name() && !child.IsDir {
-			// file exists
-			var fh uint64
-			var err error
-
-			switch mode := flags & fuse.O_ACCMODE; mode {
-			case fuse.O_RDONLY:
-				logger = logger.With("lock", locker.LockModeRead)
-				fh, err = self.fha.Allocate(path, locker.LockModeRead, chunked.NewFile(child, self.store))
-			case fuse.O_WRONLY:
-				logger = logger.With("lock", locker.LockModeWrite)
-				f, err := chunked.NewFile(child, self.store).Writable()
-				if err != nil {
-					logger.Debug("could not create writable file", "error", err)
-					return -fuse.EIO, FuseNoHandle
-				}
-				fh, err = self.fha.Allocate(path, locker.LockModeWrite, f)
-			case fuse.O_RDWR:
-				logger = logger.With("lock", locker.LockModeReadWrite)
-				f, err := chunked.NewFile(child, self.store).Writable()
-				if err != nil {
-					logger.Debug("could not create writable file", "error", err)
-					return -fuse.EIO, FuseNoHandle
-				}
-				fh, err = self.fha.Allocate(path, locker.LockModeReadWrite, f)
-			default:
-				logger.Debug("invalid open mode", "mode", mode)
-				return -fuse.ENOSYS, FuseNoHandle
-			}
-
-			if err != nil {
-				logger.Debug("could not allocate file handle", "error", err)
-				return -fuse.EIO, FuseNoHandle
-			}
-
-			logger.Debug("file opened", "fh", fh)
-			return 0, fh
-		}
+	file, found := manager.Has(filename)
+	if !found {
+		return FuseErrNotFound, FuseNoHandle
 	}
 
-	logger.Debug("file not found")
-	return FuseErrNotFound, FuseNoHandle
+	if file.IsDir() {
+		return FuseErrIsDir, FuseNoHandle
+	}
+
+	switch mode := flags & FuseOpenAccessMode; mode {
+	case fuse.O_RDONLY:
+		fh, err = self.fha.Allocate(path, locker.LockModeRead, chunked.NewFile(file, self.store))
+	case fuse.O_WRONLY:
+		f, err := chunked.NewFile(file, self.store).Writable()
+		if err != nil {
+			return FuseErrIO, FuseNoHandle
+		}
+		fh, err = self.fha.Allocate(path, locker.LockModeWrite, f)
+	case fuse.O_RDWR:
+		f, err := chunked.NewFile(file, self.store).Writable()
+		if err != nil {
+			return FuseErrIO, FuseNoHandle
+		}
+		fh, err = self.fha.Allocate(path, locker.LockModeReadWrite, f)
+	default:
+		return FuseErrNotImplemented, FuseNoHandle
+	}
+
+	if err != nil {
+		return FuseErrIO, FuseNoHandle
+	}
+
+	return 0, fh
 }
 
 func (self *FS) Read(path string, buff []byte, off int64, fh uint64) (n int) {
@@ -107,14 +95,46 @@ func (self *FS) Write(path string, buff []byte, off int64, fh uint64) (n int) {
 
 func (self *FS) Create(path string, flags int, mode uint32) (errc int, fh uint64) {
 	logger := self.logger.With("op", "Create", "path", path)
-	logger.Debug("not implemented")
-	return -fuse.ENOSYS, FuseNoHandle
+
+	parentpath := gopath.Dir(path)
+	parent, err := self.registry.Get(parentpath)
+	if err != nil {
+		logger.Debug("parent path not found")
+		return FuseErrNotFound, FuseNoHandle
+	}
+
+	filepath := gopath.Base(path)
+	file, found := parent.Has(filepath)
+	if found {
+		if (flags & fuse.O_EXCL) != 0 {
+			logger.Debug("file already exists and O_EXCL was set")
+
+			return FuseErrExists, FuseNoHandle
+		}
+	}
+
+	f, err := chunked.NewFile(file, self.store).Writable()
+	if err != nil {
+		logger.Debug("could not allocate writable file", "error", err)
+
+		return FuseErrIO, FuseNoHandle
+	}
+
+	fh, err = self.fha.Allocate(path, locker.LockModeReadWrite, f)
+	if err != nil {
+		logger.Debug("could not allocate file handle", "error", err)
+
+		return FuseErrResourceUnavailable, FuseNoHandle
+	}
+
+	logger.Debug("file created", "fh", fh)
+	return FuseOK, fh
 }
 
 func (self *FS) Truncate(path string, size int64, fh uint64) int {
 	logger := self.logger.With("op", "Truncate", "path", path)
 	logger.Debug("not implemented")
-	return -fuse.ENOSYS
+	return FuseErrNotImplemented
 }
 
 func (self *FS) Release(path string, fh uint64) (errc int) {
