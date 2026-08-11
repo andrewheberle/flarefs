@@ -8,7 +8,7 @@ require (
 	github.com/tigerwill90/fastcdc v1.2.2
 	github.com/winfsp/cgofuse v1.6.0
 	github.com/zeebo/blake3 v0.2.4
-	google.golang.org/protobuf v1.36.1
+	google.golang.org/protobuf v1.36.12
 )
 
 require (
