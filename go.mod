@@ -1,11 +1,12 @@
 module github.com/andrewheberle/flarefs
 
-go 1.24.2
+go 1.26
 
 require (
 	github.com/andrewheberle/simplecommand v0.2.0
 	github.com/bep/simplecobra v0.6.0
 	github.com/tigerwill90/fastcdc v1.2.2
+	github.com/tigerwill90/fastcdc/v2 v2.1.0
 	github.com/winfsp/cgofuse v1.6.0
 	github.com/zeebo/blake3 v0.2.4
 	google.golang.org/protobuf v1.36.1
