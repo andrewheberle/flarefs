@@ -116,7 +116,7 @@ The **S3 spike** GitHub Actions workflow runs it on every push that touches this
 .\checks\run-winfsp-tests.ps1 -Bin .\bin -TestsDir .\winfsp-tests -Work .\winfsp-run
 ```
 
-It gates only on `checks/winfsp-tests-expected.txt`: the run fails if a test listed there fails. Tests in `checks/winfsp-tests-exclude.txt` aren't run. Every other result is reported, so the expected list can grow as writes (#12) and Share modes (#13, #14) arrive. The CI workflow runs it after the checks above, puts the results in the run summary, and uploads each test's output.
+It gates only on `checks/winfsp-tests-expected.txt`: the run fails if a test listed there fails. The last line says `RESULT: PASS` or `RESULT: FAIL`. Failures of tests that aren't on the expected list, such as the known gaps noted at the end of that file, are listed but don't fail the run. Tests in `checks/winfsp-tests-exclude.txt` aren't run. Every other result is reported, so the expected list can grow as writes (#12) and Share modes (#13, #14) arrive. The CI workflow runs it after the checks above, puts the results in the run summary, and uploads each test's output.
 
 ## Checks for #11 on a VM
 

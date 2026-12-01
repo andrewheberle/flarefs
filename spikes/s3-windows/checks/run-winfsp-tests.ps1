@@ -243,7 +243,18 @@ if ($newPasses.Count -gt 0) {
     Write-Host "Passing but not yet on the expected list (add them to $Expected):"
     $newPasses | ForEach-Object { Write-Host "  $_" }
 }
+$gaps = @($ran | Where-Object { $_.Result -ne 'pass' -and $expectedList -notcontains $_.Test } | ForEach-Object Test)
+if ($gaps.Count -gt 0) {
+    Write-Host "Failing but not gated (known gaps or not yet working; see $Expected):"
+    $gaps | ForEach-Object { Write-Host "  $_" }
+}
 foreach ($p in $problems) { Write-Host "REGRESSION: $p" -ForegroundColor Red }
+Write-Host ""
+if ($problems.Count -gt 0) {
+    Write-Host "RESULT: FAIL ($($problems.Count) of $($expectedList.Count) expected tests did not pass)" -ForegroundColor Red
+} else {
+    Write-Host "RESULT: PASS (all $($expectedList.Count) expected tests passed)" -ForegroundColor Green
+}
 
 if ($env:GITHUB_STEP_SUMMARY) {
     $md = @('## winfsp-tests', '',
