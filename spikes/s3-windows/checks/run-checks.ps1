@@ -395,7 +395,7 @@ try {
         $marks = @($rows | Where-Object operation -eq 'MARK')
         $first = $marks | Where-Object path -eq 'read the budget' | Select-Object -First 1
         $next = $marks | Where-Object path -eq 'after the budget' | Select-Object -First 1
-        Assert ($first -and $next) "marks in the trace: $(($marks | ForEach-Object path) -join ', ')"
+        Assert ($null -ne $first -and $null -ne $next) "marks in the trace: $(($marks | ForEach-Object path) -join ', ')"
         Assert (@($marks | Where-Object path -eq 'read the budget').Count -eq 1) 'the action was marked more than once'
         $from = [DateTimeOffset]::Parse($first.time); $to = [DateTimeOffset]::Parse($next.time)
         $inside = @($rows | Where-Object { $_.operation -ne 'MARK' -and ($t = [DateTimeOffset]::Parse($_.time)) -ge $from -and $t -lt $to })
@@ -403,11 +403,11 @@ try {
         $calls = ($inside | Measure-Object -Property server_calls -Sum).Sum
         $summary = @(& $SummaryExe -csv $net.Trace | ConvertFrom-Csv)
         $total = $summary | Where-Object { $_.action -eq 'read the budget' -and $_.operation -eq 'TOTAL' }
-        Assert ($total) "the summary has no 'read the budget' action"
+        Assert ($null -ne $total) "the summary has no 'read the budget' action"
         Assert ([int]$total.callbacks -eq $inside.Count) "the summary counts $($total.callbacks) callbacks; the trace has $($inside.Count)"
         Assert ([int]$total.server_calls -eq $calls) "the summary counts $($total.server_calls) server calls; the trace has $calls"
         $reads = $summary | Where-Object { $_.action -eq 'read the budget' -and $_.operation -eq 'Read' }
-        Assert ($reads) 'the summary shows no Read for the action'
+        Assert ($null -ne $reads) 'the summary shows no Read for the action'
         "$($total.callbacks) callbacks and $($total.server_calls) server calls, matching the trace"
     }
 
