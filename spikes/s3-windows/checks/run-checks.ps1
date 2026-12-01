@@ -202,6 +202,16 @@ function Stop-Client($c) {
     Wait-Until { -not (Test-Path "$($c.Drive)\") } 15 "$($c.Drive) to unmount"
 }
 
+# Open-Stream opens a read/write FileStream that other handles may share. The
+# arguments are typed: Windows PowerShell 5.1 can't choose between
+# FileStream's FileAccess and FileSystemRights constructors when given
+# strings.
+function Open-Stream([string]$Path, [IO.FileMode]$Mode, [switch]$WriteThrough) {
+    $options = [IO.FileOptions]::None
+    if ($WriteThrough) { $options = [IO.FileOptions]::WriteThrough }
+    New-Object IO.FileStream -ArgumentList $Path, $Mode, ([IO.FileAccess]::ReadWrite), ([IO.FileShare]::ReadWrite), 4096, $options
+}
+
 # Count-ServerLog counts server log lines matching a regular expression.
 function Count-ServerLog([string]$Pattern) {
     ([regex]::Matches((Read-Shared $script:ServerLog), $Pattern)).Count
@@ -396,7 +406,7 @@ try {
 
     Invoke-Check 'Changes stay in the Working copy until the Commit' {
         $bytes = [Text.Encoding]::UTF8.GetBytes('second version, longer')
-        $fs = New-Object IO.FileStream("$W\note.txt", 'Open', 'ReadWrite', 'ReadWrite', 4096, [IO.FileOptions]::WriteThrough)
+        $fs = Open-Stream "$W\note.txt" Open -WriteThrough
         try {
             $fs.SetLength(0); $fs.Write($bytes, 0, $bytes.Length); $fs.Flush()   # to the filesystem, without FlushFileBuffers
             $other = [IO.File]::ReadAllText("$W2\note.txt")
@@ -421,9 +431,10 @@ try {
     Invoke-Check 'A move across folders keeps the stable ID' {
         New-Item -ItemType Directory -Path "$W\Sub" -ErrorAction Stop | Out-Null
         $before = [FlareFSCheck.FileId]::Get("$W\Note.txt")
+        $content = [IO.File]::ReadAllText("$W\Note.txt")
         [IO.File]::Move("$W\Note.txt", "$W\Sub\Moved.txt")
         Assert (-not (Test-Path -LiteralPath "$W2\Note.txt")) 'still at the old path for the other Session'
-        Assert ([IO.File]::ReadAllText("$W2\Sub\Moved.txt") -eq 'second version, longer') 'content differs at the new path'
+        Assert ([IO.File]::ReadAllText("$W2\Sub\Moved.txt") -eq $content) 'content differs at the new path'
         $after = [FlareFSCheck.FileId]::Get("$W\Sub\Moved.txt")
         Assert ($before -eq $after) "file ID changed from $before to $after"
         "ID $after kept"
@@ -474,7 +485,7 @@ try {
     Invoke-Check 'A time set on the writing handle survives the Commit' {
         $p = "$W\explicit.txt"
         $t = New-Object DateTime 2019, 6, 7, 8, 9, 10, ([DateTimeKind]::Utc)
-        $fs = New-Object IO.FileStream($p, 'Create', 'ReadWrite', 'ReadWrite')
+        $fs = Open-Stream $p Create
         try {
             $b = [Text.Encoding]::UTF8.GetBytes('content'); $fs.Write($b, 0, $b.Length); $fs.Flush()
             [FlareFSCheck.FileId]::SetWriteTime($fs.SafeFileHandle, $t)   # as copy tools do
@@ -568,9 +579,9 @@ try {
         Invoke-Check 'Unsaved changes are open when the server stops' {
             Assert (Test-Path -LiteralPath "$Drive\Docs\Report.docx") 'browse failed before stopping the server'
             $b = [Text.Encoding]::UTF8.GetBytes('unsaved work')
-            $script:fsRecover = New-Object IO.FileStream("$Drive\Docs\recover-me.txt", 'Create', 'ReadWrite', 'ReadWrite')
+            $script:fsRecover = Open-Stream "$Drive\Docs\recover-me.txt" Create
             $script:fsRecover.Write($b, 0, $b.Length); $script:fsRecover.Flush()
-            $script:fsFlush = New-Object IO.FileStream("$Drive\Docs\flush-me.txt", 'Create', 'ReadWrite', 'ReadWrite')
+            $script:fsFlush = Open-Stream "$Drive\Docs\flush-me.txt" Create
             $script:fsFlush.Write($b, 0, $b.Length); $script:fsFlush.Flush()
             'two files written but not yet committed'
         }
