@@ -50,7 +50,8 @@ type VolumeInfo struct {
 }
 
 // Session registers a client's connection to the Volume. A Session is named
-// by machine and mount; registering an existing name replaces it.
+// by machine and mount; registering an existing name replaces it and drops
+// the old Session's Handles.
 type Session struct {
 	Name string `json:"name"`
 }
@@ -65,14 +66,11 @@ const (
 	CodeAccessDenied  = "access_denied"   // not allowed, for example replacing a folder
 	CodeInvalid       = "invalid"         // for example renaming a folder into itself
 	CodeBadRequest    = "bad_request"
-)
 
-// CreateRequest creates an empty file or folder at Path.
-type CreateRequest struct {
-	Path       string `json:"path"`
-	Dir        bool   `json:"dir"`
-	Attributes uint32 `json:"attributes"`
-}
+	CodeIsADirectory     = "is_a_directory"    // a file-only open found a folder
+	CodeSharingViolation = "sharing_violation" // refused by another Session's Handle
+	CodeDeletePending    = "delete_pending"    // the file is marked for deletion
+)
 
 // Touch values: implicit updates the server stamps with its own clock.
 const (

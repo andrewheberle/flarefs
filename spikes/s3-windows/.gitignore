@@ -4,6 +4,7 @@
 trace-*.csv
 /check-run/
 /winfsp-run/
+/share-run/
 /winfsp-tests/
 winfsp-tests.zip
 recovery/

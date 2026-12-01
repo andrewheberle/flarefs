@@ -37,14 +37,12 @@ func touchFolder(n *node, now time.Time) {
 	n.written, n.changed = now, now
 }
 
-// Create makes an empty file or folder. Files get the archive attribute, as
-// on NTFS.
-func (v *Volume) Create(path string, dir bool, attributes uint32) (api.Entry, error) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
+// create makes an empty file or folder. Files get the archive attribute, as
+// on NTFS. The caller holds v.mu.
+func (v *Volume) create(path string, dir bool, attributes uint32) (*node, error) {
 	parent, name, err := v.splitParent(path)
 	if err != nil {
-		return api.Entry{}, err
+		return nil, err
 	}
 	attributes &^= api.AttrDirectory | api.AttrNormal
 	if !dir {
@@ -53,10 +51,10 @@ func (v *Volume) Create(path string, dir bool, attributes uint32) (api.Entry, er
 	now := time.Now()
 	n, err := v.add(parent, name, dir, Meta{Attributes: attributes, Created: now, Accessed: now, Written: now, Changed: now}, nil)
 	if err != nil {
-		return api.Entry{}, err
+		return nil, err
 	}
 	touchFolder(parent, now)
-	return n.entry(), nil
+	return n, nil
 }
 
 // Commit replaces a file's whole content. "Written" and "changed" are stamped
@@ -118,10 +116,13 @@ func (v *Volume) SetMeta(id uint64, req api.MetaRequest) (api.Entry, error) {
 	return n.entry(), nil
 }
 
-// Rename moves or renames an entry, keeping its stable ID. It follows NTFS:
-// a case-only rename works, replacing an existing file needs replace, a
-// folder is never replaced, and a folder can't move inside itself.
-func (v *Volume) Rename(from, to string, replace bool) (api.Entry, error) {
+// Rename moves or renames an entry, keeping its stable ID. It follows NTFS's
+// classic rules: a case-only rename works, replacing an existing file needs
+// replace, a folder is never replaced, and a folder can't move inside
+// itself. Against other Sessions' Handles: a folder with anything open
+// inside it can't be renamed, and an open or delete-pending file can't be
+// replaced.
+func (v *Volume) Rename(session, from, to string, replace bool) (api.Entry, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	src, err := v.lookup(from)
@@ -149,9 +150,12 @@ func (v *Volume) Rename(from, to string, replace bool) (api.Entry, error) {
 		if existing.dir || src.dir {
 			return api.Entry{}, ErrAccessDenied // NTFS never replaces a folder, or replaces with one
 		}
-		delete(dstParent.children, key)
-		delete(v.byID, existing.id)
-		v.used -= uint64(len(existing.data))
+		if err := v.checkRename(session, src, existing); err != nil {
+			return api.Entry{}, err
+		}
+		v.remove(existing)
+	} else if err := v.checkRename(session, src, nil); err != nil {
+		return api.Entry{}, err
 	}
 
 	now := time.Now()
@@ -165,23 +169,33 @@ func (v *Volume) Rename(from, to string, replace bool) (api.Entry, error) {
 	return src.entry(), nil
 }
 
-// Delete removes a file or an empty folder.
-func (v *Volume) Delete(id uint64) error {
+// Delete removes a file or an empty folder, asked for by session when its
+// last open of the file closed with the delete flag. If other Sessions
+// still have Handles on it, it stays, delete pending, until the last of
+// them is released. The deleting Session's own remaining Handles don't keep
+// it.
+func (v *Volume) Delete(session string, id uint64) (deferred bool, err error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	n, ok := v.byID[id]
 	if !ok {
-		return ErrNameNotFound
+		return false, ErrNameNotFound
 	}
 	if n == v.root {
-		return ErrInvalid
+		return false, ErrInvalid
 	}
 	if n.dir && len(n.children) > 0 {
-		return ErrDirNotEmpty
+		return false, ErrDirNotEmpty
 	}
-	delete(n.parent.children, fold(n.name))
-	delete(v.byID, n.id)
-	v.used -= uint64(len(n.data))
-	touchFolder(n.parent, time.Now())
-	return nil
+	if n.otherHandle(session, nil) == nil {
+		v.remove(n)
+		return false, nil
+	}
+	n.deletePending, n.deleteOnRelease, n.markedBy = true, true, session
+	for _, h := range n.handles {
+		if h.session == session {
+			v.dropHandle(h)
+		}
+	}
+	return true, nil
 }

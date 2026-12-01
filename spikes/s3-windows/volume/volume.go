@@ -37,6 +37,11 @@ type node struct {
 
 	parent   *node
 	children map[string]*node // keyed by fold(name)
+
+	handles         map[uint64]*handleRec // open Handles, by Handle ID
+	deletePending   bool                  // marked for deletion; opens fail
+	markedBy        string                // the Session that marked it
+	deleteOnRelease bool                  // deleted: remove when the last Handle goes
 }
 
 func (n *node) entry() api.Entry {
@@ -71,6 +76,9 @@ type Volume struct {
 	nextID   uint64
 	used     uint64
 	sessions map[string]time.Time // Session name -> registered at
+
+	handles    map[uint64]*handleRec // every Handle, by ID
+	nextHandle uint64
 }
 
 // New returns an empty Volume.
@@ -87,6 +95,9 @@ func New(label string) *Volume {
 		byID:     map[uint64]*node{1: root},
 		nextID:   2,
 		sessions: map[string]time.Time{},
+
+		handles:    map[uint64]*handleRec{},
+		nextHandle: 1,
 	}
 }
 
@@ -123,13 +134,17 @@ func (v *Volume) lookup(path string) (*node, error) {
 	return n, nil
 }
 
-// Stat looks up a path.
+// Stat looks up a path. A file marked for deletion can't be looked up, as on
+// NTFS, where opening it for any access fails.
 func (v *Volume) Stat(path string) (api.Entry, error) {
 	v.mu.RLock()
 	defer v.mu.RUnlock()
 	n, err := v.lookup(path)
 	if err != nil {
 		return api.Entry{}, err
+	}
+	if n.deletePending {
+		return api.Entry{}, ErrDeletePending
 	}
 	return n.entry(), nil
 }
@@ -198,21 +213,25 @@ func (v *Volume) add(parent *node, name string, dir bool, meta Meta, data []byte
 	return n, nil
 }
 
-// RegisterSession records a Session, replacing any with the same name. It
-// reports whether an existing Session was replaced.
-func (v *Volume) RegisterSession(name string) (replaced bool) {
+// RegisterSession records a Session, replacing any with the same name. A
+// replaced Session is a restarted client on the same machine and mount, so
+// its old Handles are dropped. It reports whether a Session was replaced and
+// how many Handles were dropped.
+func (v *Volume) RegisterSession(name string) (replaced bool, dropped int) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	_, replaced = v.sessions[name]
+	dropped = v.dropSessionLocked(name)
 	v.sessions[name] = time.Now()
-	return replaced
+	return replaced, dropped
 }
 
-// DropSession removes a Session, reporting whether it existed.
-func (v *Volume) DropSession(name string) bool {
+// DropSession removes a Session and its Handles, reporting whether it
+// existed and how many Handles were dropped.
+func (v *Volume) DropSession(name string) (existed bool, dropped int) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	_, ok := v.sessions[name]
+	_, existed = v.sessions[name]
 	delete(v.sessions, name)
-	return ok
+	return existed, v.dropSessionLocked(name)
 }

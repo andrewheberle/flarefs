@@ -69,6 +69,11 @@ type handle struct {
 	id   uint64
 	dir  bool
 
+	// server is the Handle's ID on the server, or 0 when the open skipped
+	// the server or its Handle has been released.
+	server  uint64
+	cleaned bool // Cleanup has run; a Close without it means the kernel refused the open
+
 	dirEntry api.Entry    // folders only
 	wc       *workingCopy // files only
 
@@ -89,8 +94,18 @@ type spikeFS struct {
 	nextHandle atomic.Uintptr
 	handles    sync.Map // uintptr -> *handle
 
-	wcMu sync.Mutex
-	wcs  map[uint64]*workingCopy // stable ID -> Working copy
+	wcMu  sync.Mutex
+	wcs   map[uint64]*workingCopy // stable ID -> Working copy
+	local map[uint64]*localFile   // stable ID -> this Session's opens; guarded by wcMu
+}
+
+// localFile counts this Session's opens of a file or folder that haven't been
+// cleaned up, and remembers whether this Session marked it delete pending.
+// WinFsp never reports an undelete, so when the last open is cleaned up
+// without deleting, the mark is cleared on the server.
+type localFile struct {
+	opens  int
+	marked bool
 }
 
 func newSpikeFS(client *api.Client, tracer *trace.Tracer, vol api.VolumeInfo, recoveryDir string) (*spikeFS, error) {
@@ -98,9 +113,12 @@ func newSpikeFS(client *api.Client, tracer *trace.Tracer, vol api.VolumeInfo, re
 	if err != nil {
 		return nil, fmt.Errorf("security descriptor: %w", err)
 	}
+	if err := loadOperationContext(); err != nil {
+		return nil, err
+	}
 	return &spikeFS{
 		client: client, trace: tracer, volume: vol, sd: sd, recoveryDir: recoveryDir,
-		wcs: map[uint64]*workingCopy{},
+		wcs: map[uint64]*workingCopy{}, local: map[uint64]*localFile{},
 	}, nil
 }
 
@@ -147,6 +165,12 @@ func toStatus(err error) error {
 			return windows.STATUS_ACCESS_DENIED
 		case api.CodeInvalid:
 			return windows.STATUS_INVALID_PARAMETER
+		case api.CodeIsADirectory:
+			return windows.STATUS_FILE_IS_A_DIRECTORY
+		case api.CodeSharingViolation:
+			return windows.STATUS_SHARING_VIOLATION
+		case api.CodeDeletePending:
+			return windows.STATUS_DELETE_PENDING
 		}
 	}
 	return windows.STATUS_IO_DEVICE_ERROR
@@ -204,11 +228,51 @@ func (f *spikeFS) pathOf(file uintptr) string {
 	return ""
 }
 
-// newHandle registers a Handle and returns its WinFsp file context.
+// newHandle stores an open and returns its WinFsp file context.
 func (f *spikeFS) newHandle(h *handle) uintptr {
+	f.wcMu.Lock()
+	lf := f.local[h.id]
+	if lf == nil {
+		lf = &localFile{}
+		f.local[h.id] = lf
+	}
+	lf.opens++
+	f.wcMu.Unlock()
 	file := f.nextHandle.Add(1)
 	f.handles.Store(file, h)
 	return file
+}
+
+// cleanedUp records that one of this Session's opens of id was cleaned up.
+// It reports whether this Session had marked the file delete pending and
+// that was its last open, which means the mark should be cleared.
+func (f *spikeFS) cleanedUp(id uint64, deleted bool) (unmark bool) {
+	f.wcMu.Lock()
+	defer f.wcMu.Unlock()
+	lf := f.local[id]
+	if lf == nil {
+		return false
+	}
+	lf.opens--
+	if deleted {
+		lf.marked = false
+	}
+	if lf.opens <= 0 {
+		delete(f.local, id)
+		return lf.marked
+	}
+	return false
+}
+
+// releaseServer releases an open's Handle on the server, if it has one.
+func (f *spikeFS) releaseServer(op *trace.Op, h *handle) {
+	if h.server == 0 {
+		return
+	}
+	if err := f.client.Release(op, h.server); err != nil {
+		log.Printf("releasing handle %d on %s: %v", h.server, h.path, err)
+	}
+	h.server = 0
 }
 
 // acquire returns this Session's Working copy for a file, creating it from
@@ -371,20 +435,45 @@ func (f *spikeFS) GetSecurityByName(ref *winfsp.FileSystemRef, name string, flag
 	return info.FileAttributes, sd, nil
 }
 
+// Open opens an existing file or folder. Unless the open can't conflict with
+// anything (api.SkipsServer), it registers a Handle with the server, which
+// checks it against other Sessions' Handles and may refuse it with a Sharing
+// violation. WinFsp's kernel checks this Session's own opens afterwards.
 func (f *spikeFS) Open(ref *winfsp.FileSystemRef, name string, createOptions, grantedAccess uint32, info *winfsp.FSP_FSCTL_FILE_INFO) (file uintptr, err error) {
 	op := f.begin("Open", name)
 	defer end(op, &err)
-	e, err := f.client.Stat(op, name)
+	share, err := requestShareMode()
 	if err != nil {
 		return 0, err
 	}
-	if createOptions&windows.FILE_DIRECTORY_FILE != 0 && !e.Dir {
-		return 0, windows.STATUS_NOT_A_DIRECTORY
+	disposition := createOptions >> 24
+	var e api.Entry
+	var server uint64
+	if api.SkipsServer(api.CheckedAccess(grantedAccess, disposition), share) {
+		if e, err = f.client.Stat(op, name); err != nil {
+			return 0, err
+		}
+		if createOptions&windows.FILE_DIRECTORY_FILE != 0 && !e.Dir {
+			return 0, windows.STATUS_NOT_A_DIRECTORY
+		}
+		if createOptions&windows.FILE_NON_DIRECTORY_FILE != 0 && e.Dir {
+			return 0, windows.STATUS_FILE_IS_A_DIRECTORY
+		}
+	} else {
+		req := api.OpenRequest{Path: name, Access: grantedAccess, Share: share, Disposition: disposition}
+		switch {
+		case createOptions&windows.FILE_DIRECTORY_FILE != 0:
+			req.Kind = "dir"
+		case createOptions&windows.FILE_NON_DIRECTORY_FILE != 0:
+			req.Kind = "file"
+		}
+		o, err := f.client.Open(op, req)
+		if err != nil {
+			return 0, err
+		}
+		e, server = o.Entry, o.Handle
 	}
-	if createOptions&windows.FILE_NON_DIRECTORY_FILE != 0 && e.Dir {
-		return 0, windows.STATUS_FILE_IS_A_DIRECTORY
-	}
-	h := &handle{path: name, id: e.ID, dir: e.Dir}
+	h := &handle{path: name, id: e.ID, dir: e.Dir, server: server}
 	if e.Dir {
 		h.dirEntry = e
 	} else {
@@ -399,12 +488,20 @@ func (f *spikeFS) Open(ref *winfsp.FileSystemRef, name string, createOptions, gr
 func (f *spikeFS) Create(ref *winfsp.FileSystemRef, name string, createOptions, grantedAccess, fileAttributes uint32, securityDescriptor *windows.SECURITY_DESCRIPTOR, allocationSize uint64, info *winfsp.FSP_FSCTL_FILE_INFO) (file uintptr, err error) {
 	op := f.begin("Create", name)
 	defer end(op, &err)
-	dir := createOptions&windows.FILE_DIRECTORY_FILE != 0
-	e, err := f.client.Create(op, name, dir, fileAttributes)
+	share, err := requestShareMode()
 	if err != nil {
 		return 0, err
 	}
-	h := &handle{path: name, id: e.ID, dir: dir}
+	dir := createOptions&windows.FILE_DIRECTORY_FILE != 0
+	o, err := f.client.Create(op, api.CreateRequest{
+		Path: name, Dir: dir, Attributes: fileAttributes,
+		Register: !api.SkipsServer(grantedAccess, share), Access: grantedAccess, Share: share,
+	})
+	if err != nil {
+		return 0, err
+	}
+	e := o.Entry
+	h := &handle{path: name, id: e.ID, dir: dir, server: o.Handle}
 	if dir {
 		h.dirEntry = e
 	} else {
@@ -452,7 +549,8 @@ func (f *spikeFS) Overwrite(ref *winfsp.FileSystemRef, file uintptr, attributes 
 }
 
 // Cleanup runs when an application closes its handle. A Handle that wrote
-// commits here; a delete-on-close deletes here.
+// commits here, then the open's Handle is released on the server; a delete
+// (delete pending, or delete-on-close) deletes here.
 func (f *spikeFS) Cleanup(ref *winfsp.FileSystemRef, file uintptr, name string, cleanupFlags uint32) {
 	op := f.begin("Cleanup", name)
 	var err error
@@ -462,9 +560,17 @@ func (f *spikeFS) Cleanup(ref *winfsp.FileSystemRef, file uintptr, name string, 
 		err = lerr
 		return
 	}
+	h.cleaned = true
 
 	if cleanupFlags&winfsp.FspCleanupDelete != 0 {
-		err = f.client.Delete(op, h.id)
+		// The server drops this Session's Handles on the file, and removes
+		// it once other Sessions' Handles on it are released.
+		if err = f.client.Delete(op, h.id); err == nil {
+			h.server = 0
+		} else {
+			f.releaseServer(op, h)
+		}
+		f.cleanedUp(h.id, true)
 		if h.wc != nil {
 			h.wc.mu.Lock()
 			h.wc.deleted, h.wc.dirty = true, false
@@ -472,13 +578,26 @@ func (f *spikeFS) Cleanup(ref *winfsp.FileSystemRef, file uintptr, name string, 
 		}
 		return
 	}
+	defer func() {
+		if f.cleanedUp(h.id, false) {
+			if uerr := f.client.Unmark(op, h.id); uerr != nil {
+				log.Printf("clearing the delete mark on %s: %v", name, uerr)
+			}
+		}
+	}()
 	if h.dir {
+		f.releaseServer(op, h)
 		return
 	}
 
 	wc := h.wc
 	wc.mu.Lock()
-	defer wc.mu.Unlock()
+	defer func() {
+		wc.mu.Unlock()
+		if !h.commitFailed {
+			f.releaseServer(op, h)
+		}
+	}()
 	// As on NTFS, closing a handle that wrote updates its times, unless that
 	// same handle set them explicitly; WinFsp says which through these flags.
 	// When it asks for an update, stop re-applying an explicit time.
@@ -514,6 +633,12 @@ func (f *spikeFS) Close(ref *winfsp.FileSystemRef, file uintptr) {
 	}
 	h := v.(*handle)
 	h.dirBuf.Delete()
+	if !h.cleaned {
+		// Close with no Cleanup: WinFsp's kernel refused the open after our
+		// callback succeeded, for example on this Session's own Share modes.
+		f.cleanedUp(h.id, false)
+	}
+	defer f.releaseServer(op, h)
 	if h.dir {
 		return
 	}
@@ -772,8 +897,11 @@ func (f *spikeFS) SetFileSize(ref *winfsp.FileSystemRef, file uintptr, newSize u
 	return nil
 }
 
-// CanDelete allows deleting a file, or a folder only when it's empty.
-// Share-mode checks come in #14.
+// CanDelete runs when an application marks a file for deletion. The server
+// refuses a folder that isn't empty, and otherwise marks the file delete
+// pending, so other Sessions' opens of it fail as they would on NTFS. The
+// Share mode side was checked when this open was made: marking needs delete
+// access.
 func (f *spikeFS) CanDelete(ref *winfsp.FileSystemRef, file uintptr, name string) (err error) {
 	op := f.begin("CanDelete", name)
 	defer end(op, &err)
@@ -781,21 +909,21 @@ func (f *spikeFS) CanDelete(ref *winfsp.FileSystemRef, file uintptr, name string
 	if err != nil {
 		return err
 	}
-	if !h.dir {
-		return nil
-	}
-	entries, err := f.client.List(op, h.id)
-	if err != nil {
+	if err := f.client.MarkDelete(op, h.id); err != nil {
 		return err
 	}
-	if len(entries) > 0 {
-		return windows.STATUS_DIRECTORY_NOT_EMPTY
+	f.wcMu.Lock()
+	if lf := f.local[h.id]; lf != nil {
+		lf.marked = true
 	}
+	f.wcMu.Unlock()
 	return nil
 }
 
 // Rename moves or renames on the server straight away, keeping the stable
-// ID, so this Session's Handles and Working copy stay attached.
+// ID, so this Session's Handles and Working copy stay attached. The server
+// refuses it if another Session has the target file, or anything inside a
+// folder being renamed, open.
 func (f *spikeFS) Rename(ref *winfsp.FileSystemRef, file uintptr, source, target string, replaceIfExist bool) (err error) {
 	op := f.begin("Rename", source+" -> "+target)
 	defer end(op, &err)
