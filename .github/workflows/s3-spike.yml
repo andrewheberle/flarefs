@@ -47,7 +47,7 @@ jobs:
   windows:
     name: Mount and check on Windows
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
@@ -75,6 +75,11 @@ jobs:
       - name: Run checks
         shell: pwsh
         run: ./checks/run-checks.ps1 -Bin bin -Work check-run
+
+      - name: Run stage-1 Share mode checks
+        if: success() || failure()
+        shell: pwsh
+        run: ./checks/run-share-checks.ps1 -Bin bin -Work share-run
 
       - name: Download winfsp-tests
         if: success() || failure()
@@ -117,6 +122,8 @@ jobs:
             spikes/s3-windows/check-run/*.csv
             spikes/s3-windows/check-run/*.log
             spikes/s3-windows/check-run/*.out
+            spikes/s3-windows/share-run/*.csv
+            spikes/s3-windows/share-run/*.log
             spikes/s3-windows/winfsp-run/*.csv
             spikes/s3-windows/winfsp-run/*.log
             spikes/s3-windows/winfsp-run/output/

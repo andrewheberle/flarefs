@@ -39,6 +39,10 @@ func main() {
 	mux.HandleFunc("POST /v1/sessions", s.registerSession)
 	mux.HandleFunc("DELETE /v1/sessions/{name}", s.dropSession)
 	mux.HandleFunc("GET /v1/stat", s.stat)
+	mux.HandleFunc("POST /v1/open", s.open)
+	mux.HandleFunc("DELETE /v1/handles/{id}", s.release)
+	mux.HandleFunc("POST /v1/delete-mark", s.markDelete)
+	mux.HandleFunc("DELETE /v1/delete-mark", s.unmark)
 	mux.HandleFunc("GET /v1/list", s.list)
 	mux.HandleFunc("GET /v1/content", s.content)
 	mux.HandleFunc("PUT /v1/content", s.commit)
@@ -69,8 +73,8 @@ func (s *server) registerSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, api.CodeBadRequest, "body must be {\"name\": \"...\"}")
 		return
 	}
-	if s.vol.RegisterSession(sess.Name) {
-		log.Printf("session %q re-registered (replaced the previous one)", sess.Name)
+	if replaced, dropped := s.vol.RegisterSession(sess.Name); replaced || dropped > 0 {
+		log.Printf("session %q re-registered (replaced the previous one, dropped %d handles)", sess.Name, dropped)
 	} else {
 		log.Printf("session %q registered", sess.Name)
 	}
@@ -79,8 +83,8 @@ func (s *server) registerSession(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) dropSession(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if s.vol.DropSession(name) {
-		log.Printf("session %q dropped", name)
+	if existed, dropped := s.vol.DropSession(name); existed || dropped > 0 {
+		log.Printf("session %q dropped with %d handles", name, dropped)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -92,6 +96,50 @@ func (s *server) stat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, e)
+}
+
+func (s *server) open(w http.ResponseWriter, r *http.Request) {
+	var req api.OpenRequest
+	if !readJSON(w, r, &req) {
+		return
+	}
+	o, err := s.vol.Open(session(r), req)
+	if err != nil {
+		writeVolumeError(w, err)
+		return
+	}
+	writeJSON(w, o)
+}
+
+func (s *server) release(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseUint(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, api.CodeBadRequest, "id must be a Handle ID")
+		return
+	}
+	s.vol.Release(session(r), id)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *server) markDelete(w http.ResponseWriter, r *http.Request) {
+	id, ok := idParam(w, r)
+	if !ok {
+		return
+	}
+	if err := s.vol.MarkDelete(session(r), id); err != nil {
+		writeVolumeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *server) unmark(w http.ResponseWriter, r *http.Request) {
+	id, ok := idParam(w, r)
+	if !ok {
+		return
+	}
+	s.vol.Unmark(session(r), id)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *server) list(w http.ResponseWriter, r *http.Request) {
@@ -146,12 +194,12 @@ func (s *server) create(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &req) {
 		return
 	}
-	e, err := s.vol.Create(req.Path, req.Dir, req.Attributes)
+	o, err := s.vol.CreateOpen(session(r), req)
 	if err != nil {
 		writeVolumeError(w, err)
 		return
 	}
-	writeJSON(w, e)
+	writeJSON(w, o)
 }
 
 func (s *server) setMeta(w http.ResponseWriter, r *http.Request) {
@@ -176,7 +224,7 @@ func (s *server) rename(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &req) {
 		return
 	}
-	e, err := s.vol.Rename(req.From, req.To, req.Replace)
+	e, err := s.vol.Rename(session(r), req.From, req.To, req.Replace)
 	if err != nil {
 		writeVolumeError(w, err)
 		return
@@ -189,12 +237,19 @@ func (s *server) deleteEntry(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := s.vol.Delete(id); err != nil {
+	deferred, err := s.vol.Delete(session(r), id)
+	if err != nil {
 		writeVolumeError(w, err)
 		return
 	}
+	if deferred {
+		log.Printf("delete id=%d by session %q deferred until other sessions' handles close", id, session(r))
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
+
+// session is the calling Session's name.
+func session(r *http.Request) string { return r.Header.Get(api.SessionHeader) }
 
 func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
@@ -225,7 +280,17 @@ func writeError(w http.ResponseWriter, status int, code, msg string) {
 }
 
 func writeVolumeError(w http.ResponseWriter, err error) {
+	var refusal *volume.Refusal
+	if errors.As(err, &refusal) {
+		log.Printf("REFUSED (%v): %s", refusal.Err, refusal.Detail)
+	}
 	switch {
+	case errors.Is(err, volume.ErrSharingViolation):
+		writeError(w, http.StatusConflict, api.CodeSharingViolation, "")
+	case errors.Is(err, volume.ErrDeletePending):
+		writeError(w, http.StatusConflict, api.CodeDeletePending, "")
+	case errors.Is(err, volume.ErrIsADirectory):
+		writeError(w, http.StatusBadRequest, api.CodeIsADirectory, "")
 	case errors.Is(err, volume.ErrNameNotFound):
 		writeError(w, http.StatusNotFound, api.CodeNameNotFound, "")
 	case errors.Is(err, volume.ErrPathNotFound):
@@ -236,7 +301,7 @@ func writeVolumeError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, api.CodeNameCollision, "")
 	case errors.Is(err, volume.ErrDirNotEmpty):
 		writeError(w, http.StatusConflict, api.CodeDirNotEmpty, "")
-	case errors.Is(err, volume.ErrAccessDenied), errors.Is(err, volume.ErrIsADirectory):
+	case errors.Is(err, volume.ErrAccessDenied):
 		writeError(w, http.StatusForbidden, api.CodeAccessDenied, err.Error())
 	case errors.Is(err, volume.ErrInvalid):
 		writeError(w, http.StatusBadRequest, api.CodeInvalid, "")

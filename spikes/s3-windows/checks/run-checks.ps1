@@ -8,8 +8,9 @@
   checks the mounted Volume, and prints a results table. Exits 1 if any check
   fails. Needs WinFsp installed and the three binaries built for Windows.
 
-  Covers ticket #11's checks. #13 and #14 add their stage-1 share-mode checks
-  here.
+  Covers tickets #11 and #12, plus a quick check of Share modes across
+  Sessions. The full stage-1 Share mode comparison with NTFS (#13, #14) is
+  run-share-checks.ps1.
 
 .EXAMPLE
   .\checks\run-checks.ps1 -Bin .\bin -Work .\check-run
@@ -409,13 +410,37 @@ try {
         $fs = Open-Stream "$W\note.txt" Open -WriteThrough
         try {
             $fs.SetLength(0); $fs.Write($bytes, 0, $bytes.Length); $fs.Flush()   # to the filesystem, without FlushFileBuffers
-            $other = [IO.File]::ReadAllText("$W2\note.txt")
+            # This read shares write: a plain ReadAllText denies it, and the
+            # writing handle on the other mount makes that a Sharing violation.
+            $other = Read-Shared "$W2\note.txt"
             Assert ($other -eq 'first version') "the other Session already sees '$other' before the Commit"
             $len = (Get-Item -LiteralPath "$W\note.txt").Length
             Assert ($len -eq $bytes.Length) "this Session shows $len bytes while open, expected $($bytes.Length)"
         } finally { $fs.Dispose() }
         Wait-Until { [IO.File]::ReadAllText("$W2\note.txt") -eq 'second version, longer' } 10 'the Commit to reach the other Session'
         'the other Session saw the old content until close; this Session saw the new size'
+    }
+
+    Invoke-Check 'A Share mode is enforced across Sessions' {
+        [IO.File]::WriteAllText("$W\locked.docx", 'editing')
+        [IO.File]::WriteAllText("$W2\incoming.docx", 'other')
+        # Office opens a document for editing like this: read and write,
+        # sharing read only.
+        $fs = New-Object IO.FileStream -ArgumentList "$W\locked.docx", ([IO.FileMode]::Open), ([IO.FileAccess]::ReadWrite), ([IO.FileShare]::Read)
+        try {
+            $why = ''
+            try {
+                (New-Object IO.FileStream -ArgumentList "$W2\locked.docx", ([IO.FileMode]::Open), ([IO.FileAccess]::ReadWrite), ([IO.FileShare]::ReadWrite)).Dispose()
+            } catch { $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }; $why = $e.HResult }
+            Assert ($why -eq -2147024864) "opening for write through the other mount gave '$why', expected a sharing violation (0x80070020)"
+            $read = Read-Shared "$W2\locked.docx"
+            Assert ($read -eq 'editing') "a read-only open through the other mount read '$read'"
+            $why = ''
+            try { [FlareFSCheck.FileId]::Move("$W2\incoming.docx", "$W2\locked.docx", $true) } catch { $why = $_.Exception.Message }
+            Assert ($why -ne '') 'the other Session replaced the open document'
+        } finally { $fs.Dispose() }
+        (New-Object IO.FileStream -ArgumentList "$W2\locked.docx", ([IO.FileMode]::Open), ([IO.FileAccess]::ReadWrite), ([IO.FileShare]::ReadWrite)).Dispose()
+        'write refused and replace refused while open; read allowed; write allowed after close'
     }
 
     Invoke-Check 'A case-only rename keeps the stable ID' {

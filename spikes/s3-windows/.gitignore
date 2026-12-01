@@ -1,9 +1,13 @@
 # Build output and run artefacts
 /bin/
+/s3-server
+/s3-client
+/s3-samples
 *.exe
 trace-*.csv
 /check-run/
 /winfsp-run/
+/share-run/
 /winfsp-tests/
 winfsp-tests.zip
 recovery/

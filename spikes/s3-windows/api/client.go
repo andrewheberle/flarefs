@@ -86,11 +86,35 @@ func (c *Client) Content(cc CallCounter, id uint64) ([]byte, error) {
 	return out, err
 }
 
-// Create makes an empty file or folder.
-func (c *Client) Create(cc CallCounter, path string, dir bool, attributes uint32) (Entry, error) {
-	var out Entry
-	err := c.do(cc, http.MethodPost, "/v1/create", nil, CreateRequest{Path: path, Dir: dir, Attributes: attributes}, &out)
+// Open opens an existing file or folder and registers a Handle for it, or
+// fails with CodeSharingViolation or CodeDeletePending.
+func (c *Client) Open(cc CallCounter, req OpenRequest) (Opened, error) {
+	var out Opened
+	err := c.do(cc, http.MethodPost, "/v1/open", nil, req, &out)
 	return out, err
+}
+
+// Create makes an empty file or folder, registering a Handle for it when
+// req.Register is set.
+func (c *Client) Create(cc CallCounter, req CreateRequest) (Opened, error) {
+	var out Opened
+	err := c.do(cc, http.MethodPost, "/v1/create", nil, req, &out)
+	return out, err
+}
+
+// Release releases a Handle.
+func (c *Client) Release(cc CallCounter, handle uint64) error {
+	return c.do(cc, http.MethodDelete, "/v1/handles/"+strconv.FormatUint(handle, 10), nil, nil, nil)
+}
+
+// MarkDelete marks a file, or an empty folder, delete pending.
+func (c *Client) MarkDelete(cc CallCounter, id uint64) error {
+	return c.do(cc, http.MethodPost, "/v1/delete-mark", url.Values{"id": {strconv.FormatUint(id, 10)}}, nil, nil)
+}
+
+// Unmark clears a delete-pending mark this Session set.
+func (c *Client) Unmark(cc CallCounter, id uint64) error {
+	return c.do(cc, http.MethodDelete, "/v1/delete-mark", url.Values{"id": {strconv.FormatUint(id, 10)}}, nil, nil)
 }
 
 // Commit replaces a file's whole content, making it visible to other
@@ -115,7 +139,8 @@ func (c *Client) Rename(cc CallCounter, from, to string, replace bool) (Entry, e
 	return out, err
 }
 
-// Delete removes a file or an empty folder.
+// Delete removes a file or an empty folder. If other Sessions still have
+// Handles on it, the server removes it when the last of them is released.
 func (c *Client) Delete(cc CallCounter, id uint64) error {
 	return c.do(cc, http.MethodDelete, "/v1/entry", url.Values{"id": {strconv.FormatUint(id, 10)}}, nil, nil)
 }
