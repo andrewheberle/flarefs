@@ -87,7 +87,16 @@ jobs:
           $asset = $release.assets | Where-Object name -match '^winfsp-tests-.*\.zip$' | Select-Object -First 1
           if (-not $asset) { throw "no winfsp-tests zip in WinFsp release $($release.tag_name)" }
           Write-Host "WinFsp release $($release.tag_name): $($asset.name)"
-          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile winfsp-tests.zip
+          # The download redirects to a short-lived signed URL, which GitHub's
+          # CDN occasionally rejects (618 jwt:expired); each retry gets a new one.
+          for ($attempt = 1; ; $attempt++) {
+            try { Invoke-WebRequest -Uri $asset.browser_download_url -OutFile winfsp-tests.zip; break }
+            catch {
+              if ($attempt -ge 4) { throw }
+              Write-Host "Download attempt $attempt failed: $($_.Exception.Message); retrying"
+              Start-Sleep -Seconds (5 * $attempt)
+            }
+          }
           Expand-Archive -Path winfsp-tests.zip -DestinationPath winfsp-tests -Force
           $exe = Get-ChildItem winfsp-tests -Recurse -Filter winfsp-tests-x64.exe | Select-Object -First 1
           if (-not $exe) { throw 'winfsp-tests-x64.exe not found in the zip' }
