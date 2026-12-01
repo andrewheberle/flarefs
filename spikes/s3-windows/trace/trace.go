@@ -59,6 +59,19 @@ func (t *Tracer) write(row []string) error {
 	return t.w.Error()
 }
 
+// MarkOperation is the operation column of a row that marks the start of a
+// named user action. Rows after it, by time, belong to that action until the
+// next mark.
+const MarkOperation = "MARK"
+
+// Mark writes a row marking the start of a named user action.
+func (t *Tracer) Mark(action string) {
+	if t == nil {
+		return
+	}
+	_ = t.write([]string{time.Now().Format(time.RFC3339Nano), t.machine, t.session, MarkOperation, action, "0", "0", ""})
+}
+
 // Op is one traced callback in progress. It counts the server calls made on
 // its behalf.
 type Op struct {
