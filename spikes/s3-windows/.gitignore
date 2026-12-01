@@ -1,0 +1,9 @@
+# Build output and run artefacts
+/bin/
+*.exe
+trace-*.csv
+/check-run/
+/winfsp-run/
+/winfsp-tests/
+winfsp-tests.zip
+recovery/

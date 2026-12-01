@@ -1,0 +1,123 @@
+name: S3 spike
+
+# Automated checks for the S3 Windows client spike (#18). Office, Explorer's
+# visual behaviour and two-machine scenarios stay manual (#16, #17).
+
+on:
+  push:
+    paths:
+      - "spikes/s3-windows/**"
+      - ".github/workflows/s3-spike.yml"
+  pull_request:
+    paths:
+      - "spikes/s3-windows/**"
+      - ".github/workflows/s3-spike.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: spikes/s3-windows
+
+jobs:
+  lint:
+    name: Format, vet and build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5
+        with:
+          go-version-file: spikes/s3-windows/go.mod
+          cache-dependency-path: spikes/s3-windows/go.sum
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then echo "Needs gofmt:"; echo "$unformatted"; exit 1; fi
+      - name: Vet (Linux)
+        run: go vet ./...
+      - name: Vet (Windows)
+        run: GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./...
+      - name: Build (Linux and Windows)
+        run: |
+          go build ./...
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./...
+
+  windows:
+    name: Mount and check on Windows
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5
+        with:
+          go-version-file: spikes/s3-windows/go.mod
+          cache-dependency-path: spikes/s3-windows/go.sum
+
+      - name: Install WinFsp
+        shell: pwsh
+        run: |
+          winget install --id=WinFsp.WinFsp --source=winget --exact --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+          if (-not (Test-Path 'C:\Program Files (x86)\WinFsp\bin\winfsp-x64.dll')) {
+            Write-Host "winget didn't install WinFsp; trying Chocolatey"
+            choco install winfsp -y --no-progress
+          }
+          if (-not (Test-Path 'C:\Program Files (x86)\WinFsp\bin\winfsp-x64.dll')) { throw 'WinFsp is not installed' }
+          Get-Item 'C:\Program Files (x86)\WinFsp\bin\winfsp-x64.dll' | Select-Object FullName, @{ n = 'Version'; e = { $_.VersionInfo.ProductVersion } }
+
+      - name: Build
+        shell: pwsh
+        env:
+          CGO_ENABLED: "0"
+        run: go build -o bin/ ./cmd/...
+
+      - name: Run checks
+        shell: pwsh
+        run: ./checks/run-checks.ps1 -Bin bin -Work check-run
+
+      - name: Download winfsp-tests
+        if: success() || failure()
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $release = Invoke-RestMethod https://api.github.com/repos/winfsp/winfsp/releases/latest `
+            -Headers @{ Authorization = "Bearer $env:GH_TOKEN" }
+          $asset = $release.assets | Where-Object name -match '^winfsp-tests-.*\.zip$' | Select-Object -First 1
+          if (-not $asset) { throw "no winfsp-tests zip in WinFsp release $($release.tag_name)" }
+          Write-Host "WinFsp release $($release.tag_name): $($asset.name)"
+          # The download redirects to a short-lived signed URL, which GitHub's
+          # CDN occasionally rejects (618 jwt:expired); each retry gets a new one.
+          for ($attempt = 1; ; $attempt++) {
+            try { Invoke-WebRequest -Uri $asset.browser_download_url -OutFile winfsp-tests.zip; break }
+            catch {
+              if ($attempt -ge 4) { throw }
+              Write-Host "Download attempt $attempt failed: $($_.Exception.Message); retrying"
+              Start-Sleep -Seconds (5 * $attempt)
+            }
+          }
+          Expand-Archive -Path winfsp-tests.zip -DestinationPath winfsp-tests -Force
+          $exe = Get-ChildItem winfsp-tests -Recurse -Filter winfsp-tests-x64.exe | Select-Object -First 1
+          if (-not $exe) { throw 'winfsp-tests-x64.exe not found in the zip' }
+          Copy-Item 'C:\Program Files (x86)\WinFsp\bin\winfsp-x64.dll' $exe.DirectoryName
+          "WINFSP_TESTS_DIR=$($exe.DirectoryName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Run winfsp-tests
+        if: success() || failure()
+        shell: pwsh
+        run: ./checks/run-winfsp-tests.ps1 -Bin bin -TestsDir $env:WINFSP_TESTS_DIR -Work winfsp-run
+
+      - name: Upload traces and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: s3-check-run
+          path: |
+            spikes/s3-windows/check-run/*.csv
+            spikes/s3-windows/check-run/*.log
+            spikes/s3-windows/check-run/*.out
+            spikes/s3-windows/winfsp-run/*.csv
+            spikes/s3-windows/winfsp-run/*.log
+            spikes/s3-windows/winfsp-run/output/
+          if-no-files-found: warn
