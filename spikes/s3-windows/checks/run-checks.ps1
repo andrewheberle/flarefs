@@ -8,7 +8,7 @@
   checks the mounted Volume, and prints a results table. Exits 1 if any check
   fails. Needs WinFsp installed and the three binaries built for Windows.
 
-  Covers tickets #11 and #12, plus a quick check of Share modes across
+  Covers tickets #11, #12 and #15 (trace marks and the summary), plus a quick check of Share modes across
   Sessions. The full stage-1 Share mode comparison with NTFS (#13, #14) is
   run-share-checks.ps1.
 
@@ -35,6 +35,8 @@ $Work = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath(
 $ServerExe = Join-Path $Bin 's3-server.exe'
 $ClientExe = Join-Path $Bin 's3-client.exe'
 $SamplesExe = Join-Path $Bin 's3-samples.exe'
+$MarkExe = Join-Path $Bin 's3-mark.exe'
+$SummaryExe = Join-Path $Bin 's3-summary.exe'
 $Base = "http://127.0.0.1:$Port"
 
 # --- results ---------------------------------------------------------------
@@ -230,7 +232,7 @@ function Get-RelativeItems([string]$Root) {
 
 # --- prepare content -------------------------------------------------------
 
-foreach ($exe in $ServerExe, $ClientExe, $SamplesExe) {
+foreach ($exe in $ServerExe, $ClientExe, $SamplesExe, $MarkExe, $SummaryExe) {
     if (-not (Test-Path -LiteralPath $exe)) { throw "missing $exe; build with: go build -o bin/ ./cmd/..." }
 }
 if (Test-Path "$Drive\") { throw "$Drive is already in use; pick another with -Drive" }
@@ -381,6 +383,32 @@ try {
         Assert ($max -eq 1) "a Read made $max server calls"
         Assert ($fetches.Count -ge 1) 'no Read fetched content'
         "$($reads.Count) Read rows, $($fetches.Count) with one fetch"
+    }
+
+    # --- trace marks and the summary (#15) ---------------------------------
+
+    Invoke-Check 'A marked action is summarised from the trace' {
+        Invoke-Native $MarkExe @($Drive, 'read the budget') | Out-Null
+        [IO.File]::ReadAllBytes("$Drive\Docs\Budget.xlsx") | Out-Null
+        Invoke-Native $MarkExe @($Drive, 'after the budget') | Out-Null
+        $rows = @(Get-Trace $net)
+        $marks = @($rows | Where-Object operation -eq 'MARK')
+        $first = $marks | Where-Object path -eq 'read the budget' | Select-Object -First 1
+        $next = $marks | Where-Object path -eq 'after the budget' | Select-Object -First 1
+        Assert ($first -and $next) "marks in the trace: $(($marks | ForEach-Object path) -join ', ')"
+        Assert (@($marks | Where-Object path -eq 'read the budget').Count -eq 1) 'the action was marked more than once'
+        $from = [DateTimeOffset]::Parse($first.time); $to = [DateTimeOffset]::Parse($next.time)
+        $inside = @($rows | Where-Object { $_.operation -ne 'MARK' -and ($t = [DateTimeOffset]::Parse($_.time)) -ge $from -and $t -lt $to })
+        Assert (@($inside | Where-Object { $_.path -like '*.flarefs-mark*' }).Count -eq 0) 'marking added callbacks of its own to the trace'
+        $calls = ($inside | Measure-Object -Property server_calls -Sum).Sum
+        $summary = @(& $SummaryExe -csv $net.Trace | ConvertFrom-Csv)
+        $total = $summary | Where-Object { $_.action -eq 'read the budget' -and $_.operation -eq 'TOTAL' }
+        Assert ($total) "the summary has no 'read the budget' action"
+        Assert ([int]$total.callbacks -eq $inside.Count) "the summary counts $($total.callbacks) callbacks; the trace has $($inside.Count)"
+        Assert ([int]$total.server_calls -eq $calls) "the summary counts $($total.server_calls) server calls; the trace has $calls"
+        $reads = $summary | Where-Object { $_.action -eq 'read the budget' -and $_.operation -eq 'Read' }
+        Assert ($reads) 'the summary shows no Read for the action'
+        "$($total.callbacks) callbacks and $($total.server_calls) server calls, matching the trace"
     }
 
     # --- writes (#12) -----------------------------------------------------

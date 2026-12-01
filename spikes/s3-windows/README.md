@@ -2,7 +2,7 @@
 
 Throwaway spike for [#10](https://github.com/andrewheberle/flarefs/issues/10). Nothing outside this folder imports it. The terms used here (**Volume**, **Session**, **Handle**, **Share mode**, **Sharing violation**) are defined in the repo's `GLOSSARY.md`.
 
-**Status:** tickets [#13](https://github.com/andrewheberle/flarefs/issues/13) and [#14](https://github.com/andrewheberle/flarefs/issues/14): Share modes, and Windows' rename and delete rules, enforced across Sessions. Office scenarios on two machines come in [#16](https://github.com/andrewheberle/flarefs/issues/16).
+**Status:** tickets [#13](https://github.com/andrewheberle/flarefs/issues/13) and [#14](https://github.com/andrewheberle/flarefs/issues/14): Share modes, and Windows' rename and delete rules, enforced across Sessions. Trace marks and a per-action summary for the measurements: [#15](https://github.com/andrewheberle/flarefs/issues/15). Office scenarios on two machines come in [#16](https://github.com/andrewheberle/flarefs/issues/16).
 
 ## Parts
 
@@ -11,6 +11,8 @@ Throwaway spike for [#10](https://github.com/andrewheberle/flarefs/issues/10). N
 | `s3-server` | any OS (run it on the host) | Holds one Volume in memory, preloaded from a folder, and serves it over HTTP + JSON. |
 | `s3-client` | Windows, with WinFsp | Mounts the Volume through WinFsp's native API (`github.com/winfsp/go-winfsp`, no cgo) and writes a CSV trace of every callback. |
 | `s3-samples` | any OS | Writes seed documents and generates the 50-file folder for Explorer testing. |
+| `s3-mark` | Windows, next to a running client | Marks the start of a named user action in that mount's trace. |
+| `s3-summary` | any OS | Reports what each marked action cost, from a trace CSV. |
 
 Packages: `api` (the HTTP contract and client), `volume` (the in-memory Volume), `trace` (the CSV trace).
 
@@ -74,17 +76,37 @@ Press Ctrl+C to unmount, which also drops the Session. The flags:
 
 ## Trace
 
-One row per WinFsp callback, plus a row each for registering and dropping the Session:
+One row per WinFsp callback, plus a row each for registering and dropping the Session, and a `MARK` row for each marked user action (see below):
 
 | Column | Meaning |
 |---|---|
 | `time` | When the callback started (RFC 3339, nanoseconds). |
 | `machine`, `session` | Where it ran. |
-| `operation` | The WinFsp callback, such as `Open`, `Read` or `ReadDirectory`. |
-| `path` | The file or folder; for `Rename`, `source -> target`. |
+| `operation` | The WinFsp callback, such as `Open`, `Read` or `ReadDirectory`, or `MARK`. |
+| `path` | The file or folder; for `Rename`, `source -> target`; for `MARK`, the action's name. |
 | `server_calls` | Calls made to the server on behalf of this callback. |
 | `duration_us` | Callback duration in microseconds, including the added latency. |
 | `result` | The NTSTATUS returned, for example `0x00000000` for success or `0xC0000034` for name not found. |
+
+Rows are written when a callback ends, so they aren't strictly in `time` order; sort by `time` when that matters (`s3-summary` does).
+
+### Marking actions and summarising them
+
+For the measurement runs ([#15](https://github.com/andrewheberle/flarefs/issues/15), [#17](https://github.com/andrewheberle/flarefs/issues/17)), mark the start of each user action just before doing it, then summarise the trace:
+
+```powershell
+.\s3-mark.exe X: "open report.docx"      # then open it
+.\s3-mark.exe X: "save report.docx"      # then save it
+.\s3-summary.exe trace-VM1-X-20261201-090000.csv
+```
+
+`s3-mark` looks up a reserved name on the drive (`X:\.flarefs-mark\<nonce>_<action>`). The client recognises it, writes a `MARK` row to that mount's trace, and reports the name as not found, so the mark is synchronous and lands in the right Session's trace. The lookup itself isn't traced.
+
+`s3-summary` reports, for each action, the callbacks by operation, the server calls and two times:
+- **callback time:** the sum of the callbacks' durations. Callbacks can overlap, so this can exceed the elapsed time;
+- **elapsed:** from the mark to the end of the action's last callback.
+
+A row belongs to the action whose mark most recently precedes it by start time; rows before the first mark are listed as `(before first mark)`. Background activity, such as Explorer refreshing, counts towards whichever action is current, so leave the next mark close behind. `-csv` writes one row per action and operation, plus a `TOTAL` row with the elapsed time. Each trace is summarised on its own: run it once per machine's trace.
 
 ## Behaviour worth knowing
 

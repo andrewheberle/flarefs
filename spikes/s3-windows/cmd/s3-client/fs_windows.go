@@ -97,6 +97,9 @@ type spikeFS struct {
 	wcMu  sync.Mutex
 	wcs   map[uint64]*workingCopy // stable ID -> Working copy
 	local map[uint64]*localFile   // stable ID -> this Session's opens; guarded by wcMu
+
+	marksMu sync.Mutex
+	marks   []string // recent mark nonces, so a repeated lookup marks once
 }
 
 // localFile counts this Session's opens of a file or folder that haven't been
@@ -420,7 +423,34 @@ func (f *spikeFS) SetVolumeLabel(ref *winfsp.FileSystemRef, label string, info *
 
 // --- lookup, open and create ------------------------------------------------
 
+// mark handles a lookup under api.MarkFolder (#15): it records the action
+// named in the path as a trace mark, once per nonce. Such lookups aren't
+// traced themselves, and always find nothing.
+func (f *spikeFS) mark(name string) (reserved bool) {
+	reserved, nonce, action := api.ParseMarkPath(name)
+	if !reserved || nonce == "" {
+		return reserved
+	}
+	f.marksMu.Lock()
+	defer f.marksMu.Unlock()
+	for _, n := range f.marks {
+		if n == nonce {
+			return true
+		}
+	}
+	f.marks = append(f.marks, nonce)
+	if len(f.marks) > 64 {
+		f.marks = f.marks[1:]
+	}
+	f.trace.Mark(action)
+	log.Printf("MARK %q", action)
+	return true
+}
+
 func (f *spikeFS) GetSecurityByName(ref *winfsp.FileSystemRef, name string, flags winfsp.GetSecurityByNameFlags) (attrs uint32, sd *windows.SECURITY_DESCRIPTOR, err error) {
+	if f.mark(name) {
+		return 0, nil, windows.STATUS_OBJECT_NAME_NOT_FOUND
+	}
 	op := f.begin("GetSecurityByName", name)
 	defer end(op, &err)
 	e, err := f.client.Stat(op, name)
