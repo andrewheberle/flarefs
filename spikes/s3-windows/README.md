@@ -108,6 +108,8 @@ For the measurement runs ([#15](https://github.com/andrewheberle/flarefs/issues/
 
 A row belongs to the action whose mark most recently precedes it by start time; rows before the first mark are listed as `(before first mark)`. Background activity, such as Explorer refreshing, counts towards whichever action is current, so leave the next mark close behind. `-csv` writes one row per action and operation, plus a `TOTAL` row with the elapsed time. Each trace is summarised on its own: run it once per machine's trace.
 
+To check the summary against the trace on a VM (#15's VM check), run `.\checks\wizard-15-vm-check.ps1` with the client mounted. It walks you through marking an action, opening a document in Word and marking the end, then counts the trace rows between the marks itself, compares them with `s3-summary`, and ends with PASS or FAIL and a line to paste into #15.
+
 ## Behaviour worth knowing
 
 - **Working copy and Commit** (terms in the repo's `GLOSSARY.md`). While a file is open, the client keeps one Working copy of it per Session, shared by all that Session's Handles and dropped when the last one closes. Another open in the same Session reuses it. Changes reach the server, and other Sessions, only when they're committed: when a Handle that wrote is closed, when an application flushes the file, or when the whole volume is flushed. Creating, renaming and deleting, and attribute and time changes, go to the server straight away.
