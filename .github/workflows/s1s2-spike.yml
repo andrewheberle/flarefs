@@ -1,0 +1,79 @@
+name: S1/S2 spike
+
+# Local checks for spikes S1 and S2 (#30, #31): the Worker and Durable Object
+# on workerd with real SQLite, the Go tools, and a short run of both tools
+# against `wrangler dev`. Deploying and measuring happen by hand (#32-#34).
+
+on:
+  push:
+    paths:
+      - "spikes/s1s2-do/**"
+      - ".github/workflows/s1s2-spike.yml"
+  pull_request:
+    paths:
+      - "spikes/s1s2-do/**"
+      - ".github/workflows/s1s2-spike.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Test Worker and tools, run against wrangler dev
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: spikes/s1s2-do/worker/package-lock.json
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5
+        with:
+          go-version-file: spikes/s1s2-do/tools/go.mod
+          cache-dependency-path: spikes/s1s2-do/tools/go.sum
+
+      - name: Install
+        working-directory: spikes/s1s2-do/worker
+        run: npm ci
+      - name: Type-check
+        working-directory: spikes/s1s2-do/worker
+        run: npx wrangler types && npx tsc -p .
+      - name: Test on workerd
+        working-directory: spikes/s1s2-do/worker
+        run: npx vitest run
+
+      - name: Go format, vet, test and build
+        working-directory: spikes/s1s2-do/tools
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then echo "Needs gofmt:"; echo "$unformatted"; exit 1; fi
+          go vet ./...
+          go test ./...
+          go build -o "$RUNNER_TEMP/bin/" ./cmd/...
+
+      - name: Run both tools against wrangler dev
+        working-directory: spikes/s1s2-do/worker
+        env:
+          SPIKE_TOKEN: ci-token
+        run: |
+          echo "SPIKE_TOKEN=$SPIKE_TOKEN" > .dev.vars
+          npx wrangler dev --port 8787 --ip 127.0.0.1 > "$RUNNER_TEMP/wrangler.log" 2>&1 &
+          for i in $(seq 1 60); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/ping || true)
+            [ "$code" = 401 ] && break
+            sleep 1
+          done
+          [ "$code" = 401 ] || { cat "$RUNNER_TEMP/wrangler.log"; exit 1; }
+          bin="$RUNNER_TEMP/bin"; out="$RUNNER_TEMP/results"; mkdir -p "$out"
+          url=http://127.0.0.1:8787
+          "$bin/s1-latency" -url $url -label ci -samples 20 -out "$out"
+          "$bin/s2-load" seed -url $url -vol ci -total 20000 -out "$out"
+          "$bin/s2-load" profile -url $url -vol ci -n 10 -out "$out"
+          "$bin/s2-load" run -url $url -vol ci -step 3s -max 8 -out "$out"
+          "$bin/s2-load" stats -url $url -vol ci -counts
+          "$bin/s2-load" reset -url $url -vol ci -yes
+          # Every S1 summary row succeeded (the last column is the failure).
+          awk -F, 'NR > 1 && $NF != "" { print "S1 failed: " $0; bad = 1 } END { exit bad }' "$out"/s1-ci-*-summary.csv
