@@ -5,7 +5,7 @@
 
 A multi-user, distributed file system built on Cloudflare's developer platform, aimed at knowledge workers who live in Microsoft Office. Several machines mount the same **Volume**, and a document open for editing on one machine shows as *locked for editing* on the others, as it would on a Windows file server.
 
-> **Status: the spikes are done, and the prototype comes next.** There is nothing to install or run in production, and there are no releases. This is a personal project.
+> **Status: building the prototype.** The server runs locally, and the client has just started. There is nothing to install or run in production, and there are no releases. This is a personal project.
 
 ## How it's meant to work
 
@@ -40,7 +40,13 @@ S3 also showed that the client needs a metadata cache from the start. Without on
 
 The write-ups are [spikes/s1s2-do/FINDINGS.md](spikes/s1s2-do/FINDINGS.md) and [spikes/s3-windows/FINDINGS.md](spikes/s3-windows/FINDINGS.md), and ADRs 0001–0007 record the decisions they settled.
 
-Next is Phase 2 of the plan in the design review: a single-user prototype, starting with the server (the Worker and the **Volume** Durable Object). Spike S4, which measures the chunk path and picks the chunk size, hasn't run yet.
+Phase 2 of the design review's plan builds a single-user prototype in three milestones, server first:
+
+1. **The metadata server** ([#56](https://github.com/andrewheberle/flarefs/issues/56)): done. The Worker and the **Volume** Durable Object, with **Sessions**, the namespace, **Handles** and the **Share mode** check across **Sessions**, classic and POSIX deletes and renames, and changes pushed to the other **Sessions**.
+2. **File content** ([#63](https://github.com/andrewheberle/flarefs/issues/63)): the chunk endpoints with the edge cache, and `MissingChunks`, `Commit` and `GetExtents` with extent lists in packed pages, are done. Still to come are the first deploy and spike S4, which measures the chunk path and picks the chunk size ([#75](https://github.com/andrewheberle/flarefs/issues/75)).
+3. **The client** ([#64](https://github.com/andrewheberle/flarefs/issues/64)): started. `client/` has the Go module, its CI and a `flarefs mount` command that checks its arguments; mounting comes next, on Linux and then Windows.
+
+The server runs locally under `wrangler dev` ([server/README.md](server/README.md)); nothing is deployed yet. ADRs 0008–0013 record the decisions made since the spikes.
 
 ## Repository layout
 
