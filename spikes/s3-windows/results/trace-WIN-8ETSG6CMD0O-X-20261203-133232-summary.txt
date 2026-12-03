@@ -1,0 +1,92 @@
+== .\trace-WIN-8ETSG6CMD0O-X-20261203-133232.csv (machine WIN-8ETSG6CMD0O, session WIN-8ETSG6CMD0O-X)
+
+(before first mark)
+  63 callbacks, 24 server calls, callback time 1628.5 ms, elapsed 1473.0 ms
+              operation  callbacks  server calls  time ms
+            GetFileInfo         17             0      0.0
+      GetSecurityByName         13            13    895.7
+                Cleanup         10             0      0.0
+                  Close         10             0      0.0
+                   Open         10            10    654.4
+          GetVolumeInfo          2             0      0.0
+        RegisterSession          1             1     78.4
+
+browse  [marked 13:32:41.009]
+  1542 callbacks, 197 server calls, callback time 13604.3 ms, elapsed 15071.0 ms
+              operation  callbacks  server calls  time ms
+                   Read        959            35   2400.1
+            GetFileInfo        308             0      1.2
+      GetSecurityByName         90            90   6349.5
+                   Open         71            71   4780.3
+                Cleanup         69             0      0.0
+                  Close         43             0      0.5
+          GetVolumeInfo          1             0      0.0
+          ReadDirectory          1             1     72.8
+
+idle  [marked 13:32:57.447]
+  0 callbacks, 0 server calls, callback time 0.0 ms, elapsed 0.0 ms
+
+open  [marked 13:33:03.092]
+  987 callbacks, 368 server calls, callback time 23877.4 ms, elapsed 27229.1 ms
+              operation  callbacks  server calls  time ms
+            GetFileInfo        205             0      2.8
+      GetSecurityByName        176           176  11330.5
+                   Open        156           156  10158.0
+                  Close        154             1     65.2
+                Cleanup        153             2    131.2
+                   Read        106             5    324.5
+          ReadDirectory         27            27   1799.7
+            GetSecurity          5             0      0.0
+          GetVolumeInfo          2             0      0.0
+                  Write          2             0      0.0
+                 Create          1             1     65.2
+
+idle  [marked 13:33:30.281]
+  304 callbacks, 136 server calls, callback time 9041.1 ms, elapsed 9648.0 ms
+              operation  callbacks  server calls  time ms
+            GetFileInfo         69             0      1.0
+      GetSecurityByName         53            53   3500.5
+                  Close         51             0      0.0
+                Cleanup         49             1     63.4
+                   Open         48            48   3176.9
+          ReadDirectory         34            34   2299.3
+
+save  [marked 13:33:39.876]
+  448 callbacks, 186 server calls, callback time 12088.0 ms, elapsed 13198.3 ms
+              operation  callbacks  server calls  time ms
+            GetFileInfo        126             0      0.0
+      GetSecurityByName         89            89   5780.8
+                Cleanup         68            10    655.8
+                  Close         67             0      1.2
+                   Open         66            66   4256.7
+          ReadDirectory         13            13    877.5
+            GetSecurity          5             0      0.0
+                   Read          3             2    130.4
+            SetSecurity          3             0      0.0
+                 Rename          2             2    128.9
+           SetBasicInfo          2             2    130.2
+              CanDelete          1             1     63.0
+                 Create          1             1     63.4
+            SetFileSize          1             0      0.0
+                  Write          1             0      0.0
+
+idle  [marked 13:33:55.301]
+  0 callbacks, 0 server calls, callback time 0.0 ms, elapsed 0.0 ms
+
+close  [marked 13:34:00.496]
+  331 callbacks, 126 server calls, callback time 8249.7 ms, elapsed 8296.2 ms
+              operation  callbacks  server calls  time ms
+            GetFileInfo         87             0      0.8
+                  Close         60             0      0.7
+                Cleanup         58             2    133.0
+      GetSecurityByName         58            58   3784.4
+                   Open         57            57   3737.6
+          ReadDirectory          8             8    528.3
+          GetVolumeInfo          2             0      0.0
+              CanDelete          1             1     64.9
+
+idle  [marked 13:34:12.766]
+  1 callbacks, 1 server calls, callback time 66.7 ms, elapsed 3713.2 ms
+        operation  callbacks  server calls  time ms
+      DropSession          1             1     66.7
+

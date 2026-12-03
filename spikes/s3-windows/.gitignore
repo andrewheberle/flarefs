@@ -11,3 +11,4 @@ trace-*.csv
 /winfsp-tests/
 winfsp-tests.zip
 recovery/
+!results/trace-*.csv
