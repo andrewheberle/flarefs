@@ -3,6 +3,8 @@
 package gofuse
 
 import (
+	"context"
+	"math"
 	"syscall"
 
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
@@ -85,7 +87,7 @@ func (r *rawFS) Rename(cancel <-chan struct{}, in *fuse.RenameIn, oldName, newNa
 // SetAttr maps chmod to the read-only attribute: a file without the owner's
 // write bit is read-only, and other mode bits are ignored, as are a
 // folder's. chown to anyone but the mounting user is refused, and atime
-// isn't kept.
+// isn't kept. A size change truncates or extends the file.
 func (r *rawFS) SetAttr(cancel <-chan struct{}, in *fuse.SetAttrIn, out *fuse.AttrOut) fuse.Status {
 	ctx := ctxOf(cancel)
 	e, err := r.fsys.GetInfo(ctx, in.NodeId)
@@ -99,8 +101,9 @@ func (r *rawFS) SetAttr(cancel <-chan struct{}, in *fuse.SetAttrIn, out *fuse.At
 		return fuse.EPERM
 	}
 	if size, ok := in.GetSize(); ok && size != e.Size {
-		// Changing the size changes the content: that comes with writes.
-		return fuse.Status(syscall.ENOTSUP)
+		if e, err = r.truncate(ctx, in, size); err != nil {
+			return r.status("truncate", err)
+		}
 	}
 	var info vfs.Info
 	changed := false
@@ -130,6 +133,68 @@ func (r *rawFS) SetAttr(cancel <-chan struct{}, in *fuse.SetAttrIn, out *fuse.At
 	out.SetTimeout(r.opts.Timeout)
 	r.fill(&out.Attr, e)
 	return fuse.OK
+}
+
+// truncate changes a file's size: through the open file if the kernel
+// names one, as for ftruncate and open with O_TRUNC, which commits at its
+// close, or else through a Handle of its own, committed at once.
+func (r *rawFS) truncate(ctx context.Context, in *fuse.SetAttrIn, size uint64) (vfs.Entry, error) {
+	if size > math.MaxInt64 {
+		return vfs.Entry{}, syscall.EFBIG
+	}
+	var err error
+	if fh, ok := in.GetFh(); ok {
+		f, found := r.file(fh)
+		if !found {
+			return vfs.Entry{}, syscall.EBADF
+		}
+		err = f.Truncate(ctx, int64(size))
+	} else {
+		err = r.fsys.Truncate(ctx, in.NodeId, int64(size))
+	}
+	if err != nil {
+		return vfs.Entry{}, err
+	}
+	return r.fsys.GetInfo(ctx, in.NodeId)
+}
+
+func (r *rawFS) Write(cancel <-chan struct{}, in *fuse.WriteIn, data []byte) (uint32, fuse.Status) {
+	f, ok := r.file(in.Fh)
+	if !ok {
+		return 0, fuse.EBADF
+	}
+	n, err := f.WriteAt(ctxOf(cancel), data, int64(in.Offset))
+	if err != nil {
+		return uint32(n), r.status("write", err)
+	}
+	return uint32(n), fuse.OK
+}
+
+// Flush comes at each close of a file: a dirty Working copy is committed
+// then, and close returns the result (ADR 0009). A signal to the closing
+// process doesn't stop a Commit half way.
+func (r *rawFS) Flush(_ <-chan struct{}, in *fuse.FlushIn) fuse.Status {
+	f, ok := r.file(in.Fh)
+	if !ok {
+		return fuse.EBADF
+	}
+	return r.status("flush", f.Flush(context.Background()))
+}
+
+func (r *rawFS) Fsync(_ <-chan struct{}, in *fuse.FsyncIn) fuse.Status {
+	f, ok := r.file(in.Fh)
+	if !ok {
+		return fuse.EBADF
+	}
+	return r.status("fsync", f.Flush(context.Background()))
+}
+
+// file returns the open file with the file handle.
+func (r *rawFS) file(fh uint64) (vfs.File, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	f, ok := r.files[fh]
+	return f, ok
 }
 
 // Links and special files have no place in a Volume, whose names follow

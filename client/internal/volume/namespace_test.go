@@ -12,6 +12,7 @@ import (
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
+	"github.com/andrewheberle/flarefs/client/internal/work"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -93,7 +94,11 @@ func newNamespaceFS(t *testing.T, s *recordingSession) *FS {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fsys := New(s, store)
+	wd, err := work.OpenDir(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fsys := New(s, Options{Chunks: store, Work: wd})
 	// The kernel looks up each level before it uses a name.
 	if _, err := fsys.Lookup(t.Context(), 1, "Docs"); err != nil {
 		t.Fatal(err)

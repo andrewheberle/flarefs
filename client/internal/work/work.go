@@ -1,0 +1,362 @@
+// Package work keeps Working copies: the local copy of a file being written,
+// one per file however many Handles write it, from its first write until
+// it's committed and closed (design review §3.2.6, ADR 0009).
+package work
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// State is what's known of a Working copy, kept beside its content so a
+// copy left by a crash can be recovered.
+type State struct {
+	// ID is the file's.
+	ID uint64 `json:"id"`
+	// Generation is the one the content is based on.
+	Generation uint64 `json:"generation"`
+	// Path is where the file was when the copy was last saved, from the
+	// root; nil if unknown.
+	Path []string `json:"path"`
+	// Dirty is set when the content has changes not yet committed.
+	Dirty bool `json:"dirty"`
+}
+
+// Dir holds a Volume's Working copies, in a folder of their own.
+type Dir struct {
+	root string
+
+	mu     sync.Mutex
+	copies map[uint64]*Copy
+}
+
+// OpenDir opens the folder of Working copies, creating it if needed.
+func OpenDir(root string) (*Dir, error) {
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return nil, fmt.Errorf("creating the Working copies' folder: %w", err)
+	}
+	return &Dir{root: root, copies: map[uint64]*Copy{}}, nil
+}
+
+// Leftovers lists the Working copies on disk that no Copy has open: those a
+// crash left behind. Call it before opening any.
+func (d *Dir) Leftovers() ([]State, error) {
+	entries, err := os.ReadDir(d.root)
+	if err != nil {
+		return nil, fmt.Errorf("listing the Working copies: %w", err)
+	}
+	var out []State
+	for _, e := range entries {
+		idText, ok := strings.CutSuffix(e.Name(), ".json")
+		if !ok {
+			continue
+		}
+		id, err := strconv.ParseUint(idText, 10, 64)
+		if err != nil {
+			continue
+		}
+		d.mu.Lock()
+		_, open := d.copies[id]
+		d.mu.Unlock()
+		if open {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(d.root, e.Name()))
+		if err != nil {
+			return nil, fmt.Errorf("reading Working copy %d: %w", id, err)
+		}
+		var st State
+		if err := json.Unmarshal(b, &st); err != nil || st.ID != id {
+			// Damaged: its content can't be placed, so it goes.
+			d.remove(id)
+			continue
+		}
+		out = append(out, st)
+	}
+	return out, nil
+}
+
+// OpenLeftover reads the content of a leftover Working copy.
+func (d *Dir) OpenLeftover(id uint64) (*os.File, error) {
+	f, err := os.Open(d.contentPath(id))
+	if err != nil {
+		return nil, fmt.Errorf("opening Working copy %d: %w", id, err)
+	}
+	return f, nil
+}
+
+// RemoveLeftover deletes a leftover Working copy.
+func (d *Dir) RemoveLeftover(id uint64) { d.remove(id) }
+
+func (d *Dir) contentPath(id uint64) string {
+	return filepath.Join(d.root, strconv.FormatUint(id, 10))
+}
+
+func (d *Dir) statePath(id uint64) string {
+	return filepath.Join(d.root, strconv.FormatUint(id, 10)+".json")
+}
+
+func (d *Dir) remove(id uint64) {
+	_ = os.Remove(d.contentPath(id))
+	_ = os.Remove(d.statePath(id))
+}
+
+// Acquire returns the file's Copy, holding a reference to it until Release.
+// The Copy may not have content yet: see Fill.
+func (d *Dir) Acquire(id uint64) *Copy {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	c := d.copies[id]
+	if c == nil {
+		c = &Copy{dir: d, id: id}
+		d.copies[id] = c
+	}
+	c.refs++
+	return c
+}
+
+// Peek returns the file's Copy if it has content, holding a reference as
+// Acquire does, or nil.
+func (d *Dir) Peek(id uint64) *Copy {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	c := d.copies[id]
+	if c == nil || !c.hasContent() {
+		return nil
+	}
+	c.refs++
+	return c
+}
+
+// Release drops a reference. When the last goes, a Copy with nothing to
+// commit is deleted; a dirty one stays, to be committed by the next writer
+// or recovered after a restart.
+func (d *Dir) Release(c *Copy) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	c.refs--
+	if c.refs > 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.state.Dirty {
+		return
+	}
+	c.closeLocked()
+	d.remove(c.id)
+	delete(d.copies, c.id)
+}
+
+// Copy is one file's Working copy.
+type Copy struct {
+	dir  *Dir
+	id   uint64
+	refs int // guarded by dir.mu
+
+	mu    sync.RWMutex
+	f     *os.File
+	state State
+}
+
+// ErrNoContent is returned by reads and writes of a Copy with no content.
+var ErrNoContent = errors.New("the Working copy has no content")
+
+func (c *Copy) hasContent() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.f != nil
+}
+
+// HasContent says whether the Copy has been filled.
+func (c *Copy) HasContent() bool { return c.hasContent() }
+
+// Fill gives the Copy content if it has none: fill writes the current
+// Generation's content, or with fill nil the Copy starts empty, as after an
+// overwrite. It does nothing if the Copy already has content.
+func (c *Copy) Fill(st State, fill func(w io.Writer) error) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.f != nil {
+		return nil
+	}
+	f, err := os.OpenFile(c.dir.contentPath(c.id), os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return fmt.Errorf("creating Working copy %d: %w", c.id, err)
+	}
+	if fill != nil {
+		if err := fill(f); err != nil {
+			_ = f.Close()
+			c.dir.remove(c.id)
+			return fmt.Errorf("filling Working copy %d: %w", c.id, err)
+		}
+	}
+	st.ID = c.id
+	st.Dirty = false
+	c.f = f
+	c.state = st
+	if err := c.saveLocked(); err != nil {
+		c.closeLocked()
+		c.dir.remove(c.id)
+		return err
+	}
+	return nil
+}
+
+// WriteAt writes p at off, and marks the Copy dirty.
+func (c *Copy) WriteAt(p []byte, off int64) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.f == nil {
+		return 0, ErrNoContent
+	}
+	if err := c.dirtyLocked(); err != nil {
+		return 0, err
+	}
+	n, err := c.f.WriteAt(p, off)
+	if err != nil {
+		return n, fmt.Errorf("writing Working copy %d: %w", c.id, err)
+	}
+	return n, nil
+}
+
+// Truncate changes the size, and marks the Copy dirty.
+func (c *Copy) Truncate(size int64) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.f == nil {
+		return ErrNoContent
+	}
+	if err := c.dirtyLocked(); err != nil {
+		return err
+	}
+	if err := c.f.Truncate(size); err != nil {
+		return fmt.Errorf("truncating Working copy %d: %w", c.id, err)
+	}
+	return nil
+}
+
+// ReadAt reads as io.ReaderAt does.
+func (c *Copy) ReadAt(p []byte, off int64) (int, error) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.f == nil {
+		return 0, ErrNoContent
+	}
+	n, err := c.f.ReadAt(p, off)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return n, fmt.Errorf("reading Working copy %d: %w", c.id, err)
+	}
+	return n, err // io.EOF stays bare, as io.ReaderAt says
+}
+
+// Stat returns the content's size and the time it was last written.
+func (c *Copy) Stat() (int64, time.Time, error) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.f == nil {
+		return 0, time.Time{}, ErrNoContent
+	}
+	fi, err := c.f.Stat()
+	if err != nil {
+		return 0, time.Time{}, fmt.Errorf("checking Working copy %d: %w", c.id, err)
+	}
+	return fi.Size(), fi.ModTime(), nil
+}
+
+// State returns what's known of the Copy.
+func (c *Copy) State() State {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.state
+}
+
+// Commit runs commit with the content while holding off writes, and records
+// its result: on success the Copy is clean and based on the Generation it
+// returns. A clean Copy commits nothing.
+func (c *Copy) Commit(commit func(content io.ReaderAt, size int64, st State) (uint64, error)) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.f == nil || !c.state.Dirty {
+		return nil
+	}
+	fi, err := c.f.Stat()
+	if err != nil {
+		return fmt.Errorf("checking Working copy %d: %w", c.id, err)
+	}
+	gen, err := commit(c.f, fi.Size(), c.state)
+	if err != nil {
+		return err
+	}
+	c.state.Generation = gen
+	c.state.Dirty = false
+	return c.saveLocked()
+}
+
+// Discard drops the content, as after its changes went to a Conflicted
+// copy: the next write fills the Copy again from the current Generation.
+func (c *Copy) Discard() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.closeLocked()
+	c.state = State{}
+	c.dir.remove(c.id)
+}
+
+// SetPath records where the file is, for recovery.
+func (c *Copy) SetPath(path []string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.state.Path = path
+	if c.f == nil {
+		return nil
+	}
+	return c.saveLocked()
+}
+
+// dirtyLocked marks the Copy dirty, saving that first so a crash leaves it
+// to be recovered. c.mu is held.
+func (c *Copy) dirtyLocked() error {
+	if c.state.Dirty {
+		return nil
+	}
+	c.state.Dirty = true
+	if err := c.saveLocked(); err != nil {
+		c.state.Dirty = false
+		return err
+	}
+	return nil
+}
+
+// saveLocked writes the State through a temporary file. c.mu is held.
+func (c *Copy) saveLocked() error {
+	b, err := json.Marshal(c.state)
+	if err != nil {
+		return fmt.Errorf("encoding Working copy %d's state: %w", c.id, err)
+	}
+	tmp := c.dir.statePath(c.id) + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return fmt.Errorf("saving Working copy %d's state: %w", c.id, err)
+	}
+	if err := os.Rename(tmp, c.dir.statePath(c.id)); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("saving Working copy %d's state: %w", c.id, err)
+	}
+	return nil
+}
+
+// closeLocked closes the content file. c.mu is held.
+func (c *Copy) closeLocked() {
+	if c.f != nil {
+		_ = c.f.Close()
+		c.f = nil
+	}
+}

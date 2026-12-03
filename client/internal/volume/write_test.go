@@ -1,0 +1,562 @@
+package volume
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"io"
+	"math/rand/v2"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/andrewheberle/flarefs/client/internal/data"
+	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/session"
+	"github.com/andrewheberle/flarefs/client/internal/vfs"
+	"github.com/andrewheberle/flarefs/client/internal/work"
+)
+
+// server is a Volume in memory that checks Commits as the real one does:
+// through a Handle, against the base Generation, with every chunk present.
+type server struct {
+	mu      sync.Mutex
+	files   map[uint64]*sfile
+	chunks  map[[32]byte][]byte
+	handles map[uint64]uint64 // Handle -> file ID
+	nextID  uint64
+	nextH   uint64
+	// hideMissing has the next MissingChunks report nothing missing.
+	hideMissing bool
+	commits     int
+	uploads     int
+}
+
+type sfile struct {
+	parent  uint64
+	name    string
+	folder  bool
+	gen     uint64
+	content []byte
+	extents []*flarefsv1.Extent
+}
+
+func newServer() *server {
+	s := &server{
+		files:   map[uint64]*sfile{1: {folder: true}},
+		chunks:  map[[32]byte][]byte{},
+		handles: map[uint64]uint64{},
+		nextID:  10,
+	}
+	s.files[2] = &sfile{parent: 1, name: "Docs", folder: true}
+	s.files[3] = &sfile{parent: 2, name: "a.txt", gen: 1}
+	s.put(3, []byte("original"))
+	return s
+}
+
+// put sets a file's content, as a Commit from elsewhere would, without
+// changing its Generation.
+func (s *server) put(id uint64, b []byte) {
+	f := s.files[id]
+	f.content = slices.Clone(b)
+	f.extents = nil
+	if len(b) > 0 {
+		h := sha256.Sum256(b)
+		s.chunks[h] = slices.Clone(b)
+		f.extents = []*flarefsv1.Extent{{Sha256: h[:], Length: uint32(len(b))}}
+	}
+}
+
+// commitElsewhere is another Session's Commit.
+func (s *server) commitElsewhere(id uint64, b []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.put(id, b)
+	s.files[id].gen++
+}
+
+func (s *server) entry(id uint64) *flarefsv1.Entry {
+	f := s.files[id]
+	kind := flarefsv1.Kind_KIND_FILE
+	if f.folder {
+		kind = flarefsv1.Kind_KIND_FOLDER
+	}
+	return &flarefsv1.Entry{Id: id, Parent: f.parent, Name: f.name, Kind: kind, Size: uint64(len(f.content)), Generation: f.gen}
+}
+
+func (s *server) find(path []string) (uint64, bool) {
+	cur := uint64(1)
+	for _, name := range path {
+		found := false
+		for id, f := range s.files {
+			if f.parent == cur && f.name == name {
+				cur, found = id, true
+				break
+			}
+		}
+		if !found {
+			return 0, false
+		}
+	}
+	return cur, true
+}
+
+func refusal(c flarefsv1.Code) error { return &session.RefusalError{Code: c} }
+
+func (s *server) Call(_ context.Context, m *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch c := m.GetCall().(type) {
+	case *flarefsv1.ClientMessage_ReadDir:
+		var entries []*flarefsv1.Entry
+		for id, f := range s.files {
+			if f.parent == c.ReadDir.GetFolder() && id != 1 {
+				entries = append(entries, s.entry(id))
+			}
+		}
+		slices.SortFunc(entries, func(a, b *flarefsv1.Entry) int { return int(a.GetId()) - int(b.GetId()) })
+		return &flarefsv1.Reply{Result: &flarefsv1.Reply_ReadDir{ReadDir: &flarefsv1.ReadDirResult{Entries: entries}}}, nil
+	case *flarefsv1.ClientMessage_Lookup:
+		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Lookup{Lookup: &flarefsv1.LookupResult{Entry: s.entry(1)}}}, nil
+	case *flarefsv1.ClientMessage_Open:
+		o := c.Open
+		path := o.GetPath()
+		id, exists := s.find(path)
+		created := false
+		switch {
+		case exists && o.GetDisposition() == flarefsv1.Disposition_DISPOSITION_CREATE:
+			return nil, refusal(flarefsv1.Code_CODE_EXISTS)
+		case !exists && o.GetDisposition() == flarefsv1.Disposition_DISPOSITION_OPEN:
+			return nil, refusal(flarefsv1.Code_CODE_NOT_FOUND)
+		case !exists:
+			parent, ok := s.find(path[:len(path)-1])
+			if !ok {
+				return nil, refusal(flarefsv1.Code_CODE_PATH_NOT_FOUND)
+			}
+			s.nextID++
+			id, created = s.nextID, true
+			s.files[id] = &sfile{parent: parent, name: path[len(path)-1], folder: o.GetWant() == flarefsv1.Want_WANT_FOLDER}
+		}
+		var h uint64
+		if o.GetAccess().GetWrite() {
+			s.nextH++
+			h = s.nextH
+			s.handles[h] = id
+		}
+		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Open{Open: &flarefsv1.OpenResult{Entry: s.entry(id), Created: created, Handle: h}}}, nil
+	case *flarefsv1.ClientMessage_Release:
+		delete(s.handles, c.Release.GetHandle())
+		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Release{Release: &flarefsv1.ReleaseResult{}}}, nil
+	case *flarefsv1.ClientMessage_GetExtents:
+		f := s.files[c.GetExtents.GetId()]
+		return &flarefsv1.Reply{Result: &flarefsv1.Reply_GetExtents{GetExtents: &flarefsv1.GetExtentsResult{
+			Generation: f.gen, Size: uint64(len(f.content)), Extents: f.extents,
+		}}}, nil
+	case *flarefsv1.ClientMessage_MissingChunks:
+		var missing [][]byte
+		for _, h := range c.MissingChunks.GetHashes() {
+			if _, ok := s.chunks[[32]byte(h)]; !ok && !s.hideMissing {
+				missing = append(missing, h)
+			}
+		}
+		s.hideMissing = false
+		return &flarefsv1.Reply{Result: &flarefsv1.Reply_MissingChunks{MissingChunks: &flarefsv1.MissingChunksResult{Missing: missing}}}, nil
+	case *flarefsv1.ClientMessage_Commit:
+		cm := c.Commit
+		if s.handles[cm.GetHandle()] != cm.GetId() {
+			return nil, refusal(flarefsv1.Code_CODE_NO_HANDLE)
+		}
+		f := s.files[cm.GetId()]
+		if cm.GetBaseGeneration() != f.gen {
+			return nil, refusal(flarefsv1.Code_CODE_STALE_GENERATION)
+		}
+		var content []byte
+		for _, e := range cm.GetExtents() {
+			b, ok := s.chunks[[32]byte(e.GetSha256())]
+			if !ok {
+				return nil, refusal(flarefsv1.Code_CODE_MISSING_CHUNK)
+			}
+			content = append(content, b...)
+		}
+		f.content, f.extents = content, cm.GetExtents()
+		f.gen++
+		s.commits++
+		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Commit{Commit: s.entry(cm.GetId())}}, nil
+	}
+	return nil, errors.New("unexpected call")
+}
+
+func (s *server) Fetch(_ context.Context, hash [32]byte) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b, ok := s.chunks[hash]
+	if !ok {
+		return nil, data.ErrNoChunk
+	}
+	return slices.Clone(b), nil
+}
+
+func (s *server) Upload(_ context.Context, hash [32]byte, b []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if sha256.Sum256(b) != hash {
+		return errors.New("hash mismatch")
+	}
+	s.chunks[hash] = slices.Clone(b)
+	s.uploads++
+	return nil
+}
+
+func (s *server) content(id uint64) (string, uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f := s.files[id]
+	return string(f.content), f.gen
+}
+
+func (s *server) counts() (commits, uploads, handles int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.commits, s.uploads, len(s.handles)
+}
+
+// named returns the file named name in parent.
+func (s *server) named(parent uint64, name string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, f := range s.files {
+		if f.parent == parent && f.name == name {
+			return string(f.content), true
+		}
+	}
+	return "", false
+}
+
+var testTime = time.Date(2026, 12, 3, 9, 5, 7, 0, time.Local)
+
+func newWriteFS(t *testing.T, s *server, workRoot string) *FS {
+	t.Helper()
+	store, err := data.OpenStore(t.TempDir(), 64<<20, s, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wd, err := work.OpenDir(workRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fsys := New(s, Options{Chunks: store, Uploader: s, Work: wd, Machine: "test-host", Now: func() time.Time { return testTime }})
+	if _, err := fsys.Lookup(t.Context(), 1, "Docs"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fsys.Lookup(t.Context(), 2, "a.txt"); err != nil {
+		t.Fatal(err)
+	}
+	return fsys
+}
+
+func readAll(t *testing.T, f vfs.File) string {
+	t.Helper()
+	var out []byte
+	p := make([]byte, 1<<20)
+	for off := int64(0); ; {
+		n, err := f.ReadAt(t.Context(), p, off)
+		out = append(out, p[:n]...)
+		off += int64(n)
+		if errors.Is(err, io.EOF) || n == 0 {
+			return string(out)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func mustWrite(t *testing.T, f vfs.File, s string, off int64) {
+	t.Helper()
+	if _, err := f.WriteAt(t.Context(), []byte(s), off); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTwoHandlesShareOneWorkingCopy(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	a, err := fsys.OpenWrite(ctx, 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := fsys.OpenWrite(ctx, 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, a, "O", 0)
+	mustWrite(t, b, "!", 8)
+	if got := readAll(t, a); got != "Original!" {
+		t.Errorf("a reads %q: want both Handles' writes", got)
+	}
+	if e, err := fsys.GetInfo(ctx, 3); err != nil || e.Size != 9 {
+		t.Errorf("GetInfo = %v, %v: want the Working copy's size", e, err)
+	}
+	r, err := fsys.OpenRead(ctx, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readAll(t, r); got != "Original!" {
+		t.Errorf("a reader on this machine reads %q", got)
+	}
+	_ = r.Close()
+
+	// Flushing either commits the shared copy once; the other is then clean.
+	if err := b.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, gen := s.content(3); got != "Original!" || gen != 2 {
+		t.Errorf("server has %q at generation %d", got, gen)
+	}
+	if commits, _, _ := s.counts(); commits != 1 {
+		t.Errorf("%d Commits, want 1", commits)
+	}
+	// After the Commit, a second write and close commits on the new
+	// Generation.
+	mustWrite(t, a, "?", 8)
+	if err := a.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, gen := s.content(3); got != "Original?" || gen != 3 {
+		t.Errorf("server has %q at generation %d", got, gen)
+	}
+	_ = a.Close()
+	_ = b.Close()
+	if _, _, handles := s.counts(); handles != 0 {
+		t.Errorf("%d Handles still held", handles)
+	}
+}
+
+func TestCleanCloseCommitsNothing(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	h, err := fsys.OpenWrite(t.Context(), 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readAll(t, h); got != "original" {
+		t.Errorf("read %q", got)
+	}
+	if err := h.Flush(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if commits, uploads, _ := s.counts(); commits != 0 || uploads != 0 {
+		t.Errorf("%d Commits and %d uploads, want none", commits, uploads)
+	}
+}
+
+func TestStaleGenerationMakesAConflictedCopy(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	h, err := fsys.OpenWrite(ctx, 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, h, "mine", 0)
+	s.commitElsewhere(3, []byte("theirs"))
+
+	if err := h.Flush(ctx); err != nil {
+		t.Fatalf("Flush: %v: a conflict should still save the changes", err)
+	}
+	if got, _ := s.content(3); got != "theirs" {
+		t.Errorf("the original now has %q: it should keep the other version", got)
+	}
+	const name = "a (test-host's conflicted copy 2026-12-03 090507).txt"
+	if got, ok := s.named(2, name); !ok || got != "mineinal" {
+		t.Errorf("Conflicted copy %q has %q, %v", name, got, ok)
+	}
+	if e, err := fsys.Lookup(ctx, 2, name); err != nil || e.Size != 8 {
+		t.Errorf("the cache has the Conflicted copy as %v, %v", e, err)
+	}
+	// The Working copy is gone: the Handle reads the file as it now is.
+	if got := readAll(t, h); got != "theirs" {
+		t.Errorf("after the conflict the Handle reads %q", got)
+	}
+	// Writing on through the same Handle commits on the new Generation,
+	// with no second conflict, even after truncating to zero.
+	if err := h.Truncate(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, h, "again", 0)
+	if err := h.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, gen := s.content(3); got != "again" || gen != 3 {
+		t.Errorf("server has %q at generation %d", got, gen)
+	}
+	_ = h.Close()
+}
+
+func TestMissingChunkIsUploadedAndRetried(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	h, err := fsys.OpenWrite(t.Context(), 3, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, h, "new content", 0)
+	s.mu.Lock()
+	s.hideMissing = true
+	s.mu.Unlock()
+	if err := h.Flush(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.content(3); got != "new content" {
+		t.Errorf("server has %q", got)
+	}
+	_ = h.Close()
+}
+
+func TestTruncateThroughAnOpenWriter(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	h, err := fsys.OpenWrite(ctx, 3, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// As the kernel does for open with O_TRUNC: no file handle, so by ID.
+	if err := fsys.Truncate(ctx, 3, 0); err != nil {
+		t.Fatal(err)
+	}
+	if commits, _, _ := s.counts(); commits != 0 {
+		t.Fatalf("%d Commits at the truncation, want none until close", commits)
+	}
+	mustWrite(t, h, "bye", 0)
+	if err := h.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_ = h.Close()
+	if got, gen := s.content(3); got != "bye" || gen != 2 {
+		t.Errorf("server has %q at generation %d", got, gen)
+	}
+	// Without an open writer, truncation commits at once.
+	if err := fsys.Truncate(ctx, 3, 1); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.content(3); got != "b" {
+		t.Errorf("server has %q", got)
+	}
+}
+
+func TestLargeFileUploadsOnlyNewChunks(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	r := rand.New(rand.NewPCG(1, 2))
+	big := make([]byte, 12<<20)
+	for i := range big {
+		big[i] = byte(r.Uint32())
+	}
+	e, h, err := fsys.Create(ctx, 2, "big.bin", vfs.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for off := 0; off < len(big); off += 128 << 10 {
+		mustWrite(t, h, string(big[off:off+128<<10]), int64(off))
+	}
+	if err := h.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_ = h.Close()
+	_, first, _ := s.counts()
+	if first < 4 {
+		t.Errorf("%d chunks uploaded for 12 MiB", first)
+	}
+	if got, _ := s.content(e.ID); got != string(big) {
+		t.Fatal("the server's content differs")
+	}
+
+	// An edit in the middle uploads a chunk or two.
+	h2, err := fsys.OpenWrite(ctx, e.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, h2, "an edit", 6<<20)
+	if err := h2.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_ = h2.Close()
+	if _, uploads, _ := s.counts(); uploads-first > 2 {
+		t.Errorf("an edit uploaded %d chunks, want at most 2", uploads-first)
+	}
+	copy(big[6<<20:], "an edit")
+	rd, err := fsys.OpenRead(ctx, e.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readAll(t, rd); got != string(big) {
+		t.Error("reading back differs")
+	}
+}
+
+func TestRecoverLeftovers(t *testing.T) {
+	tests := []struct {
+		name       string
+		path       []string
+		dirty      bool
+		wantFolder uint64
+		wantName   string
+	}{
+		{"beside its file", []string{"Docs", "a.txt"}, true, 2, "a (test-host's conflicted copy 2026-12-03 090507).txt"},
+		{"at the root when its folder has gone", []string{"Gone", "b.txt"}, true, 1, "b (test-host's conflicted copy 2026-12-03 090507).txt"},
+		{"nothing to commit", []string{"Docs", "a.txt"}, false, 0, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			// A Working copy left by a crash: written, never committed.
+			wd, err := work.OpenDir(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := wd.Acquire(3)
+			if err := c.Fill(work.State{Generation: 1, Path: tt.path}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if tt.dirty {
+				if _, err := c.WriteAt([]byte("unsaved"), 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			s := newServer()
+			fsys := newWriteFS(t, s, root)
+			if err := fsys.Recover(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if tt.wantName != "" {
+				if got, ok := s.named(tt.wantFolder, tt.wantName); !ok || got != "unsaved" {
+					t.Errorf("Conflicted copy %q has %q, %v", tt.wantName, got, ok)
+				}
+			}
+			if got, _ := s.content(3); got != "original" {
+				t.Errorf("the original now has %q", got)
+			}
+			if commits, _, handles := s.counts(); handles != 0 || (commits != 0) != tt.dirty {
+				t.Errorf("%d Commits, %d Handles held", commits, handles)
+			}
+			check, err := work.OpenDir(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if left, err := check.Leftovers(); err != nil || len(left) != 0 {
+				t.Errorf("leftovers after recovery: %+v, %v", left, err)
+			}
+		})
+	}
+}

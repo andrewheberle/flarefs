@@ -49,6 +49,7 @@ func TestOf(t *testing.T) {
 		{"timed out", context.DeadlineExceeded, Status{syscall.ETIMEDOUT, StatusIOTimeout}},
 		{"not in the cache", fmt.Errorf("x: %w", fs.ErrNotExist), Status{syscall.ENOENT, StatusObjectNameNotFound}},
 		{"opening a folder", fmt.Errorf("x: %w", vfs.ErrIsFolder), Status{syscall.EISDIR, StatusFileIsADirectory}},
+		{"writing a file open for reading", fmt.Errorf("x: %w", vfs.ErrNotWritable), Status{syscall.EBADF, StatusAccessDenied}},
 		{"anything else", errors.New("disk full"), Status{syscall.EIO, StatusUnexpectedIOError}},
 	}
 	for _, tt := range tests {

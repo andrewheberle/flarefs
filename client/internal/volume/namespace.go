@@ -5,9 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"sync"
 
-	"github.com/andrewheberle/flarefs/client/internal/data"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/meta"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
@@ -31,7 +29,7 @@ func (f *FS) OpenWrite(ctx context.Context, id uint64, read bool) (vfs.File, err
 	}
 	e := meta.EntryOf(r.GetEntry())
 	f.Updated(e)
-	h := f.newHandle(e.ID, r.GetHandle(), false)
+	h := f.newHandle(e, r.GetHandle(), false)
 	if e.ID != id {
 		_ = h.Close()
 		return nil, fmt.Errorf("opening %d for writing: another file has its name: %w", id, fs.ErrNotExist)
@@ -61,7 +59,7 @@ func (f *FS) Create(ctx context.Context, parent uint64, name string, opts vfs.Cr
 	}
 	e := meta.EntryOf(r.GetEntry())
 	f.Created(e)
-	return e, f.newHandle(e.ID, r.GetHandle(), r.GetCreated()), nil
+	return e, f.newHandle(e, r.GetHandle(), r.GetCreated()), nil
 }
 
 // Mkdir implements vfs.FileSystem.
@@ -84,7 +82,7 @@ func (f *FS) Mkdir(ctx context.Context, parent uint64, name string) (vfs.Entry, 
 	// An open asking for no access registers no Handle; release one if it
 	// did all the same.
 	if h := r.GetHandle(); h != 0 {
-		_ = f.newHandle(e.ID, h, false).Close()
+		_ = f.release(context.Background(), h)
 	}
 	return e, nil
 }
@@ -164,64 +162,4 @@ func (f *FS) childPath(ctx context.Context, parent uint64, name string) ([]strin
 		return nil, fmt.Errorf("finding folder %d: %w", parent, err)
 	}
 	return append(path, name), nil
-}
-
-// handle is a file opened with a Handle. It reads the content current when
-// it's first read, and Close releases the Handle.
-type handle struct {
-	fs     *FS
-	id     uint64
-	handle uint64
-
-	mu      sync.Mutex
-	content *data.File
-	closed  bool
-}
-
-// newHandle returns the open file for a Handle. A file just created is
-// empty, so it needs no GetExtents to read.
-func (f *FS) newHandle(id, h uint64, created bool) *handle {
-	fh := &handle{fs: f, id: id, handle: h}
-	if created {
-		fh.content = data.NewFile(f.chunks, data.Content{})
-	}
-	return fh
-}
-
-// ReadAt implements vfs.File.
-func (h *handle) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
-	h.mu.Lock()
-	content := h.content
-	h.mu.Unlock()
-	if content == nil {
-		c, err := h.fs.extents.Get(ctx, h.id)
-		if err != nil {
-			return 0, err
-		}
-		content = data.NewFile(h.fs.chunks, c)
-		h.mu.Lock()
-		if h.content == nil {
-			h.content = content
-		} else {
-			content = h.content
-		}
-		h.mu.Unlock()
-	}
-	return content.ReadAt(ctx, p, off)
-}
-
-// Close implements vfs.File: it releases the Handle.
-func (h *handle) Close() error {
-	h.mu.Lock()
-	closed := h.closed
-	h.closed = true
-	h.mu.Unlock()
-	if closed || h.handle == 0 {
-		return nil
-	}
-	_, err := h.fs.call.Call(context.Background(), &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Release{Release: &flarefsv1.Release{Handle: h.handle}}})
-	if err != nil {
-		return fmt.Errorf("releasing the Handle on %d: %w", h.id, err)
-	}
-	return nil
 }

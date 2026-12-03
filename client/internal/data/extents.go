@@ -110,6 +110,15 @@ func (x *ExtentCache) Get(ctx context.Context, id uint64) (Content, error) {
 	return c, nil
 }
 
+// Put records a file's content after this Session committed it: the server
+// doesn't push a Session its own changes.
+func (x *ExtentCache) Put(id uint64, c Content) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	x.epoch++
+	x.byID[id] = c
+}
+
 // Apply drops the extents of files whose content a push changed, or that
 // were removed. It doesn't block.
 func (x *ExtentCache) Apply(changes []*flarefsv1.Change) {

@@ -11,6 +11,7 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/data"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
+	"github.com/andrewheberle/flarefs/client/internal/work"
 )
 
 // fakeServer is a Volume holding one folder and one file, whose content can
@@ -84,7 +85,11 @@ func newFS(t *testing.T, s *fakeServer) *FS {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fsys := New(s, store)
+	wd, err := work.OpenDir(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fsys := New(s, Options{Chunks: store, Work: wd})
 	// The kernel looks names up before it opens them.
 	if _, err := fsys.Lookup(t.Context(), vfs.RootID, "a.txt"); err != nil {
 		t.Fatal(err)

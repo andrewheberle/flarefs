@@ -3,7 +3,6 @@
 package gofuse
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -44,9 +43,7 @@ func (f *fakeFS) OpenWrite(_ context.Context, id uint64, read bool) (vfs.File, e
 		return nil, fs.ErrNotExist
 	}
 	f.logf("open-write %d read=%v", id, read)
-	f.opens++
-	f.open++
-	return &fakeFile{fs: f, r: bytes.NewReader(f.contents[id])}, nil
+	return f.newFile(id, true), nil
 }
 
 func (f *fakeFS) Create(_ context.Context, parent uint64, name string, opts vfs.CreateOptions) (vfs.Entry, vfs.File, error) {
@@ -64,9 +61,7 @@ func (f *fakeFS) Create(_ context.Context, parent uint64, name string, opts vfs.
 		e = vfs.Entry{ID: f.nextID, Parent: parent, Name: name, Attributes: opts.Attributes, Written: time.Now(), Changed: time.Now()}
 		f.entries[e.ID] = e
 	}
-	f.opens++
-	f.open++
-	return e, &fakeFile{fs: f, r: bytes.NewReader(f.contents[e.ID])}, nil
+	return e, f.newFile(e.ID, true), nil
 }
 
 func (f *fakeFS) Mkdir(_ context.Context, parent uint64, name string) (vfs.Entry, error) {
@@ -144,6 +139,28 @@ func (f *fakeFS) SetInfo(_ context.Context, id uint64, info vfs.Info) (vfs.Entry
 	return e, nil
 }
 
+// Truncate truncates through a file open for writing, as volume.FS does,
+// or else at once.
+func (f *fakeFS) Truncate(ctx context.Context, id uint64, size int64) error {
+	f.mu.Lock()
+	for _, w := range f.writers {
+		if w.id == id {
+			f.logf("truncate %d %d", id, size)
+			f.mu.Unlock()
+			return w.Truncate(ctx, size)
+		}
+	}
+	defer f.mu.Unlock()
+	b := f.contents[id]
+	b = append(b, make([]byte, max(0, int(size)-len(b)))...)[:size]
+	f.contents[id] = b
+	e := f.entries[id]
+	e.Size = uint64(size)
+	f.entries[id] = e
+	f.logf("truncate %d %d", id, size)
+	return nil
+}
+
 // takeLog returns the changes logged since it was last called.
 func (f *fakeFS) takeLog() []string {
 	f.mu.Lock()
@@ -213,7 +230,6 @@ func TestNamespace(t *testing.T) {
 		{"chmod on a folder is ignored", func() error { return os.Chmod(p("New"), 0o555) }, nil, nil},
 		{"chown to self", func() error { return os.Chown(p("Report.docx"), os.Getuid(), os.Getgid()) }, nil, nil},
 		{"chown to another user", func() error { return os.Chown(p("Report.docx"), os.Getuid()+1, -1) }, syscall.EPERM, nil},
-		{"truncate", func() error { return os.Truncate(p("Report.docx"), 10) }, syscall.ENOTSUP, nil},
 		{"rename", func() error { return os.Rename(p("New", "a.txt"), p("b.txt")) }, nil, []string{"rename 101/a.txt 1/b.txt"}},
 		{"rename onto a file", func() error { return os.Rename(p("b.txt"), p("Report.docx")) }, nil, []string{"rename 1/b.txt 1/Report.docx"}},
 		{"rename with flags", func() error {

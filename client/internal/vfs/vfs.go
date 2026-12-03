@@ -1,8 +1,8 @@
 // Package vfs is the platform-neutral file system the adapters call: go-fuse
 // on Linux and WinFsp on Windows (design review §4.5). It's modelled on
 // Windows semantics, which POSIX maps onto. This first part covers what a
-// read-only mount needs, opens and changes to the namespace; writing
-// content comes later.
+// mount needs on Linux: reading, writing, opens and changes to the
+// namespace.
 package vfs
 
 import (
@@ -17,6 +17,9 @@ const RootID = 1
 
 // ErrIsFolder is returned for opening a folder as a file.
 var ErrIsFolder = errors.New("is a folder")
+
+// ErrNotWritable is returned for writing to a file opened only for reading.
+var ErrNotWritable = errors.New("the file isn't open for writing")
 
 // Windows file attributes (FILE_ATTRIBUTE_*) that adapters act on.
 const (
@@ -72,6 +75,8 @@ type FileSystem interface {
 	Rename(ctx context.Context, parent uint64, name string, newParent uint64, newName string) (Entry, error)
 	// SetInfo changes attributes and times. Unset fields don't change.
 	SetInfo(ctx context.Context, id uint64, info Info) (Entry, error)
+	// Truncate changes a file's size without an open file, and commits it.
+	Truncate(ctx context.Context, id uint64, size int64) error
 }
 
 // CreateOptions say how Create creates a file.
@@ -91,11 +96,19 @@ type Info struct {
 	Changed    *time.Time
 }
 
-// File is a file opened for reading.
+// File is an open file. One opened only for reading refuses writes with
+// ErrNotWritable.
 type File interface {
 	// ReadAt reads as io.ReaderAt does: a read cut short by the end of the
 	// file returns io.EOF.
 	ReadAt(ctx context.Context, p []byte, off int64) (int, error)
+	// WriteAt writes p at off.
+	WriteAt(ctx context.Context, p []byte, off int64) (int, error)
+	// Truncate changes the file's size.
+	Truncate(ctx context.Context, size int64) error
+	// Flush commits what's been written, if anything has (ADR 0009). It's
+	// called at each close, and for fsync.
+	Flush(ctx context.Context) error
 	// Close releases the File.
 	Close() error
 }

@@ -1,0 +1,432 @@
+package volume
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"sync"
+
+	"github.com/andrewheberle/flarefs/client/internal/data"
+	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/meta"
+	"github.com/andrewheberle/flarefs/client/internal/session"
+	"github.com/andrewheberle/flarefs/client/internal/vfs"
+	"github.com/andrewheberle/flarefs/client/internal/work"
+)
+
+// handle is a file opened for writing. Its writes go to the file's Working
+// copy, shared with every other handle on the file, and Flush commits it.
+type handle struct {
+	fs     *FS
+	id     uint64
+	handle uint64
+	// gen is the file's Generation when it was opened: the base for a
+	// Working copy that starts empty.
+	gen     uint64
+	created bool
+	copy    *work.Copy
+
+	mu      sync.Mutex
+	content *data.File // the server's content, read before any write
+	closed  bool
+}
+
+// newHandle returns the open file for a Handle on e.
+func (f *FS) newHandle(e vfs.Entry, h uint64, created bool) *handle {
+	fh := &handle{fs: f, id: e.ID, handle: h, gen: e.Generation, created: created, copy: f.work.Acquire(e.ID)}
+	f.addWriter(fh)
+	return fh
+}
+
+// ReadAt implements vfs.File: the Working copy if there's one, and the
+// server's content otherwise.
+func (h *handle) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
+	if h.copy.HasContent() {
+		n, err := h.copy.ReadAt(p, off)
+		if !errors.Is(err, work.ErrNoContent) {
+			return n, err // io.EOF stays bare, as io.ReaderAt says
+		}
+	}
+	content, err := h.serverContent(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return content.ReadAt(ctx, p, off)
+}
+
+// serverContent returns the server's content, fetching its extents the
+// first time. A file just created is empty, so it needs no call.
+func (h *handle) serverContent(ctx context.Context) (*data.File, error) {
+	h.mu.Lock()
+	content, created := h.content, h.created
+	h.mu.Unlock()
+	if content != nil {
+		return content, nil
+	}
+	c := data.Content{Generation: h.gen}
+	if !created {
+		var err error
+		if c, err = h.fs.extents.Get(ctx, h.id); err != nil {
+			return nil, err
+		}
+	}
+	content = data.NewFile(h.fs.chunks, c)
+	h.mu.Lock()
+	if h.content == nil {
+		h.content = content
+	}
+	content = h.content
+	h.mu.Unlock()
+	return content, nil
+}
+
+// WriteAt implements vfs.File.
+func (h *handle) WriteAt(ctx context.Context, p []byte, off int64) (int, error) {
+	if err := h.fill(ctx, false); err != nil {
+		return 0, err
+	}
+	return h.copy.WriteAt(p, off)
+}
+
+// Truncate implements vfs.File. Truncating to zero starts the Working copy
+// empty, without fetching the content it replaces.
+func (h *handle) Truncate(ctx context.Context, size int64) error {
+	if err := h.fill(ctx, size == 0); err != nil {
+		return err
+	}
+	return h.copy.Truncate(size)
+}
+
+// fill gives the Working copy content if it has none yet: the server's
+// content, fetched whole, or nothing if empty is set.
+func (h *handle) fill(ctx context.Context, empty bool) error {
+	if h.copy.HasContent() {
+		return nil
+	}
+	h.mu.Lock()
+	created := h.created
+	h.mu.Unlock()
+	st := work.State{Generation: h.gen}
+	if path, err := h.fs.Path(ctx, h.id); err == nil {
+		st.Path = path
+	}
+	if !created {
+		// The Generation now, which a Conflicted copy may have moved on
+		// from the one at open.
+		e, err := h.fs.Cache.GetInfo(ctx, h.id)
+		if err != nil {
+			return err
+		}
+		st.Generation = e.Generation
+	}
+	var fill func(w io.Writer) error
+	if !empty && !created {
+		c, err := h.fs.extents.Get(ctx, h.id)
+		if err != nil {
+			return err
+		}
+		st.Generation = c.Generation
+		src := data.NewFile(h.fs.chunks, c)
+		fill = func(w io.Writer) error {
+			_, err := io.Copy(w, io.NewSectionReader(readerAt{ctx, src}, 0, c.Size))
+			return err // Fill wraps it
+		}
+	}
+	return h.copy.Fill(st, fill)
+}
+
+// Flush implements vfs.File: it commits the Working copy if it's dirty
+// (ADR 0009).
+func (h *handle) Flush(ctx context.Context) error {
+	err := h.fs.commit(ctx, h.copy, h.id, h.handle)
+	if errors.Is(err, errConflicted) {
+		// The changes are saved, in the Conflicted copy. Reads now see the
+		// file as the other Session left it.
+		h.mu.Lock()
+		h.content = nil
+		h.created = false
+		h.mu.Unlock()
+		return nil
+	}
+	return err
+}
+
+// Close implements vfs.File: it lets go of the Working copy and releases
+// the Handle.
+func (h *handle) Close() error {
+	h.mu.Lock()
+	closed := h.closed
+	h.closed = true
+	h.mu.Unlock()
+	if closed {
+		return nil
+	}
+	h.fs.dropWriter(h)
+	h.fs.work.Release(h.copy)
+	if h.handle == 0 {
+		return nil
+	}
+	return h.fs.release(context.Background(), h.handle)
+}
+
+// release releases a Handle.
+func (f *FS) release(ctx context.Context, handle uint64) error {
+	_, err := f.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Release{Release: &flarefsv1.Release{Handle: handle}}})
+	if err != nil {
+		return fmt.Errorf("releasing Handle %d: %w", handle, err)
+	}
+	return nil
+}
+
+// errConflicted says a Working copy's changes went to a Conflicted copy.
+var errConflicted = errors.New("committed as a Conflicted copy")
+
+// commit commits a dirty Working copy through the Handle. If another
+// Session committed the file first, the changes go to a Conflicted copy
+// beside it, the Working copy is dropped, and it returns errConflicted.
+func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64) error {
+	err := c.Commit(func(content io.ReaderAt, size int64, st work.State) (uint64, error) {
+		pieces, err := work.Chunk(io.NewSectionReader(content, 0, size))
+		if err != nil {
+			return 0, err
+		}
+		e, err := f.commitPieces(ctx, id, handle, st.Generation, content, size, pieces)
+		if code(err) == flarefsv1.Code_CODE_STALE_GENERATION {
+			if path, err := f.Path(ctx, id); err == nil {
+				st.Path = path
+			}
+			where, err := f.conflictedCopy(ctx, st, content, size, pieces)
+			if err != nil {
+				return 0, err
+			}
+			f.log.Warn("another machine changed the file first: saved this machine's changes as a Conflicted copy",
+				slog.Any("file", st.Path), slog.Any("conflicted_copy", where))
+			return 0, errConflicted
+		}
+		if err != nil {
+			return 0, err
+		}
+		return e.Generation, nil
+	})
+	if errors.Is(err, errConflicted) {
+		c.Discard()
+		// The refusal says the file has a newer Generation: drop what's
+		// cached of it now, rather than wait for the push.
+		f.Apply([]*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
+		return errConflicted
+	}
+	return err
+}
+
+// commitPieces uploads what the server lacks, and commits. A chunk that
+// went missing meanwhile is uploaded, and the Commit tried again once.
+func (f *FS) commitPieces(ctx context.Context, id, handle, base uint64, content io.ReaderAt, size int64, pieces []work.Piece) (vfs.Entry, error) {
+	if err := f.uploadMissing(ctx, content, pieces); err != nil {
+		return vfs.Entry{}, err
+	}
+	e, err := f.commitCall(ctx, id, handle, base, size, pieces)
+	if code(err) == flarefsv1.Code_CODE_MISSING_CHUNK {
+		if err := f.uploadMissing(ctx, content, pieces); err != nil {
+			return vfs.Entry{}, err
+		}
+		e, err = f.commitCall(ctx, id, handle, base, size, pieces)
+	}
+	return e, err
+}
+
+// commitCall makes the Commit, and records the new content.
+func (f *FS) commitCall(ctx context.Context, id, handle, base uint64, size int64, pieces []work.Piece) (vfs.Entry, error) {
+	extents := make([]*flarefsv1.Extent, len(pieces))
+	for i, p := range pieces {
+		extents[i] = &flarefsv1.Extent{Sha256: p.Hash[:], Length: p.Length}
+	}
+	reply, err := f.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Commit{Commit: &flarefsv1.Commit{
+		Id: id, Handle: handle, BaseGeneration: base, Size: uint64(size), Extents: extents,
+	}}})
+	if err != nil {
+		return vfs.Entry{}, fmt.Errorf("committing %d: %w", id, err)
+	}
+	r := reply.GetCommit()
+	if r == nil {
+		return vfs.Entry{}, errors.New("the server answered Commit with something else")
+	}
+	e := meta.EntryOf(r)
+	f.Updated(e)
+	content := data.Content{Generation: e.Generation, Size: size, Extents: make([]data.Extent, len(pieces))}
+	for i, p := range pieces {
+		content.Extents[i] = data.Extent{Hash: p.Hash, Offset: p.Offset, Length: p.Length}
+	}
+	f.extents.Put(id, content)
+	return e, nil
+}
+
+// uploadMissing asks which chunks the Volume lacks, and uploads them, up to
+// data.MaxTransfers at once. Each one uploaded goes into the chunk cache
+// too, so reading it back needs no download.
+func (f *FS) uploadMissing(ctx context.Context, content io.ReaderAt, pieces []work.Piece) error {
+	byHash := make(map[[32]byte]work.Piece, len(pieces))
+	hashes := make([][]byte, 0, len(pieces))
+	for _, p := range pieces {
+		if _, ok := byHash[p.Hash]; !ok {
+			byHash[p.Hash] = p
+			hashes = append(hashes, p.Hash[:])
+		}
+	}
+	if len(hashes) == 0 {
+		return nil
+	}
+	reply, err := f.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_MissingChunks{MissingChunks: &flarefsv1.MissingChunks{Hashes: hashes}}})
+	if err != nil {
+		return fmt.Errorf("asking which chunks are missing: %w", err)
+	}
+	missing := reply.GetMissingChunks().GetMissing()
+
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	slots := make(chan struct{}, data.MaxTransfers)
+	var wg sync.WaitGroup
+	for _, m := range missing {
+		var h [32]byte
+		if copy(h[:], m) != 32 {
+			return errors.New("the server listed a missing chunk with a bad hash")
+		}
+		p, ok := byHash[h]
+		if !ok {
+			return fmt.Errorf("the server listed chunk %x, which wasn't asked about", h)
+		}
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			b := make([]byte, p.Length)
+			if _, err := content.ReadAt(b, p.Offset); err != nil {
+				cancel(fmt.Errorf("reading a chunk to upload: %w", err))
+				return
+			}
+			if err := f.upload.Upload(ctx, p.Hash, b); err != nil {
+				cancel(err)
+				return
+			}
+			if err := f.chunks.Put(p.Hash, b); err != nil {
+				f.log.Debug("caching an uploaded chunk", slog.Any("err", err))
+			}
+		})
+	}
+	wg.Wait()
+	if err := context.Cause(ctx); err != nil {
+		return err
+	}
+	return nil
+}
+
+// conflictedCopy commits content as a Conflicted copy of the file at
+// st.Path, in the same folder, or at the root if that has gone. It returns
+// the Conflicted copy's path.
+func (f *FS) conflictedCopy(ctx context.Context, st work.State, content io.ReaderAt, size int64, pieces []work.Piece) ([]string, error) {
+	var folder []string
+	name := fmt.Sprintf("file %d", st.ID)
+	if n := len(st.Path); n > 0 {
+		folder, name = st.Path[:n-1], st.Path[n-1]
+	}
+	cname := work.ConflictName(name, f.machine, f.now())
+	// A new slice: folder shares st.Path's array.
+	where := append(append([]string{}, folder...), cname)
+	r, err := f.open(ctx, &flarefsv1.Open{
+		Path:        where,
+		Disposition: flarefsv1.Disposition_DISPOSITION_CREATE,
+		Want:        flarefsv1.Want_WANT_FILE,
+		Access:      &flarefsv1.Access{Write: true},
+	})
+	if c := code(err); len(folder) > 0 && (c == flarefsv1.Code_CODE_PATH_NOT_FOUND || c == flarefsv1.Code_CODE_NOT_FOUND) {
+		where = []string{cname}
+		r, err = f.open(ctx, &flarefsv1.Open{
+			Path:        where,
+			Disposition: flarefsv1.Disposition_DISPOSITION_CREATE,
+			Want:        flarefsv1.Want_WANT_FILE,
+			Access:      &flarefsv1.Access{Write: true},
+		})
+	}
+	if err != nil {
+		return nil, fmt.Errorf("creating Conflicted copy %q: %w", cname, err)
+	}
+	e := meta.EntryOf(r.GetEntry())
+	f.Created(e)
+	_, err = f.commitPieces(ctx, e.ID, r.GetHandle(), e.Generation, content, size, pieces)
+	err = errors.Join(err, f.release(ctx, r.GetHandle()))
+	if err != nil {
+		return nil, fmt.Errorf("committing Conflicted copy %q: %w", cname, err)
+	}
+	return where, nil
+}
+
+// Recover commits the Working copies a crash left with changes, each as a
+// Conflicted copy beside its file: their Handles are gone, so they can't be
+// committed to the file itself. It removes them locally once that's done,
+// and removes those with nothing to commit. A failure is logged, and the
+// copy kept for the next start.
+func (f *FS) Recover(ctx context.Context) error {
+	leftovers, err := f.work.Leftovers()
+	if err != nil {
+		return err
+	}
+	for _, st := range leftovers {
+		if !st.Dirty {
+			f.work.RemoveLeftover(st.ID)
+			continue
+		}
+		if err := f.recover(ctx, st); err != nil {
+			f.log.Error("can't recover changes left by a crash; will try again at the next start",
+				slog.Any("file", st.Path), slog.Any("err", err))
+			continue
+		}
+		f.work.RemoveLeftover(st.ID)
+	}
+	return nil
+}
+
+func (f *FS) recover(ctx context.Context, st work.State) error {
+	content, err := f.work.OpenLeftover(st.ID)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = content.Close() }()
+	fi, err := content.Stat()
+	if err != nil {
+		return fmt.Errorf("checking a leftover Working copy: %w", err)
+	}
+	pieces, err := work.Chunk(io.NewSectionReader(content, 0, fi.Size()))
+	if err != nil {
+		return err
+	}
+	where, err := f.conflictedCopy(ctx, st, content, fi.Size(), pieces)
+	if err != nil {
+		return err
+	}
+	f.log.Warn("the client stopped before committing these changes: saved them as a Conflicted copy",
+		slog.Any("file", st.Path), slog.Any("conflicted_copy", where))
+	return nil
+}
+
+// code returns err's refusal code, or CODE_UNSPECIFIED.
+func code(err error) flarefsv1.Code {
+	var r *session.RefusalError
+	if errors.As(err, &r) {
+		return r.Code
+	}
+	return flarefsv1.Code_CODE_UNSPECIFIED
+}
+
+// readerAt adapts a data.File to io.ReaderAt with a fixed context.
+type readerAt struct {
+	ctx context.Context
+	f   *data.File
+}
+
+func (r readerAt) ReadAt(p []byte, off int64) (int, error) { return r.f.ReadAt(r.ctx, p, off) }

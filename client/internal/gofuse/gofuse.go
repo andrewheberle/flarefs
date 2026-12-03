@@ -333,6 +333,10 @@ func (r *rawFS) status(op string, err error) fuse.Status {
 	if errors.Is(err, context.Canceled) {
 		return fuse.EINTR
 	}
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		return fuse.Status(errno)
+	}
 	st := fserr.Of(err)
 	if st.Errno == syscall.EIO {
 		r.opts.Logger.Warn(op+" failed", slog.Any("err", err))
