@@ -1,0 +1,166 @@
+package meta
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+
+	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/names"
+	"github.com/andrewheberle/flarefs/client/internal/vfs"
+)
+
+// EntryOf converts an entry from a reply.
+func EntryOf(e *flarefsv1.Entry) vfs.Entry { return toEntry(e) }
+
+// Path returns the names from the root down to the file or folder, as Open
+// takes them. A name a push left unknown is found by listing its folder
+// again.
+func (c *Cache) Path(ctx context.Context, id uint64) ([]string, error) {
+	// Each pass fills in at least one unknown name, or fails.
+	for range 64 {
+		path, missing, err := c.pathCached(id)
+		if err != nil {
+			return nil, err
+		}
+		if missing == 0 {
+			return path, nil
+		}
+		if _, err := c.readDir(ctx, missing); err != nil {
+			return nil, err
+		}
+	}
+	return nil, fmt.Errorf("finding the path of %d: names keep changing", id)
+}
+
+// pathCached builds the path from the cache. If a name on it is unknown,
+// it returns the folder whose listing would give it.
+func (c *Cache) pathCached(id uint64) (path []string, missing uint64, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for cur := id; cur != vfs.RootID; {
+		n := c.nodes[cur]
+		if n == nil || n.parent == 0 {
+			return nil, 0, notExist(fmt.Sprintf("ID %d", id))
+		}
+		if n.name == "" {
+			if _, listed := c.dirs[n.parent]; listed {
+				// Listed, and not in it: it's gone from there.
+				return nil, 0, notExist(fmt.Sprintf("ID %d", id))
+			}
+			return nil, n.parent, nil
+		}
+		path = append(path, n.name)
+		cur = n.parent
+		if len(path) > 4096 {
+			return nil, 0, fmt.Errorf("the path of %d loops", id)
+		}
+	}
+	slices.Reverse(path)
+	return path, 0, nil
+}
+
+// Created records an entry this Session created, or found by opening a
+// path, from the server's reply. Other Sessions are told by a push; this
+// one isn't, so the cache updates itself.
+func (c *Cache) Created(e vfs.Entry) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.epoch++
+	c.place(e)
+}
+
+// Updated records new attributes for an entry from the server's reply.
+func (c *Cache) Updated(e vfs.Entry) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.epoch++
+	if n := c.nodes[e.ID]; n != nil && n.name != "" && n.parent == e.Parent {
+		n.entry = &e
+		return
+	}
+	c.place(e)
+}
+
+// Removed records that this Session removed a name.
+func (c *Cache) Removed(parent uint64, name string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.epoch++
+	c.unplace(parent, name)
+}
+
+// Moved records that this Session renamed an entry, as the server's reply
+// describes it, replacing whatever had the new name.
+func (c *Cache) Moved(from uint64, fromName string, e vfs.Entry) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.epoch++
+	c.unplace(from, fromName)
+	c.unplace(e.Parent, e.Name)
+	c.place(e)
+}
+
+// place puts e under its name in its folder. c.mu is held.
+func (c *Cache) place(e vfs.Entry) {
+	if old := c.nodes[e.ID]; old != nil && old.name != "" && (old.parent != e.Parent || old.name != e.Name) {
+		c.unplace(old.parent, old.name)
+	}
+	c.nodes[e.ID] = &node{entry: &e, parent: e.Parent, name: e.Name}
+	l := c.dirs[e.Parent]
+	if l == nil {
+		return
+	}
+	key := names.Key(e.Name)
+	if prev, ok := l.byKey[key]; ok && prev != e.ID {
+		c.dropFrom(l, prev)
+	}
+	if _, ok := l.byKey[key]; ok {
+		return
+	}
+	l.byKey[key] = e.ID
+	// Keep the server's order: by name key, compared byte by byte.
+	i, _ := slices.BinarySearchFunc(l.order, key, func(id uint64, k string) int {
+		return strings.Compare(names.Key(c.nodes[id].name), k)
+	})
+	l.order = slices.Insert(l.order, i, e.ID)
+}
+
+// unplace removes the name from its folder. c.mu is held.
+func (c *Cache) unplace(parent uint64, name string) {
+	key := names.Key(name)
+	if l := c.dirs[parent]; l != nil {
+		if id, ok := l.byKey[key]; ok {
+			c.dropFrom(l, id)
+			return
+		}
+	}
+	// Not listed: find the node by its place.
+	for id, n := range c.nodes {
+		if n.parent == parent && n.name != "" && names.Key(n.name) == key {
+			c.forget(id)
+			return
+		}
+	}
+}
+
+// dropFrom removes id from the listing l, and forgets where it was.
+// c.mu is held.
+func (c *Cache) dropFrom(l *listing, id uint64) {
+	if n := c.nodes[id]; n != nil {
+		delete(l.byKey, names.Key(n.name))
+	}
+	l.order = slices.DeleteFunc(l.order, func(x uint64) bool { return x == id })
+	c.forget(id)
+}
+
+// forget marks a node as having no name and no valid attributes. A file
+// open elsewhere in this Session can still be read by its ID. c.mu is held.
+func (c *Cache) forget(id uint64) {
+	if n := c.nodes[id]; n != nil {
+		n.entry = nil
+		n.name = ""
+	}
+	delete(c.dirs, id)
+}

@@ -21,8 +21,8 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
 )
 
-// fakeFS is a fixed tree, counting lookups so tests can see the kernel's
-// caching and invalidation.
+// fakeFS is a tree in memory. It counts lookups, so tests can see the
+// kernel's caching and invalidation, and logs the changes made to it.
 type fakeFS struct {
 	mu       sync.Mutex
 	entries  map[uint64]vfs.Entry
@@ -30,11 +30,14 @@ type fakeFS struct {
 	lookups  map[string]int
 	opens    int
 	open     int
+	nextID   uint64
+	log      []string
 }
 
 func newFakeFS() *fakeFS {
 	t0 := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 	return &fakeFS{
+		nextID:   100,
 		lookups:  map[string]int{},
 		contents: map[uint64][]byte{3: bytes.Repeat([]byte("0123456789"), 124)[:1234]},
 		entries: map[uint64]vfs.Entry{
@@ -238,18 +241,6 @@ func TestMount(t *testing.T) {
 			got, err := os.ReadFile(filepath.Join(dir, "Docs", "readonly.txt"))
 			if err != nil || len(got) != 0 {
 				t.Errorf("got %q, %v", got, err)
-			}
-		}},
-		{"read-only mount", func(t *testing.T) {
-			err := os.WriteFile(filepath.Join(dir, "new.txt"), []byte("x"), 0o644)
-			if !errors.Is(err, syscall.EROFS) {
-				t.Errorf("err = %v, want EROFS", err)
-			}
-		}},
-		{"opening for writing", func(t *testing.T) {
-			_, err := os.OpenFile(filepath.Join(dir, "Report.docx"), os.O_WRONLY, 0)
-			if !errors.Is(err, syscall.EROFS) {
-				t.Errorf("err = %v, want EROFS", err)
 			}
 		}},
 	}

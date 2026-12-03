@@ -1,7 +1,8 @@
 // Package vfs is the platform-neutral file system the adapters call: go-fuse
 // on Linux and WinFsp on Windows (design review §4.5). It's modelled on
 // Windows semantics, which POSIX maps onto. This first part covers what a
-// read-only mount needs; Handles and changes come later.
+// read-only mount needs, opens and changes to the namespace; writing
+// content comes later.
 package vfs
 
 import (
@@ -54,6 +55,40 @@ type FileSystem interface {
 	// The File keeps reading that content, whatever happens to the file
 	// after it's opened.
 	OpenRead(ctx context.Context, id uint64) (File, error)
+	// OpenWrite opens the file with the ID for writing, and for reading too
+	// if read is set. It registers a Handle, which Close releases.
+	OpenWrite(ctx context.Context, id uint64, read bool) (File, error)
+	// Create creates a file named name in parent and opens it, or with
+	// exclusive unset opens the file already there; the Entry says which.
+	// The File is opened as OpenWrite opens one.
+	Create(ctx context.Context, parent uint64, name string, opts CreateOptions) (Entry, File, error)
+	// Mkdir creates a folder.
+	Mkdir(ctx context.Context, parent uint64, name string) (Entry, error)
+	// Unlink removes the name at once (a POSIX delete, ADR 0007): a file,
+	// or with folder set an empty folder.
+	Unlink(ctx context.Context, parent uint64, name string, folder bool) error
+	// Rename moves a name (a POSIX rename, ADR 0007), replacing a file, or
+	// an empty folder, that has the new name.
+	Rename(ctx context.Context, parent uint64, name string, newParent uint64, newName string) (Entry, error)
+	// SetInfo changes attributes and times. Unset fields don't change.
+	SetInfo(ctx context.Context, id uint64, info Info) (Entry, error)
+}
+
+// CreateOptions say how Create creates a file.
+type CreateOptions struct {
+	// Exclusive refuses a name that exists.
+	Exclusive bool
+	// Read opens the file for reading as well as writing.
+	Read bool
+	// Attributes are the new file's Windows attributes.
+	Attributes uint32
+}
+
+// Info is a change to a file's or folder's attributes or times.
+type Info struct {
+	Attributes *uint32
+	Written    *time.Time
+	Changed    *time.Time
 }
 
 // File is a file opened for reading.
