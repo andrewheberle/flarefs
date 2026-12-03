@@ -3,14 +3,17 @@ import { DurableObject } from "cloudflare:workers";
 import {
   ClientMessageSchema,
   Code,
+  EntrySchema,
   ReplySchema,
   ServerMessageSchema,
   type ClientMessage,
+  type Entry as EntryMessage,
   type Hello,
   type Reply,
 } from "../gen/flarefs/v1/flarefs_pb";
 import { MIGRATIONS, migrate } from "./schema";
 import { closeSession, closeSessionsExcept, isValidMachine, openSession } from "./sessions";
+import { Refusal, lookup, open, readDir, setInfo, type Entry } from "./volume";
 
 /** The only protocol version this server speaks. */
 export const PROTOCOL_VERSION = 1;
@@ -110,15 +113,70 @@ export class VolumeObject extends DurableObject<Env> {
       // Only fetch() accepts WebSockets, and it always attaches one.
       throw new Error("a WebSocket without an attachment");
     }
-    switch (call.call.case) {
-      case "hello":
-        return this.hello(ws, call.id, call.call.value, attachment);
-      case undefined:
-        return refusal(call.id, Code.BAD_MESSAGE, "the message carries no call");
-      default: {
-        const unhandled: never = call.call;
-        return refusal(call.id, Code.UNIMPLEMENTED, `unhandled call ${String(unhandled)}`);
+    const c = call.call;
+    if (c.case === "hello") {
+      return this.hello(ws, call.id, c.value, attachment);
+    }
+    if (c.case === undefined) {
+      return refusal(call.id, Code.BAD_MESSAGE, "the message carries no call");
+    }
+    if (attachment.session === null) {
+      return refusal(call.id, Code.NO_SESSION, "the Session's first call must be Hello");
+    }
+    const { id } = call;
+    const { sql } = this.ctx.storage;
+    const now = BigInt(Date.now()) * 1_000_000n;
+    try {
+      // Each call is one transaction, so a refusal part-way leaves nothing behind.
+      return this.ctx.storage.transactionSync((): Reply => {
+        switch (c.case) {
+          case "lookup": {
+            const result = lookup(sql, c.value.path);
+            return create(ReplySchema, {
+              id,
+              result: {
+                case: "lookup",
+                value: { entry: toMessage(result.entry), folders: result.folders.map(BigInt) },
+              },
+            });
+          }
+          case "readDir": {
+            const entries = readDir(sql, toId(c.value.folder));
+            return create(ReplySchema, {
+              id,
+              result: { case: "readDir", value: { entries: entries.map(toMessage) } },
+            });
+          }
+          case "open": {
+            const result = open(sql, c.value, now);
+            return create(ReplySchema, {
+              id,
+              result: {
+                case: "open",
+                value: { entry: toMessage(result.entry), created: result.created },
+              },
+            });
+          }
+          case "setInfo": {
+            const { attributes, createdNs, writtenNs, changedNs } = c.value;
+            const entry = setInfo(
+              sql,
+              { id: toId(c.value.id), attributes, createdNs, writtenNs, changedNs },
+              now,
+            );
+            return create(ReplySchema, { id, result: { case: "setInfo", value: toMessage(entry) } });
+          }
+          default: {
+            const unhandled: never = c;
+            return refusal(id, Code.UNIMPLEMENTED, `unhandled call ${String(unhandled)}`);
+          }
+        }
+      });
+    } catch (err) {
+      if (err instanceof Refusal) {
+        return refusal(id, err.code, err.message);
       }
+      throw err;
     }
   }
 
@@ -166,6 +224,32 @@ function readAttachment(ws: WebSocket): Attachment | null {
     return null;
   }
   return { principal, volumeLabel, session };
+}
+
+/**
+ * Converts an ID from the wire. One beyond what a number holds safely can't
+ * name anything, since IDs count up from 1.
+ */
+function toId(id: bigint): number {
+  if (id > BigInt(Number.MAX_SAFE_INTEGER)) {
+    throw new Refusal(Code.NOT_FOUND, `no file or folder has ID ${id.toString()}`);
+  }
+  return Number(id);
+}
+
+function toMessage(entry: Entry): EntryMessage {
+  return create(EntrySchema, {
+    id: BigInt(entry.id),
+    parent: BigInt(entry.parent),
+    name: entry.name,
+    kind: entry.kind,
+    size: BigInt(entry.size),
+    generation: BigInt(entry.generation),
+    attributes: entry.attributes,
+    createdNs: entry.createdNs,
+    writtenNs: entry.writtenNs,
+    changedNs: entry.changedNs,
+  });
 }
 
 function refusal(id: bigint, code: Code, detail: string): Reply {

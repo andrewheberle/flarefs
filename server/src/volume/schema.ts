@@ -18,6 +18,46 @@ export const MIGRATIONS: readonly Migration[] = [
       grace_until INTEGER
     ) WITHOUT ROWID`);
   },
+
+  // 2: The namespace (design review §4.2, ADR 0002, ADR 0011), and the root
+  // folder, whose ID is 1. AUTOINCREMENT, so IDs are never reused. Times are
+  // nanoseconds since the Unix epoch, so they're written and read as text:
+  // the SQL API can't pass 64-bit integers exactly.
+  (sql: SqlStorage): void => {
+    sql.exec(`CREATE TABLE inodes (
+      ino        INTEGER PRIMARY KEY AUTOINCREMENT,
+      type       INTEGER NOT NULL,             -- 1 file, 2 folder
+      size       INTEGER NOT NULL DEFAULT 0,
+      generation INTEGER NOT NULL DEFAULT 0,
+      btime_ns   INTEGER NOT NULL,             -- created
+      mtime_ns   INTEGER NOT NULL,             -- written
+      ctime_ns   INTEGER NOT NULL,             -- changed
+      win_attrs  INTEGER NOT NULL DEFAULT 0
+    )`);
+    sql.exec(`CREATE TABLE dirents (
+      parent   INTEGER NOT NULL,
+      name_key TEXT    NOT NULL,
+      name     TEXT    NOT NULL,
+      ino      INTEGER NOT NULL,
+      PRIMARY KEY (parent, name_key)
+    ) WITHOUT ROWID`);
+    sql.exec("CREATE INDEX dirents_by_ino ON dirents (ino)");
+    sql.exec(`CREATE TABLE changes (
+      seq    INTEGER PRIMARY KEY AUTOINCREMENT,
+      ino    INTEGER NOT NULL,
+      parent INTEGER,
+      kind   INTEGER NOT NULL,
+      at_ns  INTEGER NOT NULL
+    )`);
+    const now = (BigInt(Date.now()) * 1_000_000n).toString();
+    sql.exec(
+      `INSERT INTO inodes (ino, type, btime_ns, mtime_ns, ctime_ns)
+       VALUES (1, 2, CAST(? AS INTEGER), CAST(? AS INTEGER), CAST(? AS INTEGER))`,
+      now,
+      now,
+      now,
+    );
+  },
 ];
 
 /**

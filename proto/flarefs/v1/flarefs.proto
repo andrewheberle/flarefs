@@ -13,6 +13,10 @@ message ClientMessage {
 
   oneof call {
     Hello hello = 2;
+    Lookup lookup = 3;
+    ReadDir read_dir = 4;
+    Open open = 5;
+    SetInfo set_info = 6;
   }
 }
 
@@ -31,6 +35,10 @@ message Reply {
   oneof result {
     Error error = 2;
     HelloResult hello = 3;
+    LookupResult lookup = 4;
+    ReadDirResult read_dir = 5;
+    OpenResult open = 6;
+    Entry set_info = 7;
   }
 }
 
@@ -57,6 +65,18 @@ enum Code {
   CODE_SESSION_EXISTS = 5;
   // A field's value is out of range, such as an empty or overlong name.
   CODE_INVALID_ARGUMENT = 6;
+  // A name Windows can't use (ADR 0011).
+  CODE_INVALID_NAME = 7;
+  // The last name of a path doesn't exist, or no file or folder has the ID.
+  CODE_NOT_FOUND = 8;
+  // A folder on the path doesn't exist, or is a file.
+  CODE_PATH_NOT_FOUND = 9;
+  // Open asked to create a name that already exists.
+  CODE_EXISTS = 10;
+  // The call needs a file, and found a folder.
+  CODE_IS_A_FOLDER = 11;
+  // The call needs a folder, and found a file.
+  CODE_NOT_A_FOLDER = 12;
 }
 
 // The first call of a Session. Every other call is refused until it succeeds.
@@ -73,4 +93,112 @@ message HelloResult {
   string session = 1;
   // The Volume's label, for example for the Windows volume label.
   string volume_label = 2;
+}
+
+// A file or folder, as Lookup, ReadDir and Open return it.
+message Entry {
+  // Stable for the file's life, and never reused (ADR 0002). The root is 1.
+  uint64 id = 1;
+  // The folder holding it; 0 for the root.
+  uint64 parent = 2;
+  // As typed when it was created or last renamed; empty for the root.
+  string name = 3;
+  Kind kind = 4;
+  // In bytes; 0 for folders.
+  uint64 size = 5;
+  // Bumped by each Commit of the file's content.
+  uint64 generation = 6;
+  // Windows attributes (FILE_ATTRIBUTE_*), without FILE_ATTRIBUTE_DIRECTORY,
+  // which kind gives.
+  uint32 attributes = 7;
+  // Nanoseconds since the Unix epoch.
+  int64 created_ns = 8;
+  int64 written_ns = 9;
+  int64 changed_ns = 10;
+}
+
+// Whether an entry is a file or a folder.
+enum Kind {
+  KIND_UNSPECIFIED = 0;
+  KIND_FILE = 1;
+  KIND_FOLDER = 2;
+}
+
+// Resolves a path from the Volume's root. The names are compared as ADR 0011
+// says, so the case of the path needn't match.
+message Lookup {
+  // One name per level below the root; empty for the root itself.
+  repeated string path = 1;
+}
+
+message LookupResult {
+  Entry entry = 1;
+  // The IDs of the folders on the path, starting with the root, so a client
+  // can cache each level.
+  repeated uint64 folders = 2;
+}
+
+// Lists a folder.
+message ReadDir {
+  uint64 folder = 1;
+}
+
+message ReadDirResult {
+  // Ordered by name, compared as ADR 0011 says.
+  repeated Entry entries = 1;
+}
+
+// Opens or creates a file or folder by path, in one transaction (ADR 0010).
+message Open {
+  // As in Lookup. The root can be opened, but not created or overwritten.
+  repeated string path = 1;
+  Disposition disposition = 2;
+  // What the caller needs it to be.
+  Want want = 3;
+  // For a create, overwrite or supersede: the new Windows attributes. Only
+  // read-only, hidden, system, archive, temporary and not-content-indexed are
+  // kept.
+  uint32 attributes = 4;
+}
+
+// What Open does when the name does or doesn't exist, as Windows defines it.
+enum Disposition {
+  DISPOSITION_UNSPECIFIED = 0;
+  // Exists: replace it. Missing: create it.
+  DISPOSITION_SUPERSEDE = 1;
+  // Exists: open it. Missing: refuse.
+  DISPOSITION_OPEN = 2;
+  // Exists: refuse. Missing: create it.
+  DISPOSITION_CREATE = 3;
+  // Exists: open it. Missing: create it.
+  DISPOSITION_OPEN_IF = 4;
+  // Exists: overwrite it. Missing: refuse.
+  DISPOSITION_OVERWRITE = 5;
+  // Exists: overwrite it. Missing: create it.
+  DISPOSITION_OVERWRITE_IF = 6;
+}
+
+// What Open's caller needs the entry to be.
+enum Want {
+  // Opens either; creates a file.
+  WANT_UNSPECIFIED = 0;
+  WANT_FILE = 1;
+  WANT_FOLDER = 2;
+}
+
+message OpenResult {
+  Entry entry = 1;
+  // Whether Open created the entry.
+  bool created = 2;
+}
+
+// Changes a file's or folder's attributes or times. Unset fields don't change.
+message SetInfo {
+  uint64 id = 1;
+  // As Open's attributes.
+  optional uint32 attributes = 2;
+  optional int64 created_ns = 3;
+  optional int64 written_ns = 4;
+  // Set to now unless given.
+  optional int64 changed_ns = 5;
 }
