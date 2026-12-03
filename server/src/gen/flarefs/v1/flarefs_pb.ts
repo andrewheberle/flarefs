@@ -502,7 +502,9 @@ export type Open = Message<"flarefs.v1.Open"> & {
   want: Want;
 
   /**
-   * For a create, overwrite or supersede: the new Windows attributes. Only
+   * For a create, overwrite or supersede: the new Windows attributes. A
+   * classic open can't write, overwrite or supersede an existing read-only
+   * file, as on NTFS, but can create one with write access. Only
    * read-only, hidden, system, archive, temporary and not-content-indexed are
    * kept.
    *
@@ -956,10 +958,11 @@ export enum Code {
   NO_HANDLE = 14,
 
   /**
-   * The call isn't allowed: the Handle it's made through lacks the access it
-   * needs, or a classic rename would replace a folder, a read-only file or a
-   * file another Session has open, or move a folder with something inside it
-   * open in another Session (ADR 0007).
+   * The call isn't allowed: a classic open asks to write, overwrite or
+   * supersede a read-only file; the Handle the call is made through lacks the
+   * access it needs; or a classic rename would replace a folder, a read-only
+   * file or a file another Session has open, or move a folder with something
+   * inside it open in another Session (ADR 0007).
    *
    * @generated from enum value: CODE_ACCESS_DENIED = 15;
    */

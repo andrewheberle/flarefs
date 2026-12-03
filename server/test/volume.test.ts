@@ -14,6 +14,7 @@ import {
   type OpenRequest,
 } from "../src/volume/volume";
 import { Refusal } from "../src/volume/refusal";
+import { ALL, DELETE, READ, WRITE } from "../src/volume/share";
 
 const NOW = 1_800_000_000_000_000_000n;
 const LATER = NOW + 1_000n;
@@ -365,5 +366,59 @@ describe("setInfo", () => {
     expect(await inVolume((sql) => codeOf(() => setInfo(sql, { id: 999 }, NOW)))).toBe(
       Code.NOT_FOUND,
     );
+  });
+});
+
+describe("Open of a read-only file", () => {
+  const READONLY = 0x1;
+
+  it.each([
+    { name: "reading", disposition: Disposition.OPEN, access: READ, posix: false, code: "none" },
+    { name: "deleting", disposition: Disposition.OPEN, access: DELETE, posix: false, code: "none" },
+    { name: "no access", disposition: Disposition.OPEN_IF, access: 0, posix: false, code: "none" },
+    { name: "writing", disposition: Disposition.OPEN, access: WRITE, posix: false, code: Code.ACCESS_DENIED },
+    { name: "writing, if it exists", disposition: Disposition.OPEN_IF, access: READ | WRITE, posix: false, code: Code.ACCESS_DENIED },
+    { name: "overwriting", disposition: Disposition.OVERWRITE, access: 0, posix: false, code: Code.ACCESS_DENIED },
+    { name: "overwriting, if it exists", disposition: Disposition.OVERWRITE_IF, access: 0, posix: false, code: Code.ACCESS_DENIED },
+    { name: "superseding", disposition: Disposition.SUPERSEDE, access: 0, posix: false, code: Code.ACCESS_DENIED },
+    { name: "writing from Linux", disposition: Disposition.OPEN, access: WRITE, posix: true, code: "none" },
+  ])("allows $name: $code", async ({ disposition, access, posix, code }) => {
+    const result = await inVolume((sql) => {
+      const f = open(sql, request(["f"], Disposition.CREATE, Want.FILE, READONLY), NOW).entry;
+      const seq = changes(sql).length;
+      const outcome = codeOf(() =>
+        open(sql, { ...request(["f"], disposition), access, share: ALL, posix }, LATER),
+      );
+      return {
+        outcome,
+        before: f,
+        after: entryById(sql, f.id),
+        changes: changes(sql).length - seq,
+        handles: sql.exec("SELECT 1 FROM handles").toArray().length,
+      };
+    });
+    expect(result.outcome).toBe(code);
+    if (code !== "none") {
+      // A refused overwrite leaves the file, its attributes and its Handles as they were.
+      expect(result).toMatchObject({ after: result.before, changes: 0, handles: 0 });
+    }
+  });
+
+  it("creates a read-only file opened for write", async () => {
+    const result = await inVolume((sql) =>
+      open(sql, { ...request(["f"], Disposition.CREATE, Want.FILE, READONLY), access: WRITE, share: ALL }, NOW),
+    );
+    expect(result).toMatchObject({ created: true, entry: { attributes: READONLY | ARCHIVE } });
+    expect(result.handle).toBeGreaterThan(0);
+  });
+
+  it("opens a read-only folder for write, since NTFS ignores the attribute on folders", async () => {
+    const result = await inVolume((sql) => {
+      open(sql, request(["d"], Disposition.CREATE, Want.FOLDER, READONLY), NOW);
+      return codeOf(() =>
+        open(sql, { ...request(["d"], Disposition.OPEN, Want.FOLDER), access: WRITE, share: ALL }, NOW),
+      );
+    });
+    expect(result).toBe("none");
   });
 });

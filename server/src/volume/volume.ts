@@ -12,7 +12,7 @@ import {
   requireHandle,
 } from "./handles";
 import { Refusal } from "./refusal";
-import { ALL, DELETE, effectiveAccess, registers } from "./share";
+import { ALL, DELETE, WRITE, effectiveAccess, registers } from "./share";
 
 /**
  * The Volume's file-system rules, over its SQLite storage. Each function is
@@ -63,7 +63,10 @@ export const SETTABLE_ATTRIBUTES = 0x1 | 0x2 | 0x4 | 0x20 | 0x100 | 0x2000;
 /** FILE_ATTRIBUTE_ARCHIVE, set on files when they're created or written, as on NTFS. */
 const ARCHIVE = 0x20;
 
-/** FILE_ATTRIBUTE_READONLY, which stops classic deletes and replacing renames, as on NTFS. */
+/**
+ * FILE_ATTRIBUTE_READONLY. As on NTFS, it stops classic opens that write,
+ * overwrite or supersede a file, classic deletes, and replacing renames.
+ */
 const READONLY = 0x1;
 
 const FILE = 1;
@@ -153,8 +156,9 @@ export interface OpenResult {
  * client Commits. A refused open changes nothing.
  *
  * @throws {@link Refusal} if the path or request is invalid, the disposition
- * and the entry's existence or kind conflict, or another Session's Handle on
- * the entry conflicts with the open.
+ * and the entry's existence or kind conflict, a classic open would write an
+ * existing read-only file, or another Session's Handle on the entry conflicts
+ * with the open.
  */
 export function open(sql: SqlStorage, request: OpenRequest, now: bigint): OpenResult {
   const { path, disposition, want } = request;
@@ -192,6 +196,16 @@ export function open(sql: SqlStorage, request: OpenRequest, now: bigint): OpenRe
     checkWant(existing, want);
     if (overwrites && existing.kind === Kind.FOLDER) {
       throw new Refusal(Code.IS_A_FOLDER, "a folder can't be overwritten or superseded");
+    }
+    // NTFS ignores the attribute on folders, and POSIX opens leave it to the
+    // client's permission check, as Linux does.
+    if (
+      !request.posix &&
+      existing.kind === Kind.FILE &&
+      (existing.attributes & READONLY) !== 0 &&
+      (overwrites || (request.access & WRITE) !== 0)
+    ) {
+      throw new Refusal(Code.ACCESS_DENIED, `"${existing.name}" is read-only`);
     }
     // Before any change, so a Sharing violation leaves the file as it was.
     if (register) {

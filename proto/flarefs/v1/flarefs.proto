@@ -93,10 +93,11 @@ enum Code {
   // The call names a Handle that this Session doesn't hold on the file, for
   // example because the Session that registered it has ended.
   CODE_NO_HANDLE = 14;
-  // The call isn't allowed: the Handle it's made through lacks the access it
-  // needs, or a classic rename would replace a folder, a read-only file or a
-  // file another Session has open, or move a folder with something inside it
-  // open in another Session (ADR 0007).
+  // The call isn't allowed: a classic open asks to write, overwrite or
+  // supersede a read-only file; the Handle the call is made through lacks the
+  // access it needs; or a classic rename would replace a folder, a read-only
+  // file or a file another Session has open, or move a folder with something
+  // inside it open in another Session (ADR 0007).
   CODE_ACCESS_DENIED = 15;
   // The file is Delete pending, so it can't be opened or renamed onto, and a
   // folder that's Delete pending can't gain entries.
@@ -189,7 +190,9 @@ message Open {
   Disposition disposition = 2;
   // What the caller needs it to be.
   Want want = 3;
-  // For a create, overwrite or supersede: the new Windows attributes. Only
+  // For a create, overwrite or supersede: the new Windows attributes. A
+  // classic open can't write, overwrite or supersede an existing read-only
+  // file, as on NTFS, but can create one with write access. Only
   // read-only, hidden, system, archive, temporary and not-content-indexed are
   // kept.
   uint32 attributes = 4;
