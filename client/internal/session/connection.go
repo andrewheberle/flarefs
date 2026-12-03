@@ -1,0 +1,162 @@
+package session
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+
+	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"google.golang.org/protobuf/proto"
+)
+
+// errNotSent is returned by connection.call when the connection had already
+// gone before the call was written, so the call can safely go on the next.
+var errNotSent = errors.New("the connection is gone")
+
+// connection is one Transport, with the calls waiting for replies on it.
+type connection struct {
+	t         Transport
+	onChanges func([]*flarefsv1.Change)
+	// onFail is called once, as the connection fails, before any call can
+	// see that it has.
+	onFail func(*connection)
+	log    *slog.Logger
+
+	mu      sync.Mutex
+	pending map[uint64]chan *flarefsv1.Reply
+	failErr error
+	// done is closed once the connection has failed.
+	done chan struct{}
+}
+
+func newConnection(t Transport, onChanges func([]*flarefsv1.Change), onFail func(*connection), log *slog.Logger) *connection {
+	c := &connection{
+		t:         t,
+		onChanges: onChanges,
+		onFail:    onFail,
+		log:       log,
+		pending:   make(map[uint64]chan *flarefsv1.Reply),
+		done:      make(chan struct{}),
+	}
+	go c.read()
+	return c
+}
+
+// call sends msg, whose id is set, and waits for its reply.
+func (c *connection) call(ctx context.Context, msg *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+	b, err := proto.Marshal(msg)
+	if err != nil {
+		return nil, fmt.Errorf("encoding the call: %w", err)
+	}
+	ch := make(chan *flarefsv1.Reply, 1)
+	c.mu.Lock()
+	if c.failErr != nil {
+		c.mu.Unlock()
+		return nil, errNotSent
+	}
+	c.pending[msg.GetId()] = ch
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		delete(c.pending, msg.GetId())
+		c.mu.Unlock()
+	}()
+
+	if err := c.t.Write(ctx, b); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		c.fail(fmt.Errorf("writing: %w", err))
+		// A WebSocket message whose write failed never arrives whole, and
+		// the server acts only on whole messages, so the call can go on the
+		// next connection.
+		return nil, errNotSent
+	}
+	select {
+	case reply := <-ch:
+		return reply, nil
+	case <-c.done:
+		// A reply that raced with the failure still counts.
+		select {
+		case reply := <-ch:
+			return reply, nil
+		default:
+		}
+		return nil, ErrConnectionLost
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// read delivers replies and pushes until the Transport fails.
+func (c *connection) read() {
+	for {
+		b, err := c.t.Read(context.Background())
+		if err != nil {
+			c.fail(fmt.Errorf("reading: %w", err))
+			return
+		}
+		var msg flarefsv1.ServerMessage
+		if err := proto.Unmarshal(b, &msg); err != nil {
+			c.fail(fmt.Errorf("decoding a server message: %w", err))
+			return
+		}
+		switch kind := msg.GetKind().(type) {
+		case *flarefsv1.ServerMessage_Reply:
+			c.deliver(kind.Reply)
+		case *flarefsv1.ServerMessage_Changes:
+			if c.onChanges != nil {
+				c.onChanges(kind.Changes.GetChanges())
+			}
+		default:
+			c.log.Warn("ignoring a server message of an unknown kind")
+		}
+	}
+}
+
+// deliver hands reply to the call waiting for it.
+func (c *connection) deliver(reply *flarefsv1.Reply) {
+	if reply.GetId() == 0 {
+		// The server couldn't decode a call. That's a bug in one end or the
+		// other, and no call can be matched to it.
+		c.log.Error("the server couldn't decode a call", slog.String("detail", reply.GetError().GetDetail()))
+		return
+	}
+	c.mu.Lock()
+	ch, ok := c.pending[reply.GetId()]
+	c.mu.Unlock()
+	if !ok {
+		return // its call gave up waiting
+	}
+	select {
+	case ch <- reply:
+	default: // a second reply with the same id: the first one counts
+	}
+}
+
+// fail closes the connection with err, the first failure's cause.
+func (c *connection) fail(err error) {
+	c.mu.Lock()
+	if c.failErr != nil {
+		c.mu.Unlock()
+		return
+	}
+	c.failErr = err
+	// Under c.mu, so a call that finds the connection gone also finds the
+	// Session marked down, rather than trying this connection again.
+	if c.onFail != nil {
+		c.onFail(c)
+	}
+	c.mu.Unlock()
+	_ = c.t.Close()
+	close(c.done)
+}
+
+// err returns why the connection failed.
+func (c *connection) err() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.failErr
+}

@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/simplecommand"
 	"github.com/bep/simplecobra"
 )
@@ -21,6 +22,8 @@ func main() {
 		getenv:       os.Getenv,
 		readFile:     os.ReadFile,
 		userCacheDir: os.UserCacheDir,
+		hostname:     os.Hostname,
+		newDialer:    webSocketDialer,
 		stderr:       os.Stderr,
 	}
 	if err := run(ctx, os.Args[1:], env); err != nil {
@@ -36,6 +39,8 @@ type environment struct {
 	getenv       func(key string) string
 	readFile     func(name string) ([]byte, error)
 	userCacheDir func() (string, error)
+	hostname     func() (string, error)
+	newDialer    func(mountConfig) session.Dialer
 	stderr       io.Writer
 }
 

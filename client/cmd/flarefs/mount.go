@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/simplecommand"
 	"github.com/bep/simplecobra"
 	"github.com/spf13/cobra"
@@ -88,8 +89,9 @@ func (c *mountCommand) Init(cd *simplecobra.Commandeer) error {
 	return nil
 }
 
-// Run validates the request. Mounting comes in later issues.
-func (c *mountCommand) Run(_ context.Context, _ *simplecobra.Commandeer, args []string) error {
+// Run validates the request and opens the Session. Mounting comes in later
+// issues.
+func (c *mountCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args []string) error {
 	cfg, err := newMountConfig(args, c.flags, c.env)
 	if err != nil {
 		return err
@@ -102,7 +104,35 @@ func (c *mountCommand) Run(_ context.Context, _ *simplecobra.Commandeer, args []
 		slog.String("cache_dir", cfg.cacheDir),
 		slog.Duration("reconnect_timeout", cfg.reconnectTimeout),
 	)
+	s, err := session.Open(ctx, session.Config{
+		Dialer:           c.env.newDialer(cfg),
+		Machine:          machineName(c.env.hostname),
+		ReconnectTimeout: cfg.reconnectTimeout,
+		Logger:           logger,
+	})
+	if err != nil {
+		return fmt.Errorf("opening a session: %w", err)
+	}
+	defer func() { _ = s.Close() }()
 	return errNotImplemented
+}
+
+// machineName is the name sent in Hello: the host name, cut to the 255
+// characters the server accepts.
+func machineName(hostname func() (string, error)) string {
+	name, err := hostname()
+	if err != nil || name == "" {
+		return "unknown"
+	}
+	if r := []rune(name); len(r) > 255 {
+		return string(r[:255])
+	}
+	return name
+}
+
+// webSocketDialer dials the Session endpoint the configuration names.
+func webSocketDialer(cfg mountConfig) session.Dialer {
+	return session.WebSocketDialer{Server: cfg.server, Volume: cfg.volume, Token: cfg.token}
 }
 
 // newMountConfig validates the mount command's arguments and flags, and

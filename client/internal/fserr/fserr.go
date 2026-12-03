@@ -1,0 +1,104 @@
+// Package fserr turns the errors of a Session's calls into what the file
+// system adapters return: an errno for go-fuse on Linux, and an NTSTATUS for
+// WinFsp on Windows. Both adapters use the one table, so they can't drift.
+package fserr
+
+import (
+	"context"
+	"errors"
+	"syscall"
+
+	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/session"
+)
+
+// NTSTATUS values, from the Windows SDK's ntstatus.h.
+const (
+	StatusSuccess                = 0x00000000
+	StatusInvalidHandle          = 0xC0000008
+	StatusInvalidParameter       = 0xC000000D
+	StatusNotImplemented         = 0xC0000002
+	StatusAccessDenied           = 0xC0000022
+	StatusObjectNameInvalid      = 0xC0000033
+	StatusObjectNameNotFound     = 0xC0000034
+	StatusObjectNameCollision    = 0xC0000035
+	StatusObjectPathNotFound     = 0xC000003A
+	StatusSharingViolation       = 0xC0000043
+	StatusDeletePending          = 0xC0000056
+	StatusFileIsADirectory       = 0xC00000BA
+	StatusNotSupported           = 0xC00000BB
+	StatusUnexpectedNetworkError = 0xC00000C4
+	StatusUnexpectedIOError      = 0xC00000E9
+	StatusCancelled              = 0xC0000120
+	StatusDirectoryNotEmpty      = 0xC0000101
+	StatusNotADirectory          = 0xC0000103
+	StatusCannotDelete           = 0xC0000121
+	StatusIOTimeout              = 0xC00000B5
+)
+
+// Status is what an adapter returns for an error.
+type Status struct {
+	Errno    syscall.Errno
+	NTStatus uint32
+}
+
+// codes maps each refusal to its Status. A test checks that every Code in
+// the proto is here.
+var codes = map[flarefsv1.Code]Status{
+	// Codes no well-behaved call gets; they point to a bug in one end.
+	flarefsv1.Code_CODE_UNSPECIFIED:    {syscall.EIO, StatusUnexpectedIOError},
+	flarefsv1.Code_CODE_BAD_MESSAGE:    {syscall.EIO, StatusUnexpectedIOError},
+	flarefsv1.Code_CODE_NO_SESSION:     {syscall.EIO, StatusUnexpectedNetworkError},
+	flarefsv1.Code_CODE_SESSION_EXISTS: {syscall.EIO, StatusUnexpectedNetworkError},
+
+	flarefsv1.Code_CODE_UNIMPLEMENTED:        {syscall.ENOSYS, StatusNotImplemented},
+	flarefsv1.Code_CODE_UNSUPPORTED_PROTOCOL: {syscall.EPROTO, StatusNotSupported},
+	flarefsv1.Code_CODE_INVALID_ARGUMENT:     {syscall.EINVAL, StatusInvalidParameter},
+	flarefsv1.Code_CODE_INVALID_NAME:         {syscall.EINVAL, StatusObjectNameInvalid},
+	flarefsv1.Code_CODE_NOT_FOUND:            {syscall.ENOENT, StatusObjectNameNotFound},
+	flarefsv1.Code_CODE_PATH_NOT_FOUND:       {syscall.ENOENT, StatusObjectPathNotFound},
+	flarefsv1.Code_CODE_EXISTS:               {syscall.EEXIST, StatusObjectNameCollision},
+	flarefsv1.Code_CODE_IS_A_FOLDER:          {syscall.EISDIR, StatusFileIsADirectory},
+	flarefsv1.Code_CODE_NOT_A_FOLDER:         {syscall.ENOTDIR, StatusNotADirectory},
+	// Office looks for exactly STATUS_SHARING_VIOLATION (design review §4.4).
+	flarefsv1.Code_CODE_SHARING_VIOLATION: {syscall.EBUSY, StatusSharingViolation},
+	// The Handle is gone, for example after a reconnect failed to register it
+	// again.
+	flarefsv1.Code_CODE_NO_HANDLE:      {syscall.EIO, StatusInvalidHandle},
+	flarefsv1.Code_CODE_ACCESS_DENIED:  {syscall.EACCES, StatusAccessDenied},
+	flarefsv1.Code_CODE_DELETE_PENDING: {syscall.ENOENT, StatusDeletePending},
+	flarefsv1.Code_CODE_NOT_EMPTY:      {syscall.ENOTEMPTY, StatusDirectoryNotEmpty},
+	flarefsv1.Code_CODE_CANNOT_DELETE:  {syscall.EACCES, StatusCannotDelete},
+	// The client handles these two itself, with a Conflicted copy and an
+	// upload, so an adapter sees them only if that fails.
+	flarefsv1.Code_CODE_STALE_GENERATION: {syscall.EIO, StatusUnexpectedIOError},
+	flarefsv1.Code_CODE_MISSING_CHUNK:    {syscall.EIO, StatusUnexpectedIOError},
+}
+
+// Of returns the Status for err: nil gives success, a refusal its code's
+// Status, a lost or ended connection STATUS_UNEXPECTED_NETWORK_ERROR and
+// EIO, and anything else EIO.
+func Of(err error) Status {
+	if err == nil {
+		return Status{0, StatusSuccess}
+	}
+	var r *session.RefusalError
+	if errors.As(err, &r) {
+		if s, ok := codes[r.Code]; ok {
+			return s
+		}
+		return Status{syscall.EIO, StatusUnexpectedIOError}
+	}
+	switch {
+	case errors.Is(err, session.ErrDisconnected),
+		errors.Is(err, session.ErrConnectionLost),
+		errors.Is(err, session.ErrRejected),
+		errors.Is(err, session.ErrClosed):
+		return Status{syscall.EIO, StatusUnexpectedNetworkError}
+	case errors.Is(err, context.Canceled):
+		return Status{syscall.EINTR, StatusCancelled}
+	case errors.Is(err, context.DeadlineExceeded):
+		return Status{syscall.ETIMEDOUT, StatusIOTimeout}
+	}
+	return Status{syscall.EIO, StatusUnexpectedIOError}
+}

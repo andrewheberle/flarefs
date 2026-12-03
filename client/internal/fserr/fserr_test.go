@@ -1,0 +1,57 @@
+package fserr
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"syscall"
+	"testing"
+
+	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/session"
+)
+
+func TestEveryCodeIsMapped(t *testing.T) {
+	for n, name := range flarefsv1.Code_name {
+		if _, ok := codes[flarefsv1.Code(n)]; !ok {
+			t.Errorf("%s has no Status: add it to codes", name)
+		}
+	}
+	for code := range codes {
+		if _, ok := flarefsv1.Code_name[int32(code)]; !ok {
+			t.Errorf("codes maps %d, which isn't in the proto", code)
+		}
+	}
+}
+
+func TestOf(t *testing.T) {
+	refusal := func(c flarefsv1.Code) error {
+		return fmt.Errorf("opening: %w", &session.RefusalError{Code: c, Detail: "x"})
+	}
+	tests := []struct {
+		name string
+		err  error
+		want Status
+	}{
+		{"nil", nil, Status{0, StatusSuccess}},
+		{"sharing violation", refusal(flarefsv1.Code_CODE_SHARING_VIOLATION), Status{syscall.EBUSY, StatusSharingViolation}},
+		{"delete pending", refusal(flarefsv1.Code_CODE_DELETE_PENDING), Status{syscall.ENOENT, StatusDeletePending}},
+		{"cannot delete", refusal(flarefsv1.Code_CODE_CANNOT_DELETE), Status{syscall.EACCES, StatusCannotDelete}},
+		{"not found", refusal(flarefsv1.Code_CODE_NOT_FOUND), Status{syscall.ENOENT, StatusObjectNameNotFound}},
+		{"unknown code", refusal(flarefsv1.Code(999)), Status{syscall.EIO, StatusUnexpectedIOError}},
+		{"disconnected", fmt.Errorf("lookup: %w", session.ErrDisconnected), Status{syscall.EIO, StatusUnexpectedNetworkError}},
+		{"connection lost", session.ErrConnectionLost, Status{syscall.EIO, StatusUnexpectedNetworkError}},
+		{"rejected", session.ErrRejected, Status{syscall.EIO, StatusUnexpectedNetworkError}},
+		{"closed", session.ErrClosed, Status{syscall.EIO, StatusUnexpectedNetworkError}},
+		{"cancelled", context.Canceled, Status{syscall.EINTR, StatusCancelled}},
+		{"timed out", context.DeadlineExceeded, Status{syscall.ETIMEDOUT, StatusIOTimeout}},
+		{"anything else", errors.New("disk full"), Status{syscall.EIO, StatusUnexpectedIOError}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := Of(tt.err); got != tt.want {
+				t.Errorf("Of(%v) = %+v, want %+v", tt.err, got, tt.want)
+			}
+		})
+	}
+}

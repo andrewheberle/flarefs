@@ -9,6 +9,7 @@ tool google.golang.org/protobuf/cmd/protoc-gen-go
 require (
 	github.com/andrewheberle/simplecommand v0.8.0
 	github.com/bep/simplecobra v0.8.0
+	github.com/coder/websocket v1.8.15
 	github.com/spf13/cobra v1.10.2
 	google.golang.org/protobuf v1.36.12
 )

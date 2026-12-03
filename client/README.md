@@ -2,7 +2,7 @@
 
 The Go client that mounts a **Volume**: go-fuse on Linux, and WinFsp's native API through go-winfsp on Windows (design review §4.5). Terms in bold are in the repo's `GLOSSARY.md`.
 
-> **Status:** a scaffold. `flarefs mount` checks its arguments and stops; mounting arrives through Phase 2's milestone 3 ([#64](https://github.com/andrewheberle/flarefs/issues/64)).
+> **Status:** a scaffold. `flarefs mount` checks its arguments, opens a **Session** with the server and stops; mounting arrives through Phase 2's milestone 3 ([#64](https://github.com/andrewheberle/flarefs/issues/64)).
 
 ## Build and run
 
