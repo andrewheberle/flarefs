@@ -1,0 +1,359 @@
+package meta
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/session"
+	"github.com/andrewheberle/flarefs/client/internal/vfs"
+)
+
+// fakeVolume answers ReadDir and Lookup of the root from a tree it holds,
+// and counts the calls.
+type fakeVolume struct {
+	mu       sync.Mutex
+	folders  map[uint64][]*flarefsv1.Entry
+	root     *flarefsv1.Entry
+	calls    int
+	block    chan struct{} // if set, each call waits for it
+	started  chan struct{} // if set, told as each call starts
+	duringFn func()        // if set, runs during each call
+}
+
+func newFakeVolume() *fakeVolume {
+	return &fakeVolume{
+		root: &flarefsv1.Entry{Id: 1, Kind: flarefsv1.Kind_KIND_FOLDER},
+		folders: map[uint64][]*flarefsv1.Entry{
+			1: {
+				{Id: 2, Parent: 1, Name: "Docs", Kind: flarefsv1.Kind_KIND_FOLDER},
+				{Id: 3, Parent: 1, Name: "Report.docx", Kind: flarefsv1.Kind_KIND_FILE, Size: 100},
+			},
+			2: {
+				{Id: 4, Parent: 2, Name: "notes.txt", Kind: flarefsv1.Kind_KIND_FILE, Size: 5},
+			},
+		},
+	}
+}
+
+func (v *fakeVolume) set(folder uint64, entries ...*flarefsv1.Entry) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.folders[folder] = entries
+}
+
+func (v *fakeVolume) callCount() int {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.calls
+}
+
+func (v *fakeVolume) Call(ctx context.Context, m *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+	v.mu.Lock()
+	v.calls++
+	block, started, during := v.block, v.started, v.duringFn
+	v.mu.Unlock()
+	if started != nil {
+		started <- struct{}{}
+	}
+	if block != nil {
+		select {
+		case <-block:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if during != nil {
+		during()
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	switch call := m.GetCall().(type) {
+	case *flarefsv1.ClientMessage_ReadDir:
+		entries, ok := v.folders[call.ReadDir.GetFolder()]
+		if !ok {
+			return nil, &session.RefusalError{Code: flarefsv1.Code_CODE_NOT_FOUND}
+		}
+		return &flarefsv1.Reply{Result: &flarefsv1.Reply_ReadDir{ReadDir: &flarefsv1.ReadDirResult{Entries: entries}}}, nil
+	case *flarefsv1.ClientMessage_Lookup:
+		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Lookup{Lookup: &flarefsv1.LookupResult{Entry: v.root}}}, nil
+	}
+	return nil, errors.New("unexpected call")
+}
+
+// recorder is an Invalidator that records what it's told.
+type recorder struct {
+	mu      sync.Mutex
+	entries []string
+	inodes  []uint64
+}
+
+func (r *recorder) InvalidateEntry(parent uint64, name string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.entries = append(r.entries, name)
+}
+
+func (r *recorder) InvalidateInode(id uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.inodes = append(r.inodes, id)
+}
+
+func change(kind flarefsv1.ChangeKind, id, parent uint64) []*flarefsv1.Change {
+	return []*flarefsv1.Change{{Id: id, Parent: parent, Kind: kind}}
+}
+
+func TestLookup(t *testing.T) {
+	tests := []struct {
+		name      string
+		parent    uint64
+		lookup    string
+		wantID    uint64
+		wantErr   error
+		wantCalls int
+	}{
+		{"found", 1, "Report.docx", 3, nil, 1},
+		{"found in another case", 1, "REPORT.DOCX", 3, nil, 1},
+		{"not found", 1, "Thumbs.db", 0, fs.ErrNotExist, 1},
+		{"in a subfolder", 2, "notes.txt", 4, nil, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := newFakeVolume()
+			c := New(v)
+			for range 3 { // the second and third come from the cache
+				e, err := c.Lookup(context.Background(), tt.parent, tt.lookup)
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("err = %v, want %v", err, tt.wantErr)
+				}
+				if e.ID != tt.wantID {
+					t.Fatalf("ID = %d, want %d", e.ID, tt.wantID)
+				}
+			}
+			if got := v.callCount(); got != tt.wantCalls {
+				t.Errorf("%d calls, want %d", got, tt.wantCalls)
+			}
+		})
+	}
+}
+
+func TestLookupAnswersSiblingsFromOneListing(t *testing.T) {
+	v := newFakeVolume()
+	c := New(v)
+	ctx := context.Background()
+	if _, err := c.Lookup(ctx, 1, "Docs"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Lookup(ctx, 1, "report.docx"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Lookup(ctx, 1, "missing"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if entries, err := c.ReadDir(ctx, 1); err != nil || len(entries) != 2 {
+		t.Fatalf("ReadDir = %v, %v", entries, err)
+	}
+	if e, err := c.GetInfo(ctx, 3); err != nil || e.Size != 100 {
+		t.Fatalf("GetInfo = %v, %v", e, err)
+	}
+	if got := v.callCount(); got != 1 {
+		t.Errorf("%d calls, want 1", got)
+	}
+}
+
+func TestGetInfo(t *testing.T) {
+	v := newFakeVolume()
+	c := New(v)
+	ctx := context.Background()
+
+	root, err := c.GetInfo(ctx, vfs.RootID)
+	if err != nil || !root.Folder || root.ID != 1 {
+		t.Fatalf("root = %v, %v", root, err)
+	}
+	if _, err := c.GetInfo(ctx, 99); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("unknown ID: err = %v", err)
+	}
+	// After a lookup, an entry's attributes are refreshed by listing its
+	// folder once they've been invalidated.
+	if _, err := c.Lookup(ctx, 1, "Report.docx"); err != nil {
+		t.Fatal(err)
+	}
+	v.set(1, &flarefsv1.Entry{Id: 3, Parent: 1, Name: "Report.docx", Size: 200})
+	c.Apply(change(flarefsv1.ChangeKind_CHANGE_KIND_CONTENT, 3, 1))
+	if e, err := c.GetInfo(ctx, 3); err != nil || e.Size != 200 {
+		t.Fatalf("GetInfo after a push = %v, %v", e, err)
+	}
+	// A file that has gone from its folder is reported as not existing.
+	v.set(1)
+	c.Apply(change(flarefsv1.ChangeKind_CHANGE_KIND_INFO, 3, 1))
+	if _, err := c.GetInfo(ctx, 3); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("GetInfo of a removed file: err = %v", err)
+	}
+}
+
+func TestApply(t *testing.T) {
+	tests := []struct {
+		name        string
+		change      []*flarefsv1.Change
+		after       func(v *fakeVolume)
+		lookup      string
+		wantFound   bool
+		wantSize    uint64
+		wantEntries []string
+		wantInodes  []uint64
+	}{
+		{
+			name:   "created: the folder's listing is fetched again",
+			change: change(flarefsv1.ChangeKind_CHANGE_KIND_CREATED, 9, 1),
+			after: func(v *fakeVolume) {
+				v.folders[1] = append(v.folders[1], &flarefsv1.Entry{Id: 9, Parent: 1, Name: "new.txt"})
+			},
+			lookup:      "new.txt",
+			wantFound:   true,
+			wantInodes:  []uint64{9, 1},
+			wantEntries: nil,
+		},
+		{
+			name:        "unlinked: the old name goes",
+			change:      change(flarefsv1.ChangeKind_CHANGE_KIND_UNLINKED, 3, 1),
+			after:       func(v *fakeVolume) { v.folders[1] = v.folders[1][:1] },
+			lookup:      "Report.docx",
+			wantFound:   false,
+			wantEntries: []string{"Report.docx"},
+			wantInodes:  []uint64{3, 1, 1},
+		},
+		{
+			name: "renamed away: the old name goes",
+			change: []*flarefsv1.Change{
+				{Id: 3, Parent: 1, Kind: flarefsv1.ChangeKind_CHANGE_KIND_RENAMED_FROM},
+				{Id: 3, Parent: 2, Kind: flarefsv1.ChangeKind_CHANGE_KIND_RENAMED_TO},
+			},
+			after: func(v *fakeVolume) {
+				v.folders[1] = v.folders[1][:1]
+				v.folders[2] = append(v.folders[2], &flarefsv1.Entry{Id: 3, Parent: 2, Name: "Final.docx"})
+			},
+			lookup:      "Report.docx",
+			wantFound:   false,
+			wantEntries: []string{"Report.docx"},
+			wantInodes:  []uint64{3, 1, 1, 3, 2},
+		},
+		{
+			name:   "content: the attributes are fetched again",
+			change: change(flarefsv1.ChangeKind_CHANGE_KIND_CONTENT, 3, 1),
+			after: func(v *fakeVolume) {
+				v.folders[1][1] = &flarefsv1.Entry{Id: 3, Parent: 1, Name: "Report.docx", Size: 300}
+			},
+			lookup:     "Report.docx",
+			wantFound:  true,
+			wantSize:   300,
+			wantInodes: []uint64{3},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := newFakeVolume()
+			c := New(v)
+			rec := &recorder{}
+			c.SetInvalidator(rec)
+			ctx := context.Background()
+			if _, err := c.Lookup(ctx, 1, "Report.docx"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.ReadDir(ctx, 2); err != nil {
+				t.Fatal(err)
+			}
+			v.mu.Lock()
+			tt.after(v)
+			v.mu.Unlock()
+			c.Apply(tt.change)
+
+			e, err := c.Lookup(ctx, 1, tt.lookup)
+			if found := err == nil; found != tt.wantFound {
+				t.Fatalf("Lookup(%q): %v, %v", tt.lookup, e, err)
+			}
+			if tt.wantSize != 0 && e.Size != tt.wantSize {
+				t.Errorf("size = %d, want %d", e.Size, tt.wantSize)
+			}
+			if !slices.Equal(rec.entries, tt.wantEntries) {
+				t.Errorf("entries invalidated = %v, want %v", rec.entries, tt.wantEntries)
+			}
+			if !slices.Equal(rec.inodes, tt.wantInodes) {
+				t.Errorf("inodes invalidated = %v, want %v", rec.inodes, tt.wantInodes)
+			}
+		})
+	}
+}
+
+func TestResetFetchesEverythingAgain(t *testing.T) {
+	v := newFakeVolume()
+	c := New(v)
+	ctx := context.Background()
+	if _, err := c.Lookup(ctx, 1, "Report.docx"); err != nil {
+		t.Fatal(err)
+	}
+	c.Reset()
+	v.set(1, &flarefsv1.Entry{Id: 3, Parent: 1, Name: "Report.docx", Size: 7})
+	if e, err := c.GetInfo(ctx, 3); err != nil || e.Size != 7 {
+		t.Fatalf("GetInfo after Reset = %v, %v", e, err)
+	}
+	if got := v.callCount(); got != 2 {
+		t.Errorf("%d calls, want 2", got)
+	}
+}
+
+func TestListingFetchedDuringAPushIsNotCached(t *testing.T) {
+	v := newFakeVolume()
+	c := New(v)
+	// The push arrives while the ReadDir is in flight, so the reply may
+	// predate the change.
+	v.duringFn = func() { c.Apply(change(flarefsv1.ChangeKind_CHANGE_KIND_CREATED, 9, 1)) }
+	if _, err := c.Lookup(context.Background(), 1, "Report.docx"); err != nil {
+		t.Fatal(err)
+	}
+	v.duringFn = nil
+	if _, err := c.Lookup(context.Background(), 1, "Report.docx"); err != nil {
+		t.Fatal(err)
+	}
+	if got := v.callCount(); got != 2 {
+		t.Errorf("%d calls, want 2: the first listing shouldn't have been cached", got)
+	}
+}
+
+func TestConcurrentLookupsShareOneListing(t *testing.T) {
+	v := newFakeVolume()
+	v.block = make(chan struct{})
+	v.started = make(chan struct{}, 10)
+	c := New(v)
+	var wg sync.WaitGroup
+	for _, name := range []string{"Docs", "Report.docx", "missing", "docs"} {
+		wg.Go(func() { _, _ = c.Lookup(context.Background(), 1, name) })
+	}
+	<-v.started
+	time.Sleep(20 * time.Millisecond) // let the others join the fetch
+	close(v.block)
+	wg.Wait()
+	if got := v.callCount(); got != 1 {
+		t.Errorf("%d calls, want 1", got)
+	}
+}
+
+func TestErrorsPassThrough(t *testing.T) {
+	v := newFakeVolume()
+	c := New(v)
+	_, err := c.ReadDir(context.Background(), 42)
+	var r *session.RefusalError
+	if !errors.As(err, &r) || r.Code != flarefsv1.Code_CODE_NOT_FOUND {
+		t.Fatalf("err = %v", err)
+	}
+	// A failed listing isn't cached.
+	v.set(42, &flarefsv1.Entry{Id: 5, Parent: 42, Name: "x"})
+	if entries, err := c.ReadDir(context.Background(), 42); err != nil || len(entries) != 1 {
+		t.Fatalf("second ReadDir = %v, %v", entries, err)
+	}
+}

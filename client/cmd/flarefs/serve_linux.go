@@ -1,0 +1,41 @@
+package main
+
+import (
+	"context"
+	"log/slog"
+	"os"
+
+	"github.com/andrewheberle/flarefs/client/internal/gofuse"
+	"github.com/andrewheberle/flarefs/client/internal/meta"
+)
+
+// serve mounts the Volume with go-fuse, and unmounts it when ctx ends.
+func serve(ctx context.Context, cfg mountConfig, fsys *meta.Cache, logger *slog.Logger) error {
+	m, err := gofuse.New(cfg.mountpoint, fsys, gofuse.Options{
+		UID:    uint32(os.Getuid()),
+		GID:    uint32(os.Getgid()),
+		FsName: "flarefs:" + cfg.volume,
+		Logger: logger,
+	})
+	if err != nil {
+		return err
+	}
+	fsys.SetInvalidator(m.Invalidator())
+	logger.Info("mounted", slog.String("mountpoint", cfg.mountpoint))
+
+	unmounted := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			if err := m.Unmount(); err != nil {
+				logger.Warn("can't unmount while files are in use: close them, or run fusermount -u",
+					slog.String("mountpoint", cfg.mountpoint), slog.Any("err", err))
+			}
+		case <-unmounted:
+		}
+	}()
+	m.Wait()
+	close(unmounted)
+	logger.Info("unmounted", slog.String("mountpoint", cfg.mountpoint))
+	return nil
+}

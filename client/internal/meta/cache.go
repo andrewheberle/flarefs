@@ -1,0 +1,368 @@
+// Package meta is the client's metadata cache: it answers lookups,
+// attributes and listings, including "not found", from what the server last
+// said, until the change feed says otherwise (design review §4.3).
+package meta
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"sync"
+	"time"
+
+	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/names"
+	"github.com/andrewheberle/flarefs/client/internal/vfs"
+)
+
+// Caller makes calls on the Session.
+type Caller interface {
+	Call(ctx context.Context, msg *flarefsv1.ClientMessage) (*flarefsv1.Reply, error)
+}
+
+// Cache implements vfs.FileSystem's reads over a Session. A folder's listing
+// is fetched whole by ReadDir on the first lookup in it, so every name in it,
+// present or not, is answered locally after that. Entries stay valid while
+// the Session is up: a push from another Session invalidates what it
+// changed, and a reconnect invalidates everything.
+type Cache struct {
+	call Caller
+
+	mu sync.Mutex
+	// epoch counts invalidations, so a reply fetched before one isn't
+	// cached after it.
+	epoch uint64
+	nodes map[uint64]*node
+	dirs  map[uint64]*listing
+	// fetches are the ReadDirs in flight, so concurrent lookups in one
+	// folder share one call.
+	fetches map[uint64]*fetch
+	inval   vfs.Invalidator
+}
+
+// node is what's known of a file or folder: always where it is, and its
+// attributes while they're valid.
+type node struct {
+	// entry is nil when its attributes are no longer valid.
+	entry *vfs.Entry
+	// parent and name place it. name is empty when it's unknown, after a
+	// rename or a delete, until the parent's listing is fetched again.
+	parent uint64
+	name   string
+}
+
+// listing is a folder's complete list of names.
+type listing struct {
+	byKey map[string]uint64
+	order []uint64
+}
+
+type fetch struct {
+	done    chan struct{}
+	entries []vfs.Entry
+	err     error
+}
+
+var _ vfs.FileSystem = (*Cache)(nil)
+
+// New returns an empty Cache that calls c.
+func New(c Caller) *Cache {
+	return &Cache{
+		call:    c,
+		nodes:   map[uint64]*node{vfs.RootID: {}},
+		dirs:    map[uint64]*listing{},
+		fetches: map[uint64]*fetch{},
+	}
+}
+
+// SetInvalidator sets who is told about invalidations, such as the kernel
+// through an adapter.
+func (c *Cache) SetInvalidator(inv vfs.Invalidator) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.inval = inv
+}
+
+// Lookup implements vfs.FileSystem.
+func (c *Cache) Lookup(ctx context.Context, parent uint64, name string) (vfs.Entry, error) {
+	key := names.Key(name)
+	if e, ok, err := c.lookupCached(parent, key, name); ok {
+		return e, err
+	}
+	entries, err := c.readDir(ctx, parent)
+	if err != nil {
+		return vfs.Entry{}, err
+	}
+	for _, e := range entries {
+		if names.Key(e.Name) == key {
+			return e, nil
+		}
+	}
+	return vfs.Entry{}, notExist(name)
+}
+
+// lookupCached answers from the cache, if it can: ok is false if it can't.
+func (c *Cache) lookupCached(parent uint64, key, name string) (vfs.Entry, bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	l := c.dirs[parent]
+	if l == nil {
+		return vfs.Entry{}, false, nil
+	}
+	id, found := l.byKey[key]
+	if !found {
+		return vfs.Entry{}, true, notExist(name)
+	}
+	if n := c.nodes[id]; n != nil && n.entry != nil {
+		return *n.entry, true, nil
+	}
+	return vfs.Entry{}, false, nil
+}
+
+// GetInfo implements vfs.FileSystem. There's no call to get one entry by
+// ID, so a file's attributes are refreshed by listing its folder, and the
+// root's by looking up the empty path.
+func (c *Cache) GetInfo(ctx context.Context, id uint64) (vfs.Entry, error) {
+	c.mu.Lock()
+	n := c.nodes[id]
+	if n != nil && n.entry != nil {
+		e := *n.entry
+		c.mu.Unlock()
+		return e, nil
+	}
+	c.mu.Unlock()
+	if n == nil {
+		return vfs.Entry{}, notExist(fmt.Sprintf("ID %d", id))
+	}
+	if id == vfs.RootID {
+		return c.fetchRoot(ctx)
+	}
+	c.mu.Lock()
+	parent := n.parent
+	c.mu.Unlock()
+	entries, err := c.readDir(ctx, parent)
+	if err != nil {
+		return vfs.Entry{}, err
+	}
+	for _, e := range entries {
+		if e.ID == id {
+			return e, nil
+		}
+	}
+	return vfs.Entry{}, notExist(fmt.Sprintf("ID %d", id))
+}
+
+// ReadDir implements vfs.FileSystem.
+func (c *Cache) ReadDir(ctx context.Context, folder uint64) ([]vfs.Entry, error) {
+	if entries, ok := c.readDirCached(folder); ok {
+		return entries, nil
+	}
+	return c.readDir(ctx, folder)
+}
+
+// readDirCached returns the folder's listing if it, and every entry in it,
+// is valid.
+func (c *Cache) readDirCached(folder uint64) ([]vfs.Entry, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	l := c.dirs[folder]
+	if l == nil {
+		return nil, false
+	}
+	entries := make([]vfs.Entry, 0, len(l.order))
+	for _, id := range l.order {
+		n := c.nodes[id]
+		if n == nil || n.entry == nil {
+			return nil, false
+		}
+		entries = append(entries, *n.entry)
+	}
+	return entries, true
+}
+
+// readDir fetches the folder's listing and caches it, sharing a fetch
+// already in flight.
+func (c *Cache) readDir(ctx context.Context, folder uint64) ([]vfs.Entry, error) {
+	c.mu.Lock()
+	f, inFlight := c.fetches[folder]
+	if !inFlight {
+		f = &fetch{done: make(chan struct{})}
+		c.fetches[folder] = f
+	}
+	epoch := c.epoch
+	c.mu.Unlock()
+
+	if inFlight {
+		select {
+		case <-f.done:
+			return f.entries, f.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+
+	// The fetch is shared, so one caller's cancellation mustn't end it for
+	// the others.
+	reply, err := c.call.Call(context.WithoutCancel(ctx), &flarefsv1.ClientMessage{
+		Call: &flarefsv1.ClientMessage_ReadDir{ReadDir: &flarefsv1.ReadDir{Folder: folder}},
+	})
+	var entries []vfs.Entry
+	if err == nil {
+		r := reply.GetReadDir()
+		if r == nil {
+			err = errors.New("the server answered ReadDir with something else")
+		} else {
+			entries = make([]vfs.Entry, 0, len(r.GetEntries()))
+			for _, e := range r.GetEntries() {
+				entries = append(entries, toEntry(e))
+			}
+		}
+	}
+
+	c.mu.Lock()
+	if err == nil && c.epoch == epoch {
+		c.storeListing(folder, entries)
+	}
+	delete(c.fetches, folder)
+	c.mu.Unlock()
+	f.entries, f.err = entries, err
+	close(f.done)
+	if err != nil {
+		return nil, fmt.Errorf("listing folder %d: %w", folder, err)
+	}
+	return entries, nil
+}
+
+// storeListing caches a folder's listing and its entries. c.mu is held.
+func (c *Cache) storeListing(folder uint64, entries []vfs.Entry) {
+	l := &listing{byKey: make(map[string]uint64, len(entries)), order: make([]uint64, 0, len(entries))}
+	for i := range entries {
+		e := entries[i]
+		l.byKey[names.Key(e.Name)] = e.ID
+		l.order = append(l.order, e.ID)
+		c.nodes[e.ID] = &node{entry: &e, parent: folder, name: e.Name}
+	}
+	c.dirs[folder] = l
+}
+
+// fetchRoot looks up the root's attributes.
+func (c *Cache) fetchRoot(ctx context.Context) (vfs.Entry, error) {
+	c.mu.Lock()
+	epoch := c.epoch
+	c.mu.Unlock()
+	reply, err := c.call.Call(ctx, &flarefsv1.ClientMessage{
+		Call: &flarefsv1.ClientMessage_Lookup{Lookup: &flarefsv1.Lookup{}},
+	})
+	if err != nil {
+		return vfs.Entry{}, fmt.Errorf("looking up the root: %w", err)
+	}
+	r := reply.GetLookup()
+	if r == nil || r.GetEntry() == nil {
+		return vfs.Entry{}, errors.New("the server answered Lookup with something else")
+	}
+	e := toEntry(r.GetEntry())
+	c.mu.Lock()
+	if c.epoch == epoch {
+		c.nodes[vfs.RootID] = &node{entry: &e}
+	}
+	c.mu.Unlock()
+	return e, nil
+}
+
+// Apply invalidates what a push from another Session changed. It doesn't
+// block, so it can run on the Session's reading goroutine.
+func (c *Cache) Apply(changes []*flarefsv1.Change) {
+	type entryRef struct {
+		parent uint64
+		name   string
+	}
+	var entries []entryRef
+	var inodes []uint64
+
+	c.mu.Lock()
+	c.epoch++
+	for _, ch := range changes {
+		id, parent := ch.GetId(), ch.GetParent()
+		inodes = append(inodes, id)
+		n := c.nodes[id]
+		if n != nil {
+			n.entry = nil
+		}
+		switch ch.GetKind() {
+		case flarefsv1.ChangeKind_CHANGE_KIND_INFO, flarefsv1.ChangeKind_CHANGE_KIND_CONTENT:
+			continue
+		case flarefsv1.ChangeKind_CHANGE_KIND_CREATED,
+			flarefsv1.ChangeKind_CHANGE_KIND_RENAMED_FROM,
+			flarefsv1.ChangeKind_CHANGE_KIND_RENAMED_TO,
+			flarefsv1.ChangeKind_CHANGE_KIND_UNLINKED:
+		default:
+			// A kind this client doesn't know: assume the worst.
+		}
+		// The name changed: drop the listings that held it, and tell the
+		// kernel to forget the old name.
+		if n != nil && n.name != "" {
+			entries = append(entries, entryRef{n.parent, n.name})
+			delete(c.dirs, n.parent)
+			inodes = append(inodes, n.parent)
+		}
+		if parent != 0 {
+			delete(c.dirs, parent)
+			inodes = append(inodes, parent)
+		}
+		if n != nil {
+			n.name = ""
+			if ch.GetKind() == flarefsv1.ChangeKind_CHANGE_KIND_RENAMED_TO && parent != 0 {
+				n.parent = parent
+			}
+		}
+		if ch.GetKind() == flarefsv1.ChangeKind_CHANGE_KIND_UNLINKED {
+			delete(c.dirs, id) // a folder that's gone has no listing
+		}
+	}
+	inv := c.inval
+	c.mu.Unlock()
+
+	if inv == nil {
+		return
+	}
+	for _, e := range entries {
+		inv.InvalidateEntry(e.parent, e.name)
+	}
+	for _, id := range inodes {
+		inv.InvalidateInode(id)
+	}
+}
+
+// Reset invalidates everything, for a reconnect: changes made while the
+// Session was down were never pushed. Where each file is stays known, so
+// its attributes can be fetched again.
+func (c *Cache) Reset() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.epoch++
+	for _, n := range c.nodes {
+		n.entry = nil
+	}
+	c.dirs = map[uint64]*listing{}
+}
+
+func notExist(name string) error {
+	return fmt.Errorf("%s: %w", name, fs.ErrNotExist)
+}
+
+func toEntry(e *flarefsv1.Entry) vfs.Entry {
+	return vfs.Entry{
+		ID:            e.GetId(),
+		Parent:        e.GetParent(),
+		Name:          e.GetName(),
+		Folder:        e.GetKind() == flarefsv1.Kind_KIND_FOLDER,
+		Size:          e.GetSize(),
+		Generation:    e.GetGeneration(),
+		Attributes:    e.GetAttributes(),
+		Created:       time.Unix(0, e.GetCreatedNs()),
+		Written:       time.Unix(0, e.GetWrittenNs()),
+		Changed:       time.Unix(0, e.GetChangedNs()),
+		DeletePending: e.GetDeletePending(),
+	}
+}

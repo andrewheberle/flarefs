@@ -9,8 +9,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 
+	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/meta"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/simplecommand"
 	"github.com/bep/simplecobra"
@@ -33,9 +36,8 @@ const defaultReconnectTimeout = 30 * time.Second
 // dashes, starting with a letter or digit (server/src/config.ts).
 var volumeID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
-// errNotImplemented is returned once the arguments are valid, until the
-// client can mount a Volume.
-var errNotImplemented = errors.New("mounting isn't implemented yet")
+// errNotImplemented is returned where the client can't mount a Volume yet.
+var errNotImplemented = errors.New("mounting isn't implemented on this platform yet")
 
 // mountCommand is `flarefs mount <server-url> <volume-id> <mountpoint>`.
 type mountCommand struct {
@@ -89,8 +91,8 @@ func (c *mountCommand) Init(cd *simplecobra.Commandeer) error {
 	return nil
 }
 
-// Run validates the request and opens the Session. Mounting comes in later
-// issues.
+// Run validates the request, opens the Session and serves the mount until
+// it's unmounted.
 func (c *mountCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args []string) error {
 	cfg, err := newMountConfig(args, c.flags, c.env)
 	if err != nil {
@@ -104,17 +106,37 @@ func (c *mountCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args 
 		slog.String("cache_dir", cfg.cacheDir),
 		slog.Duration("reconnect_timeout", cfg.reconnectTimeout),
 	)
+	// The cache and the Session need each other: the cache makes calls on
+	// the Session, and the Session hands pushes and reconnects to the cache.
+	caller := &lazyCaller{}
+	cache := meta.New(caller)
 	s, err := session.Open(ctx, session.Config{
 		Dialer:           c.env.newDialer(cfg),
 		Machine:          machineName(c.env.hostname),
 		ReconnectTimeout: cfg.reconnectTimeout,
 		Logger:           logger,
+		OnChanges:        cache.Apply,
+		OnReconnect:      cache.Reset,
 	})
 	if err != nil {
 		return fmt.Errorf("opening a session: %w", err)
 	}
 	defer func() { _ = s.Close() }()
-	return errNotImplemented
+	caller.s.Store(s)
+	return c.env.serve(ctx, cfg, cache, logger)
+}
+
+// lazyCaller makes calls on a Session set once it's open.
+type lazyCaller struct {
+	s atomic.Pointer[session.Session]
+}
+
+func (l *lazyCaller) Call(ctx context.Context, msg *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+	s := l.s.Load()
+	if s == nil {
+		return nil, errors.New("no session yet")
+	}
+	return s.Call(ctx, msg)
 }
 
 // machineName is the name sent in Hello: the host name, cut to the 255

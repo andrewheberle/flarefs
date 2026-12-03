@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"syscall"
 	"testing"
 
@@ -45,6 +46,7 @@ func TestOf(t *testing.T) {
 		{"closed", session.ErrClosed, Status{syscall.EIO, StatusUnexpectedNetworkError}},
 		{"cancelled", context.Canceled, Status{syscall.EINTR, StatusCancelled}},
 		{"timed out", context.DeadlineExceeded, Status{syscall.ETIMEDOUT, StatusIOTimeout}},
+		{"not in the cache", fmt.Errorf("x: %w", fs.ErrNotExist), Status{syscall.ENOENT, StatusObjectNameNotFound}},
 		{"anything else", errors.New("disk full"), Status{syscall.EIO, StatusUnexpectedIOError}},
 	}
 	for _, tt := range tests {
