@@ -92,6 +92,8 @@ Each server call classified by what it does (the same runs; 0 ms / 60 ms):
 
 ## Changes needed to the design review
 
+*Applied to `docs/design-review.md`, December 2026.*
+
 - **§1 and §5.5 item 1: the Share mode risk is retired.** Reading the **Share mode**, returning `STATUS_SHARING_VIOLATION` and Office's "locked for editing" dialog are now confirmed on Windows with Office, not just from the source. The biggest remaining risks are caching over WAN latency and flaky networks.
 - **§4.4 "What Office relies on", item 4:** *Notify* is Word and Excel only. PowerPoint offers only *Read-Only*.
 - **§4.4 "Can the Windows client see and enforce share modes?": yes, confirmed by S3.** Replace "confirmed from source but not yet tested on Windows".
