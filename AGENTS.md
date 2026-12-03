@@ -44,7 +44,8 @@ New behaviour needs a test. A bug fix needs a test that fails without the fix.
 ## TypeScript conventions (`server/`)
 
 - Use npm only, with one `package-lock.json`.
-- Node version: 24, for tooling only, as workerd runs the Worker. Change it only when asked.
+- Node version: 26, for tooling only, as workerd runs the Worker. Change it only when asked.
+- TypeScript: 6.0, because typescript-eslint doesn't support 7 yet. Use only options TypeScript 6 doesn't deprecate, so the move to 7 stays a drop-in; that move is a task of its own.
 - `compatibility_date` in `server/wrangler.jsonc` changes the Worker's runtime behaviour. It moves only when asked, after reading the compatibility flag changes between the old and new dates.
 - Put packages bundled into the Worker in `dependencies`, and tools (wrangler, vitest, typescript, eslint, the Workers types) in `devDependencies`. Renovate commits updates to `dependencies` as `fix(deps)`, which releases, and to `devDependencies` as `chore(deps)`, which doesn't.
 - `strict` mode is on. Fix type errors in the code; `tsconfig.json` stays as strict as it is.
@@ -55,7 +56,7 @@ New behaviour needs a test. A bug fix needs a test that fails without the fix.
 - Trust boundaries: validate data that crosses one before using it. That covers request bodies, env vars, config, storage and `JSON.parse` output. Protobuf messages decoded by generated code have a known shape, but their values still need checking (IDs, sizes, names). A validation library is a new dependency, so ask first.
 - ESLint uses a flat config (`eslint.config.ts`), with ignores in its global `ignores` entry. Disable a rule inline only with a comment giving the reason, and never project-wide to pass a check.
 - Exported functions and types get TSDoc comments. Cross-reference with `{@link Symbol}`, so references survive renames.
-- Tests: vitest on workerd through `@cloudflare/vitest-pool-workers`, with real SQLite and R2 bindings. Unit tests mock at the module boundary instead of making network calls.
+- Tests: vitest on workerd through `@cloudflare/vitest-plugin` (formerly `@cloudflare/vitest-pool-workers`), with real SQLite and R2 bindings. Unit tests mock at the module boundary instead of making network calls.
 
 ## Spikes
 

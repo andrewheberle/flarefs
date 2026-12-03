@@ -24,12 +24,24 @@ _Avoid_: Cache, buffer
 Making a file's changed content part of the **Volume**, so other **Sessions** see it the next time they open it.
 _Avoid_: Upload, sync, save (a user's save may or may not lead to a **Commit**)
 
+**Generation**:
+One committed state of a file's content. Each **Commit** creates the file's next **Generation**.
+_Avoid_: Revision, version number
+
+**Conflicted copy**:
+A new file holding a **Session**'s changes when its **Commit** would replace a **Generation** that **Session** never saw, so that neither person's work is lost.
+_Avoid_: Conflict file, duplicate
+
 **Share mode**:
 What a **Handle** allows other **Handles** on the same file to do: read, write and/or delete.
 _Avoid_: Share access, deny mode
 
 **Sharing violation**:
 The refusal of an open, rename or delete because it conflicts with another **Handle**'s access or **Share mode**.
+
+**Delete pending**:
+The state of a file deleted while **Handles** on it are still open: its name stays, new opens of it fail, and it is removed when the last of those **Handles** closes.
+_Avoid_: Soft delete
 
 **Locked**:
 What a user sees when their open meets a **Sharing violation**, such as Office's "locked for editing". A user-facing outcome, not part of the model.
