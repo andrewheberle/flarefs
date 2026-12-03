@@ -14,7 +14,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file flarefs/v1/flarefs.proto.
  */
 export const file_flarefs_v1_flarefs: GenFile = /*@__PURE__*/
-  fileDesc("ChhmbGFyZWZzL3YxL2ZsYXJlZnMucHJvdG8SCmZsYXJlZnMudjEiswMKDUNsaWVudE1lc3NhZ2USCgoCaWQYASABKAQSIgoFaGVsbG8YAiABKAsyES5mbGFyZWZzLnYxLkhlbGxvSAASJAoGbG9va3VwGAMgASgLMhIuZmxhcmVmcy52MS5Mb29rdXBIABInCghyZWFkX2RpchgEIAEoCzITLmZsYXJlZnMudjEuUmVhZERpckgAEiAKBG9wZW4YBSABKAsyEC5mbGFyZWZzLnYxLk9wZW5IABInCghzZXRfaW5mbxgGIAEoCzITLmZsYXJlZnMudjEuU2V0SW5mb0gAEiYKB3JlbGVhc2UYByABKAsyEy5mbGFyZWZzLnYxLlJlbGVhc2VIABIrCgpzZXRfZGVsZXRlGAggASgLMhUuZmxhcmVmcy52MS5TZXREZWxldGVIABIkCgZyZW5hbWUYCSABKAsyEi5mbGFyZWZzLnYxLlJlbmFtZUgAEi8KDHBvc2l4X3JlbmFtZRgKIAEoCzIXLmZsYXJlZnMudjEuUG9zaXhSZW5hbWVIABIkCgZ1bmxpbmsYCyABKAsyEi5mbGFyZWZzLnYxLlVubGlua0gAQgYKBGNhbGwiYwoNU2VydmVyTWVzc2FnZRIiCgVyZXBseRgBIAEoCzIRLmZsYXJlZnMudjEuUmVwbHlIABImCgdjaGFuZ2VzGAIgASgLMhMuZmxhcmVmcy52MS5DaGFuZ2VzSABCBgoEa2luZCIuCgdDaGFuZ2VzEiMKB2NoYW5nZXMYASADKAsyEi5mbGFyZWZzLnYxLkNoYW5nZSJXCgZDaGFuZ2USCwoDc2VxGAEgASgEEgoKAmlkGAIgASgEEg4KBnBhcmVudBgDIAEoBBIkCgRraW5kGAQgASgOMhYuZmxhcmVmcy52MS5DaGFuZ2VLaW5kIugDCgVSZXBseRIKCgJpZBgBIAEoBBIiCgVlcnJvchgCIAEoCzIRLmZsYXJlZnMudjEuRXJyb3JIABIoCgVoZWxsbxgDIAEoCzIXLmZsYXJlZnMudjEuSGVsbG9SZXN1bHRIABIqCgZsb29rdXAYBCABKAsyGC5mbGFyZWZzLnYxLkxvb2t1cFJlc3VsdEgAEi0KCHJlYWRfZGlyGAUgASgLMhkuZmxhcmVmcy52MS5SZWFkRGlyUmVzdWx0SAASJgoEb3BlbhgGIAEoCzIWLmZsYXJlZnMudjEuT3BlblJlc3VsdEgAEiUKCHNldF9pbmZvGAcgASgLMhEuZmxhcmVmcy52MS5FbnRyeUgAEiwKB3JlbGVhc2UYCCABKAsyGS5mbGFyZWZzLnYxLlJlbGVhc2VSZXN1bHRIABInCgpzZXRfZGVsZXRlGAkgASgLMhEuZmxhcmVmcy52MS5FbnRyeUgAEiMKBnJlbmFtZRgKIAEoCzIRLmZsYXJlZnMudjEuRW50cnlIABIpCgxwb3NpeF9yZW5hbWUYCyABKAsyES5mbGFyZWZzLnYxLkVudHJ5SAASKgoGdW5saW5rGAwgASgLMhguZmxhcmVmcy52MS5VbmxpbmtSZXN1bHRIAEIICgZyZXN1bHQiNwoFRXJyb3ISHgoEY29kZRgBIAEoDjIQLmZsYXJlZnMudjEuQ29kZRIOCgZkZXRhaWwYAiABKAkiMgoFSGVsbG8SGAoQcHJvdG9jb2xfdmVyc2lvbhgBIAEoDRIPCgdtYWNoaW5lGAIgASgJIjQKC0hlbGxvUmVzdWx0Eg8KB3Nlc3Npb24YASABKAkSFAoMdm9sdW1lX2xhYmVsGAIgASgJItsBCgVFbnRyeRIKCgJpZBgBIAEoBBIOCgZwYXJlbnQYAiABKAQSDAoEbmFtZRgDIAEoCRIeCgRraW5kGAQgASgOMhAuZmxhcmVmcy52MS5LaW5kEgwKBHNpemUYBSABKAQSEgoKZ2VuZXJhdGlvbhgGIAEoBBISCgphdHRyaWJ1dGVzGAcgASgNEhIKCmNyZWF0ZWRfbnMYCCABKAMSEgoKd3JpdHRlbl9ucxgJIAEoAxISCgpjaGFuZ2VkX25zGAogASgDEhYKDmRlbGV0ZV9wZW5kaW5nGAsgASgIIhYKBkxvb2t1cBIMCgRwYXRoGAEgAygJIkEKDExvb2t1cFJlc3VsdBIgCgVlbnRyeRgBIAEoCzIRLmZsYXJlZnMudjEuRW50cnkSDwoHZm9sZGVycxgCIAMoBCIZCgdSZWFkRGlyEg4KBmZvbGRlchgBIAEoBCIzCg1SZWFkRGlyUmVzdWx0EiIKB2VudHJpZXMYASADKAsyES5mbGFyZWZzLnYxLkVudHJ5IswBCgRPcGVuEgwKBHBhdGgYASADKAkSLAoLZGlzcG9zaXRpb24YAiABKA4yFy5mbGFyZWZzLnYxLkRpc3Bvc2l0aW9uEh4KBHdhbnQYAyABKA4yEC5mbGFyZWZzLnYxLldhbnQSEgoKYXR0cmlidXRlcxgEIAEoDRIiCgZhY2Nlc3MYBSABKAsyEi5mbGFyZWZzLnYxLkFjY2VzcxIhCgVzaGFyZRgGIAEoCzISLmZsYXJlZnMudjEuQWNjZXNzEg0KBXBvc2l4GAcgASgIIjUKBkFjY2VzcxIMCgRyZWFkGAEgASgIEg0KBXdyaXRlGAIgASgIEg4KBmRlbGV0ZRgDIAEoCCJPCgpPcGVuUmVzdWx0EiAKBWVudHJ5GAEgASgLMhEuZmxhcmVmcy52MS5FbnRyeRIPCgdjcmVhdGVkGAIgASgIEg4KBmhhbmRsZRgDIAEoBCIZCgdSZWxlYXNlEg4KBmhhbmRsZRgBIAEoBCIPCg1SZWxlYXNlUmVzdWx0Ij8KCVNldERlbGV0ZRIKCgJpZBgBIAEoBBIOCgZoYW5kbGUYAiABKAQSFgoOZGVsZXRlX3BlbmRpbmcYAyABKAgiQQoGUmVuYW1lEgoKAmlkGAEgASgEEg4KBmhhbmRsZRgCIAEoBBIKCgJ0bxgDIAMoCRIPCgdyZXBsYWNlGAQgASgIIk8KC1Bvc2l4UmVuYW1lEg4KBmZvbGRlchgBIAEoBBIMCgRuYW1lGAIgASgJEhEKCXRvX2ZvbGRlchgDIAEoBBIPCgd0b19uYW1lGAQgASgJIjkKBlVubGluaxIOCgZmb2xkZXIYASABKAQSDAoEbmFtZRgCIAEoCRIRCglpc19mb2xkZXIYAyABKAgiDgoMVW5saW5rUmVzdWx0IrUBCgdTZXRJbmZvEgoKAmlkGAEgASgEEhcKCmF0dHJpYnV0ZXMYAiABKA1IAIgBARIXCgpjcmVhdGVkX25zGAMgASgDSAGIAQESFwoKd3JpdHRlbl9ucxgEIAEoA0gCiAEBEhcKCmNoYW5nZWRfbnMYBSABKANIA4gBAUINCgtfYXR0cmlidXRlc0INCgtfY3JlYXRlZF9uc0INCgtfd3JpdHRlbl9uc0INCgtfY2hhbmdlZF9ucyqsAQoKQ2hhbmdlS2luZBIbChdDSEFOR0VfS0lORF9VTlNQRUNJRklFRBAAEhcKE0NIQU5HRV9LSU5EX0NSRUFURUQQARIUChBDSEFOR0VfS0lORF9JTkZPEAISHAoYQ0hBTkdFX0tJTkRfUkVOQU1FRF9GUk9NEAMSGgoWQ0hBTkdFX0tJTkRfUkVOQU1FRF9UTxAEEhgKFENIQU5HRV9LSU5EX1VOTElOS0VEEAUqwQMKBENvZGUSFAoQQ09ERV9VTlNQRUNJRklFRBAAEhQKEENPREVfQkFEX01FU1NBR0UQARIWChJDT0RFX1VOSU1QTEVNRU5URUQQAhIdChlDT0RFX1VOU1VQUE9SVEVEX1BST1RPQ09MEAMSEwoPQ09ERV9OT19TRVNTSU9OEAQSFwoTQ09ERV9TRVNTSU9OX0VYSVNUUxAFEhkKFUNPREVfSU5WQUxJRF9BUkdVTUVOVBAGEhUKEUNPREVfSU5WQUxJRF9OQU1FEAcSEgoOQ09ERV9OT1RfRk9VTkQQCBIXChNDT0RFX1BBVEhfTk9UX0ZPVU5EEAkSDwoLQ09ERV9FWElTVFMQChIUChBDT0RFX0lTX0FfRk9MREVSEAsSFQoRQ09ERV9OT1RfQV9GT0xERVIQDBIaChZDT0RFX1NIQVJJTkdfVklPTEFUSU9OEA0SEgoOQ09ERV9OT19IQU5ETEUQDhIWChJDT0RFX0FDQ0VTU19ERU5JRUQQDxIXChNDT0RFX0RFTEVURV9QRU5ESU5HEBASEgoOQ09ERV9OT1RfRU1QVFkQERIWChJDT0RFX0NBTk5PVF9ERUxFVEUQEio8CgRLaW5kEhQKEEtJTkRfVU5TUEVDSUZJRUQQABINCglLSU5EX0ZJTEUQARIPCgtLSU5EX0ZPTERFUhACKsUBCgtEaXNwb3NpdGlvbhIbChdESVNQT1NJVElPTl9VTlNQRUNJRklFRBAAEhkKFURJU1BPU0lUSU9OX1NVUEVSU0VERRABEhQKEERJU1BPU0lUSU9OX09QRU4QAhIWChJESVNQT1NJVElPTl9DUkVBVEUQAxIXChNESVNQT1NJVElPTl9PUEVOX0lGEAQSGQoVRElTUE9TSVRJT05fT1ZFUldSSVRFEAUSHAoYRElTUE9TSVRJT05fT1ZFUldSSVRFX0lGEAYqPAoEV2FudBIUChBXQU5UX1VOU1BFQ0lGSUVEEAASDQoJV0FOVF9GSUxFEAESDwoLV0FOVF9GT0xERVIQAmIGcHJvdG8z");
+  fileDesc("ChhmbGFyZWZzL3YxL2ZsYXJlZnMucHJvdG8SCmZsYXJlZnMudjEivQQKDUNsaWVudE1lc3NhZ2USCgoCaWQYASABKAQSIgoFaGVsbG8YAiABKAsyES5mbGFyZWZzLnYxLkhlbGxvSAASJAoGbG9va3VwGAMgASgLMhIuZmxhcmVmcy52MS5Mb29rdXBIABInCghyZWFkX2RpchgEIAEoCzITLmZsYXJlZnMudjEuUmVhZERpckgAEiAKBG9wZW4YBSABKAsyEC5mbGFyZWZzLnYxLk9wZW5IABInCghzZXRfaW5mbxgGIAEoCzITLmZsYXJlZnMudjEuU2V0SW5mb0gAEiYKB3JlbGVhc2UYByABKAsyEy5mbGFyZWZzLnYxLlJlbGVhc2VIABIrCgpzZXRfZGVsZXRlGAggASgLMhUuZmxhcmVmcy52MS5TZXREZWxldGVIABIkCgZyZW5hbWUYCSABKAsyEi5mbGFyZWZzLnYxLlJlbmFtZUgAEi8KDHBvc2l4X3JlbmFtZRgKIAEoCzIXLmZsYXJlZnMudjEuUG9zaXhSZW5hbWVIABIkCgZ1bmxpbmsYCyABKAsyEi5mbGFyZWZzLnYxLlVubGlua0gAEi0KC2dldF9leHRlbnRzGAwgASgLMhYuZmxhcmVmcy52MS5HZXRFeHRlbnRzSAASMwoObWlzc2luZ19jaHVua3MYDSABKAsyGS5mbGFyZWZzLnYxLk1pc3NpbmdDaHVua3NIABIkCgZjb21taXQYDiABKAsyEi5mbGFyZWZzLnYxLkNvbW1pdEgAQgYKBGNhbGwiYwoNU2VydmVyTWVzc2FnZRIiCgVyZXBseRgBIAEoCzIRLmZsYXJlZnMudjEuUmVwbHlIABImCgdjaGFuZ2VzGAIgASgLMhMuZmxhcmVmcy52MS5DaGFuZ2VzSABCBgoEa2luZCIuCgdDaGFuZ2VzEiMKB2NoYW5nZXMYASADKAsyEi5mbGFyZWZzLnYxLkNoYW5nZSJXCgZDaGFuZ2USCwoDc2VxGAEgASgEEgoKAmlkGAIgASgEEg4KBnBhcmVudBgDIAEoBBIkCgRraW5kGAQgASgOMhYuZmxhcmVmcy52MS5DaGFuZ2VLaW5kIv0ECgVSZXBseRIKCgJpZBgBIAEoBBIiCgVlcnJvchgCIAEoCzIRLmZsYXJlZnMudjEuRXJyb3JIABIoCgVoZWxsbxgDIAEoCzIXLmZsYXJlZnMudjEuSGVsbG9SZXN1bHRIABIqCgZsb29rdXAYBCABKAsyGC5mbGFyZWZzLnYxLkxvb2t1cFJlc3VsdEgAEi0KCHJlYWRfZGlyGAUgASgLMhkuZmxhcmVmcy52MS5SZWFkRGlyUmVzdWx0SAASJgoEb3BlbhgGIAEoCzIWLmZsYXJlZnMudjEuT3BlblJlc3VsdEgAEiUKCHNldF9pbmZvGAcgASgLMhEuZmxhcmVmcy52MS5FbnRyeUgAEiwKB3JlbGVhc2UYCCABKAsyGS5mbGFyZWZzLnYxLlJlbGVhc2VSZXN1bHRIABInCgpzZXRfZGVsZXRlGAkgASgLMhEuZmxhcmVmcy52MS5FbnRyeUgAEiMKBnJlbmFtZRgKIAEoCzIRLmZsYXJlZnMudjEuRW50cnlIABIpCgxwb3NpeF9yZW5hbWUYCyABKAsyES5mbGFyZWZzLnYxLkVudHJ5SAASKgoGdW5saW5rGAwgASgLMhguZmxhcmVmcy52MS5VbmxpbmtSZXN1bHRIABIzCgtnZXRfZXh0ZW50cxgNIAEoCzIcLmZsYXJlZnMudjEuR2V0RXh0ZW50c1Jlc3VsdEgAEjkKDm1pc3NpbmdfY2h1bmtzGA4gASgLMh8uZmxhcmVmcy52MS5NaXNzaW5nQ2h1bmtzUmVzdWx0SAASIwoGY29tbWl0GA8gASgLMhEuZmxhcmVmcy52MS5FbnRyeUgAQggKBnJlc3VsdCI3CgVFcnJvchIeCgRjb2RlGAEgASgOMhAuZmxhcmVmcy52MS5Db2RlEg4KBmRldGFpbBgCIAEoCSIyCgVIZWxsbxIYChBwcm90b2NvbF92ZXJzaW9uGAEgASgNEg8KB21hY2hpbmUYAiABKAkiNAoLSGVsbG9SZXN1bHQSDwoHc2Vzc2lvbhgBIAEoCRIUCgx2b2x1bWVfbGFiZWwYAiABKAki2wEKBUVudHJ5EgoKAmlkGAEgASgEEg4KBnBhcmVudBgCIAEoBBIMCgRuYW1lGAMgASgJEh4KBGtpbmQYBCABKA4yEC5mbGFyZWZzLnYxLktpbmQSDAoEc2l6ZRgFIAEoBBISCgpnZW5lcmF0aW9uGAYgASgEEhIKCmF0dHJpYnV0ZXMYByABKA0SEgoKY3JlYXRlZF9ucxgIIAEoAxISCgp3cml0dGVuX25zGAkgASgDEhIKCmNoYW5nZWRfbnMYCiABKAMSFgoOZGVsZXRlX3BlbmRpbmcYCyABKAgiFgoGTG9va3VwEgwKBHBhdGgYASADKAkiQQoMTG9va3VwUmVzdWx0EiAKBWVudHJ5GAEgASgLMhEuZmxhcmVmcy52MS5FbnRyeRIPCgdmb2xkZXJzGAIgAygEIhkKB1JlYWREaXISDgoGZm9sZGVyGAEgASgEIjMKDVJlYWREaXJSZXN1bHQSIgoHZW50cmllcxgBIAMoCzIRLmZsYXJlZnMudjEuRW50cnkizAEKBE9wZW4SDAoEcGF0aBgBIAMoCRIsCgtkaXNwb3NpdGlvbhgCIAEoDjIXLmZsYXJlZnMudjEuRGlzcG9zaXRpb24SHgoEd2FudBgDIAEoDjIQLmZsYXJlZnMudjEuV2FudBISCgphdHRyaWJ1dGVzGAQgASgNEiIKBmFjY2VzcxgFIAEoCzISLmZsYXJlZnMudjEuQWNjZXNzEiEKBXNoYXJlGAYgASgLMhIuZmxhcmVmcy52MS5BY2Nlc3MSDQoFcG9zaXgYByABKAgiNQoGQWNjZXNzEgwKBHJlYWQYASABKAgSDQoFd3JpdGUYAiABKAgSDgoGZGVsZXRlGAMgASgIIk8KCk9wZW5SZXN1bHQSIAoFZW50cnkYASABKAsyES5mbGFyZWZzLnYxLkVudHJ5Eg8KB2NyZWF0ZWQYAiABKAgSDgoGaGFuZGxlGAMgASgEIhkKB1JlbGVhc2USDgoGaGFuZGxlGAEgASgEIg8KDVJlbGVhc2VSZXN1bHQiPwoJU2V0RGVsZXRlEgoKAmlkGAEgASgEEg4KBmhhbmRsZRgCIAEoBBIWCg5kZWxldGVfcGVuZGluZxgDIAEoCCJBCgZSZW5hbWUSCgoCaWQYASABKAQSDgoGaGFuZGxlGAIgASgEEgoKAnRvGAMgAygJEg8KB3JlcGxhY2UYBCABKAgiTwoLUG9zaXhSZW5hbWUSDgoGZm9sZGVyGAEgASgEEgwKBG5hbWUYAiABKAkSEQoJdG9fZm9sZGVyGAMgASgEEg8KB3RvX25hbWUYBCABKAkiOQoGVW5saW5rEg4KBmZvbGRlchgBIAEoBBIMCgRuYW1lGAIgASgJEhEKCWlzX2ZvbGRlchgDIAEoCCIOCgxVbmxpbmtSZXN1bHQitQEKB1NldEluZm8SCgoCaWQYASABKAQSFwoKYXR0cmlidXRlcxgCIAEoDUgAiAEBEhcKCmNyZWF0ZWRfbnMYAyABKANIAYgBARIXCgp3cml0dGVuX25zGAQgASgDSAKIAQESFwoKY2hhbmdlZF9ucxgFIAEoA0gDiAEBQg0KC19hdHRyaWJ1dGVzQg0KC19jcmVhdGVkX25zQg0KC193cml0dGVuX25zQg0KC19jaGFuZ2VkX25zIigKBkV4dGVudBIOCgZzaGEyNTYYASABKAwSDgoGbGVuZ3RoGAIgASgNIhgKCkdldEV4dGVudHMSCgoCaWQYASABKAQiWQoQR2V0RXh0ZW50c1Jlc3VsdBISCgpnZW5lcmF0aW9uGAEgASgEEgwKBHNpemUYAiABKAQSIwoHZXh0ZW50cxgDIAMoCzISLmZsYXJlZnMudjEuRXh0ZW50Ih8KDU1pc3NpbmdDaHVua3MSDgoGaGFzaGVzGAEgAygMIiYKE01pc3NpbmdDaHVua3NSZXN1bHQSDwoHbWlzc2luZxgBIAMoDCLAAQoGQ29tbWl0EgoKAmlkGAEgASgEEg4KBmhhbmRsZRgCIAEoBBIXCg9iYXNlX2dlbmVyYXRpb24YAyABKAQSDAoEc2l6ZRgEIAEoBBIjCgdleHRlbnRzGAUgAygLMhIuZmxhcmVmcy52MS5FeHRlbnQSFwoKd3JpdHRlbl9ucxgGIAEoA0gAiAEBEhcKCmNoYW5nZWRfbnMYByABKANIAYgBAUINCgtfd3JpdHRlbl9uc0INCgtfY2hhbmdlZF9ucyrFAQoKQ2hhbmdlS2luZBIbChdDSEFOR0VfS0lORF9VTlNQRUNJRklFRBAAEhcKE0NIQU5HRV9LSU5EX0NSRUFURUQQARIUChBDSEFOR0VfS0lORF9JTkZPEAISHAoYQ0hBTkdFX0tJTkRfUkVOQU1FRF9GUk9NEAMSGgoWQ0hBTkdFX0tJTkRfUkVOQU1FRF9UTxAEEhgKFENIQU5HRV9LSU5EX1VOTElOS0VEEAUSFwoTQ0hBTkdFX0tJTkRfQ09OVEVOVBAGKvQDCgRDb2RlEhQKEENPREVfVU5TUEVDSUZJRUQQABIUChBDT0RFX0JBRF9NRVNTQUdFEAESFgoSQ09ERV9VTklNUExFTUVOVEVEEAISHQoZQ09ERV9VTlNVUFBPUlRFRF9QUk9UT0NPTBADEhMKD0NPREVfTk9fU0VTU0lPThAEEhcKE0NPREVfU0VTU0lPTl9FWElTVFMQBRIZChVDT0RFX0lOVkFMSURfQVJHVU1FTlQQBhIVChFDT0RFX0lOVkFMSURfTkFNRRAHEhIKDkNPREVfTk9UX0ZPVU5EEAgSFwoTQ09ERV9QQVRIX05PVF9GT1VORBAJEg8KC0NPREVfRVhJU1RTEAoSFAoQQ09ERV9JU19BX0ZPTERFUhALEhUKEUNPREVfTk9UX0FfRk9MREVSEAwSGgoWQ09ERV9TSEFSSU5HX1ZJT0xBVElPThANEhIKDkNPREVfTk9fSEFORExFEA4SFgoSQ09ERV9BQ0NFU1NfREVOSUVEEA8SFwoTQ09ERV9ERUxFVEVfUEVORElORxAQEhIKDkNPREVfTk9UX0VNUFRZEBESFgoSQ09ERV9DQU5OT1RfREVMRVRFEBISGQoVQ09ERV9TVEFMRV9HRU5FUkFUSU9OEBMSFgoSQ09ERV9NSVNTSU5HX0NIVU5LEBQqPAoES2luZBIUChBLSU5EX1VOU1BFQ0lGSUVEEAASDQoJS0lORF9GSUxFEAESDwoLS0lORF9GT0xERVIQAirFAQoLRGlzcG9zaXRpb24SGwoXRElTUE9TSVRJT05fVU5TUEVDSUZJRUQQABIZChVESVNQT1NJVElPTl9TVVBFUlNFREUQARIUChBESVNQT1NJVElPTl9PUEVOEAISFgoSRElTUE9TSVRJT05fQ1JFQVRFEAMSFwoTRElTUE9TSVRJT05fT1BFTl9JRhAEEhkKFURJU1BPU0lUSU9OX09WRVJXUklURRAFEhwKGERJU1BPU0lUSU9OX09WRVJXUklURV9JRhAGKjwKBFdhbnQSFAoQV0FOVF9VTlNQRUNJRklFRBAAEg0KCVdBTlRfRklMRRABEg8KC1dBTlRfRk9MREVSEAJiBnByb3RvMw");
 
 /**
  * Everything a client sends: one call, which the server answers with a Reply
@@ -93,6 +93,24 @@ export type ClientMessage = Message<"flarefs.v1.ClientMessage"> & {
      */
     value: Unlink;
     case: "unlink";
+  } | {
+    /**
+     * @generated from field: flarefs.v1.GetExtents get_extents = 12;
+     */
+    value: GetExtents;
+    case: "getExtents";
+  } | {
+    /**
+     * @generated from field: flarefs.v1.MissingChunks missing_chunks = 13;
+     */
+    value: MissingChunks;
+    case: "missingChunks";
+  } | {
+    /**
+     * @generated from field: flarefs.v1.Commit commit = 14;
+     */
+    value: Commit;
+    case: "commit";
   } | { case: undefined; value?: undefined };
 };
 
@@ -280,6 +298,24 @@ export type Reply = Message<"flarefs.v1.Reply"> & {
      */
     value: UnlinkResult;
     case: "unlink";
+  } | {
+    /**
+     * @generated from field: flarefs.v1.GetExtentsResult get_extents = 13;
+     */
+    value: GetExtentsResult;
+    case: "getExtents";
+  } | {
+    /**
+     * @generated from field: flarefs.v1.MissingChunksResult missing_chunks = 14;
+     */
+    value: MissingChunksResult;
+    case: "missingChunks";
+  } | {
+    /**
+     * @generated from field: flarefs.v1.Entry commit = 15;
+     */
+    value: Entry;
+    case: "commit";
   } | { case: undefined; value?: undefined };
 };
 
@@ -916,6 +952,187 @@ export const SetInfoSchema: GenMessage<SetInfo> = /*@__PURE__*/
   messageDesc(file_flarefs_v1_flarefs, 23);
 
 /**
+ * One piece of a file's content: a chunk, stored in R2 by its SHA-256
+ * (design review §3.2.6). A file is its extents in order, with no gaps, so
+ * each one's offset is the sum of the lengths before it.
+ *
+ * @generated from message flarefs.v1.Extent
+ */
+export type Extent = Message<"flarefs.v1.Extent"> & {
+  /**
+   * The chunk's SHA-256: 32 bytes.
+   *
+   * @generated from field: bytes sha256 = 1;
+   */
+  sha256: Uint8Array;
+
+  /**
+   * In bytes: 1 to 4 MiB.
+   *
+   * @generated from field: uint32 length = 2;
+   */
+  length: number;
+};
+
+/**
+ * Describes the message flarefs.v1.Extent.
+ * Use `create(ExtentSchema)` to create a new message.
+ */
+export const ExtentSchema: GenMessage<Extent> = /*@__PURE__*/
+  messageDesc(file_flarefs_v1_flarefs, 24);
+
+/**
+ * Returns a file's content as its current Generation's extents, so a client
+ * knows which chunks to read. Needs no Handle, since an open that only reads
+ * and shares everything registers none (ADR 0006).
+ *
+ * @generated from message flarefs.v1.GetExtents
+ */
+export type GetExtents = Message<"flarefs.v1.GetExtents"> & {
+  /**
+   * @generated from field: uint64 id = 1;
+   */
+  id: bigint;
+};
+
+/**
+ * Describes the message flarefs.v1.GetExtents.
+ * Use `create(GetExtentsSchema)` to create a new message.
+ */
+export const GetExtentsSchema: GenMessage<GetExtents> = /*@__PURE__*/
+  messageDesc(file_flarefs_v1_flarefs, 25);
+
+/**
+ * @generated from message flarefs.v1.GetExtentsResult
+ */
+export type GetExtentsResult = Message<"flarefs.v1.GetExtentsResult"> & {
+  /**
+   * @generated from field: uint64 generation = 1;
+   */
+  generation: bigint;
+
+  /**
+   * In bytes: the sum of the extents' lengths.
+   *
+   * @generated from field: uint64 size = 2;
+   */
+  size: bigint;
+
+  /**
+   * @generated from field: repeated flarefs.v1.Extent extents = 3;
+   */
+  extents: Extent[];
+};
+
+/**
+ * Describes the message flarefs.v1.GetExtentsResult.
+ * Use `create(GetExtentsResultSchema)` to create a new message.
+ */
+export const GetExtentsResultSchema: GenMessage<GetExtentsResult> = /*@__PURE__*/
+  messageDesc(file_flarefs_v1_flarefs, 26);
+
+/**
+ * Asks which chunks the Volume doesn't have, so a client uploads only those
+ * before a Commit. At most 400,000 hashes, each 32 bytes.
+ *
+ * @generated from message flarefs.v1.MissingChunks
+ */
+export type MissingChunks = Message<"flarefs.v1.MissingChunks"> & {
+  /**
+   * @generated from field: repeated bytes hashes = 1;
+   */
+  hashes: Uint8Array[];
+};
+
+/**
+ * Describes the message flarefs.v1.MissingChunks.
+ * Use `create(MissingChunksSchema)` to create a new message.
+ */
+export const MissingChunksSchema: GenMessage<MissingChunks> = /*@__PURE__*/
+  messageDesc(file_flarefs_v1_flarefs, 27);
+
+/**
+ * @generated from message flarefs.v1.MissingChunksResult
+ */
+export type MissingChunksResult = Message<"flarefs.v1.MissingChunksResult"> & {
+  /**
+   * The hashes the Volume doesn't have, in the order asked. One asked about
+   * twice is listed twice.
+   *
+   * @generated from field: repeated bytes missing = 1;
+   */
+  missing: Uint8Array[];
+};
+
+/**
+ * Describes the message flarefs.v1.MissingChunksResult.
+ * Use `create(MissingChunksResultSchema)` to create a new message.
+ */
+export const MissingChunksResultSchema: GenMessage<MissingChunksResult> = /*@__PURE__*/
+  messageDesc(file_flarefs_v1_flarefs, 28);
+
+/**
+ * Makes new content part of the file, as its next Generation, through a
+ * Handle with write access (ADR 0010). Refused with CODE_STALE_GENERATION
+ * unless base_generation is the file's current Generation. Every extent's
+ * chunk must already be in the Volume (ADR 0013).
+ *
+ * @generated from message flarefs.v1.Commit
+ */
+export type Commit = Message<"flarefs.v1.Commit"> & {
+  /**
+   * @generated from field: uint64 id = 1;
+   */
+  id: bigint;
+
+  /**
+   * @generated from field: uint64 handle = 2;
+   */
+  handle: bigint;
+
+  /**
+   * The Generation the client's content is based on.
+   *
+   * @generated from field: uint64 base_generation = 3;
+   */
+  baseGeneration: bigint;
+
+  /**
+   * In bytes: must be the sum of the extents' lengths.
+   *
+   * @generated from field: uint64 size = 4;
+   */
+  size: bigint;
+
+  /**
+   * The whole content, in order: at most 400,000 extents, which is about
+   * 400 GiB at 1 MiB chunks.
+   *
+   * @generated from field: repeated flarefs.v1.Extent extents = 5;
+   */
+  extents: Extent[];
+
+  /**
+   * Set to now unless given.
+   *
+   * @generated from field: optional int64 written_ns = 6;
+   */
+  writtenNs?: bigint | undefined;
+
+  /**
+   * @generated from field: optional int64 changed_ns = 7;
+   */
+  changedNs?: bigint | undefined;
+};
+
+/**
+ * Describes the message flarefs.v1.Commit.
+ * Use `create(CommitSchema)` to create a new message.
+ */
+export const CommitSchema: GenMessage<Commit> = /*@__PURE__*/
+  messageDesc(file_flarefs_v1_flarefs, 29);
+
+/**
  * What changed. A client drops its cached entry for the file or folder, and
  * for a change to a name, its cached listing of the folder.
  *
@@ -961,6 +1178,15 @@ export enum ChangeKind {
    * @generated from enum value: CHANGE_KIND_UNLINKED = 5;
    */
   UNLINKED = 5,
+
+  /**
+   * Its content changed, and with it its size and times: a Commit, or an
+   * overwrite or supersede at Open. A client drops its cached content and
+   * extents as well as the entry.
+   *
+   * @generated from enum value: CHANGE_KIND_CONTENT = 6;
+   */
+  CONTENT = 6,
 }
 
 /**
@@ -1114,6 +1340,22 @@ export enum Code {
    * @generated from enum value: CODE_CANNOT_DELETE = 18;
    */
   CANNOT_DELETE = 18,
+
+  /**
+   * A Commit's base Generation isn't the file's current one: another Commit,
+   * or an overwrite, came first. The client makes a Conflicted copy.
+   *
+   * @generated from enum value: CODE_STALE_GENERATION = 19;
+   */
+  STALE_GENERATION = 19,
+
+  /**
+   * A Commit names a chunk the Volume doesn't have, or gives it the wrong
+   * length (ADR 0013). The client uploads it and tries again.
+   *
+   * @generated from enum value: CODE_MISSING_CHUNK = 20;
+   */
+  MISSING_CHUNK = 20,
 }
 
 /**

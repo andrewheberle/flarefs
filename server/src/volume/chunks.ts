@@ -49,3 +49,20 @@ function hexToBytes(hex: string): Uint8Array<ArrayBuffer> {
   }
   return bytes;
 }
+
+/**
+ * The length of the chunk whose SHA-256 is `sha256` (32 bytes), or `null`
+ * if the Volume doesn't have it.
+ */
+export function chunkLength(sql: SqlStorage, sha256: Uint8Array): number | null {
+  const row = sql
+    .exec("SELECT len FROM chunks WHERE hash = ?", sha256.slice().buffer)
+    .toArray()[0];
+  if (row === undefined) {
+    return null;
+  }
+  if (typeof row.len !== "number") {
+    throw new Error(`malformed chunks row: ${JSON.stringify(row)}`);
+  }
+  return row.len;
+}

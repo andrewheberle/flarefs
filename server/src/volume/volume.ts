@@ -1,4 +1,5 @@
 import { ChangeKind, Code, Disposition, Kind, Want } from "../gen/flarefs/v1/flarefs_pb";
+import { dropExtents } from "./extents";
 import { MAX_PATH_LENGTH, nameKey, nameProblem } from "./names";
 import {
   addHandle,
@@ -45,7 +46,7 @@ export interface Entry {
 export const SETTABLE_ATTRIBUTES = 0x1 | 0x2 | 0x4 | 0x20 | 0x100 | 0x2000;
 
 /** FILE_ATTRIBUTE_ARCHIVE, set on files when they're created or written, as on NTFS. */
-const ARCHIVE = 0x20;
+export const ARCHIVE = 0x20;
 
 /**
  * FILE_ATTRIBUTE_READONLY. As on NTFS, it stops classic opens that write,
@@ -136,8 +137,8 @@ export interface OpenResult {
 /**
  * Opens or creates the file or folder at `path`, applying the disposition as
  * Windows does, and registers the open's Handle (ADR 0010). An overwrite or
- * supersede replaces the attributes here; the content is replaced when the
- * client Commits. A refused open changes nothing.
+ * supersede replaces the attributes and truncates the file to its next
+ * Generation, as NTFS does. A refused open changes nothing.
  *
  * @throws {@link Refusal} if the path or request is invalid, the disposition
  * and the entry's existence or kind conflict, a classic open would write an
@@ -606,7 +607,7 @@ function removeName(sql: SqlStorage, entry: Entry, now: bigint): void {
   touchFolder(sql, entry.parent, now);
   recordChange(sql, entry.id, entry.parent, ChangeKind.UNLINKED, now);
   if (!hasHandles(sql, entry.id)) {
-    sql.exec("DELETE FROM inodes WHERE ino = ?", entry.id);
+    removeInode(sql, entry.id);
   }
 }
 
@@ -622,8 +623,14 @@ function collect(sql: SqlStorage, ino: number, now: bigint): void {
   if (entry?.deletePending === true) {
     removeName(sql, entry, now);
   } else if (entry !== null && entry.id !== ROOT && entry.parent === 0) {
-    sql.exec("DELETE FROM inodes WHERE ino = ?", entry.id);
+    removeInode(sql, entry.id);
   }
+}
+
+/** Removes a file or folder with its extent pages. Its chunks are left for garbage collection. */
+function removeInode(sql: SqlStorage, ino: number): void {
+  sql.exec("DELETE FROM inodes WHERE ino = ?", ino);
+  dropExtents(sql, ino);
 }
 
 /** Moves a folder's write and change times, as on NTFS when its entries change. */
@@ -680,22 +687,29 @@ function create(
   return entryById(sql, row.ino);
 }
 
-/** Applies an overwrite's or supersede's attributes; the content follows at the Commit. */
+/**
+ * Applies an overwrite's or supersede's attributes, and truncates the file:
+ * its size becomes 0 and it moves to its next Generation, the base for the
+ * client's next Commit.
+ */
 function overwrite(sql: SqlStorage, entry: Entry, attributes: number, now: bigint): Entry {
   const time = now.toString();
   sql.exec(
-    `UPDATE inodes SET win_attrs = ?, mtime_ns = CAST(? AS INTEGER), ctime_ns = CAST(? AS INTEGER)
+    `UPDATE inodes SET win_attrs = ?, size = 0, generation = generation + 1,
+       mtime_ns = CAST(? AS INTEGER), ctime_ns = CAST(? AS INTEGER)
      WHERE ino = ?`,
     (attributes & SETTABLE_ATTRIBUTES) | ARCHIVE,
     time,
     time,
     entry.id,
   );
-  recordChange(sql, entry.id, entry.parent, ChangeKind.INFO, now);
+  dropExtents(sql, entry.id);
+  recordChange(sql, entry.id, entry.parent, ChangeKind.CONTENT, now);
   return entryById(sql, entry.id);
 }
 
-function recordChange(
+/** Appends a change to the `changes` log, to be pushed to the other Sessions. */
+export function recordChange(
   sql: SqlStorage,
   ino: number,
   parent: number,

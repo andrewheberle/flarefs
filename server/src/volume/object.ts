@@ -14,6 +14,7 @@ import {
 } from "../gen/flarefs/v1/flarefs_pb";
 import { changesSince, lastSeq } from "./changes";
 import { recordChunk } from "./chunks";
+import { commit, getExtents, missingChunks } from "./content";
 import { MIGRATIONS, migrate } from "./schema";
 import { closeSession, closeSessionsExcept, isValidMachine, openSession } from "./sessions";
 import { Refusal } from "./refusal";
@@ -328,6 +329,44 @@ export class VolumeObject extends DurableObject<Env> {
             );
             return create(ReplySchema, { id, result: { case: "unlink", value: {} } });
           }
+          case "getExtents": {
+            const content = getExtents(sql, toId(c.value.id));
+            return create(ReplySchema, {
+              id,
+              result: {
+                case: "getExtents",
+                value: {
+                  generation: BigInt(content.generation),
+                  size: BigInt(content.size),
+                  extents: content.extents,
+                },
+              },
+            });
+          }
+          case "missingChunks": {
+            const missing = missingChunks(sql, c.value.hashes);
+            return create(ReplySchema, { id, result: { case: "missingChunks", value: { missing } } });
+          }
+          case "commit": {
+            const { writtenNs, changedNs } = c.value;
+            const entry = commit(
+              sql,
+              {
+                session,
+                id: toId(c.value.id),
+                handle: toHandle(c.value.handle),
+                baseGeneration: toCount(c.value.baseGeneration, "base Generation"),
+                size: toCount(c.value.size, "size"),
+                // As decoded: copying them would cost memory a large file
+                // can't spare (the Volume object has 128 MB).
+                extents: c.value.extents,
+                writtenNs,
+                changedNs,
+              },
+              now,
+            );
+            return create(ReplySchema, { id, result: { case: "commit", value: toMessage(entry) } });
+          }
           default: {
             const unhandled: never = c;
             return refusal(id, Code.UNIMPLEMENTED, `unhandled call ${String(unhandled)}`);
@@ -405,6 +444,17 @@ function toHandle(handle: bigint): number {
     throw new Refusal(Code.NO_HANDLE, `no Handle has ID ${handle.toString()}`);
   }
   return Number(handle);
+}
+
+/**
+ * Converts a Generation or a size from the wire. Neither gets beyond what a
+ * number holds safely: a Volume would run out of storage first.
+ */
+function toCount(value: bigint, what: string): number {
+  if (value > BigInt(Number.MAX_SAFE_INTEGER)) {
+    throw new Refusal(Code.INVALID_ARGUMENT, `the ${what} ${value.toString()} is out of range`);
+  }
+  return Number(value);
 }
 
 /** The time now, in nanoseconds since the Unix epoch. */
