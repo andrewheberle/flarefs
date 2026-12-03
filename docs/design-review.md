@@ -548,7 +548,7 @@ Cloudflare Access auth, per-volume permissions, session grace and reconnect (wit
 GC sweep, plus per-file version history and PITR restore tooling. With version history in place, revisit ADR 0014: recovered changes could then be committed to the file itself when its **Generation** hasn't changed, rather than saved as a **Recovered copy**. Later, if wanted: quotas, metrics, client auto-update.
 
 ### Phase 5: only if needed
-Volume splitting and junctions, presigned direct-to-R2 transfers, packed small-chunk storage, and client-side encryption. Spike S2 suggests a Volume will need splitting only past ~20–30 M files (the 10 GB storage limit), not for throughput.
+Volume splitting and junctions, presigned direct-to-R2 transfers, packed small-chunk storage, and client-side encryption (which would also have to protect chunk names and sizes; see ADR 0015). Spike S2 suggests a Volume will need splitting only past ~20–30 M files (the 10 GB storage limit), not for throughput.
 
 ---
 
