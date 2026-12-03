@@ -1,0 +1,79 @@
+import { create, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
+import { exports } from "cloudflare:workers";
+import {
+  ClientMessageSchema,
+  ServerMessageSchema,
+  type Reply,
+} from "../src/gen/flarefs/v1/flarefs_pb";
+import { TEST_TOKEN } from "./token";
+
+/** A call, as the `call` field of a ClientMessage. */
+export type Call = MessageInitShape<typeof ClientMessageSchema>["call"];
+
+/** A test's end of a Session's WebSocket. */
+export interface TestClient {
+  /** Sends `call` and waits for its Reply. */
+  call(call: Call): Promise<Reply>;
+  /** Sends raw bytes, and waits for the Reply with ID 0 that undecodable messages get. */
+  sendRaw(bytes: Uint8Array): Promise<Reply>;
+  close(): void;
+}
+
+/**
+ * Opens a WebSocket to the dev Volume through the Worker. `headers` are added
+ * to the upgrade request.
+ */
+export async function connect(headers: Record<string, string> = {}): Promise<TestClient> {
+  const response = await exports.default.fetch(
+    new Request("https://flarefs.test/v1/volumes/dev/session", {
+      headers: { Upgrade: "websocket", Authorization: `Bearer ${TEST_TOKEN}`, ...headers },
+    }),
+  );
+  const ws = response.webSocket;
+  if (ws === null) {
+    throw new Error(`no WebSocket: HTTP ${String(response.status)}`);
+  }
+  ws.accept();
+
+  const waiting = new Map<bigint, (reply: Reply) => void>();
+  // Binary messages arrive here as Blobs; decode them in arrival order.
+  let decoded = Promise.resolve();
+  ws.addEventListener("message", (event) => {
+    const data: unknown = event.data;
+    if (!(data instanceof Blob)) {
+      return;
+    }
+    decoded = decoded.then(async () => {
+      const message = fromBinary(ServerMessageSchema, new Uint8Array(await data.arrayBuffer()));
+      if (message.kind.case === "reply") {
+        waiting.get(message.kind.value.id)?.(message.kind.value);
+        waiting.delete(message.kind.value.id);
+      }
+    });
+  });
+
+  let nextId = 1n;
+  const replyTo = (id: bigint): Promise<Reply> =>
+    new Promise((resolve) => waiting.set(id, resolve));
+  return {
+    call(call: Call): Promise<Reply> {
+      const id = nextId++;
+      const reply = replyTo(id);
+      ws.send(toBinary(ClientMessageSchema, create(ClientMessageSchema, { id, call })));
+      return reply;
+    },
+    sendRaw(bytes: Uint8Array): Promise<Reply> {
+      const reply = replyTo(0n);
+      ws.send(bytes);
+      return reply;
+    },
+    close(): void {
+      ws.close();
+    },
+  };
+}
+
+/** A valid Hello. */
+export function hello(machine = "test-machine"): Call {
+  return { case: "hello", value: { protocolVersion: 1, machine } };
+}

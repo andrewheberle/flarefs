@@ -30,6 +30,7 @@ message Reply {
 
   oneof result {
     Error error = 2;
+    HelloResult hello = 3;
   }
 }
 
@@ -48,12 +49,28 @@ enum Code {
   CODE_BAD_MESSAGE = 1;
   // The server doesn't implement this call yet.
   CODE_UNIMPLEMENTED = 2;
+  // Hello asked for a protocol version the server doesn't speak.
+  CODE_UNSUPPORTED_PROTOCOL = 3;
+  // A call other than Hello came before the Session's Hello.
+  CODE_NO_SESSION = 4;
+  // A second Hello on a Session that already has one.
+  CODE_SESSION_EXISTS = 5;
+  // A field's value is out of range, such as an empty or overlong name.
+  CODE_INVALID_ARGUMENT = 6;
 }
 
-// The first call of a Session.
+// The first call of a Session. Every other call is refused until it succeeds.
 message Hello {
-  // The protocol version the client speaks.
+  // The protocol version the client speaks. The server speaks only version 1.
   uint32 protocol_version = 1;
-  // The client's machine name, for display.
+  // The client's machine name, for display: 1 to 255 characters.
   string machine = 2;
+}
+
+// The answer to Hello.
+message HelloResult {
+  // Identifies the Session for diagnostics. A reconnect starts a new Session.
+  string session = 1;
+  // The Volume's label, for example for the Windows volume label.
+  string volume_label = 2;
 }

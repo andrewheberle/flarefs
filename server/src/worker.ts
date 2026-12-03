@@ -1,6 +1,8 @@
 import { authenticate } from "./auth";
 import { ConfigError, parseToken, parseVolumes, type VolumeConfig } from "./config";
 
+import { PRINCIPAL_HEADER, VOLUME_LABEL_HEADER } from "./volume/object";
+
 export { VolumeObject } from "./volume/object";
 
 /** A Session's WebSocket: `/v1/volumes/<volume ID>/session`. */
@@ -17,7 +19,8 @@ export default {
 
     // Authenticate before anything else, so the responses reveal nothing
     // about which Volumes exist.
-    if ((await authenticate(request, token)) === null) {
+    const principal = await authenticate(request, token);
+    if (principal === null) {
       return new Response("Unauthorized", {
         status: 401,
         headers: { "WWW-Authenticate": 'Bearer realm="flarefs"' },
@@ -39,7 +42,12 @@ export default {
       volume.locationHint === undefined
         ? env.VOLUMES.get(id)
         : env.VOLUMES.get(id, { locationHint: volume.locationHint });
-    return stub.fetch(request);
+    // Tell the object who connected, overwriting anything the client sent
+    // under the same names.
+    const headers = new Headers(request.headers);
+    headers.set(PRINCIPAL_HEADER, principal.name);
+    headers.set(VOLUME_LABEL_HEADER, volume.label);
+    return stub.fetch(new Request(request, { headers }));
   },
 } satisfies ExportedHandler<Env>;
 
