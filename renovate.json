@@ -1,4 +1,11 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["github>andrewheberle/renovate-config#v1.1.0"]
+  "extends": ["github>andrewheberle/renovate-config#v1.1.0"],
+  "packageRules": [
+    {
+      "description": "Spikes are throwaway harnesses that never ship, so their updates must not trigger a release; switch to ignorePaths once the spikes are frozen or deleted",
+      "matchFileNames": ["spikes/**"],
+      "semanticCommitType": "chore"
+    }
+  ]
 }
