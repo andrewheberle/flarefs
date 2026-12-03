@@ -1,0 +1,8 @@
+label,path,hint,cold_ms,p50_ms,p90_ms,p99_ms,min_ms,max_ms,samples,worker_colos,do_colo,do_loc,failed
+office,worker,-,90.9,8.7,15.8,33.4,6.3,35.5,200,PER:200,,,
+office,do-http,none,102.4,59.6,69.8,90.9,48.6,141.8,200,PER:200,MEL,AU,
+office,do-ws,none,138.5,58.1,71.7,79.7,41.7,181.6,200,,MEL,AU,
+office,do-http,oc,138.8,88.0,110.3,163.5,58.5,368.6,200,PER:200,SYD,AU,
+office,do-ws,oc,301.2,82.5,88.4,93.6,68.6,94.7,200,,SYD,AU,
+office,do-http,apac,166.1,78.9,105.9,138.5,58.8,285.8,200,PER:200,SIN,AU,
+office,do-ws,apac,226.6,69.6,80.5,85.1,52.5,283.6,200,,SIN,AU,
