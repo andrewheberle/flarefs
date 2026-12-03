@@ -2,7 +2,7 @@
 
 The Go client that mounts a **Volume**: go-fuse on Linux, and WinFsp's native API through go-winfsp on Windows (design review §4.5). Terms in bold are in the repo's `GLOSSARY.md`.
 
-> **Status:** in progress through Phase 2's milestone 3 ([#64](https://github.com/andrewheberle/flarefs/issues/64)). On Linux, `flarefs mount` mounts a **Volume** read-only: names, attributes, listings and file content, with changes from other machines showing within about a second. Opens and changes to the namespace, writing and Windows come next.
+> **Status:** in progress through Phase 2's milestone 3 ([#64](https://github.com/andrewheberle/flarefs/issues/64)). On Linux, `flarefs mount` mounts a **Volume**: names, attributes, listings and file content, with changes from other machines showing within about a second. Creating, renaming and removing files and folders, `touch` and `chmod -w` work; writing content and Windows come next, and until then a write fails with `ENOSYS`.
 
 ## Build and run
 
@@ -18,6 +18,8 @@ On Linux it needs FUSE (`/dev/fuse` and `fusermount3`). It runs until Ctrl-C or 
 The token is the server's `FLAREFS_TOKEN` (see `../server/README.md`). Give it in the `FLAREFS_TOKEN` environment variable or with `--token-file`, never as a flag's value. Other flags: `--cache-dir` (default: `flarefs` under the user cache directory), `--cache-size` (the most file content kept on disk there, default `10Gi`), `--log-level` and `--reconnect-timeout` (default 30 s). `flarefs mount --help` lists them.
 
 File content is cached on disk under `--cache-dir` in `chunks/`, named by each chunk's SHA-256, so it survives restarts and is shared by every **Volume** mounted with that directory. The least recently read chunks go first when the cache is full.
+
+On Linux, `chmod` sets or clears the Windows read-only attribute from the owner's write bit, and ignores other bits and folders. `chown` to another user, links, device nodes, FIFOs and extended attributes are refused, as Volume names follow Windows rules (ADR 0011).
 
 ## Checks
 

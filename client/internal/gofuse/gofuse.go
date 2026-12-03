@@ -50,7 +50,7 @@ type Mount struct {
 	raw    *rawFS
 }
 
-// New mounts fsys at mountpoint, read-only for now, and serves it until
+// New mounts fsys at mountpoint, and serves it until
 // Unmount.
 func New(mountpoint string, fsys vfs.FileSystem, opts Options) (*Mount, error) {
 	if opts.Timeout <= 0 {
@@ -74,9 +74,9 @@ func New(mountpoint string, fsys vfs.FileSystem, opts Options) (*Mount, error) {
 	server, err := fuse.NewServer(raw, mountpoint, &fuse.MountOptions{
 		FsName: opts.FsName,
 		Name:   "flarefs",
-		// Writes come in later issues. default_permissions has the kernel
-		// check the modes the adapter reports.
-		Options:       []string{"ro", "default_permissions"},
+		// default_permissions has the kernel check the modes the adapter
+		// reports, so a read-only file can't be opened for writing.
+		Options:       []string{"default_permissions"},
 		DisableXAttrs: true,
 		// Locks stay on this machine: the kernel handles them (ADR 0009).
 		EnableLocks:        false,
@@ -164,10 +164,7 @@ func (r *rawFS) Lookup(cancel <-chan struct{}, header *fuse.InHeader, name strin
 		}
 		return st
 	}
-	out.NodeId = e.ID
-	out.SetEntryTimeout(r.opts.Timeout)
-	out.SetAttrTimeout(r.opts.Timeout)
-	r.fill(&out.Attr, e)
+	r.entryOut(out, e)
 	return fuse.OK
 }
 
@@ -224,25 +221,6 @@ func (r *rawFS) ReleaseDir(in *fuse.ReleaseIn) {
 	r.mu.Lock()
 	delete(r.dirs, in.Fh)
 	r.mu.Unlock()
-}
-
-func (r *rawFS) Open(cancel <-chan struct{}, in *fuse.OpenIn, out *fuse.OpenOut) fuse.Status {
-	// The mount is read-only, so the kernel refuses writes before they get
-	// here.
-	f, err := r.fsys.OpenRead(ctxOf(cancel), in.NodeId)
-	if err != nil {
-		return r.status("open", err)
-	}
-	r.mu.Lock()
-	r.nextFh++
-	out.Fh = r.nextFh
-	r.files[out.Fh] = f
-	r.mu.Unlock()
-	// Without FOPEN_KEEP_CACHE the kernel drops its cached pages for the
-	// file at each open, so an open always sees the current content
-	// (close-to-open consistency).
-	out.OpenFlags = 0
-	return fuse.OK
 }
 
 func (r *rawFS) Read(cancel <-chan struct{}, in *fuse.ReadIn, buf []byte) (fuse.ReadResult, fuse.Status) {

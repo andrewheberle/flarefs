@@ -15,6 +15,7 @@ import (
 // FS is a mounted Volume's file system.
 type FS struct {
 	*meta.Cache
+	call    meta.Caller
 	extents *data.ExtentCache
 	chunks  *data.Store
 }
@@ -24,7 +25,7 @@ var _ vfs.FileSystem = (*FS)(nil)
 // New returns the file system, calling c for metadata and extents and
 // reading content through chunks.
 func New(c meta.Caller, chunks *data.Store) *FS {
-	return &FS{Cache: meta.New(c), extents: data.NewExtentCache(c), chunks: chunks}
+	return &FS{Cache: meta.New(c), call: c, extents: data.NewExtentCache(c), chunks: chunks}
 }
 
 // OpenRead implements vfs.FileSystem.
