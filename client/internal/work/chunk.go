@@ -66,11 +66,23 @@ const maxName = 255
 // Characters Windows refuses become `_` (ADR 0011), and a name too long
 // loses the end of its stem.
 func ConflictName(name, machine string, t time.Time) string {
+	return besideName(name, machine, "conflicted copy", t)
+}
+
+// RecoveredName names a Recovered copy of name, made on machine at t:
+// `<name> (<machine>'s unsaved changes <YYYY-MM-DD HHMMSS>).<ext>`, cut
+// to fit as ConflictName's names are.
+func RecoveredName(name, machine string, t time.Time) string {
+	return besideName(name, machine, "unsaved changes", t)
+}
+
+// besideName names a file saved beside name, tagged with what it holds.
+func besideName(name, machine, what string, t time.Time) string {
 	stem, ext := name, ""
 	if i := strings.LastIndexByte(name, '.'); i > 0 {
 		stem, ext = name[:i], name[i:]
 	}
-	tag := fmt.Sprintf(" (%s's conflicted copy %s)", clean(machine), t.Format("2006-01-02 150405"))
+	tag := fmt.Sprintf(" (%s's %s %s)", clean(machine), what, t.Format("2006-01-02 150405"))
 	room := maxName - utf16Len(tag) - utf16Len(ext)
 	if room < 1 {
 		// An extension this long is no extension worth keeping.

@@ -545,7 +545,7 @@ Cloudflare Access auth, per-volume permissions, session grace and reconnect (wit
 **Open question: the edge cache behind Access.** Cloudflare documents the Cache API as unavailable for Workers behind Access, and the chunk endpoints serve downloads from it (§3.2.6). Whether that applies to a hostname-based Access application, and what replaces the cache if it does (only the client's own chunk cache, or Workers Caching keyed so that it can't skip the token check), is to be settled with the move to Access. *Added in the milestone 2 grilling, December 2026.*
 
 ### Phase 4: operations
-GC sweep, plus per-file version history and PITR restore tooling. Later, if wanted: quotas, metrics, client auto-update.
+GC sweep, plus per-file version history and PITR restore tooling. With version history in place, revisit ADR 0014: recovered changes could then be committed to the file itself when its **Generation** hasn't changed, rather than saved as a **Recovered copy**. Later, if wanted: quotas, metrics, client auto-update.
 
 ### Phase 5: only if needed
 Volume splitting and junctions, presigned direct-to-R2 transfers, packed small-chunk storage, and client-side encryption. Spike S2 suggests a Volume will need splitting only past ~20–30 M files (the 10 GB storage limit), not for throughput.

@@ -32,6 +32,10 @@ _Avoid_: Revision, version number
 A new file holding a **Session**'s changes when its **Commit** would replace a **Generation** that **Session** never saw, so that neither person's work is lost.
 _Avoid_: Conflict file, duplicate
 
+**Recovered copy**:
+A new file holding changes a **Session** never committed because its client stopped, saved beside the file at the client's next start, so that the file keeps its last complete save.
+_Avoid_: Backup, autosave, Conflicted copy (nothing conflicted)
+
 **Share mode**:
 What a **Handle** allows other **Handles** on the same file to do: read, write and/or delete.
 _Avoid_: Share access, deny mode

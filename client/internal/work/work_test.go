@@ -111,6 +111,29 @@ func TestConflictName(t *testing.T) {
 	}
 }
 
+func TestRecoveredName(t *testing.T) {
+	at := time.Date(2026, 12, 4, 9, 30, 12, 0, time.Local)
+	long := strings.Repeat("a", 250)
+	tests := []struct {
+		name, file, want string
+	}{
+		{"with an extension", "Budget.xlsx", "Budget (laptop's unsaved changes 2026-12-04 093012).xlsx"},
+		{"no extension", "Makefile", "Makefile (laptop's unsaved changes 2026-12-04 093012)"},
+		{"too long", long + ".txt", long[:206] + " (laptop's unsaved changes 2026-12-04 093012).txt"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := RecoveredName(tt.file, "laptop", at)
+			if got != tt.want {
+				t.Errorf("RecoveredName = %q, want %q", got, tt.want)
+			}
+			if n := len(utf16.Encode([]rune(got))); n > maxName {
+				t.Errorf("%d UTF-16 code units, more than %d", n, maxName)
+			}
+		})
+	}
+}
+
 func TestCopies(t *testing.T) {
 	root := t.TempDir()
 	d, err := OpenDir(root)

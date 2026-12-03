@@ -537,8 +537,8 @@ func TestRecoverLeftovers(t *testing.T) {
 		wantFolder uint64
 		wantName   string
 	}{
-		{"beside its file", []string{"Docs", "a.txt"}, true, 2, "a (test-host's conflicted copy 2026-12-03 090507).txt"},
-		{"at the root when its folder has gone", []string{"Gone", "b.txt"}, true, 1, "b (test-host's conflicted copy 2026-12-03 090507).txt"},
+		{"beside its file", []string{"Docs", "a.txt"}, true, 2, "a (test-host's unsaved changes 2026-12-03 090507).txt"},
+		{"at the root when its folder has gone", []string{"Gone", "b.txt"}, true, 1, "b (test-host's unsaved changes 2026-12-03 090507).txt"},
 		{"nothing to commit", []string{"Docs", "a.txt"}, false, 0, ""},
 	}
 	for _, tt := range tests {
@@ -569,7 +569,7 @@ func TestRecoverLeftovers(t *testing.T) {
 			}
 			if tt.wantName != "" {
 				if got, ok := s.named(tt.wantFolder, tt.wantName); !ok || got != "unsaved" {
-					t.Errorf("Conflicted copy %q has %q, %v", tt.wantName, got, ok)
+					t.Errorf("Recovered copy %q has %q, %v", tt.wantName, got, ok)
 				}
 			}
 			if got, _ := s.content(3); got != "original" {
