@@ -2,6 +2,8 @@
 
 Throwaway spike for [#30](https://github.com/andrewheberle/flarefs/issues/30). Nothing outside this folder imports it. Terms in bold are in the repo's `GLOSSARY.md`.
 
+**Finished on 2026-12-03.** The results are in `results/` and the write-up is in [`FINDINGS.md`](FINDINGS.md). The deployed Worker has been deleted, so the steps below only apply if you redeploy it.
+
 - **S1:** round-trip time from where FlareFS will be used to the Worker, to a Durable Object over HTTP, and over a WebSocket, for several placements.
 - **S2:** how much metadata work one Durable Object sustains with design review §4.2's schema, at 100k, 1M and 5M inodes.
 

@@ -121,4 +121,4 @@ Concurrency doubled from 1 to 256, 20 s per step, with #30's mix (lookups 45%, g
 
 ## Teardown
 
-Pending: `npx wrangler delete` in `worker/` once these findings are agreed, then review the Durable Objects spending limit (#35).
+Done on 2026-12-03: `flarefs-spike` was deleted with `npx wrangler delete`, which removed its Durable Objects and their data. The Durable Objects spending limit is still set.
