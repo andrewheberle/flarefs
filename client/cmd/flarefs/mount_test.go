@@ -14,6 +14,7 @@ import (
 	"time"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/meta"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"google.golang.org/protobuf/proto"
 )
@@ -42,7 +43,10 @@ func fakeEnv(envValue, fileValue string, stderr *bytes.Buffer) environment {
 		userCacheDir: func() (string, error) { return "/home/u/.cache", nil },
 		hostname:     func() (string, error) { return "test-host", nil },
 		newDialer:    func(mountConfig) session.Dialer { return &helloDialer{} },
-		stderr:       stderr,
+		serve: func(context.Context, mountConfig, *meta.Cache, *slog.Logger) error {
+			return errNotImplemented
+		},
+		stderr: stderr,
 	}
 }
 

@@ -6,6 +6,7 @@ package fserr
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"syscall"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
@@ -76,8 +77,8 @@ var codes = map[flarefsv1.Code]Status{
 }
 
 // Of returns the Status for err: nil gives success, a refusal its code's
-// Status, a lost or ended connection STATUS_UNEXPECTED_NETWORK_ERROR and
-// EIO, and anything else EIO.
+// Status, an entry the cache knows doesn't exist ENOENT, a lost or ended
+// connection EIO and STATUS_UNEXPECTED_NETWORK_ERROR, and anything else EIO.
 func Of(err error) Status {
 	if err == nil {
 		return Status{0, StatusSuccess}
@@ -90,6 +91,8 @@ func Of(err error) Status {
 		return Status{syscall.EIO, StatusUnexpectedIOError}
 	}
 	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return Status{syscall.ENOENT, StatusObjectNameNotFound}
 	case errors.Is(err, session.ErrDisconnected),
 		errors.Is(err, session.ErrConnectionLost),
 		errors.Is(err, session.ErrRejected),

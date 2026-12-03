@@ -1,0 +1,320 @@
+//go:build linux
+
+// Package gofuse mounts a vfs.FileSystem on Linux with go-fuse's raw API.
+// It's thin: it translates FUSE requests into vfs calls and back, and holds
+// no state beyond open directory listings. FUSE node IDs are the Volume's
+// file IDs, whose root is 1, as FUSE's is.
+package gofuse
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/andrewheberle/flarefs/client/internal/fserr"
+	"github.com/andrewheberle/flarefs/client/internal/vfs"
+	"github.com/hanwen/go-fuse/v2/fuse"
+)
+
+// DefaultTimeout is how long the kernel may cache names, attributes and
+// "not found" before asking again (milestone 3 grilling, #64). Pushes
+// from other Sessions invalidate them sooner.
+const DefaultTimeout = time.Second
+
+// notifyQueue bounds the invalidations waiting for the kernel. One that
+// doesn't fit is dropped, which costs at most a Timeout of staleness.
+const notifyQueue = 1024
+
+// Options configure a mount.
+type Options struct {
+	// UID and GID own every entry: the mounting user.
+	UID, GID uint32
+	// Timeout is the kernel's entry, attribute and negative-entry timeout;
+	// 0 means DefaultTimeout.
+	Timeout time.Duration
+	// FsName is shown as the mount's source, for example in mount(8).
+	FsName string
+	Logger *slog.Logger
+	// Debug logs every FUSE request.
+	Debug bool
+}
+
+// Mount is a mounted Volume.
+type Mount struct {
+	server *fuse.Server
+	raw    *rawFS
+}
+
+// New mounts fsys at mountpoint, read-only for now, and serves it until
+// Unmount.
+func New(mountpoint string, fsys vfs.FileSystem, opts Options) (*Mount, error) {
+	if opts.Timeout <= 0 {
+		opts.Timeout = DefaultTimeout
+	}
+	if opts.Logger == nil {
+		opts.Logger = slog.New(slog.DiscardHandler)
+	}
+	if opts.FsName == "" {
+		opts.FsName = "flarefs"
+	}
+	raw := &rawFS{
+		RawFileSystem: fuse.NewDefaultRawFileSystem(),
+		fsys:          fsys,
+		opts:          opts,
+		dirs:          map[uint64][]vfs.Entry{},
+		notes:         make(chan note, notifyQueue),
+		notifierDone:  make(chan struct{}),
+	}
+	server, err := fuse.NewServer(raw, mountpoint, &fuse.MountOptions{
+		FsName: opts.FsName,
+		Name:   "flarefs",
+		// Writes come in later issues. default_permissions has the kernel
+		// check the modes the adapter reports.
+		Options:       []string{"ro", "default_permissions"},
+		DisableXAttrs: true,
+		// Locks stay on this machine: the kernel handles them (ADR 0009).
+		EnableLocks:        false,
+		DisableReadDirPlus: true,
+		Debug:              opts.Debug,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("mounting %s: %w", mountpoint, err)
+	}
+	go server.Serve()
+	if err := server.WaitMount(); err != nil {
+		_ = server.Unmount()
+		return nil, fmt.Errorf("waiting for the mount: %w", err)
+	}
+	go raw.notifier()
+	return &Mount{server: server, raw: raw}, nil
+}
+
+// Invalidator tells the kernel about changes made elsewhere. It doesn't
+// block.
+func (m *Mount) Invalidator() vfs.Invalidator { return m.raw }
+
+// Unmount unmounts the Volume. It fails while files on it are in use.
+func (m *Mount) Unmount() error {
+	if err := m.server.Unmount(); err != nil {
+		return fmt.Errorf("unmounting: %w", err)
+	}
+	return nil
+}
+
+// Wait waits until the Volume is unmounted, by Unmount or from outside, as
+// by fusermount -u.
+func (m *Mount) Wait() {
+	m.server.Wait()
+	m.raw.notesMu.Lock()
+	if !m.raw.notesClosed {
+		m.raw.notesClosed = true
+		close(m.raw.notes)
+	}
+	m.raw.notesMu.Unlock()
+	<-m.raw.notifierDone
+}
+
+// rawFS answers FUSE requests from a vfs.FileSystem. Requests it doesn't
+// implement get ENOSYS from the embedded default.
+type rawFS struct {
+	fuse.RawFileSystem
+	fsys vfs.FileSystem
+	opts Options
+
+	server *fuse.Server
+
+	mu     sync.Mutex
+	dirs   map[uint64][]vfs.Entry
+	nextFh uint64
+
+	notesMu      sync.RWMutex
+	notes        chan note
+	notesClosed  bool
+	notifierDone chan struct{}
+}
+
+// note is an invalidation waiting to be sent to the kernel.
+type note struct {
+	entry  bool
+	parent uint64
+	name   string
+	id     uint64
+}
+
+func (r *rawFS) Init(s *fuse.Server) { r.server = s }
+
+func (r *rawFS) String() string { return "flarefs" }
+
+func (r *rawFS) Lookup(cancel <-chan struct{}, header *fuse.InHeader, name string, out *fuse.EntryOut) fuse.Status {
+	e, err := r.fsys.Lookup(ctxOf(cancel), header.NodeId, name)
+	if err != nil {
+		st := r.status("lookup", err)
+		if st == fuse.ENOENT {
+			// Node ID 0 with a timeout has the kernel cache "not found".
+			out.NodeId = 0
+			out.SetEntryTimeout(r.opts.Timeout)
+			return fuse.OK
+		}
+		return st
+	}
+	out.NodeId = e.ID
+	out.SetEntryTimeout(r.opts.Timeout)
+	out.SetAttrTimeout(r.opts.Timeout)
+	r.fill(&out.Attr, e)
+	return fuse.OK
+}
+
+func (r *rawFS) GetAttr(cancel <-chan struct{}, in *fuse.GetAttrIn, out *fuse.AttrOut) fuse.Status {
+	e, err := r.fsys.GetInfo(ctxOf(cancel), in.NodeId)
+	if err != nil {
+		return r.status("getattr", err)
+	}
+	out.SetTimeout(r.opts.Timeout)
+	r.fill(&out.Attr, e)
+	return fuse.OK
+}
+
+func (r *rawFS) OpenDir(cancel <-chan struct{}, in *fuse.OpenIn, out *fuse.OpenOut) fuse.Status {
+	entries, err := r.fsys.ReadDir(ctxOf(cancel), in.NodeId)
+	if err != nil {
+		return r.status("opendir", err)
+	}
+	r.mu.Lock()
+	r.nextFh++
+	out.Fh = r.nextFh
+	r.dirs[out.Fh] = entries
+	r.mu.Unlock()
+	return fuse.OK
+}
+
+func (r *rawFS) ReadDir(_ <-chan struct{}, in *fuse.ReadIn, out *fuse.DirEntryList) fuse.Status {
+	r.mu.Lock()
+	entries, ok := r.dirs[in.Fh]
+	r.mu.Unlock()
+	if !ok {
+		return fuse.EBADF
+	}
+	// Offsets count from 1 after "." and "..", which come first.
+	all := make([]fuse.DirEntry, 0, len(entries)+2)
+	all = append(all,
+		fuse.DirEntry{Name: ".", Mode: syscall.S_IFDIR, Ino: in.NodeId},
+		fuse.DirEntry{Name: "..", Mode: syscall.S_IFDIR},
+	)
+	for _, e := range entries {
+		all = append(all, fuse.DirEntry{Name: e.Name, Mode: r.mode(e) &^ 0o7777, Ino: e.ID})
+	}
+	for i := in.Offset; i < uint64(len(all)); i++ {
+		d := all[i]
+		d.Off = i + 1
+		if !out.AddDirEntry(d) {
+			break
+		}
+	}
+	return fuse.OK
+}
+
+func (r *rawFS) ReleaseDir(in *fuse.ReleaseIn) {
+	r.mu.Lock()
+	delete(r.dirs, in.Fh)
+	r.mu.Unlock()
+}
+
+func (r *rawFS) StatFs(_ <-chan struct{}, _ *fuse.InHeader, out *fuse.StatfsOut) fuse.Status {
+	// The Volume's size isn't known to the client: report the block size
+	// and the longest name (ADR 0011), and no space figures.
+	out.Bsize = 4096
+	out.Frsize = 4096
+	out.NameLen = 255
+	return fuse.OK
+}
+
+// InvalidateEntry implements vfs.Invalidator.
+func (r *rawFS) InvalidateEntry(parent uint64, name string) {
+	r.queue(note{entry: true, parent: parent, name: name})
+}
+
+// InvalidateInode implements vfs.Invalidator.
+func (r *rawFS) InvalidateInode(id uint64) {
+	r.queue(note{id: id})
+}
+
+func (r *rawFS) queue(n note) {
+	r.notesMu.RLock()
+	defer r.notesMu.RUnlock()
+	if r.notesClosed {
+		return // the mount has ended
+	}
+	select {
+	case r.notes <- n:
+	default:
+		r.opts.Logger.Debug("dropped a kernel invalidation: the queue is full")
+	}
+}
+
+// notifier sends invalidations to the kernel on its own goroutine: a
+// notification can wait on a kernel lock held by a request that is itself
+// waiting on the Session, so sending one from the Session's goroutine could
+// deadlock.
+func (r *rawFS) notifier() {
+	defer close(r.notifierDone)
+	for n := range r.notes {
+		var st fuse.Status
+		if n.entry {
+			st = r.server.EntryNotify(n.parent, n.name)
+		} else {
+			st = r.server.InodeNotify(n.id, 0, 0)
+		}
+		// ENOENT means the kernel had nothing cached for it.
+		if st != fuse.OK && st != fuse.ENOENT {
+			r.opts.Logger.Debug("kernel invalidation failed", slog.String("status", st.String()))
+		}
+	}
+}
+
+// fill describes e to the kernel.
+func (r *rawFS) fill(a *fuse.Attr, e vfs.Entry) {
+	a.Ino = e.ID
+	a.Size = e.Size
+	a.Blocks = (e.Size + 511) / 512
+	a.Blksize = 4096
+	a.Mode = r.mode(e)
+	// 1 tells tools such as find that the link count says nothing about
+	// subfolders.
+	a.Nlink = 1
+	a.Uid = r.opts.UID
+	a.Gid = r.opts.GID
+	a.SetTimes(&e.Written, &e.Written, &e.Changed)
+}
+
+// mode is 0755 for folders and 0644 for files, or 0444 for a read-only file.
+func (r *rawFS) mode(e vfs.Entry) uint32 {
+	switch {
+	case e.Folder:
+		return syscall.S_IFDIR | 0o755
+	case e.Attributes&vfs.AttributeReadOnly != 0:
+		return syscall.S_IFREG | 0o444
+	default:
+		return syscall.S_IFREG | 0o644
+	}
+}
+
+// status maps err to a FUSE status, logging what isn't a plain refusal.
+func (r *rawFS) status(op string, err error) fuse.Status {
+	if errors.Is(err, context.Canceled) {
+		return fuse.EINTR
+	}
+	st := fserr.Of(err)
+	if st.Errno == syscall.EIO {
+		r.opts.Logger.Warn(op+" failed", slog.Any("err", err))
+	}
+	return fuse.Status(st.Errno)
+}
+
+// ctxOf turns a request's cancel channel into a context.
+func ctxOf(cancel <-chan struct{}) context.Context {
+	return &fuse.Context{Cancel: cancel}
+}

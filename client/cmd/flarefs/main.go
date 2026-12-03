@@ -5,10 +5,12 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
 
+	"github.com/andrewheberle/flarefs/client/internal/meta"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/simplecommand"
 	"github.com/bep/simplecobra"
@@ -24,6 +26,7 @@ func main() {
 		userCacheDir: os.UserCacheDir,
 		hostname:     os.Hostname,
 		newDialer:    webSocketDialer,
+		serve:        serve,
 		stderr:       os.Stderr,
 	}
 	if err := run(ctx, os.Args[1:], env); err != nil {
@@ -41,7 +44,9 @@ type environment struct {
 	userCacheDir func() (string, error)
 	hostname     func() (string, error)
 	newDialer    func(mountConfig) session.Dialer
-	stderr       io.Writer
+	// serve mounts the Volume and returns once it's unmounted.
+	serve  func(ctx context.Context, cfg mountConfig, fsys *meta.Cache, logger *slog.Logger) error
+	stderr io.Writer
 }
 
 // run builds the command tree and executes it with args.
