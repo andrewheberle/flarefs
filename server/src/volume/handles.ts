@@ -1,6 +1,6 @@
 import { Code } from "../gen/flarefs/v1/flarefs_pb";
 import { Refusal } from "./refusal";
-import { ALL, WRITE, conflicts, type DELETE, type ShareAccess } from "./share";
+import { ALL, DELETE, WRITE, conflicts, type ShareAccess } from "./share";
 
 /**
  * A Volume's Handles: the opens taking part in Share mode checks (design
@@ -46,14 +46,82 @@ export function addHandle(sql: SqlStorage, session: string, ino: number, open: S
     .one().handle;
 }
 
-/** Releases a Handle. One that `session` doesn't hold is left as it is. */
-export function releaseHandle(sql: SqlStorage, session: string, handle: number): void {
-  sql.exec("DELETE FROM handles WHERE handle = ? AND session = ?", handle, session);
+/**
+ * Releases a Handle. One that `session` doesn't hold is left as it is.
+ *
+ * @returns The ID of the file it was on, or `null` if nothing was released.
+ */
+export function releaseHandle(sql: SqlStorage, session: string, handle: number): number | null {
+  const row = sql
+    .exec<{ ino: number }>(
+      "DELETE FROM handles WHERE handle = ? AND session = ? RETURNING ino",
+      handle,
+      session,
+    )
+    .toArray()[0];
+  return row?.ino ?? null;
 }
 
-/** Releases all of a Session's Handles, when it ends. */
-export function releaseSessionHandles(sql: SqlStorage, session: string): void {
-  sql.exec("DELETE FROM handles WHERE session = ?", session);
+/**
+ * Releases all of a Session's Handles, when it ends.
+ *
+ * @returns The IDs of the files they were on.
+ */
+export function releaseSessionHandles(sql: SqlStorage, session: string): number[] {
+  const inos = sql
+    .exec<{ ino: number }>("DELETE FROM handles WHERE session = ? RETURNING ino", session)
+    .toArray()
+    .map((row) => row.ino);
+  return [...new Set(inos)];
+}
+
+/** Reports whether any Handle, in any Session, refers to file `ino`. */
+export function hasHandles(sql: SqlStorage, ino: number): boolean {
+  return sql.exec("SELECT 1 FROM handles WHERE ino = ? LIMIT 1", ino).toArray().length > 0;
+}
+
+/** Reports whether another Session than `session` has a Handle on file `ino`. */
+export function otherHasHandle(sql: SqlStorage, session: string, ino: number): boolean {
+  return (
+    sql.exec("SELECT 1 FROM handles WHERE ino = ? AND session != ? LIMIT 1", ino, session).toArray()
+      .length > 0
+  );
+}
+
+/** Reports whether another Session than `session` has a Handle on file `ino` that denies delete. */
+export function otherDeniesDelete(sql: SqlStorage, session: string, ino: number): boolean {
+  return (
+    sql
+      .exec(
+        "SELECT 1 FROM handles WHERE ino = ? AND session != ? AND (share & ?) = 0 LIMIT 1",
+        ino,
+        session,
+        DELETE,
+      )
+      .toArray().length > 0
+  );
+}
+
+/**
+ * Reports whether another Session than `session` has a Handle on anything
+ * inside folder `folder`, at any depth. The folder itself doesn't count.
+ */
+export function otherHasHandleInside(sql: SqlStorage, session: string, folder: number): boolean {
+  return (
+    sql
+      .exec(
+        `WITH RECURSIVE inside(ino) AS (
+           SELECT ino FROM dirents WHERE parent = ?
+           UNION ALL
+           SELECT d.ino FROM dirents d JOIN inside ON d.parent = inside.ino
+         )
+         SELECT 1 FROM handles h JOIN inside ON h.ino = inside.ino
+         WHERE h.session != ? LIMIT 1`,
+        folder,
+        session,
+      )
+      .toArray().length > 0
+  );
 }
 
 /** A change made through a Handle (ADR 0010). */

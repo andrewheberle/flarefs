@@ -14,10 +14,20 @@ import {
 } from "../gen/flarefs/v1/flarefs_pb";
 import { MIGRATIONS, migrate } from "./schema";
 import { closeSession, closeSessionsExcept, isValidMachine, openSession } from "./sessions";
-import { releaseHandle } from "./handles";
 import { Refusal } from "./refusal";
 import { DELETE, READ, WRITE } from "./share";
-import { lookup, open, readDir, setInfo, type Entry } from "./volume";
+import {
+  lookup,
+  open,
+  posixRename,
+  readDir,
+  release,
+  rename,
+  setDelete,
+  setInfo,
+  unlink,
+  type Entry,
+} from "./volume";
 
 /** The only protocol version this server speaks. */
 export const PROTOCOL_VERSION = 1;
@@ -55,7 +65,7 @@ export class VolumeObject extends DurableObject<Env> {
         live.add(session);
       }
     }
-    closeSessionsExcept(ctx.storage.sql, live);
+    closeSessionsExcept(ctx.storage.sql, live, nowNs());
   }
 
   /** Accepts a Session's WebSocket, which the Worker has already authenticated. */
@@ -98,7 +108,7 @@ export class VolumeObject extends DurableObject<Env> {
   private end(ws: WebSocket): void {
     const session = readAttachment(ws)?.session;
     if (session != null) {
-      closeSession(this.ctx.storage.sql, session);
+      closeSession(this.ctx.storage.sql, session, nowNs());
     }
   }
 
@@ -130,7 +140,7 @@ export class VolumeObject extends DurableObject<Env> {
     const { id } = call;
     const { session } = attachment;
     const { sql } = this.ctx.storage;
-    const now = BigInt(Date.now()) * 1_000_000n;
+    const now = nowNs();
     try {
       // Each call is one transaction, so a refusal part-way leaves nothing behind.
       return this.ctx.storage.transactionSync((): Reply => {
@@ -193,9 +203,66 @@ export class VolumeObject extends DurableObject<Env> {
             // No Handle has an ID beyond a safe number, and releasing one
             // that doesn't exist does nothing.
             if (c.value.handle <= BigInt(Number.MAX_SAFE_INTEGER)) {
-              releaseHandle(sql, session, Number(c.value.handle));
+              release(sql, session, Number(c.value.handle), now);
             }
             return create(ReplySchema, { id, result: { case: "release", value: {} } });
+          }
+          case "setDelete": {
+            const entry = setDelete(
+              sql,
+              {
+                session,
+                id: toId(c.value.id),
+                handle: toHandle(c.value.handle),
+                deletePending: c.value.deletePending,
+              },
+              now,
+            );
+            return create(ReplySchema, { id, result: { case: "setDelete", value: toMessage(entry) } });
+          }
+          case "rename": {
+            const entry = rename(
+              sql,
+              {
+                session,
+                id: toId(c.value.id),
+                handle: toHandle(c.value.handle),
+                to: c.value.to,
+                replace: c.value.replace,
+              },
+              now,
+            );
+            return create(ReplySchema, { id, result: { case: "rename", value: toMessage(entry) } });
+          }
+          case "posixRename": {
+            const entry = posixRename(
+              sql,
+              {
+                session,
+                folder: toId(c.value.folder),
+                name: c.value.name,
+                toFolder: toId(c.value.toFolder),
+                toName: c.value.toName,
+              },
+              now,
+            );
+            return create(ReplySchema, {
+              id,
+              result: { case: "posixRename", value: toMessage(entry) },
+            });
+          }
+          case "unlink": {
+            unlink(
+              sql,
+              {
+                session,
+                folder: toId(c.value.folder),
+                name: c.value.name,
+                isFolder: c.value.isFolder,
+              },
+              now,
+            );
+            return create(ReplySchema, { id, result: { case: "unlink", value: {} } });
           }
           default: {
             const unhandled: never = c;
@@ -268,6 +335,19 @@ function toId(id: bigint): number {
   return Number(id);
 }
 
+/** Converts a Handle ID from the wire, as {@link toId} does a file's. */
+function toHandle(handle: bigint): number {
+  if (handle > BigInt(Number.MAX_SAFE_INTEGER)) {
+    throw new Refusal(Code.NO_HANDLE, `no Handle has ID ${handle.toString()}`);
+  }
+  return Number(handle);
+}
+
+/** The time now, in nanoseconds since the Unix epoch. */
+function nowNs(): bigint {
+  return BigInt(Date.now()) * 1_000_000n;
+}
+
 /** Converts an {@link Access} to share.ts's bits. Unset is none. */
 function toBits(access: Access | undefined): number {
   return (
@@ -289,6 +369,7 @@ function toMessage(entry: Entry): EntryMessage {
     createdNs: entry.createdNs,
     writtenNs: entry.writtenNs,
     changedNs: entry.changedNs,
+    deletePending: entry.deletePending,
   });
 }
 

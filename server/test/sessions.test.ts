@@ -126,7 +126,7 @@ describe("closeSessionsExcept", () => {
       for (const id of ["a", "b", "c"]) {
         sql.exec("INSERT INTO sessions (session, principal, machine, connected) VALUES (?, 'p', 'm', 1)", id);
       }
-      const ended = closeSessionsExcept(sql, new Set(["b"]));
+      const ended = closeSessionsExcept(sql, new Set(["b"]), 0n);
       return {
         ended: ended.sort(),
         left: sql.exec<{ session: string }>("SELECT session FROM sessions").toArray().map((r) => r.session),

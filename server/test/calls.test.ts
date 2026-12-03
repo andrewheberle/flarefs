@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { Code, Disposition, Kind, Want, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
-import { connect, hello, type Call } from "./client";
+import { connect, hello, type Call, type TestClient } from "./client";
 
 function codeOf(reply: Reply): Code | undefined {
   return reply.result.case === "error" ? reply.result.value.code : undefined;
@@ -175,5 +175,96 @@ describe("Handles across Sessions", () => {
     });
     client.close();
     expect(handleOf(reply)).toBe(0n);
+  });
+});
+
+describe("deletes and renames across Sessions", () => {
+  function openResult(reply: Reply): { id: bigint; handle: bigint } {
+    if (reply.result.case !== "open") {
+      throw new Error(`expected an OpenResult, got ${JSON.stringify(reply.result)}`);
+    }
+    return { id: reply.result.value.entry?.id ?? 0n, handle: reply.result.value.handle };
+  }
+
+  async function sessions(): Promise<[TestClient, TestClient]> {
+    const a = await connect();
+    const b = await connect();
+    await a.call(hello("A"));
+    await b.call(hello("B"));
+    return [a, b];
+  }
+
+  function mkdir(path: string[]): Call {
+    return { case: "open", value: { path, disposition: Disposition.OPEN_IF, want: Want.FOLDER } };
+  }
+
+  it("refuse a classic rename of a folder with a document open deep inside it in another Session", async () => {
+    const [a, b] = await sessions();
+    const top = uniqueName();
+    await a.call(mkdir([top]));
+    await a.call(mkdir([top, "x"]));
+    await a.call(mkdir([top, "x", "y"]));
+    await b.call({
+      case: "open",
+      value: {
+        path: [top, "x", "y", "doc.docx"],
+        disposition: Disposition.OPEN_IF,
+        access: { read: true, write: true },
+        share: { read: true },
+      },
+    });
+    const folder = openResult(
+      await a.call({
+        case: "open",
+        value: { path: [top], disposition: Disposition.OPEN, want: Want.FOLDER, access: { delete: true }, share: { read: true, write: true, delete: true } },
+      }),
+    );
+    const refused = await a.call({
+      case: "rename",
+      value: { id: folder.id, handle: folder.handle, to: [uniqueName()] },
+    });
+    a.close();
+    b.close();
+    expect(codeOf(refused)).toBe(Code.ACCESS_DENIED);
+  });
+
+  it("remove a Delete pending file once its last Handle goes, refusing opens meanwhile", async () => {
+    const [a, b] = await sessions();
+    const path = [uniqueName()];
+    const f = openResult(
+      await a.call({
+        case: "open",
+        value: { path, disposition: Disposition.OPEN_IF, access: { delete: true }, share: { read: true, write: true, delete: true } },
+      }),
+    );
+    const marked = await a.call({ case: "setDelete", value: { id: f.id, handle: f.handle, deletePending: true } });
+    const refused = await b.call({ case: "open", value: { path, disposition: Disposition.OPEN } });
+    await a.call({ case: "release", value: { handle: f.handle } });
+    const gone = await b.call({ case: "lookup", value: { path } });
+    a.close();
+    b.close();
+    expect(marked.result).toMatchObject({ case: "setDelete", value: { deletePending: true } });
+    expect(codeOf(refused)).toBe(Code.DELETE_PENDING);
+    expect(codeOf(gone)).toBe(Code.NOT_FOUND);
+  });
+
+  it("keep a file a POSIX delete removed reachable by ID while a Handle is open", async () => {
+    const [a, b] = await sessions();
+    const name = uniqueName();
+    const f = openResult(
+      await a.call({
+        case: "open",
+        value: { path: [name], disposition: Disposition.OPEN_IF, access: { read: true, write: true }, posix: true },
+      }),
+    );
+    const unlinked = await b.call({ case: "unlink", value: { folder: 1n, name } });
+    const kept = await a.call({ case: "setInfo", value: { id: f.id, attributes: 0x2 } });
+    await a.call({ case: "release", value: { handle: f.handle } });
+    const gone = await a.call({ case: "setInfo", value: { id: f.id, attributes: 0x2 } });
+    a.close();
+    b.close();
+    expect(unlinked.result.case).toBe("unlink");
+    expect(kept.result).toMatchObject({ case: "setInfo", value: { id: f.id, parent: 0n, name: "" } });
+    expect(codeOf(gone)).toBe(Code.NOT_FOUND);
   });
 });

@@ -1,4 +1,4 @@
-import { releaseSessionHandles } from "./handles";
+import { releaseSession } from "./volume";
 
 /** What a new Session records: who the Worker authenticated, and the client's machine. */
 export interface NewSession {
@@ -33,9 +33,12 @@ export function openSession(sql: SqlStorage, session: NewSession): string {
   return id;
 }
 
-/** Ends a Session, releasing its Handles. */
-export function closeSession(sql: SqlStorage, id: string): void {
-  releaseSessionHandles(sql, id);
+/**
+ * Ends a Session, releasing its Handles, which removes any file waiting for
+ * them to go.
+ */
+export function closeSession(sql: SqlStorage, id: string, now: bigint): void {
+  releaseSession(sql, id, now);
   sql.exec("DELETE FROM sessions WHERE session = ?", id);
 }
 
@@ -45,14 +48,18 @@ export function closeSession(sql: SqlStorage, id: string): void {
  *
  * @returns The IDs of the Sessions ended.
  */
-export function closeSessionsExcept(sql: SqlStorage, live: ReadonlySet<string>): string[] {
+export function closeSessionsExcept(
+  sql: SqlStorage,
+  live: ReadonlySet<string>,
+  now: bigint,
+): string[] {
   const stale = sql
     .exec<{ session: string }>("SELECT session FROM sessions")
     .toArray()
     .map((row) => row.session)
     .filter((id) => !live.has(id));
   for (const id of stale) {
-    closeSession(sql, id);
+    closeSession(sql, id, now);
   }
   return stale;
 }

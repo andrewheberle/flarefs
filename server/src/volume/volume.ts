@@ -1,8 +1,18 @@
 import { Code, Disposition, Kind, Want } from "../gen/flarefs/v1/flarefs_pb";
 import { MAX_PATH_LENGTH, nameKey, nameProblem } from "./names";
-import { addHandle, checkShare } from "./handles";
+import {
+  addHandle,
+  checkShare,
+  hasHandles,
+  otherDeniesDelete,
+  otherHasHandle,
+  otherHasHandleInside,
+  releaseHandle,
+  releaseSessionHandles,
+  requireHandle,
+} from "./handles";
 import { Refusal } from "./refusal";
-import { ALL, effectiveAccess, registers } from "./share";
+import { ALL, DELETE, WRITE, effectiveAccess, registers } from "./share";
 
 /**
  * The Volume's file-system rules, over its SQLite storage. Each function is
@@ -16,9 +26,9 @@ export const ROOT = 1;
 /** A file or folder. Times are nanoseconds since the Unix epoch. */
 export interface Entry {
   readonly id: number;
-  /** 0 for the root. */
+  /** 0 for the root, and for a file whose name a POSIX delete removed. */
   readonly parent: number;
-  /** Empty for the root. */
+  /** Empty for the root, and for a file whose name a POSIX delete removed. */
   readonly name: string;
   readonly kind: Kind.FILE | Kind.FOLDER;
   readonly size: number;
@@ -27,15 +37,25 @@ export interface Entry {
   readonly createdNs: bigint;
   readonly writtenNs: bigint;
   readonly changedNs: bigint;
+  /** Marked by a classic delete, to be removed when its last Handle is released. */
+  readonly deletePending: boolean;
 }
 
 /** What a row of `changes` records; pushed to other Sessions from #62. */
 export const ChangeKind = {
   /** The entry was created. */
   CREATED: 1,
-  /** Its attributes or times changed. */
+  /** Its attributes, times or Delete pending mark changed. */
   INFO: 2,
+  /** It was renamed out of the row's folder. */
+  RENAMED_FROM: 3,
+  /** It was renamed into the row's folder. */
+  RENAMED_TO: 4,
+  /** Its name was removed from the row's folder. */
+  UNLINKED: 5,
 } as const;
+
+type ChangeKindValue = (typeof ChangeKind)[keyof typeof ChangeKind];
 
 /** Windows attributes a client can set: read-only, hidden, system, archive, temporary, not content indexed. */
 export const SETTABLE_ATTRIBUTES = 0x1 | 0x2 | 0x4 | 0x20 | 0x100 | 0x2000;
@@ -43,13 +63,19 @@ export const SETTABLE_ATTRIBUTES = 0x1 | 0x2 | 0x4 | 0x20 | 0x100 | 0x2000;
 /** FILE_ATTRIBUTE_ARCHIVE, set on files when they're created or written, as on NTFS. */
 const ARCHIVE = 0x20;
 
+/**
+ * FILE_ATTRIBUTE_READONLY. As on NTFS, it stops classic opens that write,
+ * overwrite or supersede a file, classic deletes, and replacing renames.
+ */
+const READONLY = 0x1;
+
 const FILE = 1;
 const FOLDER = 2;
 
 /** Selects an {@link Entry}'s columns, from `inodes i` joined to its `dirents d`. */
 const ENTRY_COLUMNS = `i.ino, d.parent, d.name, i.type, i.size, i.generation, i.win_attrs,
   CAST(i.btime_ns AS TEXT) AS btime, CAST(i.mtime_ns AS TEXT) AS mtime,
-  CAST(i.ctime_ns AS TEXT) AS ctime`;
+  CAST(i.ctime_ns AS TEXT) AS ctime, i.delete_pending`;
 
 /** The result of {@link lookup}. */
 export interface LookupResult {
@@ -130,8 +156,9 @@ export interface OpenResult {
  * client Commits. A refused open changes nothing.
  *
  * @throws {@link Refusal} if the path or request is invalid, the disposition
- * and the entry's existence or kind conflict, or another Session's Handle on
- * the entry conflicts with the open.
+ * and the entry's existence or kind conflict, a classic open would write an
+ * existing read-only file, or another Session's Handle on the entry conflicts
+ * with the open.
  */
 export function open(sql: SqlStorage, request: OpenRequest, now: bigint): OpenResult {
   const { path, disposition, want } = request;
@@ -160,12 +187,25 @@ export function open(sql: SqlStorage, request: OpenRequest, now: bigint): OpenRe
   const existing = name === undefined ? entryById(sql, ROOT) : child(sql, parent.id, name);
 
   if (existing !== null) {
+    if (existing.deletePending) {
+      throw new Refusal(Code.DELETE_PENDING, `"${existing.name}" is Delete pending`);
+    }
     if (disposition === Disposition.CREATE) {
       throw new Refusal(Code.EXISTS, `"${name ?? ""}" already exists`);
     }
     checkWant(existing, want);
     if (overwrites && existing.kind === Kind.FOLDER) {
       throw new Refusal(Code.IS_A_FOLDER, "a folder can't be overwritten or superseded");
+    }
+    // NTFS ignores the attribute on folders, and POSIX opens leave it to the
+    // client's permission check, as Linux does.
+    if (
+      !request.posix &&
+      existing.kind === Kind.FILE &&
+      (existing.attributes & READONLY) !== 0 &&
+      (overwrites || (request.access & WRITE) !== 0)
+    ) {
+      throw new Refusal(Code.ACCESS_DENIED, `"${existing.name}" is read-only`);
     }
     // Before any change, so a Sharing violation leaves the file as it was.
     if (register) {
@@ -182,6 +222,7 @@ export function open(sql: SqlStorage, request: OpenRequest, now: bigint): OpenRe
   if (name === undefined) {
     throw new Error("the root is missing");
   }
+  checkNotDeletePending(sql, parent.id);
   const kind = want === Want.FOLDER ? Kind.FOLDER : Kind.FILE;
   const entry = create(sql, parent.id, name, kind, request.attributes, now);
   return { entry, created: true, handle: handleOn(entry.id) };
@@ -221,19 +262,223 @@ export function setInfo(sql: SqlStorage, request: SetInfoRequest, now: bigint): 
   return entryById(sql, entry.id);
 }
 
+/** What {@link setDelete} is asked to do. */
+export interface SetDeleteRequest {
+  readonly session: string;
+  readonly id: number;
+  /** The Handle the change is made through, which needs delete access. */
+  readonly handle: number;
+  /** True to mark, false to unmark. */
+  readonly deletePending: boolean;
+}
+
+/**
+ * Marks a file or an empty folder Delete pending, or unmarks it: a classic
+ * delete (ADR 0007). It's removed when its last Handle in any Session is
+ * released; see {@link release}.
+ *
+ * @throws {@link Refusal} if the entry is the root, has no name, is
+ * read-only, or is a folder with entries, or the Handle isn't the Session's
+ * or lacks delete.
+ */
+export function setDelete(sql: SqlStorage, request: SetDeleteRequest, now: bigint): Entry {
+  if (request.id === ROOT) {
+    throw new Refusal(Code.INVALID_ARGUMENT, "the root can't be deleted");
+  }
+  const entry = named(sql, request.id);
+  requireHandle(sql, { session: request.session, handle: request.handle, ino: entry.id, access: DELETE });
+  // Unmarking is always allowed, so an entry made read-only while marked can be kept.
+  if (request.deletePending && (entry.attributes & READONLY) !== 0) {
+    throw new Refusal(Code.CANNOT_DELETE, `"${entry.name}" is read-only`);
+  }
+  if (request.deletePending && entry.kind === Kind.FOLDER && !isEmpty(sql, entry.id)) {
+    throw new Refusal(Code.NOT_EMPTY, `"${entry.name}" has entries`);
+  }
+  if (entry.deletePending === request.deletePending) {
+    return entry;
+  }
+  sql.exec("UPDATE inodes SET delete_pending = ? WHERE ino = ?", request.deletePending ? 1 : 0, entry.id);
+  recordChange(sql, entry.id, entry.parent, ChangeKind.INFO, now);
+  return entryById(sql, entry.id);
+}
+
+/** What {@link rename} is asked to do. */
+export interface RenameRequest {
+  readonly session: string;
+  readonly id: number;
+  /** The Handle the rename is made through, which needs delete access. */
+  readonly handle: number;
+  /** The new path from the root. */
+  readonly to: readonly string[];
+  /** Whether to replace a file at the new path. */
+  readonly replace: boolean;
+}
+
+/**
+ * A classic rename (ADR 0007): moves a file or folder, which keeps its ID, to
+ * a new path. A file there is replaced only if asked, and never while it's
+ * read-only or another Session has a Handle on it. A folder is never replaced, nor replaces
+ * anything, and isn't moved while another Session has a Handle on anything
+ * inside it.
+ *
+ * @throws {@link Refusal} if any of those rules, or the Handle check, refuses.
+ */
+export function rename(sql: SqlStorage, request: RenameRequest, now: bigint): Entry {
+  const { session, to } = request;
+  checkPath(to);
+  if (request.id === ROOT) {
+    throw new Refusal(Code.INVALID_ARGUMENT, "the root can't be renamed");
+  }
+  const source = named(sql, request.id);
+  requireHandle(sql, { session, handle: request.handle, ino: source.id, access: DELETE });
+  const name = to.at(-1);
+  if (name === undefined) {
+    throw new Refusal(Code.INVALID_ARGUMENT, "nothing can be renamed onto the root");
+  }
+  const folder = resolveFolders(sql, to.slice(0, -1)).id;
+  const target = checkMove(sql, source, folder, name);
+  if (target !== null) {
+    if (!request.replace) {
+      throw new Refusal(Code.EXISTS, `"${target.name}" already exists`);
+    }
+    if (target.kind === Kind.FOLDER || source.kind === Kind.FOLDER) {
+      throw new Refusal(Code.ACCESS_DENIED, "a classic rename never replaces a folder, nor replaces with one");
+    }
+    if (target.deletePending) {
+      throw new Refusal(Code.DELETE_PENDING, `"${target.name}" is Delete pending`);
+    }
+    if ((target.attributes & READONLY) !== 0) {
+      throw new Refusal(Code.ACCESS_DENIED, `"${target.name}" is read-only`);
+    }
+    if (otherHasHandle(sql, session, target.id)) {
+      throw new Refusal(Code.ACCESS_DENIED, `another Session has "${target.name}" open`);
+    }
+  }
+  if (source.kind === Kind.FOLDER && otherHasHandleInside(sql, session, source.id)) {
+    throw new Refusal(Code.ACCESS_DENIED, `another Session has something inside "${source.name}" open`);
+  }
+  if (target !== null) {
+    removeName(sql, target, now);
+  }
+  return move(sql, source, folder, name, now);
+}
+
+/** What {@link posixRename} is asked to do. */
+export interface PosixRenameRequest {
+  readonly session: string;
+  readonly folder: number;
+  readonly name: string;
+  readonly toFolder: number;
+  readonly toName: string;
+}
+
+/**
+ * A POSIX rename (ADR 0007), by name: replaces a file with a file, or an
+ * empty folder with a folder, unless another Session's Handle on either
+ * entry denies delete. Handles inside a moved folder don't stop it.
+ *
+ * @throws {@link Refusal} if any of those rules refuses.
+ */
+export function posixRename(sql: SqlStorage, request: PosixRenameRequest, now: bigint): Entry {
+  const { session } = request;
+  checkPath([request.name]);
+  checkPath([request.toName]);
+  const source = childOf(sql, request.folder, request.name);
+  if (otherDeniesDelete(sql, session, source.id)) {
+    throw new Refusal(Code.SHARING_VIOLATION, `another Session's open of "${source.name}" denies delete`);
+  }
+  const target = checkMove(sql, source, request.toFolder, request.toName);
+  if (target !== null) {
+    if (source.kind === Kind.FOLDER && target.kind === Kind.FILE) {
+      throw new Refusal(Code.NOT_A_FOLDER, `"${target.name}" is a file`);
+    }
+    if (source.kind === Kind.FILE && target.kind === Kind.FOLDER) {
+      throw new Refusal(Code.IS_A_FOLDER, `"${target.name}" is a folder`);
+    }
+    if (target.kind === Kind.FOLDER && !isEmpty(sql, target.id)) {
+      throw new Refusal(Code.NOT_EMPTY, `"${target.name}" has entries`);
+    }
+    if (otherDeniesDelete(sql, session, target.id)) {
+      throw new Refusal(Code.SHARING_VIOLATION, `another Session's open of "${target.name}" denies delete`);
+    }
+    removeName(sql, target, now);
+  }
+  return move(sql, source, request.toFolder, request.toName, now);
+}
+
+/** What {@link unlink} is asked to do. */
+export interface UnlinkRequest {
+  readonly session: string;
+  readonly folder: number;
+  readonly name: string;
+  /** True for an empty folder (rmdir), false for a file (unlink). */
+  readonly isFolder: boolean;
+}
+
+/**
+ * A POSIX delete (ADR 0007): removes the name at once, unless another
+ * Session's Handle on the entry denies delete. A file whose name has gone
+ * stays, by its ID, while any Handle refers to it.
+ *
+ * @throws {@link Refusal} if the name is missing, the wrong kind, a folder
+ * with entries, or another Session's Handle denies delete.
+ */
+export function unlink(sql: SqlStorage, request: UnlinkRequest, now: bigint): void {
+  checkPath([request.name]);
+  const entry = childOf(sql, request.folder, request.name);
+  if (request.isFolder) {
+    if (entry.kind !== Kind.FOLDER) {
+      throw new Refusal(Code.NOT_A_FOLDER, `"${entry.name}" is a file`);
+    }
+    if (!isEmpty(sql, entry.id)) {
+      throw new Refusal(Code.NOT_EMPTY, `"${entry.name}" has entries`);
+    }
+  } else if (entry.kind === Kind.FOLDER) {
+    throw new Refusal(Code.IS_A_FOLDER, `"${entry.name}" is a folder`);
+  }
+  if (otherDeniesDelete(sql, request.session, entry.id)) {
+    throw new Refusal(Code.SHARING_VIOLATION, `another Session's open of "${entry.name}" denies delete`);
+  }
+  removeName(sql, entry, now);
+}
+
+/**
+ * Releases a Handle that `session` holds, removing its file if that was the
+ * last Handle on a file that's Delete pending or has lost its name. Releasing
+ * a Handle the Session doesn't hold does nothing.
+ */
+export function release(sql: SqlStorage, session: string, handle: number, now: bigint): void {
+  const ino = releaseHandle(sql, session, handle);
+  if (ino !== null) {
+    collect(sql, ino, now);
+  }
+}
+
+/** Releases all of a Session's Handles, as {@link release} does each one. */
+export function releaseSession(sql: SqlStorage, session: string, now: bigint): void {
+  for (const ino of releaseSessionHandles(sql, session)) {
+    collect(sql, ino, now);
+  }
+}
+
 /**
  * Returns the entry with ID `id`.
  *
  * @throws {@link Refusal} if there's none.
  */
 export function entryById(sql: SqlStorage, id: number): Entry {
+  const entry = findById(sql, id);
+  if (entry === null) {
+    throw new Refusal(Code.NOT_FOUND, `no file or folder has ID ${String(id)}`);
+  }
+  return entry;
+}
+
+function findById(sql: SqlStorage, id: number): Entry | null {
   const row = sql
     .exec(`SELECT ${ENTRY_COLUMNS} FROM inodes i LEFT JOIN dirents d ON d.ino = i.ino WHERE i.ino = ?`, id)
     .toArray()[0];
-  if (row === undefined) {
-    throw new Refusal(Code.NOT_FOUND, `no file or folder has ID ${String(id)}`);
-  }
-  return toEntry(row);
+  return row === undefined ? null : toEntry(row);
 }
 
 function checkPath(path: readonly string[]): void {
@@ -280,6 +525,134 @@ function child(sql: SqlStorage, parent: number, name: string): Entry | null {
   return row === undefined ? null : toEntry(row);
 }
 
+/** Returns the entry with ID `id`, refusing one whose name a POSIX delete removed. */
+function named(sql: SqlStorage, id: number): Entry {
+  const entry = entryById(sql, id);
+  if (entry.id !== ROOT && entry.parent === 0) {
+    throw new Refusal(Code.NOT_FOUND, `${String(id)} no longer has a name`);
+  }
+  return entry;
+}
+
+/** Returns the entry named `name` in folder `folder`. */
+function childOf(sql: SqlStorage, folder: number, name: string): Entry {
+  const parent = entryById(sql, folder);
+  if (parent.kind !== Kind.FOLDER) {
+    throw new Refusal(Code.NOT_A_FOLDER, `${String(folder)} is a file`);
+  }
+  const entry = child(sql, folder, name);
+  if (entry === null) {
+    throw new Refusal(Code.NOT_FOUND, `"${name}" doesn't exist`);
+  }
+  return entry;
+}
+
+function isEmpty(sql: SqlStorage, folder: number): boolean {
+  return sql.exec("SELECT 1 FROM dirents WHERE parent = ? LIMIT 1", folder).toArray().length === 0;
+}
+
+/** Refuses to add entries to a folder that's Delete pending, so it stays empty until it goes. */
+function checkNotDeletePending(sql: SqlStorage, folder: number): void {
+  const entry = entryById(sql, folder);
+  if (entry.deletePending) {
+    throw new Refusal(Code.DELETE_PENDING, `"${entry.name}" is Delete pending`);
+  }
+}
+
+/**
+ * The checks every rename shares: the new folder exists and can take
+ * entries, and a folder isn't moved inside itself.
+ *
+ * @returns The entry the rename would replace, or `null` if there's none.
+ */
+function checkMove(sql: SqlStorage, source: Entry, folder: number, name: string): Entry | null {
+  const destination = entryById(sql, folder);
+  if (destination.kind !== Kind.FOLDER) {
+    throw new Refusal(Code.NOT_A_FOLDER, `${String(folder)} is a file`);
+  }
+  checkNotDeletePending(sql, folder);
+  if (source.kind === Kind.FOLDER && ancestors(sql, folder).has(source.id)) {
+    throw new Refusal(Code.INVALID_ARGUMENT, `"${source.name}" can't move inside itself`);
+  }
+  const existing = child(sql, folder, name);
+  // A rename onto its own name, perhaps in another case, replaces nothing.
+  return existing === null || existing.id === source.id ? null : existing;
+}
+
+/** The IDs of `folder` and every folder above it. */
+function ancestors(sql: SqlStorage, folder: number): Set<number> {
+  const rows = sql
+    .exec<{ ino: number }>(
+      `WITH RECURSIVE up(ino) AS (
+         SELECT ?
+         UNION
+         SELECT d.parent FROM dirents d JOIN up ON d.ino = up.ino
+       )
+       SELECT ino FROM up`,
+      folder,
+    )
+    .toArray();
+  return new Set(rows.map((row) => row.ino));
+}
+
+/** Gives `source` its new name, in the same transaction as the checks before it. */
+function move(sql: SqlStorage, source: Entry, folder: number, name: string, now: bigint): Entry {
+  sql.exec("DELETE FROM dirents WHERE ino = ?", source.id);
+  sql.exec(
+    "INSERT INTO dirents (parent, name_key, name, ino) VALUES (?, ?, ?, ?)",
+    folder,
+    nameKey(name),
+    name,
+    source.id,
+  );
+  sql.exec("UPDATE inodes SET ctime_ns = CAST(? AS INTEGER) WHERE ino = ?", now.toString(), source.id);
+  touchFolder(sql, source.parent, now);
+  touchFolder(sql, folder, now);
+  recordChange(sql, source.id, source.parent, ChangeKind.RENAMED_FROM, now);
+  recordChange(sql, source.id, folder, ChangeKind.RENAMED_TO, now);
+  return entryById(sql, source.id);
+}
+
+/**
+ * Removes an entry's name. The file stays, by its ID, while any Handle refers
+ * to it, and goes with the last one; see {@link collect}.
+ */
+function removeName(sql: SqlStorage, entry: Entry, now: bigint): void {
+  sql.exec("DELETE FROM dirents WHERE ino = ?", entry.id);
+  touchFolder(sql, entry.parent, now);
+  recordChange(sql, entry.id, entry.parent, ChangeKind.UNLINKED, now);
+  if (!hasHandles(sql, entry.id)) {
+    sql.exec("DELETE FROM inodes WHERE ino = ?", entry.id);
+  }
+}
+
+/**
+ * Removes file `ino` once no Handle refers to it, if it's Delete pending or
+ * has lost its name.
+ */
+function collect(sql: SqlStorage, ino: number, now: bigint): void {
+  if (hasHandles(sql, ino)) {
+    return;
+  }
+  const entry = findById(sql, ino);
+  if (entry?.deletePending === true) {
+    removeName(sql, entry, now);
+  } else if (entry !== null && entry.id !== ROOT && entry.parent === 0) {
+    sql.exec("DELETE FROM inodes WHERE ino = ?", entry.id);
+  }
+}
+
+/** Moves a folder's write and change times, as on NTFS when its entries change. */
+function touchFolder(sql: SqlStorage, folder: number, now: bigint): void {
+  const time = now.toString();
+  sql.exec(
+    "UPDATE inodes SET mtime_ns = CAST(? AS INTEGER), ctime_ns = CAST(? AS INTEGER) WHERE ino = ?",
+    time,
+    time,
+    folder,
+  );
+}
+
 function checkWant(entry: Entry, want: Want): void {
   if (want === Want.FILE && entry.kind === Kind.FOLDER) {
     throw new Refusal(Code.IS_A_FOLDER, `"${entry.name}" is a folder`);
@@ -318,13 +691,7 @@ function create(
     name,
     row.ino,
   );
-  // A folder's write and change times move when its entries do, as on NTFS.
-  sql.exec(
-    "UPDATE inodes SET mtime_ns = CAST(? AS INTEGER), ctime_ns = CAST(? AS INTEGER) WHERE ino = ?",
-    time,
-    time,
-    parent,
-  );
+  touchFolder(sql, parent, now);
   recordChange(sql, row.ino, parent, ChangeKind.CREATED, now);
   return entryById(sql, row.ino);
 }
@@ -348,7 +715,7 @@ function recordChange(
   sql: SqlStorage,
   ino: number,
   parent: number,
-  kind: (typeof ChangeKind)[keyof typeof ChangeKind],
+  kind: ChangeKindValue,
   now: bigint,
 ): void {
   sql.exec(
@@ -362,7 +729,7 @@ function recordChange(
 
 /** Reads a row selected with {@link ENTRY_COLUMNS}, checking what storage returned. */
 function toEntry(row: Record<string, SqlStorageValue>): Entry {
-  const { ino, parent, name, type, size, generation, win_attrs, btime, mtime, ctime } = row;
+  const { ino, parent, name, type, size, generation, win_attrs, btime, mtime, ctime, delete_pending } = row;
   if (
     typeof ino !== "number" ||
     (parent !== null && typeof parent !== "number") ||
@@ -373,7 +740,8 @@ function toEntry(row: Record<string, SqlStorageValue>): Entry {
     typeof win_attrs !== "number" ||
     typeof btime !== "string" ||
     typeof mtime !== "string" ||
-    typeof ctime !== "string"
+    typeof ctime !== "string" ||
+    (delete_pending !== 0 && delete_pending !== 1)
   ) {
     throw new Error(`malformed inode row: ${JSON.stringify(row)}`);
   }
@@ -388,5 +756,6 @@ function toEntry(row: Record<string, SqlStorageValue>): Entry {
     createdNs: BigInt(btime),
     writtenNs: BigInt(mtime),
     changedNs: BigInt(ctime),
+    deletePending: delete_pending === 1,
   };
 }
