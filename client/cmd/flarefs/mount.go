@@ -134,6 +134,7 @@ func (c *mountCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args 
 	if err != nil {
 		return err
 	}
+	defer wd.Close()
 	machine := machineName(c.env.hostname)
 	// The file system and the Session need each other: the file system makes
 	// calls on the Session, and the Session hands it pushes and reconnects.

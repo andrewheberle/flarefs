@@ -227,3 +227,47 @@ func TestFailedCommitStaysDirty(t *testing.T) {
 		t.Errorf("write after Discard: %v", err)
 	}
 }
+
+func TestCloseKeepsDirtyCopiesForRecovery(t *testing.T) {
+	root := t.TempDir()
+	d, err := OpenDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := d.Acquire(5)
+	if err := c.Fill(State{Path: []string{"a.txt"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.WriteAt([]byte("unsaved"), 0); err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	if _, err := c.WriteAt([]byte("x"), 0); !errors.Is(err, ErrNoContent) {
+		t.Errorf("write after Close: %v", err)
+	}
+
+	again, err := OpenDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	left, err := again.Leftovers()
+	if err != nil || len(left) != 1 || !left[0].Dirty {
+		t.Fatalf("leftovers %+v, %v", left, err)
+	}
+	f, err := again.OpenLeftover(5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := io.ReadAll(f)
+	_ = f.Close()
+	if err != nil || string(b) != "unsaved" {
+		t.Errorf("leftover content %q, %v", b, err)
+	}
+	// With the files closed, removing them works on every OS.
+	if err := again.RemoveLeftover(5); err != nil {
+		t.Fatal(err)
+	}
+	if files, err := os.ReadDir(root); err != nil || len(files) != 0 {
+		t.Errorf("files left: %v, %v", files, err)
+	}
+}

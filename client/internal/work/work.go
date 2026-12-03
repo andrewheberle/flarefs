@@ -93,8 +93,32 @@ func (d *Dir) OpenLeftover(id uint64) (*os.File, error) {
 	return f, nil
 }
 
-// RemoveLeftover deletes a leftover Working copy.
-func (d *Dir) RemoveLeftover(id uint64) { d.remove(id) }
+// RemoveLeftover deletes a leftover Working copy. It deletes the state
+// first, so a copy whose content can't be deleted isn't recovered again.
+func (d *Dir) RemoveLeftover(id uint64) error {
+	if err := os.Remove(d.statePath(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("removing Working copy %d: %w", id, err)
+	}
+	if err := os.Remove(d.contentPath(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("removing Working copy %d: %w", id, err)
+	}
+	return nil
+}
+
+// Close closes every Copy's file, for when the client stops. It deletes
+// nothing: a dirty Copy stays on disk, for Recover at the next start.
+// Windows can't delete a file that's open, so the files must be closed
+// before then.
+func (d *Dir) Close() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for id, c := range d.copies {
+		c.mu.Lock()
+		c.closeLocked()
+		c.mu.Unlock()
+		delete(d.copies, id)
+	}
+}
 
 func (d *Dir) contentPath(id uint64) string {
 	return filepath.Join(d.root, strconv.FormatUint(id, 10))

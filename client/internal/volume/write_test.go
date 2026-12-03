@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"math/rand/v2"
+	"os"
 	"slices"
 	"sync"
 	"testing"
@@ -557,6 +558,9 @@ func TestRecoverLeftovers(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			// The crashed client's files are closed, as its exit does: Windows
+			// can't remove them otherwise.
+			wd.Close()
 
 			s := newServer()
 			fsys := newWriteFS(t, s, root)
@@ -580,6 +584,9 @@ func TestRecoverLeftovers(t *testing.T) {
 			}
 			if left, err := check.Leftovers(); err != nil || len(left) != 0 {
 				t.Errorf("leftovers after recovery: %+v, %v", left, err)
+			}
+			if files, err := os.ReadDir(root); err != nil || len(files) != 0 {
+				t.Errorf("files left after recovery: %v, %v", files, err)
 			}
 		})
 	}

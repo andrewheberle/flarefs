@@ -378,7 +378,7 @@ func (f *FS) Recover(ctx context.Context) error {
 	}
 	for _, st := range leftovers {
 		if !st.Dirty {
-			f.work.RemoveLeftover(st.ID)
+			f.removeLeftover(st)
 			continue
 		}
 		if err := f.recover(ctx, st); err != nil {
@@ -386,9 +386,15 @@ func (f *FS) Recover(ctx context.Context) error {
 				slog.Any("file", st.Path), slog.Any("err", err))
 			continue
 		}
-		f.work.RemoveLeftover(st.ID)
+		f.removeLeftover(st)
 	}
 	return nil
+}
+
+func (f *FS) removeLeftover(st work.State) {
+	if err := f.work.RemoveLeftover(st.ID); err != nil {
+		f.log.Warn("can't remove a leftover Working copy", slog.Any("file", st.Path), slog.Any("err", err))
+	}
 }
 
 func (f *FS) recover(ctx context.Context, st work.State) error {
