@@ -109,6 +109,11 @@ The README never mentions authentication. Permissions are explicitly out of scop
 - **Verify content on upload.** With BLAKE3 hashes the server can't cheaply check that a chunk's key matches its bytes, so a buggy or malicious client could poison a chunk shared by other files. **Use SHA-256 as the chunk address.** It is hardware-accelerated on modern CPUs, and R2's `put()` accepts a `sha256` option and rejects the upload if the body doesn't match.
 - **Routing.** The draft protobuf has `ReadResponse.data`, implying file bytes flow through metadata RPCs. Keep data separate: **metadata over the session channel, chunks over plain HTTP** (`GET/PUT /v/<vol>/c/<sha256>`). Start with the Worker proxying chunks: it can check authorisation per chunk, uses an R2 binding with no client credentials, and chunks are far below Worker body limits. Because chunks are immutable, the Worker can also serve them from Cloudflare's **edge cache** after the authorisation check. Presigned direct-to-R2 URLs are a later optimisation.
 
+**The chunk endpoints, as decided in the milestone 2 grilling (December 2026):**
+- **URL:** `/v1/volumes/<volume ID>/chunks/<sha256>`, alongside the **Session**'s `/v1/volumes/<volume ID>/session`, with the hash as 64 lowercase hex characters. The R2 key is `vol/<volume ID>/c/<sha256>`, in one bucket for every **Volume**, so deduplication stays inside a **Volume**. The bucket is created with the `oc` location hint, near Perth and the **Volume** objects in Melbourne.
+- **`PUT`** needs a `Content-Length` from 1 B to 4 MiB, and streams to R2 with the `sha256` option and `If-None-Match: *`. It returns 201 when it created the chunk and 200 when the chunk already existed, so a retry is harmless. Either way, the Worker then records the chunk in the **Volume**'s `chunks` table: a row there means the chunk is in R2, so a **Commit** naming a hash without one is refused (ADR 0013).
+- **`GET`** checks the token, then serves the chunk from the edge cache (`caches.default`) or from R2, keyed by the URL alone. The Cache API does nothing on `*.workers.dev`, so the Worker is served from a custom domain, and it is per data centre, with no tiered caching. Cloudflare documents it as unavailable for Workers behind Access (Phase 3's open questions).
+
 #### 3.2.7 The write and commit protocol is undefined
 
 The README's "File Write" section has no create step, no conflict handling, and doesn't say *when* metadata is committed (per `write()`? on `close()`? on `fsync()`?). Proposed:
@@ -213,7 +218,7 @@ CREATE TABLE extent_pages (                -- file content = ordered chunk list 
   PRIMARY KEY (ino, generation, page)
 ) WITHOUT ROWID;
 
-CREATE TABLE chunks (                      -- known chunks: "what's missing?" + GC
+CREATE TABLE chunks (                      -- chunks in R2 (ADR 0013): "what's missing?" + GC
   hash       BLOB PRIMARY KEY,
   len        INTEGER NOT NULL,
   first_seen INTEGER NOT NULL
@@ -259,14 +264,23 @@ The calls over the **Session**'s WebSocket, as decided in the Phase 2 grilling (
 | `Hello` | 1 per **Session** | Checks the protocol version, creates the **Session** and returns its ID |
 | `Lookup` (by path) | 1 (0 if cached) | Indexed reads along the path. Fills the client's cache, which answers `GetSecurityByName` |
 | `ReadDir` (by folder ID, with attributes) | 1 | One range scan on `dirents` joined to `inodes` |
-| `Open` (by path: file or folder, disposition, access, **Share mode**, classic or POSIX) | 1, or 0 for an open that only reads and shares everything (ADR 0006) | One transaction: resolve the path, create the file or folder or apply an overwrite, check the **Share mode** against other **Sessions**' **Handles**, insert a `handles` row; or refuse with a **Sharing violation** (§4.4) |
+| `Open` (by path: file or folder, disposition, access, **Share mode**, classic or POSIX) | 1, or 0 for an open that only reads and shares everything (ADR 0006) | One transaction: resolve the path, create the file or folder or apply an overwrite (which truncates the file to its next **Generation**), check the **Share mode** against other **Sessions**' **Handles**, insert a `handles` row; or refuse with a **Sharing violation** (§4.4) |
 | `Release` (a **Handle**) | 1 (can be async) | Delete the `handles` row, and remove a **Delete pending** file whose last **Handle** this was |
 | `SetInfo` (by ID: attributes, times) | 1 | One transaction |
 | `SetDelete` (a **Handle** with delete access) | 1 | Mark or unmark the file **Delete pending** (a classic delete) |
 | `Rename` (classic: a **Handle**; POSIX: parent and name) | 1 | One transaction, under ADR 0007's rules |
 | `Unlink` (POSIX: parent and name) | 1 | Remove the name, unless a **Handle** on the file denies delete |
+| `GetExtents` (by ID, no **Handle**) | 1 (0 if cached for the **Generation**) | Read the current **Generation**'s extent pages: its **Generation**, size and extent list |
 | `read` | 0 (cache) or chunk GETs | Not involved |
 | `MissingChunks`, then `Commit` (a **Handle** with write access, base **Generation**, extents, size, explicit times) | 1 + chunk PUTs + 1 | "Which hashes are missing?", the uploads, then one transaction: generation check, new extent pages, next **Generation**, `changes` row |
+
+**File content, as decided in the milestone 2 grilling (December 2026):**
+- **`GetExtents`** is how a client learns which chunks to read. It needs no **Handle**, because an open that only reads and shares everything registers none (ADR 0006), and it returns only the current **Generation**. A client still reading an older **Generation** finds its chunks in R2, which garbage collection keeps for 30 days (§3.2.8).
+- **Extents** are `(sha256, length)` in file order, contiguous and without holes, so their offsets are implied. A **Commit** is refused unless the lengths add up to the size, each from 1 B to 4 MiB, and every hash has a `chunks` row of the same length (ADR 0013). The pages store each extent's offset too, so a range read can search a page.
+- **A stale base Generation** is refused with its own code, and the client makes the **Conflicted copy**. A **Commit** may carry the written and changed times; any it doesn't carry come from the server's clock.
+- **Overwrite and supersede truncate at `Open`,** as on NTFS: in the `Open`'s transaction, the file's size becomes 0 and it moves to its next **Generation**, which is the base for its next **Commit**.
+- **A change to content has its own kind** in the change feed, so a client can tell "drop the file's cached content and extents" from "refresh its attributes".
+- A **Commit** through a **Handle** on a **Delete pending** file, or on one that has lost its name, is allowed. A file's extent pages go with it when it's removed, and its chunks are left for garbage collection.
 
 `flock` and `fcntl` locks on Linux, like byte-range locks on Windows, stay on the machine that takes them (ADR 0009).
 
@@ -478,7 +492,7 @@ docs/
 
 **What the clean slate changes:**
 - **Local development runs the real backend.** `wrangler dev` runs the Worker, the VolumeDO (with SQLite) and an emulated R2 on the laptop. "Running locally" then means running the actual system, not a separate in-memory imitation, so the old in-memory registry, locker and directory manager go away entirely.
-- **The protobuf API is redesigned around inodes:** `Hello`, `Lookup`, `ReadDir`, `Open`, `Release`, `SetInfo`, `SetDelete`, `Rename`, `Unlink`, `MissingChunks`, `Commit`, and `ChangesSince` in Phase 3 (§4.3, ADR 0010). The current path-based `getattr`/`mkdir`/`readdir`/`read` messages are dropped.
+- **The protobuf API is redesigned around inodes:** `Hello`, `Lookup`, `ReadDir`, `Open`, `Release`, `SetInfo`, `SetDelete`, `Rename`, `Unlink`, `GetExtents`, `MissingChunks`, `Commit`, and `ChangesSince` in Phase 3 (§4.3, ADR 0010). The current path-based `getattr`/`mkdir`/`readdir`/`read` messages are dropped.
 - **Server logic is testable on its own.** The VolumeDO is plain TypeScript + SQL. `@cloudflare/vitest-plugin` (formerly `vitest-pool-workers`) runs it on real workerd with SQLite, and its DO eviction helpers can check that state survives a DO restart.
 - **The client is tested against the real server running locally,** behind a fault-injecting proxy (added latency, dropped connections). Spike S3 needs the same harness.
 
@@ -501,7 +515,7 @@ docs/
 | **S3: Windows client** ✅ done | A throwaway Go client on WinFsp's native API (`go-winfsp`, no cgo) plus an in-memory Go server, on two Windows 11 VMs. Three stages: (1) a PowerShell script tries every access and Share mode combination across two mounts on one VM and compares the results with NTFS; (2) Office on two VMs: does B see "locked for editing by <A>", do Read-Only and Notify work, and do Word, Excel and PowerPoint saves work with Handles tracked by file ID; (3) operation counts per user action at 0 and 60 ms. The detailed plan is in the S3 spec, [issue #10](https://github.com/andrewheberle/flarefs/issues/10). | Stop and reassess if stage 1 isn't working after about two days. If Office misbehaves, fall back to using the `~$` owner file as the lock (§4.4). If the operation counts look unusable even allowing for caching, rethink the caching design. **Result:** all three questions pass, with 0 mismatches against NTFS. Uncached operation counts are high, but about three-quarters are lookups a metadata cache can answer (§4.3), so the caching design stands. |
 | **S1: Latency** ✅ done | Deploy a trivial DO (with and without `locationHint: "oc"`); measure RTT from the places the client will run, such as an office and home broadband. | Sets the latency budget for everything else. **Result:** no location hint (Melbourne), over the WebSocket; 60 ms per round trip at p50, 80 ms at p99 (§5.4). |
 | **S2: DO throughput** ✅ done | Run a realistic metadata operation mix against 100 k / 1 M / 5 M inodes; record p50/p99 and the overload point. | Confirms that one DO per volume holds up. **Result:** it does: ≥1,200 operations a second at 5 M inodes with no overload; reads <1 ms and writes ~13 ms inside the DO (§5.2). |
-| **S4: Chunk path** → moved into Phase 2 | Worker-proxied put with `sha256` + `If-None-Match: *`; parallel GET throughput from the client's location at 256 KiB / 1 MiB / 4 MiB chunks; edge-cache hit behaviour. | Picks the chunk size. Runs in Phase 2's milestone 2, against the real chunk endpoints, with a throwaway measuring tool. Until then the server accepts chunks up to 4 MiB. |
+| **S4: Chunk path** → moved into Phase 2 | Worker-proxied put with `sha256` + `If-None-Match: *`; parallel GET throughput from the client's location at 256 KiB / 1 MiB / 4 MiB chunks; edge-cache hit behaviour. | Picks the chunk size. Runs in Phase 2's milestone 2, against the real chunk endpoints, with a throwaway measuring tool. Until then the server accepts chunks up to 4 MiB. **Method, from the milestone 2 grilling:** two parts. Transport on random data: `PUT` and `GET` throughput at each chunk size and 1–16 in parallel, for new and existing chunks and for edge-cache hits and misses, from home and the office. Deduplication on real files: saved versions of a Word document, an Excel workbook, a PST and a VM disk, chunked with FastCDC at each average, counting new bytes per save (the files stay local). Together they estimate the time to **Commit** a real save at each size. |
 | **S5: JuiceFS baseline** (optional) | Mount JuiceFS on R2 with a small metadata DB; repeat S3's measurements. | Reference only, not a go/no-go. |
 
 ### Phase 2: single-user prototype
@@ -510,7 +524,7 @@ Build the Volume DO (schema in §4.2), the Worker, the protobuf API over the Ses
 Planned in the Phase 2 grilling (December 2026): server first, in three milestones.
 
 1. **Metadata.** `proto/`, the Worker and the Volume DO: Sessions, the namespace, Handles and the Share mode check, classic and POSIX deletes and renames, and the change feed pushed to other Sessions (the client's cache relies on it from the start). Tested with vitest on workerd, directly and through the WebSocket, and run only locally. The server's CI (lint, test, build, `buf lint`, `buf breaking` and a check that the generated code is current) comes with the scaffold.
-2. **Content.** The chunk endpoints in the Worker, `MissingChunks`, and `Commit` with the generation check, storing extent lists in packed pages (ADR 0012). Spike S4 runs here, which is the first deploy.
+2. **Content.** The chunk endpoints in the Worker, `MissingChunks`, and `Commit` with the generation check, storing extent lists in packed pages (ADR 0012). Spike S4 runs here, which is the first deploy. For now the Worker is deployed by hand with `wrangler deploy`, on a custom domain, with its account config kept out of git; a deploy from CI waits for #51.
 3. **The client,** against `wrangler dev`. Which platform comes first is decided then.
 
 Also decided:
@@ -527,6 +541,8 @@ Also decided:
 Cloudflare Access auth, per-volume permissions, session grace and reconnect (with `ChangesSince` to catch up), lost-handle handling, and conflicted copies. **Exit criteria, on two machines:** the second person to open a document gets Office's "locked for editing by …" dialog, and Notify works. A Wi-Fi drop shorter than the grace period keeps the lock. A longer drop releases it, and the first person's later save becomes a conflicted copy rather than lost work. No view is stale for longer than a second or two.
 
 **Open question: how the client gets its Access token.** Access has a sign-in for non-browser clients: `cloudflared access login` opens a browser and stores a token, the client sends it as `cf-access-token`, and Access passes the Worker the validated JWT as `Cf-Access-Jwt-Assertion`. cloudflared is open-source Go, so the client could sign in the same way itself, and unattended machines would use a service token. Access policies set on the Worker itself don't support WebSockets, so the Worker needs a hostname-based Access application. Whether the Worker receives `Cf-Access-Jwt-Assertion` on the WebSocket upgrade is unconfirmed.
+
+**Open question: the edge cache behind Access.** Cloudflare documents the Cache API as unavailable for Workers behind Access, and the chunk endpoints serve downloads from it (§3.2.6). Whether that applies to a hostname-based Access application, and what replaces the cache if it does (only the client's own chunk cache, or Workers Caching keyed so that it can't skip the token check), is to be settled with the move to Access. *Added in the milestone 2 grilling, December 2026.*
 
 ### Phase 4: operations
 GC sweep, plus per-file version history and PITR restore tooling. Later, if wanted: quotas, metrics, client auto-update.
@@ -548,7 +564,7 @@ Volume splitting and junctions, presigned direct-to-R2 transfers, packed small-c
 
 Phase 0 is closed (Phase 2 grilling, December 2026): Windows and Linux clients with macOS out of scope, the workloads and features in §5.5 item 4, and the name FlareFS.
 
-The architecture decisions settled by spikes S1–S3 are recorded as ADRs in `docs/adr/` (0001–0007): one Durable Object per Volume, stable file IDs, placement without a location hint by default, metadata calls over the Session's WebSocket, the WinFsp native client, Share mode checks against other Sessions, and request-based delete and rename rules. The Phase 2 grilling added 0009–0012: databases and disk images working from one machine at a time, opens by path and later calls by ID and Handle, Windows' name rules for every client, and packed extent pages. (0008 is the Go toolchain.) Where an ADR and this review disagree, the ADR wins.
+The architecture decisions settled by spikes S1–S3 are recorded as ADRs in `docs/adr/` (0001–0007): one Durable Object per Volume, stable file IDs, placement without a location hint by default, metadata calls over the Session's WebSocket, the WinFsp native client, Share mode checks against other Sessions, and request-based delete and rename rules. The Phase 2 grilling added 0009–0012: databases and disk images working from one machine at a time, opens by path and later calls by ID and Handle, Windows' name rules for every client, and packed extent pages. The milestone 2 grilling added 0013: a chunk is known to a Volume only once it is in R2. (0008 is the Go toolchain.) Where an ADR and this review disagree, the ADR wins.
 
 ---
 
