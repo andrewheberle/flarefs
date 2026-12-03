@@ -58,6 +58,20 @@ export const MIGRATIONS: readonly Migration[] = [
       now,
     );
   },
+
+  // 3: Handles (design review §4.2 and §4.4). AUTOINCREMENT, so a Handle's ID
+  // is never reused, even by another Session.
+  (sql: SqlStorage): void => {
+    sql.exec(`CREATE TABLE handles (
+      handle  INTEGER PRIMARY KEY AUTOINCREMENT,
+      session TEXT    NOT NULL,
+      ino     INTEGER NOT NULL,
+      access  INTEGER NOT NULL,             -- bitmask: 1 read, 2 write, 4 delete
+      share   INTEGER NOT NULL              -- the same bits
+    )`);
+    sql.exec("CREATE INDEX handles_by_ino ON handles (ino)");
+    sql.exec("CREATE INDEX handles_by_session ON handles (session)");
+  },
 ];
 
 /**

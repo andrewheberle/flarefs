@@ -1,3 +1,5 @@
+import { releaseSessionHandles } from "./handles";
+
 /** What a new Session records: who the Worker authenticated, and the client's machine. */
 export interface NewSession {
   readonly principal: string;
@@ -31,8 +33,9 @@ export function openSession(sql: SqlStorage, session: NewSession): string {
   return id;
 }
 
-/** Ends a Session. Its Handles will be released here too, once there are Handles (#60). */
+/** Ends a Session, releasing its Handles. */
 export function closeSession(sql: SqlStorage, id: string): void {
+  releaseSessionHandles(sql, id);
   sql.exec("DELETE FROM sessions WHERE session = ?", id);
 }
 

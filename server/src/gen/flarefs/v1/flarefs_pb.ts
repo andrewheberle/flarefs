@@ -14,7 +14,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file flarefs/v1/flarefs.proto.
  */
 export const file_flarefs_v1_flarefs: GenFile = /*@__PURE__*/
-  fileDesc("ChhmbGFyZWZzL3YxL2ZsYXJlZnMucHJvdG8SCmZsYXJlZnMudjEi4QEKDUNsaWVudE1lc3NhZ2USCgoCaWQYASABKAQSIgoFaGVsbG8YAiABKAsyES5mbGFyZWZzLnYxLkhlbGxvSAASJAoGbG9va3VwGAMgASgLMhIuZmxhcmVmcy52MS5Mb29rdXBIABInCghyZWFkX2RpchgEIAEoCzITLmZsYXJlZnMudjEuUmVhZERpckgAEiAKBG9wZW4YBSABKAsyEC5mbGFyZWZzLnYxLk9wZW5IABInCghzZXRfaW5mbxgGIAEoCzITLmZsYXJlZnMudjEuU2V0SW5mb0gAQgYKBGNhbGwiOwoNU2VydmVyTWVzc2FnZRIiCgVyZXBseRgBIAEoCzIRLmZsYXJlZnMudjEuUmVwbHlIAEIGCgRraW5kIpUCCgVSZXBseRIKCgJpZBgBIAEoBBIiCgVlcnJvchgCIAEoCzIRLmZsYXJlZnMudjEuRXJyb3JIABIoCgVoZWxsbxgDIAEoCzIXLmZsYXJlZnMudjEuSGVsbG9SZXN1bHRIABIqCgZsb29rdXAYBCABKAsyGC5mbGFyZWZzLnYxLkxvb2t1cFJlc3VsdEgAEi0KCHJlYWRfZGlyGAUgASgLMhkuZmxhcmVmcy52MS5SZWFkRGlyUmVzdWx0SAASJgoEb3BlbhgGIAEoCzIWLmZsYXJlZnMudjEuT3BlblJlc3VsdEgAEiUKCHNldF9pbmZvGAcgASgLMhEuZmxhcmVmcy52MS5FbnRyeUgAQggKBnJlc3VsdCI3CgVFcnJvchIeCgRjb2RlGAEgASgOMhAuZmxhcmVmcy52MS5Db2RlEg4KBmRldGFpbBgCIAEoCSIyCgVIZWxsbxIYChBwcm90b2NvbF92ZXJzaW9uGAEgASgNEg8KB21hY2hpbmUYAiABKAkiNAoLSGVsbG9SZXN1bHQSDwoHc2Vzc2lvbhgBIAEoCRIUCgx2b2x1bWVfbGFiZWwYAiABKAkiwwEKBUVudHJ5EgoKAmlkGAEgASgEEg4KBnBhcmVudBgCIAEoBBIMCgRuYW1lGAMgASgJEh4KBGtpbmQYBCABKA4yEC5mbGFyZWZzLnYxLktpbmQSDAoEc2l6ZRgFIAEoBBISCgpnZW5lcmF0aW9uGAYgASgEEhIKCmF0dHJpYnV0ZXMYByABKA0SEgoKY3JlYXRlZF9ucxgIIAEoAxISCgp3cml0dGVuX25zGAkgASgDEhIKCmNoYW5nZWRfbnMYCiABKAMiFgoGTG9va3VwEgwKBHBhdGgYASADKAkiQQoMTG9va3VwUmVzdWx0EiAKBWVudHJ5GAEgASgLMhEuZmxhcmVmcy52MS5FbnRyeRIPCgdmb2xkZXJzGAIgAygEIhkKB1JlYWREaXISDgoGZm9sZGVyGAEgASgEIjMKDVJlYWREaXJSZXN1bHQSIgoHZW50cmllcxgBIAMoCzIRLmZsYXJlZnMudjEuRW50cnkidgoET3BlbhIMCgRwYXRoGAEgAygJEiwKC2Rpc3Bvc2l0aW9uGAIgASgOMhcuZmxhcmVmcy52MS5EaXNwb3NpdGlvbhIeCgR3YW50GAMgASgOMhAuZmxhcmVmcy52MS5XYW50EhIKCmF0dHJpYnV0ZXMYBCABKA0iPwoKT3BlblJlc3VsdBIgCgVlbnRyeRgBIAEoCzIRLmZsYXJlZnMudjEuRW50cnkSDwoHY3JlYXRlZBgCIAEoCCK1AQoHU2V0SW5mbxIKCgJpZBgBIAEoBBIXCgphdHRyaWJ1dGVzGAIgASgNSACIAQESFwoKY3JlYXRlZF9ucxgDIAEoA0gBiAEBEhcKCndyaXR0ZW5fbnMYBCABKANIAogBARIXCgpjaGFuZ2VkX25zGAUgASgDSAOIAQFCDQoLX2F0dHJpYnV0ZXNCDQoLX2NyZWF0ZWRfbnNCDQoLX3dyaXR0ZW5fbnNCDQoLX2NoYW5nZWRfbnMqtAIKBENvZGUSFAoQQ09ERV9VTlNQRUNJRklFRBAAEhQKEENPREVfQkFEX01FU1NBR0UQARIWChJDT0RFX1VOSU1QTEVNRU5URUQQAhIdChlDT0RFX1VOU1VQUE9SVEVEX1BST1RPQ09MEAMSEwoPQ09ERV9OT19TRVNTSU9OEAQSFwoTQ09ERV9TRVNTSU9OX0VYSVNUUxAFEhkKFUNPREVfSU5WQUxJRF9BUkdVTUVOVBAGEhUKEUNPREVfSU5WQUxJRF9OQU1FEAcSEgoOQ09ERV9OT1RfRk9VTkQQCBIXChNDT0RFX1BBVEhfTk9UX0ZPVU5EEAkSDwoLQ09ERV9FWElTVFMQChIUChBDT0RFX0lTX0FfRk9MREVSEAsSFQoRQ09ERV9OT1RfQV9GT0xERVIQDCo8CgRLaW5kEhQKEEtJTkRfVU5TUEVDSUZJRUQQABINCglLSU5EX0ZJTEUQARIPCgtLSU5EX0ZPTERFUhACKsUBCgtEaXNwb3NpdGlvbhIbChdESVNQT1NJVElPTl9VTlNQRUNJRklFRBAAEhkKFURJU1BPU0lUSU9OX1NVUEVSU0VERRABEhQKEERJU1BPU0lUSU9OX09QRU4QAhIWChJESVNQT1NJVElPTl9DUkVBVEUQAxIXChNESVNQT1NJVElPTl9PUEVOX0lGEAQSGQoVRElTUE9TSVRJT05fT1ZFUldSSVRFEAUSHAoYRElTUE9TSVRJT05fT1ZFUldSSVRFX0lGEAYqPAoEV2FudBIUChBXQU5UX1VOU1BFQ0lGSUVEEAASDQoJV0FOVF9GSUxFEAESDwoLV0FOVF9GT0xERVIQAmIGcHJvdG8z");
+  fileDesc("ChhmbGFyZWZzL3YxL2ZsYXJlZnMucHJvdG8SCmZsYXJlZnMudjEiiQIKDUNsaWVudE1lc3NhZ2USCgoCaWQYASABKAQSIgoFaGVsbG8YAiABKAsyES5mbGFyZWZzLnYxLkhlbGxvSAASJAoGbG9va3VwGAMgASgLMhIuZmxhcmVmcy52MS5Mb29rdXBIABInCghyZWFkX2RpchgEIAEoCzITLmZsYXJlZnMudjEuUmVhZERpckgAEiAKBG9wZW4YBSABKAsyEC5mbGFyZWZzLnYxLk9wZW5IABInCghzZXRfaW5mbxgGIAEoCzITLmZsYXJlZnMudjEuU2V0SW5mb0gAEiYKB3JlbGVhc2UYByABKAsyEy5mbGFyZWZzLnYxLlJlbGVhc2VIAEIGCgRjYWxsIjsKDVNlcnZlck1lc3NhZ2USIgoFcmVwbHkYASABKAsyES5mbGFyZWZzLnYxLlJlcGx5SABCBgoEa2luZCLDAgoFUmVwbHkSCgoCaWQYASABKAQSIgoFZXJyb3IYAiABKAsyES5mbGFyZWZzLnYxLkVycm9ySAASKAoFaGVsbG8YAyABKAsyFy5mbGFyZWZzLnYxLkhlbGxvUmVzdWx0SAASKgoGbG9va3VwGAQgASgLMhguZmxhcmVmcy52MS5Mb29rdXBSZXN1bHRIABItCghyZWFkX2RpchgFIAEoCzIZLmZsYXJlZnMudjEuUmVhZERpclJlc3VsdEgAEiYKBG9wZW4YBiABKAsyFi5mbGFyZWZzLnYxLk9wZW5SZXN1bHRIABIlCghzZXRfaW5mbxgHIAEoCzIRLmZsYXJlZnMudjEuRW50cnlIABIsCgdyZWxlYXNlGAggASgLMhkuZmxhcmVmcy52MS5SZWxlYXNlUmVzdWx0SABCCAoGcmVzdWx0IjcKBUVycm9yEh4KBGNvZGUYASABKA4yEC5mbGFyZWZzLnYxLkNvZGUSDgoGZGV0YWlsGAIgASgJIjIKBUhlbGxvEhgKEHByb3RvY29sX3ZlcnNpb24YASABKA0SDwoHbWFjaGluZRgCIAEoCSI0CgtIZWxsb1Jlc3VsdBIPCgdzZXNzaW9uGAEgASgJEhQKDHZvbHVtZV9sYWJlbBgCIAEoCSLDAQoFRW50cnkSCgoCaWQYASABKAQSDgoGcGFyZW50GAIgASgEEgwKBG5hbWUYAyABKAkSHgoEa2luZBgEIAEoDjIQLmZsYXJlZnMudjEuS2luZBIMCgRzaXplGAUgASgEEhIKCmdlbmVyYXRpb24YBiABKAQSEgoKYXR0cmlidXRlcxgHIAEoDRISCgpjcmVhdGVkX25zGAggASgDEhIKCndyaXR0ZW5fbnMYCSABKAMSEgoKY2hhbmdlZF9ucxgKIAEoAyIWCgZMb29rdXASDAoEcGF0aBgBIAMoCSJBCgxMb29rdXBSZXN1bHQSIAoFZW50cnkYASABKAsyES5mbGFyZWZzLnYxLkVudHJ5Eg8KB2ZvbGRlcnMYAiADKAQiGQoHUmVhZERpchIOCgZmb2xkZXIYASABKAQiMwoNUmVhZERpclJlc3VsdBIiCgdlbnRyaWVzGAEgAygLMhEuZmxhcmVmcy52MS5FbnRyeSLMAQoET3BlbhIMCgRwYXRoGAEgAygJEiwKC2Rpc3Bvc2l0aW9uGAIgASgOMhcuZmxhcmVmcy52MS5EaXNwb3NpdGlvbhIeCgR3YW50GAMgASgOMhAuZmxhcmVmcy52MS5XYW50EhIKCmF0dHJpYnV0ZXMYBCABKA0SIgoGYWNjZXNzGAUgASgLMhIuZmxhcmVmcy52MS5BY2Nlc3MSIQoFc2hhcmUYBiABKAsyEi5mbGFyZWZzLnYxLkFjY2VzcxINCgVwb3NpeBgHIAEoCCI1CgZBY2Nlc3MSDAoEcmVhZBgBIAEoCBINCgV3cml0ZRgCIAEoCBIOCgZkZWxldGUYAyABKAgiTwoKT3BlblJlc3VsdBIgCgVlbnRyeRgBIAEoCzIRLmZsYXJlZnMudjEuRW50cnkSDwoHY3JlYXRlZBgCIAEoCBIOCgZoYW5kbGUYAyABKAQiGQoHUmVsZWFzZRIOCgZoYW5kbGUYASABKAQiDwoNUmVsZWFzZVJlc3VsdCK1AQoHU2V0SW5mbxIKCgJpZBgBIAEoBBIXCgphdHRyaWJ1dGVzGAIgASgNSACIAQESFwoKY3JlYXRlZF9ucxgDIAEoA0gBiAEBEhcKCndyaXR0ZW5fbnMYBCABKANIAogBARIXCgpjaGFuZ2VkX25zGAUgASgDSAOIAQFCDQoLX2F0dHJpYnV0ZXNCDQoLX2NyZWF0ZWRfbnNCDQoLX3dyaXR0ZW5fbnNCDQoLX2NoYW5nZWRfbnMq/AIKBENvZGUSFAoQQ09ERV9VTlNQRUNJRklFRBAAEhQKEENPREVfQkFEX01FU1NBR0UQARIWChJDT0RFX1VOSU1QTEVNRU5URUQQAhIdChlDT0RFX1VOU1VQUE9SVEVEX1BST1RPQ09MEAMSEwoPQ09ERV9OT19TRVNTSU9OEAQSFwoTQ09ERV9TRVNTSU9OX0VYSVNUUxAFEhkKFUNPREVfSU5WQUxJRF9BUkdVTUVOVBAGEhUKEUNPREVfSU5WQUxJRF9OQU1FEAcSEgoOQ09ERV9OT1RfRk9VTkQQCBIXChNDT0RFX1BBVEhfTk9UX0ZPVU5EEAkSDwoLQ09ERV9FWElTVFMQChIUChBDT0RFX0lTX0FfRk9MREVSEAsSFQoRQ09ERV9OT1RfQV9GT0xERVIQDBIaChZDT0RFX1NIQVJJTkdfVklPTEFUSU9OEA0SEgoOQ09ERV9OT19IQU5ETEUQDhIWChJDT0RFX0FDQ0VTU19ERU5JRUQQDyo8CgRLaW5kEhQKEEtJTkRfVU5TUEVDSUZJRUQQABINCglLSU5EX0ZJTEUQARIPCgtLSU5EX0ZPTERFUhACKsUBCgtEaXNwb3NpdGlvbhIbChdESVNQT1NJVElPTl9VTlNQRUNJRklFRBAAEhkKFURJU1BPU0lUSU9OX1NVUEVSU0VERRABEhQKEERJU1BPU0lUSU9OX09QRU4QAhIWChJESVNQT1NJVElPTl9DUkVBVEUQAxIXChNESVNQT1NJVElPTl9PUEVOX0lGEAQSGQoVRElTUE9TSVRJT05fT1ZFUldSSVRFEAUSHAoYRElTUE9TSVRJT05fT1ZFUldSSVRFX0lGEAYqPAoEV2FudBIUChBXQU5UX1VOU1BFQ0lGSUVEEAASDQoJV0FOVF9GSUxFEAESDwoLV0FOVF9GT0xERVIQAmIGcHJvdG8z");
 
 /**
  * Everything a client sends: one call, which the server answers with a Reply
@@ -63,6 +63,12 @@ export type ClientMessage = Message<"flarefs.v1.ClientMessage"> & {
      */
     value: SetInfo;
     case: "setInfo";
+  } | {
+    /**
+     * @generated from field: flarefs.v1.Release release = 7;
+     */
+    value: Release;
+    case: "release";
   } | { case: undefined; value?: undefined };
 };
 
@@ -150,6 +156,12 @@ export type Reply = Message<"flarefs.v1.Reply"> & {
      */
     value: Entry;
     case: "setInfo";
+  } | {
+    /**
+     * @generated from field: flarefs.v1.ReleaseResult release = 8;
+     */
+    value: ReleaseResult;
+    case: "release";
   } | { case: undefined; value?: undefined };
 };
 
@@ -407,7 +419,9 @@ export const ReadDirResultSchema: GenMessage<ReadDirResult> = /*@__PURE__*/
   messageDesc(file_flarefs_v1_flarefs, 10);
 
 /**
- * Opens or creates a file or folder by path, in one transaction (ADR 0010).
+ * Opens or creates a file or folder by path, and registers its Handle, in one
+ * transaction (ADR 0010). The open is checked against other Sessions'
+ * Handles only (ADR 0006).
  *
  * @generated from message flarefs.v1.Open
  */
@@ -439,6 +453,30 @@ export type Open = Message<"flarefs.v1.Open"> & {
    * @generated from field: uint32 attributes = 4;
    */
   attributes: number;
+
+  /**
+   * The access the caller asks for. Overwrite and overwrite-if also ask for
+   * write, and supersede for delete, as in the Windows kernel.
+   *
+   * @generated from field: flarefs.v1.Access access = 5;
+   */
+  access?: Access | undefined;
+
+  /**
+   * The Handle's Share mode: what it lets other Handles on the file do.
+   * Ignored for a POSIX open.
+   *
+   * @generated from field: flarefs.v1.Access share = 6;
+   */
+  share?: Access | undefined;
+
+  /**
+   * An open from Linux or macOS, which have no Share modes: its Handle shares
+   * read, write and delete.
+   *
+   * @generated from field: bool posix = 7;
+   */
+  posix: boolean;
 };
 
 /**
@@ -447,6 +485,38 @@ export type Open = Message<"flarefs.v1.Open"> & {
  */
 export const OpenSchema: GenMessage<Open> = /*@__PURE__*/
   messageDesc(file_flarefs_v1_flarefs, 11);
+
+/**
+ * Read, write and delete, as an open's access or its Share mode. Windows'
+ * FILE_READ_DATA and FILE_EXECUTE count as read, FILE_WRITE_DATA and
+ * FILE_APPEND_DATA as write, and DELETE as delete. Other access, such as to
+ * attributes alone, takes no part in Share modes.
+ *
+ * @generated from message flarefs.v1.Access
+ */
+export type Access = Message<"flarefs.v1.Access"> & {
+  /**
+   * @generated from field: bool read = 1;
+   */
+  read: boolean;
+
+  /**
+   * @generated from field: bool write = 2;
+   */
+  write: boolean;
+
+  /**
+   * @generated from field: bool delete = 3;
+   */
+  delete: boolean;
+};
+
+/**
+ * Describes the message flarefs.v1.Access.
+ * Use `create(AccessSchema)` to create a new message.
+ */
+export const AccessSchema: GenMessage<Access> = /*@__PURE__*/
+  messageDesc(file_flarefs_v1_flarefs, 12);
 
 /**
  * @generated from message flarefs.v1.OpenResult
@@ -463,6 +533,15 @@ export type OpenResult = Message<"flarefs.v1.OpenResult"> & {
    * @generated from field: bool created = 2;
    */
   created: boolean;
+
+  /**
+   * The Handle registered for the open, never reused; 0 when there's none,
+   * because the open asks for none of read, write and delete, or only reads
+   * and shares all three (ADR 0006).
+   *
+   * @generated from field: uint64 handle = 3;
+   */
+  handle: bigint;
 };
 
 /**
@@ -470,7 +549,40 @@ export type OpenResult = Message<"flarefs.v1.OpenResult"> & {
  * Use `create(OpenResultSchema)` to create a new message.
  */
 export const OpenResultSchema: GenMessage<OpenResult> = /*@__PURE__*/
-  messageDesc(file_flarefs_v1_flarefs, 12);
+  messageDesc(file_flarefs_v1_flarefs, 13);
+
+/**
+ * Releases a Handle, when its file is closed. Releasing a Handle that this
+ * Session doesn't hold does nothing.
+ *
+ * @generated from message flarefs.v1.Release
+ */
+export type Release = Message<"flarefs.v1.Release"> & {
+  /**
+   * @generated from field: uint64 handle = 1;
+   */
+  handle: bigint;
+};
+
+/**
+ * Describes the message flarefs.v1.Release.
+ * Use `create(ReleaseSchema)` to create a new message.
+ */
+export const ReleaseSchema: GenMessage<Release> = /*@__PURE__*/
+  messageDesc(file_flarefs_v1_flarefs, 14);
+
+/**
+ * @generated from message flarefs.v1.ReleaseResult
+ */
+export type ReleaseResult = Message<"flarefs.v1.ReleaseResult"> & {
+};
+
+/**
+ * Describes the message flarefs.v1.ReleaseResult.
+ * Use `create(ReleaseResultSchema)` to create a new message.
+ */
+export const ReleaseResultSchema: GenMessage<ReleaseResult> = /*@__PURE__*/
+  messageDesc(file_flarefs_v1_flarefs, 15);
 
 /**
  * Changes a file's or folder's attributes or times. Unset fields don't change.
@@ -513,7 +625,7 @@ export type SetInfo = Message<"flarefs.v1.SetInfo"> & {
  * Use `create(SetInfoSchema)` to create a new message.
  */
 export const SetInfoSchema: GenMessage<SetInfo> = /*@__PURE__*/
-  messageDesc(file_flarefs_v1_flarefs, 13);
+  messageDesc(file_flarefs_v1_flarefs, 16);
 
 /**
  * Why a call was refused. Each refusal reason gets its own code, which the
@@ -610,6 +722,29 @@ export enum Code {
    * @generated from enum value: CODE_NOT_A_FOLDER = 12;
    */
   NOT_A_FOLDER = 12,
+
+  /**
+   * The open conflicts with another Session's Handle on the file: its access
+   * or its Share mode. Clients return STATUS_SHARING_VIOLATION or EBUSY.
+   *
+   * @generated from enum value: CODE_SHARING_VIOLATION = 13;
+   */
+  SHARING_VIOLATION = 13,
+
+  /**
+   * The call names a Handle that this Session doesn't hold on the file, for
+   * example because the Session that registered it has ended.
+   *
+   * @generated from enum value: CODE_NO_HANDLE = 14;
+   */
+  NO_HANDLE = 14,
+
+  /**
+   * The Handle the call is made through lacks the access the call needs.
+   *
+   * @generated from enum value: CODE_ACCESS_DENIED = 15;
+   */
+  ACCESS_DENIED = 15,
 }
 
 /**

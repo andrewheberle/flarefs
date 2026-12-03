@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Code, Disposition, Kind, Want, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
 import { connect, hello, type Call } from "./client";
 
@@ -20,6 +20,7 @@ describe("a call before Hello", () => {
       call: { case: "open", value: { path: [uniqueName()], disposition: Disposition.CREATE } },
     },
     { name: "SetInfo", call: { case: "setInfo", value: { id: 1n, attributes: 0x2 } } },
+    { name: "Release", call: { case: "release", value: { handle: 1n } } },
   ])("refuses $name with NO_SESSION, and changes nothing", async ({ call }) => {
     const client = await connect();
     const refused = await client.call(call);
@@ -88,5 +89,91 @@ describe("namespace calls", () => {
     const reply = await client.call(call);
     client.close();
     expect(codeOf(reply)).toBe(code);
+  });
+});
+
+describe("Handles across Sessions", () => {
+  /** Opens `path` for read and write, denying the others' write unless `shareWrite`. */
+  function edit(path: string[], shareWrite = false): Call {
+    return {
+      case: "open",
+      value: {
+        path,
+        disposition: Disposition.OPEN_IF,
+        access: { read: true, write: true },
+        share: { read: true, write: shareWrite },
+      },
+    };
+  }
+
+  function handleOf(reply: Reply): bigint {
+    if (reply.result.case !== "open") {
+      throw new Error(`expected an OpenResult, got ${JSON.stringify(reply.result)}`);
+    }
+    return reply.result.value.handle;
+  }
+
+  it("refuse a write open in one Session while another denies write, until it closes", async () => {
+    const path = [uniqueName()];
+    const a = await connect();
+    const b = await connect();
+    await a.call(hello("A"));
+    await b.call(hello("B"));
+
+    const first = await a.call(edit(path));
+    const refused = await b.call(edit(path, true));
+    // The same Session isn't checked against itself: its kernel does that.
+    const again = await a.call(edit(path));
+    a.close();
+    // b's opens succeed once a's Session has ended and released its Handles.
+    const after = await vi.waitFor(async () => {
+      const reply = await b.call(edit(path, true));
+      expect(reply.result.case).toBe("open");
+      return reply;
+    });
+    b.close();
+
+    expect(handleOf(first)).toBeGreaterThan(0n);
+    expect(codeOf(refused)).toBe(Code.SHARING_VIOLATION);
+    expect(handleOf(again)).toBeGreaterThan(handleOf(first));
+    expect(handleOf(after)).toBeGreaterThan(handleOf(again));
+  });
+
+  it("free a file once released", async () => {
+    const path = [uniqueName()];
+    const a = await connect();
+    const b = await connect();
+    await a.call(hello("A"));
+    await b.call(hello("B"));
+
+    const handle = handleOf(await a.call(edit(path)));
+    const refused = await b.call(edit(path));
+    const released = await a.call({ case: "release", value: { handle } });
+    // b can't release a's Handle, and releasing an unknown one does nothing.
+    const unknown = await b.call({ case: "release", value: { handle: 2n ** 64n - 1n } });
+    const opened = await b.call(edit(path));
+    a.close();
+    b.close();
+
+    expect(codeOf(refused)).toBe(Code.SHARING_VIOLATION);
+    expect(released.result.case).toBe("release");
+    expect(unknown.result.case).toBe("release");
+    expect(opened.result.case).toBe("open");
+  });
+
+  it("aren't registered for an open that only reads and shares everything", async () => {
+    const client = await connect();
+    await client.call(hello());
+    const reply = await client.call({
+      case: "open",
+      value: {
+        path: [uniqueName()],
+        disposition: Disposition.OPEN_IF,
+        access: { read: true },
+        share: { read: true, write: true, delete: true },
+      },
+    });
+    client.close();
+    expect(handleOf(reply)).toBe(0n);
   });
 });

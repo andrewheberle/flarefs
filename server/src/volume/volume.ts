@@ -1,5 +1,8 @@
 import { Code, Disposition, Kind, Want } from "../gen/flarefs/v1/flarefs_pb";
 import { MAX_PATH_LENGTH, nameKey, nameProblem } from "./names";
+import { addHandle, checkShare } from "./handles";
+import { Refusal } from "./refusal";
+import { ALL, effectiveAccess, registers } from "./share";
 
 /**
  * The Volume's file-system rules, over its SQLite storage. Each function is
@@ -9,18 +12,6 @@ import { MAX_PATH_LENGTH, nameKey, nameProblem } from "./names";
 
 /** The root folder's ID. */
 export const ROOT = 1;
-
-/** A call refused by the rules, with the {@link Code} the client acts on. */
-export class Refusal extends Error {
-  override readonly name = "Refusal";
-
-  constructor(
-    readonly code: Code,
-    message: string,
-  ) {
-    super(message);
-  }
-}
 
 /** A file or folder. Times are nanoseconds since the Unix epoch. */
 export interface Entry {
@@ -109,26 +100,38 @@ export function readDir(sql: SqlStorage, folder: number): Entry[] {
 
 /** What {@link open} is asked to do. */
 export interface OpenRequest {
+  /** The Session opening, which will hold the Handle. */
+  readonly session: string;
   readonly path: readonly string[];
   readonly disposition: Disposition;
   readonly want: Want;
   /** For a create, overwrite or supersede. Bits outside {@link SETTABLE_ATTRIBUTES} are dropped. */
   readonly attributes: number;
+  /** Read, write and delete as share.ts's bits, before what the disposition adds. */
+  readonly access: number;
+  /** The Handle's Share mode, in the same bits. */
+  readonly share: number;
+  /** An open from Linux or macOS, whose Handle shares everything. */
+  readonly posix: boolean;
 }
 
 /** The result of {@link open}. */
 export interface OpenResult {
   readonly entry: Entry;
   readonly created: boolean;
+  /** The Handle registered, or 0 if the open doesn't register one. */
+  readonly handle: number;
 }
 
 /**
  * Opens or creates the file or folder at `path`, applying the disposition as
- * Windows does (ADR 0010). An overwrite or supersede replaces the attributes
- * here; the content is replaced when the client Commits.
+ * Windows does, and registers the open's Handle (ADR 0010). An overwrite or
+ * supersede replaces the attributes here; the content is replaced when the
+ * client Commits. A refused open changes nothing.
  *
- * @throws {@link Refusal} if the path or request is invalid, or the
- * disposition and the entry's existence or kind conflict.
+ * @throws {@link Refusal} if the path or request is invalid, the disposition
+ * and the entry's existence or kind conflict, or another Session's Handle on
+ * the entry conflicts with the open.
  */
 export function open(sql: SqlStorage, request: OpenRequest, now: bigint): OpenResult {
   const { path, disposition, want } = request;
@@ -144,6 +147,14 @@ export function open(sql: SqlStorage, request: OpenRequest, now: bigint): OpenRe
     throw new Refusal(Code.INVALID_ARGUMENT, "a folder can't be overwritten or superseded");
   }
 
+  const shareAccess = {
+    access: effectiveAccess(request.access, disposition),
+    share: request.posix ? ALL : request.share & ALL,
+  };
+  const register = registers(shareAccess);
+  const handleOn = (ino: number): number =>
+    register ? addHandle(sql, request.session, ino, shareAccess) : 0;
+
   const parent = resolveFolders(sql, path.slice(0, -1));
   const name = path.at(-1);
   const existing = name === undefined ? entryById(sql, ROOT) : child(sql, parent.id, name);
@@ -153,13 +164,15 @@ export function open(sql: SqlStorage, request: OpenRequest, now: bigint): OpenRe
       throw new Refusal(Code.EXISTS, `"${name ?? ""}" already exists`);
     }
     checkWant(existing, want);
-    if (!overwrites) {
-      return { entry: existing, created: false };
-    }
-    if (existing.kind === Kind.FOLDER) {
+    if (overwrites && existing.kind === Kind.FOLDER) {
       throw new Refusal(Code.IS_A_FOLDER, "a folder can't be overwritten or superseded");
     }
-    return { entry: overwrite(sql, existing, request.attributes, now), created: false };
+    // Before any change, so a Sharing violation leaves the file as it was.
+    if (register) {
+      checkShare(sql, request.session, existing.id, shareAccess);
+    }
+    const entry = overwrites ? overwrite(sql, existing, request.attributes, now) : existing;
+    return { entry, created: false, handle: handleOn(entry.id) };
   }
 
   if (disposition === Disposition.OPEN || disposition === Disposition.OVERWRITE) {
@@ -170,7 +183,8 @@ export function open(sql: SqlStorage, request: OpenRequest, now: bigint): OpenRe
     throw new Error("the root is missing");
   }
   const kind = want === Want.FOLDER ? Kind.FOLDER : Kind.FILE;
-  return { entry: create(sql, parent.id, name, kind, request.attributes, now), created: true };
+  const entry = create(sql, parent.id, name, kind, request.attributes, now);
+  return { entry, created: true, handle: handleOn(entry.id) };
 }
 
 /** What {@link setInfo} is asked to change. Unset fields don't change. */

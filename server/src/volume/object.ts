@@ -4,6 +4,7 @@ import {
   ClientMessageSchema,
   Code,
   EntrySchema,
+  type Access,
   ReplySchema,
   ServerMessageSchema,
   type ClientMessage,
@@ -13,7 +14,10 @@ import {
 } from "../gen/flarefs/v1/flarefs_pb";
 import { MIGRATIONS, migrate } from "./schema";
 import { closeSession, closeSessionsExcept, isValidMachine, openSession } from "./sessions";
-import { Refusal, lookup, open, readDir, setInfo, type Entry } from "./volume";
+import { releaseHandle } from "./handles";
+import { Refusal } from "./refusal";
+import { DELETE, READ, WRITE } from "./share";
+import { lookup, open, readDir, setInfo, type Entry } from "./volume";
 
 /** The only protocol version this server speaks. */
 export const PROTOCOL_VERSION = 1;
@@ -124,6 +128,7 @@ export class VolumeObject extends DurableObject<Env> {
       return refusal(call.id, Code.NO_SESSION, "the Session's first call must be Hello");
     }
     const { id } = call;
+    const { session } = attachment;
     const { sql } = this.ctx.storage;
     const now = BigInt(Date.now()) * 1_000_000n;
     try {
@@ -148,12 +153,30 @@ export class VolumeObject extends DurableObject<Env> {
             });
           }
           case "open": {
-            const result = open(sql, c.value, now);
+            const { path, disposition, want, attributes, posix } = c.value;
+            const result = open(
+              sql,
+              {
+                session,
+                path,
+                disposition,
+                want,
+                attributes,
+                access: toBits(c.value.access),
+                share: toBits(c.value.share),
+                posix,
+              },
+              now,
+            );
             return create(ReplySchema, {
               id,
               result: {
                 case: "open",
-                value: { entry: toMessage(result.entry), created: result.created },
+                value: {
+                  entry: toMessage(result.entry),
+                  created: result.created,
+                  handle: BigInt(result.handle),
+                },
               },
             });
           }
@@ -165,6 +188,14 @@ export class VolumeObject extends DurableObject<Env> {
               now,
             );
             return create(ReplySchema, { id, result: { case: "setInfo", value: toMessage(entry) } });
+          }
+          case "release": {
+            // No Handle has an ID beyond a safe number, and releasing one
+            // that doesn't exist does nothing.
+            if (c.value.handle <= BigInt(Number.MAX_SAFE_INTEGER)) {
+              releaseHandle(sql, session, Number(c.value.handle));
+            }
+            return create(ReplySchema, { id, result: { case: "release", value: {} } });
           }
           default: {
             const unhandled: never = c;
@@ -235,6 +266,15 @@ function toId(id: bigint): number {
     throw new Refusal(Code.NOT_FOUND, `no file or folder has ID ${id.toString()}`);
   }
   return Number(id);
+}
+
+/** Converts an {@link Access} to share.ts's bits. Unset is none. */
+function toBits(access: Access | undefined): number {
+  return (
+    (access?.read === true ? READ : 0) |
+    (access?.write === true ? WRITE : 0) |
+    (access?.delete === true ? DELETE : 0)
+  );
 }
 
 function toMessage(entry: Entry): EntryMessage {
