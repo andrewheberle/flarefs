@@ -14,7 +14,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file flarefs/v1/flarefs.proto.
  */
 export const file_flarefs_v1_flarefs: GenFile = /*@__PURE__*/
-  fileDesc("ChhmbGFyZWZzL3YxL2ZsYXJlZnMucHJvdG8SCmZsYXJlZnMudjEiswMKDUNsaWVudE1lc3NhZ2USCgoCaWQYASABKAQSIgoFaGVsbG8YAiABKAsyES5mbGFyZWZzLnYxLkhlbGxvSAASJAoGbG9va3VwGAMgASgLMhIuZmxhcmVmcy52MS5Mb29rdXBIABInCghyZWFkX2RpchgEIAEoCzITLmZsYXJlZnMudjEuUmVhZERpckgAEiAKBG9wZW4YBSABKAsyEC5mbGFyZWZzLnYxLk9wZW5IABInCghzZXRfaW5mbxgGIAEoCzITLmZsYXJlZnMudjEuU2V0SW5mb0gAEiYKB3JlbGVhc2UYByABKAsyEy5mbGFyZWZzLnYxLlJlbGVhc2VIABIrCgpzZXRfZGVsZXRlGAggASgLMhUuZmxhcmVmcy52MS5TZXREZWxldGVIABIkCgZyZW5hbWUYCSABKAsyEi5mbGFyZWZzLnYxLlJlbmFtZUgAEi8KDHBvc2l4X3JlbmFtZRgKIAEoCzIXLmZsYXJlZnMudjEuUG9zaXhSZW5hbWVIABIkCgZ1bmxpbmsYCyABKAsyEi5mbGFyZWZzLnYxLlVubGlua0gAQgYKBGNhbGwiOwoNU2VydmVyTWVzc2FnZRIiCgVyZXBseRgBIAEoCzIRLmZsYXJlZnMudjEuUmVwbHlIAEIGCgRraW5kIugDCgVSZXBseRIKCgJpZBgBIAEoBBIiCgVlcnJvchgCIAEoCzIRLmZsYXJlZnMudjEuRXJyb3JIABIoCgVoZWxsbxgDIAEoCzIXLmZsYXJlZnMudjEuSGVsbG9SZXN1bHRIABIqCgZsb29rdXAYBCABKAsyGC5mbGFyZWZzLnYxLkxvb2t1cFJlc3VsdEgAEi0KCHJlYWRfZGlyGAUgASgLMhkuZmxhcmVmcy52MS5SZWFkRGlyUmVzdWx0SAASJgoEb3BlbhgGIAEoCzIWLmZsYXJlZnMudjEuT3BlblJlc3VsdEgAEiUKCHNldF9pbmZvGAcgASgLMhEuZmxhcmVmcy52MS5FbnRyeUgAEiwKB3JlbGVhc2UYCCABKAsyGS5mbGFyZWZzLnYxLlJlbGVhc2VSZXN1bHRIABInCgpzZXRfZGVsZXRlGAkgASgLMhEuZmxhcmVmcy52MS5FbnRyeUgAEiMKBnJlbmFtZRgKIAEoCzIRLmZsYXJlZnMudjEuRW50cnlIABIpCgxwb3NpeF9yZW5hbWUYCyABKAsyES5mbGFyZWZzLnYxLkVudHJ5SAASKgoGdW5saW5rGAwgASgLMhguZmxhcmVmcy52MS5VbmxpbmtSZXN1bHRIAEIICgZyZXN1bHQiNwoFRXJyb3ISHgoEY29kZRgBIAEoDjIQLmZsYXJlZnMudjEuQ29kZRIOCgZkZXRhaWwYAiABKAkiMgoFSGVsbG8SGAoQcHJvdG9jb2xfdmVyc2lvbhgBIAEoDRIPCgdtYWNoaW5lGAIgASgJIjQKC0hlbGxvUmVzdWx0Eg8KB3Nlc3Npb24YASABKAkSFAoMdm9sdW1lX2xhYmVsGAIgASgJItsBCgVFbnRyeRIKCgJpZBgBIAEoBBIOCgZwYXJlbnQYAiABKAQSDAoEbmFtZRgDIAEoCRIeCgRraW5kGAQgASgOMhAuZmxhcmVmcy52MS5LaW5kEgwKBHNpemUYBSABKAQSEgoKZ2VuZXJhdGlvbhgGIAEoBBISCgphdHRyaWJ1dGVzGAcgASgNEhIKCmNyZWF0ZWRfbnMYCCABKAMSEgoKd3JpdHRlbl9ucxgJIAEoAxISCgpjaGFuZ2VkX25zGAogASgDEhYKDmRlbGV0ZV9wZW5kaW5nGAsgASgIIhYKBkxvb2t1cBIMCgRwYXRoGAEgAygJIkEKDExvb2t1cFJlc3VsdBIgCgVlbnRyeRgBIAEoCzIRLmZsYXJlZnMudjEuRW50cnkSDwoHZm9sZGVycxgCIAMoBCIZCgdSZWFkRGlyEg4KBmZvbGRlchgBIAEoBCIzCg1SZWFkRGlyUmVzdWx0EiIKB2VudHJpZXMYASADKAsyES5mbGFyZWZzLnYxLkVudHJ5IswBCgRPcGVuEgwKBHBhdGgYASADKAkSLAoLZGlzcG9zaXRpb24YAiABKA4yFy5mbGFyZWZzLnYxLkRpc3Bvc2l0aW9uEh4KBHdhbnQYAyABKA4yEC5mbGFyZWZzLnYxLldhbnQSEgoKYXR0cmlidXRlcxgEIAEoDRIiCgZhY2Nlc3MYBSABKAsyEi5mbGFyZWZzLnYxLkFjY2VzcxIhCgVzaGFyZRgGIAEoCzISLmZsYXJlZnMudjEuQWNjZXNzEg0KBXBvc2l4GAcgASgIIjUKBkFjY2VzcxIMCgRyZWFkGAEgASgIEg0KBXdyaXRlGAIgASgIEg4KBmRlbGV0ZRgDIAEoCCJPCgpPcGVuUmVzdWx0EiAKBWVudHJ5GAEgASgLMhEuZmxhcmVmcy52MS5FbnRyeRIPCgdjcmVhdGVkGAIgASgIEg4KBmhhbmRsZRgDIAEoBCIZCgdSZWxlYXNlEg4KBmhhbmRsZRgBIAEoBCIPCg1SZWxlYXNlUmVzdWx0Ij8KCVNldERlbGV0ZRIKCgJpZBgBIAEoBBIOCgZoYW5kbGUYAiABKAQSFgoOZGVsZXRlX3BlbmRpbmcYAyABKAgiQQoGUmVuYW1lEgoKAmlkGAEgASgEEg4KBmhhbmRsZRgCIAEoBBIKCgJ0bxgDIAMoCRIPCgdyZXBsYWNlGAQgASgIIk8KC1Bvc2l4UmVuYW1lEg4KBmZvbGRlchgBIAEoBBIMCgRuYW1lGAIgASgJEhEKCXRvX2ZvbGRlchgDIAEoBBIPCgd0b19uYW1lGAQgASgJIjkKBlVubGluaxIOCgZmb2xkZXIYASABKAQSDAoEbmFtZRgCIAEoCRIRCglpc19mb2xkZXIYAyABKAgiDgoMVW5saW5rUmVzdWx0IrUBCgdTZXRJbmZvEgoKAmlkGAEgASgEEhcKCmF0dHJpYnV0ZXMYAiABKA1IAIgBARIXCgpjcmVhdGVkX25zGAMgASgDSAGIAQESFwoKd3JpdHRlbl9ucxgEIAEoA0gCiAEBEhcKCmNoYW5nZWRfbnMYBSABKANIA4gBAUINCgtfYXR0cmlidXRlc0INCgtfY3JlYXRlZF9uc0INCgtfd3JpdHRlbl9uc0INCgtfY2hhbmdlZF9ucyrBAwoEQ29kZRIUChBDT0RFX1VOU1BFQ0lGSUVEEAASFAoQQ09ERV9CQURfTUVTU0FHRRABEhYKEkNPREVfVU5JTVBMRU1FTlRFRBACEh0KGUNPREVfVU5TVVBQT1JURURfUFJPVE9DT0wQAxITCg9DT0RFX05PX1NFU1NJT04QBBIXChNDT0RFX1NFU1NJT05fRVhJU1RTEAUSGQoVQ09ERV9JTlZBTElEX0FSR1VNRU5UEAYSFQoRQ09ERV9JTlZBTElEX05BTUUQBxISCg5DT0RFX05PVF9GT1VORBAIEhcKE0NPREVfUEFUSF9OT1RfRk9VTkQQCRIPCgtDT0RFX0VYSVNUUxAKEhQKEENPREVfSVNfQV9GT0xERVIQCxIVChFDT0RFX05PVF9BX0ZPTERFUhAMEhoKFkNPREVfU0hBUklOR19WSU9MQVRJT04QDRISCg5DT0RFX05PX0hBTkRMRRAOEhYKEkNPREVfQUNDRVNTX0RFTklFRBAPEhcKE0NPREVfREVMRVRFX1BFTkRJTkcQEBISCg5DT0RFX05PVF9FTVBUWRAREhYKEkNPREVfQ0FOTk9UX0RFTEVURRASKjwKBEtpbmQSFAoQS0lORF9VTlNQRUNJRklFRBAAEg0KCUtJTkRfRklMRRABEg8KC0tJTkRfRk9MREVSEAIqxQEKC0Rpc3Bvc2l0aW9uEhsKF0RJU1BPU0lUSU9OX1VOU1BFQ0lGSUVEEAASGQoVRElTUE9TSVRJT05fU1VQRVJTRURFEAESFAoQRElTUE9TSVRJT05fT1BFThACEhYKEkRJU1BPU0lUSU9OX0NSRUFURRADEhcKE0RJU1BPU0lUSU9OX09QRU5fSUYQBBIZChVESVNQT1NJVElPTl9PVkVSV1JJVEUQBRIcChhESVNQT1NJVElPTl9PVkVSV1JJVEVfSUYQBio8CgRXYW50EhQKEFdBTlRfVU5TUEVDSUZJRUQQABINCglXQU5UX0ZJTEUQARIPCgtXQU5UX0ZPTERFUhACYgZwcm90bzM");
+  fileDesc("ChhmbGFyZWZzL3YxL2ZsYXJlZnMucHJvdG8SCmZsYXJlZnMudjEiswMKDUNsaWVudE1lc3NhZ2USCgoCaWQYASABKAQSIgoFaGVsbG8YAiABKAsyES5mbGFyZWZzLnYxLkhlbGxvSAASJAoGbG9va3VwGAMgASgLMhIuZmxhcmVmcy52MS5Mb29rdXBIABInCghyZWFkX2RpchgEIAEoCzITLmZsYXJlZnMudjEuUmVhZERpckgAEiAKBG9wZW4YBSABKAsyEC5mbGFyZWZzLnYxLk9wZW5IABInCghzZXRfaW5mbxgGIAEoCzITLmZsYXJlZnMudjEuU2V0SW5mb0gAEiYKB3JlbGVhc2UYByABKAsyEy5mbGFyZWZzLnYxLlJlbGVhc2VIABIrCgpzZXRfZGVsZXRlGAggASgLMhUuZmxhcmVmcy52MS5TZXREZWxldGVIABIkCgZyZW5hbWUYCSABKAsyEi5mbGFyZWZzLnYxLlJlbmFtZUgAEi8KDHBvc2l4X3JlbmFtZRgKIAEoCzIXLmZsYXJlZnMudjEuUG9zaXhSZW5hbWVIABIkCgZ1bmxpbmsYCyABKAsyEi5mbGFyZWZzLnYxLlVubGlua0gAQgYKBGNhbGwiYwoNU2VydmVyTWVzc2FnZRIiCgVyZXBseRgBIAEoCzIRLmZsYXJlZnMudjEuUmVwbHlIABImCgdjaGFuZ2VzGAIgASgLMhMuZmxhcmVmcy52MS5DaGFuZ2VzSABCBgoEa2luZCIuCgdDaGFuZ2VzEiMKB2NoYW5nZXMYASADKAsyEi5mbGFyZWZzLnYxLkNoYW5nZSJXCgZDaGFuZ2USCwoDc2VxGAEgASgEEgoKAmlkGAIgASgEEg4KBnBhcmVudBgDIAEoBBIkCgRraW5kGAQgASgOMhYuZmxhcmVmcy52MS5DaGFuZ2VLaW5kIugDCgVSZXBseRIKCgJpZBgBIAEoBBIiCgVlcnJvchgCIAEoCzIRLmZsYXJlZnMudjEuRXJyb3JIABIoCgVoZWxsbxgDIAEoCzIXLmZsYXJlZnMudjEuSGVsbG9SZXN1bHRIABIqCgZsb29rdXAYBCABKAsyGC5mbGFyZWZzLnYxLkxvb2t1cFJlc3VsdEgAEi0KCHJlYWRfZGlyGAUgASgLMhkuZmxhcmVmcy52MS5SZWFkRGlyUmVzdWx0SAASJgoEb3BlbhgGIAEoCzIWLmZsYXJlZnMudjEuT3BlblJlc3VsdEgAEiUKCHNldF9pbmZvGAcgASgLMhEuZmxhcmVmcy52MS5FbnRyeUgAEiwKB3JlbGVhc2UYCCABKAsyGS5mbGFyZWZzLnYxLlJlbGVhc2VSZXN1bHRIABInCgpzZXRfZGVsZXRlGAkgASgLMhEuZmxhcmVmcy52MS5FbnRyeUgAEiMKBnJlbmFtZRgKIAEoCzIRLmZsYXJlZnMudjEuRW50cnlIABIpCgxwb3NpeF9yZW5hbWUYCyABKAsyES5mbGFyZWZzLnYxLkVudHJ5SAASKgoGdW5saW5rGAwgASgLMhguZmxhcmVmcy52MS5VbmxpbmtSZXN1bHRIAEIICgZyZXN1bHQiNwoFRXJyb3ISHgoEY29kZRgBIAEoDjIQLmZsYXJlZnMudjEuQ29kZRIOCgZkZXRhaWwYAiABKAkiMgoFSGVsbG8SGAoQcHJvdG9jb2xfdmVyc2lvbhgBIAEoDRIPCgdtYWNoaW5lGAIgASgJIjQKC0hlbGxvUmVzdWx0Eg8KB3Nlc3Npb24YASABKAkSFAoMdm9sdW1lX2xhYmVsGAIgASgJItsBCgVFbnRyeRIKCgJpZBgBIAEoBBIOCgZwYXJlbnQYAiABKAQSDAoEbmFtZRgDIAEoCRIeCgRraW5kGAQgASgOMhAuZmxhcmVmcy52MS5LaW5kEgwKBHNpemUYBSABKAQSEgoKZ2VuZXJhdGlvbhgGIAEoBBISCgphdHRyaWJ1dGVzGAcgASgNEhIKCmNyZWF0ZWRfbnMYCCABKAMSEgoKd3JpdHRlbl9ucxgJIAEoAxISCgpjaGFuZ2VkX25zGAogASgDEhYKDmRlbGV0ZV9wZW5kaW5nGAsgASgIIhYKBkxvb2t1cBIMCgRwYXRoGAEgAygJIkEKDExvb2t1cFJlc3VsdBIgCgVlbnRyeRgBIAEoCzIRLmZsYXJlZnMudjEuRW50cnkSDwoHZm9sZGVycxgCIAMoBCIZCgdSZWFkRGlyEg4KBmZvbGRlchgBIAEoBCIzCg1SZWFkRGlyUmVzdWx0EiIKB2VudHJpZXMYASADKAsyES5mbGFyZWZzLnYxLkVudHJ5IswBCgRPcGVuEgwKBHBhdGgYASADKAkSLAoLZGlzcG9zaXRpb24YAiABKA4yFy5mbGFyZWZzLnYxLkRpc3Bvc2l0aW9uEh4KBHdhbnQYAyABKA4yEC5mbGFyZWZzLnYxLldhbnQSEgoKYXR0cmlidXRlcxgEIAEoDRIiCgZhY2Nlc3MYBSABKAsyEi5mbGFyZWZzLnYxLkFjY2VzcxIhCgVzaGFyZRgGIAEoCzISLmZsYXJlZnMudjEuQWNjZXNzEg0KBXBvc2l4GAcgASgIIjUKBkFjY2VzcxIMCgRyZWFkGAEgASgIEg0KBXdyaXRlGAIgASgIEg4KBmRlbGV0ZRgDIAEoCCJPCgpPcGVuUmVzdWx0EiAKBWVudHJ5GAEgASgLMhEuZmxhcmVmcy52MS5FbnRyeRIPCgdjcmVhdGVkGAIgASgIEg4KBmhhbmRsZRgDIAEoBCIZCgdSZWxlYXNlEg4KBmhhbmRsZRgBIAEoBCIPCg1SZWxlYXNlUmVzdWx0Ij8KCVNldERlbGV0ZRIKCgJpZBgBIAEoBBIOCgZoYW5kbGUYAiABKAQSFgoOZGVsZXRlX3BlbmRpbmcYAyABKAgiQQoGUmVuYW1lEgoKAmlkGAEgASgEEg4KBmhhbmRsZRgCIAEoBBIKCgJ0bxgDIAMoCRIPCgdyZXBsYWNlGAQgASgIIk8KC1Bvc2l4UmVuYW1lEg4KBmZvbGRlchgBIAEoBBIMCgRuYW1lGAIgASgJEhEKCXRvX2ZvbGRlchgDIAEoBBIPCgd0b19uYW1lGAQgASgJIjkKBlVubGluaxIOCgZmb2xkZXIYASABKAQSDAoEbmFtZRgCIAEoCRIRCglpc19mb2xkZXIYAyABKAgiDgoMVW5saW5rUmVzdWx0IrUBCgdTZXRJbmZvEgoKAmlkGAEgASgEEhcKCmF0dHJpYnV0ZXMYAiABKA1IAIgBARIXCgpjcmVhdGVkX25zGAMgASgDSAGIAQESFwoKd3JpdHRlbl9ucxgEIAEoA0gCiAEBEhcKCmNoYW5nZWRfbnMYBSABKANIA4gBAUINCgtfYXR0cmlidXRlc0INCgtfY3JlYXRlZF9uc0INCgtfd3JpdHRlbl9uc0INCgtfY2hhbmdlZF9ucyqsAQoKQ2hhbmdlS2luZBIbChdDSEFOR0VfS0lORF9VTlNQRUNJRklFRBAAEhcKE0NIQU5HRV9LSU5EX0NSRUFURUQQARIUChBDSEFOR0VfS0lORF9JTkZPEAISHAoYQ0hBTkdFX0tJTkRfUkVOQU1FRF9GUk9NEAMSGgoWQ0hBTkdFX0tJTkRfUkVOQU1FRF9UTxAEEhgKFENIQU5HRV9LSU5EX1VOTElOS0VEEAUqwQMKBENvZGUSFAoQQ09ERV9VTlNQRUNJRklFRBAAEhQKEENPREVfQkFEX01FU1NBR0UQARIWChJDT0RFX1VOSU1QTEVNRU5URUQQAhIdChlDT0RFX1VOU1VQUE9SVEVEX1BST1RPQ09MEAMSEwoPQ09ERV9OT19TRVNTSU9OEAQSFwoTQ09ERV9TRVNTSU9OX0VYSVNUUxAFEhkKFUNPREVfSU5WQUxJRF9BUkdVTUVOVBAGEhUKEUNPREVfSU5WQUxJRF9OQU1FEAcSEgoOQ09ERV9OT1RfRk9VTkQQCBIXChNDT0RFX1BBVEhfTk9UX0ZPVU5EEAkSDwoLQ09ERV9FWElTVFMQChIUChBDT0RFX0lTX0FfRk9MREVSEAsSFQoRQ09ERV9OT1RfQV9GT0xERVIQDBIaChZDT0RFX1NIQVJJTkdfVklPTEFUSU9OEA0SEgoOQ09ERV9OT19IQU5ETEUQDhIWChJDT0RFX0FDQ0VTU19ERU5JRUQQDxIXChNDT0RFX0RFTEVURV9QRU5ESU5HEBASEgoOQ09ERV9OT1RfRU1QVFkQERIWChJDT0RFX0NBTk5PVF9ERUxFVEUQEio8CgRLaW5kEhQKEEtJTkRfVU5TUEVDSUZJRUQQABINCglLSU5EX0ZJTEUQARIPCgtLSU5EX0ZPTERFUhACKsUBCgtEaXNwb3NpdGlvbhIbChdESVNQT1NJVElPTl9VTlNQRUNJRklFRBAAEhkKFURJU1BPU0lUSU9OX1NVUEVSU0VERRABEhQKEERJU1BPU0lUSU9OX09QRU4QAhIWChJESVNQT1NJVElPTl9DUkVBVEUQAxIXChNESVNQT1NJVElPTl9PUEVOX0lGEAQSGQoVRElTUE9TSVRJT05fT1ZFUldSSVRFEAUSHAoYRElTUE9TSVRJT05fT1ZFUldSSVRFX0lGEAYqPAoEV2FudBIUChBXQU5UX1VOU1BFQ0lGSUVEEAASDQoJV0FOVF9GSUxFEAESDwoLV0FOVF9GT0xERVIQAmIGcHJvdG8z");
 
 /**
  * Everything a client sends: one call, which the server answers with a Reply
@@ -118,6 +118,15 @@ export type ServerMessage = Message<"flarefs.v1.ServerMessage"> & {
      */
     value: Reply;
     case: "reply";
+  } | {
+    /**
+     * Pushed to every other Session after a change to the Volume, so its
+     * client can drop what it has cached. Never in reply to a call.
+     *
+     * @generated from field: flarefs.v1.Changes changes = 2;
+     */
+    value: Changes;
+    case: "changes";
   } | { case: undefined; value?: undefined };
 };
 
@@ -127,6 +136,67 @@ export type ServerMessage = Message<"flarefs.v1.ServerMessage"> & {
  */
 export const ServerMessageSchema: GenMessage<ServerMessage> = /*@__PURE__*/
   messageDesc(file_flarefs_v1_flarefs, 1);
+
+/**
+ * The changes one transaction made, in order. The Session whose call made
+ * them isn't sent them.
+ *
+ * @generated from message flarefs.v1.Changes
+ */
+export type Changes = Message<"flarefs.v1.Changes"> & {
+  /**
+   * @generated from field: repeated flarefs.v1.Change changes = 1;
+   */
+  changes: Change[];
+};
+
+/**
+ * Describes the message flarefs.v1.Changes.
+ * Use `create(ChangesSchema)` to create a new message.
+ */
+export const ChangesSchema: GenMessage<Changes> = /*@__PURE__*/
+  messageDesc(file_flarefs_v1_flarefs, 2);
+
+/**
+ * One change to the Volume.
+ *
+ * @generated from message flarefs.v1.Change
+ */
+export type Change = Message<"flarefs.v1.Change"> & {
+  /**
+   * Increases with every change to the Volume, and is never reused.
+   *
+   * @generated from field: uint64 seq = 1;
+   */
+  seq: bigint;
+
+  /**
+   * The file or folder that changed.
+   *
+   * @generated from field: uint64 id = 2;
+   */
+  id: bigint;
+
+  /**
+   * The folder the change is in, as ChangeKind says; 0 for the root, and for
+   * a file whose name a POSIX delete removed.
+   *
+   * @generated from field: uint64 parent = 3;
+   */
+  parent: bigint;
+
+  /**
+   * @generated from field: flarefs.v1.ChangeKind kind = 4;
+   */
+  kind: ChangeKind;
+};
+
+/**
+ * Describes the message flarefs.v1.Change.
+ * Use `create(ChangeSchema)` to create a new message.
+ */
+export const ChangeSchema: GenMessage<Change> = /*@__PURE__*/
+  messageDesc(file_flarefs_v1_flarefs, 3);
 
 /**
  * The answer to one ClientMessage.
@@ -218,7 +288,7 @@ export type Reply = Message<"flarefs.v1.Reply"> & {
  * Use `create(ReplySchema)` to create a new message.
  */
 export const ReplySchema: GenMessage<Reply> = /*@__PURE__*/
-  messageDesc(file_flarefs_v1_flarefs, 2);
+  messageDesc(file_flarefs_v1_flarefs, 4);
 
 /**
  * A refused call.
@@ -244,7 +314,7 @@ export type Error = Message<"flarefs.v1.Error"> & {
  * Use `create(ErrorSchema)` to create a new message.
  */
 export const ErrorSchema: GenMessage<Error> = /*@__PURE__*/
-  messageDesc(file_flarefs_v1_flarefs, 3);
+  messageDesc(file_flarefs_v1_flarefs, 5);
 
 /**
  * The first call of a Session. Every other call is refused until it succeeds.
@@ -272,7 +342,7 @@ export type Hello = Message<"flarefs.v1.Hello"> & {
  * Use `create(HelloSchema)` to create a new message.
  */
 export const HelloSchema: GenMessage<Hello> = /*@__PURE__*/
-  messageDesc(file_flarefs_v1_flarefs, 4);
+  messageDesc(file_flarefs_v1_flarefs, 6);
 
 /**
  * The answer to Hello.
@@ -300,7 +370,7 @@ export type HelloResult = Message<"flarefs.v1.HelloResult"> & {
  * Use `create(HelloResultSchema)` to create a new message.
  */
 export const HelloResultSchema: GenMessage<HelloResult> = /*@__PURE__*/
-  messageDesc(file_flarefs_v1_flarefs, 5);
+  messageDesc(file_flarefs_v1_flarefs, 7);
 
 /**
  * A file or folder, as Lookup, ReadDir and Open return it.
@@ -387,7 +457,7 @@ export type Entry = Message<"flarefs.v1.Entry"> & {
  * Use `create(EntrySchema)` to create a new message.
  */
 export const EntrySchema: GenMessage<Entry> = /*@__PURE__*/
-  messageDesc(file_flarefs_v1_flarefs, 6);
+  messageDesc(file_flarefs_v1_flarefs, 8);
 
 /**
  * Resolves a path from the Volume's root. The names are compared as ADR 0011
@@ -409,7 +479,7 @@ export type Lookup = Message<"flarefs.v1.Lookup"> & {
  * Use `create(LookupSchema)` to create a new message.
  */
 export const LookupSchema: GenMessage<Lookup> = /*@__PURE__*/
-  messageDesc(file_flarefs_v1_flarefs, 7);
+  messageDesc(file_flarefs_v1_flarefs, 9);
 
 /**
  * @generated from message flarefs.v1.LookupResult
@@ -434,7 +504,7 @@ export type LookupResult = Message<"flarefs.v1.LookupResult"> & {
  * Use `create(LookupResultSchema)` to create a new message.
  */
 export const LookupResultSchema: GenMessage<LookupResult> = /*@__PURE__*/
-  messageDesc(file_flarefs_v1_flarefs, 8);
+  messageDesc(file_flarefs_v1_flarefs, 10);
 
 /**
  * Lists a folder.
@@ -453,7 +523,7 @@ export type ReadDir = Message<"flarefs.v1.ReadDir"> & {
  * Use `create(ReadDirSchema)` to create a new message.
  */
 export const ReadDirSchema: GenMessage<ReadDir> = /*@__PURE__*/
-  messageDesc(file_flarefs_v1_flarefs, 9);
+  messageDesc(file_flarefs_v1_flarefs, 11);
 
 /**
  * @generated from message flarefs.v1.ReadDirResult
@@ -472,7 +542,7 @@ export type ReadDirResult = Message<"flarefs.v1.ReadDirResult"> & {
  * Use `create(ReadDirResultSchema)` to create a new message.
  */
 export const ReadDirResultSchema: GenMessage<ReadDirResult> = /*@__PURE__*/
-  messageDesc(file_flarefs_v1_flarefs, 10);
+  messageDesc(file_flarefs_v1_flarefs, 12);
 
 /**
  * Opens or creates a file or folder by path, and registers its Handle, in one
@@ -542,7 +612,7 @@ export type Open = Message<"flarefs.v1.Open"> & {
  * Use `create(OpenSchema)` to create a new message.
  */
 export const OpenSchema: GenMessage<Open> = /*@__PURE__*/
-  messageDesc(file_flarefs_v1_flarefs, 11);
+  messageDesc(file_flarefs_v1_flarefs, 13);
 
 /**
  * Read, write and delete, as an open's access or its Share mode. Windows'
@@ -574,7 +644,7 @@ export type Access = Message<"flarefs.v1.Access"> & {
  * Use `create(AccessSchema)` to create a new message.
  */
 export const AccessSchema: GenMessage<Access> = /*@__PURE__*/
-  messageDesc(file_flarefs_v1_flarefs, 12);
+  messageDesc(file_flarefs_v1_flarefs, 14);
 
 /**
  * @generated from message flarefs.v1.OpenResult
@@ -607,7 +677,7 @@ export type OpenResult = Message<"flarefs.v1.OpenResult"> & {
  * Use `create(OpenResultSchema)` to create a new message.
  */
 export const OpenResultSchema: GenMessage<OpenResult> = /*@__PURE__*/
-  messageDesc(file_flarefs_v1_flarefs, 13);
+  messageDesc(file_flarefs_v1_flarefs, 15);
 
 /**
  * Releases a Handle, when its file is closed. Releasing a Handle that this
@@ -627,7 +697,7 @@ export type Release = Message<"flarefs.v1.Release"> & {
  * Use `create(ReleaseSchema)` to create a new message.
  */
 export const ReleaseSchema: GenMessage<Release> = /*@__PURE__*/
-  messageDesc(file_flarefs_v1_flarefs, 14);
+  messageDesc(file_flarefs_v1_flarefs, 16);
 
 /**
  * @generated from message flarefs.v1.ReleaseResult
@@ -640,7 +710,7 @@ export type ReleaseResult = Message<"flarefs.v1.ReleaseResult"> & {
  * Use `create(ReleaseResultSchema)` to create a new message.
  */
 export const ReleaseResultSchema: GenMessage<ReleaseResult> = /*@__PURE__*/
-  messageDesc(file_flarefs_v1_flarefs, 15);
+  messageDesc(file_flarefs_v1_flarefs, 17);
 
 /**
  * Marks a file or an empty folder Delete pending, or unmarks it: a classic
@@ -676,7 +746,7 @@ export type SetDelete = Message<"flarefs.v1.SetDelete"> & {
  * Use `create(SetDeleteSchema)` to create a new message.
  */
 export const SetDeleteSchema: GenMessage<SetDelete> = /*@__PURE__*/
-  messageDesc(file_flarefs_v1_flarefs, 16);
+  messageDesc(file_flarefs_v1_flarefs, 18);
 
 /**
  * A classic rename (ADR 0007), made through a Handle with delete access. The
@@ -717,7 +787,7 @@ export type Rename = Message<"flarefs.v1.Rename"> & {
  * Use `create(RenameSchema)` to create a new message.
  */
 export const RenameSchema: GenMessage<Rename> = /*@__PURE__*/
-  messageDesc(file_flarefs_v1_flarefs, 17);
+  messageDesc(file_flarefs_v1_flarefs, 19);
 
 /**
  * A POSIX rename (ADR 0007), by name and without a Handle, as Linux and macOS
@@ -754,7 +824,7 @@ export type PosixRename = Message<"flarefs.v1.PosixRename"> & {
  * Use `create(PosixRenameSchema)` to create a new message.
  */
 export const PosixRenameSchema: GenMessage<PosixRename> = /*@__PURE__*/
-  messageDesc(file_flarefs_v1_flarefs, 18);
+  messageDesc(file_flarefs_v1_flarefs, 20);
 
 /**
  * A POSIX delete (ADR 0007): removes the name at once, unless another
@@ -787,7 +857,7 @@ export type Unlink = Message<"flarefs.v1.Unlink"> & {
  * Use `create(UnlinkSchema)` to create a new message.
  */
 export const UnlinkSchema: GenMessage<Unlink> = /*@__PURE__*/
-  messageDesc(file_flarefs_v1_flarefs, 19);
+  messageDesc(file_flarefs_v1_flarefs, 21);
 
 /**
  * @generated from message flarefs.v1.UnlinkResult
@@ -800,7 +870,7 @@ export type UnlinkResult = Message<"flarefs.v1.UnlinkResult"> & {
  * Use `create(UnlinkResultSchema)` to create a new message.
  */
 export const UnlinkResultSchema: GenMessage<UnlinkResult> = /*@__PURE__*/
-  messageDesc(file_flarefs_v1_flarefs, 20);
+  messageDesc(file_flarefs_v1_flarefs, 22);
 
 /**
  * Changes a file's or folder's attributes or times. Unset fields don't change.
@@ -843,7 +913,61 @@ export type SetInfo = Message<"flarefs.v1.SetInfo"> & {
  * Use `create(SetInfoSchema)` to create a new message.
  */
 export const SetInfoSchema: GenMessage<SetInfo> = /*@__PURE__*/
-  messageDesc(file_flarefs_v1_flarefs, 21);
+  messageDesc(file_flarefs_v1_flarefs, 23);
+
+/**
+ * What changed. A client drops its cached entry for the file or folder, and
+ * for a change to a name, its cached listing of the folder.
+ *
+ * @generated from enum flarefs.v1.ChangeKind
+ */
+export enum ChangeKind {
+  /**
+   * @generated from enum value: CHANGE_KIND_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * It was created in the folder.
+   *
+   * @generated from enum value: CHANGE_KIND_CREATED = 1;
+   */
+  CREATED = 1,
+
+  /**
+   * Its attributes, times, size or Delete pending mark changed.
+   *
+   * @generated from enum value: CHANGE_KIND_INFO = 2;
+   */
+  INFO = 2,
+
+  /**
+   * It was renamed out of the folder.
+   *
+   * @generated from enum value: CHANGE_KIND_RENAMED_FROM = 3;
+   */
+  RENAMED_FROM = 3,
+
+  /**
+   * It was renamed into the folder.
+   *
+   * @generated from enum value: CHANGE_KIND_RENAMED_TO = 4;
+   */
+  RENAMED_TO = 4,
+
+  /**
+   * Its name was removed from the folder.
+   *
+   * @generated from enum value: CHANGE_KIND_UNLINKED = 5;
+   */
+  UNLINKED = 5,
+}
+
+/**
+ * Describes the enum flarefs.v1.ChangeKind.
+ */
+export const ChangeKindSchema: GenEnum<ChangeKind> = /*@__PURE__*/
+  enumDesc(file_flarefs_v1_flarefs, 0);
 
 /**
  * Why a call was refused. Each refusal reason gets its own code, which the
@@ -996,7 +1120,7 @@ export enum Code {
  * Describes the enum flarefs.v1.Code.
  */
 export const CodeSchema: GenEnum<Code> = /*@__PURE__*/
-  enumDesc(file_flarefs_v1_flarefs, 0);
+  enumDesc(file_flarefs_v1_flarefs, 1);
 
 /**
  * Whether an entry is a file or a folder.
@@ -1024,7 +1148,7 @@ export enum Kind {
  * Describes the enum flarefs.v1.Kind.
  */
 export const KindSchema: GenEnum<Kind> = /*@__PURE__*/
-  enumDesc(file_flarefs_v1_flarefs, 1);
+  enumDesc(file_flarefs_v1_flarefs, 2);
 
 /**
  * What Open does when the name does or doesn't exist, as Windows defines it.
@@ -1084,7 +1208,7 @@ export enum Disposition {
  * Describes the enum flarefs.v1.Disposition.
  */
 export const DispositionSchema: GenEnum<Disposition> = /*@__PURE__*/
-  enumDesc(file_flarefs_v1_flarefs, 2);
+  enumDesc(file_flarefs_v1_flarefs, 3);
 
 /**
  * What Open's caller needs the entry to be.
@@ -1114,5 +1238,5 @@ export enum Want {
  * Describes the enum flarefs.v1.Want.
  */
 export const WantSchema: GenEnum<Want> = /*@__PURE__*/
-  enumDesc(file_flarefs_v1_flarefs, 3);
+  enumDesc(file_flarefs_v1_flarefs, 4);
 

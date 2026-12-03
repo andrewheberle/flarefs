@@ -1,10 +1,9 @@
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { Code, Disposition, Kind, Want } from "../src/gen/flarefs/v1/flarefs_pb";
+import { ChangeKind, Code, Disposition, Kind, Want } from "../src/gen/flarefs/v1/flarefs_pb";
 import { MAX_NAME_LENGTH } from "../src/volume/names";
 import {
-  ChangeKind,
   ROOT,
   entryById,
   lookup,

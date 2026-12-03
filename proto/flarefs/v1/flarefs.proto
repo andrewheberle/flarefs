@@ -29,7 +29,44 @@ message ClientMessage {
 message ServerMessage {
   oneof kind {
     Reply reply = 1;
+    // Pushed to every other Session after a change to the Volume, so its
+    // client can drop what it has cached. Never in reply to a call.
+    Changes changes = 2;
   }
+}
+
+// The changes one transaction made, in order. The Session whose call made
+// them isn't sent them.
+message Changes {
+  repeated Change changes = 1;
+}
+
+// One change to the Volume.
+message Change {
+  // Increases with every change to the Volume, and is never reused.
+  uint64 seq = 1;
+  // The file or folder that changed.
+  uint64 id = 2;
+  // The folder the change is in, as ChangeKind says; 0 for the root, and for
+  // a file whose name a POSIX delete removed.
+  uint64 parent = 3;
+  ChangeKind kind = 4;
+}
+
+// What changed. A client drops its cached entry for the file or folder, and
+// for a change to a name, its cached listing of the folder.
+enum ChangeKind {
+  CHANGE_KIND_UNSPECIFIED = 0;
+  // It was created in the folder.
+  CHANGE_KIND_CREATED = 1;
+  // Its attributes, times, size or Delete pending mark changed.
+  CHANGE_KIND_INFO = 2;
+  // It was renamed out of the folder.
+  CHANGE_KIND_RENAMED_FROM = 3;
+  // It was renamed into the folder.
+  CHANGE_KIND_RENAMED_TO = 4;
+  // Its name was removed from the folder.
+  CHANGE_KIND_UNLINKED = 5;
 }
 
 // The answer to one ClientMessage.
