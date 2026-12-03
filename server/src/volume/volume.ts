@@ -63,6 +63,9 @@ export const SETTABLE_ATTRIBUTES = 0x1 | 0x2 | 0x4 | 0x20 | 0x100 | 0x2000;
 /** FILE_ATTRIBUTE_ARCHIVE, set on files when they're created or written, as on NTFS. */
 const ARCHIVE = 0x20;
 
+/** FILE_ATTRIBUTE_READONLY, which stops classic deletes and replacing renames, as on NTFS. */
+const READONLY = 0x1;
+
 const FILE = 1;
 const FOLDER = 2;
 
@@ -260,8 +263,9 @@ export interface SetDeleteRequest {
  * delete (ADR 0007). It's removed when its last Handle in any Session is
  * released; see {@link release}.
  *
- * @throws {@link Refusal} if the entry is the root, has no name, or is a
- * folder with entries, or the Handle isn't the Session's or lacks delete.
+ * @throws {@link Refusal} if the entry is the root, has no name, is
+ * read-only, or is a folder with entries, or the Handle isn't the Session's
+ * or lacks delete.
  */
 export function setDelete(sql: SqlStorage, request: SetDeleteRequest, now: bigint): Entry {
   if (request.id === ROOT) {
@@ -269,6 +273,10 @@ export function setDelete(sql: SqlStorage, request: SetDeleteRequest, now: bigin
   }
   const entry = named(sql, request.id);
   requireHandle(sql, { session: request.session, handle: request.handle, ino: entry.id, access: DELETE });
+  // Unmarking is always allowed, so an entry made read-only while marked can be kept.
+  if (request.deletePending && (entry.attributes & READONLY) !== 0) {
+    throw new Refusal(Code.CANNOT_DELETE, `"${entry.name}" is read-only`);
+  }
   if (request.deletePending && entry.kind === Kind.FOLDER && !isEmpty(sql, entry.id)) {
     throw new Refusal(Code.NOT_EMPTY, `"${entry.name}" has entries`);
   }
@@ -294,8 +302,8 @@ export interface RenameRequest {
 
 /**
  * A classic rename (ADR 0007): moves a file or folder, which keeps its ID, to
- * a new path. A file there is replaced only if asked, and never while another
- * Session has a Handle on it. A folder is never replaced, nor replaces
+ * a new path. A file there is replaced only if asked, and never while it's
+ * read-only or another Session has a Handle on it. A folder is never replaced, nor replaces
  * anything, and isn't moved while another Session has a Handle on anything
  * inside it.
  *
@@ -324,6 +332,9 @@ export function rename(sql: SqlStorage, request: RenameRequest, now: bigint): En
     }
     if (target.deletePending) {
       throw new Refusal(Code.DELETE_PENDING, `"${target.name}" is Delete pending`);
+    }
+    if ((target.attributes & READONLY) !== 0) {
+      throw new Refusal(Code.ACCESS_DENIED, `"${target.name}" is read-only`);
     }
     if (otherHasHandle(sql, session, target.id)) {
       throw new Refusal(Code.ACCESS_DENIED, `another Session has "${target.name}" open`);

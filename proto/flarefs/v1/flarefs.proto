@@ -94,15 +94,18 @@ enum Code {
   // example because the Session that registered it has ended.
   CODE_NO_HANDLE = 14;
   // The call isn't allowed: the Handle it's made through lacks the access it
-  // needs, or a classic rename would replace a folder, replace a file another
-  // Session has open, or move a folder with something inside it open in
-  // another Session (ADR 0007).
+  // needs, or a classic rename would replace a folder, a read-only file or a
+  // file another Session has open, or move a folder with something inside it
+  // open in another Session (ADR 0007).
   CODE_ACCESS_DENIED = 15;
   // The file is Delete pending, so it can't be opened or renamed onto, and a
   // folder that's Delete pending can't gain entries.
   CODE_DELETE_PENDING = 16;
   // The folder has entries, so it can't be deleted or replaced.
   CODE_NOT_EMPTY = 17;
+  // The file or folder is read-only, so a classic delete can't mark it.
+  // Clients return STATUS_CANNOT_DELETE.
+  CODE_CANNOT_DELETE = 18;
 }
 
 // The first call of a Session. Every other call is refused until it succeeds.
@@ -256,8 +259,8 @@ message ReleaseResult {}
 
 // Marks a file or an empty folder Delete pending, or unmarks it: a classic
 // delete (ADR 0007), made through a Handle with delete access. The entry is
-// removed when its last Handle in any Session is released. The root can't be
-// marked.
+// removed when its last Handle in any Session is released. The root, and
+// read-only entries, can't be marked.
 message SetDelete {
   // The file or folder, and the Handle the change is made through.
   uint64 id = 1;
@@ -274,8 +277,8 @@ message Rename {
   uint64 handle = 2;
   // The new path from the Volume's root, as in Lookup.
   repeated string to = 3;
-  // Whether to replace a file already at the new path. A folder is never
-  // replaced, nor replaces anything.
+  // Whether to replace a file already at the new path. A folder or a
+  // read-only file is never replaced, nor does a folder replace anything.
   bool replace = 4;
 }
 

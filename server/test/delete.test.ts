@@ -17,6 +17,7 @@ import {
   release,
   rename,
   setDelete,
+  setInfo,
   unlink,
   type Entry,
   type OpenResult,
@@ -89,6 +90,9 @@ function changeKinds(sql: SqlStorage, since: number): { ino: number; parent: num
 function lastSeq(sql: SqlStorage): number {
   return sql.exec<{ seq: number | null }>("SELECT max(seq) AS seq FROM changes").one().seq ?? 0;
 }
+
+/** FILE_ATTRIBUTE_READONLY. */
+const READONLY = 0x1;
 
 /** Office's open of a document for editing: read and write, denying write and delete. */
 const EDIT = { access: READ | WRITE, share: READ };
@@ -208,6 +212,59 @@ describe("SetDelete", () => {
       return codeOf(() => setDelete(sql, { ...target, deletePending: true }, NOW));
     });
     expect(result).toBe(code);
+  });
+});
+
+describe("read-only entries", () => {
+  it.each([
+    { name: "file", want: Want.FILE },
+    { name: "folder", want: Want.FOLDER },
+  ])("can't be marked Delete pending: a $name", async ({ want }) => {
+    const result = await inVolume((sql) => {
+      const e = openAt(sql, ["e"], { want });
+      setInfo(sql, { id: e.entry.id, attributes: READONLY }, NOW);
+      return {
+        code: codeOf(() => setDelete(sql, { session: "a", id: e.entry.id, handle: e.handle, deletePending: true }, NOW)),
+        entry: entryById(sql, e.entry.id),
+      };
+    });
+    expect(result.code).toBe(Code.CANNOT_DELETE);
+    expect(result.entry.deletePending).toBe(false);
+  });
+
+  it("can be unmarked, if made read-only once marked", async () => {
+    const result = await inVolume((sql) => {
+      const f = openAt(sql, ["f"]);
+      setDelete(sql, { session: "a", id: f.entry.id, handle: f.handle, deletePending: true }, NOW);
+      setInfo(sql, { id: f.entry.id, attributes: READONLY }, NOW);
+      return setDelete(sql, { session: "a", id: f.entry.id, handle: f.handle, deletePending: false }, NOW);
+    });
+    expect(result.deletePending).toBe(false);
+  });
+
+  it("can't be replaced by a classic rename, but can be renamed", async () => {
+    const result = await inVolume((sql) => {
+      const f = openAt(sql, ["f"]);
+      const g = openAt(sql, ["g"]);
+      setInfo(sql, { id: g.entry.id, attributes: READONLY }, NOW);
+      return {
+        replace: codeOf(() => rename(sql, { session: "a", id: f.entry.id, handle: f.handle, to: ["g"], replace: true }, NOW)),
+        renamed: rename(sql, { session: "a", id: g.entry.id, handle: g.handle, to: ["h"], replace: false }, NOW),
+      };
+    });
+    expect(result.replace).toBe(Code.ACCESS_DENIED);
+    expect(result.renamed).toMatchObject({ name: "h", attributes: READONLY });
+  });
+
+  it("can be removed by a POSIX delete, as Linux allows", async () => {
+    const result = await inVolume((sql) => {
+      const f = openAt(sql, ["f"], { access: 0 }).entry;
+      setInfo(sql, { id: f.id, attributes: READONLY }, NOW);
+      return codeOf(() => {
+        unlink(sql, { session: "a", folder: ROOT, name: "f", isFolder: false }, NOW);
+      });
+    });
+    expect(result).toBe("ok");
   });
 });
 
