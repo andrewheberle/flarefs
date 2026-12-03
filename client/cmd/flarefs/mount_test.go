@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io/fs"
 	"log/slog"
+	"math"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/volume"
+	"github.com/andrewheberle/iecbyte"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -113,7 +115,7 @@ func (t *helloTransport) Close() error {
 }
 
 func defaultFlags() mountFlags {
-	return mountFlags{logLevel: "info", reconnectTimeout: defaultReconnectTimeout, cacheSize: defaultCacheSize}
+	return mountFlags{logLevel: "info", reconnectTimeout: defaultReconnectTimeout, cacheSize: iecbyte.NewFlag(defaultCacheSize)}
 }
 
 func TestNewMountConfig(t *testing.T) {
@@ -144,7 +146,7 @@ func TestNewMountConfig(t *testing.T) {
 					t.Errorf("logLevel = %v, want info", c.logLevel)
 				}
 				if c.cacheSize != 10<<30 {
-					t.Errorf("cacheSize = %d, want 10GiB", c.cacheSize)
+					t.Errorf("cacheSize = %d, want 10Gi", c.cacheSize)
 				}
 				if c.reconnectTimeout != 30*time.Second {
 					t.Errorf("reconnectTimeout = %v, want 30s", c.reconnectTimeout)
@@ -254,7 +256,7 @@ func TestNewMountConfig(t *testing.T) {
 			name:     "cache size",
 			args:     validArgs,
 			envToken: envToken,
-			flags:    func(f *mountFlags) { f.cacheSize = "512MiB" },
+			flags:    func(f *mountFlags) { f.cacheSize = iecbyte.NewFlag(512 * iecbyte.Megabyte) },
 			check: func(t *testing.T, c mountConfig) {
 				t.Helper()
 				if c.cacheSize != 512<<20 {
@@ -266,15 +268,15 @@ func TestNewMountConfig(t *testing.T) {
 			name:     "cache size too small",
 			args:     validArgs,
 			envToken: envToken,
-			flags:    func(f *mountFlags) { f.cacheSize = "1MiB" },
+			flags:    func(f *mountFlags) { f.cacheSize = iecbyte.NewFlag(iecbyte.Megabyte) },
 			wantErr:  "below the minimum",
 		},
 		{
-			name:     "cache size not a size",
+			name:     "cache size too large",
 			args:     validArgs,
 			envToken: envToken,
-			flags:    func(f *mountFlags) { f.cacheSize = "lots" },
-			wantErr:  "cache size",
+			flags:    func(f *mountFlags) { f.cacheSize = iecbyte.NewFlag(math.MaxInt64 + 1) },
+			wantErr:  "too large",
 		},
 		{
 			name:     "zero reconnect timeout",
@@ -315,6 +317,21 @@ func TestRunMount(t *testing.T) {
 			name:    "valid arguments reach the not-yet-implemented mount",
 			args:    []string{"mount", "https://flarefs.example.com", "home", "/mnt/flarefs", "--reconnect-timeout", "10s"},
 			wantErr: errNotImplemented.Error(),
+		},
+		{
+			name:    "a cache size with a suffix",
+			args:    []string{"mount", "https://flarefs.example.com", "home", "/mnt/flarefs", "--cache-size", "512Mi"},
+			wantErr: errNotImplemented.Error(),
+		},
+		{
+			name:    "a cache size that isn't one",
+			args:    []string{"mount", "https://flarefs.example.com", "home", "/mnt/flarefs", "--cache-size", "1GiB"},
+			wantErr: `invalid argument "1GiB"`,
+		},
+		{
+			name:    "a cache size below the minimum",
+			args:    []string{"mount", "https://flarefs.example.com", "home", "/mnt/flarefs", "--cache-size", "1Mi"},
+			wantErr: "below the minimum",
 		},
 		{
 			name:    "too few arguments",
@@ -391,37 +408,6 @@ func TestRunMountOpensSession(t *testing.T) {
 				if got, _ := d.machine.Load().(string); got != tt.wantName {
 					t.Errorf("Hello's machine = %q, want %q", got, tt.wantName)
 				}
-			}
-		})
-	}
-}
-
-func TestParseSize(t *testing.T) {
-	tests := []struct {
-		in      string
-		want    int64
-		wantErr bool
-	}{
-		{"10GiB", 10 << 30, false},
-		{"512MiB", 512 << 20, false},
-		{"64KiB", 64 << 10, false},
-		{"2TiB", 2 << 40, false},
-		{"1048576", 1 << 20, false},
-		{"100B", 100, false},
-		{" 3 GiB ", 3 << 30, false},
-		{"", 0, true},
-		{"GiB", 0, true},
-		{"1.5GiB", 0, true},
-		{"-1GiB", 0, true},
-		{"10GB", 0, true},
-		{"10gib", 0, true},
-		{"9999999999TiB", 0, true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.in, func(t *testing.T) {
-			got, err := parseSize(tt.in)
-			if (err != nil) != tt.wantErr || got != tt.want {
-				t.Errorf("parseSize(%q) = %d, %v", tt.in, got, err)
 			}
 		})
 	}

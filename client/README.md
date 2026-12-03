@@ -15,7 +15,7 @@ FLAREFS_TOKEN=<token> ./flarefs mount http://127.0.0.1:8787 <volume-id> <mountpo
 
 On Linux it needs FUSE (`/dev/fuse` and `fusermount3`). It runs until Ctrl-C or `fusermount -u <mountpoint>`; Ctrl-C can't unmount while files on the **Volume** are in use.
 
-The token is the server's `FLAREFS_TOKEN` (see `../server/README.md`). Give it in the `FLAREFS_TOKEN` environment variable or with `--token-file`, never as a flag's value. Other flags: `--cache-dir` (default: `flarefs` under the user cache directory), `--cache-size` (the most file content kept on disk there, default `10GiB`), `--log-level` and `--reconnect-timeout` (default 30 s). `flarefs mount --help` lists them.
+The token is the server's `FLAREFS_TOKEN` (see `../server/README.md`). Give it in the `FLAREFS_TOKEN` environment variable or with `--token-file`, never as a flag's value. Other flags: `--cache-dir` (default: `flarefs` under the user cache directory), `--cache-size` (the most file content kept on disk there, default `10Gi`), `--log-level` and `--reconnect-timeout` (default 30 s). `flarefs mount --help` lists them.
 
 File content is cached on disk under `--cache-dir` in `chunks/`, named by each chunk's SHA-256, so it survives restarts and is shared by every **Volume** mounted with that directory. The least recently read chunks go first when the cache is full.
 

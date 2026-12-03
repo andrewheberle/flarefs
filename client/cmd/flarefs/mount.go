@@ -5,10 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/url"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -17,6 +17,7 @@ import (
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/volume"
+	"github.com/andrewheberle/iecbyte"
 	"github.com/andrewheberle/simplecommand"
 	"github.com/bep/simplecobra"
 	"github.com/spf13/cobra"
@@ -36,7 +37,7 @@ const defaultReconnectTimeout = 30 * time.Second
 
 // defaultCacheSize bounds the chunk cache on disk (milestone 3 grilling,
 // #64).
-const defaultCacheSize = "10GiB"
+const defaultCacheSize = 10 * iecbyte.Gigabyte
 
 // minCacheSize is the smallest chunk cache allowed: room for the chunks of
 // every transfer and readahead in flight, with plenty to spare.
@@ -63,7 +64,7 @@ type mountFlags struct {
 	cacheDir         string
 	logLevel         string
 	reconnectTimeout time.Duration
-	cacheSize        string
+	cacheSize        iecbyte.Flag
 }
 
 // mountConfig is a validated mount request.
@@ -98,7 +99,8 @@ func (c *mountCommand) Init(cd *simplecobra.Commandeer) error {
 	flags := cd.CobraCommand.Flags()
 	flags.StringVar(&c.flags.tokenFile, "token-file", "", "read the bearer token from this file instead of "+tokenEnv)
 	flags.StringVar(&c.flags.cacheDir, "cache-dir", "", "where to keep cached chunks and Working copies (default: the user cache directory)")
-	flags.StringVar(&c.flags.cacheSize, "cache-size", defaultCacheSize, "the most cached file content to keep on disk, in bytes or with a KiB, MiB, GiB or TiB suffix")
+	c.flags.cacheSize = iecbyte.NewFlag(defaultCacheSize)
+	flags.Var(&c.flags.cacheSize, "cache-size", "the most cached file content to keep on disk, in bytes or with a Ki, Mi, Gi or Ti suffix")
 	flags.StringVar(&c.flags.logLevel, "log-level", "info", "debug, info, warn or error")
 	flags.DurationVar(&c.flags.reconnectTimeout, "reconnect-timeout", defaultReconnectTimeout, "how long calls wait for a dropped connection to come back before failing")
 	return nil
@@ -204,12 +206,12 @@ func newMountConfig(args []string, flags mountFlags, env environment) (mountConf
 	if err != nil {
 		return mountConfig{}, err
 	}
-	cacheSize, err := parseSize(flags.cacheSize)
-	if err != nil {
-		return mountConfig{}, fmt.Errorf("cache size: %w", err)
-	}
+	cacheSize := flags.cacheSize.Get()
 	if cacheSize < minCacheSize {
-		return mountConfig{}, fmt.Errorf("cache size %s is below the minimum of 64MiB", flags.cacheSize)
+		return mountConfig{}, fmt.Errorf("cache size %s is below the minimum of 64Mi", flags.cacheSize)
+	}
+	if cacheSize > math.MaxInt64 {
+		return mountConfig{}, fmt.Errorf("cache size %s is too large", flags.cacheSize)
 	}
 	var level slog.Level
 	if err := level.UnmarshalText([]byte(flags.logLevel)); err != nil {
@@ -224,7 +226,7 @@ func newMountConfig(args []string, flags mountFlags, env environment) (mountConf
 		mountpoint:       args[2],
 		token:            token,
 		cacheDir:         cacheDir,
-		cacheSize:        cacheSize,
+		cacheSize:        int64(cacheSize),
 		logLevel:         level,
 		reconnectTimeout: flags.reconnectTimeout,
 	}, nil
@@ -285,31 +287,4 @@ func resolveCacheDir(dir string, env environment) (string, error) {
 		return "", fmt.Errorf("finding the user cache directory (use --cache-dir): %w", err)
 	}
 	return filepath.Join(base, "flarefs"), nil
-}
-
-// sizeUnits are the suffixes parseSize accepts.
-var sizeUnits = []struct {
-	suffix string
-	shift  uint
-}{{"KiB", 10}, {"MiB", 20}, {"GiB", 30}, {"TiB", 40}, {"B", 0}, {"", 0}}
-
-// parseSize parses a whole number of bytes, with an optional KiB, MiB, GiB
-// or TiB suffix, such as 10GiB.
-func parseSize(raw string) (int64, error) {
-	s := strings.TrimSpace(raw)
-	for _, u := range sizeUnits {
-		num, ok := strings.CutSuffix(s, u.suffix)
-		if !ok {
-			continue
-		}
-		n, err := strconv.ParseInt(strings.TrimSpace(num), 10, 64)
-		if err != nil || n < 0 {
-			break
-		}
-		if n > (1<<63-1)>>u.shift {
-			return 0, fmt.Errorf("%q is too large", raw)
-		}
-		return n << u.shift, nil
-	}
-	return 0, fmt.Errorf("%q must be a whole number of bytes, optionally followed by KiB, MiB, GiB or TiB", raw)
 }
