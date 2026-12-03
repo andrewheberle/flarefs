@@ -175,7 +175,7 @@ Since Windows is clearly a target, these decisions are baked into the schema and
                                    └──────────────────────┘
 ```
 
-- **One WebSocket per mount session** to the volume DO, using the Hibernation API. It carries metadata RPCs (protobuf envelopes with request IDs) and server pushes (invalidations). Incoming WebSocket messages are billed at 1/20th of a request, and the Worker hop disappears after connect. A simpler first step is request/response over HTTP using [Connect RPC](https://connectrpc.com/), which has Go and TypeScript implementations and can reuse the existing `.proto` files, with the WebSocket used for pushes only.
+- **One WebSocket per mount session** to the volume DO, using the Hibernation API. It carries metadata RPCs (protobuf envelopes with request IDs) and server pushes (invalidations). Incoming WebSocket messages are billed at 1/20th of a request, and the Worker hop disappears after connect. Use the WebSocket for metadata RPCs from the start, rather than first using request/response over HTTP with [Connect RPC](https://connectrpc.com/) as this review originally suggested: in spike S1, from Perth, its p99 was 54–80 ms against 85–91 ms over HTTP (§5.4). *Updated after spikes S1 and S2, December 2026.*
 - **Chunks over HTTP** through the Worker (§3.2.6).
 - **The backend language will be TypeScript.** DOs run on the Workers runtime (JS/TS, with Python also supported). Go via Wasm is possible but awkward. Plan for a Go client plus a TS backend sharing protobuf schemas.
 
@@ -288,7 +288,7 @@ Byte-range locks (`LockFileEx`) matter for Access databases and legacy shared wo
   - **Linux and macOS opens** register Handles that share read, write and delete, since those systems have no Share modes. So a Linux user can't delete, or rename over, a document a Windows user has open in Office, whose Handle denies delete, and Linux users never block each other.
   - Spike S3 implements the classic rules only.
 - **The DO re-checks on every change** (commits, renames, attribute changes). That is the fencing mechanism: a client whose handles have expired can't overwrite someone else's work, because the DO, as the single point of serialisation, refuses. No separate fencing tokens are needed.
-- **Not every open needs a round trip.** An open that is read-only *and* shares everything (Explorer previews, thumbnailers, antivirus) can't conflict with Office's deny-write opens, so the client skips registering it. The documented deviation is that such opens aren't blocked by another machine's deny-*read* open, which is rare. Every other open costs one round trip (about 50 ms), which is acceptable at open time.
+- **Not every open needs a round trip.** An open that is read-only *and* shares everything (Explorer previews, thumbnailers, antivirus) can't conflict with Office's deny-write opens, so the client skips registering it. The documented deviation is that such opens aren't blocked by another machine's deny-*read* open, which is rare. Every other open costs one round trip that writes a `handles` row: about 65–75 ms from Perth, measured in spikes S1 and S2 (§5.4). That's acceptable at open time.
 - **Sessions and a grace period.** Handles belong to the client's session (its WebSocket). If the connection drops, the DO keeps that session's handles for a grace period (say 60–120 s), so a Wi-Fi blip doesn't release a document mid-edit. A client that reconnects in time resumes its session with handles intact, much like SMB durable handles. After the grace period the handles are released and others can open the file. Liveness comes from an application-level ping that the DO answers automatically without waking from hibernation; `getWebSocketAutoResponseTimestamp()` tells a DO alarm when each session last pinged.
 - **A client that has lost its handles** has its next change refused. If nobody else touched the file in the meantime, it re-registers and carries on. If someone did, the save fails much as it would on an SMB share after a durable-handle timeout (Office reports the file is in use and offers *Save As*), and the client keeps its data as a conflicted copy, so nothing is lost.
 - **Owner files stay fresh.** When the DO refuses an open with a sharing violation, the client drops its cached entries for that directory before returning. Office's follow-up lookup of the `~$` file then sees the current owner.
@@ -348,18 +348,24 @@ If share masks turn out to be unreachable, a degraded fallback is to treat Offic
 | Control plane (if ever needed beyond a config file) | D1 | ✅ |
 | Durable background jobs (GC, restores) | DO alarms, Workflows, Queues | ✅ |
 | **Australian data residency guarantee** | DO jurisdictions are EU, US and FedRAMP only. Location hints (including `oc`, Oceania) are best effort. | ⚠️ **Check whether any intended user needs this.** Also check R2's options. |
-| Very hot single volume (build trees, thousands of ops/s) | One DO is about 1,000 requests/s (soft limit, depends on workload) | ⚠️ Declare out of scope, or split volumes |
+| Very hot single volume (build trees, thousands of ops/s) | One DO is documented at about 1,000 requests/s (soft limit). Spike S2 sustained ≥1,200 ops/s of a realistic mix at 5 M inodes without overload (§5.2). | ⚠️ Declare out of scope, or split volumes |
 
-### 5.2 Single-volume capacity (estimates)
+### 5.2 Single-volume capacity
 
-Rough per-item metadata sizes, including index overhead: about 300–400 bytes per file (inode + dirent), plus about 120 bytes per chunk reference (extent row + chunk row).
+*Updated after spikes S1 and S2, December 2026. Details in `spikes/s1s2-do/FINDINGS.md`.*
+
+**Size (measured).** With §4.2's schema and ~1 MiB extents, a Volume takes about **300 bytes per file**, including its dirent and ~1.9 extent rows: 1.52 GB at 5 M inodes, growing linearly. The spike left out the `chunks` and `sessions` tables. Counting `chunks` at an estimated 70 bytes per distinct chunk gives ~430 bytes per file. The original estimate, below, was 300–400 bytes per file plus about 120 bytes per chunk reference.
 
 | Average chunk size | Chunk metadata per TB of data | Data one 10 GB DO can map (few large files) | Files one 10 GB DO can hold (small files) |
 |---|---|---|---|
 | 64 KiB (current) | ≈ 2 GB | ≈ 4–5 TB | ~10–20 M |
-| 1 MiB (proposed) | ≈ 125 MB | file count becomes the limit, not data | ~10–20 M |
+| 1 MiB (proposed) | ≈ 125 MB | file count becomes the limit, not data | ~20–30 M (from S2's measured size) |
 
-Throughput: with client caching plus push invalidation, a 25–50 person office generates tens of uncached metadata operations per second in steady state, well under one DO's capacity. Bulk imports (copying 50,000 small files in) will run at hundreds of operations per second and should batch creates and commits. **Measure all of this in spike S2 rather than trusting these numbers.**
+**Throughput (measured).** With a realistic mix (lookups 45%, file information 15%, listings 15%, Handle registering and releasing 15%, create/rename/delete 5%, Commits 5%), one DO sustained **at least ~1,200 operations a second at 5 M inodes, with no overload and no errors** at any concurrency up to 256. The real ceiling wasn't found. At ~440 operations a second, p50 latency was only ~10 ms above the unloaded latency. Results were the same at 100 k, 1 M and 5 M inodes.
+
+**Time inside the DO (measured).** Reads (lookup, getattr, a 20-entry listing) take under 1 ms. A 5,000-entry listing takes ~10 ms. Every write (registering a Handle, create, rename, delete, a Commit) takes **~13 ms whatever its size**, but that's spent waiting for storage to confirm the write, not keeping the DO busy, so writes cost latency rather than capacity.
+
+So a 25–50 person office, generating tens of uncached metadata operations per second, is far inside one DO's capacity. Bulk imports (copying 50,000 small files in) at hundreds of operations per second also fit, though batching creates and Commits still saves ~13 ms of write latency per operation. **The 10 GB storage limit (~20–30 M files) will bind before throughput does.**
 
 ### 5.3 Running cost (example)
 
@@ -373,14 +379,28 @@ Example: a 25-user office, 1 TB live plus about 20% retained old versions, 2 M f
 | R2 Class B (GET), 1 MiB chunks | ~0.5 M, inside the 10 M free | 0.00 |
 | DO requests | (8 M − 1 M included) × $0.15/M | 1.05 |
 | DO duration | one DO awake 24/7 ≈ 332 k GB-s, inside the 400 k included | 0.00 |
-| DO SQLite rows and storage | ~2 M rows written and ~1–2 GB stored, inside the included amounts | 0.00 |
+| DO SQLite rows and storage | S2 measured ~7.5 rows read and ~0.8 written per operation: ~60 M read and ~6 M written, plus ~1 GB stored for 2 M files, all inside the included amounts | 0.00 |
 | **Total** | | **≈ 24** |
 
 Chunk size matters for cost only at scale. At 10 TB written and 50 TB read per month: 64 KiB chunks cost about $733 (PUT) + $295 (GET), versus about $46 + $18 with 1 MiB chunks.
 
 ### 5.4 Latency
 
-A DO lives in **one** data centre, chosen near its first request (or by location hint) and it never moves. For clients far from Cloudflare's larger regions, the nearest DO-hosting location may be some distance away; check with [where.durableobjects.live](https://where.durableobjects.live/). Assume roughly **50 ms per uncached metadata round trip** until measured. Opening and saving one Office document can involve dozens to hundreds of filesystem operations, so the design only works if:
+A DO lives in **one** data centre, chosen near its first request (or by location hint) and it never moves. For clients far from Cloudflare's larger regions, the nearest DO-hosting location may be some distance away; check with [where.durableobjects.live](https://where.durableobjects.live/).
+
+**Measured from Perth (spike S1, home and office, December 2026):**
+
+| Placement | DO in | WebSocket p50 | WebSocket p99 |
+|---|---|---|---|
+| **No location hint** | **Melbourne** | **51–58 ms** | **54–80 ms** |
+| `oc` | Sydney | 60–83 ms | 63–94 ms |
+| `apac` | Singapore | 53–70 ms | 56–85 ms |
+
+- **Placement: no location hint.** Perth hosts no DOs, and a DO created from Perth with no hint lands in Melbourne, closer than either hint reaches. Because a DO is placed by its first request, **a Volume must be created from near its users** (not from CI or a machine overseas).
+- **Transport: the Session's WebSocket** for metadata RPCs (§4.1). Its tail is much tighter than HTTP's (p99 54–80 ms against 85–91 ms).
+- **Latency budget: 60 ms per uncached round trip at p50 and 80 ms at p99, plus ~13 ms for any operation that writes** (§5.2). So a read costs ~55–60 ms, and a write, including registering a Handle, ~65–75 ms. The Worker alone is ~9 ms, so nearly all of it is the trip from Perth to Melbourne. The first call of a Session costs 100–300 ms to set up.
+
+Opening and saving one Office document can involve dozens to hundreds of filesystem operations, so the design only works if:
 
 - the steady state is served from the client cache (invalidations make that safe),
 - `readdir` returns attributes in one call,
@@ -408,7 +428,7 @@ A DO lives in **one** data centre, chosen near its first request (or by location
 
 ### 5.7 Verdict
 
-- **Feasible on Cloudflare:** yes, with the revised single-DO-per-volume, inode-based design. The platform is not the limiting factor, and the running costs are trivial.
+- **Feasible on Cloudflare:** yes, with the revised single-DO-per-volume, inode-based design. The platform is not the limiting factor, and the running costs are trivial. Spikes S1 and S2 confirmed it (December 2026): one DO per Volume sustained ≥1,200 operations a second at 5 M inodes, and a round trip from Perth is 51–58 ms at p50 (§5.2, §5.4).
 - **Effort (rough, order of magnitude):** a solid single-volume prototype is roughly **2–3 months** of focused work for one experienced developer. Cross-machine Office locking adds significantly on top, mostly in the Windows client and in testing failure cases. For a personal project, phase milestones matter more than dates.
 - **Recommendation:** worth building as a personal project with the revised design. Do spike S3 first, because its answer decides whether Office locking works at all, and whether the Go WinFsp binding is good enough to keep the whole client in Go (§4.5).
 
@@ -453,7 +473,7 @@ docs/
 - **Server logic is testable on its own.** The VolumeDO is plain TypeScript + SQL. `vitest-pool-workers` runs it on real workerd with SQLite, and its DO eviction helpers can check that state survives a DO restart.
 - **The client is tested against the real server running locally,** behind a fault-injecting proxy (added latency, dropped connections). Spike S3 needs the same harness.
 
-**Sequencing:** the server is the same whichever way the Windows spike (S3) goes. Share-access checks, versioned commits, the change feed and the chunk store all live server-side, whether the Windows client ends up on `cgofuse`, WinFsp's native API or .NET. So server work can start once S1 and S2 pass, without waiting for S3.
+**Sequencing:** the server is the same whichever way the Windows spike (S3) goes. Share-access checks, versioned commits, the change feed and the chunk store all live server-side, whether the Windows client ends up on `cgofuse`, WinFsp's native API or .NET. So server work can start once S1 and S2 pass, without waiting for S3. **S1 and S2 passed in December 2026** (`spikes/s1s2-do/FINDINGS.md`), so server work can start.
 
 ### Phase 0: decisions (no code)
 - [x] **Purpose:** personal project.
@@ -470,13 +490,13 @@ docs/
 | Spike | Question | Go/no-go signal |
 |---|---|---|
 | **S3: Windows client** (do first) | A throwaway Go client on WinFsp's native API (`go-winfsp`, no cgo) plus an in-memory Go server, on two Windows 11 VMs. Three stages: (1) a PowerShell script tries every access and Share mode combination across two mounts on one VM and compares the results with NTFS; (2) Office on two VMs: does B see "locked for editing by <A>", do Read-Only and Notify work, and do Word, Excel and PowerPoint saves work with Handles tracked by file ID; (3) operation counts per user action at 0 and 60 ms. The detailed plan is in the S3 spec, [issue #10](https://github.com/andrewheberle/flarefs/issues/10). | Stop and reassess if stage 1 isn't working after about two days. If Office misbehaves, fall back to using the `~$` owner file as the lock (§4.4). If the operation counts look unusable even allowing for caching, rethink the caching design. |
-| **S1: Latency** | Deploy a trivial DO (with and without `locationHint: "oc"`); measure RTT from the places the client will run, such as an office and home broadband. | Sets the latency budget for everything else. |
-| **S2: DO throughput** | Run a realistic metadata operation mix against 100 k / 1 M / 5 M inodes; record p50/p99 and the overload point. | Confirms that one DO per volume holds up. |
+| **S1: Latency** ✅ done | Deploy a trivial DO (with and without `locationHint: "oc"`); measure RTT from the places the client will run, such as an office and home broadband. | Sets the latency budget for everything else. **Result:** no location hint (Melbourne), over the WebSocket; 60 ms per round trip at p50, 80 ms at p99 (§5.4). |
+| **S2: DO throughput** ✅ done | Run a realistic metadata operation mix against 100 k / 1 M / 5 M inodes; record p50/p99 and the overload point. | Confirms that one DO per volume holds up. **Result:** it does: ≥1,200 operations a second at 5 M inodes with no overload; reads <1 ms and writes ~13 ms inside the DO (§5.2). |
 | **S4: Chunk path** | Worker-proxied put with `sha256` + `If-None-Match: *`; parallel GET throughput from the client's location at 256 KiB / 1 MiB / 4 MiB chunks; edge-cache hit behaviour. | Picks the chunk size. |
 | **S5: JuiceFS baseline** (optional) | Mount JuiceFS on R2 with a small metadata DB; repeat S3's measurements. | Reference only, not a go/no-go. |
 
 ### Phase 2: single-user prototype
-Start by removing the old code in one commit and creating the layout above. Then build the Volume DO (schema in §4.2), Worker router, protobuf RPC, and a client with a metadata cache, whole-file local cache and close-to-open commits, on Linux and Windows. **Route every open through the server's share-access check from the start**, even with one user (two mounts on one machine are enough to exercise it), so locking isn't bolted on later. **Exit criteria:** you can use it as your own drive for a week, and it survives `kill -9` mid-save and network loss mid-upload.
+Start by removing the old code in one commit and creating the layout above. Then build the Volume DO (schema in §4.2), Worker router, protobuf RPC, and a client with a metadata cache, whole-file local cache and close-to-open commits, on Linux and Windows. Metadata RPCs go over the Session's WebSocket, and each Volume's DO is created with no location hint, from near its users (§5.4). **Route every open through the server's share-access check from the start**, even with one user (two mounts on one machine are enough to exercise it), so locking isn't bolted on later. **Exit criteria:** you can use it as your own drive for a week, and it survives `kill -9` mid-save and network loss mid-upload.
 
 ### Phase 3: multi-user and Office locking
 Cloudflare Access auth, per-volume permissions, session WebSocket with invalidation push, session grace and reconnect, lost-handle handling, and conflicted copies. **Exit criteria, on two machines:** the second person to open a document gets Office's "locked for editing by …" dialog, and Notify works. A Wi-Fi drop shorter than the grace period keeps the lock. A longer drop releases it, and the first person's later save becomes a conflicted copy rather than lost work. No view is stale for longer than a second or two.
@@ -485,7 +505,7 @@ Cloudflare Access auth, per-volume permissions, session WebSocket with invalidat
 GC sweep, plus per-file version history and PITR restore tooling. Later, if wanted: quotas, metrics, client auto-update.
 
 ### Phase 5: only if needed
-Volume splitting and junctions, presigned direct-to-R2 transfers, packed small-chunk storage, and client-side encryption.
+Volume splitting and junctions, presigned direct-to-R2 transfers, packed small-chunk storage, and client-side encryption. Spike S2 suggests a Volume will need splitting only past ~20–30 M files (the 10 GB storage limit), not for throughput.
 
 ---
 
