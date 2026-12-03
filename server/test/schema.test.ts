@@ -3,12 +3,16 @@ import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { MIGRATIONS, migrate, type Migration } from "../src/volume/schema";
 
-// Test steps, applied to objects that are never restarted: a restart runs the
-// real MIGRATIONS, which would rightly refuse storage these steps had moved on.
-const STEPS: readonly Migration[] = [
+// Two test steps after the real ones, which the object has already applied
+// when it started. They're applied only to objects that are never restarted,
+// since a restart runs the real MIGRATIONS, which would rightly refuse storage
+// these steps had moved on.
+const EXTRA: readonly Migration[] = [
   (sql) => sql.exec("CREATE TABLE things (n INTEGER NOT NULL)"),
   (sql) => sql.exec("INSERT INTO things (n) VALUES (1)"),
 ];
+const STEPS: readonly Migration[] = [...MIGRATIONS, ...EXTRA];
+const FIRST_EXTRA: readonly Migration[] = STEPS.slice(0, MIGRATIONS.length + 1);
 
 function storedVersion(storage: DurableObjectStorage): number | undefined {
   return storage.sql.exec<{ version: number }>("SELECT version FROM schema_version").toArray()[0]
@@ -28,7 +32,7 @@ describe("migrate", () => {
   it("applies only the steps added since the last run", async () => {
     const stub = env.VOLUMES.get(env.VOLUMES.idFromName("migrate-added"));
     const applied = await runInDurableObject(stub, (_, state) => [
-      migrate(state.storage, STEPS.slice(0, 1)),
+      migrate(state.storage, FIRST_EXTRA),
       migrate(state.storage, STEPS),
     ]);
     expect(applied).toEqual([1, 1]);
@@ -38,7 +42,7 @@ describe("migrate", () => {
     const stub = env.VOLUMES.get(env.VOLUMES.idFromName("migrate-newer"));
     await runInDurableObject(stub, (_, state) => {
       migrate(state.storage, STEPS);
-      expect(() => migrate(state.storage, STEPS.slice(0, 1))).toThrow(/newer than this code/);
+      expect(() => migrate(state.storage, FIRST_EXTRA)).toThrow(/newer than this code/);
     });
   });
 });

@@ -5,7 +5,20 @@ export type Migration = (sql: SqlStorage) => void;
  * A Volume's schema, oldest step first. Append new steps; once a step has
  * been deployed, never edit, remove or reorder it.
  */
-export const MIGRATIONS: readonly Migration[] = [];
+export const MIGRATIONS: readonly Migration[] = [
+  // 1: Sessions (design review §4.2). `connected` and `grace_until` wait for
+  // Phase 3's grace period; until then a Session's row goes when its
+  // WebSocket closes.
+  (sql: SqlStorage): void => {
+    sql.exec(`CREATE TABLE sessions (
+      session     TEXT    PRIMARY KEY,
+      principal   TEXT    NOT NULL,
+      machine     TEXT    NOT NULL,
+      connected   INTEGER NOT NULL,
+      grace_until INTEGER
+    ) WITHOUT ROWID`);
+  },
+];
 
 /**
  * Applies the steps of `migrations` that `storage` hasn't had yet, each in its

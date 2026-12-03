@@ -14,7 +14,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file flarefs/v1/flarefs.proto.
  */
 export const file_flarefs_v1_flarefs: GenFile = /*@__PURE__*/
-  fileDesc("ChhmbGFyZWZzL3YxL2ZsYXJlZnMucHJvdG8SCmZsYXJlZnMudjEiRwoNQ2xpZW50TWVzc2FnZRIKCgJpZBgBIAEoBBIiCgVoZWxsbxgCIAEoCzIRLmZsYXJlZnMudjEuSGVsbG9IAEIGCgRjYWxsIjsKDVNlcnZlck1lc3NhZ2USIgoFcmVwbHkYASABKAsyES5mbGFyZWZzLnYxLlJlcGx5SABCBgoEa2luZCJBCgVSZXBseRIKCgJpZBgBIAEoBBIiCgVlcnJvchgCIAEoCzIRLmZsYXJlZnMudjEuRXJyb3JIAEIICgZyZXN1bHQiNwoFRXJyb3ISHgoEY29kZRgBIAEoDjIQLmZsYXJlZnMudjEuQ29kZRIOCgZkZXRhaWwYAiABKAkiMgoFSGVsbG8SGAoQcHJvdG9jb2xfdmVyc2lvbhgBIAEoDRIPCgdtYWNoaW5lGAIgASgJKkoKBENvZGUSFAoQQ09ERV9VTlNQRUNJRklFRBAAEhQKEENPREVfQkFEX01FU1NBR0UQARIWChJDT0RFX1VOSU1QTEVNRU5URUQQAmIGcHJvdG8z");
+  fileDesc("ChhmbGFyZWZzL3YxL2ZsYXJlZnMucHJvdG8SCmZsYXJlZnMudjEiRwoNQ2xpZW50TWVzc2FnZRIKCgJpZBgBIAEoBBIiCgVoZWxsbxgCIAEoCzIRLmZsYXJlZnMudjEuSGVsbG9IAEIGCgRjYWxsIjsKDVNlcnZlck1lc3NhZ2USIgoFcmVwbHkYASABKAsyES5mbGFyZWZzLnYxLlJlcGx5SABCBgoEa2luZCJrCgVSZXBseRIKCgJpZBgBIAEoBBIiCgVlcnJvchgCIAEoCzIRLmZsYXJlZnMudjEuRXJyb3JIABIoCgVoZWxsbxgDIAEoCzIXLmZsYXJlZnMudjEuSGVsbG9SZXN1bHRIAEIICgZyZXN1bHQiNwoFRXJyb3ISHgoEY29kZRgBIAEoDjIQLmZsYXJlZnMudjEuQ29kZRIOCgZkZXRhaWwYAiABKAkiMgoFSGVsbG8SGAoQcHJvdG9jb2xfdmVyc2lvbhgBIAEoDRIPCgdtYWNoaW5lGAIgASgJIjQKC0hlbGxvUmVzdWx0Eg8KB3Nlc3Npb24YASABKAkSFAoMdm9sdW1lX2xhYmVsGAIgASgJKrIBCgRDb2RlEhQKEENPREVfVU5TUEVDSUZJRUQQABIUChBDT0RFX0JBRF9NRVNTQUdFEAESFgoSQ09ERV9VTklNUExFTUVOVEVEEAISHQoZQ09ERV9VTlNVUFBPUlRFRF9QUk9UT0NPTBADEhMKD0NPREVfTk9fU0VTU0lPThAEEhcKE0NPREVfU0VTU0lPTl9FWElTVFMQBRIZChVDT0RFX0lOVkFMSURfQVJHVU1FTlQQBmIGcHJvdG8z");
 
 /**
  * Everything a client sends: one call, which the server answers with a Reply
@@ -96,6 +96,12 @@ export type Reply = Message<"flarefs.v1.Reply"> & {
      */
     value: Error;
     case: "error";
+  } | {
+    /**
+     * @generated from field: flarefs.v1.HelloResult hello = 3;
+     */
+    value: HelloResult;
+    case: "hello";
   } | { case: undefined; value?: undefined };
 };
 
@@ -133,20 +139,20 @@ export const ErrorSchema: GenMessage<Error> = /*@__PURE__*/
   messageDesc(file_flarefs_v1_flarefs, 3);
 
 /**
- * The first call of a Session.
+ * The first call of a Session. Every other call is refused until it succeeds.
  *
  * @generated from message flarefs.v1.Hello
  */
 export type Hello = Message<"flarefs.v1.Hello"> & {
   /**
-   * The protocol version the client speaks.
+   * The protocol version the client speaks. The server speaks only version 1.
    *
    * @generated from field: uint32 protocol_version = 1;
    */
   protocolVersion: number;
 
   /**
-   * The client's machine name, for display.
+   * The client's machine name, for display: 1 to 255 characters.
    *
    * @generated from field: string machine = 2;
    */
@@ -159,6 +165,34 @@ export type Hello = Message<"flarefs.v1.Hello"> & {
  */
 export const HelloSchema: GenMessage<Hello> = /*@__PURE__*/
   messageDesc(file_flarefs_v1_flarefs, 4);
+
+/**
+ * The answer to Hello.
+ *
+ * @generated from message flarefs.v1.HelloResult
+ */
+export type HelloResult = Message<"flarefs.v1.HelloResult"> & {
+  /**
+   * Identifies the Session for diagnostics. A reconnect starts a new Session.
+   *
+   * @generated from field: string session = 1;
+   */
+  session: string;
+
+  /**
+   * The Volume's label, for example for the Windows volume label.
+   *
+   * @generated from field: string volume_label = 2;
+   */
+  volumeLabel: string;
+};
+
+/**
+ * Describes the message flarefs.v1.HelloResult.
+ * Use `create(HelloResultSchema)` to create a new message.
+ */
+export const HelloResultSchema: GenMessage<HelloResult> = /*@__PURE__*/
+  messageDesc(file_flarefs_v1_flarefs, 5);
 
 /**
  * Why a call was refused. Each refusal reason gets its own code, which the
@@ -185,6 +219,34 @@ export enum Code {
    * @generated from enum value: CODE_UNIMPLEMENTED = 2;
    */
   UNIMPLEMENTED = 2,
+
+  /**
+   * Hello asked for a protocol version the server doesn't speak.
+   *
+   * @generated from enum value: CODE_UNSUPPORTED_PROTOCOL = 3;
+   */
+  UNSUPPORTED_PROTOCOL = 3,
+
+  /**
+   * A call other than Hello came before the Session's Hello.
+   *
+   * @generated from enum value: CODE_NO_SESSION = 4;
+   */
+  NO_SESSION = 4,
+
+  /**
+   * A second Hello on a Session that already has one.
+   *
+   * @generated from enum value: CODE_SESSION_EXISTS = 5;
+   */
+  SESSION_EXISTS = 5,
+
+  /**
+   * A field's value is out of range, such as an empty or overlong name.
+   *
+   * @generated from enum value: CODE_INVALID_ARGUMENT = 6;
+   */
+  INVALID_ARGUMENT = 6,
 }
 
 /**
