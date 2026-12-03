@@ -397,13 +397,14 @@ message GetExtentsResult {
 }
 
 // Asks which chunks the Volume doesn't have, so a client uploads only those
-// before a Commit. At most 1,048,576 hashes, each 32 bytes.
+// before a Commit. At most 400,000 hashes, each 32 bytes.
 message MissingChunks {
   repeated bytes hashes = 1;
 }
 
 message MissingChunksResult {
-  // The hashes the Volume doesn't have, in the order asked, each once.
+  // The hashes the Volume doesn't have, in the order asked. One asked about
+  // twice is listed twice.
   repeated bytes missing = 1;
 }
 
@@ -418,7 +419,8 @@ message Commit {
   uint64 base_generation = 3;
   // In bytes: must be the sum of the extents' lengths.
   uint64 size = 4;
-  // The whole content, in order: at most 1,048,576 extents.
+  // The whole content, in order: at most 400,000 extents, which is about
+  // 400 GiB at 1 MiB chunks.
   repeated Extent extents = 5;
   // Set to now unless given.
   optional int64 written_ns = 6;

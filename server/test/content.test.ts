@@ -227,12 +227,12 @@ describe("getExtents", () => {
 });
 
 describe("missingChunks", () => {
-  it("returns the hashes the Volume lacks, in the order asked, each once", async () => {
+  it("returns the hashes the Volume lacks, in the order asked, a repeated one each time", async () => {
     const missing = await inVolume((sql) => {
       const [have] = chunks(sql, 1);
       return missingChunks(sql, [hashOf(5, 1), have?.sha256 ?? new Uint8Array(32), hashOf(3, 1), hashOf(5, 1)]);
     });
-    expect(missing.map(toHex)).toEqual([toHex(hashOf(5, 1)), toHex(hashOf(3, 1))]);
+    expect(missing.map(toHex)).toEqual([toHex(hashOf(5, 1)), toHex(hashOf(3, 1)), toHex(hashOf(5, 1))]);
   });
 
   it.each([

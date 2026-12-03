@@ -338,7 +338,7 @@ export class VolumeObject extends DurableObject<Env> {
                 value: {
                   generation: BigInt(content.generation),
                   size: BigInt(content.size),
-                  extents: content.extents.map(({ sha256, length }) => ({ sha256, length })),
+                  extents: content.extents,
                 },
               },
             });
@@ -357,7 +357,9 @@ export class VolumeObject extends DurableObject<Env> {
                 handle: toHandle(c.value.handle),
                 baseGeneration: toCount(c.value.baseGeneration, "base Generation"),
                 size: toCount(c.value.size, "size"),
-                extents: c.value.extents.map(({ sha256, length }) => ({ sha256, length })),
+                // As decoded: copying them would cost memory a large file
+                // can't spare (the Volume object has 128 MB).
+                extents: c.value.extents,
                 writtenNs,
                 changedNs,
               },

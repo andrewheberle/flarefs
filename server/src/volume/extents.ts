@@ -62,10 +62,9 @@ export function readExtents(sql: SqlStorage, ino: number, generation: number): E
     }
     const view = new DataView(blob);
     for (let at = 0; at < blob.byteLength; at += PACKED_LENGTH) {
-      extents.push({
-        length: view.getUint32(at + 8, true),
-        sha256: new Uint8Array(blob.slice(at + 12, at + PACKED_LENGTH)),
-      });
+      // A view onto the page rather than a copy: a file can have hundreds of
+      // thousands of extents, and the Volume object has 128 MB.
+      extents.push({ length: view.getUint32(at + 8, true), sha256: new Uint8Array(blob, at + 12, 32) });
     }
   }
   return extents;

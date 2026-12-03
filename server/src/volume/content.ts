@@ -12,8 +12,15 @@ import { ARCHIVE, entryById, recordChange, type Entry } from "./volume";
  * inside the caller's transaction.
  */
 
-/** The most extents a Commit may carry, and hashes MissingChunks may ask about. */
-export const MAX_EXTENTS = 1_048_576;
+/**
+ * The most extents a Commit may carry, and hashes MissingChunks may ask about:
+ * about 400 GiB at 1 MiB chunks. Measured under `wrangler dev` with V8's heap
+ * capped (MINIFLARE_WORKERD_V8_FLAGS="--max-heap-size=<MB>"), each costs about
+ * 150 bytes while a call is decoded, so 800,000 only just fit in 128 MB. This
+ * many worked in 64 MB, leaving room for the Volume object's other work and
+ * for other objects sharing its isolate.
+ */
+export const MAX_EXTENTS = 400_000;
 
 /** A SHA-256's length in bytes. */
 const SHA256_LENGTH = 32;
@@ -22,7 +29,7 @@ const SHA256_LENGTH = 32;
 export interface Content {
   readonly generation: number;
   readonly size: number;
-  readonly extents: readonly Extent[];
+  readonly extents: Extent[];
 }
 
 /**
@@ -42,7 +49,8 @@ export function getExtents(sql: SqlStorage, id: number): Content {
 
 /**
  * Returns those of `hashes` the Volume doesn't have (ADR 0013), in the order
- * given, each once.
+ * given. A hash asked about twice is listed twice: removing duplicates would
+ * cost memory a large file can't spare, and a client asks about each once.
  *
  * @throws {@link Refusal} if there are too many hashes or one isn't 32 bytes.
  */
@@ -50,20 +58,10 @@ export function missingChunks(sql: SqlStorage, hashes: readonly Uint8Array[]): U
   if (hashes.length > MAX_EXTENTS) {
     throw new Refusal(Code.INVALID_ARGUMENT, `ask about at most ${String(MAX_EXTENTS)} hashes at once`);
   }
-  const seen = new Set<string>();
-  const missing: Uint8Array[] = [];
   for (const hash of hashes) {
     checkHash(hash);
-    const key = toHex(hash);
-    if (seen.has(key)) {
-      continue;
-    }
-    seen.add(key);
-    if (chunkLength(sql, hash) === null) {
-      missing.push(hash);
-    }
   }
-  return missing;
+  return hashes.filter((hash) => chunkLength(sql, hash) === null);
 }
 
 /** What {@link commit} is asked to do. */

@@ -1033,7 +1033,7 @@ export const GetExtentsResultSchema: GenMessage<GetExtentsResult> = /*@__PURE__*
 
 /**
  * Asks which chunks the Volume doesn't have, so a client uploads only those
- * before a Commit. At most 1,048,576 hashes, each 32 bytes.
+ * before a Commit. At most 400,000 hashes, each 32 bytes.
  *
  * @generated from message flarefs.v1.MissingChunks
  */
@@ -1056,7 +1056,8 @@ export const MissingChunksSchema: GenMessage<MissingChunks> = /*@__PURE__*/
  */
 export type MissingChunksResult = Message<"flarefs.v1.MissingChunksResult"> & {
   /**
-   * The hashes the Volume doesn't have, in the order asked, each once.
+   * The hashes the Volume doesn't have, in the order asked. One asked about
+   * twice is listed twice.
    *
    * @generated from field: repeated bytes missing = 1;
    */
@@ -1104,7 +1105,8 @@ export type Commit = Message<"flarefs.v1.Commit"> & {
   size: bigint;
 
   /**
-   * The whole content, in order: at most 1,048,576 extents.
+   * The whole content, in order: at most 400,000 extents, which is about
+   * 400 GiB at 1 MiB chunks.
    *
    * @generated from field: repeated flarefs.v1.Extent extents = 5;
    */
