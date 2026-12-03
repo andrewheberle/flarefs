@@ -6,11 +6,11 @@ import (
 	"os"
 
 	"github.com/andrewheberle/flarefs/client/internal/gofuse"
-	"github.com/andrewheberle/flarefs/client/internal/meta"
+	"github.com/andrewheberle/flarefs/client/internal/volume"
 )
 
 // serve mounts the Volume with go-fuse, and unmounts it when ctx ends.
-func serve(ctx context.Context, cfg mountConfig, fsys *meta.Cache, logger *slog.Logger) error {
+func serve(ctx context.Context, cfg mountConfig, fsys *volume.FS, logger *slog.Logger) error {
 	m, err := gofuse.New(cfg.mountpoint, fsys, gofuse.Options{
 		UID:    uint32(os.Getuid()),
 		GID:    uint32(os.Getgid()),

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io/fs"
 	"log/slog"
+	"math"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -13,9 +14,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andrewheberle/flarefs/client/internal/data"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
-	"github.com/andrewheberle/flarefs/client/internal/meta"
 	"github.com/andrewheberle/flarefs/client/internal/session"
+	"github.com/andrewheberle/flarefs/client/internal/volume"
+	"github.com/andrewheberle/iecbyte"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -43,12 +46,18 @@ func fakeEnv(envValue, fileValue string, stderr *bytes.Buffer) environment {
 		userCacheDir: func() (string, error) { return "/home/u/.cache", nil },
 		hostname:     func() (string, error) { return "test-host", nil },
 		newDialer:    func(mountConfig) session.Dialer { return &helloDialer{} },
-		serve: func(context.Context, mountConfig, *meta.Cache, *slog.Logger) error {
+		newFetcher:   func(mountConfig) data.Fetcher { return noFetcher{} },
+		serve: func(context.Context, mountConfig, *volume.FS, *slog.Logger) error {
 			return errNotImplemented
 		},
 		stderr: stderr,
 	}
 }
+
+// noFetcher has no chunks.
+type noFetcher struct{}
+
+func (noFetcher) Fetch(context.Context, [32]byte) ([]byte, error) { return nil, data.ErrNoChunk }
 
 // helloDialer's connections answer Hello, and record the machine name.
 type helloDialer struct {
@@ -106,7 +115,7 @@ func (t *helloTransport) Close() error {
 }
 
 func defaultFlags() mountFlags {
-	return mountFlags{logLevel: "info", reconnectTimeout: defaultReconnectTimeout}
+	return mountFlags{logLevel: "info", reconnectTimeout: defaultReconnectTimeout, cacheSize: iecbyte.NewFlag(defaultCacheSize)}
 }
 
 func TestNewMountConfig(t *testing.T) {
@@ -135,6 +144,9 @@ func TestNewMountConfig(t *testing.T) {
 				}
 				if c.logLevel != slog.LevelInfo {
 					t.Errorf("logLevel = %v, want info", c.logLevel)
+				}
+				if c.cacheSize != 10<<30 {
+					t.Errorf("cacheSize = %d, want 10Gi", c.cacheSize)
 				}
 				if c.reconnectTimeout != 30*time.Second {
 					t.Errorf("reconnectTimeout = %v, want 30s", c.reconnectTimeout)
@@ -241,6 +253,32 @@ func TestNewMountConfig(t *testing.T) {
 			wantErr:  "log level",
 		},
 		{
+			name:     "cache size",
+			args:     validArgs,
+			envToken: envToken,
+			flags:    func(f *mountFlags) { f.cacheSize = iecbyte.NewFlag(512 * iecbyte.Megabyte) },
+			check: func(t *testing.T, c mountConfig) {
+				t.Helper()
+				if c.cacheSize != 512<<20 {
+					t.Errorf("cacheSize = %d", c.cacheSize)
+				}
+			},
+		},
+		{
+			name:     "cache size too small",
+			args:     validArgs,
+			envToken: envToken,
+			flags:    func(f *mountFlags) { f.cacheSize = iecbyte.NewFlag(iecbyte.Megabyte) },
+			wantErr:  "below the minimum",
+		},
+		{
+			name:     "cache size too large",
+			args:     validArgs,
+			envToken: envToken,
+			flags:    func(f *mountFlags) { f.cacheSize = iecbyte.NewFlag(math.MaxInt64 + 1) },
+			wantErr:  "too large",
+		},
+		{
 			name:     "zero reconnect timeout",
 			args:     validArgs,
 			envToken: envToken,
@@ -281,6 +319,21 @@ func TestRunMount(t *testing.T) {
 			wantErr: errNotImplemented.Error(),
 		},
 		{
+			name:    "a cache size with a suffix",
+			args:    []string{"mount", "https://flarefs.example.com", "home", "/mnt/flarefs", "--cache-size", "512Mi"},
+			wantErr: errNotImplemented.Error(),
+		},
+		{
+			name:    "a cache size that isn't one",
+			args:    []string{"mount", "https://flarefs.example.com", "home", "/mnt/flarefs", "--cache-size", "1GiB"},
+			wantErr: `invalid argument "1GiB"`,
+		},
+		{
+			name:    "a cache size below the minimum",
+			args:    []string{"mount", "https://flarefs.example.com", "home", "/mnt/flarefs", "--cache-size", "1Mi"},
+			wantErr: "below the minimum",
+		},
+		{
 			name:    "too few arguments",
 			args:    []string{"mount", "https://flarefs.example.com", "home"},
 			wantErr: "accepts 3 arg(s)",
@@ -294,7 +347,9 @@ func TestRunMount(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var stderr bytes.Buffer
-			err := run(context.Background(), tt.args, fakeEnv(envToken, "", &stderr))
+			env := fakeEnv(envToken, "", &stderr)
+			env.userCacheDir = func() (string, error) { return t.TempDir(), nil }
+			err := run(context.Background(), tt.args, env)
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Fatalf("err = %v, want one containing %q", err, tt.wantErr)
 			}
@@ -342,6 +397,7 @@ func TestRunMountOpensSession(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			d := &helloDialer{err: tt.dialErr}
 			env := fakeEnv(envToken, "", &bytes.Buffer{})
+			env.userCacheDir = func() (string, error) { return t.TempDir(), nil }
 			env.hostname = tt.hostname
 			env.newDialer = func(mountConfig) session.Dialer { return d }
 			err := run(context.Background(), []string{"mount", "https://flarefs.example.com", "home", "/mnt"}, env)

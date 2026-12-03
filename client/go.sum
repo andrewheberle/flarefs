@@ -1,3 +1,5 @@
+github.com/andrewheberle/iecbyte v1.1.0 h1:WxdEuCP22vNgDGE1Aq/wt6uqi9YCvh30DKYlxX5yuI8=
+github.com/andrewheberle/iecbyte v1.1.0/go.mod h1:bp/RIuEA9WsYLdugF4RagZ5jiFX5uD8AlEpQo7fD8yo=
 github.com/andrewheberle/simplecommand v0.8.0 h1:9zX9qmydlTx7KyVXmQat8gam31OrdX5ImPicH1Ujh4A=
 github.com/andrewheberle/simplecommand v0.8.0/go.mod h1:mwOLcpoyFoR4UshHv6NevDMMkQJzKMlpcx8WWBkWlxE=
 github.com/bep/simplecobra v0.8.0 h1:s9rOX0I9rk5gujqaEanfAutlBNjPxsLMt58ygmzng18=

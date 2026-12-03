@@ -3,9 +3,11 @@
 package gofuse
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -22,20 +24,24 @@ import (
 // fakeFS is a fixed tree, counting lookups so tests can see the kernel's
 // caching and invalidation.
 type fakeFS struct {
-	mu      sync.Mutex
-	entries map[uint64]vfs.Entry
-	lookups map[string]int
+	mu       sync.Mutex
+	entries  map[uint64]vfs.Entry
+	contents map[uint64][]byte
+	lookups  map[string]int
+	opens    int
+	open     int
 }
 
 func newFakeFS() *fakeFS {
 	t0 := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 	return &fakeFS{
-		lookups: map[string]int{},
+		lookups:  map[string]int{},
+		contents: map[uint64][]byte{3: bytes.Repeat([]byte("0123456789"), 124)[:1234]},
 		entries: map[uint64]vfs.Entry{
 			1: {ID: 1, Folder: true, Written: t0, Changed: t0},
 			2: {ID: 2, Parent: 1, Name: "Docs", Folder: true, Written: t0, Changed: t0},
 			3: {ID: 3, Parent: 1, Name: "Report.docx", Size: 1234, Written: t0, Changed: t0},
-			4: {ID: 4, Parent: 2, Name: "readonly.txt", Size: 1, Attributes: vfs.AttributeReadOnly, Written: t0, Changed: t0},
+			4: {ID: 4, Parent: 2, Name: "readonly.txt", Attributes: vfs.AttributeReadOnly, Written: t0, Changed: t0},
 		},
 	}
 }
@@ -75,6 +81,55 @@ func (f *fakeFS) ReadDir(_ context.Context, folder uint64) ([]vfs.Entry, error) 
 	return out, nil
 }
 
+func (f *fakeFS) OpenRead(_ context.Context, id uint64) (vfs.File, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	e, ok := f.entries[id]
+	if !ok {
+		return nil, fs.ErrNotExist
+	}
+	if e.Folder {
+		return nil, vfs.ErrIsFolder
+	}
+	f.opens++
+	f.open++
+	return &fakeFile{fs: f, r: bytes.NewReader(f.contents[id])}, nil
+}
+
+// fakeFile reads a snapshot of the content taken when it was opened.
+type fakeFile struct {
+	fs *fakeFS
+	r  *bytes.Reader
+}
+
+func (f *fakeFile) ReadAt(_ context.Context, p []byte, off int64) (int, error) {
+	return f.r.ReadAt(p, off)
+}
+
+func (f *fakeFile) Close() error {
+	f.fs.mu.Lock()
+	defer f.fs.mu.Unlock()
+	f.fs.open--
+	return nil
+}
+
+// setContent replaces a file's content, as a commit elsewhere would.
+func (f *fakeFS) setContent(id uint64, b []byte) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.contents[id] = b
+	e := f.entries[id]
+	e.Size = uint64(len(b))
+	e.Generation++
+	f.entries[id] = e
+}
+
+func (f *fakeFS) openCount() (opens, open int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.opens, f.open
+}
+
 func (f *fakeFS) lookupCount(name string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -108,7 +163,8 @@ func mount(t *testing.T, fsys vfs.FileSystem, timeout time.Duration) (string, *M
 }
 
 func TestMount(t *testing.T) {
-	dir, _ := mount(t, newFakeFS(), time.Minute)
+	f := newFakeFS()
+	dir, _ := mount(t, f, time.Minute)
 
 	tests := []struct {
 		name  string
@@ -157,8 +213,41 @@ func TestMount(t *testing.T) {
 				t.Errorf("err = %v", err)
 			}
 		}},
+		{"read a file", func(t *testing.T) {
+			got, err := os.ReadFile(filepath.Join(dir, "Report.docx"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, f.contents[3]) {
+				t.Errorf("read %d bytes that differ from the content", len(got))
+			}
+		}},
+		{"read at an offset", func(t *testing.T) {
+			file, err := os.Open(filepath.Join(dir, "Report.docx"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = file.Close() }()
+			p := make([]byte, 10)
+			n, err := file.ReadAt(p, 1230)
+			if n != 4 || string(p[:n]) != "0123" || !errors.Is(err, io.EOF) {
+				t.Errorf("got %q, %v", p[:n], err)
+			}
+		}},
+		{"empty file", func(t *testing.T) {
+			got, err := os.ReadFile(filepath.Join(dir, "Docs", "readonly.txt"))
+			if err != nil || len(got) != 0 {
+				t.Errorf("got %q, %v", got, err)
+			}
+		}},
 		{"read-only mount", func(t *testing.T) {
 			err := os.WriteFile(filepath.Join(dir, "new.txt"), []byte("x"), 0o644)
+			if !errors.Is(err, syscall.EROFS) {
+				t.Errorf("err = %v, want EROFS", err)
+			}
+		}},
+		{"opening for writing", func(t *testing.T) {
+			_, err := os.OpenFile(filepath.Join(dir, "Report.docx"), os.O_WRONLY, 0)
 			if !errors.Is(err, syscall.EROFS) {
 				t.Errorf("err = %v, want EROFS", err)
 			}
@@ -195,6 +284,40 @@ func TestNotFoundIsCachedUntilInvalidated(t *testing.T) {
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("still %v, %v after the invalidation", fi, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestReopenSeesNewContent(t *testing.T) {
+	f := newFakeFS()
+	dir, m := mount(t, f, time.Minute)
+	path := filepath.Join(dir, "Report.docx")
+	if _, err := os.ReadFile(path); err != nil {
+		t.Fatal(err)
+	}
+	// The kernel releases a file after close returns, so wait for it.
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		opens, open := f.openCount()
+		if opens == 1 && open == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d opens, %d still open, want 1 and 0", opens, open)
+		}
+	}
+
+	// Another Session commits new content: the push invalidates the inode.
+	f.setContent(3, []byte("new content"))
+	m.Invalidator().InvalidateInode(3)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		got, err := os.ReadFile(path)
+		if err == nil && string(got) == "new content" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("still %q, %v after the invalidation", got, err)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

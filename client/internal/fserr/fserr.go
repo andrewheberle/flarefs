@@ -11,6 +11,7 @@ import (
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/session"
+	"github.com/andrewheberle/flarefs/client/internal/vfs"
 )
 
 // NTSTATUS values, from the Windows SDK's ntstatus.h.
@@ -77,8 +78,9 @@ var codes = map[flarefsv1.Code]Status{
 }
 
 // Of returns the Status for err: nil gives success, a refusal its code's
-// Status, an entry the cache knows doesn't exist ENOENT, a lost or ended
-// connection EIO and STATUS_UNEXPECTED_NETWORK_ERROR, and anything else EIO.
+// Status, an entry the cache knows doesn't exist ENOENT, opening a folder
+// as a file EISDIR, a lost or ended connection EIO and
+// STATUS_UNEXPECTED_NETWORK_ERROR, and anything else EIO.
 func Of(err error) Status {
 	if err == nil {
 		return Status{0, StatusSuccess}
@@ -93,6 +95,8 @@ func Of(err error) Status {
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return Status{syscall.ENOENT, StatusObjectNameNotFound}
+	case errors.Is(err, vfs.ErrIsFolder):
+		return codes[flarefsv1.Code_CODE_IS_A_FOLDER]
 	case errors.Is(err, session.ErrDisconnected),
 		errors.Is(err, session.ErrConnectionLost),
 		errors.Is(err, session.ErrRejected),

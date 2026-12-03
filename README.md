@@ -44,7 +44,7 @@ Phase 2 of the design review's plan builds a single-user prototype in three mile
 
 1. **The metadata server** ([#56](https://github.com/andrewheberle/flarefs/issues/56)): done. The Worker and the **Volume** Durable Object, with **Sessions**, the namespace, **Handles** and the **Share mode** check across **Sessions**, classic and POSIX deletes and renames, and changes pushed to the other **Sessions**.
 2. **File content** ([#63](https://github.com/andrewheberle/flarefs/issues/63)): the chunk endpoints with the edge cache, and `MissingChunks`, `Commit` and `GetExtents` with extent lists in packed pages, are done. Still to come are the first deploy and spike S4, which measures the chunk path and picks the chunk size ([#75](https://github.com/andrewheberle/flarefs/issues/75)).
-3. **The client** ([#64](https://github.com/andrewheberle/flarefs/issues/64)): started. On Linux, `flarefs mount` mounts a **Volume** read-only, with names, attributes and listings; reading content and writing come next, then Windows.
+3. **The client** ([#64](https://github.com/andrewheberle/flarefs/issues/64)): started. On Linux, `flarefs mount` mounts a **Volume** read-only, with names, attributes, listings and file content, cached on disk; opens and writing come next, then Windows.
 
 The server runs locally under `wrangler dev` ([server/README.md](server/README.md)); nothing is deployed yet. ADRs 0008–0013 record the decisions made since the spikes.
 

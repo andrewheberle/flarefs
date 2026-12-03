@@ -64,8 +64,6 @@ type fetch struct {
 	err     error
 }
 
-var _ vfs.FileSystem = (*Cache)(nil)
-
 // New returns an empty Cache that calls c.
 func New(c Caller) *Cache {
 	return &Cache{

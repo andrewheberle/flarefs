@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/url"
 	"path/filepath"
 	"regexp"
@@ -12,9 +13,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/andrewheberle/flarefs/client/internal/data"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
-	"github.com/andrewheberle/flarefs/client/internal/meta"
 	"github.com/andrewheberle/flarefs/client/internal/session"
+	"github.com/andrewheberle/flarefs/client/internal/volume"
+	"github.com/andrewheberle/iecbyte"
 	"github.com/andrewheberle/simplecommand"
 	"github.com/bep/simplecobra"
 	"github.com/spf13/cobra"
@@ -31,6 +34,14 @@ const minTokenLength = 32
 // defaultReconnectTimeout is how long calls wait for a dropped Session to
 // reconnect before failing (milestone 3 grilling, #64).
 const defaultReconnectTimeout = 30 * time.Second
+
+// defaultCacheSize bounds the chunk cache on disk (milestone 3 grilling,
+// #64).
+const defaultCacheSize = 10 * iecbyte.Gigabyte
+
+// minCacheSize is the smallest chunk cache allowed: room for the chunks of
+// every transfer and readahead in flight, with plenty to spare.
+const minCacheSize = 64 << 20
 
 // volumeID matches the IDs the Worker accepts: lower-case letters, digits and
 // dashes, starting with a letter or digit (server/src/config.ts).
@@ -53,6 +64,7 @@ type mountFlags struct {
 	cacheDir         string
 	logLevel         string
 	reconnectTimeout time.Duration
+	cacheSize        iecbyte.Flag
 }
 
 // mountConfig is a validated mount request.
@@ -62,6 +74,7 @@ type mountConfig struct {
 	mountpoint       string
 	token            string
 	cacheDir         string
+	cacheSize        int64
 	logLevel         slog.Level
 	reconnectTimeout time.Duration
 }
@@ -86,6 +99,8 @@ func (c *mountCommand) Init(cd *simplecobra.Commandeer) error {
 	flags := cd.CobraCommand.Flags()
 	flags.StringVar(&c.flags.tokenFile, "token-file", "", "read the bearer token from this file instead of "+tokenEnv)
 	flags.StringVar(&c.flags.cacheDir, "cache-dir", "", "where to keep cached chunks and Working copies (default: the user cache directory)")
+	c.flags.cacheSize = iecbyte.NewFlag(defaultCacheSize)
+	flags.Var(&c.flags.cacheSize, "cache-size", "the most cached file content to keep on disk, in bytes or with a Ki, Mi, Gi or Ti suffix")
 	flags.StringVar(&c.flags.logLevel, "log-level", "info", "debug, info, warn or error")
 	flags.DurationVar(&c.flags.reconnectTimeout, "reconnect-timeout", defaultReconnectTimeout, "how long calls wait for a dropped connection to come back before failing")
 	return nil
@@ -104,26 +119,31 @@ func (c *mountCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args 
 		slog.String("volume", cfg.volume),
 		slog.String("mountpoint", cfg.mountpoint),
 		slog.String("cache_dir", cfg.cacheDir),
+		slog.Int64("cache_size", cfg.cacheSize),
 		slog.Duration("reconnect_timeout", cfg.reconnectTimeout),
 	)
-	// The cache and the Session need each other: the cache makes calls on
-	// the Session, and the Session hands pushes and reconnects to the cache.
+	chunks, err := data.OpenStore(cfg.cacheDir, cfg.cacheSize, c.env.newFetcher(cfg), logger)
+	if err != nil {
+		return fmt.Errorf("opening the chunk cache: %w", err)
+	}
+	// The file system and the Session need each other: the file system makes
+	// calls on the Session, and the Session hands it pushes and reconnects.
 	caller := &lazyCaller{}
-	cache := meta.New(caller)
+	fsys := volume.New(caller, chunks)
 	s, err := session.Open(ctx, session.Config{
 		Dialer:           c.env.newDialer(cfg),
 		Machine:          machineName(c.env.hostname),
 		ReconnectTimeout: cfg.reconnectTimeout,
 		Logger:           logger,
-		OnChanges:        cache.Apply,
-		OnReconnect:      cache.Reset,
+		OnChanges:        fsys.Apply,
+		OnReconnect:      fsys.Reset,
 	})
 	if err != nil {
 		return fmt.Errorf("opening a session: %w", err)
 	}
 	defer func() { _ = s.Close() }()
 	caller.s.Store(s)
-	return c.env.serve(ctx, cfg, cache, logger)
+	return c.env.serve(ctx, cfg, fsys, logger)
 }
 
 // lazyCaller makes calls on a Session set once it's open.
@@ -157,6 +177,11 @@ func webSocketDialer(cfg mountConfig) session.Dialer {
 	return session.WebSocketDialer{Server: cfg.server, Volume: cfg.volume, Token: cfg.token}
 }
 
+// httpFetcher fetches chunks from the server the configuration names.
+func httpFetcher(cfg mountConfig) data.Fetcher {
+	return data.HTTPFetcher{Server: cfg.server, Volume: cfg.volume, Token: cfg.token}
+}
+
 // newMountConfig validates the mount command's arguments and flags, and
 // reads the token.
 func newMountConfig(args []string, flags mountFlags, env environment) (mountConfig, error) {
@@ -181,6 +206,13 @@ func newMountConfig(args []string, flags mountFlags, env environment) (mountConf
 	if err != nil {
 		return mountConfig{}, err
 	}
+	cacheSize := flags.cacheSize.Get()
+	if cacheSize < minCacheSize {
+		return mountConfig{}, fmt.Errorf("cache size %s is below the minimum of 64Mi", flags.cacheSize)
+	}
+	if cacheSize > math.MaxInt64 {
+		return mountConfig{}, fmt.Errorf("cache size %s is too large", flags.cacheSize)
+	}
 	var level slog.Level
 	if err := level.UnmarshalText([]byte(flags.logLevel)); err != nil {
 		return mountConfig{}, fmt.Errorf("log level %q must be debug, info, warn or error", flags.logLevel)
@@ -194,6 +226,7 @@ func newMountConfig(args []string, flags mountFlags, env environment) (mountConf
 		mountpoint:       args[2],
 		token:            token,
 		cacheDir:         cacheDir,
+		cacheSize:        int64(cacheSize),
 		logLevel:         level,
 		reconnectTimeout: flags.reconnectTimeout,
 	}, nil

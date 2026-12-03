@@ -1,0 +1,159 @@
+package volume
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"io"
+	"sync"
+	"testing"
+
+	"github.com/andrewheberle/flarefs/client/internal/data"
+	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/vfs"
+)
+
+// fakeServer is a Volume holding one folder and one file, whose content can
+// be replaced, and the chunks of every version of it.
+type fakeServer struct {
+	mu      sync.Mutex
+	content []byte
+	gen     uint64
+	chunks  map[[32]byte][]byte
+	extents int // GetExtents calls
+}
+
+func newFakeServer(content string) *fakeServer {
+	s := &fakeServer{chunks: map[[32]byte][]byte{}}
+	s.set(content)
+	return s
+}
+
+// set commits new content.
+func (s *fakeServer) set(content string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.content = []byte(content)
+	s.gen++
+	s.chunks[sha256.Sum256(s.content)] = s.content
+}
+
+func (s *fakeServer) Call(_ context.Context, m *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch call := m.GetCall().(type) {
+	case *flarefsv1.ClientMessage_ReadDir:
+		return &flarefsv1.Reply{Result: &flarefsv1.Reply_ReadDir{ReadDir: &flarefsv1.ReadDirResult{Entries: []*flarefsv1.Entry{
+			{Id: 2, Parent: 1, Name: "Docs", Kind: flarefsv1.Kind_KIND_FOLDER},
+			{Id: 3, Parent: 1, Name: "a.txt", Kind: flarefsv1.Kind_KIND_FILE, Size: uint64(len(s.content)), Generation: s.gen},
+		}}}}, nil
+	case *flarefsv1.ClientMessage_GetExtents:
+		s.extents++
+		h := sha256.Sum256(s.content)
+		r := &flarefsv1.GetExtentsResult{Generation: s.gen, Size: uint64(len(s.content))}
+		if len(s.content) > 0 {
+			r.Extents = []*flarefsv1.Extent{{Sha256: h[:], Length: uint32(len(s.content))}}
+		}
+		if call.GetExtents.GetId() != 3 {
+			return nil, errors.New("not a file")
+		}
+		return &flarefsv1.Reply{Result: &flarefsv1.Reply_GetExtents{GetExtents: r}}, nil
+	}
+	return nil, errors.New("unexpected call")
+}
+
+func (s *fakeServer) Fetch(_ context.Context, hash [32]byte) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b, ok := s.chunks[hash]
+	if !ok {
+		return nil, data.ErrNoChunk
+	}
+	return b, nil
+}
+
+func (s *fakeServer) extentCalls() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.extents
+}
+
+func newFS(t *testing.T, s *fakeServer) *FS {
+	t.Helper()
+	store, err := data.OpenStore(t.TempDir(), 1<<20, s, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fsys := New(s, store)
+	// The kernel looks names up before it opens them.
+	if _, err := fsys.Lookup(t.Context(), vfs.RootID, "a.txt"); err != nil {
+		t.Fatal(err)
+	}
+	return fsys
+}
+
+func read(t *testing.T, f vfs.File) string {
+	t.Helper()
+	p := make([]byte, 100)
+	n, err := f.ReadAt(t.Context(), p, 0)
+	if err != nil && !errors.Is(err, io.EOF) {
+		t.Fatal(err)
+	}
+	return string(p[:n])
+}
+
+func TestOpenRead(t *testing.T) {
+	commit := []*flarefsv1.Change{{Id: 3, Parent: 1, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}}
+	tests := []struct {
+		name string
+		// between runs after the first open, which read "first".
+		between     func(fsys *FS, s *fakeServer)
+		want        string
+		wantExtents int
+	}{
+		{"opens again from the cache", func(*FS, *fakeServer) {}, "first", 1},
+		{"a push brings the new content", func(fsys *FS, s *fakeServer) { s.set("second"); fsys.Apply(commit) }, "second", 2},
+		{"a reconnect brings the new content", func(fsys *FS, s *fakeServer) { s.set("second"); fsys.Reset() }, "second", 2},
+		{"emptied", func(fsys *FS, s *fakeServer) { s.set(""); fsys.Apply(commit) }, "", 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newFakeServer("first")
+			fsys := newFS(t, s)
+			first, err := fsys.OpenRead(t.Context(), 3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := read(t, first); got != "first" {
+				t.Fatalf("read %q", got)
+			}
+			tt.between(fsys, s)
+			again, err := fsys.OpenRead(t.Context(), 3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := read(t, again); got != tt.want {
+				t.Errorf("reopened, read %q, want %q", got, tt.want)
+			}
+			if got := read(t, first); got != "first" {
+				t.Errorf("the first open now reads %q: it should keep its content", got)
+			}
+			if n := s.extentCalls(); n != tt.wantExtents {
+				t.Errorf("%d GetExtents calls, want %d", n, tt.wantExtents)
+			}
+			if err := first.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
+func TestOpenReadFolder(t *testing.T) {
+	fsys := newFS(t, newFakeServer("x"))
+	if _, err := fsys.Lookup(t.Context(), vfs.RootID, "Docs"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fsys.OpenRead(t.Context(), 2); !errors.Is(err, vfs.ErrIsFolder) {
+		t.Errorf("err = %v, want ErrIsFolder", err)
+	}
+}
