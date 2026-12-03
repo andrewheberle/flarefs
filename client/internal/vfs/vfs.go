@@ -1,17 +1,21 @@
 // Package vfs is the platform-neutral file system the adapters call: go-fuse
 // on Linux and WinFsp on Windows (design review §4.5). It's modelled on
 // Windows semantics, which POSIX maps onto. This first part covers what a
-// read-only mount needs; opens, Handles and changes come later.
+// read-only mount needs; Handles and changes come later.
 package vfs
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
 // RootID is the root folder's ID in every Volume, as FUSE's root node ID
 // also is.
 const RootID = 1
+
+// ErrIsFolder is returned for opening a folder as a file.
+var ErrIsFolder = errors.New("is a folder")
 
 // Windows file attributes (FILE_ATTRIBUTE_*) that adapters act on.
 const (
@@ -46,6 +50,19 @@ type FileSystem interface {
 	GetInfo(ctx context.Context, id uint64) (Entry, error)
 	// ReadDir lists the folder, ordered by name as the server orders it.
 	ReadDir(ctx context.Context, folder uint64) ([]Entry, error)
+	// OpenRead opens the file with the ID for reading its current content.
+	// The File keeps reading that content, whatever happens to the file
+	// after it's opened.
+	OpenRead(ctx context.Context, id uint64) (File, error)
+}
+
+// File is a file opened for reading.
+type File interface {
+	// ReadAt reads as io.ReaderAt does: a read cut short by the end of the
+	// file returns io.EOF.
+	ReadAt(ctx context.Context, p []byte, off int64) (int, error)
+	// Close releases the File.
+	Close() error
 }
 
 // Invalidator is told when something an adapter's kernel may have cached

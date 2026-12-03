@@ -10,8 +10,9 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/andrewheberle/flarefs/client/internal/meta"
+	"github.com/andrewheberle/flarefs/client/internal/data"
 	"github.com/andrewheberle/flarefs/client/internal/session"
+	"github.com/andrewheberle/flarefs/client/internal/volume"
 	"github.com/andrewheberle/simplecommand"
 	"github.com/bep/simplecobra"
 )
@@ -26,6 +27,7 @@ func main() {
 		userCacheDir: os.UserCacheDir,
 		hostname:     os.Hostname,
 		newDialer:    webSocketDialer,
+		newFetcher:   httpFetcher,
 		serve:        serve,
 		stderr:       os.Stderr,
 	}
@@ -44,8 +46,9 @@ type environment struct {
 	userCacheDir func() (string, error)
 	hostname     func() (string, error)
 	newDialer    func(mountConfig) session.Dialer
+	newFetcher   func(mountConfig) data.Fetcher
 	// serve mounts the Volume and returns once it's unmounted.
-	serve  func(ctx context.Context, cfg mountConfig, fsys *meta.Cache, logger *slog.Logger) error
+	serve  func(ctx context.Context, cfg mountConfig, fsys *volume.FS, logger *slog.Logger) error
 	stderr io.Writer
 }
 

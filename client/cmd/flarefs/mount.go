@@ -8,13 +8,15 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/andrewheberle/flarefs/client/internal/data"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
-	"github.com/andrewheberle/flarefs/client/internal/meta"
 	"github.com/andrewheberle/flarefs/client/internal/session"
+	"github.com/andrewheberle/flarefs/client/internal/volume"
 	"github.com/andrewheberle/simplecommand"
 	"github.com/bep/simplecobra"
 	"github.com/spf13/cobra"
@@ -31,6 +33,14 @@ const minTokenLength = 32
 // defaultReconnectTimeout is how long calls wait for a dropped Session to
 // reconnect before failing (milestone 3 grilling, #64).
 const defaultReconnectTimeout = 30 * time.Second
+
+// defaultCacheSize bounds the chunk cache on disk (milestone 3 grilling,
+// #64).
+const defaultCacheSize = "10GiB"
+
+// minCacheSize is the smallest chunk cache allowed: room for the chunks of
+// every transfer and readahead in flight, with plenty to spare.
+const minCacheSize = 64 << 20
 
 // volumeID matches the IDs the Worker accepts: lower-case letters, digits and
 // dashes, starting with a letter or digit (server/src/config.ts).
@@ -53,6 +63,7 @@ type mountFlags struct {
 	cacheDir         string
 	logLevel         string
 	reconnectTimeout time.Duration
+	cacheSize        string
 }
 
 // mountConfig is a validated mount request.
@@ -62,6 +73,7 @@ type mountConfig struct {
 	mountpoint       string
 	token            string
 	cacheDir         string
+	cacheSize        int64
 	logLevel         slog.Level
 	reconnectTimeout time.Duration
 }
@@ -86,6 +98,7 @@ func (c *mountCommand) Init(cd *simplecobra.Commandeer) error {
 	flags := cd.CobraCommand.Flags()
 	flags.StringVar(&c.flags.tokenFile, "token-file", "", "read the bearer token from this file instead of "+tokenEnv)
 	flags.StringVar(&c.flags.cacheDir, "cache-dir", "", "where to keep cached chunks and Working copies (default: the user cache directory)")
+	flags.StringVar(&c.flags.cacheSize, "cache-size", defaultCacheSize, "the most cached file content to keep on disk, in bytes or with a KiB, MiB, GiB or TiB suffix")
 	flags.StringVar(&c.flags.logLevel, "log-level", "info", "debug, info, warn or error")
 	flags.DurationVar(&c.flags.reconnectTimeout, "reconnect-timeout", defaultReconnectTimeout, "how long calls wait for a dropped connection to come back before failing")
 	return nil
@@ -104,26 +117,31 @@ func (c *mountCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args 
 		slog.String("volume", cfg.volume),
 		slog.String("mountpoint", cfg.mountpoint),
 		slog.String("cache_dir", cfg.cacheDir),
+		slog.Int64("cache_size", cfg.cacheSize),
 		slog.Duration("reconnect_timeout", cfg.reconnectTimeout),
 	)
-	// The cache and the Session need each other: the cache makes calls on
-	// the Session, and the Session hands pushes and reconnects to the cache.
+	chunks, err := data.OpenStore(cfg.cacheDir, cfg.cacheSize, c.env.newFetcher(cfg), logger)
+	if err != nil {
+		return fmt.Errorf("opening the chunk cache: %w", err)
+	}
+	// The file system and the Session need each other: the file system makes
+	// calls on the Session, and the Session hands it pushes and reconnects.
 	caller := &lazyCaller{}
-	cache := meta.New(caller)
+	fsys := volume.New(caller, chunks)
 	s, err := session.Open(ctx, session.Config{
 		Dialer:           c.env.newDialer(cfg),
 		Machine:          machineName(c.env.hostname),
 		ReconnectTimeout: cfg.reconnectTimeout,
 		Logger:           logger,
-		OnChanges:        cache.Apply,
-		OnReconnect:      cache.Reset,
+		OnChanges:        fsys.Apply,
+		OnReconnect:      fsys.Reset,
 	})
 	if err != nil {
 		return fmt.Errorf("opening a session: %w", err)
 	}
 	defer func() { _ = s.Close() }()
 	caller.s.Store(s)
-	return c.env.serve(ctx, cfg, cache, logger)
+	return c.env.serve(ctx, cfg, fsys, logger)
 }
 
 // lazyCaller makes calls on a Session set once it's open.
@@ -157,6 +175,11 @@ func webSocketDialer(cfg mountConfig) session.Dialer {
 	return session.WebSocketDialer{Server: cfg.server, Volume: cfg.volume, Token: cfg.token}
 }
 
+// httpFetcher fetches chunks from the server the configuration names.
+func httpFetcher(cfg mountConfig) data.Fetcher {
+	return data.HTTPFetcher{Server: cfg.server, Volume: cfg.volume, Token: cfg.token}
+}
+
 // newMountConfig validates the mount command's arguments and flags, and
 // reads the token.
 func newMountConfig(args []string, flags mountFlags, env environment) (mountConfig, error) {
@@ -181,6 +204,13 @@ func newMountConfig(args []string, flags mountFlags, env environment) (mountConf
 	if err != nil {
 		return mountConfig{}, err
 	}
+	cacheSize, err := parseSize(flags.cacheSize)
+	if err != nil {
+		return mountConfig{}, fmt.Errorf("cache size: %w", err)
+	}
+	if cacheSize < minCacheSize {
+		return mountConfig{}, fmt.Errorf("cache size %s is below the minimum of 64MiB", flags.cacheSize)
+	}
 	var level slog.Level
 	if err := level.UnmarshalText([]byte(flags.logLevel)); err != nil {
 		return mountConfig{}, fmt.Errorf("log level %q must be debug, info, warn or error", flags.logLevel)
@@ -194,6 +224,7 @@ func newMountConfig(args []string, flags mountFlags, env environment) (mountConf
 		mountpoint:       args[2],
 		token:            token,
 		cacheDir:         cacheDir,
+		cacheSize:        cacheSize,
 		logLevel:         level,
 		reconnectTimeout: flags.reconnectTimeout,
 	}, nil
@@ -254,4 +285,31 @@ func resolveCacheDir(dir string, env environment) (string, error) {
 		return "", fmt.Errorf("finding the user cache directory (use --cache-dir): %w", err)
 	}
 	return filepath.Join(base, "flarefs"), nil
+}
+
+// sizeUnits are the suffixes parseSize accepts.
+var sizeUnits = []struct {
+	suffix string
+	shift  uint
+}{{"KiB", 10}, {"MiB", 20}, {"GiB", 30}, {"TiB", 40}, {"B", 0}, {"", 0}}
+
+// parseSize parses a whole number of bytes, with an optional KiB, MiB, GiB
+// or TiB suffix, such as 10GiB.
+func parseSize(raw string) (int64, error) {
+	s := strings.TrimSpace(raw)
+	for _, u := range sizeUnits {
+		num, ok := strings.CutSuffix(s, u.suffix)
+		if !ok {
+			continue
+		}
+		n, err := strconv.ParseInt(strings.TrimSpace(num), 10, 64)
+		if err != nil || n < 0 {
+			break
+		}
+		if n > (1<<63-1)>>u.shift {
+			return 0, fmt.Errorf("%q is too large", raw)
+		}
+		return n << u.shift, nil
+	}
+	return 0, fmt.Errorf("%q must be a whole number of bytes, optionally followed by KiB, MiB, GiB or TiB", raw)
 }

@@ -2,7 +2,7 @@
 
 // Package gofuse mounts a vfs.FileSystem on Linux with go-fuse's raw API.
 // It's thin: it translates FUSE requests into vfs calls and back, and holds
-// no state beyond open directory listings. FUSE node IDs are the Volume's
+// no state beyond open files and directory listings. FUSE node IDs are the Volume's
 // file IDs, whose root is 1, as FUSE's is.
 package gofuse
 
@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"sync"
 	"syscall"
@@ -66,6 +67,7 @@ func New(mountpoint string, fsys vfs.FileSystem, opts Options) (*Mount, error) {
 		fsys:          fsys,
 		opts:          opts,
 		dirs:          map[uint64][]vfs.Entry{},
+		files:         map[uint64]vfs.File{},
 		notes:         make(chan note, notifyQueue),
 		notifierDone:  make(chan struct{}),
 	}
@@ -129,6 +131,7 @@ type rawFS struct {
 
 	mu     sync.Mutex
 	dirs   map[uint64][]vfs.Entry
+	files  map[uint64]vfs.File
 	nextFh uint64
 
 	notesMu      sync.RWMutex
@@ -221,6 +224,51 @@ func (r *rawFS) ReleaseDir(in *fuse.ReleaseIn) {
 	r.mu.Lock()
 	delete(r.dirs, in.Fh)
 	r.mu.Unlock()
+}
+
+func (r *rawFS) Open(cancel <-chan struct{}, in *fuse.OpenIn, out *fuse.OpenOut) fuse.Status {
+	// The mount is read-only, so the kernel refuses writes before they get
+	// here.
+	f, err := r.fsys.OpenRead(ctxOf(cancel), in.NodeId)
+	if err != nil {
+		return r.status("open", err)
+	}
+	r.mu.Lock()
+	r.nextFh++
+	out.Fh = r.nextFh
+	r.files[out.Fh] = f
+	r.mu.Unlock()
+	// Without FOPEN_KEEP_CACHE the kernel drops its cached pages for the
+	// file at each open, so an open always sees the current content
+	// (close-to-open consistency).
+	out.OpenFlags = 0
+	return fuse.OK
+}
+
+func (r *rawFS) Read(cancel <-chan struct{}, in *fuse.ReadIn, buf []byte) (fuse.ReadResult, fuse.Status) {
+	r.mu.Lock()
+	f, ok := r.files[in.Fh]
+	r.mu.Unlock()
+	if !ok {
+		return nil, fuse.EBADF
+	}
+	n, err := f.ReadAt(ctxOf(cancel), buf[:min(len(buf), int(in.Size))], int64(in.Offset))
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, r.status("read", err)
+	}
+	return fuse.ReadResultData(buf[:n]), fuse.OK
+}
+
+func (r *rawFS) Release(_ <-chan struct{}, in *fuse.ReleaseIn) {
+	r.mu.Lock()
+	f, ok := r.files[in.Fh]
+	delete(r.files, in.Fh)
+	r.mu.Unlock()
+	if ok {
+		if err := f.Close(); err != nil {
+			r.opts.Logger.Warn("closing a file", slog.Any("err", err))
+		}
+	}
 }
 
 func (r *rawFS) StatFs(_ <-chan struct{}, _ *fuse.InHeader, out *fuse.StatfsOut) fuse.Status {

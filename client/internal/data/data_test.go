@@ -1,0 +1,579 @@
+package data
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+)
+
+// fakeFetcher serves chunks from memory and counts fetches.
+type fakeFetcher struct {
+	mu      sync.Mutex
+	chunks  map[[32]byte][]byte
+	fetches map[[32]byte]int
+	// gate, if set, holds every fetch until it's closed.
+	gate     chan struct{}
+	inFlight atomic.Int32
+	maxSeen  atomic.Int32
+}
+
+func newFakeFetcher(chunks ...[]byte) *fakeFetcher {
+	f := &fakeFetcher{chunks: map[[32]byte][]byte{}, fetches: map[[32]byte]int{}}
+	for _, c := range chunks {
+		f.chunks[sha256.Sum256(c)] = c
+	}
+	return f
+}
+
+func (f *fakeFetcher) Fetch(ctx context.Context, hash [32]byte) ([]byte, error) {
+	n := f.inFlight.Add(1)
+	defer f.inFlight.Add(-1)
+	for {
+		m := f.maxSeen.Load()
+		if n <= m || f.maxSeen.CompareAndSwap(m, n) {
+			break
+		}
+	}
+	if f.gate != nil {
+		select {
+		case <-f.gate:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.fetches[hash]++
+	b, ok := f.chunks[hash]
+	if !ok {
+		return nil, ErrNoChunk
+	}
+	return slices.Clone(b), nil
+}
+
+func (f *fakeFetcher) count(hash [32]byte) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.fetches[hash]
+}
+
+func (f *fakeFetcher) total() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, c := range f.fetches {
+		n += c
+	}
+	return n
+}
+
+// contentOf splits b into chunks of the given lengths.
+func contentOf(b []byte, lengths ...int) (Content, [][]byte) {
+	var c Content
+	var chunks [][]byte
+	for _, n := range lengths {
+		chunk := b[c.Size : c.Size+int64(n)]
+		chunks = append(chunks, chunk)
+		c.Extents = append(c.Extents, Extent{Hash: sha256.Sum256(chunk), Offset: c.Size, Length: uint32(n)})
+		c.Size += int64(n)
+	}
+	return c, chunks
+}
+
+func pattern(n int) []byte {
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = byte(i*7 + i/251)
+	}
+	return b
+}
+
+func TestSpans(t *testing.T) {
+	three, _ := contentOf(pattern(30), 10, 10, 10)
+	tests := []struct {
+		name    string
+		content Content
+		off     int64
+		n       int
+		want    []span
+	}{
+		{"zero-length file", Content{}, 0, 4096, nil},
+		{"read at EOF", three, 30, 10, nil},
+		{"read past EOF", three, 99, 10, nil},
+		{"empty read", three, 5, 0, nil},
+		{"negative offset", three, -1, 10, nil},
+		{"within one chunk", three, 2, 5, []span{{0, 2, 7}}},
+		{"a whole chunk", three, 10, 10, []span{{1, 0, 10}}},
+		{"spanning two chunks", three, 8, 4, []span{{0, 8, 10}, {1, 0, 2}}},
+		{"spanning all chunks", three, 5, 20, []span{{0, 5, 10}, {1, 0, 10}, {2, 0, 5}}},
+		{"cut at EOF", three, 25, 100, []span{{2, 5, 10}}},
+		{"last byte", three, 29, 1, []span{{2, 9, 10}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := spans(tt.content, tt.off, tt.n); !slices.Equal(got, tt.want) {
+				t.Errorf("spans(%d, %d) = %v, want %v", tt.off, tt.n, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestNewContent(t *testing.T) {
+	h := sha256.Sum256([]byte("x"))
+	ext := func(hash []byte, n uint32) *flarefsv1.Extent { return &flarefsv1.Extent{Sha256: hash, Length: n} }
+	tests := []struct {
+		name    string
+		result  *flarefsv1.GetExtentsResult
+		wantErr string
+		want    []int64
+	}{
+		{"empty file", &flarefsv1.GetExtentsResult{Generation: 1}, "", nil},
+		{"offsets", &flarefsv1.GetExtentsResult{Size: 7, Extents: []*flarefsv1.Extent{ext(h[:], 3), ext(h[:], 4)}}, "", []int64{0, 3}},
+		{"short hash", &flarefsv1.GetExtentsResult{Size: 3, Extents: []*flarefsv1.Extent{ext(h[:31], 3)}}, "31-byte hash", nil},
+		{"empty extent", &flarefsv1.GetExtentsResult{Extents: []*flarefsv1.Extent{ext(h[:], 0)}}, "0 bytes long", nil},
+		{"huge extent", &flarefsv1.GetExtentsResult{Size: MaxChunkLength + 1, Extents: []*flarefsv1.Extent{ext(h[:], MaxChunkLength+1)}}, "bytes long", nil},
+		{"size mismatch", &flarefsv1.GetExtentsResult{Size: 4, Extents: []*flarefsv1.Extent{ext(h[:], 3)}}, "not the size 4", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, err := newContent(tt.result)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var offs []int64
+			for _, e := range c.Extents {
+				offs = append(offs, e.Offset)
+			}
+			if !slices.Equal(offs, tt.want) || c.Size != int64(tt.result.GetSize()) {
+				t.Errorf("got offsets %v size %d", offs, c.Size)
+			}
+		})
+	}
+}
+
+// fakeCaller answers GetExtents from a map, counting calls.
+type fakeCaller struct {
+	mu      sync.Mutex
+	results map[uint64]*flarefsv1.GetExtentsResult
+	calls   int
+}
+
+func (f *fakeCaller) Call(_ context.Context, msg *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	r, ok := f.results[msg.GetGetExtents().GetId()]
+	if !ok {
+		return nil, errors.New("no such file")
+	}
+	return &flarefsv1.Reply{Result: &flarefsv1.Reply_GetExtents{GetExtents: r}}, nil
+}
+
+func TestExtentCache(t *testing.T) {
+	h := sha256.Sum256([]byte("abc"))
+	result := func(gen uint64) *flarefsv1.GetExtentsResult {
+		return &flarefsv1.GetExtentsResult{Generation: gen, Size: 3, Extents: []*flarefsv1.Extent{{Sha256: h[:], Length: 3}}}
+	}
+	change := func(id uint64, kind flarefsv1.ChangeKind) []*flarefsv1.Change {
+		return []*flarefsv1.Change{{Id: id, Kind: kind}}
+	}
+	tests := []struct {
+		name      string
+		between   func(x *ExtentCache)
+		wantCalls int
+	}{
+		{"cached", func(*ExtentCache) {}, 1},
+		{"content changed", func(x *ExtentCache) { x.Apply(change(7, flarefsv1.ChangeKind_CHANGE_KIND_CONTENT)) }, 2},
+		{"unlinked", func(x *ExtentCache) { x.Apply(change(7, flarefsv1.ChangeKind_CHANGE_KIND_UNLINKED)) }, 2},
+		{"another file changed", func(x *ExtentCache) { x.Apply(change(8, flarefsv1.ChangeKind_CHANGE_KIND_CONTENT)) }, 1},
+		{"renamed", func(x *ExtentCache) { x.Apply(change(7, flarefsv1.ChangeKind_CHANGE_KIND_RENAMED_TO)) }, 1},
+		{"info changed", func(x *ExtentCache) { x.Apply(change(7, flarefsv1.ChangeKind_CHANGE_KIND_INFO)) }, 1},
+		{"reconnected", func(x *ExtentCache) { x.Reset() }, 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &fakeCaller{results: map[uint64]*flarefsv1.GetExtentsResult{7: result(1)}}
+			x := NewExtentCache(f)
+			if _, err := x.Get(t.Context(), 7); err != nil {
+				t.Fatal(err)
+			}
+			tt.between(x)
+			f.results[7] = result(2)
+			c, err := x.Get(t.Context(), 7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if f.calls != tt.wantCalls {
+				t.Errorf("%d calls, want %d", f.calls, tt.wantCalls)
+			}
+			if want := uint64(tt.wantCalls); c.Generation != want {
+				t.Errorf("generation %d, want %d", c.Generation, want)
+			}
+		})
+	}
+}
+
+func openStore(t *testing.T, dir string, limit int64, f Fetcher) *Store {
+	t.Helper()
+	s, err := OpenStore(dir, limit, f, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func readAll(t *testing.T, f *File) []byte {
+	t.Helper()
+	var out []byte
+	buf := make([]byte, 7) // odd-sized, so reads straddle chunks
+	for off := int64(0); ; {
+		n, err := f.ReadAt(t.Context(), buf, off)
+		out = append(out, buf[:n]...)
+		off += int64(n)
+		if errors.Is(err, io.EOF) {
+			return out
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestFileReads(t *testing.T) {
+	data := pattern(100)
+	c, chunks := contentOf(data, 30, 30, 30, 10)
+	f := newFakeFetcher(chunks...)
+	file := NewFile(openStore(t, t.TempDir(), 1<<20, f), c)
+
+	tests := []struct {
+		name    string
+		off     int64
+		n       int
+		want    []byte
+		wantEOF bool
+	}{
+		{"start", 0, 10, data[:10], false},
+		{"across a boundary", 25, 10, data[25:35], false},
+		{"across three chunks", 20, 75, data[20:95], false},
+		{"to the end exactly", 90, 10, data[90:], false},
+		{"past the end", 95, 10, data[95:], true},
+		{"at EOF", 100, 10, nil, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := make([]byte, tt.n)
+			n, err := file.ReadAt(t.Context(), p, tt.off)
+			if got := p[:n]; !bytes.Equal(got, tt.want) {
+				t.Errorf("read %v, want %v", got, tt.want)
+			}
+			if errors.Is(err, io.EOF) != tt.wantEOF || (err != nil && !errors.Is(err, io.EOF)) {
+				t.Errorf("err = %v, want EOF %v", err, tt.wantEOF)
+			}
+		})
+	}
+	t.Run("zero-length file", func(t *testing.T) {
+		empty := NewFile(openStore(t, t.TempDir(), 1<<20, f), Content{})
+		n, err := empty.ReadAt(t.Context(), make([]byte, 10), 0)
+		if n != 0 || !errors.Is(err, io.EOF) {
+			t.Errorf("got %d, %v", n, err)
+		}
+	})
+	t.Run("each chunk fetched once", func(t *testing.T) {
+		for _, ch := range chunks {
+			if n := f.count(sha256.Sum256(ch)); n != 1 {
+				t.Errorf("chunk fetched %d times", n)
+			}
+		}
+	})
+}
+
+func TestStoreSurvivesRestart(t *testing.T) {
+	data := pattern(50)
+	c, chunks := contentOf(data, 20, 30)
+	dir := t.TempDir()
+	f := newFakeFetcher(chunks...)
+	if got := readAll(t, NewFile(openStore(t, dir, 1<<20, f), c)); !bytes.Equal(got, data) {
+		t.Fatal("first read differs")
+	}
+	before := f.total()
+	// A download a crash interrupted leaves a temporary file.
+	if err := os.WriteFile(filepath.Join(dir, "chunks", "tmp", "partial"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	again := openStore(t, dir, 1<<20, f)
+	if got := readAll(t, NewFile(again, c)); !bytes.Equal(got, data) {
+		t.Fatal("second read differs")
+	}
+	if f.total() != before {
+		t.Errorf("%d more fetches after the restart, want none", f.total()-before)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "chunks", "tmp", "partial")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the temporary file is still there: %v", err)
+	}
+}
+
+func TestStoreDropsDamagedChunk(t *testing.T) {
+	data := pattern(40)
+	c, chunks := contentOf(data, 40)
+	dir := t.TempDir()
+	f := newFakeFetcher(chunks...)
+	readAll(t, NewFile(openStore(t, dir, 1<<20, f), c))
+
+	s := openStore(t, dir, 1<<20, f)
+	if err := os.WriteFile(s.path(c.Extents[0].Hash), bytes.Repeat([]byte{0}, 40), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := readAll(t, NewFile(s, c)); !bytes.Equal(got, data) {
+		t.Errorf("read the damaged copy")
+	}
+	if n := f.count(c.Extents[0].Hash); n != 2 {
+		t.Errorf("fetched %d times, want 2", n)
+	}
+}
+
+func TestStoreRejectsWrongChunk(t *testing.T) {
+	c, _ := contentOf(pattern(10), 10)
+	f := newFakeFetcher()
+	f.chunks[c.Extents[0].Hash] = []byte("not the chunk")
+	_, err := NewFile(openStore(t, t.TempDir(), 1<<20, f), c).ReadAt(t.Context(), make([]byte, 10), 0)
+	if err == nil || !strings.Contains(err.Error(), "don't match") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestStoreMissingChunk(t *testing.T) {
+	c, _ := contentOf(pattern(10), 10)
+	_, err := NewFile(openStore(t, t.TempDir(), 1<<20, newFakeFetcher()), c).ReadAt(t.Context(), make([]byte, 10), 0)
+	if !errors.Is(err, ErrNoChunk) {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestStoreEvicts(t *testing.T) {
+	data := pattern(100)
+	c, chunks := contentOf(data, 25, 25, 25, 25)
+	dir := t.TempDir()
+	f := newFakeFetcher(chunks...)
+	s := openStore(t, dir, 60, f)
+	file := NewFile(s, c)
+	for i := range 4 {
+		// Out of order, so there's no readahead.
+		if _, err := file.ReadAt(t.Context(), make([]byte, 1), int64(i*25+1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.mu.Lock()
+	used, count := s.used, s.lru.Len()
+	s.mu.Unlock()
+	if used > 60 || count != 2 {
+		t.Errorf("%d bytes in %d chunks, want at most 60 in 2", used, count)
+	}
+	for i, e := range c.Extents {
+		_, err := os.Stat(s.path(e.Hash))
+		if kept := err == nil; kept != (i >= 2) {
+			t.Errorf("chunk %d kept %v", i, kept)
+		}
+	}
+	// A restart with a smaller limit trims the cache.
+	small := openStore(t, dir, 30, f)
+	if small.lru.Len() != 1 || small.used != 25 {
+		t.Errorf("after restart %d chunks, %d bytes", small.lru.Len(), small.used)
+	}
+	if _, ok := small.byHash[c.Extents[3].Hash]; !ok {
+		t.Error("kept the wrong chunk: want the most recently read")
+	}
+}
+
+func TestStoreSharesFetches(t *testing.T) {
+	c, chunks := contentOf(pattern(10), 10)
+	f := newFakeFetcher(chunks...)
+	f.gate = make(chan struct{})
+	s := openStore(t, t.TempDir(), 1<<20, f)
+	var wg sync.WaitGroup
+	for range 5 {
+		wg.Go(func() {
+			if _, err := s.ReadAt(t.Context(), c.Extents[0], make([]byte, 10), 0); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	time.Sleep(20 * time.Millisecond)
+	close(f.gate)
+	wg.Wait()
+	if n := f.count(c.Extents[0].Hash); n != 1 {
+		t.Errorf("fetched %d times, want 1", n)
+	}
+}
+
+func TestStoreLimitsTransfers(t *testing.T) {
+	var lengths []int
+	for range 3 * MaxTransfers {
+		lengths = append(lengths, 4)
+	}
+	c, chunks := contentOf(pattern(4*len(lengths)), lengths...)
+	f := newFakeFetcher(chunks...)
+	f.gate = make(chan struct{})
+	s := openStore(t, t.TempDir(), 1<<20, f)
+	var wg sync.WaitGroup
+	for _, e := range c.Extents {
+		wg.Go(func() {
+			if _, err := s.ReadAt(t.Context(), e, make([]byte, 4), 0); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	time.Sleep(50 * time.Millisecond)
+	close(f.gate)
+	wg.Wait()
+	if m := f.maxSeen.Load(); m != MaxTransfers {
+		t.Errorf("%d transfers at once, want %d", m, MaxTransfers)
+	}
+}
+
+func TestStoreCancelledReaderLeavesFetch(t *testing.T) {
+	c, chunks := contentOf(pattern(10), 10)
+	f := newFakeFetcher(chunks...)
+	f.gate = make(chan struct{})
+	s := openStore(t, t.TempDir(), 1<<20, f)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := s.ReadAt(ctx, c.Extents[0], make([]byte, 10), 0); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
+	close(f.gate)
+	if _, err := s.ReadAt(t.Context(), c.Extents[0], make([]byte, 10), 0); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.count(c.Extents[0].Hash); n != 1 {
+		t.Errorf("fetched %d times, want 1: the abandoned fetch should finish", n)
+	}
+}
+
+func TestReadahead(t *testing.T) {
+	tests := []struct {
+		name string
+		// reads are offsets of 1-byte reads, in order.
+		reads []int64
+		want  []int // chunks fetched
+	}{
+		{"sequential from the start", []int64{0}, []int{0, 1, 2}},
+		{"sequential carries on", []int64{0, 1, 2, 3, 4, 5, 6, 7}, []int{0, 1, 2, 3}},
+		{"stops at the end", []int64{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19}, []int{0, 1, 2, 3, 4}},
+		{"random reads don't", []int64{17}, []int{4}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, chunks := contentOf(pattern(20), 4, 4, 4, 4, 4)
+			f := newFakeFetcher(chunks...)
+			file := NewFile(openStore(t, t.TempDir(), 1<<20, f), c)
+			for _, off := range tt.reads {
+				if _, err := file.ReadAt(t.Context(), make([]byte, 1), off); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var want, got []int
+			deadline := time.Now().Add(5 * time.Second)
+			for {
+				got = nil
+				for i, e := range c.Extents {
+					if f.count(e.Hash) > 0 {
+						got = append(got, i)
+					}
+				}
+				want = tt.want
+				if slices.Equal(got, want) || time.Now().After(deadline) {
+					break
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			// Let any stray prefetch land before checking there wasn't one.
+			time.Sleep(20 * time.Millisecond)
+			got = got[:0]
+			for i, e := range c.Extents {
+				if f.count(e.Hash) > 0 {
+					got = append(got, i)
+				}
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("fetched chunks %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestHTTPFetcher(t *testing.T) {
+	chunk := []byte("chunk content")
+	hash := sha256.Sum256(chunk)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer secret" {
+			http.Error(w, "no", http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case fmt.Sprintf("/v1/volumes/vol/chunks/%x", hash):
+			_, _ = w.Write(chunk)
+		default:
+			http.Error(w, "No such chunk", http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name    string
+		token   string
+		hash    [32]byte
+		want    []byte
+		wantErr error
+		errText string
+	}{
+		{"found", "secret", hash, chunk, nil, ""},
+		{"missing", "secret", sha256.Sum256([]byte("other")), nil, ErrNoChunk, ""},
+		{"refused", "wrong", hash, nil, nil, "401"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := HTTPFetcher{Server: u, Volume: "vol", Token: tt.token}.Fetch(t.Context(), tt.hash)
+			switch {
+			case tt.wantErr != nil:
+				if !errors.Is(err, tt.wantErr) {
+					t.Errorf("err = %v, want %v", err, tt.wantErr)
+				}
+			case tt.errText != "":
+				if err == nil || !strings.Contains(err.Error(), tt.errText) {
+					t.Errorf("err = %v, want %q", err, tt.errText)
+				}
+			default:
+				if err != nil || !bytes.Equal(got, tt.want) {
+					t.Errorf("got %q, %v", got, err)
+				}
+			}
+		})
+	}
+}

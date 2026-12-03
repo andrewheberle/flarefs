@@ -10,6 +10,7 @@ import (
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/session"
+	"github.com/andrewheberle/flarefs/client/internal/vfs"
 )
 
 func TestEveryCodeIsMapped(t *testing.T) {
@@ -47,6 +48,7 @@ func TestOf(t *testing.T) {
 		{"cancelled", context.Canceled, Status{syscall.EINTR, StatusCancelled}},
 		{"timed out", context.DeadlineExceeded, Status{syscall.ETIMEDOUT, StatusIOTimeout}},
 		{"not in the cache", fmt.Errorf("x: %w", fs.ErrNotExist), Status{syscall.ENOENT, StatusObjectNameNotFound}},
+		{"opening a folder", fmt.Errorf("x: %w", vfs.ErrIsFolder), Status{syscall.EISDIR, StatusFileIsADirectory}},
 		{"anything else", errors.New("disk full"), Status{syscall.EIO, StatusUnexpectedIOError}},
 	}
 	for _, tt := range tests {
