@@ -6,7 +6,6 @@ import { MAX_NAME_LENGTH } from "../src/volume/names";
 import {
   ChangeKind,
   ROOT,
-  Refusal,
   entryById,
   lookup,
   open,
@@ -14,6 +13,7 @@ import {
   setInfo,
   type OpenRequest,
 } from "../src/volume/volume";
+import { Refusal } from "../src/volume/refusal";
 
 const NOW = 1_800_000_000_000_000_000n;
 const LATER = NOW + 1_000n;
@@ -43,7 +43,8 @@ function request(
   want = Want.UNSPECIFIED,
   attributes = 0,
 ): OpenRequest {
-  return { path, disposition, want, attributes };
+  // An open that registers no Handle, so these tests are about the namespace alone.
+  return { session: "s", path, disposition, want, attributes, access: 0, share: 0, posix: false };
 }
 
 function changes(sql: SqlStorage): { ino: number; parent: number | null; kind: number; at: string }[] {

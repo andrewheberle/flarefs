@@ -17,6 +17,7 @@ message ClientMessage {
     ReadDir read_dir = 4;
     Open open = 5;
     SetInfo set_info = 6;
+    Release release = 7;
   }
 }
 
@@ -39,6 +40,7 @@ message Reply {
     ReadDirResult read_dir = 5;
     OpenResult open = 6;
     Entry set_info = 7;
+    ReleaseResult release = 8;
   }
 }
 
@@ -77,6 +79,14 @@ enum Code {
   CODE_IS_A_FOLDER = 11;
   // The call needs a folder, and found a file.
   CODE_NOT_A_FOLDER = 12;
+  // The open conflicts with another Session's Handle on the file: its access
+  // or its Share mode. Clients return STATUS_SHARING_VIOLATION or EBUSY.
+  CODE_SHARING_VIOLATION = 13;
+  // The call names a Handle that this Session doesn't hold on the file, for
+  // example because the Session that registered it has ended.
+  CODE_NO_HANDLE = 14;
+  // The Handle the call is made through lacks the access the call needs.
+  CODE_ACCESS_DENIED = 15;
 }
 
 // The first call of a Session. Every other call is refused until it succeeds.
@@ -148,7 +158,9 @@ message ReadDirResult {
   repeated Entry entries = 1;
 }
 
-// Opens or creates a file or folder by path, in one transaction (ADR 0010).
+// Opens or creates a file or folder by path, and registers its Handle, in one
+// transaction (ADR 0010). The open is checked against other Sessions'
+// Handles only (ADR 0006).
 message Open {
   // As in Lookup. The root can be opened, but not created or overwritten.
   repeated string path = 1;
@@ -159,6 +171,25 @@ message Open {
   // read-only, hidden, system, archive, temporary and not-content-indexed are
   // kept.
   uint32 attributes = 4;
+  // The access the caller asks for. Overwrite and overwrite-if also ask for
+  // write, and supersede for delete, as in the Windows kernel.
+  Access access = 5;
+  // The Handle's Share mode: what it lets other Handles on the file do.
+  // Ignored for a POSIX open.
+  Access share = 6;
+  // An open from Linux or macOS, which have no Share modes: its Handle shares
+  // read, write and delete.
+  bool posix = 7;
+}
+
+// Read, write and delete, as an open's access or its Share mode. Windows'
+// FILE_READ_DATA and FILE_EXECUTE count as read, FILE_WRITE_DATA and
+// FILE_APPEND_DATA as write, and DELETE as delete. Other access, such as to
+// attributes alone, takes no part in Share modes.
+message Access {
+  bool read = 1;
+  bool write = 2;
+  bool delete = 3;
 }
 
 // What Open does when the name does or doesn't exist, as Windows defines it.
@@ -190,7 +221,19 @@ message OpenResult {
   Entry entry = 1;
   // Whether Open created the entry.
   bool created = 2;
+  // The Handle registered for the open, never reused; 0 when there's none,
+  // because the open asks for none of read, write and delete, or only reads
+  // and shares all three (ADR 0006).
+  uint64 handle = 3;
 }
+
+// Releases a Handle, when its file is closed. Releasing a Handle that this
+// Session doesn't hold does nothing.
+message Release {
+  uint64 handle = 1;
+}
+
+message ReleaseResult {}
 
 // Changes a file's or folder's attributes or times. Unset fields don't change.
 message SetInfo {
