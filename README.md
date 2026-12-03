@@ -46,7 +46,7 @@ Phase 2 of the design review's plan builds a single-user prototype in three mile
 2. **File content** ([#63](https://github.com/andrewheberle/flarefs/issues/63)): the chunk endpoints with the edge cache, and `MissingChunks`, `Commit` and `GetExtents` with extent lists in packed pages, are done. Still to come are the first deploy and spike S4, which measures the chunk path and picks the chunk size ([#75](https://github.com/andrewheberle/flarefs/issues/75)).
 3. **The client** ([#64](https://github.com/andrewheberle/flarefs/issues/64)): started. On Linux, `flarefs mount` mounts a **Volume**, with names, attributes, listings and file content, cached on disk, creating, renaming and removing files and folders, and writing them, with **Conflicted copies** when two machines save the same file; Windows comes next.
 
-The server runs locally under `wrangler dev` ([server/README.md](server/README.md)); nothing is deployed yet. ADRs 0008–0014 record the decisions made since the spikes.
+The server runs locally under `wrangler dev` ([server/README.md](server/README.md)); nothing is deployed yet. ADRs 0008–0015 record the decisions made since the spikes.
 
 ## Repository layout
 
