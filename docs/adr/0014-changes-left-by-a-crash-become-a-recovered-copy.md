@@ -1,0 +1,13 @@
+# Changes left by a crash become a Recovered copy beside the file
+
+When the client stops before committing a **Working copy**, killed or crashed, it commits those changes at its next start as a **Recovered copy**: a new file beside the original, named `<name> (<machine>'s unsaved changes <YYYY-MM-DD HHMMSS>).<ext>`, or at the root if the folder has gone. The original keeps its last **Generation**. No application saw these changes saved: either it hadn't closed the file yet, or its close was waiting on a **Commit** that never finished. So the **Working copy** may be torn, and the design's rule for a crash is never to lose a save and never to commit a torn file (design review §5.5). Keeping both lets the person choose.
+
+## Considered Options
+
+- **A Conflicted copy,** as milestone 3 first built it (#84). It is just as safe, but its name says another machine changed the file first, which is untrue when nobody else touched it.
+- **Committing to the file itself when its Generation hasn't changed,** with a **Conflicted copy** otherwise. That's what a person might expect, but a torn **Working copy** would replace the last complete save with no way back. It would also need a new **Handle**, which another machine's **Share mode** can refuse.
+
+## Consequences
+
+- Recovering at startup makes a new file whenever the client stopped mid-save, even with nobody else editing.
+- Future work: once per-file version history exists (Phase 4), the client can commit recovered changes to the file itself when its **Generation** hasn't changed, since the previous **Generation** can then be restored. Revisit this decision then.

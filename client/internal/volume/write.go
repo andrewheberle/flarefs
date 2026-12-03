@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/data"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
@@ -197,7 +198,7 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64) error 
 			if path, err := f.Path(ctx, id); err == nil {
 				st.Path = path
 			}
-			where, err := f.conflictedCopy(ctx, st, content, size, pieces)
+			where, err := f.saveBeside(ctx, st, work.ConflictName, content, size, pieces)
 			if err != nil {
 				return 0, err
 			}
@@ -326,16 +327,17 @@ func (f *FS) uploadMissing(ctx context.Context, content io.ReaderAt, pieces []wo
 	return nil
 }
 
-// conflictedCopy commits content as a Conflicted copy of the file at
-// st.Path, in the same folder, or at the root if that has gone. It returns
-// the Conflicted copy's path.
-func (f *FS) conflictedCopy(ctx context.Context, st work.State, content io.ReaderAt, size int64, pieces []work.Piece) ([]string, error) {
+// saveBeside commits content as a new file beside the file at st.Path,
+// named by naming: a Conflicted copy or a Recovered copy. It goes in the
+// same folder, or at the root if that has gone. It returns the new file's
+// path.
+func (f *FS) saveBeside(ctx context.Context, st work.State, naming func(name, machine string, t time.Time) string, content io.ReaderAt, size int64, pieces []work.Piece) ([]string, error) {
 	var folder []string
 	name := fmt.Sprintf("file %d", st.ID)
 	if n := len(st.Path); n > 0 {
 		folder, name = st.Path[:n-1], st.Path[n-1]
 	}
-	cname := work.ConflictName(name, f.machine, f.now())
+	cname := naming(name, f.machine, f.now())
 	// A new slice: folder shares st.Path's array.
 	where := append(append([]string{}, folder...), cname)
 	r, err := f.open(ctx, &flarefsv1.Open{
@@ -354,23 +356,24 @@ func (f *FS) conflictedCopy(ctx context.Context, st work.State, content io.Reade
 		})
 	}
 	if err != nil {
-		return nil, fmt.Errorf("creating Conflicted copy %q: %w", cname, err)
+		return nil, fmt.Errorf("creating %q: %w", cname, err)
 	}
 	e := meta.EntryOf(r.GetEntry())
 	f.Created(e)
 	_, err = f.commitPieces(ctx, e.ID, r.GetHandle(), e.Generation, content, size, pieces)
 	err = errors.Join(err, f.release(ctx, r.GetHandle()))
 	if err != nil {
-		return nil, fmt.Errorf("committing Conflicted copy %q: %w", cname, err)
+		return nil, fmt.Errorf("committing %q: %w", cname, err)
 	}
 	return where, nil
 }
 
 // Recover commits the Working copies a crash left with changes, each as a
-// Conflicted copy beside its file: their Handles are gone, so they can't be
-// committed to the file itself. It removes them locally once that's done,
-// and removes those with nothing to commit. A failure is logged, and the
-// copy kept for the next start.
+// Recovered copy beside its file. They aren't committed to the file itself:
+// no application saw them saved, so they may be torn, and the file keeps
+// its last complete save. It removes them locally once that's done, and
+// removes those with nothing to commit. A failure is logged, and the copy
+// kept for the next start.
 func (f *FS) Recover(ctx context.Context) error {
 	leftovers, err := f.work.Leftovers()
 	if err != nil {
@@ -411,12 +414,12 @@ func (f *FS) recover(ctx context.Context, st work.State) error {
 	if err != nil {
 		return err
 	}
-	where, err := f.conflictedCopy(ctx, st, content, fi.Size(), pieces)
+	where, err := f.saveBeside(ctx, st, work.RecoveredName, content, fi.Size(), pieces)
 	if err != nil {
 		return err
 	}
-	f.log.Warn("the client stopped before committing these changes: saved them as a Conflicted copy",
-		slog.Any("file", st.Path), slog.Any("conflicted_copy", where))
+	f.log.Warn("the client stopped before these changes were saved: kept them as a Recovered copy beside the file",
+		slog.Any("file", st.Path), slog.Any("recovered_copy", where))
 	return nil
 }
 
