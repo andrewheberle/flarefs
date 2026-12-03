@@ -72,6 +72,11 @@ export const MIGRATIONS: readonly Migration[] = [
     sql.exec("CREATE INDEX handles_by_ino ON handles (ino)");
     sql.exec("CREATE INDEX handles_by_session ON handles (session)");
   },
+
+  // 4: Delete pending, for classic deletes (ADR 0007).
+  (sql: SqlStorage): void => {
+    sql.exec("ALTER TABLE inodes ADD COLUMN delete_pending INTEGER NOT NULL DEFAULT 0");
+  },
 ];
 
 /**

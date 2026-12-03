@@ -18,6 +18,10 @@ message ClientMessage {
     Open open = 5;
     SetInfo set_info = 6;
     Release release = 7;
+    SetDelete set_delete = 8;
+    Rename rename = 9;
+    PosixRename posix_rename = 10;
+    Unlink unlink = 11;
   }
 }
 
@@ -41,6 +45,10 @@ message Reply {
     OpenResult open = 6;
     Entry set_info = 7;
     ReleaseResult release = 8;
+    Entry set_delete = 9;
+    Entry rename = 10;
+    Entry posix_rename = 11;
+    UnlinkResult unlink = 12;
   }
 }
 
@@ -85,8 +93,16 @@ enum Code {
   // The call names a Handle that this Session doesn't hold on the file, for
   // example because the Session that registered it has ended.
   CODE_NO_HANDLE = 14;
-  // The Handle the call is made through lacks the access the call needs.
+  // The call isn't allowed: the Handle it's made through lacks the access it
+  // needs, or a classic rename would replace a folder, replace a file another
+  // Session has open, or move a folder with something inside it open in
+  // another Session (ADR 0007).
   CODE_ACCESS_DENIED = 15;
+  // The file is Delete pending, so it can't be opened or renamed onto, and a
+  // folder that's Delete pending can't gain entries.
+  CODE_DELETE_PENDING = 16;
+  // The folder has entries, so it can't be deleted or replaced.
+  CODE_NOT_EMPTY = 17;
 }
 
 // The first call of a Session. Every other call is refused until it succeeds.
@@ -125,6 +141,9 @@ message Entry {
   int64 created_ns = 8;
   int64 written_ns = 9;
   int64 changed_ns = 10;
+  // Marked for deletion by a classic delete: removed when its last Handle is
+  // released, and new opens of it are refused meanwhile.
+  bool delete_pending = 11;
 }
 
 // Whether an entry is a file or a folder.
@@ -234,6 +253,54 @@ message Release {
 }
 
 message ReleaseResult {}
+
+// Marks a file or an empty folder Delete pending, or unmarks it: a classic
+// delete (ADR 0007), made through a Handle with delete access. The entry is
+// removed when its last Handle in any Session is released. The root can't be
+// marked.
+message SetDelete {
+  // The file or folder, and the Handle the change is made through.
+  uint64 id = 1;
+  uint64 handle = 2;
+  // True to mark, false to unmark.
+  bool delete_pending = 3;
+}
+
+// A classic rename (ADR 0007), made through a Handle with delete access. The
+// file or folder keeps its ID. Refused while another Session has a Handle on
+// the file it would replace, or on anything inside the folder it moves.
+message Rename {
+  uint64 id = 1;
+  uint64 handle = 2;
+  // The new path from the Volume's root, as in Lookup.
+  repeated string to = 3;
+  // Whether to replace a file already at the new path. A folder is never
+  // replaced, nor replaces anything.
+  bool replace = 4;
+}
+
+// A POSIX rename (ADR 0007), by name and without a Handle, as Linux and macOS
+// make it. An existing entry at the new name is replaced: a file by a file,
+// or an empty folder by a folder. Refused if another Session's Handle on
+// either entry denies delete.
+message PosixRename {
+  uint64 folder = 1;
+  string name = 2;
+  uint64 to_folder = 3;
+  string to_name = 4;
+}
+
+// A POSIX delete (ADR 0007): removes the name at once, unless another
+// Session's Handle on the entry denies delete. A file whose name has gone
+// stays, by its ID, while any Handle refers to it.
+message Unlink {
+  uint64 folder = 1;
+  string name = 2;
+  // True to remove an empty folder (rmdir), false to remove a file (unlink).
+  bool is_folder = 3;
+}
+
+message UnlinkResult {}
 
 // Changes a file's or folder's attributes or times. Unset fields don't change.
 message SetInfo {

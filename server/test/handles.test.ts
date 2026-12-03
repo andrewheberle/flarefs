@@ -2,11 +2,11 @@ import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { Code, Disposition, Want } from "../src/gen/flarefs/v1/flarefs_pb";
-import { releaseHandle, requireHandle } from "../src/volume/handles";
+import { requireHandle } from "../src/volume/handles";
 import { Refusal } from "../src/volume/refusal";
 import { closeSession, closeSessionsExcept } from "../src/volume/sessions";
 import { ALL, DELETE, READ, WRITE } from "../src/volume/share";
-import { entryById, open, type OpenRequest, type OpenResult } from "../src/volume/volume";
+import { entryById, open, release, type OpenRequest, type OpenResult } from "../src/volume/volume";
 
 const NOW = 1_800_000_000_000_000_000n;
 const LATER = NOW + 1_000n;
@@ -158,7 +158,7 @@ describe("Open's Handles", () => {
   it("never reuses a Handle's ID", async () => {
     const [first, second] = await inVolume((sql) => {
       const id = open(sql, openF("a", WRITE, ALL), NOW).handle;
-      releaseHandle(sql, "a", id);
+      release(sql, "a", id, NOW);
       return [id, open(sql, openF("a", WRITE, ALL), NOW).handle];
     });
     expect(second).toBeGreaterThan(first);
@@ -197,7 +197,7 @@ describe("releasing Handles", () => {
   it("frees the file for other Sessions", async () => {
     const result = await inVolume((sql) => {
       const handle = open(sql, openF("a", EDIT.access, EDIT.share), NOW).handle;
-      releaseHandle(sql, "a", handle);
+      release(sql, "a", handle, NOW);
       return attempt(sql, openF("b", READ | WRITE, READ));
     });
     expect(handleOf(result)).toBeGreaterThan(0);
@@ -209,7 +209,7 @@ describe("releasing Handles", () => {
   ])("does nothing to $name", async ({ session, offset }) => {
     const left = await inVolume((sql) => {
       const handle = open(sql, openF("a", EDIT.access, EDIT.share), NOW).handle;
-      releaseHandle(sql, session, handle + offset);
+      release(sql, session, handle + offset, NOW);
       return handles(sql).length;
     });
     expect(left).toBe(1);
@@ -220,7 +220,7 @@ describe("releasing Handles", () => {
       open(sql, openF("a", EDIT.access, EDIT.share), NOW);
       open(sql, openF("a", READ, READ, { path: ["g"] }), NOW);
       open(sql, openF("b", READ, READ | WRITE), NOW);
-      closeSession(sql, "a");
+      closeSession(sql, "a", NOW);
       return handles(sql).map((h) => h.session);
     });
     expect(result).toEqual(["b"]);
@@ -233,7 +233,7 @@ describe("releasing Handles", () => {
       );
       open(sql, openF("a", WRITE, READ), NOW);
       open(sql, openF("b", WRITE, READ, { path: ["g"] }), NOW);
-      closeSessionsExcept(sql, new Set(["b"]));
+      closeSessionsExcept(sql, new Set(["b"]), NOW);
       return handles(sql).map((h) => h.session);
     });
     expect(result).toEqual(["b"]);
@@ -267,7 +267,7 @@ describe("requireHandle", () => {
   it("refuses a released Handle", async () => {
     const result = await inVolume((sql) => {
       const f = open(sql, openF("a", WRITE, ALL), NOW);
-      closeSession(sql, "a");
+      closeSession(sql, "a", NOW);
       try {
         requireHandle(sql, { session: "a", handle: f.handle, ino: f.entry.id, access: WRITE });
         return null;
