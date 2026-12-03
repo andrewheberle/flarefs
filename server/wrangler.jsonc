@@ -1,0 +1,22 @@
+// The FlareFS Worker and its Volume Durable Object. Locally, put the client
+// token in .dev.vars as FLAREFS_TOKEN (never committed); in production it is
+// a secret set with `wrangler secret put FLAREFS_TOKEN`.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "flarefs",
+  "main": "src/worker.ts",
+  // Moves only when asked, after reading the compatibility flag changes
+  // between the old and new dates (AGENTS.md).
+  "compatibility_date": "2026-11-29",
+  "durable_objects": {
+    "bindings": [{ "name": "VOLUMES", "class_name": "VolumeObject" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["VolumeObject"] }],
+  "vars": {
+    // The Volumes this Worker serves. A Volume's object is created where its
+    // first request comes from (ADR 0003), so make the first mount from near
+    // its users, or give it a locationHint.
+    "FLAREFS_VOLUMES": [{ "id": "dev", "label": "FlareFS dev" }]
+  },
+  "observability": { "enabled": true }
+}

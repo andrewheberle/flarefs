@@ -1,0 +1,59 @@
+syntax = "proto3";
+
+// The messages a client and a Volume exchange over the Session's WebSocket
+// (ADR 0004). Each WebSocket message is one binary-encoded ClientMessage or
+// ServerMessage.
+package flarefs.v1;
+
+// Everything a client sends: one call, which the server answers with a Reply
+// carrying the same id.
+message ClientMessage {
+  // Chosen by the client and echoed in the Reply. Never 0.
+  uint64 id = 1;
+
+  oneof call {
+    Hello hello = 2;
+  }
+}
+
+// Everything the server sends.
+message ServerMessage {
+  oneof kind {
+    Reply reply = 1;
+  }
+}
+
+// The answer to one ClientMessage.
+message Reply {
+  // The ClientMessage's id, or 0 when the message couldn't be decoded.
+  uint64 id = 1;
+
+  oneof result {
+    Error error = 2;
+  }
+}
+
+// A refused call.
+message Error {
+  Code code = 1;
+  // For people and logs only; clients act on the code.
+  string detail = 2;
+}
+
+// Why a call was refused. Each refusal reason gets its own code, which the
+// client maps to an NTSTATUS or errno.
+enum Code {
+  CODE_UNSPECIFIED = 0;
+  // The message couldn't be decoded, or carried no call.
+  CODE_BAD_MESSAGE = 1;
+  // The server doesn't implement this call yet.
+  CODE_UNIMPLEMENTED = 2;
+}
+
+// The first call of a Session.
+message Hello {
+  // The protocol version the client speaks.
+  uint32 protocol_version = 1;
+  // The client's machine name, for display.
+  string machine = 2;
+}

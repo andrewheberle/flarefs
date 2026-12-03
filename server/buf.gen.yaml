@@ -1,0 +1,12 @@
+# Generates the server's TypeScript from proto/ with local plugins only, so
+# generating needs no network. Run with `npm run generate`; the output is
+# committed, and CI fails if it's stale.
+version: v2
+clean: true
+inputs:
+  - directory: ../proto
+plugins:
+  - local: protoc-gen-es
+    out: src/gen
+    opt:
+      - target=ts
