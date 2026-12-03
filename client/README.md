@@ -23,6 +23,14 @@ A file being written goes to a **Working copy** in `work/<volume-id>/` under `--
 
 On Linux, `chmod` sets or clears the Windows read-only attribute from the owner's write bit, and ignores other bits and folders. `chown` to another user, links, device nodes, FIFOs and extended attributes are refused, as Volume names follow Windows rules (ADR 0011).
 
+## Files FlareFS isn't suited for
+
+FlareFS is built for documents. Some large files that applications rewrite in place work correctly, but slowly. Each close or `fsync` **Commits** the whole file, and until #89 the client reads and hashes all of it every time, even after a small change. Use them from one machine at a time (ADR 0009):
+
+- **Disk images** (VM disks and the like): here be dragons. Every flush re-reads the whole image, which can be tens of GiB. Keep them off a **Volume**.
+- **Databases used in place**, such as SQLite, Access, or MYOB and QuickBooks company files in single-user mode: they work from one machine, and a busy one commits often.
+- **Large PST files**: they work, but each change to the PST commits all of it. Outlook's OST cache belongs on the local disk, not on a **Volume**.
+
 ## Checks
 
 Run from `client/`, as CI's `client.yml` does:
