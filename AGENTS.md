@@ -8,10 +8,10 @@ FlareFS is a multi-user, distributed file system on Cloudflare. A Go client (Win
 
 - `client/`: the Go module for the client. All packages live under `internal/`, so the module has no importable Go API. A public package becomes part of the semver promise, so add one only when asked.
 - `server/`: the TypeScript Worker and the **Volume** Durable Object, deployed with wrangler.
-- `proto/`: the API schema, generated into Go and TypeScript with buf.
+- `proto/`: the API schema, generated into Go and TypeScript with buf. Each consumer has its own `buf.gen.yaml` (`server/buf.gen.yaml`), and the generated code is committed.
 - `spikes/`: throwaway harnesses, each its own module. See **Spikes** below.
 
-`client/`, `server/` and `proto/` are planned and don't exist yet. Their planned internals are in design review §6.
+`client/` is planned and doesn't exist yet. Its planned internals, and the server's, are in design review §6.
 
 ## Checking a change
 
@@ -24,6 +24,7 @@ A change is complete when the checks for every area it touches pass:
   - `go test -race ./...`
   - `go build ./...`
 - `server/`, run from `server/`: `npm run lint`, `npm test` and `npm run build`. Use the `package.json` scripts rather than calling the tools directly.
+- `proto/`: `npm run generate` from `server/`, with its output committed, then the `server/` checks (`npm run lint` runs `buf lint`). CI also refuses breaking changes against `main`'s schema.
 - A spike: the commands in its README, which its CI workflow also runs.
 
 New behaviour needs a test. A bug fix needs a test that fails without the fix.

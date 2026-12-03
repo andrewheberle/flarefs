@@ -1,0 +1,72 @@
+name: Server
+
+# Lints, type-checks, tests and builds server/, and checks proto/: buf lint,
+# no breaking changes against main, and server/src/gen matching the schema.
+# It runs on every pull request, so server-ok can be a required check.
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions: {}
+
+jobs:
+  server:
+    name: Lint, test and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          # buf breaking compares proto/ with main's.
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: server/.node-version
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+
+      - name: Install
+        run: npm ci
+      - name: Lint and type-check
+        run: npm run lint
+      - name: Test on workerd
+        run: npm test
+      - name: Build
+        run: npm run build
+
+      - name: Generated code matches proto/
+        run: |
+          npm run generate
+          if [ -n "$(git status --porcelain -- src/gen)" ]; then
+            git status --short -- src/gen
+            echo "server/src/gen is stale: run 'npm run generate' in server/ and commit the result."
+            exit 1
+          fi
+      - name: No breaking changes to proto/
+        run: |
+          if git cat-file -e origin/main:proto/buf.yaml 2>/dev/null; then
+            npx buf breaking ../proto --against "../.git#ref=origin/main,subdir=proto"
+          else
+            echo "main has no proto/ yet, so there's nothing to compare with."
+          fi
+
+  server-ok:
+    name: server-ok
+    if: always()
+    needs:
+      - server
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Every server job passed
+        env:
+          RESULT: ${{ needs.server.result }}
+        run: test "$RESULT" = success

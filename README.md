@@ -49,6 +49,8 @@ docs/
 ├── design-review.md   design, feasibility and plan
 ├── adr/               architecture decision records
 └── agents/            configuration for AI coding agents
+proto/                 the API schema (protobuf)
+server/                the Worker and the Volume Durable Object (TypeScript)
 spikes/                finished spikes, each self-contained
 ├── s1s2-do/           S1 and S2: a Worker, a Durable Object and Go measuring tools
 └── s3-windows/        S3: a Windows client and an in-memory server
@@ -56,7 +58,7 @@ GLOSSARY.md            the project's vocabulary
 AGENTS.md              notes for AI coding agents
 ```
 
-The prototype adds `server/` (the TypeScript Worker), `client/` (the Go client) and `proto/` (the API schema), as laid out in the design review's plan.
+The Go client will live in `client/`, as laid out in the design review's plan.
 
 ## Trying the spikes
 
