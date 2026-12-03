@@ -14,6 +14,20 @@ npm run dev                # wrangler dev, with SQLite on disk under .wrangler/
 
 `.dev.vars` is git-ignored; the token must be at least 32 characters. The **Volumes** served are listed in `FLAREFS_VOLUMES` in `wrangler.jsonc`. A client opens a **Session** with a WebSocket upgrade to `/v1/volumes/<volume ID>/session`, sending `Authorization: Bearer <token>`, then exchanges binary `flarefs.v1` messages from `../proto`. File content moves as chunks over plain HTTP, with the same token: `PUT` and `GET` `/v1/volumes/<volume ID>/chunks/<sha256>`, with the hash in lowercase hex and chunks of up to 4 MiB (design review §3.2.6). Locally, chunks go to an emulated R2 bucket under `.wrangler/`.
 
+## Deploy
+
+Deploys are made by hand for now; a CI deploy on release tags is #51's. Real account config, meaning the **Volume** list, the domain and the bucket name, stays out of git in `wrangler.production.jsonc`, which is git-ignored. The token is a Worker secret. Run these from `server/`, logged in with `npx wrangler login`:
+
+1. Create the chunk bucket near the **Volumes**' users, with a location hint (`oc` for Oceania): `npx wrangler r2 bucket create <bucket> --location oc`.
+2. Copy `wrangler.production.example.jsonc` to `wrangler.production.jsonc`. Set the bucket name, the custom domain and the **Volumes**. The domain must be in a zone on the same account. It's a custom domain rather than `*.workers.dev`, which is turned off, because the Cache API does nothing there.
+3. Deploy: `npx wrangler deploy --config wrangler.production.jsonc`. Check the bindings it lists, or run it with `--dry-run` first.
+4. Set the token, at least 32 characters, from a file kept outside the repository: `openssl rand -hex 32 | tr -d '\n' > <token file>`, then `cat <token file> | npx wrangler secret put FLAREFS_TOKEN --config wrangler.production.jsonc`. Wrangler fails to read the secret from a `<` redirect, so pipe it in. Clients take the same file with `--token-file`.
+5. Make each new **Volume**'s first request from near its users. Its object is created where that request comes from (ADR 0003): a mount, or a chunk `PUT`, which records the chunk in the **Volume**'s object.
+
+A new custom domain answers within a minute or two. A machine that looked the name up before the deploy may have the miss cached for up to the zone's negative TTL (30 minutes on Cloudflare's default), and until then `curl --resolve <domain>:443:<address>` reaches it.
+
+To deploy a new version, repeat step 3, after updating `wrangler.production.jsonc` with any change to `wrangler.jsonc` besides the account config.
+
 ## Scripts
 
 | Script | What it does |
