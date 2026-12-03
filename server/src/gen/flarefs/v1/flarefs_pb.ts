@@ -14,7 +14,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file flarefs/v1/flarefs.proto.
  */
 export const file_flarefs_v1_flarefs: GenFile = /*@__PURE__*/
-  fileDesc("ChhmbGFyZWZzL3YxL2ZsYXJlZnMucHJvdG8SCmZsYXJlZnMudjEiRwoNQ2xpZW50TWVzc2FnZRIKCgJpZBgBIAEoBBIiCgVoZWxsbxgCIAEoCzIRLmZsYXJlZnMudjEuSGVsbG9IAEIGCgRjYWxsIjsKDVNlcnZlck1lc3NhZ2USIgoFcmVwbHkYASABKAsyES5mbGFyZWZzLnYxLlJlcGx5SABCBgoEa2luZCJrCgVSZXBseRIKCgJpZBgBIAEoBBIiCgVlcnJvchgCIAEoCzIRLmZsYXJlZnMudjEuRXJyb3JIABIoCgVoZWxsbxgDIAEoCzIXLmZsYXJlZnMudjEuSGVsbG9SZXN1bHRIAEIICgZyZXN1bHQiNwoFRXJyb3ISHgoEY29kZRgBIAEoDjIQLmZsYXJlZnMudjEuQ29kZRIOCgZkZXRhaWwYAiABKAkiMgoFSGVsbG8SGAoQcHJvdG9jb2xfdmVyc2lvbhgBIAEoDRIPCgdtYWNoaW5lGAIgASgJIjQKC0hlbGxvUmVzdWx0Eg8KB3Nlc3Npb24YASABKAkSFAoMdm9sdW1lX2xhYmVsGAIgASgJKrIBCgRDb2RlEhQKEENPREVfVU5TUEVDSUZJRUQQABIUChBDT0RFX0JBRF9NRVNTQUdFEAESFgoSQ09ERV9VTklNUExFTUVOVEVEEAISHQoZQ09ERV9VTlNVUFBPUlRFRF9QUk9UT0NPTBADEhMKD0NPREVfTk9fU0VTU0lPThAEEhcKE0NPREVfU0VTU0lPTl9FWElTVFMQBRIZChVDT0RFX0lOVkFMSURfQVJHVU1FTlQQBmIGcHJvdG8z");
+  fileDesc("ChhmbGFyZWZzL3YxL2ZsYXJlZnMucHJvdG8SCmZsYXJlZnMudjEi4QEKDUNsaWVudE1lc3NhZ2USCgoCaWQYASABKAQSIgoFaGVsbG8YAiABKAsyES5mbGFyZWZzLnYxLkhlbGxvSAASJAoGbG9va3VwGAMgASgLMhIuZmxhcmVmcy52MS5Mb29rdXBIABInCghyZWFkX2RpchgEIAEoCzITLmZsYXJlZnMudjEuUmVhZERpckgAEiAKBG9wZW4YBSABKAsyEC5mbGFyZWZzLnYxLk9wZW5IABInCghzZXRfaW5mbxgGIAEoCzITLmZsYXJlZnMudjEuU2V0SW5mb0gAQgYKBGNhbGwiOwoNU2VydmVyTWVzc2FnZRIiCgVyZXBseRgBIAEoCzIRLmZsYXJlZnMudjEuUmVwbHlIAEIGCgRraW5kIpUCCgVSZXBseRIKCgJpZBgBIAEoBBIiCgVlcnJvchgCIAEoCzIRLmZsYXJlZnMudjEuRXJyb3JIABIoCgVoZWxsbxgDIAEoCzIXLmZsYXJlZnMudjEuSGVsbG9SZXN1bHRIABIqCgZsb29rdXAYBCABKAsyGC5mbGFyZWZzLnYxLkxvb2t1cFJlc3VsdEgAEi0KCHJlYWRfZGlyGAUgASgLMhkuZmxhcmVmcy52MS5SZWFkRGlyUmVzdWx0SAASJgoEb3BlbhgGIAEoCzIWLmZsYXJlZnMudjEuT3BlblJlc3VsdEgAEiUKCHNldF9pbmZvGAcgASgLMhEuZmxhcmVmcy52MS5FbnRyeUgAQggKBnJlc3VsdCI3CgVFcnJvchIeCgRjb2RlGAEgASgOMhAuZmxhcmVmcy52MS5Db2RlEg4KBmRldGFpbBgCIAEoCSIyCgVIZWxsbxIYChBwcm90b2NvbF92ZXJzaW9uGAEgASgNEg8KB21hY2hpbmUYAiABKAkiNAoLSGVsbG9SZXN1bHQSDwoHc2Vzc2lvbhgBIAEoCRIUCgx2b2x1bWVfbGFiZWwYAiABKAkiwwEKBUVudHJ5EgoKAmlkGAEgASgEEg4KBnBhcmVudBgCIAEoBBIMCgRuYW1lGAMgASgJEh4KBGtpbmQYBCABKA4yEC5mbGFyZWZzLnYxLktpbmQSDAoEc2l6ZRgFIAEoBBISCgpnZW5lcmF0aW9uGAYgASgEEhIKCmF0dHJpYnV0ZXMYByABKA0SEgoKY3JlYXRlZF9ucxgIIAEoAxISCgp3cml0dGVuX25zGAkgASgDEhIKCmNoYW5nZWRfbnMYCiABKAMiFgoGTG9va3VwEgwKBHBhdGgYASADKAkiQQoMTG9va3VwUmVzdWx0EiAKBWVudHJ5GAEgASgLMhEuZmxhcmVmcy52MS5FbnRyeRIPCgdmb2xkZXJzGAIgAygEIhkKB1JlYWREaXISDgoGZm9sZGVyGAEgASgEIjMKDVJlYWREaXJSZXN1bHQSIgoHZW50cmllcxgBIAMoCzIRLmZsYXJlZnMudjEuRW50cnkidgoET3BlbhIMCgRwYXRoGAEgAygJEiwKC2Rpc3Bvc2l0aW9uGAIgASgOMhcuZmxhcmVmcy52MS5EaXNwb3NpdGlvbhIeCgR3YW50GAMgASgOMhAuZmxhcmVmcy52MS5XYW50EhIKCmF0dHJpYnV0ZXMYBCABKA0iPwoKT3BlblJlc3VsdBIgCgVlbnRyeRgBIAEoCzIRLmZsYXJlZnMudjEuRW50cnkSDwoHY3JlYXRlZBgCIAEoCCK1AQoHU2V0SW5mbxIKCgJpZBgBIAEoBBIXCgphdHRyaWJ1dGVzGAIgASgNSACIAQESFwoKY3JlYXRlZF9ucxgDIAEoA0gBiAEBEhcKCndyaXR0ZW5fbnMYBCABKANIAogBARIXCgpjaGFuZ2VkX25zGAUgASgDSAOIAQFCDQoLX2F0dHJpYnV0ZXNCDQoLX2NyZWF0ZWRfbnNCDQoLX3dyaXR0ZW5fbnNCDQoLX2NoYW5nZWRfbnMqtAIKBENvZGUSFAoQQ09ERV9VTlNQRUNJRklFRBAAEhQKEENPREVfQkFEX01FU1NBR0UQARIWChJDT0RFX1VOSU1QTEVNRU5URUQQAhIdChlDT0RFX1VOU1VQUE9SVEVEX1BST1RPQ09MEAMSEwoPQ09ERV9OT19TRVNTSU9OEAQSFwoTQ09ERV9TRVNTSU9OX0VYSVNUUxAFEhkKFUNPREVfSU5WQUxJRF9BUkdVTUVOVBAGEhUKEUNPREVfSU5WQUxJRF9OQU1FEAcSEgoOQ09ERV9OT1RfRk9VTkQQCBIXChNDT0RFX1BBVEhfTk9UX0ZPVU5EEAkSDwoLQ09ERV9FWElTVFMQChIUChBDT0RFX0lTX0FfRk9MREVSEAsSFQoRQ09ERV9OT1RfQV9GT0xERVIQDCo8CgRLaW5kEhQKEEtJTkRfVU5TUEVDSUZJRUQQABINCglLSU5EX0ZJTEUQARIPCgtLSU5EX0ZPTERFUhACKsUBCgtEaXNwb3NpdGlvbhIbChdESVNQT1NJVElPTl9VTlNQRUNJRklFRBAAEhkKFURJU1BPU0lUSU9OX1NVUEVSU0VERRABEhQKEERJU1BPU0lUSU9OX09QRU4QAhIWChJESVNQT1NJVElPTl9DUkVBVEUQAxIXChNESVNQT1NJVElPTl9PUEVOX0lGEAQSGQoVRElTUE9TSVRJT05fT1ZFUldSSVRFEAUSHAoYRElTUE9TSVRJT05fT1ZFUldSSVRFX0lGEAYqPAoEV2FudBIUChBXQU5UX1VOU1BFQ0lGSUVEEAASDQoJV0FOVF9GSUxFEAESDwoLV0FOVF9GT0xERVIQAmIGcHJvdG8z");
 
 /**
  * Everything a client sends: one call, which the server answers with a Reply
@@ -39,6 +39,30 @@ export type ClientMessage = Message<"flarefs.v1.ClientMessage"> & {
      */
     value: Hello;
     case: "hello";
+  } | {
+    /**
+     * @generated from field: flarefs.v1.Lookup lookup = 3;
+     */
+    value: Lookup;
+    case: "lookup";
+  } | {
+    /**
+     * @generated from field: flarefs.v1.ReadDir read_dir = 4;
+     */
+    value: ReadDir;
+    case: "readDir";
+  } | {
+    /**
+     * @generated from field: flarefs.v1.Open open = 5;
+     */
+    value: Open;
+    case: "open";
+  } | {
+    /**
+     * @generated from field: flarefs.v1.SetInfo set_info = 6;
+     */
+    value: SetInfo;
+    case: "setInfo";
   } | { case: undefined; value?: undefined };
 };
 
@@ -102,6 +126,30 @@ export type Reply = Message<"flarefs.v1.Reply"> & {
      */
     value: HelloResult;
     case: "hello";
+  } | {
+    /**
+     * @generated from field: flarefs.v1.LookupResult lookup = 4;
+     */
+    value: LookupResult;
+    case: "lookup";
+  } | {
+    /**
+     * @generated from field: flarefs.v1.ReadDirResult read_dir = 5;
+     */
+    value: ReadDirResult;
+    case: "readDir";
+  } | {
+    /**
+     * @generated from field: flarefs.v1.OpenResult open = 6;
+     */
+    value: OpenResult;
+    case: "open";
+  } | {
+    /**
+     * @generated from field: flarefs.v1.Entry set_info = 7;
+     */
+    value: Entry;
+    case: "setInfo";
   } | { case: undefined; value?: undefined };
 };
 
@@ -195,6 +243,279 @@ export const HelloResultSchema: GenMessage<HelloResult> = /*@__PURE__*/
   messageDesc(file_flarefs_v1_flarefs, 5);
 
 /**
+ * A file or folder, as Lookup, ReadDir and Open return it.
+ *
+ * @generated from message flarefs.v1.Entry
+ */
+export type Entry = Message<"flarefs.v1.Entry"> & {
+  /**
+   * Stable for the file's life, and never reused (ADR 0002). The root is 1.
+   *
+   * @generated from field: uint64 id = 1;
+   */
+  id: bigint;
+
+  /**
+   * The folder holding it; 0 for the root.
+   *
+   * @generated from field: uint64 parent = 2;
+   */
+  parent: bigint;
+
+  /**
+   * As typed when it was created or last renamed; empty for the root.
+   *
+   * @generated from field: string name = 3;
+   */
+  name: string;
+
+  /**
+   * @generated from field: flarefs.v1.Kind kind = 4;
+   */
+  kind: Kind;
+
+  /**
+   * In bytes; 0 for folders.
+   *
+   * @generated from field: uint64 size = 5;
+   */
+  size: bigint;
+
+  /**
+   * Bumped by each Commit of the file's content.
+   *
+   * @generated from field: uint64 generation = 6;
+   */
+  generation: bigint;
+
+  /**
+   * Windows attributes (FILE_ATTRIBUTE_*), without FILE_ATTRIBUTE_DIRECTORY,
+   * which kind gives.
+   *
+   * @generated from field: uint32 attributes = 7;
+   */
+  attributes: number;
+
+  /**
+   * Nanoseconds since the Unix epoch.
+   *
+   * @generated from field: int64 created_ns = 8;
+   */
+  createdNs: bigint;
+
+  /**
+   * @generated from field: int64 written_ns = 9;
+   */
+  writtenNs: bigint;
+
+  /**
+   * @generated from field: int64 changed_ns = 10;
+   */
+  changedNs: bigint;
+};
+
+/**
+ * Describes the message flarefs.v1.Entry.
+ * Use `create(EntrySchema)` to create a new message.
+ */
+export const EntrySchema: GenMessage<Entry> = /*@__PURE__*/
+  messageDesc(file_flarefs_v1_flarefs, 6);
+
+/**
+ * Resolves a path from the Volume's root. The names are compared as ADR 0011
+ * says, so the case of the path needn't match.
+ *
+ * @generated from message flarefs.v1.Lookup
+ */
+export type Lookup = Message<"flarefs.v1.Lookup"> & {
+  /**
+   * One name per level below the root; empty for the root itself.
+   *
+   * @generated from field: repeated string path = 1;
+   */
+  path: string[];
+};
+
+/**
+ * Describes the message flarefs.v1.Lookup.
+ * Use `create(LookupSchema)` to create a new message.
+ */
+export const LookupSchema: GenMessage<Lookup> = /*@__PURE__*/
+  messageDesc(file_flarefs_v1_flarefs, 7);
+
+/**
+ * @generated from message flarefs.v1.LookupResult
+ */
+export type LookupResult = Message<"flarefs.v1.LookupResult"> & {
+  /**
+   * @generated from field: flarefs.v1.Entry entry = 1;
+   */
+  entry?: Entry | undefined;
+
+  /**
+   * The IDs of the folders on the path, starting with the root, so a client
+   * can cache each level.
+   *
+   * @generated from field: repeated uint64 folders = 2;
+   */
+  folders: bigint[];
+};
+
+/**
+ * Describes the message flarefs.v1.LookupResult.
+ * Use `create(LookupResultSchema)` to create a new message.
+ */
+export const LookupResultSchema: GenMessage<LookupResult> = /*@__PURE__*/
+  messageDesc(file_flarefs_v1_flarefs, 8);
+
+/**
+ * Lists a folder.
+ *
+ * @generated from message flarefs.v1.ReadDir
+ */
+export type ReadDir = Message<"flarefs.v1.ReadDir"> & {
+  /**
+   * @generated from field: uint64 folder = 1;
+   */
+  folder: bigint;
+};
+
+/**
+ * Describes the message flarefs.v1.ReadDir.
+ * Use `create(ReadDirSchema)` to create a new message.
+ */
+export const ReadDirSchema: GenMessage<ReadDir> = /*@__PURE__*/
+  messageDesc(file_flarefs_v1_flarefs, 9);
+
+/**
+ * @generated from message flarefs.v1.ReadDirResult
+ */
+export type ReadDirResult = Message<"flarefs.v1.ReadDirResult"> & {
+  /**
+   * Ordered by name, compared as ADR 0011 says.
+   *
+   * @generated from field: repeated flarefs.v1.Entry entries = 1;
+   */
+  entries: Entry[];
+};
+
+/**
+ * Describes the message flarefs.v1.ReadDirResult.
+ * Use `create(ReadDirResultSchema)` to create a new message.
+ */
+export const ReadDirResultSchema: GenMessage<ReadDirResult> = /*@__PURE__*/
+  messageDesc(file_flarefs_v1_flarefs, 10);
+
+/**
+ * Opens or creates a file or folder by path, in one transaction (ADR 0010).
+ *
+ * @generated from message flarefs.v1.Open
+ */
+export type Open = Message<"flarefs.v1.Open"> & {
+  /**
+   * As in Lookup. The root can be opened, but not created or overwritten.
+   *
+   * @generated from field: repeated string path = 1;
+   */
+  path: string[];
+
+  /**
+   * @generated from field: flarefs.v1.Disposition disposition = 2;
+   */
+  disposition: Disposition;
+
+  /**
+   * What the caller needs it to be.
+   *
+   * @generated from field: flarefs.v1.Want want = 3;
+   */
+  want: Want;
+
+  /**
+   * For a create, overwrite or supersede: the new Windows attributes. Only
+   * read-only, hidden, system, archive, temporary and not-content-indexed are
+   * kept.
+   *
+   * @generated from field: uint32 attributes = 4;
+   */
+  attributes: number;
+};
+
+/**
+ * Describes the message flarefs.v1.Open.
+ * Use `create(OpenSchema)` to create a new message.
+ */
+export const OpenSchema: GenMessage<Open> = /*@__PURE__*/
+  messageDesc(file_flarefs_v1_flarefs, 11);
+
+/**
+ * @generated from message flarefs.v1.OpenResult
+ */
+export type OpenResult = Message<"flarefs.v1.OpenResult"> & {
+  /**
+   * @generated from field: flarefs.v1.Entry entry = 1;
+   */
+  entry?: Entry | undefined;
+
+  /**
+   * Whether Open created the entry.
+   *
+   * @generated from field: bool created = 2;
+   */
+  created: boolean;
+};
+
+/**
+ * Describes the message flarefs.v1.OpenResult.
+ * Use `create(OpenResultSchema)` to create a new message.
+ */
+export const OpenResultSchema: GenMessage<OpenResult> = /*@__PURE__*/
+  messageDesc(file_flarefs_v1_flarefs, 12);
+
+/**
+ * Changes a file's or folder's attributes or times. Unset fields don't change.
+ *
+ * @generated from message flarefs.v1.SetInfo
+ */
+export type SetInfo = Message<"flarefs.v1.SetInfo"> & {
+  /**
+   * @generated from field: uint64 id = 1;
+   */
+  id: bigint;
+
+  /**
+   * As Open's attributes.
+   *
+   * @generated from field: optional uint32 attributes = 2;
+   */
+  attributes?: number | undefined;
+
+  /**
+   * @generated from field: optional int64 created_ns = 3;
+   */
+  createdNs?: bigint | undefined;
+
+  /**
+   * @generated from field: optional int64 written_ns = 4;
+   */
+  writtenNs?: bigint | undefined;
+
+  /**
+   * Set to now unless given.
+   *
+   * @generated from field: optional int64 changed_ns = 5;
+   */
+  changedNs?: bigint | undefined;
+};
+
+/**
+ * Describes the message flarefs.v1.SetInfo.
+ * Use `create(SetInfoSchema)` to create a new message.
+ */
+export const SetInfoSchema: GenMessage<SetInfo> = /*@__PURE__*/
+  messageDesc(file_flarefs_v1_flarefs, 13);
+
+/**
  * Why a call was refused. Each refusal reason gets its own code, which the
  * client maps to an NTSTATUS or errno.
  *
@@ -247,6 +568,48 @@ export enum Code {
    * @generated from enum value: CODE_INVALID_ARGUMENT = 6;
    */
   INVALID_ARGUMENT = 6,
+
+  /**
+   * A name Windows can't use (ADR 0011).
+   *
+   * @generated from enum value: CODE_INVALID_NAME = 7;
+   */
+  INVALID_NAME = 7,
+
+  /**
+   * The last name of a path doesn't exist, or no file or folder has the ID.
+   *
+   * @generated from enum value: CODE_NOT_FOUND = 8;
+   */
+  NOT_FOUND = 8,
+
+  /**
+   * A folder on the path doesn't exist, or is a file.
+   *
+   * @generated from enum value: CODE_PATH_NOT_FOUND = 9;
+   */
+  PATH_NOT_FOUND = 9,
+
+  /**
+   * Open asked to create a name that already exists.
+   *
+   * @generated from enum value: CODE_EXISTS = 10;
+   */
+  EXISTS = 10,
+
+  /**
+   * The call needs a file, and found a folder.
+   *
+   * @generated from enum value: CODE_IS_A_FOLDER = 11;
+   */
+  IS_A_FOLDER = 11,
+
+  /**
+   * The call needs a folder, and found a file.
+   *
+   * @generated from enum value: CODE_NOT_A_FOLDER = 12;
+   */
+  NOT_A_FOLDER = 12,
 }
 
 /**
@@ -254,4 +617,122 @@ export enum Code {
  */
 export const CodeSchema: GenEnum<Code> = /*@__PURE__*/
   enumDesc(file_flarefs_v1_flarefs, 0);
+
+/**
+ * Whether an entry is a file or a folder.
+ *
+ * @generated from enum flarefs.v1.Kind
+ */
+export enum Kind {
+  /**
+   * @generated from enum value: KIND_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * @generated from enum value: KIND_FILE = 1;
+   */
+  FILE = 1,
+
+  /**
+   * @generated from enum value: KIND_FOLDER = 2;
+   */
+  FOLDER = 2,
+}
+
+/**
+ * Describes the enum flarefs.v1.Kind.
+ */
+export const KindSchema: GenEnum<Kind> = /*@__PURE__*/
+  enumDesc(file_flarefs_v1_flarefs, 1);
+
+/**
+ * What Open does when the name does or doesn't exist, as Windows defines it.
+ *
+ * @generated from enum flarefs.v1.Disposition
+ */
+export enum Disposition {
+  /**
+   * @generated from enum value: DISPOSITION_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * Exists: replace it. Missing: create it.
+   *
+   * @generated from enum value: DISPOSITION_SUPERSEDE = 1;
+   */
+  SUPERSEDE = 1,
+
+  /**
+   * Exists: open it. Missing: refuse.
+   *
+   * @generated from enum value: DISPOSITION_OPEN = 2;
+   */
+  OPEN = 2,
+
+  /**
+   * Exists: refuse. Missing: create it.
+   *
+   * @generated from enum value: DISPOSITION_CREATE = 3;
+   */
+  CREATE = 3,
+
+  /**
+   * Exists: open it. Missing: create it.
+   *
+   * @generated from enum value: DISPOSITION_OPEN_IF = 4;
+   */
+  OPEN_IF = 4,
+
+  /**
+   * Exists: overwrite it. Missing: refuse.
+   *
+   * @generated from enum value: DISPOSITION_OVERWRITE = 5;
+   */
+  OVERWRITE = 5,
+
+  /**
+   * Exists: overwrite it. Missing: create it.
+   *
+   * @generated from enum value: DISPOSITION_OVERWRITE_IF = 6;
+   */
+  OVERWRITE_IF = 6,
+}
+
+/**
+ * Describes the enum flarefs.v1.Disposition.
+ */
+export const DispositionSchema: GenEnum<Disposition> = /*@__PURE__*/
+  enumDesc(file_flarefs_v1_flarefs, 2);
+
+/**
+ * What Open's caller needs the entry to be.
+ *
+ * @generated from enum flarefs.v1.Want
+ */
+export enum Want {
+  /**
+   * Opens either; creates a file.
+   *
+   * @generated from enum value: WANT_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * @generated from enum value: WANT_FILE = 1;
+   */
+  FILE = 1,
+
+  /**
+   * @generated from enum value: WANT_FOLDER = 2;
+   */
+  FOLDER = 2,
+}
+
+/**
+ * Describes the enum flarefs.v1.Want.
+ */
+export const WantSchema: GenEnum<Want> = /*@__PURE__*/
+  enumDesc(file_flarefs_v1_flarefs, 3);
 
