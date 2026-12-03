@@ -13,6 +13,7 @@ import {
   type Reply,
 } from "../gen/flarefs/v1/flarefs_pb";
 import { changesSince, lastSeq } from "./changes";
+import { recordChunk } from "./chunks";
 import { MIGRATIONS, migrate } from "./schema";
 import { closeSession, closeSessionsExcept, isValidMachine, openSession } from "./sessions";
 import { Refusal } from "./refusal";
@@ -103,6 +104,14 @@ export class VolumeObject extends DurableObject<Env> {
       ),
     );
     this.push(since, readAttachment(ws)?.session ?? null);
+  }
+
+  /**
+   * Records that R2 has the chunk `hash` (lowercase hex), `length` bytes long
+   * (ADR 0013). Called over RPC by the Worker once R2 has the chunk's object.
+   */
+  recordChunk(hash: string, length: number): void {
+    recordChunk(this.ctx.storage.sql, hash, length, nowNs());
   }
 
   /** Ends the WebSocket's Session, if it had one. */

@@ -77,6 +77,17 @@ export const MIGRATIONS: readonly Migration[] = [
   (sql: SqlStorage): void => {
     sql.exec("ALTER TABLE inodes ADD COLUMN delete_pending INTEGER NOT NULL DEFAULT 0");
   },
+
+  // 5: Chunks (design review §4.2): a row for each distinct chunk in R2, and
+  // only once it's there (ADR 0013). `first_seen` is nanoseconds since the
+  // Unix epoch, for garbage collection's grace period.
+  (sql: SqlStorage): void => {
+    sql.exec(`CREATE TABLE chunks (
+      hash       BLOB    PRIMARY KEY,
+      len        INTEGER NOT NULL,
+      first_seen INTEGER NOT NULL
+    ) WITHOUT ROWID`);
+  },
 ];
 
 /**

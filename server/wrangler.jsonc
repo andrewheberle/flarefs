@@ -12,6 +12,10 @@
     "bindings": [{ "name": "VOLUMES", "class_name": "VolumeObject" }]
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["VolumeObject"] }],
+  // Chunks, for every Volume, keyed vol/<volume ID>/c/<sha256> (design review
+  // §3.2.6). Locally and in tests this is an emulated bucket; a deploy names
+  // its own bucket in its untracked config.
+  "r2_buckets": [{ "binding": "CHUNKS", "bucket_name": "flarefs-chunks-dev" }],
   "vars": {
     // The Volumes this Worker serves. A Volume's object is created where its
     // first request comes from (ADR 0003), so make the first mount from near

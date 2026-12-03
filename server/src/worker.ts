@@ -1,16 +1,28 @@
 import { authenticate } from "./auth";
+import { serveChunk } from "./chunks";
 import { ConfigError, parseToken, parseVolumes, type VolumeConfig } from "./config";
 
-import { PRINCIPAL_HEADER, VOLUME_LABEL_HEADER } from "./volume/object";
+import { PRINCIPAL_HEADER, VOLUME_LABEL_HEADER, type VolumeObject } from "./volume/object";
 
 export { VolumeObject } from "./volume/object";
 
 /** A Session's WebSocket: `/v1/volumes/<volume ID>/session`. */
 const SESSION_PATH = /^\/v1\/volumes\/([^/]+)\/session$/;
 
+/** A chunk: `/v1/volumes/<volume ID>/chunks/<sha256>` (design review §3.2.6). */
+const CHUNK_PATH = /^\/v1\/volumes\/([^/]+)\/chunks\/([^/]+)$/;
+
+/** What a request's path asks for. */
+type Route =
+  | { readonly kind: "session"; readonly volume: string }
+  | { readonly kind: "chunk"; readonly volume: string; readonly hash: string };
+
 export default {
-  /** Authenticates each request, then hands a Session's WebSocket to its Volume's object. */
-  async fetch(request, env): Promise<Response> {
+  /**
+   * Authenticates each request, then hands a Session's WebSocket to its
+   * Volume's object, or serves a chunk.
+   */
+  async fetch(request, env, ctx): Promise<Response> {
     const config = loadConfig(env);
     if (config === null) {
       return new Response("Server misconfigured", { status: 500 });
@@ -27,29 +39,68 @@ export default {
       });
     }
 
-    const match = SESSION_PATH.exec(new URL(request.url).pathname);
-    const volume = volumes.find((v) => v.id === match?.[1]);
-    if (volume === undefined) {
+    const route = routeOf(new URL(request.url).pathname);
+    const volume = volumes.find((v) => v.id === route?.volume);
+    if (route === null || volume === undefined) {
       return new Response("Not found", { status: 404 });
     }
-    if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
-      return new Response("Expected a WebSocket upgrade", { status: 426 });
+    switch (route.kind) {
+      case "session": {
+        if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+          return new Response("Expected a WebSocket upgrade", { status: 426 });
+        }
+        // Tell the object who connected, overwriting anything the client
+        // sent under the same names.
+        const headers = new Headers(request.headers);
+        headers.set(PRINCIPAL_HEADER, principal.name);
+        headers.set(VOLUME_LABEL_HEADER, volume.label);
+        return volumeObject(env, volume).fetch(new Request(request, { headers }));
+      }
+      case "chunk":
+        return serveChunk(
+          request,
+          {
+            bucket: env.CHUNKS,
+            cache: caches.default,
+            record: (hash, length) => volumeObject(env, volume).recordChunk(hash, length),
+            waitUntil: (promise) => {
+              ctx.waitUntil(promise);
+            },
+          },
+          volume.id,
+          route.hash,
+        );
+      default: {
+        const unhandled: never = route;
+        throw new Error(`unhandled route ${JSON.stringify(unhandled)}`);
+      }
     }
-    // Unknown IDs were refused above, so a typo can't create an object in the
-    // wrong place (ADR 0003).
-    const id = env.VOLUMES.idFromName(volume.id);
-    const stub =
-      volume.locationHint === undefined
-        ? env.VOLUMES.get(id)
-        : env.VOLUMES.get(id, { locationHint: volume.locationHint });
-    // Tell the object who connected, overwriting anything the client sent
-    // under the same names.
-    const headers = new Headers(request.headers);
-    headers.set(PRINCIPAL_HEADER, principal.name);
-    headers.set(VOLUME_LABEL_HEADER, volume.label);
-    return stub.fetch(new Request(request, { headers }));
   },
 } satisfies ExportedHandler<Env>;
+
+/** Works out what `pathname` asks for, or `null` if it's nothing the Worker serves. */
+function routeOf(pathname: string): Route | null {
+  const session = SESSION_PATH.exec(pathname);
+  if (session?.[1] !== undefined) {
+    return { kind: "session", volume: session[1] };
+  }
+  const chunk = CHUNK_PATH.exec(pathname);
+  if (chunk?.[1] !== undefined && chunk[2] !== undefined) {
+    return { kind: "chunk", volume: chunk[1], hash: chunk[2] };
+  }
+  return null;
+}
+
+/**
+ * The stub of `volume`'s object. Only configured Volumes reach here, so a
+ * typo can't create an object in the wrong place (ADR 0003).
+ */
+function volumeObject(env: Env, volume: VolumeConfig): DurableObjectStub<VolumeObject> {
+  const id = env.VOLUMES.idFromName(volume.id);
+  return volume.locationHint === undefined
+    ? env.VOLUMES.get(id)
+    : env.VOLUMES.get(id, { locationHint: volume.locationHint });
+}
 
 /** Reads the Worker's settings, logging and returning `null` if they're invalid. */
 function loadConfig(env: Env): { token: string; volumes: readonly VolumeConfig[] } | null {
