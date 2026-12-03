@@ -4,6 +4,8 @@ Throwaway spike for [#10](https://github.com/andrewheberle/flarefs/issues/10). N
 
 **Status:** tickets [#13](https://github.com/andrewheberle/flarefs/issues/13) and [#14](https://github.com/andrewheberle/flarefs/issues/14): Share modes, and Windows' rename and delete rules, enforced across Sessions. Trace marks and a per-action summary for the measurements: [#15](https://github.com/andrewheberle/flarefs/issues/15). Office scenarios on two machines, [#16](https://github.com/andrewheberle/flarefs/issues/16), follow the runbook in [OFFICE-SCENARIOS.md](OFFICE-SCENARIOS.md).
 
+**Finished, December 2026:** all three questions pass. The write-up is in [FINDINGS.md](FINDINGS.md), and the traces, their summaries and the Office scenarios' server log are in `results/`.
+
 ## Parts
 
 | Command | Runs on | What it does |

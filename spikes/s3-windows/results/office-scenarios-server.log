@@ -1,0 +1,61 @@
+2026/12/03 11:52:36 preloaded 52 files and 2 folders from volume
+2026/12/03 11:52:36 serving Volume "FlareFS" on :8081
+2026/12/03 11:52:40 session "WIN-8ETSG6CMD0O-X" registered
+2026/12/03 12:12:53 session "DESKTOP-H9GR271-X" registered
+2026/12/03 12:12:53 session "DESKTOP-H9GR271-X" dropped with 0 handles
+2026/12/03 12:14:33 session "DESKTOP-H9GR271-X" registered
+2026/12/03 12:16:01 commit id=56 "~$set register 2026 17.docx" 162 bytes session="DESKTOP-H9GR271-X"
+2026/12/03 12:16:31 REFUSED (sharing violation): open of \Explorer test\Asset register 2026 17.docx by session "WIN-8ETSG6CMD0O-X" (access RW-, share R--) conflicts with handle 3 of session "DESKTOP-H9GR271-X" (access RW-, share R--)
+2026/12/03 12:16:31 REFUSED (sharing violation): open of \Explorer test\Asset register 2026 17.docx by session "WIN-8ETSG6CMD0O-X" (access R--, share R-D) conflicts with handle 3 of session "DESKTOP-H9GR271-X" (access RW-, share R--)
+2026/12/03 12:16:44 REFUSED (sharing violation): open of \Explorer test\Asset register 2026 17.docx by session "WIN-8ETSG6CMD0O-X" (access RW-, share R--) conflicts with handle 3 of session "DESKTOP-H9GR271-X" (access RW-, share R--)
+2026/12/03 12:16:44 REFUSED (sharing violation): open of \Explorer test\Asset register 2026 17.docx by session "WIN-8ETSG6CMD0O-X" (access R--, share R-D) conflicts with handle 3 of session "DESKTOP-H9GR271-X" (access RW-, share R--)
+2026/12/03 12:17:04 REFUSED (sharing violation): open of \Explorer test\Asset register 2026 17.docx by session "WIN-8ETSG6CMD0O-X" (access RW-, share R--) conflicts with handle 3 of session "DESKTOP-H9GR271-X" (access RW-, share R--)
+2026/12/03 12:17:19 REFUSED (sharing violation): open of \Explorer test\Asset register 2026 17.docx by session "WIN-8ETSG6CMD0O-X" (access RW-, share R--) conflicts with handle 3 of session "DESKTOP-H9GR271-X" (access RW-, share R--)
+2026/12/03 12:17:34 REFUSED (sharing violation): open of \Explorer test\Asset register 2026 17.docx by session "WIN-8ETSG6CMD0O-X" (access RW-, share R--) conflicts with handle 3 of session "DESKTOP-H9GR271-X" (access RW-, share R--)
+2026/12/03 12:17:49 REFUSED (sharing violation): open of \Explorer test\Asset register 2026 17.docx by session "WIN-8ETSG6CMD0O-X" (access RW-, share R--) conflicts with handle 3 of session "DESKTOP-H9GR271-X" (access RW-, share R--)
+2026/12/03 12:18:04 REFUSED (sharing violation): open of \Explorer test\Asset register 2026 17.docx by session "WIN-8ETSG6CMD0O-X" (access RW-, share R--) conflicts with handle 3 of session "DESKTOP-H9GR271-X" (access RW-, share R--)
+2026/12/03 12:18:19 REFUSED (sharing violation): open of \Explorer test\Asset register 2026 17.docx by session "WIN-8ETSG6CMD0O-X" (access RW-, share R--) conflicts with handle 3 of session "DESKTOP-H9GR271-X" (access RW-, share R--)
+2026/12/03 12:18:34 REFUSED (sharing violation): open of \Explorer test\Asset register 2026 17.docx by session "WIN-8ETSG6CMD0O-X" (access RW-, share R--) conflicts with handle 3 of session "DESKTOP-H9GR271-X" (access RW-, share R--)
+2026/12/03 12:18:47 commit id=57 "28DB9E57.tmp" 12128 bytes session="DESKTOP-H9GR271-X"
+2026/12/03 12:18:49 REFUSED (sharing violation): open of \Explorer test\Asset register 2026 17.docx by session "WIN-8ETSG6CMD0O-X" (access RW-, share R--) conflicts with handle 19 of session "DESKTOP-H9GR271-X" (access RW-, share R--)
+2026/12/03 12:18:54 commit id=58 "5A04317D.tmp" 12175 bytes session="DESKTOP-H9GR271-X"
+2026/12/03 12:19:00 commit id=59 "FCFEFD93.tmp" 12222 bytes session="DESKTOP-H9GR271-X"
+2026/12/03 12:19:17 commit id=60 "~$set register 2026 17.docx" 162 bytes session="WIN-8ETSG6CMD0O-X"
+2026/12/03 12:19:52 commit id=61 "3A81A961.tmp" 12283 bytes session="WIN-8ETSG6CMD0O-X"
+2026/12/03 12:21:32 REFUSED (sharing violation): open of \Explorer test\Asset register 2026 17.docx by session "DESKTOP-H9GR271-X" (access --D, share RWD) conflicts with handle 53 of session "WIN-8ETSG6CMD0O-X" (access RW-, share R--)
+2026/12/03 12:21:33 REFUSED (sharing violation): open of \Explorer test\Asset register 2026 17.docx by session "DESKTOP-H9GR271-X" (access --D, share --D) conflicts with handle 53 of session "WIN-8ETSG6CMD0O-X" (access RW-, share R--)
+2026/12/03 12:21:33 REFUSED (sharing violation): open of \Explorer test\Asset register 2026 17.docx by session "DESKTOP-H9GR271-X" (access --D, share RWD) conflicts with handle 53 of session "WIN-8ETSG6CMD0O-X" (access RW-, share R--)
+2026/12/03 12:21:33 REFUSED (sharing violation): open of \Explorer test\Asset register 2026 17.docx by session "DESKTOP-H9GR271-X" (access --D, share RWD) conflicts with handle 53 of session "WIN-8ETSG6CMD0O-X" (access RW-, share R--)
+2026/12/03 12:21:33 REFUSED (sharing violation): open of \Explorer test\Asset register 2026 17.docx by session "DESKTOP-H9GR271-X" (access --D, share --D) conflicts with handle 53 of session "WIN-8ETSG6CMD0O-X" (access RW-, share R--)
+2026/12/03 12:21:33 REFUSED (sharing violation): open of \Explorer test\Asset register 2026 17.docx by session "DESKTOP-H9GR271-X" (access --D, share RWD) conflicts with handle 53 of session "WIN-8ETSG6CMD0O-X" (access RW-, share R--)
+2026/12/03 12:21:33 REFUSED (sharing violation): open of \Explorer test\Asset register 2026 17.docx by session "DESKTOP-H9GR271-X" (access --D, share RWD) conflicts with handle 53 of session "WIN-8ETSG6CMD0O-X" (access RW-, share R--)
+2026/12/03 12:21:33 REFUSED (sharing violation): open of \Explorer test\Asset register 2026 17.docx by session "DESKTOP-H9GR271-X" (access RW-, share ---) conflicts with handle 53 of session "WIN-8ETSG6CMD0O-X" (access RW-, share R--)
+2026/12/03 12:21:40 REFUSED (access denied): rename of folder \Explorer test by session "DESKTOP-H9GR271-X": \Explorer test\Asset register 2026 17.docx is open by handle 53 of session "WIN-8ETSG6CMD0O-X" (access RW-, share R--)
+2026/12/03 12:21:41 REFUSED (access denied): rename of folder \Explorer test by session "DESKTOP-H9GR271-X": \Explorer test\Asset register 2026 17.docx is open by handle 53 of session "WIN-8ETSG6CMD0O-X" (access RW-, share R--)
+2026/12/03 12:21:41 REFUSED (access denied): rename of folder \Explorer test by session "DESKTOP-H9GR271-X": \Explorer test\Asset register 2026 17.docx is open by handle 53 of session "WIN-8ETSG6CMD0O-X" (access RW-, share R--)
+2026/12/03 12:21:42 REFUSED (access denied): rename of folder \Explorer test by session "DESKTOP-H9GR271-X": \Explorer test\Asset register 2026 17.docx is open by handle 53 of session "WIN-8ETSG6CMD0O-X" (access RW-, share R--)
+2026/12/03 12:21:57 commit id=62 "~$Asset register draft 34.xlsx" 165 bytes session="DESKTOP-H9GR271-X"
+2026/12/03 12:22:03 commit id=63 "FC0DB126.tmp" 9961 bytes session="DESKTOP-H9GR271-X"
+2026/12/03 12:22:05 commit id=64 "D20B59D5.tmp" 9973 bytes session="DESKTOP-H9GR271-X"
+2026/12/03 12:22:19 REFUSED (sharing violation): open of \Explorer test\Asset register draft 34.xlsx by session "WIN-8ETSG6CMD0O-X" (access RW-, share R--) conflicts with handle 90 of session "DESKTOP-H9GR271-X" (access RW-, share R--)
+2026/12/03 12:22:19 REFUSED (sharing violation): open of \Explorer test\Asset register draft 34.xlsx by session "WIN-8ETSG6CMD0O-X" (access R--, share R-D) conflicts with handle 90 of session "DESKTOP-H9GR271-X" (access RW-, share R--)
+2026/12/03 12:22:20 REFUSED (sharing violation): open of \Explorer test\~$Asset register draft 34.xlsx by session "WIN-8ETSG6CMD0O-X" (access RW-, share R--) conflicts with handle 74 of session "DESKTOP-H9GR271-X" (access RWD, share R--)
+2026/12/03 12:22:20 REFUSED (sharing violation): open of \Explorer test\~$Asset register draft 34.xlsx by session "WIN-8ETSG6CMD0O-X" (access RW-, share ---) conflicts with handle 74 of session "DESKTOP-H9GR271-X" (access RWD, share R--)
+2026/12/03 12:22:35 commit id=65 "22C5DB0.tmp" 9984 bytes session="DESKTOP-H9GR271-X"
+2026/12/03 12:22:44 commit id=66 "~$Asset register draft 34.xlsx" 165 bytes session="WIN-8ETSG6CMD0O-X"
+2026/12/03 12:22:51 commit id=67 "AEE47818.tmp" 9990 bytes session="WIN-8ETSG6CMD0O-X"
+2026/12/03 12:23:33 commit id=69 "~$Test.pptx" 165 bytes session="WIN-8ETSG6CMD0O-X"
+2026/12/03 12:23:33 commit id=71 "BA8AA1A3.tmp" 32581 bytes session="WIN-8ETSG6CMD0O-X"
+2026/12/03 12:24:31 REFUSED (sharing violation): open of \Explorer test\~$Test.pptx by session "DESKTOP-H9GR271-X" (access RW-, share R--) conflicts with handle 120 of session "WIN-8ETSG6CMD0O-X" (access RWD, share R--)
+2026/12/03 12:24:32 REFUSED (sharing violation): open of \Explorer test\Test.pptx by session "DESKTOP-H9GR271-X" (access RW-, share R--) conflicts with handle 129 of session "WIN-8ETSG6CMD0O-X" (access RW-, share R--)
+2026/12/03 12:24:32 REFUSED (sharing violation): open of \Explorer test\Test.pptx by session "DESKTOP-H9GR271-X" (access R--, share R-D) conflicts with handle 129 of session "WIN-8ETSG6CMD0O-X" (access RW-, share R--)
+2026/12/03 12:24:39 REFUSED (sharing violation): open of \Explorer test\Test.pptx by session "DESKTOP-H9GR271-X" (access R--, share R-D) conflicts with handle 129 of session "WIN-8ETSG6CMD0O-X" (access RW-, share R--)
+2026/12/03 12:25:24 commit id=72 "98CD3496.tmp" 32719 bytes session="WIN-8ETSG6CMD0O-X"
+2026/12/03 12:25:30 commit id=73 "93953A05.tmp" 32718 bytes session="WIN-8ETSG6CMD0O-X"
+2026/12/03 12:25:34 commit id=74 "C7DDB9A0.tmp" 32849 bytes session="WIN-8ETSG6CMD0O-X"
+2026/12/03 12:25:41 commit id=75 "633F0CD7.tmp" 33989 bytes session="WIN-8ETSG6CMD0O-X"
+2026/12/03 12:26:16 commit id=76 "~$Test.pptx" 165 bytes session="DESKTOP-H9GR271-X"
+2026/12/03 12:26:24 commit id=77 "BC8A48CF.tmp" 34090 bytes session="DESKTOP-H9GR271-X"
+2026/12/03 12:26:50 commit id=78 "~$Test.pptx" 165 bytes session="WIN-8ETSG6CMD0O-X"
+2026/12/03 12:28:02 session "WIN-8ETSG6CMD0O-X" dropped with 0 handles
+2026/12/03 12:28:14 session "DESKTOP-H9GR271-X" dropped with 0 handles

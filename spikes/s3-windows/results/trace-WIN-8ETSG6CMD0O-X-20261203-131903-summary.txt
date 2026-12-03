@@ -1,0 +1,35 @@
+== .\trace-WIN-8ETSG6CMD0O-X-20261203-131903.csv (machine WIN-8ETSG6CMD0O, session WIN-8ETSG6CMD0O-X)
+
+(before first mark)
+  124 callbacks, 48 server calls, callback time 3172.4 ms, elapsed 8382.5 ms
+              operation  callbacks  server calls  time ms
+            GetFileInfo         33             0      0.0
+      GetSecurityByName         25            25   1648.9
+                Cleanup         20             0      0.5
+                  Close         20             0      0.0
+                   Open         20            20   1310.9
+          GetVolumeInfo          3             0      0.0
+          ReadDirectory          2             2    130.1
+        RegisterSession          1             1     81.9
+
+read budget  [marked 13:19:17.262]
+  1115 callbacks, 431 server calls, callback time 27662.2 ms, elapsed 31338.9 ms
+              operation  callbacks  server calls  time ms
+            GetFileInfo        259             0      0.0
+      GetSecurityByName        207           207  13242.0
+                  Close        190             1     64.4
+                Cleanup        189             5    317.4
+                   Open        189           189  12146.3
+                   Read         47             4    252.6
+          ReadDirectory         23            23   1511.6
+            GetSecurity          5             0      0.0
+          GetVolumeInfo          2             0      0.0
+                  Write          2             0      0.0
+              CanDelete          1             1     64.2
+                 Create          1             1     63.6
+
+after budget  [marked 13:19:53.495]
+  1 callbacks, 1 server calls, callback time 79.5 ms, elapsed 4405.4 ms
+        operation  callbacks  server calls  time ms
+      DropSession          1             1     79.5
+
