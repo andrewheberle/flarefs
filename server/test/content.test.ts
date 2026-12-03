@@ -1,0 +1,382 @@
+import { env } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
+import { describe, expect, it, vi } from "vitest";
+import { ChangeKind, Code, Disposition, Want, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
+import { MAX_CHUNK_LENGTH, recordChunk } from "../src/volume/chunks";
+import { MAX_EXTENTS, commit, getExtents, missingChunks, type CommitRequest } from "../src/volume/content";
+import { EXTENTS_PER_PAGE, type Extent } from "../src/volume/extents";
+import { Refusal } from "../src/volume/refusal";
+import { ALL, DELETE, READ, WRITE } from "../src/volume/share";
+import {
+  open,
+  posixRename,
+  release,
+  rename,
+  setDelete,
+  unlink,
+  type Entry,
+} from "../src/volume/volume";
+import { connect, hello, type TestClient } from "./client";
+
+const NOW = 1_800_000_000_000_000_000n;
+const LATER = NOW + 1_000n;
+const ARCHIVE = 0x20;
+
+/** Runs `fn` against a new Volume's storage, which the object has already migrated. */
+function inVolume<T>(fn: (sql: SqlStorage) => T): Promise<T> {
+  const stub = env.VOLUMES.get(env.VOLUMES.newUniqueId());
+  return runInDurableObject(stub, (_, state) => fn(state.storage.sql));
+}
+
+function codeOf(fn: () => unknown): Code | "none" {
+  try {
+    fn();
+  } catch (err) {
+    if (err instanceof Refusal) {
+      return err.code;
+    }
+    throw err;
+  }
+  return "none";
+}
+
+function toHex(bytes: Uint8Array): string {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** A made-up SHA-256, different for each `n` and `salt`. */
+function hashOf(n: number, salt = 0): Uint8Array {
+  const hash = new Uint8Array(32);
+  const view = new DataView(hash.buffer);
+  view.setUint32(0, n);
+  view.setUint32(4, salt);
+  return hash;
+}
+
+/** `count` extents of distinct chunks, which the Volume has unless `recorded` is false. */
+function chunks(sql: SqlStorage, count: number, { length = 1000, salt = 0, recorded = true } = {}): Extent[] {
+  const extents: Extent[] = [];
+  for (let n = 0; n < count; n++) {
+    const sha256 = hashOf(n, salt);
+    if (recorded) {
+      recordChunk(sql, toHex(sha256), length, NOW);
+    }
+    extents.push({ sha256, length });
+  }
+  return extents;
+}
+
+/** An open file, as {@link writable} returns it. */
+interface OpenFile {
+  readonly entry: Entry;
+  readonly handle: number;
+}
+
+/** Creates a file and opens it for writing in Session `session`. */
+function writable(sql: SqlStorage, path: string[], session = "a"): OpenFile {
+  return open(
+    sql,
+    { session, path, disposition: Disposition.OPEN_IF, want: Want.FILE, attributes: 0, access: READ | WRITE | DELETE, share: ALL, posix: false },
+    NOW,
+  );
+}
+
+function commitOf(
+  file: OpenFile,
+  extents: readonly Extent[],
+  overrides: Partial<CommitRequest> = {},
+): CommitRequest {
+  return {
+    session: "a",
+    id: file.entry.id,
+    handle: file.handle,
+    baseGeneration: file.entry.generation,
+    size: extents.reduce((sum, e) => sum + e.length, 0),
+    extents,
+    ...overrides,
+  };
+}
+
+function pageCount(sql: SqlStorage, ino: number): number {
+  return sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM extent_pages WHERE ino = ?", ino).one().n;
+}
+
+/** The extents as plain values, since storage hands back new arrays. */
+function plain(extents: readonly Extent[]): { hash: string; length: number }[] {
+  return extents.map((e) => ({ hash: toHex(e.sha256), length: e.length }));
+}
+
+describe("commit", () => {
+  it.each([0, 1, EXTENTS_PER_PAGE, EXTENTS_PER_PAGE + 1])(
+    "stores %i extents across pages, and getExtents returns them",
+    async (count) => {
+      const result = await inVolume((sql) => {
+        const file = writable(sql, ["f"]);
+        const extents = chunks(sql, count);
+        const entry = commit(sql, commitOf(file, extents), LATER);
+        return { extents, entry, content: getExtents(sql, file.entry.id), pages: pageCount(sql, file.entry.id) };
+      });
+      expect(result.entry).toMatchObject({ size: count * 1000, generation: 1 });
+      expect(result.content.generation).toBe(1);
+      expect(result.content.size).toBe(count * 1000);
+      expect(plain(result.content.extents)).toEqual(plain(result.extents));
+      expect(result.pages).toBe(Math.ceil(count / EXTENTS_PER_PAGE));
+    },
+  );
+
+  it("commits about 20,000 extents, as ADR 0009 needs", async () => {
+    const result = await inVolume((sql) => {
+      const file = writable(sql, ["disk.vhdx"]);
+      const extents = chunks(sql, 20_000, { length: MAX_CHUNK_LENGTH });
+      commit(sql, commitOf(file, extents), LATER);
+      return { extents, content: getExtents(sql, file.entry.id), pages: pageCount(sql, file.entry.id) };
+    });
+    expect(result.content.size).toBe(20_000 * MAX_CHUNK_LENGTH);
+    expect(plain(result.content.extents)).toEqual(plain(result.extents));
+    expect(result.pages).toBe(20);
+  });
+
+  it("sets the size, the next Generation, the times and the archive attribute, and records the change", async () => {
+    const result = await inVolume((sql) => {
+      const file = writable(sql, ["f"]);
+      sql.exec("UPDATE inodes SET win_attrs = 0 WHERE ino = ?", file.entry.id);
+      const first = commit(sql, commitOf(file, chunks(sql, 2)), LATER);
+      const second = commit(
+        sql,
+        commitOf(file, chunks(sql, 1, { salt: 1 }), { baseGeneration: 1, writtenNs: 5n, changedNs: 6n }),
+        LATER,
+      );
+      const change = sql
+        .exec<{ ino: number; kind: number }>("SELECT ino, kind FROM changes ORDER BY seq DESC LIMIT 1")
+        .one();
+      return { first, second, change, pages: pageCount(sql, file.entry.id) };
+    });
+    expect(result.first).toMatchObject({ size: 2000, generation: 1, writtenNs: LATER, changedNs: LATER });
+    expect(result.first.attributes & ARCHIVE).toBe(ARCHIVE);
+    expect(result.second).toMatchObject({ size: 1000, generation: 2, writtenNs: 5n, changedNs: 6n });
+    expect(result.change).toEqual({ ino: result.second.id, kind: ChangeKind.CONTENT });
+    // The first Commit's page went with it.
+    expect(result.pages).toBe(1);
+  });
+
+  it.each([
+    { name: "a stale base Generation", code: Code.STALE_GENERATION, make: (sql: SqlStorage, f: OpenFile) => commitOf(f, chunks(sql, 1), { baseGeneration: 7 }) },
+    { name: "a chunk the Volume doesn't have", code: Code.MISSING_CHUNK, make: (sql: SqlStorage, f: OpenFile) => commitOf(f, chunks(sql, 1, { recorded: false })) },
+    { name: "a chunk of the wrong length", code: Code.MISSING_CHUNK, make: (sql: SqlStorage, f: OpenFile) => commitOf(f, [{ sha256: chunks(sql, 1)[0]?.sha256 ?? new Uint8Array(), length: 999 }]) },
+    { name: "a size that isn't the extents' sum", code: Code.INVALID_ARGUMENT, make: (sql: SqlStorage, f: OpenFile) => commitOf(f, chunks(sql, 2), { size: 1999 }) },
+    { name: "an extent over 4 MiB", code: Code.INVALID_ARGUMENT, make: (sql: SqlStorage, f: OpenFile) => commitOf(f, chunks(sql, 1, { length: MAX_CHUNK_LENGTH + 1, recorded: false })) },
+    { name: "an empty extent", code: Code.INVALID_ARGUMENT, make: (sql: SqlStorage, f: OpenFile) => commitOf(f, [{ sha256: hashOf(1), length: 0 }]) },
+    { name: "a hash that isn't 32 bytes", code: Code.INVALID_ARGUMENT, make: (sql: SqlStorage, f: OpenFile) => commitOf(f, [{ sha256: new Uint8Array(31), length: 10 }]) },
+    { name: "too many extents", code: Code.INVALID_ARGUMENT, make: (sql: SqlStorage, f: OpenFile) => commitOf(f, new Array<Extent>(MAX_EXTENTS + 1).fill({ sha256: hashOf(1), length: 1 })) },
+    { name: "a folder", code: Code.IS_A_FOLDER, make: (sql: SqlStorage, f: OpenFile) => commitOf(f, [], { id: 1 }) },
+    { name: "a missing file", code: Code.NOT_FOUND, make: (sql: SqlStorage, f: OpenFile) => commitOf(f, [], { id: 999 }) },
+    { name: "another Session's Handle", code: Code.NO_HANDLE, make: (sql: SqlStorage, f: OpenFile) => commitOf(f, [], { session: "b" }) },
+    {
+      name: "a Handle without write access",
+      code: Code.ACCESS_DENIED,
+      make: (sql: SqlStorage, f: OpenFile) => {
+        const reader = open(
+          sql,
+          { session: "a", path: ["f"], disposition: Disposition.OPEN, want: Want.FILE, attributes: 0, access: READ | DELETE, share: ALL, posix: false },
+          NOW,
+        );
+        return commitOf(f, [], { handle: reader.handle });
+      },
+    },
+  ])("refuses $name, changing nothing", async ({ code, make }) => {
+    const result = await inVolume((sql) => {
+      const file = writable(sql, ["f"]);
+      commit(sql, commitOf(file, chunks(sql, 3, { salt: 9 })), NOW);
+      const before = getExtents(sql, file.entry.id);
+      const refused = codeOf(() => commit(sql, make(sql, { ...file, entry: { ...file.entry, generation: 1 } }), LATER));
+      return { refused, before, after: getExtents(sql, file.entry.id) };
+    });
+    expect(result.refused).toBe(code);
+    expect(result.after.generation).toBe(result.before.generation);
+    expect(plain(result.after.extents)).toEqual(plain(result.before.extents));
+  });
+
+  it("commits to a file that's Delete pending, or has lost its name, through a Handle still held", async () => {
+    const result = await inVolume((sql) => {
+      const pending = writable(sql, ["pending"]);
+      setDelete(sql, { session: "a", id: pending.entry.id, handle: pending.handle, deletePending: true }, NOW);
+      const nameless = writable(sql, ["nameless"]);
+      unlink(sql, { session: "a", folder: 1, name: "nameless", isFolder: false }, NOW);
+      return [
+        codeOf(() => commit(sql, commitOf(pending, chunks(sql, 1)), LATER)),
+        codeOf(() => commit(sql, commitOf(nameless, chunks(sql, 1)), LATER)),
+        getExtents(sql, nameless.entry.id).generation,
+      ];
+    });
+    expect(result).toEqual(["none", "none", 1]);
+  });
+});
+
+describe("getExtents", () => {
+  it("returns an empty new file at Generation 0", async () => {
+    const content = await inVolume((sql) => getExtents(sql, writable(sql, ["f"]).entry.id));
+    expect(content).toEqual({ generation: 0, size: 0, extents: [] });
+  });
+
+  it.each([
+    { name: "a folder", id: 1, code: Code.IS_A_FOLDER },
+    { name: "a missing file", id: 999, code: Code.NOT_FOUND },
+  ])("refuses $name", async ({ id, code }) => {
+    expect(await inVolume((sql) => codeOf(() => getExtents(sql, id)))).toBe(code);
+  });
+});
+
+describe("missingChunks", () => {
+  it("returns the hashes the Volume lacks, in the order asked, each once", async () => {
+    const missing = await inVolume((sql) => {
+      const [have] = chunks(sql, 1);
+      return missingChunks(sql, [hashOf(5, 1), have?.sha256 ?? new Uint8Array(32), hashOf(3, 1), hashOf(5, 1)]);
+    });
+    expect(missing.map(toHex)).toEqual([toHex(hashOf(5, 1)), toHex(hashOf(3, 1))]);
+  });
+
+  it.each([
+    { name: "a hash that isn't 32 bytes", hashes: [new Uint8Array(33)] },
+    { name: "too many hashes", hashes: new Array<Uint8Array>(MAX_EXTENTS + 1).fill(new Uint8Array(32)) },
+  ])("refuses $name", async ({ hashes }) => {
+    expect(await inVolume((sql) => codeOf(() => missingChunks(sql, hashes)))).toBe(Code.INVALID_ARGUMENT);
+  });
+});
+
+describe("truncating at Open", () => {
+  it.each([Disposition.OVERWRITE, Disposition.OVERWRITE_IF, Disposition.SUPERSEDE])(
+    "%i leaves an empty file at its next Generation, which the next Commit is based on",
+    async (disposition) => {
+      const result = await inVolume((sql) => {
+        const file = writable(sql, ["f"]);
+        const committed = commit(sql, commitOf(file, chunks(sql, 3)), NOW);
+        const reopened = open(
+          sql,
+          { session: "a", path: ["f"], disposition, want: Want.FILE, attributes: 0, access: READ | WRITE | DELETE, share: ALL, posix: false },
+          LATER,
+        );
+        const content = getExtents(sql, file.entry.id);
+        const pages = pageCount(sql, file.entry.id);
+        const stale = codeOf(() => commit(sql, commitOf({ ...file, entry: committed }, chunks(sql, 1, { salt: 2 })), LATER));
+        const fresh = commit(sql, commitOf(reopened, chunks(sql, 1, { salt: 3 })), LATER);
+        return { reopened: reopened.entry, content, pages, stale, fresh };
+      });
+      expect(result.reopened).toMatchObject({ size: 0, generation: 2 });
+      expect(result.content).toEqual({ generation: 2, size: 0, extents: [] });
+      expect(result.pages).toBe(0);
+      expect(result.stale).toBe(Code.STALE_GENERATION);
+      expect(result.fresh).toMatchObject({ size: 1000, generation: 3 });
+    },
+  );
+});
+
+describe("removing a file", () => {
+  it.each([
+    {
+      name: "a classic delete",
+      remove: (sql: SqlStorage, f: OpenFile) => {
+        setDelete(sql, { session: "a", id: f.entry.id, handle: f.handle, deletePending: true }, LATER);
+        release(sql, "a", f.handle, LATER);
+      },
+    },
+    {
+      name: "a POSIX delete, once its last Handle goes",
+      remove: (sql: SqlStorage, f: OpenFile) => {
+        unlink(sql, { session: "a", folder: 1, name: "f", isFolder: false }, LATER);
+        release(sql, "a", f.handle, LATER);
+      },
+    },
+    {
+      name: "a classic rename that replaces it",
+      remove: (sql: SqlStorage, f: OpenFile) => {
+        release(sql, "a", f.handle, LATER);
+        const other = writable(sql, ["g"]);
+        rename(sql, { session: "a", id: other.entry.id, handle: other.handle, to: ["f"], replace: true }, LATER);
+      },
+    },
+    {
+      name: "a POSIX rename that replaces it",
+      remove: (sql: SqlStorage, f: OpenFile) => {
+        release(sql, "a", f.handle, LATER);
+        writable(sql, ["g"]);
+        posixRename(sql, { session: "a", folder: 1, name: "g", toFolder: 1, toName: "f" }, LATER);
+      },
+    },
+  ])("removes its extent pages after $name", async ({ remove }) => {
+    const result = await inVolume((sql) => {
+      const file = writable(sql, ["f"]);
+      commit(sql, commitOf(file, chunks(sql, EXTENTS_PER_PAGE + 1)), NOW);
+      const before = pageCount(sql, file.entry.id);
+      remove(sql, file);
+      return { before, after: pageCount(sql, file.entry.id) };
+    });
+    expect(result).toEqual({ before: 2, after: 0 });
+  });
+});
+
+describe("content over the WebSocket", () => {
+  async function session(machine: string): Promise<TestClient> {
+    const client = await connect();
+    await client.call(hello(machine));
+    return client;
+  }
+
+  /** The reply's result, which must be a `kind`. */
+  function resultOf<C extends NonNullable<Reply["result"]["case"]>>(
+    reply: Reply,
+    kind: C,
+  ): Extract<Reply["result"], { case: C }> {
+    const { result } = reply;
+    if (result.case !== kind) {
+      throw new Error(`expected ${kind}, got ${JSON.stringify(result)}`);
+    }
+    // Narrowed by the check above; TypeScript can't carry it through the generic.
+    return result as Extract<Reply["result"], { case: C }>;
+  }
+
+  it("asks which chunks are missing, Commits, reads the extents back, and pushes the change", async () => {
+    const a = await session("A");
+    const b = await session("B");
+    const salt = Math.floor(Math.random() * 2 ** 32);
+    const extents = [0, 1].map((n) => ({ sha256: hashOf(n, salt), length: 100 }));
+    const name = `t-${crypto.randomUUID()}`;
+    const opened = resultOf(
+      await a.call({
+        case: "open",
+        value: { path: [name], disposition: Disposition.CREATE, access: { read: true, write: true }, share: { read: true, write: true, delete: true } },
+      }),
+      "open",
+    ).value;
+    const id = opened.entry?.id ?? 0n;
+
+    const missing = resultOf(await a.call({ case: "missingChunks", value: { hashes: extents.map((e) => e.sha256) } }), "missingChunks").value;
+    expect(missing.missing.map(toHex)).toEqual(extents.map((e) => toHex(e.sha256)));
+    await runInDurableObject(env.VOLUMES.get(env.VOLUMES.idFromName("dev")), (_, state) => {
+      for (const e of extents) {
+        recordChunk(state.storage.sql, toHex(e.sha256), e.length, NOW);
+      }
+    });
+
+    const entry = resultOf(
+      await a.call({ case: "commit", value: { id, handle: opened.handle, baseGeneration: 0n, size: 200n, extents } }),
+      "commit",
+    ).value;
+    expect(entry).toMatchObject({ id, size: 200n, generation: 1n });
+
+    const content = resultOf(await b.call({ case: "getExtents", value: { id } }), "getExtents").value;
+    expect(content.generation).toBe(1n);
+    expect(content.size).toBe(200n);
+    expect(content.extents.map((e) => ({ hash: toHex(e.sha256), length: e.length }))).toEqual(
+      extents.map((e) => ({ hash: toHex(e.sha256), length: e.length })),
+    );
+
+    const stale = await a.call({ case: "commit", value: { id, handle: opened.handle, baseGeneration: 0n, size: 0n } });
+    expect(resultOf(stale, "error").value.code).toBe(Code.STALE_GENERATION);
+
+    await vi.waitFor(() => {
+      expect(b.pushed.filter((c) => c.id === id).map((c) => c.kind)).toEqual([ChangeKind.CREATED, ChangeKind.CONTENT]);
+    });
+    a.close();
+    b.close();
+  });
+});

@@ -88,6 +88,18 @@ export const MIGRATIONS: readonly Migration[] = [
       first_seen INTEGER NOT NULL
     ) WITHOUT ROWID`);
   },
+
+  // 6: Extent pages (ADR 0012): a file's current Generation's extents,
+  // packed up to 1,024 to a row by extents.ts.
+  (sql: SqlStorage): void => {
+    sql.exec(`CREATE TABLE extent_pages (
+      ino        INTEGER NOT NULL,
+      generation INTEGER NOT NULL,
+      page       INTEGER NOT NULL,
+      extents    BLOB    NOT NULL,
+      PRIMARY KEY (ino, generation, page)
+    ) WITHOUT ROWID`);
+  },
 ];
 
 /**

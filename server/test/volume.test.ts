@@ -196,7 +196,7 @@ describe("open", () => {
     ]);
   });
 
-  it("records a change when it overwrites", async () => {
+  it("records a change to the content when it overwrites", async () => {
     const result = await inVolume((sql) => {
       const f = open(sql, request(["f"], Disposition.CREATE), NOW).entry;
       open(sql, request(["f"], Disposition.OVERWRITE), LATER);
@@ -205,7 +205,7 @@ describe("open", () => {
     expect(result.changes.at(-1)).toEqual({
       ino: result.f.id,
       parent: ROOT,
-      kind: ChangeKind.INFO,
+      kind: ChangeKind.CONTENT,
       at: LATER.toString(),
     });
   });

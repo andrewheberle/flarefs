@@ -54,6 +54,7 @@ const KINDS: ReadonlySet<number> = new Set([
   ChangeKind.RENAMED_FROM,
   ChangeKind.RENAMED_TO,
   ChangeKind.UNLINKED,
+  ChangeKind.CONTENT,
 ]);
 
 function isChangeKind(kind: number): kind is ChangeKind {

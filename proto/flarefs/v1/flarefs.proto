@@ -22,6 +22,9 @@ message ClientMessage {
     Rename rename = 9;
     PosixRename posix_rename = 10;
     Unlink unlink = 11;
+    GetExtents get_extents = 12;
+    MissingChunks missing_chunks = 13;
+    Commit commit = 14;
   }
 }
 
@@ -67,6 +70,10 @@ enum ChangeKind {
   CHANGE_KIND_RENAMED_TO = 4;
   // Its name was removed from the folder.
   CHANGE_KIND_UNLINKED = 5;
+  // Its content changed, and with it its size and times: a Commit, or an
+  // overwrite or supersede at Open. A client drops its cached content and
+  // extents as well as the entry.
+  CHANGE_KIND_CONTENT = 6;
 }
 
 // The answer to one ClientMessage.
@@ -86,6 +93,9 @@ message Reply {
     Entry rename = 10;
     Entry posix_rename = 11;
     UnlinkResult unlink = 12;
+    GetExtentsResult get_extents = 13;
+    MissingChunksResult missing_chunks = 14;
+    Entry commit = 15;
   }
 }
 
@@ -144,6 +154,12 @@ enum Code {
   // The file or folder is read-only, so a classic delete can't mark it.
   // Clients return STATUS_CANNOT_DELETE.
   CODE_CANNOT_DELETE = 18;
+  // A Commit's base Generation isn't the file's current one: another Commit,
+  // or an overwrite, came first. The client makes a Conflicted copy.
+  CODE_STALE_GENERATION = 19;
+  // A Commit names a chunk the Volume doesn't have, or gives it the wrong
+  // length (ADR 0013). The client uploads it and tries again.
+  CODE_MISSING_CHUNK = 20;
 }
 
 // The first call of a Session. Every other call is refused until it succeeds.
@@ -354,4 +370,57 @@ message SetInfo {
   optional int64 written_ns = 4;
   // Set to now unless given.
   optional int64 changed_ns = 5;
+}
+
+// One piece of a file's content: a chunk, stored in R2 by its SHA-256
+// (design review §3.2.6). A file is its extents in order, with no gaps, so
+// each one's offset is the sum of the lengths before it.
+message Extent {
+  // The chunk's SHA-256: 32 bytes.
+  bytes sha256 = 1;
+  // In bytes: 1 to 4 MiB.
+  uint32 length = 2;
+}
+
+// Returns a file's content as its current Generation's extents, so a client
+// knows which chunks to read. Needs no Handle, since an open that only reads
+// and shares everything registers none (ADR 0006).
+message GetExtents {
+  uint64 id = 1;
+}
+
+message GetExtentsResult {
+  uint64 generation = 1;
+  // In bytes: the sum of the extents' lengths.
+  uint64 size = 2;
+  repeated Extent extents = 3;
+}
+
+// Asks which chunks the Volume doesn't have, so a client uploads only those
+// before a Commit. At most 1,048,576 hashes, each 32 bytes.
+message MissingChunks {
+  repeated bytes hashes = 1;
+}
+
+message MissingChunksResult {
+  // The hashes the Volume doesn't have, in the order asked, each once.
+  repeated bytes missing = 1;
+}
+
+// Makes new content part of the file, as its next Generation, through a
+// Handle with write access (ADR 0010). Refused with CODE_STALE_GENERATION
+// unless base_generation is the file's current Generation. Every extent's
+// chunk must already be in the Volume (ADR 0013).
+message Commit {
+  uint64 id = 1;
+  uint64 handle = 2;
+  // The Generation the client's content is based on.
+  uint64 base_generation = 3;
+  // In bytes: must be the sum of the extents' lengths.
+  uint64 size = 4;
+  // The whole content, in order: at most 1,048,576 extents.
+  repeated Extent extents = 5;
+  // Set to now unless given.
+  optional int64 written_ns = 6;
+  optional int64 changed_ns = 7;
 }
