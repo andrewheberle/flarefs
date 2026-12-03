@@ -523,6 +523,8 @@ Volume splitting and junctions, presigned direct-to-R2 transfers, packed small-c
 
 Still open: target platforms beyond Windows, the non-goals list, and the project name (Phase 0).
 
+The architecture decisions settled by spikes S1–S3 are recorded as ADRs in `docs/adr/` (0001–0007): one Durable Object per Volume, stable file IDs, placement without a location hint, metadata calls over the Session's WebSocket, the WinFsp native client, Share mode checks against other Sessions, and request-based delete and rename rules. Where an ADR and this review disagree, the ADR wins.
+
 ---
 
 ## Sources
