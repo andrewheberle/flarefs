@@ -3,9 +3,9 @@
   "extends": ["github>andrewheberle/renovate-config#v1.1.0"],
   "packageRules": [
     {
-      "description": "Spikes are throwaway harnesses that never ship, so their updates must not trigger a release; switch to ignorePaths once the spikes are frozen or deleted",
+      "description": "Spikes are finished throwaway harnesses that never ship, so nothing under spikes/ is updated; a package rule rather than ignorePaths keeps the ignorePaths that config:recommended sets",
       "matchFileNames": ["spikes/**"],
-      "semanticCommitType": "chore"
+      "enabled": false
     }
   ]
 }
