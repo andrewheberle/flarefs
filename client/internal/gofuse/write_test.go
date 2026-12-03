@@ -64,6 +64,16 @@ func TestWrites(t *testing.T) {
 			return fh.Close()
 		}, nil, []string{"open-write 101 read=false", "truncate 101 0", `commit 101 "bye"`}, ""},
 		{"truncate by path", func() error { return os.Truncate(p("new.txt"), 1) }, nil, []string{"truncate 101 1"}, ""},
+		{"append writes after the end, and commits", func() error {
+			fh, err := os.OpenFile(p("new.txt"), os.O_WRONLY|os.O_APPEND, 0)
+			if err != nil {
+				return err
+			}
+			if _, err := fh.Write([]byte("ye")); err != nil {
+				return err
+			}
+			return fh.Close()
+		}, nil, []string{"open-write 101 read=false", `commit 101 "bye"`}, ""},
 		{"writing a file open for reading", func() error {
 			fh, err := os.Open(p("new.txt"))
 			if err != nil {
@@ -89,7 +99,7 @@ func TestWrites(t *testing.T) {
 	}
 	t.Run("reads back", func(t *testing.T) {
 		got, err := os.ReadFile(p("new.txt"))
-		if err != nil || string(got) != "b" {
+		if err != nil || string(got) != "bye" {
 			t.Errorf("read %q, %v", got, err)
 		}
 	})

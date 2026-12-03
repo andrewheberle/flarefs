@@ -495,6 +495,30 @@ func TestLargeFileUploadsOnlyNewChunks(t *testing.T) {
 		t.Errorf("an edit uploaded %d chunks, want at most 2", uploads-first)
 	}
 	copy(big[6<<20:], "an edit")
+	_, edited, _ := s.counts()
+
+	// An append chunks the whole file again, but uploads only the new tail:
+	// the cut points before the old last chunk stay where they were.
+	tail := make([]byte, 100<<10)
+	for i := range tail {
+		tail[i] = byte(r.Uint32())
+	}
+	h3, err := fsys.OpenWrite(ctx, e.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, h3, string(tail), int64(len(big)))
+	if err := h3.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_ = h3.Close()
+	if _, uploads, _ := s.counts(); uploads-edited == 0 || uploads-edited > 2 {
+		t.Errorf("an append uploaded %d chunks, want 1 or 2", uploads-edited)
+	}
+	big = append(big, tail...)
+	if got, _ := s.content(e.ID); got != string(big) {
+		t.Fatal("the server's content differs after the append")
+	}
 	rd, err := fsys.OpenRead(ctx, e.ID)
 	if err != nil {
 		t.Fatal(err)
