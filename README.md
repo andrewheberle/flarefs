@@ -45,6 +45,7 @@ Next is Phase 2 of the plan in the design review: a single-user prototype, start
 ## Repository layout
 
 ```
+client/                the Go client
 docs/
 ├── design-review.md   design, feasibility and plan
 ├── adr/               architecture decision records
@@ -57,8 +58,6 @@ spikes/                finished spikes, each self-contained
 GLOSSARY.md            the project's vocabulary
 AGENTS.md              notes for AI coding agents
 ```
-
-The Go client will live in `client/`, as laid out in the design review's plan.
 
 ## Trying the spikes
 

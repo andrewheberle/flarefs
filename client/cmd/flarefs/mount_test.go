@@ -1,0 +1,246 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io/fs"
+	"log/slog"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+const (
+	envToken  = "env-token-0123456789abcdef0123456789"
+	fileToken = "file-token-0123456789abcdef012345678"
+)
+
+// fakeEnv returns an environment with FLAREFS_TOKEN set to envValue, and one
+// readable file, /token, holding fileValue.
+func fakeEnv(envValue, fileValue string, stderr *bytes.Buffer) environment {
+	return environment{
+		getenv: func(key string) string {
+			if key == tokenEnv {
+				return envValue
+			}
+			return ""
+		},
+		readFile: func(name string) ([]byte, error) {
+			if name == "/token" {
+				return []byte(fileValue), nil
+			}
+			return nil, fs.ErrNotExist
+		},
+		userCacheDir: func() (string, error) { return "/home/u/.cache", nil },
+		stderr:       stderr,
+	}
+}
+
+func defaultFlags() mountFlags {
+	return mountFlags{logLevel: "info", reconnectTimeout: defaultReconnectTimeout}
+}
+
+func TestNewMountConfig(t *testing.T) {
+	validArgs := []string{"https://flarefs.example.com", "home", "/mnt/flarefs"}
+
+	tests := []struct {
+		name      string
+		args      []string
+		flags     func(*mountFlags)
+		envToken  string
+		fileToken string
+		check     func(*testing.T, mountConfig)
+		wantErr   string
+	}{
+		{
+			name:     "token from the environment, with defaults",
+			args:     validArgs,
+			envToken: envToken,
+			check: func(t *testing.T, c mountConfig) {
+				t.Helper()
+				if c.token != envToken {
+					t.Errorf("token = %q, want the environment's", c.token)
+				}
+				if want := filepath.Join("/home/u/.cache", "flarefs"); c.cacheDir != want {
+					t.Errorf("cacheDir = %q, want %q", c.cacheDir, want)
+				}
+				if c.logLevel != slog.LevelInfo {
+					t.Errorf("logLevel = %v, want info", c.logLevel)
+				}
+				if c.reconnectTimeout != 30*time.Second {
+					t.Errorf("reconnectTimeout = %v, want 30s", c.reconnectTimeout)
+				}
+				if c.server.String() != "https://flarefs.example.com" || c.volume != "home" || c.mountpoint != "/mnt/flarefs" {
+					t.Errorf("got %v %q %q", c.server, c.volume, c.mountpoint)
+				}
+			},
+		},
+		{
+			name:      "token file wins over the environment, trimmed",
+			args:      validArgs,
+			flags:     func(f *mountFlags) { f.tokenFile = "/token" },
+			envToken:  envToken,
+			fileToken: fileToken + "\n",
+			check: func(t *testing.T, c mountConfig) {
+				t.Helper()
+				if c.token != fileToken {
+					t.Errorf("token = %q, want the file's", c.token)
+				}
+			},
+		},
+		{
+			name:    "no token",
+			args:    validArgs,
+			wantErr: "no token",
+		},
+		{
+			name:     "token file missing",
+			args:     validArgs,
+			flags:    func(f *mountFlags) { f.tokenFile = "/missing" },
+			envToken: envToken,
+			wantErr:  "reading the token file",
+		},
+		{
+			name:      "token file empty",
+			args:      validArgs,
+			flags:     func(f *mountFlags) { f.tokenFile = "/token" },
+			fileToken: " \n",
+			wantErr:   "is empty",
+		},
+		{
+			name:     "token too short",
+			args:     validArgs,
+			envToken: "short",
+			wantErr:  "shorter than 32",
+		},
+		{
+			name:     "explicit cache dir, log level and timeout",
+			args:     validArgs,
+			envToken: envToken,
+			flags: func(f *mountFlags) {
+				f.cacheDir = "/var/cache/flarefs"
+				f.logLevel = "DEBUG"
+				f.reconnectTimeout = 5 * time.Second
+			},
+			check: func(t *testing.T, c mountConfig) {
+				t.Helper()
+				if c.cacheDir != "/var/cache/flarefs" || c.logLevel != slog.LevelDebug || c.reconnectTimeout != 5*time.Second {
+					t.Errorf("got %q %v %v", c.cacheDir, c.logLevel, c.reconnectTimeout)
+				}
+			},
+		},
+		{
+			name:     "http server URL with a trailing slash",
+			args:     []string{"http://127.0.0.1:8787/", "home", "/mnt/flarefs"},
+			envToken: envToken,
+			check: func(t *testing.T, c mountConfig) {
+				t.Helper()
+				if c.server.String() != "http://127.0.0.1:8787" {
+					t.Errorf("server = %v", c.server)
+				}
+			},
+		},
+		{
+			name:     "server URL without a scheme",
+			args:     []string{"flarefs.example.com", "home", "/mnt"},
+			envToken: envToken,
+			wantErr:  "must start with https://",
+		},
+		{
+			name:     "server URL with a path",
+			args:     []string{"https://flarefs.example.com/v1", "home", "/mnt"},
+			envToken: envToken,
+			wantErr:  "only a scheme and host",
+		},
+		{
+			name:     "volume ID with capitals",
+			args:     []string{"https://flarefs.example.com", "Home", "/mnt"},
+			envToken: envToken,
+			wantErr:  "volume ID",
+		},
+		{
+			name:     "empty mountpoint",
+			args:     []string{"https://flarefs.example.com", "home", ""},
+			envToken: envToken,
+			wantErr:  "mountpoint is empty",
+		},
+		{
+			name:     "bad log level",
+			args:     validArgs,
+			envToken: envToken,
+			flags:    func(f *mountFlags) { f.logLevel = "loud" },
+			wantErr:  "log level",
+		},
+		{
+			name:     "zero reconnect timeout",
+			args:     validArgs,
+			envToken: envToken,
+			flags:    func(f *mountFlags) { f.reconnectTimeout = 0 },
+			wantErr:  "must be positive",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			flags := defaultFlags()
+			if tt.flags != nil {
+				tt.flags(&flags)
+			}
+			got, err := newMountConfig(tt.args, flags, fakeEnv(tt.envToken, tt.fileToken, &bytes.Buffer{}))
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want one containing %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+			tt.check(t, got)
+		})
+	}
+}
+
+func TestRunMount(t *testing.T) {
+	tests := []struct {
+		name    string
+		args    []string
+		wantErr string
+	}{
+		{
+			name:    "valid arguments reach the not-yet-implemented mount",
+			args:    []string{"mount", "https://flarefs.example.com", "home", "/mnt/flarefs", "--reconnect-timeout", "10s"},
+			wantErr: errNotImplemented.Error(),
+		},
+		{
+			name:    "too few arguments",
+			args:    []string{"mount", "https://flarefs.example.com", "home"},
+			wantErr: "accepts 3 arg(s)",
+		},
+		{
+			name:    "unknown flag",
+			args:    []string{"mount", "https://flarefs.example.com", "home", "/mnt", "--token", "x"},
+			wantErr: "unknown flag",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stderr bytes.Buffer
+			err := run(context.Background(), tt.args, fakeEnv(envToken, "", &stderr))
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("err = %v, want one containing %q", err, tt.wantErr)
+			}
+			if strings.Contains(stderr.String(), envToken) {
+				t.Errorf("the token was logged: %s", stderr.String())
+			}
+		})
+	}
+}
+
+func TestRunMountNotImplemented(t *testing.T) {
+	err := run(context.Background(), []string{"mount", "https://flarefs.example.com", "home", "/mnt"}, fakeEnv(envToken, "", &bytes.Buffer{}))
+	if !errors.Is(err, errNotImplemented) {
+		t.Fatalf("err = %v, want errNotImplemented", err)
+	}
+}

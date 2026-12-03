@@ -1,0 +1,19 @@
+# Generates the client's Go from proto/. Paths are relative to server/, where
+# `npm run generate` runs buf for both consumers: protoc-gen-go comes from the
+# tool directive in client/go.mod, so its version follows
+# google.golang.org/protobuf and generating needs no network beyond the Go
+# module cache. The output is committed, and CI fails if it's stale.
+version: v2
+clean: true
+managed:
+  enabled: true
+  override:
+    - file_option: go_package_prefix
+      value: github.com/andrewheberle/flarefs/client/internal/gen
+inputs:
+  - directory: ../proto
+plugins:
+  - local: ["go", "-C", "../client", "tool", "protoc-gen-go"]
+    out: ../client/internal/gen
+    opt:
+      - paths=source_relative
