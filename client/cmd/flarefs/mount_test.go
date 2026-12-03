@@ -8,8 +8,14 @@ import (
 	"log/slog"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/session"
+	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -34,8 +40,65 @@ func fakeEnv(envValue, fileValue string, stderr *bytes.Buffer) environment {
 			return nil, fs.ErrNotExist
 		},
 		userCacheDir: func() (string, error) { return "/home/u/.cache", nil },
+		hostname:     func() (string, error) { return "test-host", nil },
+		newDialer:    func(mountConfig) session.Dialer { return &helloDialer{} },
 		stderr:       stderr,
 	}
+}
+
+// helloDialer's connections answer Hello, and record the machine name.
+type helloDialer struct {
+	err     error
+	machine atomic.Value
+}
+
+func (d *helloDialer) Dial(context.Context) (session.Transport, error) {
+	if d.err != nil {
+		return nil, d.err
+	}
+	return &helloTransport{d: d, replies: make(chan []byte, 1), closed: make(chan struct{})}, nil
+}
+
+type helloTransport struct {
+	d       *helloDialer
+	replies chan []byte
+	closed  chan struct{}
+	once    sync.Once
+}
+
+func (t *helloTransport) Read(ctx context.Context) ([]byte, error) {
+	select {
+	case b := <-t.replies:
+		return b, nil
+	case <-t.closed:
+		return nil, errors.New("closed")
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (t *helloTransport) Write(_ context.Context, b []byte) error {
+	var m flarefsv1.ClientMessage
+	if err := proto.Unmarshal(b, &m); err != nil {
+		return err
+	}
+	t.d.machine.Store(m.GetHello().GetMachine())
+	reply, err := proto.Marshal(&flarefsv1.ServerMessage{Kind: &flarefsv1.ServerMessage_Reply{Reply: &flarefsv1.Reply{
+		Id:     m.GetId(),
+		Result: &flarefsv1.Reply_Hello{Hello: &flarefsv1.HelloResult{Session: "s1", VolumeLabel: "Home"}},
+	}}})
+	if err != nil {
+		return err
+	}
+	t.replies <- reply
+	return nil
+}
+
+func (t *helloTransport) Ping(context.Context) error { return nil }
+
+func (t *helloTransport) Close() error {
+	t.once.Do(func() { close(t.closed) })
+	return nil
 }
 
 func defaultFlags() mountFlags {
@@ -238,9 +301,54 @@ func TestRunMount(t *testing.T) {
 	}
 }
 
-func TestRunMountNotImplemented(t *testing.T) {
-	err := run(context.Background(), []string{"mount", "https://flarefs.example.com", "home", "/mnt"}, fakeEnv(envToken, "", &bytes.Buffer{}))
-	if !errors.Is(err, errNotImplemented) {
-		t.Fatalf("err = %v, want errNotImplemented", err)
+func TestRunMountOpensSession(t *testing.T) {
+	tests := []struct {
+		name     string
+		dialErr  error
+		hostname func() (string, error)
+		wantErr  error
+		wantName string
+	}{
+		{
+			name:     "says hello, then stops",
+			hostname: func() (string, error) { return "test-host", nil },
+			wantErr:  errNotImplemented,
+			wantName: "test-host",
+		},
+		{
+			name:     "no host name",
+			hostname: func() (string, error) { return "", errors.New("no name") },
+			wantErr:  errNotImplemented,
+			wantName: "unknown",
+		},
+		{
+			name:     "long host name is cut",
+			hostname: func() (string, error) { return strings.Repeat("h", 300), nil },
+			wantErr:  errNotImplemented,
+			wantName: strings.Repeat("h", 255),
+		},
+		{
+			name:     "rejected",
+			hostname: func() (string, error) { return "test-host", nil },
+			dialErr:  session.ErrRejected,
+			wantErr:  session.ErrRejected,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d := &helloDialer{err: tt.dialErr}
+			env := fakeEnv(envToken, "", &bytes.Buffer{})
+			env.hostname = tt.hostname
+			env.newDialer = func(mountConfig) session.Dialer { return d }
+			err := run(context.Background(), []string{"mount", "https://flarefs.example.com", "home", "/mnt"}, env)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("err = %v, want %v", err, tt.wantErr)
+			}
+			if tt.wantName != "" {
+				if got, _ := d.machine.Load().(string); got != tt.wantName {
+					t.Errorf("Hello's machine = %q, want %q", got, tt.wantName)
+				}
+			}
+		})
 	}
 }

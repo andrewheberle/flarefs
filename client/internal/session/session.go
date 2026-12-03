@@ -1,0 +1,394 @@
+// Package session holds the client's Session with a Volume: one WebSocket
+// carrying the flarefs.v1 envelope, with calls matched to their replies,
+// pushed changes handed to a subscriber, and reconnecting after a drop.
+package session
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math/rand/v2"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"google.golang.org/protobuf/proto"
+)
+
+// ProtocolVersion is the protocol version the client speaks in Hello.
+const ProtocolVersion = 1
+
+// Defaults for the zero values in Config.
+const (
+	DefaultReconnectTimeout = 30 * time.Second
+	DefaultPingInterval     = 15 * time.Second
+	DefaultMinBackoff       = 250 * time.Millisecond
+	DefaultMaxBackoff       = 10 * time.Second
+)
+
+var (
+	// ErrDisconnected is returned by calls made while the Session has been
+	// disconnected for longer than its reconnect timeout.
+	ErrDisconnected = errors.New("disconnected from the server")
+
+	// ErrConnectionLost is returned by a call whose connection dropped after
+	// the call was sent and before its reply arrived, so whether the server
+	// applied it is unknown.
+	ErrConnectionLost = errors.New("the connection dropped before the server replied")
+
+	// ErrRejected marks a connection the server refused outright, such as
+	// for a wrong token or an unknown Volume. The Session stops trying.
+	ErrRejected = errors.New("the server rejected the connection")
+
+	// ErrClosed is returned by calls made after Close.
+	ErrClosed = errors.New("the session is closed")
+)
+
+// RefusalError is a call the server refused, with the refusal's code.
+type RefusalError struct {
+	Code   flarefsv1.Code
+	Detail string
+}
+
+func (e *RefusalError) Error() string {
+	return fmt.Sprintf("refused with %s: %s", e.Code, e.Detail)
+}
+
+// Transport is one connection to the server, carrying binary messages.
+type Transport interface {
+	// Read returns the next message.
+	Read(ctx context.Context) ([]byte, error)
+	// Write sends one message. It may be called concurrently with Read and
+	// with other Writes.
+	Write(ctx context.Context, msg []byte) error
+	// Ping checks that the other end still answers.
+	Ping(ctx context.Context) error
+	// Close closes the connection, ending any Read.
+	Close() error
+}
+
+// Dialer opens a Transport to a Volume's Session endpoint. An error
+// wrapping ErrRejected is permanent.
+type Dialer interface {
+	Dial(ctx context.Context) (Transport, error)
+}
+
+// Config sets up a Session.
+type Config struct {
+	Dialer Dialer
+	// Machine is sent in Hello, for display: 1 to 255 characters.
+	Machine string
+	// ReconnectTimeout is how long calls wait for a dropped connection to
+	// come back before failing with ErrDisconnected.
+	ReconnectTimeout time.Duration
+	// PingInterval is how often an idle connection is checked.
+	PingInterval time.Duration
+	// MinBackoff and MaxBackoff bound the wait between reconnect attempts.
+	MinBackoff time.Duration
+	MaxBackoff time.Duration
+	Logger     *slog.Logger
+	// OnChanges receives each push of changes made by other Sessions, in
+	// order, on one goroutine. It must not block for long or make calls.
+	OnChanges func(changes []*flarefsv1.Change)
+	// OnReconnect is called after the Session has connected again, before
+	// any call is sent on the new connection. Everything cached from the
+	// old connection may be stale.
+	OnReconnect func()
+}
+
+// Info describes the server's side of the current connection.
+type Info struct {
+	// SessionID identifies the Session for diagnostics; each reconnect
+	// starts a new one.
+	SessionID   string
+	VolumeLabel string
+}
+
+// Session is a client's Session with a Volume. Its methods are safe for
+// concurrent use.
+type Session struct {
+	cfg    Config
+	log    *slog.Logger
+	nextID atomic.Uint64
+
+	mu sync.Mutex
+	// conn is the live connection, or nil while reconnecting.
+	conn *connection
+	info Info
+	// up is closed when a connection comes up or the Session ends.
+	up chan struct{}
+	// downSince is when the last connection dropped.
+	downSince time.Time
+	// err ends the Session: ErrClosed, or a permanent failure.
+	err error
+
+	closeOnce sync.Once
+	closed    chan struct{}
+	done      chan struct{}
+}
+
+// Open connects and says Hello. A failure to connect is returned rather
+// than retried, so a mount with a wrong URL or token fails at once. After
+// that, the Session reconnects by itself until Close.
+func Open(ctx context.Context, cfg Config) (*Session, error) {
+	if cfg.Dialer == nil {
+		return nil, errors.New("session: no Dialer")
+	}
+	if cfg.ReconnectTimeout <= 0 {
+		cfg.ReconnectTimeout = DefaultReconnectTimeout
+	}
+	if cfg.PingInterval <= 0 {
+		cfg.PingInterval = DefaultPingInterval
+	}
+	if cfg.MinBackoff <= 0 {
+		cfg.MinBackoff = DefaultMinBackoff
+	}
+	if cfg.MaxBackoff < cfg.MinBackoff {
+		cfg.MaxBackoff = max(DefaultMaxBackoff, cfg.MinBackoff)
+	}
+	s := &Session{
+		cfg:    cfg,
+		log:    cfg.Logger,
+		up:     make(chan struct{}),
+		closed: make(chan struct{}),
+		done:   make(chan struct{}),
+	}
+	if s.log == nil {
+		s.log = slog.New(slog.DiscardHandler)
+	}
+	conn, info, err := s.connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.conn, s.info = conn, info
+	close(s.up)
+	go s.supervise(conn)
+	return s, nil
+}
+
+// Info returns the current connection's Session ID and the Volume's label.
+func (s *Session) Info() Info {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.info
+}
+
+// Close ends the Session. Calls waiting for a reconnect fail with
+// ErrClosed, and so do later calls.
+func (s *Session) Close() error {
+	s.closeOnce.Do(func() {
+		s.mu.Lock()
+		if s.err == nil {
+			s.err = ErrClosed
+		}
+		conn := s.conn
+		s.mu.Unlock()
+		close(s.closed)
+		if conn != nil {
+			conn.fail(ErrClosed)
+		}
+	})
+	<-s.done
+	return nil
+}
+
+// Call sends msg, which must carry a call and no id, and returns the reply.
+// A refusal is returned as a *RefusalError. While the connection is down,
+// Call waits for it to come back, for up to the reconnect timeout counted
+// from the drop.
+func (s *Session) Call(ctx context.Context, msg *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+	for {
+		s.mu.Lock()
+		err, conn, up := s.err, s.conn, s.up
+		deadline := s.downSince.Add(s.cfg.ReconnectTimeout)
+		s.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		if conn != nil {
+			reply, err := s.callOn(ctx, conn, msg)
+			if errors.Is(err, errNotSent) {
+				continue // the connection had already gone: wait for the next
+			}
+			return reply, err
+		}
+		wait := time.Until(deadline)
+		if wait <= 0 {
+			return nil, ErrDisconnected
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-up:
+		case <-timer.C:
+		case <-s.closed:
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		}
+		timer.Stop()
+	}
+}
+
+// callOn sends msg on conn and maps a refusal to a *RefusalError.
+func (s *Session) callOn(ctx context.Context, conn *connection, msg *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+	m := proto.CloneOf(msg)
+	m.Id = s.nextID.Add(1)
+	reply, err := conn.call(ctx, m)
+	if err != nil {
+		return nil, err
+	}
+	if e := reply.GetError(); e != nil {
+		s.log.Debug("call refused", slog.String("code", e.GetCode().String()), slog.String("detail", e.GetDetail()))
+		return nil, &RefusalError{Code: e.GetCode(), Detail: e.GetDetail()}
+	}
+	return reply, nil
+}
+
+// connect dials and says Hello.
+func (s *Session) connect(ctx context.Context) (*connection, Info, error) {
+	t, err := s.cfg.Dialer.Dial(ctx)
+	if err != nil {
+		return nil, Info{}, fmt.Errorf("connecting: %w", err)
+	}
+	conn := newConnection(t, s.cfg.OnChanges, s.markDown, s.log)
+	hello := &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Hello{Hello: &flarefsv1.Hello{
+		ProtocolVersion: ProtocolVersion,
+		Machine:         s.cfg.Machine,
+	}}}
+	reply, err := s.callOn(ctx, conn, hello)
+	if err != nil {
+		conn.fail(err)
+		return nil, Info{}, fmt.Errorf("saying hello: %w", err)
+	}
+	h := reply.GetHello()
+	if h == nil {
+		err := errors.New("the server answered Hello with something else")
+		conn.fail(err)
+		return nil, Info{}, err
+	}
+	info := Info{SessionID: h.GetSession(), VolumeLabel: h.GetVolumeLabel()}
+	s.log.Info("session started", slog.String("session", info.SessionID), slog.String("volume_label", info.VolumeLabel))
+	go s.ping(conn)
+	return conn, info, nil
+}
+
+// markDown records that conn, if it's the live connection, has failed.
+func (s *Session) markDown(conn *connection) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.conn != conn {
+		return // still being set up, or already replaced
+	}
+	s.conn = nil
+	s.up = make(chan struct{})
+	s.downSince = time.Now()
+}
+
+// supervise waits for each connection to drop and replaces it, until the
+// Session ends.
+func (s *Session) supervise(conn *connection) {
+	defer close(s.done)
+	for {
+		select {
+		case <-conn.done:
+		case <-s.closed:
+			conn.fail(ErrClosed)
+			<-conn.done
+			return
+		}
+		s.log.Warn("connection lost", slog.Any("err", conn.err()))
+
+		next, info, err := s.reconnect()
+		if err != nil {
+			s.mu.Lock()
+			if s.err == nil {
+				s.err = err
+			}
+			close(s.up)
+			s.mu.Unlock()
+			if !errors.Is(err, ErrClosed) {
+				s.log.Error("session ended", slog.Any("err", err))
+			}
+			return
+		}
+		if s.cfg.OnReconnect != nil {
+			s.cfg.OnReconnect()
+		}
+		s.mu.Lock()
+		s.conn, s.info = next, info
+		close(s.up)
+		s.mu.Unlock()
+		conn = next
+	}
+}
+
+// reconnect tries to connect, with backoff, until it succeeds, the Session
+// is closed, or the failure is permanent.
+func (s *Session) reconnect() (*connection, Info, error) {
+	backoff := s.cfg.MinBackoff
+	for attempt := 1; ; attempt++ {
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			select {
+			case <-s.closed:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+		conn, info, err := s.connect(ctx)
+		cancel()
+		if err == nil {
+			s.log.Info("reconnected", slog.Int("attempt", attempt))
+			return conn, info, nil
+		}
+		select {
+		case <-s.closed:
+			return nil, Info{}, ErrClosed
+		default:
+		}
+		if permanent(err) {
+			return nil, Info{}, err
+		}
+		s.log.Warn("reconnect failed", slog.Int("attempt", attempt), slog.Any("err", err))
+		// Up to 20% less, so many clients don't retry in step.
+		wait := backoff - time.Duration(rand.Int64N(int64(backoff)/5+1))
+		select {
+		case <-time.After(wait):
+		case <-s.closed:
+			return nil, Info{}, ErrClosed
+		}
+		backoff = min(backoff*2, s.cfg.MaxBackoff)
+	}
+}
+
+// permanent reports whether retrying err can't help.
+func permanent(err error) bool {
+	if errors.Is(err, ErrRejected) {
+		return true
+	}
+	var r *RefusalError
+	return errors.As(err, &r) && r.Code == flarefsv1.Code_CODE_UNSUPPORTED_PROTOCOL
+}
+
+// ping checks conn every PingInterval, and drops it if a ping fails, so a
+// dead connection is noticed even while no calls are made.
+func (s *Session) ping(conn *connection) {
+	ticker := time.NewTicker(s.cfg.PingInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-conn.done:
+			return
+		case <-ticker.C:
+			ctx, cancel := context.WithTimeout(context.Background(), s.cfg.PingInterval)
+			err := conn.t.Ping(ctx)
+			cancel()
+			if err != nil {
+				conn.fail(fmt.Errorf("ping: %w", err))
+				return
+			}
+		}
+	}
+}

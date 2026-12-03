@@ -1,0 +1,444 @@
+package session
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"google.golang.org/protobuf/proto"
+)
+
+// fakeServer is a Dialer whose connections answer Hello by themselves and
+// hand every other call to onCall.
+type fakeServer struct {
+	mu        sync.Mutex
+	dials     int
+	hellos    []*flarefsv1.Hello
+	dialErr   error
+	helloCode flarefsv1.Code
+	onCall    func(c *fakeConn, m *flarefsv1.ClientMessage)
+	conns     chan *fakeConn
+}
+
+func newFakeServer() *fakeServer {
+	return &fakeServer{conns: make(chan *fakeConn, 16)}
+}
+
+func (f *fakeServer) Dial(context.Context) (Transport, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.dialErr != nil {
+		return nil, f.dialErr
+	}
+	f.dials++
+	c := &fakeConn{server: f, n: f.dials, toClient: make(chan []byte, 64), closed: make(chan struct{})}
+	f.conns <- c
+	return c, nil
+}
+
+func (f *fakeServer) setDialErr(err error) {
+	f.mu.Lock()
+	f.dialErr = err
+	f.mu.Unlock()
+}
+
+func (f *fakeServer) helloCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.hellos)
+}
+
+// fakeConn is the client's end of one fake connection.
+type fakeConn struct {
+	server   *fakeServer
+	n        int
+	toClient chan []byte
+	closed   chan struct{}
+	once     sync.Once
+	pingErr  atomic.Pointer[error]
+}
+
+func (c *fakeConn) Read(ctx context.Context) ([]byte, error) {
+	select {
+	case b := <-c.toClient:
+		return b, nil
+	case <-c.closed:
+		return nil, errors.New("closed")
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (c *fakeConn) Write(_ context.Context, b []byte) error {
+	select {
+	case <-c.closed:
+		return errors.New("closed")
+	default:
+	}
+	var m flarefsv1.ClientMessage
+	if err := proto.Unmarshal(b, &m); err != nil {
+		return err
+	}
+	go c.handle(&m)
+	return nil
+}
+
+func (c *fakeConn) handle(m *flarefsv1.ClientMessage) {
+	f := c.server
+	if h := m.GetHello(); h != nil {
+		f.mu.Lock()
+		f.hellos = append(f.hellos, h)
+		code := f.helloCode
+		f.mu.Unlock()
+		if code != flarefsv1.Code_CODE_UNSPECIFIED {
+			c.reply(&flarefsv1.Reply{Id: m.GetId(), Result: &flarefsv1.Reply_Error{Error: &flarefsv1.Error{Code: code, Detail: "no"}}})
+			return
+		}
+		c.reply(&flarefsv1.Reply{Id: m.GetId(), Result: &flarefsv1.Reply_Hello{Hello: &flarefsv1.HelloResult{
+			Session: fmt.Sprintf("s%d", c.n), VolumeLabel: "Test",
+		}}})
+		return
+	}
+	if f.onCall != nil {
+		f.onCall(c, m)
+	}
+}
+
+func (c *fakeConn) Ping(context.Context) error {
+	if p := c.pingErr.Load(); p != nil {
+		return *p
+	}
+	return nil
+}
+
+func (c *fakeConn) Close() error {
+	c.once.Do(func() { close(c.closed) })
+	return nil
+}
+
+// drop ends the connection from the server's side.
+func (c *fakeConn) drop() { _ = c.Close() }
+
+func (c *fakeConn) send(m *flarefsv1.ServerMessage) {
+	b, err := proto.Marshal(m)
+	if err != nil {
+		panic(err)
+	}
+	select {
+	case c.toClient <- b:
+	case <-c.closed:
+	}
+}
+
+func (c *fakeConn) reply(r *flarefsv1.Reply) {
+	c.send(&flarefsv1.ServerMessage{Kind: &flarefsv1.ServerMessage_Reply{Reply: r}})
+}
+
+// lookup is a call to send in tests.
+func lookup(path string) *flarefsv1.ClientMessage {
+	return &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Lookup{Lookup: &flarefsv1.Lookup{Path: []string{path}}}}
+}
+
+// answerLookups replies to each Lookup with an Entry named after its path.
+func answerLookups(c *fakeConn, m *flarefsv1.ClientMessage) {
+	c.reply(&flarefsv1.Reply{Id: m.GetId(), Result: &flarefsv1.Reply_Lookup{Lookup: &flarefsv1.LookupResult{
+		Entry: &flarefsv1.Entry{Name: m.GetLookup().GetPath()[0]},
+	}}})
+}
+
+func testConfig(f *fakeServer) Config {
+	return Config{
+		Dialer:           f,
+		Machine:          "test-machine",
+		ReconnectTimeout: time.Second,
+		PingInterval:     time.Hour,
+		MinBackoff:       time.Millisecond,
+		MaxBackoff:       5 * time.Millisecond,
+	}
+}
+
+func open(t *testing.T, cfg Config) *Session {
+	t.Helper()
+	s, err := Open(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	return s
+}
+
+func nextConn(t *testing.T, f *fakeServer) *fakeConn {
+	t.Helper()
+	select {
+	case c := <-f.conns:
+		return c
+	case <-time.After(5 * time.Second):
+		t.Fatal("no connection")
+		return nil
+	}
+}
+
+func TestOpenSaysHello(t *testing.T) {
+	f := newFakeServer()
+	s := open(t, testConfig(f))
+	if got := s.Info(); got != (Info{SessionID: "s1", VolumeLabel: "Test"}) {
+		t.Errorf("Info() = %+v", got)
+	}
+	h := f.hellos[0]
+	if h.GetProtocolVersion() != ProtocolVersion || h.GetMachine() != "test-machine" {
+		t.Errorf("Hello = %v", h)
+	}
+}
+
+func TestOpenFailures(t *testing.T) {
+	tests := []struct {
+		name    string
+		setup   func(*fakeServer)
+		wantErr func(error) bool
+	}{
+		{
+			name:  "unsupported protocol",
+			setup: func(f *fakeServer) { f.helloCode = flarefsv1.Code_CODE_UNSUPPORTED_PROTOCOL },
+			wantErr: func(err error) bool {
+				var r *RefusalError
+				return errors.As(err, &r) && r.Code == flarefsv1.Code_CODE_UNSUPPORTED_PROTOCOL
+			},
+		},
+		{
+			name:    "rejected",
+			setup:   func(f *fakeServer) { f.dialErr = fmt.Errorf("%w: 401 Unauthorized", ErrRejected) },
+			wantErr: func(err error) bool { return errors.Is(err, ErrRejected) },
+		},
+		{
+			name:    "unreachable",
+			setup:   func(f *fakeServer) { f.dialErr = errors.New("connection refused") },
+			wantErr: func(err error) bool { return err != nil },
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFakeServer()
+			tt.setup(f)
+			s, err := Open(context.Background(), testConfig(f))
+			if s != nil {
+				_ = s.Close()
+			}
+			if !tt.wantErr(err) {
+				t.Errorf("Open: err = %v", err)
+			}
+		})
+	}
+}
+
+func TestRepliesMatchedOutOfOrder(t *testing.T) {
+	f := newFakeServer()
+	// Hold the reply to "first" until "second" has been answered.
+	secondDone := make(chan struct{})
+	f.onCall = func(c *fakeConn, m *flarefsv1.ClientMessage) {
+		if m.GetLookup().GetPath()[0] == "first" {
+			<-secondDone
+		}
+		answerLookups(c, m)
+	}
+	s := open(t, testConfig(f))
+
+	firstResult := make(chan string, 1)
+	go func() {
+		r, err := s.Call(context.Background(), lookup("first"))
+		if err != nil {
+			firstResult <- err.Error()
+			return
+		}
+		firstResult <- r.GetLookup().GetEntry().GetName()
+	}()
+	r, err := s.Call(context.Background(), lookup("second"))
+	if err != nil || r.GetLookup().GetEntry().GetName() != "second" {
+		t.Fatalf("second: %v %v", r, err)
+	}
+	close(secondDone)
+	if got := <-firstResult; got != "first" {
+		t.Errorf("first = %q", got)
+	}
+}
+
+func TestPushDelivered(t *testing.T) {
+	f := newFakeServer()
+	got := make(chan []*flarefsv1.Change, 1)
+	cfg := testConfig(f)
+	cfg.OnChanges = func(c []*flarefsv1.Change) { got <- c }
+	open(t, cfg)
+	c := nextConn(t, f)
+	c.send(&flarefsv1.ServerMessage{Kind: &flarefsv1.ServerMessage_Changes{Changes: &flarefsv1.Changes{
+		Changes: []*flarefsv1.Change{{Seq: 7, Id: 42, Parent: 1, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}},
+	}}})
+	select {
+	case changes := <-got:
+		if len(changes) != 1 || changes[0].GetId() != 42 || changes[0].GetKind() != flarefsv1.ChangeKind_CHANGE_KIND_CONTENT {
+			t.Errorf("changes = %v", changes)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no push")
+	}
+}
+
+func TestRefusal(t *testing.T) {
+	f := newFakeServer()
+	f.onCall = func(c *fakeConn, m *flarefsv1.ClientMessage) {
+		c.reply(&flarefsv1.Reply{Id: m.GetId(), Result: &flarefsv1.Reply_Error{Error: &flarefsv1.Error{
+			Code: flarefsv1.Code_CODE_SHARING_VIOLATION, Detail: "open elsewhere",
+		}}})
+	}
+	s := open(t, testConfig(f))
+	_, err := s.Call(context.Background(), lookup("x"))
+	var r *RefusalError
+	if !errors.As(err, &r) || r.Code != flarefsv1.Code_CODE_SHARING_VIOLATION || r.Detail != "open elsewhere" {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestCallWaitsThroughReconnect(t *testing.T) {
+	f := newFakeServer()
+	f.onCall = answerLookups
+	reconnected := make(chan struct{}, 1)
+	cfg := testConfig(f)
+	cfg.OnReconnect = func() { reconnected <- struct{}{} }
+	s := open(t, cfg)
+	first := nextConn(t, f)
+
+	// Refuse to connect for a while, then let it.
+	f.setDialErr(errors.New("connection refused"))
+	first.drop()
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		f.setDialErr(nil)
+	}()
+
+	r, err := s.Call(context.Background(), lookup("after"))
+	if err != nil || r.GetLookup().GetEntry().GetName() != "after" {
+		t.Fatalf("Call: %v %v", r, err)
+	}
+	select {
+	case <-reconnected:
+	default:
+		t.Error("OnReconnect wasn't called before the call went through")
+	}
+	if n := f.helloCount(); n != 2 {
+		t.Errorf("%d Hellos, want 2", n)
+	}
+	if got := s.Info().SessionID; got != "s2" {
+		t.Errorf("SessionID = %q, want the new Session's", got)
+	}
+}
+
+func TestCallFailsAfterReconnectTimeout(t *testing.T) {
+	f := newFakeServer()
+	cfg := testConfig(f)
+	cfg.ReconnectTimeout = 50 * time.Millisecond
+	s := open(t, cfg)
+	f.setDialErr(errors.New("connection refused"))
+	nextConn(t, f).drop()
+
+	start := time.Now()
+	_, err := s.Call(context.Background(), lookup("x"))
+	if !errors.Is(err, ErrDisconnected) {
+		t.Fatalf("err = %v, want ErrDisconnected", err)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Errorf("took %v", time.Since(start))
+	}
+	// Past the timeout, calls fail at once rather than waiting again.
+	start = time.Now()
+	if _, err := s.Call(context.Background(), lookup("y")); !errors.Is(err, ErrDisconnected) {
+		t.Fatalf("second call: err = %v", err)
+	}
+	if d := time.Since(start); d > 25*time.Millisecond {
+		t.Errorf("the second call waited %v", d)
+	}
+}
+
+func TestInFlightCallFailsWhenConnectionDrops(t *testing.T) {
+	f := newFakeServer()
+	received := make(chan *fakeConn, 1)
+	f.onCall = func(c *fakeConn, _ *flarefsv1.ClientMessage) { received <- c } // never answers
+	s := open(t, testConfig(f))
+
+	errs := make(chan error, 1)
+	go func() {
+		_, err := s.Call(context.Background(), lookup("x"))
+		errs <- err
+	}()
+	(<-received).drop()
+	if err := <-errs; !errors.Is(err, ErrConnectionLost) {
+		t.Fatalf("err = %v, want ErrConnectionLost", err)
+	}
+}
+
+func TestRejectedReconnectEndsSession(t *testing.T) {
+	f := newFakeServer()
+	s := open(t, testConfig(f))
+	f.setDialErr(fmt.Errorf("%w: 401 Unauthorized", ErrRejected))
+	nextConn(t, f).drop()
+	_, err := s.Call(context.Background(), lookup("x"))
+	if !errors.Is(err, ErrRejected) {
+		t.Fatalf("err = %v, want ErrRejected", err)
+	}
+}
+
+func TestCloseFailsWaitingCalls(t *testing.T) {
+	f := newFakeServer()
+	cfg := testConfig(f)
+	cfg.ReconnectTimeout = time.Hour
+	s := open(t, cfg)
+	f.setDialErr(errors.New("connection refused"))
+	nextConn(t, f).drop()
+
+	errs := make(chan error, 1)
+	go func() {
+		_, err := s.Call(context.Background(), lookup("x"))
+		errs <- err
+	}()
+	time.Sleep(20 * time.Millisecond)
+	_ = s.Close()
+	select {
+	case err := <-errs:
+		if !errors.Is(err, ErrClosed) {
+			t.Fatalf("err = %v, want ErrClosed", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the call kept waiting after Close")
+	}
+	if _, err := s.Call(context.Background(), lookup("y")); !errors.Is(err, ErrClosed) {
+		t.Errorf("after Close: err = %v", err)
+	}
+}
+
+func TestCallRespectsContext(t *testing.T) {
+	f := newFakeServer() // onCall is nil, so calls are never answered
+	s := open(t, testConfig(f))
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := s.Call(ctx, lookup("x")); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestFailedPingReconnects(t *testing.T) {
+	f := newFakeServer()
+	reconnected := make(chan struct{}, 1)
+	cfg := testConfig(f)
+	cfg.PingInterval = 5 * time.Millisecond
+	cfg.OnReconnect = func() { reconnected <- struct{}{} }
+	open(t, cfg)
+	pingErr := errors.New("no pong")
+	nextConn(t, f).pingErr.Store(&pingErr)
+	select {
+	case <-reconnected:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a failed ping didn't lead to a reconnect")
+	}
+}

@@ -1,0 +1,86 @@
+package session
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+
+	"github.com/coder/websocket"
+)
+
+// maxMessage is the largest message read: Cloudflare's WebSocket message
+// limit, which a GetExtents reply for the largest file comes close to.
+const maxMessage = 32 << 20
+
+// WebSocketDialer dials a Volume's Session endpoint on the Worker,
+// `/v1/volumes/<volume>/session`, with the bearer token.
+type WebSocketDialer struct {
+	// Server is the Worker's root URL, http or https.
+	Server *url.URL
+	Volume string
+	Token  string
+	// HTTPClient is used for the upgrade; nil means http.DefaultClient.
+	HTTPClient *http.Client
+}
+
+// Dial implements Dialer. A 4xx answer to the upgrade, other than 408 or
+// 429, wraps ErrRejected.
+func (d WebSocketDialer) Dial(ctx context.Context) (Transport, error) {
+	u := *d.Server
+	u.Path = "/v1/volumes/" + url.PathEscape(d.Volume) + "/session"
+	c, resp, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{
+		HTTPClient: d.HTTPClient,
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + d.Token}},
+	})
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	if err != nil {
+		if resp != nil && resp.StatusCode >= 400 && resp.StatusCode < 500 &&
+			resp.StatusCode != http.StatusRequestTimeout && resp.StatusCode != http.StatusTooManyRequests {
+			return nil, fmt.Errorf("%w: %s", ErrRejected, resp.Status)
+		}
+		return nil, fmt.Errorf("dialing %s: %w", u.Redacted(), err)
+	}
+	c.SetReadLimit(maxMessage)
+	return &wsTransport{c: c}, nil
+}
+
+// wsTransport is a Transport over a WebSocket.
+type wsTransport struct {
+	c *websocket.Conn
+}
+
+func (t *wsTransport) Read(ctx context.Context) ([]byte, error) {
+	typ, b, err := t.c.Read(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("reading from the WebSocket: %w", err)
+	}
+	if typ != websocket.MessageBinary {
+		return nil, errors.New("the server sent a text message")
+	}
+	return b, nil
+}
+
+func (t *wsTransport) Write(ctx context.Context, msg []byte) error {
+	if err := t.c.Write(ctx, websocket.MessageBinary, msg); err != nil {
+		return fmt.Errorf("writing to the WebSocket: %w", err)
+	}
+	return nil
+}
+
+func (t *wsTransport) Ping(ctx context.Context) error {
+	if err := t.c.Ping(ctx); err != nil {
+		return fmt.Errorf("pinging: %w", err)
+	}
+	return nil
+}
+
+func (t *wsTransport) Close() error {
+	if err := t.c.CloseNow(); err != nil {
+		return fmt.Errorf("closing the WebSocket: %w", err)
+	}
+	return nil
+}
