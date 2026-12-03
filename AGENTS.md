@@ -1,5 +1,113 @@
 # AGENTS.md
 
+## Project overview
+
+FlareFS is a multi-user, distributed file system on Cloudflare. A Go client (WinFsp on Windows, go-fuse on Linux) mounts a **Volume** served by a TypeScript Worker, with one Durable Object per **Volume** and file content in R2. `README.md` gives the shape; `docs/design-review.md` gives the design and the plan.
+
+## Repository layout
+
+- `client/`: the Go module for the client. All packages live under `internal/`, so the module has no importable Go API. A public package becomes part of the semver promise, so add one only when asked.
+- `server/`: the TypeScript Worker and the **Volume** Durable Object, deployed with wrangler.
+- `proto/`: the API schema, generated into Go and TypeScript with buf.
+- `spikes/`: throwaway harnesses, each its own module. See **Spikes** below.
+
+`client/`, `server/` and `proto/` are planned and don't exist yet. Their planned internals are in design review §6.
+
+## Checking a change
+
+A change is complete when the checks for every area it touches pass:
+
+- `client/`, run from `client/`:
+  - `gofmt -s -l .` prints nothing
+  - `go vet ./...` and `GOOS=windows go vet ./...`
+  - `golangci-lint run` and `GOOS=windows golangci-lint run`
+  - `go test -race ./...`
+  - `go build ./...`
+- `server/`, run from `server/`: `npm run lint`, `npm test` and `npm run build`. Use the `package.json` scripts rather than calling the tools directly.
+- A spike: the commands in its README, which its CI workflow also runs.
+
+New behaviour needs a test. A bug fix needs a test that fails without the fix.
+
+## Go conventions (`client/`)
+
+- Go version: `go 1.26.0` in `client/go.mod`. It is the minimum Go that builds the client, and moving it changes `GODEBUG` defaults. So it moves only when asked, after reviewing that Go version's `GODEBUG` changes.
+- Go toolchain: the `toolchain` line pins the Go that CI and releases use (ADR 0008). Renovate updates it; change it by hand only when asked.
+- Build with `CGO_ENABLED=0`. The Windows client reaches WinFsp through go-winfsp without cgo (ADR 0005).
+- Logging: log through `log/slog`, with structured key/value attributes.
+- Errors: wrap them with `fmt.Errorf("doing x: %w", err)` and return them. Log an error and carry on only at the top level, or where the parent holds a `*slog.Logger`.
+- Context: pass `context.Context` as the first parameter of anything doing I/O, and respect cancellation.
+- Concurrency: guard shared state with `sync.RWMutex` or channels.
+- Interfaces: define them where they're consumed, and keep them small. Decorators (caching, metrics) wrap the interface rather than change the implementation.
+- Tests: table-driven, with `t.Run` subtests. Use fakes that implement the package's interfaces, and keep unit tests off the network and external services.
+- Run `go mod tidy` after any dependency change.
+
+## TypeScript conventions (`server/`)
+
+- Use npm only, with one `package-lock.json`.
+- Node version: 24, for tooling only, as workerd runs the Worker. Change it only when asked.
+- `compatibility_date` in `server/wrangler.jsonc` changes the Worker's runtime behaviour. It moves only when asked, after reading the compatibility flag changes between the old and new dates.
+- Put packages bundled into the Worker in `dependencies`, and tools (wrangler, vitest, typescript, eslint, the Workers types) in `devDependencies`. Renovate commits updates to `dependencies` as `fix(deps)`, which releases, and to `devDependencies` as `chore(deps)`, which doesn't.
+- `strict` mode is on. Fix type errors in the code; `tsconfig.json` stays as strict as it is.
+- Use `unknown` and narrow it, rather than `any`. Use non-null assertions (`!`) and `as` casts only where there's no alternative, with a comment explaining why.
+- Model variants as discriminated unions, and narrow on the discriminant. Make exhaustive checks with a `never` default case.
+- Use `import type` for type-only imports.
+- Prefer `const`, small pure functions, and explicit return types on exported functions.
+- Trust boundaries: validate data that crosses one before using it. That covers request bodies, env vars, config, storage and `JSON.parse` output. Protobuf messages decoded by generated code have a known shape, but their values still need checking (IDs, sizes, names). A validation library is a new dependency, so ask first.
+- ESLint uses a flat config (`eslint.config.ts`), with ignores in its global `ignores` entry. Disable a rule inline only with a comment giving the reason, and never project-wide to pass a check.
+- Exported functions and types get TSDoc comments. Cross-reference with `{@link Symbol}`, so references survive renames.
+- Tests: vitest on workerd through `@cloudflare/vitest-pool-workers`, with real SQLite and R2 bindings. Unit tests mock at the module boundary instead of making network calls.
+
+## Spikes
+
+- `spikes/` holds throwaway harnesses. The convention and test rules above don't apply to them, but each spike must pass its own CI workflow.
+- `client/`, `server/` and `proto/` neither import from nor copy out of `spikes/`. What a spike taught carries over through its `FINDINGS.md` and the ADRs.
+- Finished spikes (S1–S3) change only when asked.
+
+## Commits, pull requests and releases
+
+- PRs are squash merged with the PR title as the commit message and no body. So the PR title must be a conventional commit (`feat:`, `fix(client):`, `feat!:`), and the PR title check enforces it.
+  - Types: the standard ones plus `spike`.
+  - Scopes: `client`, `server` or `proto`. Spike PRs are titled `spike(s4): …`.
+  - Only `feat`, `fix`, `perf`, `revert` and breaking changes trigger a release.
+- The PR description doesn't reach the commit. Write it as plain prose about what changed and why, without headings or checklists; a short list is fine.
+- A `!` in the PR title marks a breaking change. A PR that needs a footer, such as `BREAKING CHANGE:` or `Release-As:`, ends its description with a commit override block, which release-please reads from the merged PR. The block holds the full commit message, with the footer as its last paragraph:
+
+  ```
+  BEGIN_COMMIT_OVERRIDE
+  feat(proto)!: identify files by ID in every call
+
+  What changed and why.
+
+  BREAKING CHANGE: what users must do.
+  END_COMMIT_OVERRIDE
+  ```
+
+  A PR that carries more than one releasable change takes the highest-impact type in its title, and lists one commit per change in the block, separated by blank lines:
+
+  ```
+  BEGIN_COMMIT_OVERRIDE
+  fix(server): refuse a rename onto a file with an open Handle
+
+  feat(client): answer repeated lookups of missing names from the cache
+  END_COMMIT_OVERRIDE
+  ```
+- Write `BEGIN_COMMIT_OVERRIDE` only as the first line of that block. release-please treats whatever follows it as the commit message, even mid-sentence and without `END_COMMIT_OVERRIDE`, and leaves a commit it can't parse out of the changelog. In prose, call it a commit override block.
+- GitHub links `#N` to issue or PR N. So write `#N` only for those, and number anything else in plain text ("S4", "step 3").
+- Attribution in commit messages and PR descriptions is the `Co-Authored-By:` trailer (commits) and the "Generated with Claude Code" line (PRs) only. Leave out Claude session links: no `Claude-Session:` trailer and no `claude.ai/code/session_…` URL.
+- Releases:
+  - release-please (`release-please-config.json`, `.release-please-manifest.json`) keeps a `chore(release): vX.Y.Z` PR open, with the version bump and the `CHANGELOG.md` entry derived from the conventional commits on `main`. One version covers `client/`, `server/` and `proto/`.
+  - Merging the release PR creates the `vX.Y.Z` tag and a draft GitHub release. The release PR stays unmerged until the release workflow exists (#51).
+  - release-please owns `CHANGELOG.md` and `.release-please-manifest.json`. Leave them to it.
+  - Tags come only from release-please. Never create, delete, move or force-push one; fix forward with a new version instead.
+
+## Boundaries
+
+- Keep secrets out of git: tokens, `.env` and `.dev.vars` files, and real **Volume** or Cloudflare account config.
+- Keep each change to its task, with no drive-by refactors or renames. When you notice an unrelated problem, mention it in your summary and leave it as it is.
+- Ask before adding any dependency: a Go module, an npm package (dev-only ones included) or a GitHub Action. Prefer the standard library and the platform. Upgrade a major version only as a task of its own.
+- Regenerate generated files with their generator, rather than editing them.
+- Change CI and release config (`.github/`, the release-please files, `renovate.json`) only when the task is about them.
+
 ## Agent skills
 
 ### Issue tracker
@@ -13,7 +121,3 @@ The five default labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready
 ### Domain docs
 
 Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
-
-## Commits and pull requests
-
-Attribution in commit messages and PR descriptions is the `Co-Authored-By:` trailer (commits) and the "Generated with Claude Code" line (PRs) only. Leave out Claude session links: no `Claude-Session:` trailer and no `claude.ai/code/session_…` URL.
