@@ -1,13 +1,12 @@
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { Code, Disposition, Want } from "../src/gen/flarefs/v1/flarefs_pb";
+import { ChangeKind, Code, Disposition, Want } from "../src/gen/flarefs/v1/flarefs_pb";
 import { requireHandle } from "../src/volume/handles";
 import { Refusal } from "../src/volume/refusal";
 import { closeSession } from "../src/volume/sessions";
 import { ALL, DELETE, READ, WRITE } from "../src/volume/share";
 import {
-  ChangeKind,
   ROOT,
   entryById,
   lookup,

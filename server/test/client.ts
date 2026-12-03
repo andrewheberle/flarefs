@@ -3,6 +3,7 @@ import { exports } from "cloudflare:workers";
 import {
   ClientMessageSchema,
   ServerMessageSchema,
+  type Change,
   type Reply,
 } from "../src/gen/flarefs/v1/flarefs_pb";
 import { TEST_TOKEN } from "./token";
@@ -16,6 +17,11 @@ export interface TestClient {
   call(call: Call): Promise<Reply>;
   /** Sends raw bytes, and waits for the Reply with ID 0 that undecodable messages get. */
   sendRaw(bytes: Uint8Array): Promise<Reply>;
+  /**
+   * The changes pushed to this Session so far, in arrival order. Those sent
+   * before a Reply are here by the time the Reply's promise settles.
+   */
+  readonly pushed: Change[];
   close(): void;
 }
 
@@ -36,6 +42,7 @@ export async function connect(headers: Record<string, string> = {}): Promise<Tes
   ws.accept();
 
   const waiting = new Map<bigint, (reply: Reply) => void>();
+  const pushed: Change[] = [];
   // Binary messages arrive here as Blobs; decode them in arrival order.
   let decoded = Promise.resolve();
   ws.addEventListener("message", (event) => {
@@ -45,9 +52,16 @@ export async function connect(headers: Record<string, string> = {}): Promise<Tes
     }
     decoded = decoded.then(async () => {
       const message = fromBinary(ServerMessageSchema, new Uint8Array(await data.arrayBuffer()));
-      if (message.kind.case === "reply") {
-        waiting.get(message.kind.value.id)?.(message.kind.value);
-        waiting.delete(message.kind.value.id);
+      switch (message.kind.case) {
+        case "reply":
+          waiting.get(message.kind.value.id)?.(message.kind.value);
+          waiting.delete(message.kind.value.id);
+          break;
+        case "changes":
+          pushed.push(...message.kind.value.changes);
+          break;
+        case undefined:
+          break;
       }
     });
   });
@@ -67,6 +81,7 @@ export async function connect(headers: Record<string, string> = {}): Promise<Tes
       ws.send(bytes);
       return reply;
     },
+    pushed,
     close(): void {
       ws.close();
     },

@@ -12,6 +12,7 @@ import {
   type Hello,
   type Reply,
 } from "../gen/flarefs/v1/flarefs_pb";
+import { changesSince, lastSeq } from "./changes";
 import { MIGRATIONS, migrate } from "./schema";
 import { closeSession, closeSessionsExcept, isValidMachine, openSession } from "./sessions";
 import { Refusal } from "./refusal";
@@ -49,8 +50,9 @@ interface Attachment {
 
 /**
  * The Durable Object holding one Volume (ADR 0001). It accepts each Session's
- * WebSocket and answers the calls on it. It stays thin: the file-system rules
- * live in plain modules that take its SQLite storage.
+ * WebSocket, answers the calls on it, and pushes each change to the other
+ * Sessions. It stays thin: the file-system rules live in plain modules that
+ * take its SQLite storage.
  */
 export class VolumeObject extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
@@ -65,7 +67,10 @@ export class VolumeObject extends DurableObject<Env> {
         live.add(session);
       }
     }
-    closeSessionsExcept(ctx.storage.sql, live, nowNs());
+    const since = lastSeq(ctx.storage.sql);
+    ctx.storage.transactionSync(() => closeSessionsExcept(ctx.storage.sql, live, nowNs()));
+    // Their Handles going can remove files that were waiting for them.
+    this.push(since, null);
   }
 
   /** Accepts a Session's WebSocket, which the Worker has already authenticated. */
@@ -85,14 +90,19 @@ export class VolumeObject extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  /** Answers one call. Every WebSocket message is one binary {@link ClientMessage}. */
+  /**
+   * Answers one call, then pushes the changes it made to the other Sessions.
+   * Every WebSocket message is one binary {@link ClientMessage}.
+   */
   override webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): void {
+    const since = lastSeq(this.ctx.storage.sql);
     ws.send(
       toBinary(
         ServerMessageSchema,
         create(ServerMessageSchema, { kind: { case: "reply", value: this.answer(ws, message) } }),
       ),
     );
+    this.push(since, readAttachment(ws)?.session ?? null);
   }
 
   /** Ends the WebSocket's Session, if it had one. */
@@ -108,7 +118,52 @@ export class VolumeObject extends DurableObject<Env> {
   private end(ws: WebSocket): void {
     const session = readAttachment(ws)?.session;
     if (session != null) {
-      closeSession(this.ctx.storage.sql, session, nowNs());
+      const { sql } = this.ctx.storage;
+      const since = lastSeq(sql);
+      this.ctx.storage.transactionSync(() => {
+        closeSession(sql, session, nowNs());
+      });
+      // Its Handles going can remove files that were waiting for them.
+      this.push(since, session);
+    }
+  }
+
+  /**
+   * Sends the changes after `since` to every Session's WebSocket except
+   * `except`'s, in one Changes message. It reaches hibernating
+   * WebSockets too, since getWebSockets() lists them.
+   */
+  private push(since: number, except: string | null): void {
+    const changes = changesSince(this.ctx.storage.sql, since);
+    if (changes.length === 0) {
+      return;
+    }
+    const message = toBinary(
+      ServerMessageSchema,
+      create(ServerMessageSchema, {
+        kind: {
+          case: "changes",
+          value: {
+            changes: changes.map((c) => ({
+              seq: BigInt(c.seq),
+              id: BigInt(c.ino),
+              parent: BigInt(c.parent),
+              kind: c.kind,
+            })),
+          },
+        },
+      }),
+    );
+    for (const ws of this.ctx.getWebSockets()) {
+      const session = readAttachment(ws)?.session;
+      if (session == null || session === except) {
+        continue;
+      }
+      try {
+        ws.send(message);
+      } catch {
+        // The WebSocket is closing; its close handler ends its Session.
+      }
     }
   }
 

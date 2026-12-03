@@ -1,4 +1,4 @@
-import { Code, Disposition, Kind, Want } from "../gen/flarefs/v1/flarefs_pb";
+import { ChangeKind, Code, Disposition, Kind, Want } from "../gen/flarefs/v1/flarefs_pb";
 import { MAX_PATH_LENGTH, nameKey, nameProblem } from "./names";
 import {
   addHandle,
@@ -40,22 +40,6 @@ export interface Entry {
   /** Marked by a classic delete, to be removed when its last Handle is released. */
   readonly deletePending: boolean;
 }
-
-/** What a row of `changes` records; pushed to other Sessions from #62. */
-export const ChangeKind = {
-  /** The entry was created. */
-  CREATED: 1,
-  /** Its attributes, times or Delete pending mark changed. */
-  INFO: 2,
-  /** It was renamed out of the row's folder. */
-  RENAMED_FROM: 3,
-  /** It was renamed into the row's folder. */
-  RENAMED_TO: 4,
-  /** Its name was removed from the row's folder. */
-  UNLINKED: 5,
-} as const;
-
-type ChangeKindValue = (typeof ChangeKind)[keyof typeof ChangeKind];
 
 /** Windows attributes a client can set: read-only, hidden, system, archive, temporary, not content indexed. */
 export const SETTABLE_ATTRIBUTES = 0x1 | 0x2 | 0x4 | 0x20 | 0x100 | 0x2000;
@@ -715,7 +699,7 @@ function recordChange(
   sql: SqlStorage,
   ino: number,
   parent: number,
-  kind: ChangeKindValue,
+  kind: ChangeKind,
   now: bigint,
 ): void {
   sql.exec(
