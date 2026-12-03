@@ -1,0 +1,19 @@
+{
+  "databaseSize": 1519239168,
+  "ops": {},
+  "rows": {
+    "changes": 7944,
+    "dirents": 5000087,
+    "extents": 9492712,
+    "handles": 327,
+    "inodes": 5000088
+  },
+  "shape": {
+    "bigDirs": 3,
+    "bigSize": 5000,
+    "branching": 6,
+    "dirs": 250000,
+    "total": 5000000
+  },
+  "started": 1796267039518
+}
