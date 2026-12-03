@@ -1,0 +1,162 @@
+name: Client
+
+# Formats, vets, lints, tests and builds client/ on Linux and Windows, and
+# checks that client/internal/gen matches proto/. It runs on every pull
+# request, so client-ok can be a required check: ADR 0008 needs one before
+# the toolchain line in client/go.mod lands.
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions: {}
+
+env:
+  # renovate: datasource=github-releases depName=golangci/golangci-lint
+  GOLANGCI_LINT_VERSION: v2.15.0
+
+jobs:
+  lint:
+    name: lint (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: client
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          # The toolchain line: the Go CI and releases build with (ADR 0008).
+          go-version-file: client/go.mod
+          cache-dependency-path: client/go.sum
+      - name: gofmt
+        if: runner.os == 'Linux'
+        run: |
+          unformatted=$(gofmt -s -l .)
+          if [ -n "$unformatted" ]; then echo "Needs gofmt -s:"; echo "$unformatted"; exit 1; fi
+      - name: Vet
+        run: go vet ./...
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: ${{ env.GOLANGCI_LINT_VERSION }}
+          working-directory: client
+
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: client
+        shell: bash
+    env:
+      # The race detector needs cgo. Only tests use it: the client is built
+      # without cgo (ADR 0005), as the build job checks.
+      CGO_ENABLED: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: client/go.mod
+          cache-dependency-path: client/go.sum
+      - name: Test
+        run: go test -race ./...
+
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: client
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: client/go.mod
+          cache-dependency-path: client/go.sum
+      - name: go.mod and go.sum are tidy
+        run: |
+          go mod tidy -diff
+      - name: Build for Linux
+        run: GOOS=linux go build ./...
+      - name: Build for Windows
+        run: GOOS=windows go build ./...
+
+  generated:
+    name: generated code
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: server/.node-version
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: client/go.mod
+          cache-dependency-path: client/go.sum
+      - name: Install
+        working-directory: server
+        run: npm ci
+      - name: Generated code matches proto/
+        working-directory: server
+        run: |
+          npm run generate
+          if [ -n "$(git status --porcelain -- ../client/internal/gen)" ]; then
+            git status --short -- ../client/internal/gen
+            echo "client/internal/gen is stale: run 'npm run generate' in server/ and commit the result."
+            exit 1
+          fi
+
+  client-ok:
+    name: client-ok
+    if: always()
+    needs:
+      - lint
+      - test
+      - build
+      - generated
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Every client job passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Results: $RESULTS"
+          for result in $RESULTS; do
+            [ "$result" = success ] || exit 1
+          done

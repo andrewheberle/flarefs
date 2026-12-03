@@ -1,6 +1,6 @@
-# The FlareFS API schema. Generated into server/src/gen (and, later, the
-# client) by each consumer's own buf.gen.yaml; run `npm run generate` from
-# server/ after changing it.
+# The FlareFS API schema. Generated into server/src/gen and
+# client/internal/gen by each consumer's own buf.gen.yaml; run
+# `npm run generate` from server/ after changing it.
 version: v2
 lint:
   use:

@@ -1,0 +1,205 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/url"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/andrewheberle/simplecommand"
+	"github.com/bep/simplecobra"
+	"github.com/spf13/cobra"
+)
+
+// tokenEnv names the environment variable that holds the bearer token. The
+// token is never a flag's value, which would show in the process list.
+const tokenEnv = "FLAREFS_TOKEN"
+
+// minTokenLength is the shortest token the Worker accepts as its secret, so a
+// shorter one can never authenticate.
+const minTokenLength = 32
+
+// defaultReconnectTimeout is how long calls wait for a dropped Session to
+// reconnect before failing (milestone 3 grilling, #64).
+const defaultReconnectTimeout = 30 * time.Second
+
+// volumeID matches the IDs the Worker accepts: lower-case letters, digits and
+// dashes, starting with a letter or digit (server/src/config.ts).
+var volumeID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+
+// errNotImplemented is returned once the arguments are valid, until the
+// client can mount a Volume.
+var errNotImplemented = errors.New("mounting isn't implemented yet")
+
+// mountCommand is `flarefs mount <server-url> <volume-id> <mountpoint>`.
+type mountCommand struct {
+	*simplecommand.Command
+
+	env   environment
+	flags mountFlags
+}
+
+// mountFlags holds the mount command's flags as given.
+type mountFlags struct {
+	tokenFile        string
+	cacheDir         string
+	logLevel         string
+	reconnectTimeout time.Duration
+}
+
+// mountConfig is a validated mount request.
+type mountConfig struct {
+	server           *url.URL
+	volume           string
+	mountpoint       string
+	token            string
+	cacheDir         string
+	logLevel         slog.Level
+	reconnectTimeout time.Duration
+}
+
+func newMountCommand(env environment) *mountCommand {
+	return &mountCommand{
+		Command: simplecommand.New("mount", "Mounts a Volume",
+			simplecommand.WithLong("Mounts the Volume <volume-id> served at <server-url> on <mountpoint>.\n\n"+
+				"The bearer token comes from --token-file, or else from the "+tokenEnv+" environment variable."),
+			simplecommand.WithArgs(cobra.ExactArgs(3)),
+		),
+		env: env,
+	}
+}
+
+// Init adds the mount command's flags.
+func (c *mountCommand) Init(cd *simplecobra.Commandeer) error {
+	if err := c.Command.Init(cd); err != nil {
+		return fmt.Errorf("initialising the mount command: %w", err)
+	}
+	cd.CobraCommand.Use = "mount <server-url> <volume-id> <mountpoint> [flags]"
+	flags := cd.CobraCommand.Flags()
+	flags.StringVar(&c.flags.tokenFile, "token-file", "", "read the bearer token from this file instead of "+tokenEnv)
+	flags.StringVar(&c.flags.cacheDir, "cache-dir", "", "where to keep cached chunks and Working copies (default: the user cache directory)")
+	flags.StringVar(&c.flags.logLevel, "log-level", "info", "debug, info, warn or error")
+	flags.DurationVar(&c.flags.reconnectTimeout, "reconnect-timeout", defaultReconnectTimeout, "how long calls wait for a dropped connection to come back before failing")
+	return nil
+}
+
+// Run validates the request. Mounting comes in later issues.
+func (c *mountCommand) Run(_ context.Context, _ *simplecobra.Commandeer, args []string) error {
+	cfg, err := newMountConfig(args, c.flags, c.env)
+	if err != nil {
+		return err
+	}
+	logger := slog.New(slog.NewTextHandler(c.env.stderr, &slog.HandlerOptions{Level: cfg.logLevel}))
+	logger.Info("mount requested",
+		slog.String("server", cfg.server.String()),
+		slog.String("volume", cfg.volume),
+		slog.String("mountpoint", cfg.mountpoint),
+		slog.String("cache_dir", cfg.cacheDir),
+		slog.Duration("reconnect_timeout", cfg.reconnectTimeout),
+	)
+	return errNotImplemented
+}
+
+// newMountConfig validates the mount command's arguments and flags, and
+// reads the token.
+func newMountConfig(args []string, flags mountFlags, env environment) (mountConfig, error) {
+	if len(args) != 3 {
+		return mountConfig{}, fmt.Errorf("want <server-url> <volume-id> <mountpoint>, got %d arguments", len(args))
+	}
+	server, err := parseServerURL(args[0])
+	if err != nil {
+		return mountConfig{}, err
+	}
+	if !volumeID.MatchString(args[1]) {
+		return mountConfig{}, fmt.Errorf("volume ID %q must be 1–63 lower-case letters, digits or dashes, starting with a letter or digit", args[1])
+	}
+	if args[2] == "" {
+		return mountConfig{}, errors.New("the mountpoint is empty")
+	}
+	token, err := readToken(flags.tokenFile, env)
+	if err != nil {
+		return mountConfig{}, err
+	}
+	cacheDir, err := resolveCacheDir(flags.cacheDir, env)
+	if err != nil {
+		return mountConfig{}, err
+	}
+	var level slog.Level
+	if err := level.UnmarshalText([]byte(flags.logLevel)); err != nil {
+		return mountConfig{}, fmt.Errorf("log level %q must be debug, info, warn or error", flags.logLevel)
+	}
+	if flags.reconnectTimeout <= 0 {
+		return mountConfig{}, fmt.Errorf("reconnect timeout %v must be positive", flags.reconnectTimeout)
+	}
+	return mountConfig{
+		server:           server,
+		volume:           args[1],
+		mountpoint:       args[2],
+		token:            token,
+		cacheDir:         cacheDir,
+		logLevel:         level,
+		reconnectTimeout: flags.reconnectTimeout,
+	}, nil
+}
+
+// parseServerURL accepts an http or https URL of the Worker's root.
+func parseServerURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("parsing the server URL: %w", err)
+	}
+	if u.Scheme != "https" && u.Scheme != "http" {
+		return nil, fmt.Errorf("server URL %q must start with https:// or http://", raw)
+	}
+	if u.Host == "" {
+		return nil, fmt.Errorf("server URL %q has no host", raw)
+	}
+	if u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return nil, fmt.Errorf("server URL %q must be only a scheme and host, such as https://flarefs.example.com", raw)
+	}
+	u.Path = ""
+	return u, nil
+}
+
+// readToken reads the bearer token from tokenFile if it's given, and from the
+// environment otherwise.
+func readToken(tokenFile string, env environment) (string, error) {
+	var token string
+	if tokenFile != "" {
+		b, err := env.readFile(tokenFile)
+		if err != nil {
+			return "", fmt.Errorf("reading the token file: %w", err)
+		}
+		token = strings.TrimSpace(string(b))
+		if token == "" {
+			return "", fmt.Errorf("the token file %s is empty", tokenFile)
+		}
+	} else {
+		token = strings.TrimSpace(env.getenv(tokenEnv))
+		if token == "" {
+			return "", fmt.Errorf("no token: set %s or use --token-file", tokenEnv)
+		}
+	}
+	if len(token) < minTokenLength {
+		return "", fmt.Errorf("the token is shorter than %d characters, so the server can't accept it", minTokenLength)
+	}
+	return token, nil
+}
+
+// resolveCacheDir returns dir, or flarefs under the user cache directory if
+// dir is empty.
+func resolveCacheDir(dir string, env environment) (string, error) {
+	if dir != "" {
+		return dir, nil
+	}
+	base, err := env.userCacheDir()
+	if err != nil {
+		return "", fmt.Errorf("finding the user cache directory (use --cache-dir): %w", err)
+	}
+	return filepath.Join(base, "flarefs"), nil
+}

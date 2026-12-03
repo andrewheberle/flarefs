@@ -32,6 +32,12 @@ jobs:
           node-version-file: server/.node-version
           cache: npm
           cache-dependency-path: server/package-lock.json
+      # npm run generate also generates the client's Go, with protoc-gen-go
+      # from client/go.mod's tool directive.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: client/go.mod
+          cache-dependency-path: client/go.sum
 
       - name: Install
         run: npm ci

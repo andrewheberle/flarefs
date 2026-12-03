@@ -21,5 +21,5 @@ npm run dev                # wrangler dev, with SQLite on disk under .wrangler/
 | `npm run lint` | `tsc`, ESLint and `buf lint` |
 | `npm test` | vitest on workerd, with real SQLite |
 | `npm run build` | bundles the Worker into `dist/` without deploying |
-| `npm run generate` | regenerates `src/gen` from `../proto`; commit the result |
+| `npm run generate` | regenerates `src/gen`, and the client's `../client/internal/gen`, from `../proto` (needs Go too); commit the result |
 | `npm run dev` | runs the Worker locally |
