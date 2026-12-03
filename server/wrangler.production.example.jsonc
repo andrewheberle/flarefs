@@ -1,0 +1,27 @@
+// An example production config. Copy it to wrangler.production.jsonc
+// (git-ignored), fill in your own values, and deploy with
+// `npx wrangler deploy --config wrangler.production.jsonc`; README.md has the
+// steps. Keep everything else in step with wrangler.jsonc.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "flarefs",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-11-29",
+  "durable_objects": {
+    "bindings": [{ "name": "VOLUMES", "class_name": "VolumeObject" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["VolumeObject"] }],
+  // Your bucket, created near the Volumes' users (README.md).
+  "r2_buckets": [{ "binding": "CHUNKS", "bucket_name": "flarefs-chunks" }],
+  // A custom domain: the Cache API does nothing on *.workers.dev, so that's
+  // turned off.
+  "routes": [{ "pattern": "flarefs.example.com", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false,
+  "vars": {
+    // A Volume's object is created where its first request comes from
+    // (ADR 0003), so make the first request from near its users.
+    "FLAREFS_VOLUMES": [{ "id": "main", "label": "FlareFS" }]
+  },
+  "observability": { "enabled": true }
+}
