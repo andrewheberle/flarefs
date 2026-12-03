@@ -398,7 +398,7 @@ A DO lives in **one** data centre, chosen near its first request (or by location
 | `oc` | Sydney | 60–83 ms | 63–94 ms |
 | `apac` | Singapore | 53–70 ms | 56–85 ms |
 
-- **Placement: no location hint.** Perth hosts no DOs, and a DO created from Perth with no hint lands in Melbourne, closer than either hint reaches. Because a DO is placed by its first request, **a Volume must be created from near its users** (not from CI or a machine overseas).
+- **Placement: no location hint by default.** Perth hosts no DOs, and a DO created from Perth with no hint lands in Melbourne, closer than either hint reaches. Because a DO is placed by its first request, **a Volume must be created from near its users** (not from CI or a machine overseas), unless whoever creates it chooses a location hint instead (ADR 0003).
 - **Transport: the Session's WebSocket** for metadata RPCs (§4.1). Its tail is much tighter than HTTP's (p99 54–80 ms against 85–91 ms).
 - **Latency budget: 60 ms per uncached round trip at p50 and 80 ms at p99, plus ~13 ms for any operation that writes** (§5.2). So a read costs ~55–60 ms, and a write, including registering a Handle, ~65–75 ms. The Worker alone is ~9 ms, so nearly all of it is the trip from Perth to Melbourne. The first call of a Session costs 100–300 ms to set up.
 
@@ -498,7 +498,7 @@ docs/
 | **S5: JuiceFS baseline** (optional) | Mount JuiceFS on R2 with a small metadata DB; repeat S3's measurements. | Reference only, not a go/no-go. |
 
 ### Phase 2: single-user prototype
-Start by removing the old code in one commit and creating the layout above. Then build the Volume DO (schema in §4.2), Worker router, protobuf RPC, and a client with a metadata cache, whole-file local cache and close-to-open commits, on Linux and Windows. Metadata RPCs go over the Session's WebSocket, and each Volume's DO is created with no location hint, from near its users (§5.4). The metadata cache answers `GetSecurityByName`, lookups and "not found" results locally from the start (§4.3). **Route every open through the server's share-access check from the start**, even with one user (two mounts on one machine are enough to exercise it), so locking isn't bolted on later. **Exit criteria:** you can use it as your own drive for a week, and it survives `kill -9` mid-save and network loss mid-upload.
+Start by removing the old code in one commit and creating the layout above. Then build the Volume DO (schema in §4.2), Worker router, protobuf RPC, and a client with a metadata cache, whole-file local cache and close-to-open commits, on Linux and Windows. Metadata RPCs go over the Session's WebSocket, and each Volume's DO is created from near its users with no location hint, unless its creator chooses one (§5.4). The metadata cache answers `GetSecurityByName`, lookups and "not found" results locally from the start (§4.3). **Route every open through the server's share-access check from the start**, even with one user (two mounts on one machine are enough to exercise it), so locking isn't bolted on later. **Exit criteria:** you can use it as your own drive for a week, and it survives `kill -9` mid-save and network loss mid-upload.
 
 ### Phase 3: multi-user and Office locking
 Cloudflare Access auth, per-volume permissions, session WebSocket with invalidation push, session grace and reconnect, lost-handle handling, and conflicted copies. **Exit criteria, on two machines:** the second person to open a document gets Office's "locked for editing by …" dialog, and Notify works. A Wi-Fi drop shorter than the grace period keeps the lock. A longer drop releases it, and the first person's later save becomes a conflicted copy rather than lost work. No view is stale for longer than a second or two.
@@ -522,6 +522,8 @@ Volume splitting and junctions, presigned direct-to-R2 transfers, packed small-c
 | Data residency | Not asked; assumed irrelevant for personal use | Location hints are for latency only. |
 
 Still open: target platforms beyond Windows, the non-goals list, and the project name (Phase 0).
+
+The architecture decisions settled by spikes S1–S3 are recorded as ADRs in `docs/adr/` (0001–0007): one Durable Object per Volume, stable file IDs, placement without a location hint by default, metadata calls over the Session's WebSocket, the WinFsp native client, Share mode checks against other Sessions, and request-based delete and rename rules. Where an ADR and this review disagree, the ADR wins.
 
 ---
 
