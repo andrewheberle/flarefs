@@ -1,0 +1,273 @@
+package work
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"math/rand/v2"
+	"os"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf16"
+)
+
+func randomBytes(n int, seed uint64) []byte {
+	r := rand.New(rand.NewPCG(seed, seed))
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = byte(r.Uint32())
+	}
+	return b
+}
+
+func TestChunk(t *testing.T) {
+	tests := []struct {
+		name string
+		data []byte
+	}{
+		{"empty", nil},
+		{"smaller than the smallest chunk", randomBytes(1000, 1)},
+		{"several chunks", randomBytes(9<<20+123, 2)},
+		{"zeros, cut at the largest size", make([]byte, 9<<20)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pieces, err := Chunk(bytes.NewReader(tt.data))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var off int64
+			for i, p := range pieces {
+				if p.Offset != off {
+					t.Fatalf("piece %d at %d, want %d", i, p.Offset, off)
+				}
+				if p.Length == 0 || p.Length > ChunkMax {
+					t.Fatalf("piece %d is %d bytes", i, p.Length)
+				}
+				if i < len(pieces)-1 && p.Length < ChunkMin {
+					t.Fatalf("piece %d, not the last, is %d bytes", i, p.Length)
+				}
+				off += int64(p.Length)
+			}
+			if off != int64(len(tt.data)) {
+				t.Errorf("pieces cover %d bytes of %d", off, len(tt.data))
+			}
+		})
+	}
+}
+
+func TestChunkFindsAnEditedFilesOtherChunks(t *testing.T) {
+	data := randomBytes(16<<20, 3)
+	before, err := Chunk(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Insert a few bytes in the middle: content-defined chunks after the
+	// edit still match.
+	edited := append(append(append([]byte{}, data[:8<<20]...), "an edit"...), data[8<<20:]...)
+	after, err := Chunk(bytes.NewReader(edited))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := map[[32]byte]bool{}
+	for _, p := range before {
+		old[p.Hash] = true
+	}
+	changed := 0
+	for _, p := range after {
+		if !old[p.Hash] {
+			changed++
+		}
+	}
+	if changed > 2 {
+		t.Errorf("%d of %d chunks changed, want at most 2", changed, len(after))
+	}
+}
+
+func TestConflictName(t *testing.T) {
+	at := time.Date(2026, 12, 3, 9, 5, 7, 0, time.Local)
+	long := strings.Repeat("a", 250)
+	tests := []struct {
+		name, file, machine, want string
+	}{
+		{"with an extension", "Budget.xlsx", "laptop", "Budget (laptop's conflicted copy 2026-12-03 090507).xlsx"},
+		{"two dots", "archive.tar.gz", "laptop", "archive.tar (laptop's conflicted copy 2026-12-03 090507).gz"},
+		{"no extension", "Makefile", "laptop", "Makefile (laptop's conflicted copy 2026-12-03 090507)"},
+		{"a dot file", ".bashrc", "laptop", ".bashrc (laptop's conflicted copy 2026-12-03 090507)"},
+		{"a machine name Windows refuses", "a.txt", `pc:1/"x"`, "a (pc_1__x_'s conflicted copy 2026-12-03 090507).txt"},
+		{"too long", long + ".txt", "laptop", long[:206] + " (laptop's conflicted copy 2026-12-03 090507).txt"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := ConflictName(tt.file, tt.machine, at)
+			if got != tt.want {
+				t.Errorf("ConflictName = %q, want %q", got, tt.want)
+			}
+			if n := len(utf16.Encode([]rune(got))); n > maxName {
+				t.Errorf("%d UTF-16 code units, more than %d", n, maxName)
+			}
+		})
+	}
+}
+
+func TestCopies(t *testing.T) {
+	root := t.TempDir()
+	d, err := OpenDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Two Handles on one file share one Working copy.
+	a, b := d.Acquire(7), d.Acquire(7)
+	if a != b {
+		t.Fatal("two Acquires of one file gave two copies")
+	}
+	if d.Peek(7) != nil {
+		t.Fatal("Peek found a copy with no content")
+	}
+	if err := a.Fill(State{Generation: 3, Path: []string{"Docs", "a.txt"}}, func(w io.Writer) error {
+		_, err := w.Write([]byte("hello"))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A second Fill keeps the content.
+	if err := b.Fill(State{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if a.State().Dirty {
+		t.Error("dirty before any write")
+	}
+	if _, err := b.WriteAt([]byte("J"), 0); err != nil {
+		t.Fatal(err)
+	}
+	p := make([]byte, 5)
+	if n, err := a.ReadAt(p, 0); n != 5 || string(p) != "Jello" || err != nil {
+		t.Errorf("read %q, %v through the other Handle", p[:n], err)
+	}
+	if !a.State().Dirty || a.State().Generation != 3 {
+		t.Errorf("state %+v", a.State())
+	}
+
+	// A clean close of one keeps it for the other; a dirty last close keeps
+	// it on disk.
+	d.Release(a)
+	d.Release(b)
+	if _, err := os.Stat(d.contentPath(7)); err != nil {
+		t.Fatalf("a dirty copy was removed: %v", err)
+	}
+
+	// After a crash, a new Dir finds it.
+	again, err := OpenDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	left, err := again.Leftovers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(left) != 1 || left[0].ID != 7 || !left[0].Dirty || left[0].Path[1] != "a.txt" {
+		t.Fatalf("leftovers %+v", left)
+	}
+
+	// Committing makes it clean, and the last close then removes it.
+	c := d.Acquire(7)
+	var committed string
+	if err := c.Commit(func(content io.ReaderAt, size int64, st State) (uint64, error) {
+		b := make([]byte, size)
+		if _, err := content.ReadAt(b, 0); err != nil {
+			return 0, err
+		}
+		committed = string(b)
+		return st.Generation + 1, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if committed != "Jello" || c.State().Dirty || c.State().Generation != 4 {
+		t.Errorf("committed %q, state %+v", committed, c.State())
+	}
+	calls := 0
+	if err := c.Commit(func(io.ReaderAt, int64, State) (uint64, error) { calls++; return 0, nil }); err != nil || calls != 0 {
+		t.Errorf("a clean copy committed: %d calls, %v", calls, err)
+	}
+	d.Release(c)
+	if _, err := os.Stat(d.contentPath(7)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a clean copy survived its last close: %v", err)
+	}
+	if left, err := again.Leftovers(); err != nil || len(left) != 0 {
+		t.Errorf("leftovers %+v, %v", left, err)
+	}
+}
+
+func TestFailedCommitStaysDirty(t *testing.T) {
+	d, err := OpenDir(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := d.Acquire(1)
+	if err := c.Fill(State{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Truncate(10); err != nil {
+		t.Fatal(err)
+	}
+	boom := errors.New("boom")
+	if err := c.Commit(func(io.ReaderAt, int64, State) (uint64, error) { return 0, boom }); !errors.Is(err, boom) {
+		t.Fatalf("err = %v", err)
+	}
+	if !c.State().Dirty {
+		t.Error("a failed Commit left the copy clean")
+	}
+	c.Discard()
+	if c.HasContent() || c.State().Dirty {
+		t.Error("Discard kept the content")
+	}
+	if _, err := c.WriteAt([]byte("x"), 0); !errors.Is(err, ErrNoContent) {
+		t.Errorf("write after Discard: %v", err)
+	}
+}
+
+func TestCloseKeepsDirtyCopiesForRecovery(t *testing.T) {
+	root := t.TempDir()
+	d, err := OpenDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := d.Acquire(5)
+	if err := c.Fill(State{Path: []string{"a.txt"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.WriteAt([]byte("unsaved"), 0); err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	if _, err := c.WriteAt([]byte("x"), 0); !errors.Is(err, ErrNoContent) {
+		t.Errorf("write after Close: %v", err)
+	}
+
+	again, err := OpenDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	left, err := again.Leftovers()
+	if err != nil || len(left) != 1 || !left[0].Dirty {
+		t.Fatalf("leftovers %+v, %v", left, err)
+	}
+	f, err := again.OpenLeftover(5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := io.ReadAll(f)
+	_ = f.Close()
+	if err != nil || string(b) != "unsaved" {
+		t.Errorf("leftover content %q, %v", b, err)
+	}
+	// With the files closed, removing them works on every OS.
+	if err := again.RemoveLeftover(5); err != nil {
+		t.Fatal(err)
+	}
+	if files, err := os.ReadDir(root); err != nil || len(files) != 0 {
+		t.Errorf("files left: %v, %v", files, err)
+	}
+}

@@ -46,10 +46,16 @@ type environment struct {
 	userCacheDir func() (string, error)
 	hostname     func() (string, error)
 	newDialer    func(mountConfig) session.Dialer
-	newFetcher   func(mountConfig) data.Fetcher
+	newFetcher   func(mountConfig) chunkClient
 	// serve mounts the Volume and returns once it's unmounted.
 	serve  func(ctx context.Context, cfg mountConfig, fsys *volume.FS, logger *slog.Logger) error
 	stderr io.Writer
+}
+
+// chunkClient downloads and uploads chunks.
+type chunkClient interface {
+	data.Fetcher
+	data.Uploader
 }
 
 // run builds the command tree and executes it with args.

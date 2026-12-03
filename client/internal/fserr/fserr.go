@@ -79,8 +79,9 @@ var codes = map[flarefsv1.Code]Status{
 
 // Of returns the Status for err: nil gives success, a refusal its code's
 // Status, an entry the cache knows doesn't exist ENOENT, opening a folder
-// as a file EISDIR, a lost or ended connection EIO and
-// STATUS_UNEXPECTED_NETWORK_ERROR, and anything else EIO.
+// as a file EISDIR, writing a file open only for reading EBADF, a lost or
+// ended connection EIO and STATUS_UNEXPECTED_NETWORK_ERROR, and anything
+// else EIO.
 func Of(err error) Status {
 	if err == nil {
 		return Status{0, StatusSuccess}
@@ -97,6 +98,8 @@ func Of(err error) Status {
 		return Status{syscall.ENOENT, StatusObjectNameNotFound}
 	case errors.Is(err, vfs.ErrIsFolder):
 		return codes[flarefsv1.Code_CODE_IS_A_FOLDER]
+	case errors.Is(err, vfs.ErrNotWritable):
+		return Status{syscall.EBADF, StatusAccessDenied}
 	case errors.Is(err, session.ErrDisconnected),
 		errors.Is(err, session.ErrConnectionLost),
 		errors.Is(err, session.ErrRejected),

@@ -32,6 +32,7 @@ type fakeFS struct {
 	open     int
 	nextID   uint64
 	log      []string
+	writers  []*fakeFile
 }
 
 func newFakeFS() *fakeFS {
@@ -94,25 +95,84 @@ func (f *fakeFS) OpenRead(_ context.Context, id uint64) (vfs.File, error) {
 	if e.Folder {
 		return nil, vfs.ErrIsFolder
 	}
-	f.opens++
-	f.open++
-	return &fakeFile{fs: f, r: bytes.NewReader(f.contents[id])}, nil
+	return f.newFile(id, false), nil
 }
 
-// fakeFile reads a snapshot of the content taken when it was opened.
+// fakeFile works on a copy of the content taken when it was opened, which
+// Flush saves, if it was written, and logs.
 type fakeFile struct {
-	fs *fakeFS
-	r  *bytes.Reader
+	fs       *fakeFS
+	id       uint64
+	writable bool
+
+	mu    sync.Mutex
+	buf   []byte
+	dirty bool
+}
+
+func (f *fakeFS) newFile(id uint64, writable bool) *fakeFile {
+	f.opens++
+	f.open++
+	ff := &fakeFile{fs: f, id: id, writable: writable, buf: slices.Clone(f.contents[id])}
+	if writable {
+		f.writers = append(f.writers, ff)
+	}
+	return ff
 }
 
 func (f *fakeFile) ReadAt(_ context.Context, p []byte, off int64) (int, error) {
-	return f.r.ReadAt(p, off)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return bytes.NewReader(f.buf).ReadAt(p, off)
+}
+
+func (f *fakeFile) WriteAt(_ context.Context, p []byte, off int64) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.writable {
+		return 0, vfs.ErrNotWritable
+	}
+	if end := int(off) + len(p); end > len(f.buf) {
+		f.buf = append(f.buf, make([]byte, end-len(f.buf))...)
+	}
+	copy(f.buf[off:], p)
+	f.dirty = true
+	return len(p), nil
+}
+
+func (f *fakeFile) Truncate(_ context.Context, size int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.writable {
+		return vfs.ErrNotWritable
+	}
+	f.buf = append(f.buf, make([]byte, max(0, int(size)-len(f.buf)))...)[:size]
+	f.dirty = true
+	return nil
+}
+
+func (f *fakeFile) Flush(context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.dirty {
+		return nil
+	}
+	f.dirty = false
+	f.fs.mu.Lock()
+	defer f.fs.mu.Unlock()
+	f.fs.contents[f.id] = slices.Clone(f.buf)
+	e := f.fs.entries[f.id]
+	e.Size = uint64(len(f.buf))
+	f.fs.entries[f.id] = e
+	f.fs.logf("commit %d %q", f.id, f.buf)
+	return nil
 }
 
 func (f *fakeFile) Close() error {
 	f.fs.mu.Lock()
 	defer f.fs.mu.Unlock()
 	f.fs.open--
+	f.fs.writers = slices.DeleteFunc(f.fs.writers, func(w *fakeFile) bool { return w == f })
 	return nil
 }
 

@@ -17,6 +17,7 @@ import (
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/volume"
+	"github.com/andrewheberle/flarefs/client/internal/work"
 	"github.com/andrewheberle/iecbyte"
 	"github.com/andrewheberle/simplecommand"
 	"github.com/bep/simplecobra"
@@ -122,17 +123,32 @@ func (c *mountCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args 
 		slog.Int64("cache_size", cfg.cacheSize),
 		slog.Duration("reconnect_timeout", cfg.reconnectTimeout),
 	)
-	chunks, err := data.OpenStore(cfg.cacheDir, cfg.cacheSize, c.env.newFetcher(cfg), logger)
+	transfer := c.env.newFetcher(cfg)
+	chunks, err := data.OpenStore(cfg.cacheDir, cfg.cacheSize, transfer, logger)
 	if err != nil {
 		return fmt.Errorf("opening the chunk cache: %w", err)
 	}
+	// Working copies are per Volume, unlike chunks, which are named by
+	// their content.
+	wd, err := work.OpenDir(filepath.Join(cfg.cacheDir, "work", cfg.volume))
+	if err != nil {
+		return err
+	}
+	defer wd.Close()
+	machine := machineName(c.env.hostname)
 	// The file system and the Session need each other: the file system makes
 	// calls on the Session, and the Session hands it pushes and reconnects.
 	caller := &lazyCaller{}
-	fsys := volume.New(caller, chunks)
+	fsys := volume.New(caller, volume.Options{
+		Chunks:   chunks,
+		Uploader: transfer,
+		Work:     wd,
+		Machine:  machine,
+		Logger:   logger,
+	})
 	s, err := session.Open(ctx, session.Config{
 		Dialer:           c.env.newDialer(cfg),
-		Machine:          machineName(c.env.hostname),
+		Machine:          machine,
 		ReconnectTimeout: cfg.reconnectTimeout,
 		Logger:           logger,
 		OnChanges:        fsys.Apply,
@@ -143,6 +159,9 @@ func (c *mountCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args 
 	}
 	defer func() { _ = s.Close() }()
 	caller.s.Store(s)
+	if err := fsys.Recover(ctx); err != nil {
+		logger.Error("can't look for changes a crash left", slog.Any("err", err))
+	}
 	return c.env.serve(ctx, cfg, fsys, logger)
 }
 
@@ -177,8 +196,9 @@ func webSocketDialer(cfg mountConfig) session.Dialer {
 	return session.WebSocketDialer{Server: cfg.server, Volume: cfg.volume, Token: cfg.token}
 }
 
-// httpFetcher fetches chunks from the server the configuration names.
-func httpFetcher(cfg mountConfig) data.Fetcher {
+// httpFetcher downloads and uploads chunks at the server the configuration
+// names.
+func httpFetcher(cfg mountConfig) chunkClient {
 	return data.HTTPFetcher{Server: cfg.server, Volume: cfg.volume, Token: cfg.token}
 }
 

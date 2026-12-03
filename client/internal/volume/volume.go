@@ -1,16 +1,39 @@
 // Package volume is the client's vfs.FileSystem: the metadata cache, for
-// names and attributes, joined to the content's extents and chunks.
+// names and attributes, joined to the content's extents and chunks, and to
+// the Working copies of files being written.
 package volume
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"log/slog"
+	"slices"
+	"sync"
+	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/data"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/meta"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
+	"github.com/andrewheberle/flarefs/client/internal/work"
 )
+
+// Options are what a file system needs besides its Session.
+type Options struct {
+	// Chunks caches and fetches content.
+	Chunks *data.Store
+	// Uploader uploads chunks for Commits.
+	Uploader data.Uploader
+	// Work holds the Working copies.
+	Work *work.Dir
+	// Machine names this machine in Conflicted copies.
+	Machine string
+	Logger  *slog.Logger
+	// Now is the clock for Conflicted copies' names; nil means time.Now.
+	Now func() time.Time
+}
 
 // FS is a mounted Volume's file system.
 type FS struct {
@@ -18,17 +41,97 @@ type FS struct {
 	call    meta.Caller
 	extents *data.ExtentCache
 	chunks  *data.Store
+	upload  data.Uploader
+	work    *work.Dir
+	machine string
+	log     *slog.Logger
+	now     func() time.Time
+
+	// writers are the files open for writing, by ID.
+	wmu     sync.Mutex
+	writers map[uint64][]*handle
 }
 
 var _ vfs.FileSystem = (*FS)(nil)
 
-// New returns the file system, calling c for metadata and extents and
-// reading content through chunks.
-func New(c meta.Caller, chunks *data.Store) *FS {
-	return &FS{Cache: meta.New(c), call: c, extents: data.NewExtentCache(c), chunks: chunks}
+// New returns the file system, calling c for metadata, extents and
+// Commits.
+func New(c meta.Caller, opts Options) *FS {
+	if opts.Logger == nil {
+		opts.Logger = slog.New(slog.DiscardHandler)
+	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	return &FS{
+		Cache:   meta.New(c),
+		call:    c,
+		extents: data.NewExtentCache(c),
+		chunks:  opts.Chunks,
+		upload:  opts.Uploader,
+		work:    opts.Work,
+		machine: opts.Machine,
+		log:     opts.Logger,
+		now:     opts.Now,
+		writers: map[uint64][]*handle{},
+	}
 }
 
-// OpenRead implements vfs.FileSystem.
+// Lookup implements vfs.FileSystem, with the size of a file being written.
+func (f *FS) Lookup(ctx context.Context, parent uint64, name string) (vfs.Entry, error) {
+	e, err := f.Cache.Lookup(ctx, parent, name)
+	if err != nil {
+		return e, err
+	}
+	return f.overlay(e), nil
+}
+
+// GetInfo implements vfs.FileSystem, with the size of a file being written.
+func (f *FS) GetInfo(ctx context.Context, id uint64) (vfs.Entry, error) {
+	e, err := f.Cache.GetInfo(ctx, id)
+	if err != nil {
+		return e, err
+	}
+	return f.overlay(e), nil
+}
+
+// ReadDir implements vfs.FileSystem, with the sizes of files being written.
+func (f *FS) ReadDir(ctx context.Context, folder uint64) ([]vfs.Entry, error) {
+	entries, err := f.Cache.ReadDir(ctx, folder)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]vfs.Entry, len(entries))
+	for i, e := range entries {
+		out[i] = f.overlay(e)
+	}
+	return out, nil
+}
+
+// overlay gives a file with uncommitted writes its Working copy's size and
+// written time, which the kernel would otherwise see shrink back to the
+// server's until the Commit.
+func (f *FS) overlay(e vfs.Entry) vfs.Entry {
+	if e.Folder {
+		return e
+	}
+	c := f.work.Peek(e.ID)
+	if c == nil {
+		return e
+	}
+	defer f.work.Release(c)
+	if !c.State().Dirty {
+		return e
+	}
+	if size, written, err := c.Stat(); err == nil {
+		e.Size = uint64(size)
+		e.Written = written
+	}
+	return e
+}
+
+// OpenRead implements vfs.FileSystem. A file being written on this machine
+// reads its Working copy.
 func (f *FS) OpenRead(ctx context.Context, id uint64) (vfs.File, error) {
 	e, err := f.GetInfo(ctx, id)
 	if err != nil {
@@ -37,11 +140,40 @@ func (f *FS) OpenRead(ctx context.Context, id uint64) (vfs.File, error) {
 	if e.Folder {
 		return nil, fmt.Errorf("opening %d: %w", id, vfs.ErrIsFolder)
 	}
+	if c := f.work.Peek(id); c != nil {
+		return &copyReader{fs: f, c: c}, nil
+	}
 	c, err := f.extents.Get(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 	return file{data.NewFile(f.chunks, c)}, nil
+}
+
+// Truncate implements vfs.FileSystem. If the file is open for writing, it
+// truncates the shared Working copy, which that open file commits when
+// it's closed: the kernel truncates for open with O_TRUNC this way, just
+// after the open. Otherwise it truncates through a Handle of its own, and
+// commits at once.
+func (f *FS) Truncate(ctx context.Context, id uint64, size int64) error {
+	f.wmu.Lock()
+	var w *handle
+	if ws := f.writers[id]; len(ws) > 0 {
+		w = ws[len(ws)-1]
+	}
+	f.wmu.Unlock()
+	if w != nil {
+		return w.Truncate(ctx, size)
+	}
+	h, err := f.OpenWrite(ctx, id, false)
+	if err != nil {
+		return err
+	}
+	err = h.Truncate(ctx, size)
+	if err == nil {
+		err = h.Flush(ctx)
+	}
+	return errors.Join(err, h.Close())
 }
 
 // Apply hands a push to both caches. It doesn't block.
@@ -56,7 +188,56 @@ func (f *FS) Reset() {
 	f.Cache.Reset()
 }
 
-// file adapts a data.File, which holds nothing to release, to vfs.File.
+// addWriter and dropWriter keep track of the files open for writing.
+func (f *FS) addWriter(h *handle) {
+	f.wmu.Lock()
+	defer f.wmu.Unlock()
+	f.writers[h.id] = append(f.writers[h.id], h)
+}
+
+func (f *FS) dropWriter(h *handle) {
+	f.wmu.Lock()
+	defer f.wmu.Unlock()
+	ws := slices.DeleteFunc(f.writers[h.id], func(w *handle) bool { return w == h })
+	if len(ws) == 0 {
+		delete(f.writers, h.id)
+	} else {
+		f.writers[h.id] = ws
+	}
+}
+
+// file is a file opened only for reading, from the server's content.
 type file struct{ *data.File }
 
-func (file) Close() error { return nil }
+func (file) WriteAt(context.Context, []byte, int64) (int, error) { return 0, vfs.ErrNotWritable }
+func (file) Truncate(context.Context, int64) error               { return vfs.ErrNotWritable }
+func (file) Flush(context.Context) error                         { return nil }
+func (file) Close() error                                        { return nil }
+
+// copyReader is a file opened only for reading while this machine writes
+// it: it reads the Working copy, which it keeps until it's closed.
+type copyReader struct {
+	fs *FS
+	c  *work.Copy
+}
+
+func (r *copyReader) ReadAt(_ context.Context, p []byte, off int64) (int, error) {
+	n, err := r.c.ReadAt(p, off)
+	if errors.Is(err, work.ErrNoContent) {
+		// Its changes went to a Conflicted copy, so there's nothing here to
+		// read now.
+		return 0, io.EOF
+	}
+	return n, err // io.EOF stays bare, as io.ReaderAt says
+}
+
+func (*copyReader) WriteAt(context.Context, []byte, int64) (int, error) {
+	return 0, vfs.ErrNotWritable
+}
+func (*copyReader) Truncate(context.Context, int64) error { return vfs.ErrNotWritable }
+func (*copyReader) Flush(context.Context) error           { return nil }
+
+func (r *copyReader) Close() error {
+	r.fs.work.Release(r.c)
+	return nil
+}

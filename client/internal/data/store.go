@@ -165,6 +165,30 @@ func (s *Store) ReadAt(ctx context.Context, e Extent, p []byte, off int64) (int,
 	return 0, fmt.Errorf("cached chunk %x keeps being evicted", e.Hash)
 }
 
+// Put adds a chunk this client already has, such as one it uploaded, so it
+// needn't be downloaded to be read. The caller vouches for its hash.
+func (s *Store) Put(hash [32]byte, b []byte) error {
+	s.mu.Lock()
+	_, ok := s.byHash[hash]
+	s.mu.Unlock()
+	if ok {
+		return nil
+	}
+	if err := s.write(hash, b); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.byHash[hash]; ok {
+		return nil // put meanwhile, by a fetch
+	}
+	c := &chunk{hash: hash, size: int64(len(b)), touched: time.Now(), verified: true}
+	s.byHash[hash] = s.lru.PushFront(c)
+	s.used += c.size
+	s.evict()
+	return nil
+}
+
 // Prefetch fetches the extent's chunk in the background, if it isn't cached.
 func (s *Store) Prefetch(e Extent) {
 	go func() {

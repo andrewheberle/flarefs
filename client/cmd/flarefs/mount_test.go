@@ -46,7 +46,7 @@ func fakeEnv(envValue, fileValue string, stderr *bytes.Buffer) environment {
 		userCacheDir: func() (string, error) { return "/home/u/.cache", nil },
 		hostname:     func() (string, error) { return "test-host", nil },
 		newDialer:    func(mountConfig) session.Dialer { return &helloDialer{} },
-		newFetcher:   func(mountConfig) data.Fetcher { return noFetcher{} },
+		newFetcher:   func(mountConfig) chunkClient { return noFetcher{} },
 		serve: func(context.Context, mountConfig, *volume.FS, *slog.Logger) error {
 			return errNotImplemented
 		},
@@ -54,10 +54,12 @@ func fakeEnv(envValue, fileValue string, stderr *bytes.Buffer) environment {
 	}
 }
 
-// noFetcher has no chunks.
+// noFetcher has no chunks, and takes none.
 type noFetcher struct{}
 
 func (noFetcher) Fetch(context.Context, [32]byte) ([]byte, error) { return nil, data.ErrNoChunk }
+
+func (noFetcher) Upload(context.Context, [32]byte, []byte) error { return errors.New("no uploads") }
 
 // helloDialer's connections answer Hello, and record the machine name.
 type helloDialer struct {
