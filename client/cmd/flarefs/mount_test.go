@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/data"
+	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/volume"
 	"google.golang.org/protobuf/proto"
