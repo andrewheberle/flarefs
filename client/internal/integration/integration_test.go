@@ -77,7 +77,9 @@ func TestKillMidSaveKeepsThePreviousSave(t *testing.T) {
 	time.Sleep(500 * time.Millisecond)
 	a.kill()
 	env.proxy.stall(false)
-	<-closed
+	if err := <-closed; err == nil {
+		t.Log("the close finished before the kill: the save wasn't cut short")
+	}
 
 	// The Volume keeps the first save.
 	time.Sleep(time.Second)
