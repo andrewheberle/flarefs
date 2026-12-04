@@ -9,9 +9,9 @@ import (
 	"time"
 	"unicode/utf16"
 
-	chunkers "github.com/PlakarKorp/go-cdc-chunkers"
+	chunkers "github.com/PlakarKorp/go-cdc-chunkers/v2"
 	// Registers FastCDC with chunkers.
-	_ "github.com/PlakarKorp/go-cdc-chunkers/chunkers/fastcdc"
+	_ "github.com/PlakarKorp/go-cdc-chunkers/v2/chunkers/fastcdc"
 )
 
 // Chunk sizes for FastCDC, from spike S4 (ADR 0016): a 256 KiB target,

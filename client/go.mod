@@ -7,7 +7,7 @@ toolchain go1.27.4
 tool google.golang.org/protobuf/cmd/protoc-gen-go
 
 require (
-	github.com/PlakarKorp/go-cdc-chunkers v1.1.0
+	github.com/PlakarKorp/go-cdc-chunkers/v2 v2.0.0
 	github.com/andrewheberle/iecbyte v1.1.0
 	github.com/andrewheberle/simplecommand v0.8.0
 	github.com/bep/simplecobra v0.8.0
