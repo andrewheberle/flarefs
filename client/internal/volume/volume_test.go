@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"io"
+	"io/fs"
 	"sync"
 	"testing"
 
@@ -191,5 +192,48 @@ func TestOpenReadDeletePending(t *testing.T) {
 				_ = r.Close()
 			}
 		})
+	}
+}
+
+// TestCloseDropsWhatTheLastReleaseRemoved checks that closing a Linux open
+// of a file another Session has marked Delete pending drops the file from
+// the cache: that release was the last, so the server removed the file,
+// and it tells only the other Sessions.
+func TestCloseDropsWhatTheLastReleaseRemoved(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	if _, err := fsys.Resolve(ctx, aPath); err != nil {
+		t.Fatal(err)
+	}
+	h, err := fsys.OpenWrite(ctx, 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Another Session marks it, and the cache hears of it.
+	s.mu.Lock()
+	s.files[3].deletePending = true
+	s.mu.Unlock()
+	fsys.Stale(3)
+	if e, err := fsys.GetInfo(ctx, 3); err != nil || !e.DeletePending {
+		t.Fatalf("GetInfo = %+v, %v: want it Delete pending", e, err)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.named(2, "a.txt"); ok {
+		t.Fatal("the file is still on the server")
+	}
+	if e, err := fsys.Lookup(ctx, 2, "a.txt"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Lookup = %+v, %v: want not found", e, err)
+	}
+	entries, err := fsys.ReadDir(ctx, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.Name == "a.txt" {
+			t.Errorf("ReadDir still lists %+v", e)
+		}
 	}
 }
