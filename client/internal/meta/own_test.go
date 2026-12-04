@@ -163,17 +163,24 @@ func TestStale(t *testing.T) {
 		// found.
 		calls   int
 		seesNew bool
+		// pending has notes.txt Delete pending when it's cached.
+		pending bool
 	}{
-		{"an entry", func(c *Cache) { c.Stale(4) }, 1, true},
-		{"a folder by its path", func(c *Cache) { c.StaleFolder([]string{"docs"}) }, 1, true},
-		{"the root", func(c *Cache) { c.StaleFolder(nil) }, 1, false},
-		{"a folder not known", func(c *Cache) { c.StaleFolder([]string{"Nope", "x"}) }, 0, false},
+		{"an entry", func(c *Cache) { c.Stale(4) }, 1, true, false},
+		{"a folder by its path", func(c *Cache) { c.StaleFolder([]string{"docs"}) }, 1, true, false},
+		{"the root", func(c *Cache) { c.StaleFolder(nil) }, 1, false, false},
+		{"a folder not known", func(c *Cache) { c.StaleFolder([]string{"Nope", "x"}) }, 0, false, false},
+		{"an entry Delete pending", func(c *Cache) { c.StaleIfDeletePending(4) }, 1, true, true},
+		{"an entry not Delete pending", func(c *Cache) { c.StaleIfDeletePending(4) }, 0, false, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			v := newFakeVolume()
 			c := New(v)
 			ctx := context.Background()
+			if tt.pending {
+				v.set(2, &flarefsv1.Entry{Id: 4, Parent: 2, Name: "notes.txt", Kind: flarefsv1.Kind_KIND_FILE, DeletePending: true})
+			}
 			if _, err := c.Lookup(ctx, 2, "notes.txt"); err != nil {
 				t.Fatal(err)
 			}

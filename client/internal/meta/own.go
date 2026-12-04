@@ -130,6 +130,19 @@ func (c *Cache) Stale(id uint64) {
 	}
 }
 
+// StaleIfDeletePending drops what's cached of id, as Stale does, if it says
+// id is Delete pending. A release by this Session may have been the last,
+// and so removed it, and the server tells only the other Sessions.
+func (c *Cache) StaleIfDeletePending(id uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if n := c.nodes[id]; n != nil && n.entry != nil && n.entry.DeletePending {
+		c.epoch++
+		n.entry = nil
+		delete(c.dirs, n.parent)
+	}
+}
+
 // StaleFolder drops the listing of the folder at path, and the attributes
 // of everything in it, so they're asked for again. It makes no calls: a
 // folder the cache can't find has nothing cached to drop.

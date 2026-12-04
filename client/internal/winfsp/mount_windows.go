@@ -23,10 +23,12 @@ import (
 
 // Options configures a mount.
 type Options struct {
-	// Volume names the mount: it's served as \\flarefs\<Volume>, and is its
-	// label.
+	// Volume is the mount's label.
 	Volume string
-	Logger *slog.Logger
+	// UNCName is the <name> in \\flarefs\<name>; Volume if empty. Two
+	// mounts on one machine can't share one.
+	UNCName string
+	Logger  *slog.Logger
 }
 
 // Mount is a mounted Volume.
@@ -48,6 +50,9 @@ func New(ctx context.Context, mountpoint string, fsys vfs.Classic, opts Options)
 	if opts.Logger == nil {
 		opts.Logger = slog.New(slog.DiscardHandler)
 	}
+	if opts.UNCName == "" {
+		opts.UNCName = opts.Volume
+	}
 	sd, err := securityDescriptor()
 	if err != nil {
 		return nil, err
@@ -61,7 +66,7 @@ func New(ctx context.Context, mountpoint string, fsys vfs.Classic, opts Options)
 		winfsp.CaseSensitive(false),
 		winfsp.CasePreserveNames(true),
 		winfsp.FileSystemName("FlareFS"),
-		winfsp.VolumePrefix(`\flarefs\`+opts.Volume),
+		winfsp.VolumePrefix(`\flarefs\`+opts.UNCName),
 	)
 	if err != nil {
 		mounted.Store(nil)

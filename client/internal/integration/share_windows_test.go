@@ -1,0 +1,492 @@
+//go:build integration && windows
+
+package integration
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+// The share checks compare two mounts of the Volume (two Sessions) with a
+// local NTFS folder. On NTFS both opens of a case are made in this process;
+// on the Volume the first is made through one mount and the rest through
+// the other, so the server is what checks them. They run against the
+// server directly, without the proxy's latency, as there are thousands.
+
+// Access and Share mode bits, as indexes: read 1, write 2, delete 4. Share
+// mode indexes are FILE_SHARE_* values already.
+const (
+	bitRead   = 1
+	bitWrite  = 2
+	bitDelete = 4
+	shareAll  = bitRead | bitWrite | bitDelete
+)
+
+// open is one open of a case: an access and Share mode, as bits, and an
+// NtCreateFile disposition.
+type open struct {
+	access, share uint32
+	disposition   uint32
+}
+
+func (o open) String() string {
+	d := map[uint32]string{windows.FILE_OPEN: "open", windows.FILE_OVERWRITE: "overwrite", windows.FILE_SUPERSEDE: "supersede"}[o.disposition]
+	return fmt.Sprintf("%s/share %s/%s", bitsString(o.access), bitsString(o.share), d)
+}
+
+func bitsString(b uint32) string {
+	s := []byte("---")
+	for i, c := range "RWD" {
+		if b&(1<<i) != 0 {
+			s[i] = byte(c)
+		}
+	}
+	return string(s)
+}
+
+// accessMask is the access an open asks for. Every open reads attributes
+// and can wait, as Windows' own opens do.
+func (o open) accessMask() uint32 {
+	mask := uint32(windows.FILE_READ_ATTRIBUTES | windows.SYNCHRONIZE)
+	if o.access&bitRead != 0 {
+		mask |= windows.FILE_READ_DATA
+	}
+	if o.access&bitWrite != 0 {
+		mask |= windows.FILE_WRITE_DATA
+	}
+	if o.access&bitDelete != 0 {
+		mask |= windows.DELETE
+	}
+	return mask
+}
+
+// skipsServer reports whether the client answers the open without
+// registering a Handle (ADR 0006): it opens, and has no data access or
+// only reads and shares everything.
+func (o open) skipsServer() bool {
+	return o.disposition == windows.FILE_OPEN && o.access&(bitWrite|bitDelete) == 0 &&
+		(o.access&bitRead == 0 || o.share == shareAll)
+}
+
+// firstOpens is every access × Share mode, opening: the first open of each
+// case.
+func firstOpens() []open {
+	var opens []open
+	for a := range uint32(8) {
+		for s := range uint32(8) {
+			opens = append(opens, open{access: a, share: s, disposition: windows.FILE_OPEN})
+		}
+	}
+	return opens
+}
+
+// status names an NTSTATUS for the results.
+func status(s uint32) string {
+	names := map[windows.NTStatus]string{
+		windows.STATUS_SUCCESS:                "ok",
+		windows.STATUS_SHARING_VIOLATION:      "SHARING_VIOLATION",
+		windows.STATUS_ACCESS_DENIED:          "ACCESS_DENIED",
+		windows.STATUS_DELETE_PENDING:         "DELETE_PENDING",
+		windows.STATUS_OBJECT_NAME_NOT_FOUND:  "NAME_NOT_FOUND",
+		windows.STATUS_OBJECT_NAME_COLLISION:  "NAME_COLLISION",
+		windows.STATUS_OBJECT_PATH_NOT_FOUND:  "PATH_NOT_FOUND",
+		windows.STATUS_CANNOT_DELETE:          "CANNOT_DELETE",
+		windows.STATUS_FILE_IS_A_DIRECTORY:    "FILE_IS_A_DIRECTORY",
+		windows.STATUS_NOT_A_DIRECTORY:        "NOT_A_DIRECTORY",
+		windows.STATUS_INVALID_PARAMETER:      "INVALID_PARAMETER",
+		windows.STATUS_DIRECTORY_NOT_EMPTY:    "DIRECTORY_NOT_EMPTY",
+		windows.STATUS_FILE_DELETED:           "FILE_DELETED",
+		windows.STATUS_INVALID_DEVICE_REQUEST: "INVALID_DEVICE_REQUEST",
+	}
+	if n, ok := names[windows.NTStatus(s)]; ok {
+		return n
+	}
+	return fmt.Sprintf("%#x", s)
+}
+
+// statusOf returns the NTSTATUS an NT call returned.
+func statusOf(err error) uint32 {
+	if err == nil {
+		return 0
+	}
+	var st windows.NTStatus
+	if errors.As(err, &st) {
+		return uint32(st)
+	}
+	return 0xFFFFFFFF
+}
+
+// ntCreate calls NtCreateFile on path, a Win32 path.
+func ntCreate(path string, access, share, disposition, options uint32) (windows.Handle, uint32) {
+	name, err := windows.NewNTUnicodeString(`\??\` + path)
+	if err != nil {
+		return 0, uint32(windows.STATUS_INVALID_PARAMETER)
+	}
+	oa := windows.OBJECT_ATTRIBUTES{ObjectName: name, Attributes: windows.OBJ_CASE_INSENSITIVE}
+	oa.Length = uint32(unsafe.Sizeof(oa))
+	var h windows.Handle
+	var iosb windows.IO_STATUS_BLOCK
+	err = windows.NtCreateFile(&h, access, &oa, &iosb, nil, windows.FILE_ATTRIBUTE_NORMAL, share, disposition,
+		options|windows.FILE_SYNCHRONOUS_IO_NONALERT, 0, 0)
+	return h, statusOf(err)
+}
+
+// openFile makes o on the file at path.
+func openFile(path string, o open) (windows.Handle, uint32) {
+	return ntCreate(path, o.accessMask(), o.share, o.disposition, windows.FILE_NON_DIRECTORY_FILE)
+}
+
+// probe opens path for its attributes only, sharing everything, and
+// closes it: the open Explorer makes.
+func probe(path string) string {
+	h, s := ntCreate(path, windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE, shareAll, windows.FILE_OPEN, 0)
+	if s == 0 {
+		_ = windows.CloseHandle(h)
+	}
+	return status(s)
+}
+
+// renameTo does a classic rename (FileRenameInformation, not the POSIX
+// FileRenameInformationEx) of the file or folder open as h.
+func renameTo(h windows.Handle, target string, replace bool) uint32 {
+	name, err := windows.UTF16FromString(`\??\` + target)
+	if err != nil {
+		return uint32(windows.STATUS_INVALID_PARAMETER)
+	}
+	name = name[:len(name)-1]
+	// FILE_RENAME_INFORMATION: ReplaceIfExists, padded to the handle's
+	// alignment, RootDirectory, FileNameLength, then the name.
+	type header struct {
+		ReplaceIfExists uint32
+		RootDirectory   windows.Handle
+		FileNameLength  uint32
+	}
+	nameOffset := unsafe.Offsetof(header{}.FileNameLength) + 4
+	buf := make([]uint64, (int(nameOffset)+len(name)*2+7)/8)
+	hdr := (*header)(unsafe.Pointer(&buf[0]))
+	if replace {
+		hdr.ReplaceIfExists = 1
+	}
+	hdr.FileNameLength = uint32(len(name) * 2)
+	copy(unsafe.Slice((*uint16)(unsafe.Add(unsafe.Pointer(&buf[0]), nameOffset)), len(name)), name)
+	var iosb windows.IO_STATUS_BLOCK
+	return statusOf(windows.NtSetInformationFile(h, &iosb, (*byte)(unsafe.Pointer(&buf[0])),
+		uint32(int(nameOffset)+len(name)*2), windows.FileRenameInformation))
+}
+
+// markDelete sets the file or folder open as h delete pending.
+func markDelete(h windows.Handle) uint32 {
+	deleteFile := byte(1)
+	var iosb windows.IO_STATUS_BLOCK
+	return statusOf(windows.NtSetInformationFile(h, &iosb, &deleteFile, 1, windows.FileDispositionInformation))
+}
+
+// sides is where a case's opens go: the first through a, the rest through
+// b. On NTFS both name the same folder.
+type sides struct{ a, b string }
+
+func (s sides) paths(name string) (string, string) {
+	return filepath.Join(s.a, name), filepath.Join(s.b, name)
+}
+
+// shareSetUp mounts the Volume twice, and makes an NTFS folder.
+func shareSetUp(t *testing.T) (ntfs, volume sides) {
+	t.Helper()
+	a := startMountAt(t, env.server, "")
+	b := startMountAt(t, env.server, "")
+	dir := t.TempDir()
+	return sides{dir, dir}, sides{a.dir, b.dir}
+}
+
+// makeFiles creates names, with folders as needed, through the first side,
+// and waits for the second side to see them all.
+func makeFiles(t *testing.T, s sides, names []string) {
+	t.Helper()
+	for _, name := range names {
+		pa, _ := s.paths(name)
+		if err := os.MkdirAll(filepath.Dir(pa), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(pa, []byte("content of "+name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	eventually(t, 30*time.Second, "the other mount sees the files", func() bool {
+		for _, name := range names {
+			if _, pb := s.paths(name); probe(pb) != "ok" {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+// compare checks each case's NTFS result against the Volume's. A
+// difference is allowed only where deviation says so; it's logged.
+func compare(t *testing.T, cases []string, ntfs, vol []string, deviation func(i int) bool) {
+	t.Helper()
+	var deviations, mismatches int
+	for i, name := range cases {
+		if ntfs[i] == vol[i] {
+			continue
+		}
+		if deviation(i) {
+			deviations++
+			t.Logf("expected deviation: %s: NTFS %s, Volume %s", name, ntfs[i], vol[i])
+			continue
+		}
+		mismatches++
+		if mismatches <= 50 {
+			t.Errorf("%s: NTFS %s, Volume %s", name, ntfs[i], vol[i])
+		}
+	}
+	t.Logf("%d cases: %d match NTFS, %d expected deviations, %d mismatches",
+		len(cases), len(cases)-deviations-mismatches, deviations, mismatches)
+}
+
+// TestShareModesMatchNTFS opens a file twice, the second open from the
+// other Session, for every access × Share mode of the first and every
+// access × Share mode × open, overwrite or supersede of the second: 12,288
+// pairs. The only allowed difference is ADR 0006's: an open that skips the
+// server neither refuses nor is refused by another Session's open.
+func TestShareModesMatchNTFS(t *testing.T) {
+	ntfs, vol := shareSetUp(t)
+	var pairs [][2]open
+	for _, first := range firstOpens() {
+		for _, d := range []uint32{windows.FILE_OPEN, windows.FILE_OVERWRITE, windows.FILE_SUPERSEDE} {
+			for _, second := range firstOpens() {
+				second.disposition = d
+				pairs = append(pairs, [2]open{first, second})
+			}
+		}
+	}
+	// Workers each have a file of their own, as Share modes are per file.
+	const workers = 8
+	var files []string
+	for w := range workers {
+		files = append(files, fmt.Sprintf(`open\file-%d.bin`, w))
+	}
+	makeFiles(t, ntfs, files)
+	makeFiles(t, vol, files)
+
+	run := func(s sides) []string {
+		results := make([]string, len(pairs))
+		var wg sync.WaitGroup
+		for w := range workers {
+			wg.Go(func() {
+				pa, pb := s.paths(files[w])
+				for i := w; i < len(pairs); i += workers {
+					results[i] = openPair(pa, pb, pairs[i][0], pairs[i][1])
+				}
+			})
+		}
+		wg.Wait()
+		return results
+	}
+	start := time.Now()
+	ntfsResults := run(ntfs)
+	t.Logf("NTFS: %d pairs in %s", len(pairs), time.Since(start).Round(time.Millisecond))
+	start = time.Now()
+	volResults := run(vol)
+	t.Logf("Volume: %d pairs in %s", len(pairs), time.Since(start).Round(time.Millisecond))
+
+	names := make([]string, len(pairs))
+	for i, p := range pairs {
+		names[i] = fmt.Sprintf("first %s, second %s", p[0], p[1])
+	}
+	compare(t, names, ntfsResults, volResults, func(i int) bool {
+		first, second := pairs[i][0], pairs[i][1]
+		return ntfsResults[i] == "second "+status(uint32(windows.STATUS_SHARING_VIOLATION)) && volResults[i] == "second ok" &&
+			(first.skipsServer() || second.skipsServer())
+	})
+	noConflictedCopies(t, vol, "open")
+}
+
+// openPair makes first on pa and then second on pb, closes both, and
+// returns how they went.
+func openPair(pa, pb string, first, second open) string {
+	h1, s1 := openFile(pa, first)
+	if s1 != 0 {
+		return "first " + status(s1)
+	}
+	defer func() { _ = windows.CloseHandle(h1) }()
+	h2, s2 := openFile(pb, second)
+	if s2 == 0 {
+		_ = windows.CloseHandle(h2)
+	}
+	return "second " + status(s2)
+}
+
+// noConflictedCopies checks that the folder holds no conflicted or
+// recovered copies: the checks write, so a lost generation would show as
+// one.
+func noConflictedCopies(t *testing.T, s sides, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(s.a, dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.Contains(e.Name(), "conflicted copy") || strings.Contains(e.Name(), "unsaved changes") {
+			t.Errorf("%s holds %s", dir, e.Name())
+		}
+	}
+}
+
+// TestRenameAndDeleteMatchNTFS holds a file open through the first
+// Session, with every access × Share mode, and then from the other renames
+// a file onto it, renames its folder, or marks it delete pending (ADR
+// 0007's classic rules). The only allowed difference is ADR 0006's: an
+// open that skips the server blocks nothing in another Session.
+func TestRenameAndDeleteMatchNTFS(t *testing.T) {
+	ntfs, vol := shareSetUp(t)
+	firsts := firstOpens()
+	var files []string
+	for i := range firsts {
+		files = append(files,
+			fmt.Sprintf(`over\target-%d`, i), fmt.Sprintf(`over\source-%d`, i),
+			fmt.Sprintf(`folder\dir-%d\inner`, i),
+			fmt.Sprintf(`delete\file-%d`, i))
+	}
+	makeFiles(t, ntfs, files)
+	makeFiles(t, vol, files)
+
+	kinds := []struct {
+		name string
+		run  func(s sides, i int, first open) string
+	}{
+		{"rename onto an open file", renameOver},
+		{"rename the folder of an open file", renameFolder},
+		{"mark an open file delete pending", deletePending},
+	}
+	for _, k := range kinds {
+		t.Run(k.name, func(t *testing.T) {
+			ntfsResults := make([]string, len(firsts))
+			volResults := make([]string, len(firsts))
+			names := make([]string, len(firsts))
+			for i, first := range firsts {
+				names[i] = "first " + first.String()
+				ntfsResults[i] = k.run(ntfs, i, first)
+				volResults[i] = k.run(vol, i, first)
+			}
+			compare(t, names, ntfsResults, volResults, func(i int) bool { return firsts[i].skipsServer() })
+		})
+	}
+}
+
+// renameOver holds target-i open with first, and renames source-i onto it
+// from the other side.
+func renameOver(s sides, i int, first open) string {
+	ta, tb := s.paths(fmt.Sprintf(`over\target-%d`, i))
+	_, sb := s.paths(fmt.Sprintf(`over\source-%d`, i))
+	h1, s1 := openFile(ta, first)
+	if s1 != 0 {
+		return "first " + status(s1)
+	}
+	defer func() { _ = windows.CloseHandle(h1) }()
+	h, so := ntCreate(sb, windows.DELETE|windows.SYNCHRONIZE, shareAll, windows.FILE_OPEN, windows.FILE_NON_DIRECTORY_FILE)
+	if so != 0 {
+		return "open source " + status(so)
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+	return "rename " + status(renameTo(h, tb, true))
+}
+
+// renameFolder holds dir-i\inner open with first, and renames dir-i from
+// the other side.
+func renameFolder(s sides, i int, first open) string {
+	ia, _ := s.paths(fmt.Sprintf(`folder\dir-%d\inner`, i))
+	_, db := s.paths(fmt.Sprintf(`folder\dir-%d`, i))
+	h1, s1 := openFile(ia, first)
+	if s1 != 0 {
+		return "first " + status(s1)
+	}
+	defer func() { _ = windows.CloseHandle(h1) }()
+	h, so := ntCreate(db, windows.DELETE|windows.SYNCHRONIZE, shareAll, windows.FILE_OPEN, windows.FILE_DIRECTORY_FILE)
+	if so != 0 {
+		return "open folder " + status(so)
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+	return "rename " + status(renameTo(h, db+"-moved", false))
+}
+
+// deletePending holds file-i open with first, marks it delete pending from
+// the other side, and probes it from both sides while it's marked, after
+// the marking handle closes, and once the first closes too.
+func deletePending(s sides, i int, first open) string {
+	pa, pb := s.paths(fmt.Sprintf(`delete\file-%d`, i))
+	h1, s1 := openFile(pa, first)
+	if s1 != 0 {
+		return "first " + status(s1)
+	}
+	firstOpen := true
+	defer func() {
+		if firstOpen {
+			_ = windows.CloseHandle(h1)
+		}
+	}()
+	h, so := ntCreate(pb, windows.DELETE|windows.SYNCHRONIZE, shareAll, windows.FILE_OPEN, windows.FILE_NON_DIRECTORY_FILE)
+	if so != 0 {
+		return "open to delete " + status(so)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "mark %s", status(markDelete(h)))
+	fmt.Fprintf(&b, ", probe a %s, probe b %s", probe(pa), probe(pb))
+	_ = windows.CloseHandle(h)
+	fmt.Fprintf(&b, ", after the mark closes: probe a %s", probe(pa))
+	_ = windows.CloseHandle(h1)
+	firstOpen = false
+	fmt.Fprintf(&b, ", at the end: probe a %s", probe(pa))
+	return b.String()
+}
+
+// TestPlainDeleteIsDeletePending deletes a file with DeleteFileW while the
+// other Session has it open for writing, which registers a Handle (an open
+// that skips the server wouldn't stop the delete, ADR 0006). Windows tries
+// a POSIX delete first: NTFS
+// removes the name at once, while the Volume takes the classic delete and
+// leaves the file delete pending until the last Handle closes (ADR 0007).
+func TestPlainDeleteIsDeletePending(t *testing.T) {
+	ntfs, vol := shareSetUp(t)
+	const name = `plain\file`
+	makeFiles(t, ntfs, []string{name})
+	makeFiles(t, vol, []string{name})
+	run := func(s sides) string {
+		pa, pb := s.paths(name)
+		h1, s1 := openFile(pa, open{access: bitRead | bitWrite, share: shareAll, disposition: windows.FILE_OPEN})
+		if s1 != 0 {
+			return "first " + status(s1)
+		}
+		result := "delete ok"
+		if err := windows.DeleteFile(windows.StringToUTF16Ptr(pb)); err != nil {
+			result = "delete " + err.Error()
+		}
+		result += ", probe b " + probe(pb)
+		_ = windows.CloseHandle(h1)
+		return result + ", at the end: probe a " + probe(pa)
+	}
+	tests := []struct {
+		name string
+		s    sides
+		want string
+	}{
+		{"NTFS", ntfs, "delete ok, probe b NAME_NOT_FOUND, at the end: probe a NAME_NOT_FOUND"},
+		{"the Volume", vol, "delete ok, probe b DELETE_PENDING, at the end: probe a NAME_NOT_FOUND"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := run(tt.s); got != tt.want {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

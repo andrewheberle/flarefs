@@ -1,4 +1,4 @@
-//go:build integration && linux
+//go:build integration
 
 package integration
 
@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -21,14 +20,17 @@ import (
 // volume is the Volume wrangler.jsonc serves locally.
 const volume = "dev"
 
-// env is shared by every test: the server, the proxy in front of it, and
-// the client binary.
+// env is shared by every test: the server and the client binary, with
+// what the platform adds, such as Linux's proxy.
 var env struct {
+	platformEnv
+
 	tmp   string
 	bin   string
 	token string
-	proxy *proxy
-	// wrangler is wrangler dev's process group.
+	// server is wrangler dev's address.
+	server string
+	// wrangler is wrangler dev's process, with its children.
 	wrangler int
 }
 
@@ -59,20 +61,18 @@ func run(m *testing.M) int {
 	return code
 }
 
-// tearDown stops the proxy and wrangler dev.
+// tearDown stops what setUp started.
 func tearDown() {
-	if env.proxy != nil {
-		env.proxy.close()
-	}
+	tearDownPlatform()
 	if env.wrangler != 0 {
-		_ = syscall.Kill(-env.wrangler, syscall.SIGKILL)
+		killTree(env.wrangler)
 	}
 }
 
-// setUp builds the client, starts wrangler dev, and puts the proxy in
-// front of it.
+// setUp builds the client and starts wrangler dev, with what the platform
+// adds.
 func setUp(tmp string) error {
-	env.bin = filepath.Join(tmp, "flarefs")
+	env.bin = filepath.Join(tmp, "flarefs"+exeSuffix)
 	build := exec.Command("go", "build", "-o", env.bin, "./cmd/flarefs")
 	build.Dir = "../.."
 	build.Env = append(os.Environ(), "CGO_ENABLED=0")
@@ -97,28 +97,24 @@ func setUp(tmp string) error {
 	if err != nil {
 		return err
 	}
-	w := exec.Command(filepath.Join(server, "node_modules", ".bin", "wrangler"), "dev",
+	w := wranglerCommand(server, "dev",
 		"--ip", "127.0.0.1", "--port", fmt.Sprint(port),
 		"--persist-to", filepath.Join(tmp, "state"),
 		"--var", "FLAREFS_TOKEN:"+env.token)
 	w.Dir = server
 	w.Stdout, w.Stderr = log, log
 	// Its own process group, so tearDown stops workerd too.
-	w.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	newProcessGroup(w)
 	if err := w.Start(); err != nil {
 		return fmt.Errorf("starting wrangler dev: %w", err)
 	}
 	env.wrangler = w.Process.Pid
 	go func() { _ = w.Wait() }()
-	addr := fmt.Sprintf("127.0.0.1:%d", port)
-	if err := waitForServer("http://" + addr); err != nil {
+	env.server = fmt.Sprintf("127.0.0.1:%d", port)
+	if err := waitForServer("http://" + env.server); err != nil {
 		return err
 	}
-	env.proxy, err = newProxy(addr, 30*time.Millisecond)
-	if err != nil {
-		return err
-	}
-	return nil
+	return setUpPlatform()
 }
 
 func freePort() (int, error) {
@@ -149,32 +145,40 @@ func waitForServer(base string) error {
 
 // mount is a running flarefs mount.
 type mount struct {
-	t     *testing.T
+	t *testing.T
+	// dir is where the Volume is mounted, and point what flarefs mount was
+	// given for it: the same on Linux, X:\ and X: on Windows.
 	dir   string
+	point string
 	cache string
 	log   string
 	cmd   *exec.Cmd
 	done  chan struct{}
 }
 
-// startMount mounts the Volume through the proxy, with its cache in cache
-// (a new one if empty), and unmounts it when the test ends.
-func startMount(t *testing.T, cache string, flags ...string) *mount {
+// startMountAt mounts the Volume from the server at addr, with its cache
+// in cache (a new one if empty), and unmounts it when the test ends.
+func startMountAt(t *testing.T, addr, cache string, flags ...string) *mount {
 	t.Helper()
 	if cache == "" {
 		cache = t.TempDir()
 	}
-	m := &mount{t: t, dir: t.TempDir(), cache: cache, done: make(chan struct{})}
+	m := &mount{t: t, cache: cache, done: make(chan struct{})}
+	var extra []string
+	m.dir, m.point, extra = newMountpoint(t)
 	logFile, err := os.CreateTemp(t.TempDir(), "mount-*.log")
 	if err != nil {
 		t.Fatal(err)
 	}
 	m.log = logFile.Name()
-	args := append([]string{"mount", "--cache-dir", cache, "--log-level", "debug"}, flags...)
-	args = append(args, "http://"+env.proxy.addr(), volume, m.dir)
+	args := append([]string{"mount", "--cache-dir", cache, "--log-level", "debug"}, extra...)
+	args = append(args, flags...)
+	args = append(args, "http://"+addr, volume, m.point)
 	m.cmd = exec.Command(env.bin, args...)
 	m.cmd.Env = append(os.Environ(), "FLAREFS_TOKEN="+env.token)
 	m.cmd.Stdout, m.cmd.Stderr = logFile, logFile
+	// Its own process group, so unmount can signal it alone.
+	newProcessGroup(m.cmd)
 	if err := m.cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -204,14 +208,12 @@ func (m *mount) logText() string {
 	return string(b)
 }
 
-func (m *mount) path(name string) string { return filepath.Join(m.dir, name) }
-
 // stop unmounts, and shows the log if the test failed.
 func (m *mount) stop() {
 	select {
 	case <-m.done:
 	default:
-		_ = exec.Command("fusermount3", "-u", m.dir).Run()
+		m.unmount()
 		select {
 		case <-m.done:
 		case <-time.After(10 * time.Second):
@@ -219,18 +221,10 @@ func (m *mount) stop() {
 			<-m.done
 		}
 	}
-	_ = exec.Command("fusermount3", "-u", "-z", m.dir).Run()
+	m.clear()
 	if m.t.Failed() {
 		m.t.Logf("--- the log of the mount on %s:\n%s", m.dir, m.logText())
 	}
-}
-
-// kill ends the client with SIGKILL, as a crash would, and clears the
-// mountpoint it leaves behind.
-func (m *mount) kill() {
-	_ = m.cmd.Process.Signal(syscall.SIGKILL)
-	<-m.done
-	_ = exec.Command("fusermount3", "-u", "-z", m.dir).Run()
 }
 
 // eventually polls cond until it's true or within passes.
@@ -244,23 +238,4 @@ func eventually(t *testing.T, within time.Duration, what string, cond func() boo
 		time.Sleep(20 * time.Millisecond)
 	}
 	return time.Since(start)
-}
-
-// randomBytes returns n random bytes.
-func randomBytes(n int) []byte {
-	b := make([]byte, n)
-	_, _ = rand.Read(b)
-	return b
-}
-
-// writeFile writes b to path through the mount, and closes it, which
-// commits.
-func writeFile(path string, b []byte) error {
-	return os.WriteFile(path, b, 0o644)
-}
-
-// contentIs reports whether path holds want.
-func contentIs(path string, want []byte) bool {
-	b, err := os.ReadFile(path)
-	return err == nil && string(b) == string(want)
 }

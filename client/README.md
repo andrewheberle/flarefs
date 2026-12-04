@@ -2,7 +2,7 @@
 
 The Go client that mounts a **Volume**: go-fuse on Linux, and WinFsp's native API through go-winfsp on Windows (design review §4.5). Terms in bold are in the repo's `GLOSSARY.md`.
 
-> **Status:** in progress through Phase 2's milestone 3 ([#64](https://github.com/andrewheberle/flarefs/issues/64)). On Linux, `flarefs mount` mounts a **Volume**: names, attributes, listings and file content, with changes from other machines showing within about a second. Creating, renaming and removing files and folders, writing and truncating them, `touch` and `chmod -w` work. On Windows, it mounts a **Volume** at a drive letter with WinFsp, with **Share modes** enforced across machines; the share checks in CI are [#114](https://github.com/andrewheberle/flarefs/issues/114).
+> **Status:** in progress through Phase 2's milestone 3 ([#64](https://github.com/andrewheberle/flarefs/issues/64)). On Linux, `flarefs mount` mounts a **Volume**: names, attributes, listings and file content, with changes from other machines showing within about a second. Creating, renaming and removing files and folders, writing and truncating them, `touch` and `chmod -w` work. On Windows, it mounts a **Volume** at a drive letter with WinFsp, with **Share modes** enforced across machines and checked against NTFS in CI.
 
 ## Build and run
 
@@ -15,9 +15,9 @@ FLAREFS_TOKEN=<token> ./flarefs mount http://127.0.0.1:8787 <volume-id> <mountpo
 
 On Linux it needs FUSE (`/dev/fuse` and `fusermount3`). It runs until Ctrl-C or `fusermount -u <mountpoint>`; Ctrl-C can't unmount while files on the **Volume** are in use.
 
-On Windows it needs [WinFsp](https://winfsp.dev) installed. The mountpoint is a free drive letter, such as `X:`, and the **Volume** shows there and as `\\flarefs\<volume-id>`. It runs until Ctrl-C, which unmounts it even while files are open. A process mounts one **Volume**; run the client again for another.
+On Windows it needs [WinFsp](https://winfsp.dev) installed. The mountpoint is a free drive letter, such as `X:`, and the **Volume** shows there and as `\\flarefs\<volume-id>`. It runs until Ctrl-C, which unmounts it even while files are open. A process mounts one **Volume**; run the client again for another. Each mount on a machine needs its own UNC name, so a second mount of the same **Volume** takes `--unc-name <name>` to show as `\\flarefs\<name>` instead.
 
-The token is the server's `FLAREFS_TOKEN` (see `../server/README.md`). Give it in the `FLAREFS_TOKEN` environment variable or with `--token-file`, never as a flag's value. Other flags: `--cache-dir` (default: `flarefs` under the user cache directory), `--cache-size` (the most file content kept on disk there, default `10Gi`), `--log-level` and `--reconnect-timeout` (default 30 s). `flarefs mount --help` lists them.
+The token is the server's `FLAREFS_TOKEN` (see `../server/README.md`). Give it in the `FLAREFS_TOKEN` environment variable or with `--token-file`, never as a flag's value. Other flags: `--cache-dir` (default: `flarefs` under the user cache directory), `--cache-size` (the most file content kept on disk there, default `10Gi`), `--log-level`, `--reconnect-timeout` (default 30 s) and, on Windows, `--unc-name`. `flarefs mount --help` lists them.
 
 File content is cached on disk under `--cache-dir` in `chunks/`, named by each chunk's SHA-256, so it survives restarts and is shared by every **Volume** mounted with that directory. The least recently read chunks go first when the cache is full.
 
@@ -47,14 +47,24 @@ CGO_ENABLED=0 go build ./... && CGO_ENABLED=0 GOOS=windows go build ./...
 
 ### Integration tests
 
-`internal/integration` tests the client against the real server, behind a proxy that adds 60 ms of round-trip latency and cuts connections on demand. They mount the **Volume** from `wrangler dev`, with a token and state of their own, so they need Linux with FUSE (`fusermount3`) and the server's packages:
+`internal/integration` tests the client against the real server. They mount the **Volume** from `wrangler dev`, with a token and state of their own, so they need the server's packages, and FUSE (`fusermount3`) on Linux or [WinFsp](https://winfsp.dev) on Windows:
 
 ```sh
 (cd ../server && npm ci)
 go test -tags integration -count=1 -v ./internal/integration/
 ```
 
-They cover two mounts seeing each other's changes, a `kill -9` mid-save, and a connection dropped mid-upload, both within `--reconnect-timeout` and past it. Without the `integration` tag, `go test ./...` stays off the network. CI runs them on Linux; on Windows they're manual for now.
+On Linux they mount through a proxy that adds 60 ms of round-trip latency and cuts connections on demand. They cover two mounts seeing each other's changes, a `kill -9` mid-save, and a connection dropped mid-upload, both within `--reconnect-timeout` and past it.
+
+On Windows they mount the **Volume** twice, on free drive letters, and compare what Windows does across the two **Sessions** with the same calls on a local NTFS folder:
+
+- 12,288 pairs of opens: every access × **Share mode** of the first, and every access × **Share mode** × open, overwrite or supersede of the second;
+- with a file held open with every access × **Share mode**: renaming a file onto it, renaming its folder, and marking it **Delete pending**;
+- `DeleteFileW` while the file is open elsewhere.
+
+The deviations ADR 0006 and ADR 0007 document are allowed and logged by case: an open that only reads and shares everything, or has no data access, skips the server, so it neither refuses nor is refused by another **Session**'s open, and blocks no rename or delete there; and `DeleteFileW` leaves the file **Delete pending** where NTFS removes the name at once. Any other difference fails.
+
+Without the `integration` tag, `go test ./...` stays off the network. CI runs them on Linux and Windows.
 
 ## Generated code
 

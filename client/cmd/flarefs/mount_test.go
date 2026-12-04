@@ -156,6 +156,9 @@ func TestNewMountConfig(t *testing.T) {
 				if c.server.String() != "https://flarefs.example.com" || c.volume != "home" || c.mountpoint != "/mnt/flarefs" {
 					t.Errorf("got %v %q %q", c.server, c.volume, c.mountpoint)
 				}
+				if c.uncName != "home" {
+					t.Errorf("uncName = %q, want the volume ID", c.uncName)
+				}
 			},
 		},
 		{
@@ -246,6 +249,32 @@ func TestNewMountConfig(t *testing.T) {
 			args:     []string{"https://flarefs.example.com", "home", ""},
 			envToken: envToken,
 			wantErr:  "mountpoint is empty",
+		},
+		{
+			name:     "UNC name",
+			args:     validArgs,
+			envToken: envToken,
+			flags:    func(f *mountFlags) { f.uncName = "Home_2.b" },
+			check: func(t *testing.T, c mountConfig) {
+				t.Helper()
+				if c.uncName != "Home_2.b" {
+					t.Errorf("uncName = %q, want the flag's", c.uncName)
+				}
+			},
+		},
+		{
+			name:     "UNC name with a backslash",
+			args:     validArgs,
+			envToken: envToken,
+			flags:    func(f *mountFlags) { f.uncName = `home\b` },
+			wantErr:  "UNC name",
+		},
+		{
+			name:     "UNC name starting with a dot",
+			args:     validArgs,
+			envToken: envToken,
+			flags:    func(f *mountFlags) { f.uncName = ".home" },
+			wantErr:  "UNC name",
 		},
 		{
 			name:     "bad log level",
