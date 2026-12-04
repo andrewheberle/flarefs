@@ -1,6 +1,6 @@
 # Chunks are cut by unkeyed FastCDC
 
-The client cuts a **Working copy** into chunks with go-cdc-chunkers' `fastcdc-v1.0.0`, with no key, at a 256 KiB minimum, 1 MiB target and 4 MiB maximum. The target is FastCDC's only tuning, and spike S4 (#75) picks it; FastCDC needs a power of two (512 KiB, 1 MiB, 2 MiB). The algorithm is named by its version, so library updates keep its cut points: v1.1.0 and v2.0.0 cut byte-for-byte the same chunks.
+The client cuts a **Working copy** into chunks with go-cdc-chunkers' `fastcdc-v1.0.0`, with no key. The target is FastCDC's only tuning, and spike S4 (#75) picked 256 KiB (ADR 0016); FastCDC needs a power of two. The comparison below was measured at a 256 KiB minimum, 1 MiB target and 4 MiB maximum, before S4. The algorithm is named by its version, so library updates keep its cut points: v1.1.0 and v2.0.0 cut byte-for-byte the same chunks.
 
 FastCDC was assumed by the design review rather than compared, so before the first deploy every chunker go-cdc-chunkers v2 registers was measured at these sizes, on an i5-1335U laptop. The measure that matters is what an edit re-uploads, averaged over 40 random edit positions (KiB):
 

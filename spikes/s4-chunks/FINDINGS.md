@@ -108,11 +108,11 @@ At 800,000 extents the message is about 30 MB, close to the WebSocket's 32 MiB l
 - **VM disks:** skipped. A mounted disk image rewritten in place is a case FlareFS doesn't aim to serve well, and the client README lists it under files it isn't suited for.
 - **PSTs:** not tested, since PST files are rarely written today.
 - **Real single-user databases** such as MYOB: SQLite stood in.
-- **Fewer and smaller files than planned:** 2.6–9.4 MiB rather than 5–50 MiB, with three saves each rather than 5–10. The pattern was consistent across series.
+- **Fewer and smaller files than planned:** 2.6–9.4 MiB rather than 5–50 MiB, with three saves each rather than 5–10. They were the largest Word and Excel files to hand, and the pattern was consistent across series.
 - **One run from each place,** with 512 KiB and 2 MiB throughput interpolated.
 
 ## What changes
 
-- **The client:** `ChunkMin`, `ChunkTarget` and `ChunkMax` in `client/internal/work/chunk.go` become 64 KiB, 256 KiB and 1 MiB. Changing them changes every chunk boundary, so it's best done before any real data is stored. It's a change of its own, not part of this spike.
+- **The client:** `ChunkMin`, `ChunkTarget` and `ChunkMax` in `client/internal/work/chunk.go` become 64 KiB, 256 KiB and 1 MiB (ADR 0016). Changing them changes every chunk boundary, so it's best done before any real data is stored. It's a change of its own, not part of this spike.
 - **The server:** nothing. It keeps buffering uploads, the 4 MiB chunk limit and `MAX_EXTENTS` of 400,000.
 - **Follow-up:** reading with more than eight requests in flight, to recover cold-read speed at small chunks.
