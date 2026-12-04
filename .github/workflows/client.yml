@@ -223,6 +223,41 @@ jobs:
           }
           if (-not (Test-Path 'C:\Program Files (x86)\WinFsp\bin\winfsp-x64.dll')) { throw 'WinFsp is not installed' }
           Get-Item 'C:\Program Files (x86)\WinFsp\bin\winfsp-x64.dll' | Select-Object FullName, @{ n = 'Version'; e = { $_.VersionInfo.ProductVersion } }
+      - name: Make a Dev Drive
+        # The runner's C: makes wrangler dev's calls about 4 times slower
+        # than on a local VM (#119). FLAREFS_INTEGRATION_TMP puts wrangler
+        # dev's state and the mount caches on a Dev Drive, or on a plain
+        # virtual disk where the image has no Dev Drive. The share checks'
+        # NTFS folder stays in TEMP, on C:.
+        shell: pwsh
+        run: |
+          $vhd = Join-Path $env:RUNNER_TEMP 'devdrive.vhdx'
+          $script = Join-Path $env:RUNNER_TEMP 'devdrive.txt'
+          # A Dev Drive must be at least 50 GB. The disk is expandable, so it
+          # takes only the space it uses.
+          @(
+            "create vdisk file=`"$vhd`" maximum=65536 type=expandable"
+            "select vdisk file=`"$vhd`""
+            'attach vdisk'
+            'convert gpt'
+            'create partition primary'
+            'assign letter=R'
+          ) | Set-Content -Encoding ascii $script
+          diskpart /s $script
+          if ($LASTEXITCODE -ne 0) { throw "diskpart exited with $LASTEXITCODE" }
+          try {
+            Format-Volume -DriveLetter R -DevDrive -FileSystem ReFS -Confirm:$false -Force -ErrorAction Stop | Out-Null
+            Write-Host 'R: is a Dev Drive'
+          } catch {
+            Write-Host "No Dev Drive ($_); formatting R: as NTFS"
+            Format-Volume -DriveLetter R -FileSystem NTFS -Confirm:$false -Force -ErrorAction Stop | Out-Null
+          }
+          New-Item -ItemType Directory -Path 'R:\tmp' | Out-Null
+          "FLAREFS_INTEGRATION_TMP=R:\tmp" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          Get-Volume | Where-Object DriveLetter | Format-Table DriveLetter, FileSystem, Size, SizeRemaining
+          fsutil devdrv query R:
+          # fsutil fails on the NTFS fallback, which is fine.
+          exit 0
       - name: Install the server
         working-directory: server
         run: npm ci

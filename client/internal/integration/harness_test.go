@@ -38,8 +38,13 @@ func TestMain(m *testing.M) {
 	os.Exit(run(m))
 }
 
+// run keeps the harness's own files, the client binary, wrangler dev's
+// state and the mount caches, in a folder under FLAREFS_INTEGRATION_TMP,
+// or the system temp folder if that's unset. CI points it at a Dev Drive
+// (#119), while t.TempDir, and so the share checks' NTFS folder, stays on
+// the system drive.
 func run(m *testing.M) int {
-	tmp, err := os.MkdirTemp("", "flarefs-integration-")
+	tmp, err := os.MkdirTemp(os.Getenv("FLAREFS_INTEGRATION_TMP"), "flarefs-integration-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
@@ -171,7 +176,12 @@ func startMount(t *testing.T, cache string, flags ...string) *mount {
 func startMountAt(t *testing.T, addr, cache string, flags ...string) *mount {
 	t.Helper()
 	if cache == "" {
-		cache = t.TempDir()
+		var err error
+		if cache, err = os.MkdirTemp(env.tmp, "cache-"); err != nil {
+			t.Fatal(err)
+		}
+		// Registered before m.stop, so it runs after it.
+		t.Cleanup(func() { _ = os.RemoveAll(cache) })
 	}
 	m := &mount{t: t, cache: cache, done: make(chan struct{})}
 	var extra []string
