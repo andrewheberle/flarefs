@@ -450,7 +450,9 @@ func deletePending(s sides, i int, first open) string {
 }
 
 // TestPlainDeleteIsDeletePending deletes a file with DeleteFileW while the
-// other Session has it open. Windows tries a POSIX delete first: NTFS
+// other Session has it open for writing, which registers a Handle (an open
+// that skips the server wouldn't stop the delete, ADR 0006). Windows tries
+// a POSIX delete first: NTFS
 // removes the name at once, while the Volume takes the classic delete and
 // leaves the file delete pending until the last Handle closes (ADR 0007).
 func TestPlainDeleteIsDeletePending(t *testing.T) {
@@ -460,7 +462,7 @@ func TestPlainDeleteIsDeletePending(t *testing.T) {
 	makeFiles(t, vol, []string{name})
 	run := func(s sides) string {
 		pa, pb := s.paths(name)
-		h1, s1 := openFile(pa, open{access: bitRead, share: shareAll, disposition: windows.FILE_OPEN})
+		h1, s1 := openFile(pa, open{access: bitRead | bitWrite, share: shareAll, disposition: windows.FILE_OPEN})
 		if s1 != 0 {
 			return "first " + status(s1)
 		}

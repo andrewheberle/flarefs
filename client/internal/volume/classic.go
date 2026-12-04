@@ -260,7 +260,11 @@ func (h *handle) Cleanup(ctx context.Context, del bool) error {
 	if err := h.Flush(ctx); err != nil {
 		return err
 	}
-	return h.releaseAtCleanup(ctx)
+	err := h.releaseAtCleanup(ctx)
+	// Another Session may have marked the file, so this release removed
+	// it; the server says nothing to this Session when it does.
+	h.fs.StaleIfDeletePending(h.id)
+	return err
 }
 
 // cleanupDelete deletes the file or folder: it's marked Delete pending, if

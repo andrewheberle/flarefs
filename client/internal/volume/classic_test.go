@@ -376,6 +376,30 @@ func TestClassicDelete(t *testing.T) {
 			t.Errorf("Resolve = %+v, %v: want it there, Delete pending", e, err)
 		}
 	})
+	t.Run("gone once this Session's Handle, the last, is released", func(t *testing.T) {
+		s := newServer()
+		fsys := newWriteFS(t, s, t.TempDir())
+		ctx := t.Context()
+		_, h := mustOpen(t, fsys, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: vfs.Access{Write: true}, Share: vfs.ShareAll})
+		// Another Session marks it, and the cache hears of it.
+		s.mu.Lock()
+		s.files[3].deletePending = true
+		s.mu.Unlock()
+		fsys.Stale(3)
+		if e, err := fsys.GetInfo(ctx, 3); err != nil || !e.DeletePending {
+			t.Fatalf("GetInfo = %+v, %v: want it Delete pending", e, err)
+		}
+		// The server removes it at this release, and tells only the others.
+		if err := h.Cleanup(ctx, false); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := s.named(2, "a.txt"); ok {
+			t.Fatal("the file is still on the server")
+		}
+		if e, err := fsys.Resolve(ctx, aPath); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("Resolve = %+v, %v: want not found", e, err)
+		}
+	})
 	t.Run("not without delete access", func(t *testing.T) {
 		s := newServer()
 		fsys := newWriteFS(t, s, t.TempDir())
