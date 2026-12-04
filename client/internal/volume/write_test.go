@@ -36,6 +36,9 @@ type server struct {
 	// onOpen, if set, runs before each Open, outside the lock; an error
 	// it returns is the Open's.
 	onOpen func(*flarefsv1.Open) error
+	// onUpload, if set, runs once, before the next upload, outside the
+	// lock.
+	onUpload func()
 }
 
 type sfile struct {
@@ -214,6 +217,13 @@ func (s *server) Fetch(_ context.Context, hash [32]byte) ([]byte, error) {
 }
 
 func (s *server) Upload(_ context.Context, hash [32]byte, b []byte) error {
+	s.mu.Lock()
+	hook := s.onUpload
+	s.onUpload = nil
+	s.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if sha256.Sum256(b) != hash {

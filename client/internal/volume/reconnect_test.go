@@ -222,3 +222,54 @@ func TestReconnectAgainWhileRegistering(t *testing.T) {
 		t.Errorf("%d Handles still held", handles)
 	}
 }
+
+func TestReconnectDuringACommit(t *testing.T) {
+	tests := []struct {
+		name string
+		// lose has the reconnect fail to register the Handle again.
+		lose bool
+	}{
+		{"commits through the new Handle", false},
+		{"a lost Handle makes a Conflicted copy", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newServer()
+			fsys := newWriteFS(t, s, t.TempDir())
+			ctx := t.Context()
+			h, err := fsys.OpenWrite(ctx, 3, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustWrite(t, h, "mine", 0)
+
+			// The connection drops while the Commit's chunks upload, after
+			// it took the Handle's ID; the reconnect registers it again.
+			s.onUpload = func() {
+				if tt.lose {
+					s.setOnOpen(func(o *flarefsv1.Open) error {
+						if o.GetDisposition() == flarefsv1.Disposition_DISPOSITION_OPEN {
+							return refusal(flarefsv1.Code_CODE_SHARING_VIOLATION)
+						}
+						return nil
+					})
+				}
+				s.dropSession()
+				fsys.Reconnected()
+			}
+			if err := h.Flush(ctx); err != nil {
+				t.Fatalf("Flush: %v", err)
+			}
+			if tt.lose {
+				if got, ok := s.named(2, conflictedA); !ok || got != "mineinal" {
+					t.Errorf("Conflicted copy has %q, %v", got, ok)
+				}
+			} else if got, gen := s.content(3); got != "mineinal" || gen != 2 {
+				t.Errorf("server has %q at generation %d", got, gen)
+			}
+			if err := h.Close(); err != nil {
+				t.Errorf("Close: %v", err)
+			}
+		})
+	}
+}

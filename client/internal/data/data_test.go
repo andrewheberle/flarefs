@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -573,6 +575,101 @@ func TestHTTPFetcher(t *testing.T) {
 				if err != nil || !bytes.Equal(got, tt.want) {
 					t.Errorf("got %q, %v", got, err)
 				}
+			}
+		})
+	}
+}
+
+// flakyServer fails the first fails requests, by resetting the connection
+// or with status, then serves chunk.
+func flakyServer(t *testing.T, fails int, status int, chunk []byte) (*url.URL, *atomic.Int32) {
+	t.Helper()
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		if int(requests.Add(1)) <= fails || fails < 0 {
+			if status != 0 {
+				http.Error(w, "unavailable", status)
+				return
+			}
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			// A reset, as when a connection drops mid-request.
+			_ = conn.(*net.TCPConn).SetLinger(0)
+			_ = conn.Close()
+			return
+		}
+		if r.Method == http.MethodPut {
+			w.WriteHeader(http.StatusCreated)
+			return
+		}
+		_, _ = w.Write(chunk)
+	}))
+	t.Cleanup(srv.Close)
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u, &requests
+}
+
+func TestHTTPFetcherRetries(t *testing.T) {
+	chunk := []byte("chunk content")
+	hash := sha256.Sum256(chunk)
+	tests := []struct {
+		name   string
+		fails  int // -1: every request fails
+		status int // 0: reset the connection
+		upload bool
+		// wantRequests is how many requests the server should see; 0
+		// means it gives up.
+		wantRequests int32
+	}{
+		{"an upload after two dropped connections", 2, 0, true, 3},
+		{"an upload after two 503s", 2, http.StatusServiceUnavailable, true, 3},
+		{"a download after a dropped connection", 1, 0, false, 2},
+		{"an upload is never retried after a 401", 1, http.StatusUnauthorized, true, 1},
+		{"an upload gives up", -1, 0, true, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			u, requests := flakyServer(t, tt.fails, tt.status, chunk)
+			f := HTTPFetcher{Server: u, Volume: "vol", Token: "secret", RetryFor: 500 * time.Millisecond, backoff: 10 * time.Millisecond}
+			var err error
+			if tt.upload {
+				err = f.Upload(t.Context(), hash, chunk)
+			} else {
+				var got []byte
+				got, err = f.Fetch(t.Context(), hash)
+				if err == nil && !bytes.Equal(got, chunk) {
+					t.Errorf("fetched %q", got)
+				}
+			}
+			switch {
+			case tt.wantRequests == 0:
+				if !errors.Is(err, ErrTransferFailed) {
+					t.Errorf("err = %v, want ErrTransferFailed", err)
+				}
+				// The cause is kept as text, not as an errno an adapter
+				// would hand to the application in place of EIO.
+				var errno syscall.Errno
+				if errors.As(err, &errno) {
+					t.Errorf("err %v wraps errno %v", err, errno)
+				}
+			case tt.status >= 400 && tt.status < 500:
+				if err == nil || errors.Is(err, ErrTransferFailed) {
+					t.Errorf("err = %v, want the refusal", err)
+				}
+			default:
+				if err != nil {
+					t.Errorf("err = %v", err)
+				}
+			}
+			if tt.wantRequests != 0 && requests.Load() != tt.wantRequests {
+				t.Errorf("%d requests, want %d", requests.Load(), tt.wantRequests)
 			}
 		})
 	}

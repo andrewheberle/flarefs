@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"syscall"
 
+	"github.com/andrewheberle/flarefs/client/internal/data"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
@@ -80,7 +81,8 @@ var codes = map[flarefsv1.Code]Status{
 // Of returns the Status for err: nil gives success, a refusal its code's
 // Status, an entry the cache knows doesn't exist ENOENT, opening a folder
 // as a file EISDIR, writing a file open only for reading EBADF, a lost or
-// ended connection EIO and STATUS_UNEXPECTED_NETWORK_ERROR, and anything
+// ended connection, or a chunk transfer that kept failing, EIO and
+// STATUS_UNEXPECTED_NETWORK_ERROR, and anything
 // else EIO.
 func Of(err error) Status {
 	if err == nil {
@@ -103,7 +105,8 @@ func Of(err error) Status {
 	case errors.Is(err, session.ErrDisconnected),
 		errors.Is(err, session.ErrConnectionLost),
 		errors.Is(err, session.ErrRejected),
-		errors.Is(err, session.ErrClosed):
+		errors.Is(err, session.ErrClosed),
+		errors.Is(err, data.ErrTransferFailed):
 		return Status{syscall.EIO, StatusUnexpectedNetworkError}
 	case errors.Is(err, context.Canceled):
 		return Status{syscall.EINTR, StatusCancelled}

@@ -20,9 +20,10 @@ A change is complete when the checks for every area it touches pass:
 - `client/`, run from `client/`:
   - `gofmt -s -l .` prints nothing
   - `go vet ./...` and `GOOS=windows go vet ./...`
-  - `golangci-lint run` and `GOOS=windows golangci-lint run`
+  - `golangci-lint run --build-tags integration` and `GOOS=windows golangci-lint run --build-tags integration`
   - `go test -race ./...`
   - `go build ./...`
+  - On Linux, for a change to how the client talks to the server or saves files: `go test -tags integration -count=1 ./internal/integration/`. It needs FUSE and `npm ci` in `server/`, and starts its own `wrangler dev` (`client/README.md`).
 - `server/`, run from `server/`: `npm run lint`, `npm test` and `npm run build`. Use the `package.json` scripts rather than calling the tools directly.
 - `proto/`: `npm run generate` from `server/` (it needs Go as well as Node, for the client's code), with its output committed, then the `server/` and `client/` checks (`npm run lint` runs `buf lint`). CI also refuses breaking changes against `main`'s schema.
 - A spike: the commands in its README, which its CI workflow also runs.

@@ -7,12 +7,24 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"time"
 )
 
 // ErrNoChunk is returned for a chunk the server doesn't have.
 var ErrNoChunk = errors.New("the server has no such chunk")
+
+// ErrTransferFailed says a chunk upload or download kept failing, from the
+// network or the server, for as long as it was retried.
+var ErrTransferFailed = errors.New("a chunk transfer failed")
+
+// The first wait between tries of a transfer, and the longest.
+const (
+	defaultBackoff = 250 * time.Millisecond
+	maxBackoff     = 5 * time.Second
+)
 
 // Fetcher downloads chunks.
 type Fetcher interface {
@@ -33,6 +45,12 @@ type HTTPFetcher struct {
 	Token  string
 	// Client makes the requests; nil means http.DefaultClient.
 	Client *http.Client
+	// RetryFor is how long a request that fails from the network, or with
+	// a 429 or 5xx, is tried again, as a dropped Session waits to
+	// reconnect. Zero means it isn't.
+	RetryFor time.Duration
+	// backoff is the first wait between tries; zero means defaultBackoff.
+	backoff time.Duration
 }
 
 // Fetch implements Fetcher. It doesn't check the hash: Store does.
@@ -71,8 +89,49 @@ func (f HTTPFetcher) Upload(ctx context.Context, hash [32]byte, chunk []byte) er
 }
 
 // do sends a request for the chunk, with body as its content if it isn't
-// nil.
+// nil, trying again with backoff for up to RetryFor if it fails from the
+// network or the server. When it gives up, the error wraps
+// ErrTransferFailed and keeps the cause only as text, so an adapter maps it
+// to EIO rather than to the cause's errno.
 func (f HTTPFetcher) do(ctx context.Context, method string, hash [32]byte, body []byte) (*http.Response, error) {
+	wait := f.backoff
+	if wait <= 0 {
+		wait = defaultBackoff
+	}
+	deadline := time.Now().Add(f.RetryFor)
+	for attempt := 1; ; attempt++ {
+		resp, err := f.try(ctx, method, hash, body)
+		var cause error
+		switch {
+		case err != nil:
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			cause = err
+		case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
+			cause = errors.New(resp.Status)
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+		default:
+			return resp, nil
+		}
+		if time.Now().Add(wait).After(deadline) {
+			return nil, fmt.Errorf("%w, after %d tries: %v", ErrTransferFailed, attempt, cause)
+		}
+		// Up to 20% less, so many clients don't retry in step.
+		timer := time.NewTimer(wait - time.Duration(rand.Int64N(int64(wait)/5+1)))
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		}
+		wait = min(wait*2, maxBackoff)
+	}
+}
+
+// try sends one request for the chunk.
+func (f HTTPFetcher) try(ctx context.Context, method string, hash [32]byte, body []byte) (*http.Response, error) {
 	u := *f.Server
 	u.Path = "/v1/volumes/" + url.PathEscape(f.Volume) + "/chunks/" + hex.EncodeToString(hash[:])
 	var r io.Reader

@@ -38,10 +38,21 @@ Run from `client/`, as CI's `client.yml` does:
 ```sh
 gofmt -s -l .
 go vet ./... && GOOS=windows go vet ./...
-golangci-lint run && GOOS=windows golangci-lint run
+golangci-lint run --build-tags integration && GOOS=windows golangci-lint run --build-tags integration
 go test -race ./...
 CGO_ENABLED=0 go build ./... && CGO_ENABLED=0 GOOS=windows go build ./...
 ```
+
+### Integration tests
+
+`internal/integration` tests the client against the real server, behind a proxy that adds 60 ms of round-trip latency and cuts connections on demand. They mount the **Volume** from `wrangler dev`, with a token and state of their own, so they need Linux with FUSE (`fusermount3`) and the server's packages:
+
+```sh
+(cd ../server && npm ci)
+go test -tags integration -count=1 -v ./internal/integration/
+```
+
+They cover two mounts seeing each other's changes, a `kill -9` mid-save, and a connection dropped mid-upload, both within `--reconnect-timeout` and past it. Without the `integration` tag, `go test ./...` stays off the network. CI runs them on Linux; on Windows they're manual for now.
 
 ## Generated code
 
