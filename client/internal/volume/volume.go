@@ -47,9 +47,9 @@ type FS struct {
 	log     *slog.Logger
 	now     func() time.Time
 
-	// writers are the files open for writing, by ID.
-	wmu     sync.Mutex
-	writers map[uint64][]*handle
+	// handles are the open files and folders, by ID.
+	hmu     sync.Mutex
+	handles map[uint64][]*handle
 
 	// The reconnect round registering Handles again, and how to stop it.
 	rmu         sync.Mutex
@@ -78,7 +78,7 @@ func New(c meta.Caller, opts Options) *FS {
 		machine: opts.Machine,
 		log:     opts.Logger,
 		now:     opts.Now,
-		writers: map[uint64][]*handle{},
+		handles: map[uint64][]*handle{},
 	}
 }
 
@@ -161,12 +161,14 @@ func (f *FS) OpenRead(ctx context.Context, id uint64) (vfs.File, error) {
 // after the open. Otherwise it truncates through a Handle of its own, and
 // commits at once.
 func (f *FS) Truncate(ctx context.Context, id uint64, size int64) error {
-	f.wmu.Lock()
+	f.hmu.Lock()
 	var w *handle
-	if ws := f.writers[id]; len(ws) > 0 {
-		w = ws[len(ws)-1]
+	for _, h := range f.handles[id] {
+		if h.writable {
+			w = h
+		}
 	}
-	f.wmu.Unlock()
+	f.hmu.Unlock()
 	if w != nil {
 		return w.Truncate(ctx, size)
 	}
@@ -193,21 +195,21 @@ func (f *FS) Reset() {
 	f.Cache.Reset()
 }
 
-// addWriter and dropWriter keep track of the files open for writing.
-func (f *FS) addWriter(h *handle) {
-	f.wmu.Lock()
-	defer f.wmu.Unlock()
-	f.writers[h.id] = append(f.writers[h.id], h)
+// addHandle and dropHandle keep track of the open handles.
+func (f *FS) addHandle(h *handle) {
+	f.hmu.Lock()
+	defer f.hmu.Unlock()
+	f.handles[h.id] = append(f.handles[h.id], h)
 }
 
-func (f *FS) dropWriter(h *handle) {
-	f.wmu.Lock()
-	defer f.wmu.Unlock()
-	ws := slices.DeleteFunc(f.writers[h.id], func(w *handle) bool { return w == h })
-	if len(ws) == 0 {
-		delete(f.writers, h.id)
+func (f *FS) dropHandle(h *handle) {
+	f.hmu.Lock()
+	defer f.hmu.Unlock()
+	hs := slices.DeleteFunc(f.handles[h.id], func(x *handle) bool { return x == h })
+	if len(hs) == 0 {
+		delete(f.handles, h.id)
 	} else {
-		f.writers[h.id] = ws
+		f.handles[h.id] = hs
 	}
 }
 

@@ -100,6 +100,30 @@ func (c *Cache) Lookup(ctx context.Context, parent uint64, name string) (vfs.Ent
 	return vfs.Entry{}, notExist(name)
 }
 
+// Resolve finds the file or folder at path from the root, from the cache
+// where it can. A folder on the path that doesn't exist, or is a file, is
+// an error wrapping vfs.ErrPathNotFound; a last name that doesn't exist is
+// an error wrapping fs.ErrNotExist alone.
+func (c *Cache) Resolve(ctx context.Context, path []string) (vfs.Entry, error) {
+	e, err := c.GetInfo(ctx, vfs.RootID)
+	if err != nil {
+		return vfs.Entry{}, err
+	}
+	for i, name := range path {
+		if !e.Folder {
+			return vfs.Entry{}, fmt.Errorf("%w: %q is a file", vfs.ErrPathNotFound, e.Name)
+		}
+		e, err = c.Lookup(ctx, e.ID, name)
+		if err != nil && i < len(path)-1 && errors.Is(err, fs.ErrNotExist) {
+			return vfs.Entry{}, fmt.Errorf("%w: %w", vfs.ErrPathNotFound, err)
+		}
+		if err != nil {
+			return vfs.Entry{}, err
+		}
+	}
+	return e, nil
+}
+
 // lookupCached answers from the cache, if it can: ok is false if it can't.
 func (c *Cache) lookupCached(parent uint64, key, name string) (vfs.Entry, bool, error) {
 	c.mu.Lock()

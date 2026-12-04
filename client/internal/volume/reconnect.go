@@ -10,6 +10,7 @@ import (
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/meta"
 	"github.com/andrewheberle/flarefs/client/internal/session"
+	"google.golang.org/protobuf/proto"
 )
 
 // regState is where a Handle stands with the server after reconnects.
@@ -75,12 +76,12 @@ func (h *handle) registered(ctx context.Context) (uint64, error) {
 func (f *FS) Reconnected() {
 	f.Reset()
 
-	f.wmu.Lock()
+	f.hmu.Lock()
 	var handles []*handle
-	for _, ws := range f.writers {
-		handles = append(handles, ws...)
+	for _, hs := range f.handles {
+		handles = append(handles, hs...)
 	}
-	f.wmu.Unlock()
+	f.hmu.Unlock()
 
 	f.rmu.Lock()
 	if f.cancelRound != nil {
@@ -96,9 +97,9 @@ func (f *FS) Reconnected() {
 	var dones []chan struct{}
 	for _, h := range handles {
 		h.mu.Lock()
-		// A Handle that's lost, or that the open never had, isn't
-		// registered again.
-		if !h.closed && h.reg.state != lost && h.reg.handle != 0 {
+		// A Handle that's lost, released by Cleanup, or that the open never
+		// had, isn't registered again.
+		if !h.closed && !h.cleaned && h.reg.state != lost && h.reg.handle != 0 {
 			done := make(chan struct{})
 			h.reg.state, h.reg.round, h.reg.done = pending, round, done
 			mine = append(mine, h)
@@ -144,12 +145,9 @@ func (f *FS) registerOne(ctx context.Context, round uint64, h *handle) error {
 	path, err := f.Path(ctx, h.id)
 	var r *flarefsv1.OpenResult
 	if err == nil {
-		r, err = f.open(ctx, &flarefsv1.Open{
-			Path:        path,
-			Disposition: flarefsv1.Disposition_DISPOSITION_OPEN,
-			Want:        flarefsv1.Want_WANT_FILE,
-			Access:      h.access,
-		})
+		o := proto.CloneOf(h.reopen)
+		o.Path = path
+		r, err = f.open(ctx, o)
 	}
 	if err == nil && meta.EntryOf(r.GetEntry()).ID != h.id {
 		f.releaseQuietly(ctx, r.GetHandle())
@@ -160,12 +158,15 @@ func (f *FS) registerOne(ctx context.Context, round uint64, h *handle) error {
 	}
 
 	h.mu.Lock()
-	current, closed := h.reg.round == round, h.closed
+	current, closed := h.reg.round == round, h.closed || h.cleaned
 	if current && err != nil {
 		h.reg.state = lost
 	}
 	if current && err == nil {
 		h.reg.state, h.reg.handle = registered, r.GetHandle()
+		if closed {
+			h.reg.handle = 0 // released below
+		}
 	}
 	h.mu.Unlock()
 	switch {

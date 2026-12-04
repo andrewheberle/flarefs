@@ -1,8 +1,9 @@
 // Package vfs is the platform-neutral file system the adapters call: go-fuse
 // on Linux and WinFsp on Windows (design review §4.5). It's modelled on
-// Windows semantics, which POSIX maps onto. This first part covers what a
-// mount needs on Linux: reading, writing, opens and changes to the
-// namespace.
+// Windows semantics, which POSIX maps onto. FileSystem covers what a mount
+// needs on Linux: reading, writing, opens and changes to the namespace.
+// Classic adds Windows' opens, with access, Share modes and dispositions,
+// and its deletes and renames through an open.
 package vfs
 
 import (
@@ -20,6 +21,17 @@ var ErrIsFolder = errors.New("is a folder")
 
 // ErrNotWritable is returned for writing to a file opened only for reading.
 var ErrNotWritable = errors.New("the file isn't open for writing")
+
+// ErrNotFolder is returned for opening a file as a folder.
+var ErrNotFolder = errors.New("not a folder")
+
+// ErrPathNotFound is returned for a path with a folder on it that doesn't
+// exist, or is a file. It wraps the error saying what's missing.
+var ErrPathNotFound = errors.New("a folder on the path doesn't exist")
+
+// ErrDeletePending is returned for opening a file or folder that's Delete
+// pending.
+var ErrDeletePending = errors.New("delete pending")
 
 // Windows file attributes (FILE_ATTRIBUTE_*) that adapters act on.
 const (
@@ -77,6 +89,96 @@ type FileSystem interface {
 	SetInfo(ctx context.Context, id uint64, info Info) (Entry, error)
 	// Truncate changes a file's size without an open file, and commits it.
 	Truncate(ctx context.Context, id uint64, size int64) error
+}
+
+// Classic is what the Windows adapter calls besides FileSystem: opens by
+// path, with access, a Share mode and a disposition, as Windows makes them,
+// and deletes and renames through the open (ADR 0007).
+type Classic interface {
+	FileSystem
+	// Resolve finds the file or folder at path, from the root.
+	Resolve(ctx context.Context, path []string) (Entry, error)
+	// Open opens, creates, overwrites or supersedes the file or folder at
+	// path, as req says. A Sharing violation is an error with
+	// CODE_SHARING_VIOLATION.
+	Open(ctx context.Context, req OpenRequest) (Entry, Handle, error)
+}
+
+// Access is read, write and delete: what an open asks for, or what its
+// Share mode lets other opens do. Windows' FILE_READ_DATA and FILE_EXECUTE
+// count as read, FILE_WRITE_DATA and FILE_APPEND_DATA as write, and DELETE
+// as delete.
+type Access struct {
+	Read, Write, Delete bool
+}
+
+// ShareAll shares read, write and delete.
+var ShareAll = Access{Read: true, Write: true, Delete: true}
+
+// Disposition is what Open does when the name does or doesn't exist, as
+// Windows defines it.
+type Disposition int
+
+// The dispositions. Each is Windows' FILE_* value plus one, so the zero
+// value is none, which Open refuses.
+const (
+	// Exists: replace it. Missing: create it.
+	DispositionSupersede Disposition = iota + 1
+	// Exists: open it. Missing: refuse.
+	DispositionOpen
+	// Exists: refuse. Missing: create it.
+	DispositionCreate
+	// Exists: open it. Missing: create it.
+	DispositionOpenIf
+	// Exists: overwrite it. Missing: refuse.
+	DispositionOverwrite
+	// Exists: overwrite it. Missing: create it.
+	DispositionOverwriteIf
+)
+
+// Want is what Open's caller needs the entry to be.
+type Want int
+
+const (
+	// WantAny opens either, and creates a file.
+	WantAny Want = iota
+	WantFile
+	WantFolder
+)
+
+// OpenRequest is a classic open.
+type OpenRequest struct {
+	// Path is the names from the root down.
+	Path        []string
+	Disposition Disposition
+	Want        Want
+	Access      Access
+	// Share is the open's Share mode.
+	Share Access
+	// Attributes are a created, overwritten or superseded file's Windows
+	// attributes.
+	Attributes uint32
+}
+
+// Handle is a classic open of a file or folder. A folder's refuses reads
+// and writes with ErrIsFolder.
+type Handle interface {
+	File
+	// SetDelete marks the file or folder Delete pending, or unmarks it (a
+	// classic delete, ADR 0007). The open needs delete access.
+	SetDelete(ctx context.Context, pending bool) (Entry, error)
+	// Rename moves the file or folder to the path to, replacing a file
+	// there if replace is set (a classic rename, ADR 0007). The open needs
+	// delete access.
+	Rename(ctx context.Context, to []string, replace bool) (Entry, error)
+	// Cleanup is for the application closing the open: it commits what's
+	// been written (ADR 0009), and releases the Handle, so other Sessions
+	// can open the file at once. If the commit fails, the Handle stays, so
+	// a Flush can try again before Close. With delete set, the file or
+	// folder is deleted instead: what's been written is dropped, and it's
+	// removed once no Session has it open. Close after Cleanup only lets
+	// go; Close with no Cleanup also releases the Handle (ADR 0006).
+	Cleanup(ctx context.Context, delete bool) error
 }
 
 // CreateOptions say how Create creates a file.

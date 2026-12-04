@@ -357,3 +357,45 @@ func TestErrorsPassThrough(t *testing.T) {
 		t.Fatalf("second ReadDir = %v, %v", entries, err)
 	}
 }
+
+func TestResolve(t *testing.T) {
+	tests := []struct {
+		name    string
+		path    []string
+		wantID  uint64
+		wantErr error
+	}{
+		{"the root", nil, 1, nil},
+		{"a folder", []string{"Docs"}, 2, nil},
+		{"a file", []string{"Docs", "notes.txt"}, 4, nil},
+		{"in another case", []string{"DOCS", "Notes.TXT"}, 4, nil},
+		{"a name not found", []string{"Docs", "Thumbs.db"}, 0, fs.ErrNotExist},
+		{"a folder not found", []string{"Nope", "x.txt"}, 0, vfs.ErrPathNotFound},
+		{"a file as a folder", []string{"Report.docx", "x.txt"}, 0, vfs.ErrPathNotFound},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := newFakeVolume()
+			c := New(v)
+			calls := 0
+			for i := range 2 { // the second comes from the cache
+				e, err := c.Resolve(context.Background(), tt.path)
+				if !errors.Is(err, tt.wantErr) || (tt.wantErr == nil) != (err == nil) {
+					t.Fatalf("err = %v, want %v", err, tt.wantErr)
+				}
+				if tt.wantErr == fs.ErrNotExist && errors.Is(err, vfs.ErrPathNotFound) {
+					t.Fatalf("err = %v: the folder exists", err)
+				}
+				if e.ID != tt.wantID {
+					t.Fatalf("ID = %d, want %d", e.ID, tt.wantID)
+				}
+				if i == 0 {
+					calls = v.callCount()
+				}
+			}
+			if v.callCount() != calls {
+				t.Error("resolving again made calls: want it answered from the cache")
+			}
+		})
+	}
+}

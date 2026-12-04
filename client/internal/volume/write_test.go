@@ -5,9 +5,11 @@ import (
 	"crypto/sha256"
 	"errors"
 	"io"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -17,6 +19,7 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
 	"github.com/andrewheberle/flarefs/client/internal/work"
+	"google.golang.org/protobuf/proto"
 )
 
 // server is a Volume in memory that checks Commits as the real one does:
@@ -26,19 +29,25 @@ type server struct {
 	files   map[uint64]*sfile
 	chunks  map[[32]byte][]byte
 	handles map[uint64]uint64 // Handle -> file ID
-	nextID  uint64
-	nextH   uint64
+	// deleters are the Handles with delete access.
+	deleters map[uint64]bool
+	nextID   uint64
+	nextH    uint64
 	// hideMissing has the next MissingChunks report nothing missing.
 	hideMissing bool
 	commits     int
 	uploads     int
 	releases    int
+	calls       int
+	opens       []*flarefsv1.Open
 	// onOpen, if set, runs before each Open, outside the lock; an error
 	// it returns is the Open's.
 	onOpen func(*flarefsv1.Open) error
 	// onUpload, if set, runs once, before the next upload, outside the
 	// lock.
 	onUpload func()
+	// uploadErr, if set, fails every upload.
+	uploadErr error
 }
 
 type sfile struct {
@@ -48,14 +57,18 @@ type sfile struct {
 	gen     uint64
 	content []byte
 	extents []*flarefsv1.Extent
+	// deletePending is set by SetDelete: the file goes when its last
+	// Handle does.
+	deletePending bool
 }
 
 func newServer() *server {
 	s := &server{
-		files:   map[uint64]*sfile{1: {folder: true}},
-		chunks:  map[[32]byte][]byte{},
-		handles: map[uint64]uint64{},
-		nextID:  10,
+		files:    map[uint64]*sfile{1: {folder: true}},
+		chunks:   map[[32]byte][]byte{},
+		handles:  map[uint64]uint64{},
+		deleters: map[uint64]bool{},
+		nextID:   10,
 	}
 	s.files[2] = &sfile{parent: 1, name: "Docs", folder: true}
 	s.files[3] = &sfile{parent: 2, name: "a.txt", gen: 1}
@@ -90,7 +103,10 @@ func (s *server) entry(id uint64) *flarefsv1.Entry {
 	if f.folder {
 		kind = flarefsv1.Kind_KIND_FOLDER
 	}
-	return &flarefsv1.Entry{Id: id, Parent: f.parent, Name: f.name, Kind: kind, Size: uint64(len(f.content)), Generation: f.gen}
+	return &flarefsv1.Entry{
+		Id: id, Parent: f.parent, Name: f.name, Kind: kind, Size: uint64(len(f.content)), Generation: f.gen,
+		DeletePending: f.deletePending,
+	}
 }
 
 func (s *server) find(path []string) (uint64, bool) {
@@ -98,7 +114,7 @@ func (s *server) find(path []string) (uint64, bool) {
 	for _, name := range path {
 		found := false
 		for id, f := range s.files {
-			if f.parent == cur && f.name == name {
+			if f.parent == cur && strings.EqualFold(f.name, name) {
 				cur, found = id, true
 				break
 			}
@@ -125,6 +141,7 @@ func (s *server) Call(_ context.Context, m *flarefsv1.ClientMessage) (*flarefsv1
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.calls++
 	switch c := m.GetCall().(type) {
 	case *flarefsv1.ClientMessage_ReadDir:
 		var entries []*flarefsv1.Entry
@@ -139,14 +156,31 @@ func (s *server) Call(_ context.Context, m *flarefsv1.ClientMessage) (*flarefsv1
 		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Lookup{Lookup: &flarefsv1.LookupResult{Entry: s.entry(1)}}}, nil
 	case *flarefsv1.ClientMessage_Open:
 		o := c.Open
+		s.opens = append(s.opens, proto.CloneOf(o))
 		path := o.GetPath()
 		id, exists := s.find(path)
 		created := false
+		d := o.GetDisposition()
+		if exists {
+			f := s.files[id]
+			switch {
+			case f.deletePending:
+				return nil, refusal(flarefsv1.Code_CODE_DELETE_PENDING)
+			case f.folder && o.GetWant() == flarefsv1.Want_WANT_FILE:
+				return nil, refusal(flarefsv1.Code_CODE_IS_A_FOLDER)
+			case !f.folder && o.GetWant() == flarefsv1.Want_WANT_FOLDER:
+				return nil, refusal(flarefsv1.Code_CODE_NOT_A_FOLDER)
+			}
+		}
 		switch {
-		case exists && o.GetDisposition() == flarefsv1.Disposition_DISPOSITION_CREATE:
+		case exists && d == flarefsv1.Disposition_DISPOSITION_CREATE:
 			return nil, refusal(flarefsv1.Code_CODE_EXISTS)
-		case !exists && o.GetDisposition() == flarefsv1.Disposition_DISPOSITION_OPEN:
+		case !exists && (d == flarefsv1.Disposition_DISPOSITION_OPEN || d == flarefsv1.Disposition_DISPOSITION_OVERWRITE):
 			return nil, refusal(flarefsv1.Code_CODE_NOT_FOUND)
+		case exists && (d == flarefsv1.Disposition_DISPOSITION_OVERWRITE || d == flarefsv1.Disposition_DISPOSITION_OVERWRITE_IF ||
+			d == flarefsv1.Disposition_DISPOSITION_SUPERSEDE):
+			s.put(id, nil)
+			s.files[id].gen++
 		case !exists:
 			parent, ok := s.find(path[:len(path)-1])
 			if !ok {
@@ -157,16 +191,48 @@ func (s *server) Call(_ context.Context, m *flarefsv1.ClientMessage) (*flarefsv1
 			s.files[id] = &sfile{parent: parent, name: path[len(path)-1], folder: o.GetWant() == flarefsv1.Want_WANT_FOLDER}
 		}
 		var h uint64
-		if o.GetAccess().GetWrite() {
+		if registers(o) {
 			s.nextH++
 			h = s.nextH
 			s.handles[h] = id
+			s.deleters[h] = o.GetAccess().GetDelete() || d == flarefsv1.Disposition_DISPOSITION_SUPERSEDE
 		}
 		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Open{Open: &flarefsv1.OpenResult{Entry: s.entry(id), Created: created, Handle: h}}}, nil
 	case *flarefsv1.ClientMessage_Release:
+		id, held := s.handles[c.Release.GetHandle()]
 		delete(s.handles, c.Release.GetHandle())
+		delete(s.deleters, c.Release.GetHandle())
 		s.releases++
+		if f := s.files[id]; held && f != nil && f.deletePending && !slices.Contains(slices.Collect(maps.Values(s.handles)), id) {
+			delete(s.files, id)
+		}
 		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Release{Release: &flarefsv1.ReleaseResult{}}}, nil
+	case *flarefsv1.ClientMessage_SetDelete:
+		sd := c.SetDelete
+		if err := s.requireDelete(sd.GetHandle(), sd.GetId()); err != nil {
+			return nil, err
+		}
+		s.files[sd.GetId()].deletePending = sd.GetDeletePending()
+		return &flarefsv1.Reply{Result: &flarefsv1.Reply_SetDelete{SetDelete: s.entry(sd.GetId())}}, nil
+	case *flarefsv1.ClientMessage_Rename:
+		r := c.Rename
+		if err := s.requireDelete(r.GetHandle(), r.GetId()); err != nil {
+			return nil, err
+		}
+		to := r.GetTo()
+		folder, ok := s.find(to[:len(to)-1])
+		if !ok {
+			return nil, refusal(flarefsv1.Code_CODE_PATH_NOT_FOUND)
+		}
+		if target, exists := s.find(to); exists && target != r.GetId() {
+			if !r.GetReplace() {
+				return nil, refusal(flarefsv1.Code_CODE_EXISTS)
+			}
+			delete(s.files, target)
+		}
+		f := s.files[r.GetId()]
+		f.parent, f.name = folder, to[len(to)-1]
+		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Rename{Rename: s.entry(r.GetId())}}, nil
 	case *flarefsv1.ClientMessage_GetExtents:
 		f := s.files[c.GetExtents.GetId()]
 		return &flarefsv1.Reply{Result: &flarefsv1.Reply_GetExtents{GetExtents: &flarefsv1.GetExtentsResult{
@@ -206,6 +272,42 @@ func (s *server) Call(_ context.Context, m *flarefsv1.ClientMessage) (*flarefsv1
 	return nil, errors.New("unexpected call")
 }
 
+// registers is the server's rule for whether an open registers a Handle
+// (ADR 0006), with overwrite asking for write and supersede for delete.
+func registers(o *flarefsv1.Open) bool {
+	a := o.GetAccess()
+	read, write, del := a.GetRead(), a.GetWrite(), a.GetDelete()
+	switch o.GetDisposition() {
+	case flarefsv1.Disposition_DISPOSITION_OVERWRITE, flarefsv1.Disposition_DISPOSITION_OVERWRITE_IF:
+		write = true
+	case flarefsv1.Disposition_DISPOSITION_SUPERSEDE:
+		del = true
+	}
+	sh := o.GetShare()
+	shareAll := o.GetPosix() || (sh.GetRead() && sh.GetWrite() && sh.GetDelete())
+	readsOnly := read && !write && !del
+	return (read || write || del) && (!readsOnly || !shareAll)
+}
+
+// requireDelete checks that the Handle is on the file, with delete
+// access. s.mu is held.
+func (s *server) requireDelete(handle, id uint64) error {
+	if s.handles[handle] != id {
+		return refusal(flarefsv1.Code_CODE_NO_HANDLE)
+	}
+	if !s.deleters[handle] {
+		return refusal(flarefsv1.Code_CODE_ACCESS_DENIED)
+	}
+	return nil
+}
+
+// stats are the server's counts of calls and Opens.
+func (s *server) stats() (calls int, opens []*flarefsv1.Open) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.calls, slices.Clone(s.opens)
+}
+
 func (s *server) Fetch(_ context.Context, hash [32]byte) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -226,6 +328,9 @@ func (s *server) Upload(_ context.Context, hash [32]byte, b []byte) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.uploadErr != nil {
+		return s.uploadErr
+	}
 	if sha256.Sum256(b) != hash {
 		return errors.New("hash mismatch")
 	}

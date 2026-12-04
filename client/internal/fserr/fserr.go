@@ -78,12 +78,12 @@ var codes = map[flarefsv1.Code]Status{
 	flarefsv1.Code_CODE_MISSING_CHUNK:    {syscall.EIO, StatusUnexpectedIOError},
 }
 
-// Of returns the Status for err: nil gives success, a refusal its code's
-// Status, an entry the cache knows doesn't exist ENOENT, opening a folder
-// as a file EISDIR, writing a file open only for reading EBADF, a lost or
-// ended connection, or a chunk transfer that kept failing, EIO and
-// STATUS_UNEXPECTED_NETWORK_ERROR, and anything
-// else EIO.
+// Of returns the Status for err: nil gives success, and a refusal its
+// code's Status. The vfs errors for what the cache knows, such as an entry
+// that doesn't exist or is Delete pending, give the Status of the refusal
+// the server would make. Writing a file open only for reading gives EBADF;
+// a lost or ended connection, or a chunk transfer that kept failing, EIO
+// and STATUS_UNEXPECTED_NETWORK_ERROR; and anything else EIO.
 func Of(err error) Status {
 	if err == nil {
 		return Status{0, StatusSuccess}
@@ -96,10 +96,16 @@ func Of(err error) Status {
 		return Status{syscall.EIO, StatusUnexpectedIOError}
 	}
 	switch {
+	case errors.Is(err, vfs.ErrPathNotFound):
+		return codes[flarefsv1.Code_CODE_PATH_NOT_FOUND]
 	case errors.Is(err, fs.ErrNotExist):
 		return Status{syscall.ENOENT, StatusObjectNameNotFound}
 	case errors.Is(err, vfs.ErrIsFolder):
 		return codes[flarefsv1.Code_CODE_IS_A_FOLDER]
+	case errors.Is(err, vfs.ErrNotFolder):
+		return codes[flarefsv1.Code_CODE_NOT_A_FOLDER]
+	case errors.Is(err, vfs.ErrDeletePending):
+		return codes[flarefsv1.Code_CODE_DELETE_PENDING]
 	case errors.Is(err, vfs.ErrNotWritable):
 		return Status{syscall.EBADF, StatusAccessDenied}
 	case errors.Is(err, session.ErrDisconnected),
