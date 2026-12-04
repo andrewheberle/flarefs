@@ -3,9 +3,11 @@ package work
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"math/rand/v2"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -326,5 +328,265 @@ func TestCloseKeepsDirtyCopiesForRecovery(t *testing.T) {
 	}
 	if files, err := os.ReadDir(root); err != nil || len(files) != 0 {
 		t.Errorf("files left: %v, %v", files, err)
+	}
+}
+
+// within fails the test if f doesn't return within a second, as when it
+// waits for a Commit that is waiting for it.
+func within(t *testing.T, what string, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f()
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatalf("%s waited for the Commit", what)
+	}
+}
+
+// filledCopy returns a Copy of file 1 holding content, at Generation 3,
+// and dirty.
+func filledCopy(t *testing.T, content string) (*Dir, *Copy) {
+	t.Helper()
+	d, err := OpenDir(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Windows can't remove the folder while the copy is open.
+	t.Cleanup(d.Close)
+	c := d.Acquire(1)
+	if err := c.Fill(State{Generation: 3}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.WriteAt([]byte(content), 0); err != nil {
+		t.Fatal(err)
+	}
+	return d, c
+}
+
+func readCopy(t *testing.T, c *Copy) string {
+	t.Helper()
+	size, _, err := c.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := make([]byte, size)
+	if _, err := c.ReadAt(b, 0); err != nil && !errors.Is(err, io.EOF) {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestCommitFromASnapshot(t *testing.T) {
+	_, c := filledCopy(t, "hello")
+	var committed string
+	err := c.Commit(func(content io.ReaderAt, size int64, st State) (uint64, error) {
+		// Another Handle reads and writes while the Commit uploads.
+		within(t, "a read", func() {
+			b := make([]byte, 5)
+			if n, err := c.ReadAt(b, 0); n != 5 || string(b) != "hello" || err != nil {
+				t.Errorf("read %q, %v during the Commit", b[:n], err)
+			}
+		})
+		within(t, "a write", func() {
+			if _, err := c.WriteAt([]byte("J"), 0); err != nil {
+				t.Error(err)
+			}
+		})
+		within(t, "a truncation", func() {
+			if err := c.Truncate(6); err != nil {
+				t.Error(err)
+			}
+		})
+		// The Commit still sees the content as it was when it started.
+		b := make([]byte, size)
+		if _, err := content.ReadAt(b, 0); err != nil {
+			return 0, err
+		}
+		committed = string(b)
+		return st.Generation + 1, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if committed != "hello" {
+		t.Errorf("committed %q, want the content when the Commit started", committed)
+	}
+	// The writes meanwhile are still to commit, on the new Generation.
+	if st := c.State(); !st.Dirty || st.Generation != 4 {
+		t.Errorf("state %+v, want dirty at Generation 4", st)
+	}
+	if err := c.Commit(func(content io.ReaderAt, size int64, st State) (uint64, error) {
+		b := make([]byte, size)
+		if _, err := content.ReadAt(b, 0); err != nil {
+			return 0, err
+		}
+		committed = string(b)
+		return st.Generation + 1, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if committed != "Jello\x00" || c.State().Dirty || c.State().Generation != 5 {
+		t.Errorf("committed %q, state %+v", committed, c.State())
+	}
+}
+
+func TestCommitsAreOneAtATime(t *testing.T) {
+	_, c := filledCopy(t, "one")
+	started, release := make(chan struct{}), make(chan struct{})
+	first := make(chan error, 1)
+	go func() {
+		first <- c.Commit(func(_ io.ReaderAt, _ int64, st State) (uint64, error) {
+			close(started)
+			<-release
+			return st.Generation + 1, nil
+		})
+	}()
+	<-started
+	if _, err := c.WriteAt([]byte("two"), 0); err != nil {
+		t.Fatal(err)
+	}
+	second := make(chan error, 1)
+	var base uint64
+	go func() {
+		second <- c.Commit(func(_ io.ReaderAt, _ int64, st State) (uint64, error) {
+			base = st.Generation
+			return st.Generation + 1, nil
+		})
+	}()
+	select {
+	case err := <-second:
+		t.Fatalf("a second Commit ran during the first: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-second; err != nil {
+		t.Fatal(err)
+	}
+	if base != 4 || c.State().Dirty || c.State().Generation != 5 {
+		t.Errorf("second Commit based on %d, state %+v", base, c.State())
+	}
+}
+
+func TestCommitSavedElsewhere(t *testing.T) {
+	tests := []struct {
+		name string
+		// write writes during the Commit.
+		write bool
+	}{
+		{"drops the content", false},
+		{"keeps writes made meanwhile", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, c := filledCopy(t, "mine")
+			conflicted := fmt.Errorf("conflicted: %w", ErrSavedElsewhere)
+			err := c.Commit(func(io.ReaderAt, int64, State) (uint64, error) {
+				if tt.write {
+					within(t, "a write", func() {
+						if _, err := c.WriteAt([]byte("!"), 4); err != nil {
+							t.Error(err)
+						}
+					})
+				}
+				return 0, conflicted
+			})
+			if !errors.Is(err, conflicted) {
+				t.Fatalf("err = %v", err)
+			}
+			if !tt.write {
+				if c.HasContent() || c.State().Dirty {
+					t.Errorf("content kept, state %+v", c.State())
+				}
+				return
+			}
+			// Still based on the Generation the Commit was refused at, so
+			// its next Commit saves the writes somewhere too.
+			if got := readCopy(t, c); got != "mine!" {
+				t.Errorf("content %q", got)
+			}
+			if st := c.State(); !st.Dirty || st.Generation != 3 {
+				t.Errorf("state %+v, want dirty at Generation 3", st)
+			}
+		})
+	}
+}
+
+func TestCommitAfterTheContentWasReplaced(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		t.Run(fmt.Sprintf("failed=%v", fail), func(t *testing.T) {
+			_, c := filledCopy(t, "old")
+			err := c.Commit(func(_ io.ReaderAt, _ int64, st State) (uint64, error) {
+				// An overwrite meanwhile.
+				within(t, "an overwrite", func() {
+					c.Discard()
+					if err := c.Fill(State{Generation: 9}, nil); err != nil {
+						t.Error(err)
+					}
+				})
+				if fail {
+					return 0, fmt.Errorf("conflicted: %w", ErrSavedElsewhere)
+				}
+				return st.Generation + 1, nil
+			})
+			if fail != (err != nil) {
+				t.Fatalf("err = %v", err)
+			}
+			// The Commit's result belongs to the content it replaced.
+			if !c.HasContent() || c.State().Dirty || c.State().Generation != 9 {
+				t.Errorf("content %v, state %+v", c.HasContent(), c.State())
+			}
+		})
+	}
+}
+
+func TestSnapshotsAreRemoved(t *testing.T) {
+	root := t.TempDir()
+	d, err := OpenDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(d.Close)
+	c := d.Acquire(1)
+	if err := c.Fill(State{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.WriteAt([]byte("x"), 0); err != nil {
+		t.Fatal(err)
+	}
+	snapshots := func() []string {
+		names, err := filepath.Glob(filepath.Join(root, snapshotPrefix+"*"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return names
+	}
+	if err := c.Commit(func(_ io.ReaderAt, _ int64, st State) (uint64, error) {
+		if n := len(snapshots()); n != 1 {
+			t.Errorf("%d snapshots during the Commit", n)
+		}
+		return st.Generation + 1, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if names := snapshots(); len(names) != 0 {
+		t.Errorf("snapshots left after the Commit: %v", names)
+	}
+
+	// One a crash left is removed at the next start.
+	if err := os.WriteFile(filepath.Join(root, snapshotPrefix+"123"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenDir(root); err != nil {
+		t.Fatal(err)
+	}
+	if names := snapshots(); len(names) != 0 {
+		t.Errorf("snapshots left after a restart: %v", names)
 	}
 }

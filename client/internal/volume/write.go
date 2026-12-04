@@ -258,12 +258,13 @@ func (f *FS) release(ctx context.Context, handle uint64) error {
 }
 
 // errConflicted says a Working copy's changes went to a Conflicted copy.
-var errConflicted = errors.New("committed as a Conflicted copy")
+var errConflicted = fmt.Errorf("committed as a Conflicted copy: %w", work.ErrSavedElsewhere)
 
 // commit commits a dirty Working copy through the Handle. If another
 // Session committed the file first, or the Handle was lost in a reconnect,
 // the changes go to a Conflicted copy beside it, the Working copy is
-// dropped, and it returns errConflicted.
+// dropped unless it was written during the Commit, and it returns
+// errConflicted.
 func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost bool) error {
 	err := c.Commit(func(content io.ReaderAt, size int64, st work.State) (uint64, error) {
 		pieces, err := work.Chunk(io.NewSectionReader(content, 0, size))
@@ -295,7 +296,6 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 		return e.Generation, nil
 	})
 	if errors.Is(err, errConflicted) {
-		c.Discard()
 		// The refusal says the file has a newer Generation: drop what's
 		// cached of it now, rather than wait for the push.
 		f.Apply([]*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
