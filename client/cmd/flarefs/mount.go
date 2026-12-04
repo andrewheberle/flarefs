@@ -48,6 +48,11 @@ const minCacheSize = 64 << 20
 // dashes, starting with a letter or digit (server/src/config.ts).
 var volumeID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
+// uncName matches the names --unc-name accepts: letters, digits, dots,
+// dashes and underscores, as a share name in a UNC path, not starting with
+// a dot.
+var uncName = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]{0,79}$`)
+
 // errNotImplemented is returned where the client can't mount a Volume yet.
 var errNotImplemented = errors.New("mounting isn't implemented on this platform yet")
 
@@ -66,6 +71,7 @@ type mountFlags struct {
 	logLevel         string
 	reconnectTimeout time.Duration
 	cacheSize        iecbyte.Flag
+	uncName          string
 }
 
 // mountConfig is a validated mount request.
@@ -78,6 +84,8 @@ type mountConfig struct {
 	cacheSize        int64
 	logLevel         slog.Level
 	reconnectTimeout time.Duration
+	// uncName is the <name> in \\flarefs\<name>, on Windows.
+	uncName string
 }
 
 func newMountCommand(env environment) *mountCommand {
@@ -104,6 +112,7 @@ func (c *mountCommand) Init(cd *simplecobra.Commandeer) error {
 	flags.Var(&c.flags.cacheSize, "cache-size", "the most cached file content to keep on disk, in bytes or with a Ki, Mi, Gi or Ti suffix")
 	flags.StringVar(&c.flags.logLevel, "log-level", "info", "debug, info, warn or error")
 	flags.DurationVar(&c.flags.reconnectTimeout, "reconnect-timeout", defaultReconnectTimeout, "how long calls wait for a dropped connection to come back before failing")
+	flags.StringVar(&c.flags.uncName, "unc-name", "", `on Windows, serve the Volume as \\flarefs\<name> (default: the volume ID); a second mount of a Volume on one machine needs its own`)
 	return nil
 }
 
@@ -242,6 +251,13 @@ func newMountConfig(args []string, flags mountFlags, env environment) (mountConf
 	if flags.reconnectTimeout <= 0 {
 		return mountConfig{}, fmt.Errorf("reconnect timeout %v must be positive", flags.reconnectTimeout)
 	}
+	unc := flags.uncName
+	if unc == "" {
+		unc = args[1]
+	}
+	if !uncName.MatchString(unc) {
+		return mountConfig{}, fmt.Errorf("UNC name %q must be 1–80 letters, digits, dots, dashes or underscores, not starting with a dot", unc)
+	}
 	return mountConfig{
 		server:           server,
 		volume:           args[1],
@@ -251,6 +267,7 @@ func newMountConfig(args []string, flags mountFlags, env environment) (mountConf
 		cacheSize:        int64(cacheSize),
 		logLevel:         level,
 		reconnectTimeout: flags.reconnectTimeout,
+		uncName:          unc,
 	}, nil
 }
 
