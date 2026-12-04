@@ -16,7 +16,9 @@ import (
 	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/fserr"
+	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 // Windows values the adapter reads and returns, from the Windows SDK and
@@ -133,8 +135,11 @@ func Status(err error) uint32 {
 // SecurityByName returns the attributes of the file or folder at name.
 // WinFsp asks it before every open, so it's answered from the metadata
 // cache when it can be (ADR 0010).
-func (f *FS) SecurityByName(name string) (uint32, error) {
-	e, err := f.fsys.Resolve(f.ctx, split(name))
+func (f *FS) SecurityByName(name string) (_ uint32, err error) {
+	ctx, span := tracing.Start(f.ctx, "GetSecurityByName")
+	defer tracing.End(span, &err)
+	tracing.SetName(span, name)
+	e, err := f.fsys.Resolve(ctx, split(name))
 	if err != nil {
 		return 0, err
 	}
@@ -146,7 +151,10 @@ func (f *FS) SecurityByName(name string) (uint32, error) {
 // An overwrite or supersede asks for write or delete access, as the
 // server counts them, and waits for Overwrite to empty the file: WinFsp
 // sends that only once its kernel has checked this machine's own opens.
-func (f *FS) Open(name string, createOptions, grantedAccess, shareAccess uint32) (uintptr, Info, error) {
+func (f *FS) Open(name string, createOptions, grantedAccess, shareAccess uint32) (_ uintptr, _ Info, err error) {
+	ctx, span := tracing.Start(f.ctx, "Open")
+	defer tracing.End(span, &err)
+	tracing.SetName(span, name)
 	req := vfs.OpenRequest{
 		Path:        split(name),
 		Disposition: vfs.DispositionOpen,
@@ -160,17 +168,20 @@ func (f *FS) Open(name string, createOptions, grantedAccess, shareAccess uint32)
 	case fileSupersede:
 		req.Access.Delete = true
 	}
-	return f.open(req)
+	return f.open(ctx, req)
 }
 
 // Create creates a file or folder that doesn't exist, and returns the file
 // context.
-func (f *FS) Create(name string, createOptions, grantedAccess, attributes, shareAccess uint32) (uintptr, Info, error) {
+func (f *FS) Create(name string, createOptions, grantedAccess, attributes, shareAccess uint32) (_ uintptr, _ Info, err error) {
+	ctx, span := tracing.Start(f.ctx, "Create")
+	defer tracing.End(span, &err)
+	tracing.SetName(span, name)
 	want := vfs.WantFile
 	if createOptions&fileDirectoryFile != 0 {
 		want = vfs.WantFolder
 	}
-	return f.open(vfs.OpenRequest{
+	return f.open(ctx, vfs.OpenRequest{
 		Path:        split(name),
 		Disposition: vfs.DispositionCreate,
 		Want:        want,
@@ -180,8 +191,8 @@ func (f *FS) Create(name string, createOptions, grantedAccess, attributes, share
 	})
 }
 
-func (f *FS) open(req vfs.OpenRequest) (uintptr, Info, error) {
-	e, h, err := f.fsys.Open(f.ctx, req)
+func (f *FS) open(ctx context.Context, req vfs.OpenRequest) (uintptr, Info, error) {
+	e, h, err := f.fsys.Open(ctx, req)
 	if err != nil {
 		return 0, Info{}, err
 	}
@@ -205,20 +216,23 @@ func (f *FS) file(fc uintptr) (*file, error) {
 
 // Overwrite empties a file opened to overwrite or supersede it. A
 // supersede replaces its attributes; an overwrite adds to them.
-func (f *FS) Overwrite(fc uintptr, attributes uint32, replace bool) (Info, error) {
+func (f *FS) Overwrite(fc uintptr, attributes uint32, replace bool) (_ Info, err error) {
+	ctx, span := tracing.Start(f.ctx, "Overwrite")
+	defer tracing.End(span, &err)
 	fl, err := f.file(fc)
 	if err != nil {
 		return Info{}, err
 	}
+	tracing.SetID(span, fl.id)
 	attributes &^= attributeDirectory | attributeNormal
 	if !replace {
-		e, err := f.fsys.GetInfo(f.ctx, fl.id)
+		e, err := f.fsys.GetInfo(ctx, fl.id)
 		if err != nil {
 			return Info{}, err
 		}
 		attributes |= e.Attributes
 	}
-	e, err := fl.h.Overwrite(f.ctx, replace, attributes)
+	e, err := fl.h.Overwrite(ctx, replace, attributes)
 	if err != nil {
 		return Info{}, err
 	}
@@ -230,24 +244,28 @@ func (f *FS) Overwrite(fc uintptr, attributes uint32, replace bool) (Info, error
 // flags, it deletes the file or folder instead. WinFsp can't be told if it
 // fails, so a failure is logged, and Close tries the commit again.
 func (f *FS) Cleanup(fc uintptr, name string, flags uint32) {
+	ctx, span := tracing.Start(f.ctx, "Cleanup")
+	defer span.End()
+	tracing.SetName(span, name)
 	fl, err := f.file(fc)
 	if err != nil {
 		return
 	}
+	tracing.SetID(span, fl.id)
 	del := flags&cleanupDelete != 0
-	err = fl.h.Cleanup(f.ctx, del)
+	err = fl.h.Cleanup(ctx, del)
 	fl.mu.Lock()
 	fl.unsaved = err != nil && !del
 	written := fl.written
 	fl.mu.Unlock()
 	if err != nil {
-		f.log.Warn("closing a file", slog.String("file", name), slog.Bool("delete", del), slog.Any("err", err))
+		f.log.WarnContext(ctx, "closing a file", slog.String("file", name), slog.Bool("delete", del), slog.Any("err", err))
 		return
 	}
 	if written != nil && !del {
 		// The commit set the time to now; the application's stands.
-		if _, err := f.fsys.SetInfo(f.ctx, fl.id, vfs.Info{Written: written}); err != nil {
-			f.log.Warn("setting a file's last write time again after saving it", slog.String("file", name), slog.Any("err", err))
+		if _, err := f.fsys.SetInfo(ctx, fl.id, vfs.Info{Written: written}); err != nil {
+			f.log.WarnContext(ctx, "setting a file's last write time again after saving it", slog.String("file", name), slog.Any("err", err))
 		}
 	}
 }
@@ -256,6 +274,8 @@ func (f *FS) Cleanup(fc uintptr, name string, flags uint32) {
 // once more; if it fails again, the changes stay in the Working copy, for
 // the next save or the next start.
 func (f *FS) Close(fc uintptr) {
+	ctx, span := tracing.Start(f.ctx, "Close")
+	defer span.End()
 	f.mu.Lock()
 	fl := f.files[fc]
 	delete(f.files, fc)
@@ -267,23 +287,29 @@ func (f *FS) Close(fc uintptr) {
 	unsaved := fl.unsaved
 	fl.mu.Unlock()
 	if unsaved {
-		if err := fl.h.Flush(f.ctx); err != nil {
-			f.log.Error("can't save a file's changes: they're kept on this machine, for its next save or the next start",
+		if err := fl.h.Flush(ctx); err != nil {
+			f.log.ErrorContext(ctx, "can't save a file's changes: they're kept on this machine, for its next save or the next start",
 				slog.Uint64("id", fl.id), slog.Any("err", err))
 		}
 	}
 	if err := fl.h.Close(); err != nil {
-		f.log.Debug("releasing a Handle", slog.Uint64("id", fl.id), slog.Any("err", err))
+		f.log.DebugContext(ctx, "releasing a Handle", slog.Uint64("id", fl.id), slog.Any("err", err))
 	}
 }
 
 // Read reads at off. Reading at or past the end gives io.EOF.
-func (f *FS) Read(fc uintptr, buf []byte, off uint64) (int, error) {
+func (f *FS) Read(fc uintptr, buf []byte, off uint64) (_ int, err error) {
+	ctx, span := tracing.Start(f.ctx, "Read")
+	defer tracing.End(span, &err)
 	fl, err := f.file(fc)
 	if err != nil {
 		return 0, err
 	}
-	n, err := fl.h.ReadAt(f.ctx, buf, int64(off))
+	tracing.SetID(span, fl.id)
+	if span.IsRecording() {
+		span.SetAttributes(attribute.Int64("flarefs.offset", int64(off)), attribute.Int("flarefs.length", len(buf)))
+	}
+	n, err := fl.h.ReadAt(ctx, buf, int64(off))
 	if n > 0 && errors.Is(err, io.EOF) {
 		err = nil
 	}
@@ -292,13 +318,16 @@ func (f *FS) Read(fc uintptr, buf []byte, off uint64) (int, error) {
 
 // Write writes at off, or at the end with toEnd set. A constrained write,
 // from paging I/O, doesn't extend the file.
-func (f *FS) Write(fc uintptr, buf []byte, off uint64, toEnd, constrained bool) (int, Info, error) {
+func (f *FS) Write(fc uintptr, buf []byte, off uint64, toEnd, constrained bool) (_ int, _ Info, err error) {
+	ctx, span := tracing.Start(f.ctx, "Write")
+	defer tracing.End(span, &err)
 	fl, err := f.file(fc)
 	if err != nil {
 		return 0, Info{}, err
 	}
+	tracing.SetID(span, fl.id)
 	if toEnd || constrained {
-		e, err := f.fsys.GetInfo(f.ctx, fl.id)
+		e, err := f.fsys.GetInfo(ctx, fl.id)
 		if err != nil {
 			return 0, Info{}, err
 		}
@@ -312,18 +341,23 @@ func (f *FS) Write(fc uintptr, buf []byte, off uint64, toEnd, constrained bool) 
 			buf = buf[:min(uint64(len(buf)), e.Size-off)]
 		}
 	}
-	n, err := fl.h.WriteAt(f.ctx, buf, int64(off))
+	if span.IsRecording() {
+		span.SetAttributes(attribute.Int64("flarefs.offset", int64(off)), attribute.Int("flarefs.length", len(buf)))
+	}
+	n, err := fl.h.WriteAt(ctx, buf, int64(off))
 	if err != nil {
 		return n, Info{}, err
 	}
-	info, err := f.info(fl)
+	info, err := f.info(ctx, fl)
 	return n, info, err
 }
 
 // Flush commits what's been written to the file (ADR 0009). A flush of the
 // whole volume, file context 0, has nothing to do: each file commits at
 // its Cleanup.
-func (f *FS) Flush(fc uintptr) (Info, error) {
+func (f *FS) Flush(fc uintptr) (_ Info, err error) {
+	ctx, span := tracing.Start(f.ctx, "Flush")
+	defer tracing.End(span, &err)
 	if fc == 0 {
 		return Info{}, nil
 	}
@@ -331,24 +365,28 @@ func (f *FS) Flush(fc uintptr) (Info, error) {
 	if err != nil {
 		return Info{}, err
 	}
-	if err := fl.h.Flush(f.ctx); err != nil {
+	tracing.SetID(span, fl.id)
+	if err := fl.h.Flush(ctx); err != nil {
 		return Info{}, err
 	}
-	return f.info(fl)
+	return f.info(ctx, fl)
 }
 
 // GetFileInfo returns the file's or folder's attributes, with the size of
 // what's been written to it on this machine.
-func (f *FS) GetFileInfo(fc uintptr) (Info, error) {
+func (f *FS) GetFileInfo(fc uintptr) (_ Info, err error) {
+	ctx, span := tracing.Start(f.ctx, "GetFileInfo")
+	defer tracing.End(span, &err)
 	fl, err := f.file(fc)
 	if err != nil {
 		return Info{}, err
 	}
-	return f.info(fl)
+	tracing.SetID(span, fl.id)
+	return f.info(ctx, fl)
 }
 
-func (f *FS) info(fl *file) (Info, error) {
-	e, err := f.fsys.GetInfo(f.ctx, fl.id)
+func (f *FS) info(ctx context.Context, fl *file) (Info, error) {
+	e, err := f.fsys.GetInfo(ctx, fl.id)
 	if err != nil {
 		return Info{}, err
 	}
@@ -360,11 +398,14 @@ func (f *FS) info(fl *file) (Info, error) {
 // -1 or -2 for stopping or resuming automatic updates, which FlareFS
 // doesn't make. A last write time set here is set again after the commit
 // at Cleanup.
-func (f *FS) SetBasicInfo(fc uintptr, attributes *uint32, created, written, changed uint64) (Info, error) {
+func (f *FS) SetBasicInfo(fc uintptr, attributes *uint32, created, written, changed uint64) (_ Info, err error) {
+	ctx, span := tracing.Start(f.ctx, "SetBasicInfo")
+	defer tracing.End(span, &err)
 	fl, err := f.file(fc)
 	if err != nil {
 		return Info{}, err
 	}
+	tracing.SetID(span, fl.id)
 	var info vfs.Info
 	if attributes != nil {
 		a := *attributes &^ (attributeDirectory | attributeNormal)
@@ -383,22 +424,25 @@ func (f *FS) SetBasicInfo(fc uintptr, attributes *uint32, created, written, chan
 		info.Changed = &t
 	}
 	if info != (vfs.Info{}) {
-		if _, err := f.fsys.SetInfo(f.ctx, fl.id, info); err != nil {
+		if _, err := f.fsys.SetInfo(ctx, fl.id, info); err != nil {
 			return Info{}, err
 		}
 	}
-	return f.info(fl)
+	return f.info(ctx, fl)
 }
 
 // SetFileSize sets the file's size or, with allocation set, its allocation
 // size, which truncates a file that's longer and is otherwise ignored.
-func (f *FS) SetFileSize(fc uintptr, size uint64, allocation bool) (Info, error) {
+func (f *FS) SetFileSize(fc uintptr, size uint64, allocation bool) (_ Info, err error) {
+	ctx, span := tracing.Start(f.ctx, "SetFileSize")
+	defer tracing.End(span, &err)
 	fl, err := f.file(fc)
 	if err != nil {
 		return Info{}, err
 	}
+	tracing.SetID(span, fl.id)
 	if allocation {
-		e, err := f.fsys.GetInfo(f.ctx, fl.id)
+		e, err := f.fsys.GetInfo(ctx, fl.id)
 		if err != nil {
 			return Info{}, err
 		}
@@ -406,54 +450,64 @@ func (f *FS) SetFileSize(fc uintptr, size uint64, allocation bool) (Info, error)
 			return infoOf(e), nil
 		}
 	}
-	if err := fl.h.Truncate(f.ctx, int64(size)); err != nil {
+	if err := fl.h.Truncate(ctx, int64(size)); err != nil {
 		return Info{}, err
 	}
-	return f.info(fl)
+	return f.info(ctx, fl)
 }
 
 // SetDelete marks the file or folder Delete pending, or unmarks it (a
 // classic delete, ADR 0007). It's removed once no Session has it open.
-func (f *FS) SetDelete(fc uintptr, del bool) error {
+func (f *FS) SetDelete(fc uintptr, del bool) (err error) {
+	ctx, span := tracing.Start(f.ctx, "SetDelete")
+	defer tracing.End(span, &err)
 	fl, err := f.file(fc)
 	if err != nil {
 		return err
 	}
-	_, err = fl.h.SetDelete(f.ctx, del)
+	tracing.SetID(span, fl.id)
+	_, err = fl.h.SetDelete(ctx, del)
 	return err
 }
 
 // Rename moves the file or folder to target, replacing a file there if
 // replace is set (a classic rename, ADR 0007).
-func (f *FS) Rename(fc uintptr, target string, replace bool) error {
+func (f *FS) Rename(fc uintptr, target string, replace bool) (err error) {
+	ctx, span := tracing.Start(f.ctx, "Rename")
+	defer tracing.End(span, &err)
+	tracing.SetTarget(span, target)
 	fl, err := f.file(fc)
 	if err != nil {
 		return err
 	}
-	_, err = fl.h.Rename(f.ctx, split(target), replace)
+	tracing.SetID(span, fl.id)
+	_, err = fl.h.Rename(ctx, split(target), replace)
 	return err
 }
 
 // ReadDir lists a folder, with "." and ".." first in any but the root.
-func (f *FS) ReadDir(fc uintptr) ([]DirEntry, error) {
+func (f *FS) ReadDir(fc uintptr) (_ []DirEntry, err error) {
+	ctx, span := tracing.Start(f.ctx, "ReadDir")
+	defer tracing.End(span, &err)
 	fl, err := f.file(fc)
 	if err != nil {
 		return nil, err
 	}
+	tracing.SetID(span, fl.id)
 	if !fl.folder {
 		return nil, fmt.Errorf("listing %d: %w", fl.id, vfs.ErrNotFolder)
 	}
-	entries, err := f.fsys.ReadDir(f.ctx, fl.id)
+	entries, err := f.fsys.ReadDir(ctx, fl.id)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]DirEntry, 0, len(entries)+2)
 	if fl.id != vfs.RootID {
-		self, err := f.fsys.GetInfo(f.ctx, fl.id)
+		self, err := f.fsys.GetInfo(ctx, fl.id)
 		if err != nil {
 			return nil, err
 		}
-		parent, err := f.fsys.GetInfo(f.ctx, self.Parent)
+		parent, err := f.fsys.GetInfo(ctx, self.Parent)
 		if err != nil {
 			return nil, err
 		}

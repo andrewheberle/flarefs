@@ -1,0 +1,233 @@
+// Package tracing is the client's opt-in OpenTelemetry tracing (#134). Each
+// file system callback is a root span, and the work that costs time, such as
+// server calls, chunk transfers and chunking, is a child span of it.
+//
+// With tracing off, Start returns the context it's given and a span that
+// records nothing, and the helpers here do nothing, without allocating.
+package tracing
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"os"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
+	"go.opentelemetry.io/otel/exporters/stdout/stdouttrace"
+	"go.opentelemetry.io/otel/sdk/resource"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/trace"
+)
+
+// instrumentation names the tracer.
+const instrumentation = "github.com/andrewheberle/flarefs/client"
+
+// DefaultMinDuration is how long a root span with no child spans must last
+// to be kept.
+const DefaultMinDuration = 5 * time.Millisecond
+
+// Options configures tracing.
+type Options struct {
+	// File, if set, has spans written to it as JSON, one per line, instead
+	// of exported over OTLP; "-" is Stdout. Without it, spans go over
+	// OTLP/HTTP, configured by the standard OTEL_EXPORTER_OTLP_* variables.
+	File string
+	// Stdout is where File "-" writes.
+	Stdout io.Writer
+	// Names puts file names in spans. Without it, they carry only
+	// extensions, since traces leave the machine.
+	Names bool
+	// MinDuration is how long a root span that started no child span must
+	// last to be kept; zero keeps every span.
+	MinDuration time.Duration
+	// Logger is told of failures to export.
+	Logger *slog.Logger
+}
+
+// state is tracing's state while it's on.
+type state struct {
+	tracer trace.Tracer
+	names  bool
+}
+
+// current is nil while tracing is off.
+var current atomic.Pointer[state]
+
+// noSpan records nothing.
+var noSpan = trace.SpanFromContext(context.Background())
+
+// Setup turns tracing on, and returns a function that flushes the spans
+// not yet exported and turns it off.
+func Setup(ctx context.Context, opts Options) (shutdown func(context.Context) error, err error) {
+	exporter, closeFile, err := newExporter(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	return start(exporter, closeFile, opts), nil
+}
+
+// start turns tracing on with exporter, and returns a function that turns
+// it off and calls closeFile, if it isn't nil.
+func start(exporter sdktrace.SpanExporter, closeFile func() error, opts Options) func(context.Context) error {
+	if opts.Logger != nil {
+		logger := opts.Logger
+		otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) {
+			logger.Warn("tracing", slog.Any("err", err))
+		}))
+	}
+	provider := sdktrace.NewTracerProvider(
+		sdktrace.WithResource(resource.NewSchemaless(attribute.String("service.name", "flarefs"))),
+		sdktrace.WithSpanProcessor(newDropProcessor(sdktrace.NewBatchSpanProcessor(exporter), opts.MinDuration)),
+	)
+	current.Store(&state{tracer: provider.Tracer(instrumentation), names: opts.Names})
+	return func(ctx context.Context) error {
+		current.Store(nil)
+		err := provider.Shutdown(ctx)
+		if closeFile != nil {
+			err = errors.Join(err, closeFile())
+		}
+		if err != nil {
+			return fmt.Errorf("stopping tracing: %w", err)
+		}
+		return nil
+	}
+}
+
+// newExporter returns the exporter opts asks for, and a function that
+// closes the file it writes to, if any.
+func newExporter(ctx context.Context, opts Options) (sdktrace.SpanExporter, func() error, error) {
+	switch opts.File {
+	case "":
+		e, err := otlptracehttp.New(ctx)
+		if err != nil {
+			return nil, nil, fmt.Errorf("creating the OTLP trace exporter: %w", err)
+		}
+		return e, nil, nil
+	case "-":
+		e, err := stdouttrace.New(stdouttrace.WithWriter(opts.Stdout))
+		if err != nil {
+			return nil, nil, fmt.Errorf("creating the trace exporter: %w", err)
+		}
+		return e, nil, nil
+	}
+	f, err := os.OpenFile(opts.File, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return nil, nil, fmt.Errorf("opening the trace file: %w", err)
+	}
+	e, err := stdouttrace.New(stdouttrace.WithWriter(f))
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, fmt.Errorf("creating the trace exporter: %w", err)
+	}
+	return e, f.Close, nil
+}
+
+// Enabled says whether tracing is on.
+func Enabled() bool { return current.Load() != nil }
+
+// Start starts a span named name, a child of any span in ctx. With tracing
+// off it returns ctx and a span that records nothing.
+func Start(ctx context.Context, name string) (context.Context, trace.Span) {
+	s := current.Load()
+	if s == nil {
+		return ctx, noSpan
+	}
+	return s.tracer.Start(ctx, name)
+}
+
+// End ends span, recording *err as Record does. Defer it with a pointer to
+// the function's named error.
+func End(span trace.Span, err *error) {
+	if err != nil {
+		Record(span, *err)
+	}
+	span.End()
+}
+
+// Record records err on span if it isn't nil. "Not found" and the end of a
+// file aren't recorded as errors: lookups and reads meet them as a matter
+// of course.
+func Record(span trace.Span, err error) {
+	if err == nil || !span.IsRecording() {
+		return
+	}
+	switch {
+	case errors.Is(err, io.EOF):
+	case errors.Is(err, fs.ErrNotExist):
+		span.SetAttributes(attribute.Bool("flarefs.not_found", true))
+	default:
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+	}
+}
+
+// SetName describes the file or folder a span is about: its extension,
+// and its name only if Options.Names was set. name may be a path, with /
+// or \ between its names.
+func SetName(span trace.Span, name string) {
+	setName(span, "flarefs.name", "flarefs.ext", name)
+}
+
+// SetTarget describes where a rename moves a file or folder, as SetName
+// does.
+func SetTarget(span trace.Span, name string) {
+	setName(span, "flarefs.target_name", "flarefs.target_ext", name)
+}
+
+func setName(span trace.Span, nameKey, extKey, name string) {
+	if !span.IsRecording() {
+		return
+	}
+	span.SetAttributes(attribute.String(extKey, ext(name)))
+	if s := current.Load(); s != nil && s.names {
+		span.SetAttributes(attribute.String(nameKey, name))
+	}
+}
+
+// ext returns the extension of the last name in path, in lower case, with
+// its dot, or "" if it has none.
+func ext(path string) string {
+	name := path[strings.LastIndexAny(path, `/\`)+1:]
+	i := strings.LastIndexByte(name, '.')
+	if i <= 0 {
+		return "" // none, or a name such as .profile
+	}
+	return strings.ToLower(name[i:])
+}
+
+// SetID records the ID of the file or folder a span is about.
+func SetID(span trace.Span, id uint64) {
+	if span.IsRecording() {
+		span.SetAttributes(attribute.Int64("flarefs.id", int64(id)))
+	}
+}
+
+// LogHandler returns h, with a record made in a context that has a span
+// given that span's trace_id and span_id, so a log line leads to its trace.
+func LogHandler(h slog.Handler) slog.Handler { return logHandler{h} }
+
+type logHandler struct{ slog.Handler }
+
+func (l logHandler) Handle(ctx context.Context, r slog.Record) error {
+	if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
+		r.AddAttrs(slog.String("trace_id", sc.TraceID().String()), slog.String("span_id", sc.SpanID().String()))
+	}
+	return l.Handler.Handle(ctx, r)
+}
+
+func (l logHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return logHandler{l.Handler.WithAttrs(attrs)}
+}
+
+func (l logHandler) WithGroup(name string) slog.Handler {
+	return logHandler{l.Handler.WithGroup(name)}
+}

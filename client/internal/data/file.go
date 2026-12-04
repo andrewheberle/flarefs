@@ -60,7 +60,7 @@ func (f *File) Size() int64 { return f.content.Size }
 // end of the file returns io.EOF.
 func (f *File) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 	ss := spans(f.content, off, len(p))
-	f.readahead(off, int64(len(p)), ss)
+	f.readahead(ctx, off, int64(len(p)), ss)
 	n := 0
 	for _, s := range ss {
 		got, err := f.store.ReadAt(ctx, f.content.Extents[s.extent], p[n:n+int(s.to-s.from)], s.from)
@@ -77,7 +77,7 @@ func (f *File) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 
 // readahead prefetches the chunks after a read that follows on from the last
 // one.
-func (f *File) readahead(off, n int64, ss []span) {
+func (f *File) readahead(ctx context.Context, off, n int64, ss []span) {
 	if len(ss) == 0 {
 		return
 	}
@@ -95,6 +95,6 @@ func (f *File) readahead(off, n int64, ss []span) {
 		return
 	}
 	for i := from; i <= to; i++ {
-		f.store.Prefetch(f.content.Extents[i])
+		f.store.Prefetch(ctx, f.content.Extents[i])
 	}
 }

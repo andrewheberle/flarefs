@@ -11,6 +11,10 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+
+	"github.com/andrewheberle/flarefs/client/internal/tracing"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // ErrNoChunk is returned for a chunk the server doesn't have.
@@ -54,7 +58,14 @@ type HTTPFetcher struct {
 }
 
 // Fetch implements Fetcher. It doesn't check the hash: Store does.
-func (f HTTPFetcher) Fetch(ctx context.Context, hash [32]byte) ([]byte, error) {
+func (f HTTPFetcher) Fetch(ctx context.Context, hash [32]byte) (b []byte, err error) {
+	ctx, span := tracing.Start(ctx, "chunk GET")
+	defer tracing.End(span, &err)
+	defer func() {
+		if span.IsRecording() {
+			span.SetAttributes(attribute.Int("flarefs.bytes", len(b)))
+		}
+	}()
 	resp, err := f.do(ctx, http.MethodGet, hash, nil)
 	if err != nil {
 		return nil, fmt.Errorf("fetching a chunk: %w", err)
@@ -67,7 +78,7 @@ func (f HTTPFetcher) Fetch(ctx context.Context, hash [32]byte) ([]byte, error) {
 	default:
 		return nil, fmt.Errorf("fetching chunk %x: %s", hash, resp.Status)
 	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, MaxChunkLength+1))
+	b, err = io.ReadAll(io.LimitReader(resp.Body, MaxChunkLength+1))
 	if err != nil {
 		return nil, fmt.Errorf("reading chunk %x: %w", hash, err)
 	}
@@ -75,13 +86,22 @@ func (f HTTPFetcher) Fetch(ctx context.Context, hash [32]byte) ([]byte, error) {
 }
 
 // Upload implements Uploader. The server checks the chunk against its hash.
-func (f HTTPFetcher) Upload(ctx context.Context, hash [32]byte, chunk []byte) error {
+func (f HTTPFetcher) Upload(ctx context.Context, hash [32]byte, chunk []byte) (err error) {
+	ctx, span := tracing.Start(ctx, "chunk PUT")
+	defer tracing.End(span, &err)
+	if span.IsRecording() {
+		span.SetAttributes(attribute.Int("flarefs.bytes", len(chunk)))
+	}
 	resp, err := f.do(ctx, http.MethodPut, hash, chunk)
 	if err != nil {
 		return fmt.Errorf("uploading a chunk: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	if span.IsRecording() {
+		// 201 if the chunk is new to the Volume, 200 if it was there.
+		span.SetAttributes(attribute.Int("http.response.status_code", resp.StatusCode))
+	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		return fmt.Errorf("uploading chunk %x: %s", hash, resp.Status)
 	}
@@ -99,7 +119,11 @@ func (f HTTPFetcher) do(ctx context.Context, method string, hash [32]byte, body 
 		wait = defaultBackoff
 	}
 	deadline := time.Now().Add(f.RetryFor)
+	span := trace.SpanFromContext(ctx)
 	for attempt := 1; ; attempt++ {
+		if attempt > 1 && span.IsRecording() {
+			span.SetAttributes(attribute.Int("flarefs.attempts", attempt))
+		}
 		resp, err := f.try(ctx, method, hash, body)
 		var cause error
 		switch {

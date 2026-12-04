@@ -17,8 +17,10 @@ import (
 	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/fserr"
+	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
 	"github.com/hanwen/go-fuse/v2/fuse"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // DefaultTimeout is how long the kernel may cache names, attributes and
@@ -153,9 +155,12 @@ func (r *rawFS) Init(s *fuse.Server) { r.server = s }
 func (r *rawFS) String() string { return "flarefs" }
 
 func (r *rawFS) Lookup(cancel <-chan struct{}, header *fuse.InHeader, name string, out *fuse.EntryOut) fuse.Status {
-	e, err := r.fsys.Lookup(ctxOf(cancel), header.NodeId, name)
+	ctx, span := tracing.Start(ctxOf(cancel), "lookup")
+	defer span.End()
+	tracing.SetName(span, name)
+	e, err := r.fsys.Lookup(ctx, header.NodeId, name)
 	if err != nil {
-		st := r.status("lookup", err)
+		st := r.traced(span, "lookup", err)
 		if st == fuse.ENOENT {
 			// Node ID 0 with a timeout has the kernel cache "not found".
 			out.NodeId = 0
@@ -169,9 +174,11 @@ func (r *rawFS) Lookup(cancel <-chan struct{}, header *fuse.InHeader, name strin
 }
 
 func (r *rawFS) GetAttr(cancel <-chan struct{}, in *fuse.GetAttrIn, out *fuse.AttrOut) fuse.Status {
-	e, err := r.fsys.GetInfo(ctxOf(cancel), in.NodeId)
+	ctx, span := tracing.Start(ctxOf(cancel), "getattr")
+	defer span.End()
+	e, err := r.fsys.GetInfo(ctx, in.NodeId)
 	if err != nil {
-		return r.status("getattr", err)
+		return r.traced(span, "getattr", err)
 	}
 	out.SetTimeout(r.opts.Timeout)
 	r.fill(&out.Attr, e)
@@ -179,9 +186,11 @@ func (r *rawFS) GetAttr(cancel <-chan struct{}, in *fuse.GetAttrIn, out *fuse.At
 }
 
 func (r *rawFS) OpenDir(cancel <-chan struct{}, in *fuse.OpenIn, out *fuse.OpenOut) fuse.Status {
-	entries, err := r.fsys.ReadDir(ctxOf(cancel), in.NodeId)
+	ctx, span := tracing.Start(ctxOf(cancel), "opendir")
+	defer span.End()
+	entries, err := r.fsys.ReadDir(ctx, in.NodeId)
 	if err != nil {
-		return r.status("opendir", err)
+		return r.traced(span, "opendir", err)
 	}
 	r.mu.Lock()
 	r.nextFh++
@@ -224,26 +233,31 @@ func (r *rawFS) ReleaseDir(in *fuse.ReleaseIn) {
 }
 
 func (r *rawFS) Read(cancel <-chan struct{}, in *fuse.ReadIn, buf []byte) (fuse.ReadResult, fuse.Status) {
+	ctx, span := tracing.Start(ctxOf(cancel), "read")
+	defer span.End()
 	r.mu.Lock()
 	f, ok := r.files[in.Fh]
 	r.mu.Unlock()
 	if !ok {
 		return nil, fuse.EBADF
 	}
-	n, err := f.ReadAt(ctxOf(cancel), buf[:min(len(buf), int(in.Size))], int64(in.Offset))
+	n, err := f.ReadAt(ctx, buf[:min(len(buf), int(in.Size))], int64(in.Offset))
 	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, r.status("read", err)
+		return nil, r.traced(span, "read", err)
 	}
 	return fuse.ReadResultData(buf[:n]), fuse.OK
 }
 
 func (r *rawFS) Release(_ <-chan struct{}, in *fuse.ReleaseIn) {
+	_, span := tracing.Start(context.Background(), "release")
+	defer span.End()
 	r.mu.Lock()
 	f, ok := r.files[in.Fh]
 	delete(r.files, in.Fh)
 	r.mu.Unlock()
 	if ok {
 		if err := f.Close(); err != nil {
+			tracing.Record(span, err)
 			r.opts.Logger.Warn("closing a file", slog.Any("err", err))
 		}
 	}
@@ -326,6 +340,12 @@ func (r *rawFS) mode(e vfs.Entry) uint32 {
 	default:
 		return syscall.S_IFREG | 0o644
 	}
+}
+
+// traced records err on span, and maps it as status does.
+func (r *rawFS) traced(span trace.Span, op string, err error) fuse.Status {
+	tracing.Record(span, err)
+	return r.status(op, err)
 }
 
 // status maps err to a FUSE status, logging what isn't a plain refusal.

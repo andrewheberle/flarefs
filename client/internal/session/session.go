@@ -14,7 +14,10 @@ import (
 	"time"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/tracing"
+	"go.opentelemetry.io/otel/attribute"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 // ProtocolVersion is the protocol version the client speaks in Hello.
@@ -194,11 +197,36 @@ func (s *Session) Close() error {
 	return nil
 }
 
+// callOneof is the ClientMessage field that holds the call.
+var callOneof = (&flarefsv1.ClientMessage{}).ProtoReflect().Descriptor().Oneofs().ByName("call")
+
+// spanNames names the span of each kind of call, such as "call open".
+var spanNames = func() map[protoreflect.Name]string {
+	fields := callOneof.Fields()
+	names := make(map[protoreflect.Name]string, fields.Len())
+	for i := range fields.Len() {
+		names[fields.Get(i).Name()] = "call " + string(fields.Get(i).Name())
+	}
+	return names
+}()
+
 // Call sends msg, which must carry a call and no id, and returns the reply.
 // A refusal is returned as a *RefusalError. While the connection is down,
 // Call waits for it to come back, for up to the reconnect timeout counted
 // from the drop.
-func (s *Session) Call(ctx context.Context, msg *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+func (s *Session) Call(ctx context.Context, msg *flarefsv1.ClientMessage) (reply *flarefsv1.Reply, err error) {
+	name := "call"
+	if f := msg.ProtoReflect().WhichOneof(callOneof); f != nil {
+		name = spanNames[f.Name()]
+	}
+	ctx, span := tracing.Start(ctx, name)
+	defer tracing.End(span, &err)
+	defer func() {
+		var r *RefusalError
+		if span.IsRecording() && errors.As(err, &r) {
+			span.SetAttributes(attribute.String("flarefs.refusal", r.Code.String()))
+		}
+	}()
 	for {
 		s.mu.Lock()
 		err, conn, up := s.err, s.conn, s.up
@@ -240,7 +268,7 @@ func (s *Session) callOn(ctx context.Context, conn *connection, msg *flarefsv1.C
 		return nil, err
 	}
 	if e := reply.GetError(); e != nil {
-		s.log.Debug("call refused", slog.String("code", e.GetCode().String()), slog.String("detail", e.GetDetail()))
+		s.log.DebugContext(ctx, "call refused", slog.String("code", e.GetCode().String()), slog.String("detail", e.GetDetail()))
 		return nil, &RefusalError{Code: e.GetCode(), Detail: e.GetDetail()}
 	}
 	return reply, nil
