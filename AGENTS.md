@@ -30,12 +30,18 @@ A change is complete when the checks for every area it touches pass:
 
 New behaviour needs a test. A bug fix needs a test that fails without the fix.
 
+## Investigating performance
+
+Work a performance issue from measurements. Reproduce it on a client mounted with `--trace-file` and `--metrics-addr` (`client/README.md`): the trace shows where one slow call spends its time, and the metrics show how often and how slow across many. Measure again after the change, the same way, and put the before and after in the PR.
+
 ## Go conventions (`client/`)
 
 - Go version: `go 1.26.0` in `client/go.mod`. It is the minimum Go that builds the client, and moving it changes `GODEBUG` defaults. So it moves only when asked, after reviewing that Go version's `GODEBUG` changes.
 - Go toolchain: the `toolchain` line pins the Go that CI and releases use (ADR 0008). Renovate updates it; change it by hand only when asked.
 - Build with `CGO_ENABLED=0`. The Windows client reaches WinFsp through go-winfsp without cgo (ADR 0005).
 - Logging: log through `log/slog`, with structured key/value attributes.
+- Tracing: give work that waits on the server, the network or the disk a span through `internal/tracing`. A file's name reaches a span only through `tracing.SetName` or `tracing.SetTarget`, which keep it to the extension unless the mount has `--trace-names`.
+- Metrics: series are defined in `internal/metrics`, the one package that imports Prometheus. Other packages keep counts as atomics behind a `Stats` method, and take durations through a small `Observer` interface of their own. Label values come from small fixed sets: never a file name, ID, Handle or chunk hash. Dashboards query series by name and labels, so rename or relabel a series only when the task asks for it, as a breaking change (`feat(client)!:`).
 - Errors: wrap them with `fmt.Errorf("doing x: %w", err)` and return them. Log an error and carry on only at the top level, or where the parent holds a `*slog.Logger`.
 - Context: pass `context.Context` as the first parameter of anything doing I/O, and respect cancellation.
 - Concurrency: guard shared state with `sync.RWMutex` or channels.
