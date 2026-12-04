@@ -1,0 +1,78 @@
+diff --git a/server/src/chunks.ts b/server/src/chunks.ts
+index 013e080..6d61626 100644
+--- a/server/src/chunks.ts
++++ b/server/src/chunks.ts
+@@ -67,6 +67,11 @@ async function upload(
+   if (length === 0) {
+     return text(400, "A chunk is at least 1 byte");
+   }
++  // Spike S4 only (#75): streams the body to R2 while hashing it, rather
++  // than reading it whole first. Never merged; S4 keeps one or the other.
++  if (request.headers.get("X-FlareFS-S4-Upload") === "stream") {
++    return uploadStreamed(request, store, volume, hash, length);
++  }
+   // At most 4 MiB, so the Worker reads the body whole and checks its hash
+   // itself: a mismatch is then the client's fault (400), told apart from
+   // R2 failing (500).
+@@ -94,6 +99,61 @@ async function upload(
+   return new Response(null, { status: created === null ? 200 : 201 });
+ }
+ 
++/** Spike S4's streamed upload: hashes the body while R2 stores it. */
++async function uploadStreamed(
++  request: Request,
++  store: ChunkStore,
++  volume: string,
++  hash: string,
++  length: number,
++): Promise<Response> {
++  if (request.body === null) {
++    return text(400, "A chunk upload needs a body");
++  }
++  const digest = new crypto.DigestStream("SHA-256");
++  const hasher = digest.getWriter();
++  let seen = 0;
++  const tap = new TransformStream<Uint8Array, Uint8Array>({
++    async transform(chunk, controller) {
++      seen += chunk.byteLength;
++      await hasher.write(chunk);
++      controller.enqueue(chunk);
++    },
++    async flush() {
++      await hasher.close();
++    },
++  });
++  const fixed = new FixedLengthStream(length);
++  const piped = request.body.pipeThrough(tap).pipeTo(fixed.writable);
++  piped.catch(() => undefined);
++  const key = chunkKey(volume, hash);
++  let created: R2Object | null;
++  try {
++    created = await store.bucket.put(key, fixed.readable, {
++      sha256: hash,
++      onlyIf: new Headers({ "If-None-Match": "*" }),
++    });
++    if (created !== null) {
++      await piped;
++    }
++  } catch (err) {
++    await piped.catch(() => undefined);
++    if (seen !== length) {
++      return text(400, "The body's length doesn't match its Content-Length");
++    }
++    if (toHex(await digest.digest) !== hash) {
++      return text(400, "The body's SHA-256 doesn't match the chunk's name");
++    }
++    throw err;
++  }
++  const stored = created ?? (await store.bucket.head(key));
++  if (stored === null) {
++    throw new Error(`R2 refused to create ${key}, but has no object there`);
++  }
++  await store.record(hash, stored.size);
++  return new Response(null, { status: created === null ? 200 : 201 });
++}
++
+ /**
+  * Sends a chunk from the edge cache, or from R2 and then into the cache. The
+  * cache key is the URL alone: the token was checked before this runs, and

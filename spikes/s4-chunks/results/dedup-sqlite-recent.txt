@@ -1,0 +1,45 @@
+label        average  ver   size KiB  chunks    new    new KiB  new %
+sqlite-recent    256K    0     308064    1035   1035     308064 100.0%
+sqlite-recent    256K    1     308276    1036    232      75451  24.5%
+sqlite-recent    256K    2     308484    1036    215      69031  22.4%
+sqlite-recent    256K    3     308704    1036    216      69705  22.6%
+sqlite-recent    256K    4     308920    1037    210      67743  21.9%
+sqlite-recent    256K    5     309152    1039    229      76591  24.8%
+sqlite-recent    256K    6     309368    1039    211      69856  22.6%
+sqlite-recent    256K    7     309592    1040    207      68194  22.0%
+sqlite-recent    256K    8     309804    1041    199      65142  21.0%
+sqlite-recent    256K  per save: median 69705 KiB, worst 76591 KiB
+
+sqlite-recent    512K    0     308064     532    532     308064 100.0%
+sqlite-recent    512K    1     308276     532    191     117013  38.0%
+sqlite-recent    512K    2     308484     532    185     115859  37.6%
+sqlite-recent    512K    3     308704     532    179     108210  35.1%
+sqlite-recent    512K    4     308920     532    179     109408  35.4%
+sqlite-recent    512K    5     309152     534    192     121668  39.4%
+sqlite-recent    512K    6     309368     534    185     112944  36.5%
+sqlite-recent    512K    7     309592     534    179     111871  36.1%
+sqlite-recent    512K    8     309804     535    164     103577  33.4%
+sqlite-recent    512K  per save: median 112944 KiB, worst 121668 KiB
+
+sqlite-recent      1M    0     308064     271    271     308064 100.0%
+sqlite-recent      1M    1     308276     271    147     178419  57.9%
+sqlite-recent      1M    2     308484     271    151     182602  59.2%
+sqlite-recent      1M    3     308704     271    141     169069  54.8%
+sqlite-recent      1M    4     308920     271    141     172874  56.0%
+sqlite-recent      1M    5     309152     272    160     194157  62.8%
+sqlite-recent      1M    6     309368     272    154     184805  59.7%
+sqlite-recent      1M    7     309592     272    147     176022  56.9%
+sqlite-recent      1M    8     309804     272    134     161949  52.3%
+sqlite-recent      1M  per save: median 178419 KiB, worst 194157 KiB
+
+sqlite-recent      2M    0     308064     135    135     308064 100.0%
+sqlite-recent      2M    1     308276     135    103     244155  79.2%
+sqlite-recent      2M    2     308484     135    104     249619  80.9%
+sqlite-recent      2M    3     308704     135    102     237939  77.1%
+sqlite-recent      2M    4     308920     135    106     251802  81.5%
+sqlite-recent      2M    5     309152     135    111     263948  85.4%
+sqlite-recent      2M    6     309368     135    107     246775  79.8%
+sqlite-recent      2M    7     309592     135    103     245568  79.3%
+sqlite-recent      2M    8     309804     135     99     232075  74.9%
+sqlite-recent      2M  per save: median 246775 KiB, worst 263948 KiB
+
