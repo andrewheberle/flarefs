@@ -6,6 +6,9 @@ Throwaway spike for [#75](https://github.com/andrewheberle/flarefs/issues/75), t
 |---|---|
 | `cmd/s4` | The measuring tool, in Go: `s4 transport` and `s4 dedup`. |
 | `sqlite-versions.py` | Writes saved versions of a generated SQLite database, the stand-in for single-user databases. Python's standard library only. |
+| `commit-probe.ts` | Commits, reads back and asks `MissingChunks` about N extents, to find the largest a deployed **Volume** takes. From #75. |
+| `dns-override.mjs` | A Node preload that resolves names through `S4_DNS`, for a machine whose resolver doesn't yet know the Worker's name. |
+| `results/` | The raw results, and `stream-switch.patch`, the temporary streamed upload the Worker ran for the comparison. |
 
 ## Build
 
@@ -49,6 +52,16 @@ python3 sqlite-versions.py /tmp/sqlite-scattered --pattern scattered # edits any
 ./s4 dedup -label sqlite-recent /tmp/sqlite-recent/v*.db
 ```
 
+## Commit size
+
+```sh
+npm ci
+BASE=https://flarefs.example.com VOLUME=s4 TOKEN=... node --experimental-transform-types commit-probe.ts 400000
+BASE=... VOLUME=... TOKEN=... node --experimental-transform-types commit-probe.ts 400000 missing
+```
+
+It uploads one 1 MiB chunk, commits N extents of it to a new file, reads them back and deletes the file. A server refuses more than `MAX_EXTENTS`, so testing above it needs a build with that raised. Add `--import ./dns-override.mjs` with `S4_DNS=1.1.1.1` to resolve through that server.
+
 ## Checks
 
-`.github/workflows/s4-spike.yml` runs `gofmt`, `go vet` and `go test`, deduplicates a small generated database, and runs a short transport against the server under `wrangler dev`.
+`.github/workflows/s4-spike.yml` runs `gofmt`, `go vet` and `go test`, deduplicates a small generated database, and runs a short transport and the Commit probe against the server under `wrangler dev`.

@@ -1,0 +1,14 @@
+Commit-size probes against the deployed Worker (flarefs.shrewhome.net), from Perth, 2026-12-04.
+One 1 MiB chunk repeated; times include sending the message over a ~53 Mbit/s home uplink.
+
+MAX_EXTENTS 400,000 (the build from main):
+{"count":100000,"commitMs":2068,"commit":"ok","getExtentsMs":632,"read":"ok 100000"}
+{"count":250000,"commitMs":4761,"commit":"ok","getExtentsMs":1011,"read":"ok 250000"}
+{"count":400000,"commitMs":8001,"commit":"ok","getExtentsMs":1335,"read":"ok 400000"}
+{"count":400000,"call":"missingChunks","ms":8506,"outcome":"ok"}
+
+MAX_EXTENTS raised to 1,000,000 (a test-only build, never merged):
+{"count":600000,"commitMs":10790,"commit":"ok","getExtentsMs":1758,"read":"ok 600000"}
+{"count":800000,"commitMs":15015,"commit":"ok","getExtentsMs":2302,"read":"ok 800000"}
+{"count":600000,"call":"missingChunks","ms":11158,"outcome":"ok"}
+{"count":800000,"call":"missingChunks","ms":15355,"outcome":"ok"}

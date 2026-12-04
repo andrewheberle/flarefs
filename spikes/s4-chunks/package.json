@@ -1,0 +1,9 @@
+{
+  "name": "flarefs-spike-s4",
+  "private": true,
+  "type": "module",
+  "description": "Spike S4's Commit-size probe (#75); run with node --experimental-transform-types commit-probe.ts",
+  "dependencies": {
+    "@bufbuild/protobuf": "2.17.0"
+  }
+}

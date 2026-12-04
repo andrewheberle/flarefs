@@ -1,8 +1,8 @@
 name: S4 spike
 
 # Automated checks for spike S4 (#75): the Go tool's tests, deduplication of a
-# small generated SQLite database, and a short transport run against the
-# server under `wrangler dev`. Measuring the deployed Worker, and real files,
+# small generated SQLite database, and a short transport run and Commit probe
+# against the server under `wrangler dev`. Measuring the deployed Worker, and real files,
 # happens by hand.
 
 on:
@@ -51,11 +51,12 @@ jobs:
           python3 -I sqlite-versions.py "$RUNNER_TEMP/sqlite" --size-mib 20 --rounds 2
           "$RUNNER_TEMP/s4" dedup -label ci "$RUNNER_TEMP"/sqlite/v*.db
 
-      - name: Install the server
-        working-directory: server
-        run: npm ci
+      - name: Install the server and the Commit probe
+        run: |
+          (cd server && npm ci)
+          (cd spikes/s4-chunks && npm ci)
 
-      - name: Transport against wrangler dev
+      - name: Transport and the Commit probe against wrangler dev
         working-directory: server
         run: |
           token=$(openssl rand -hex 32)
@@ -74,3 +75,9 @@ jobs:
           if grep -q '"failed":[1-9]' "$RUNNER_TEMP/transport.jsonl"; then
             cat "$RUNNER_TEMP/transport.jsonl"; exit 1
           fi
+          cd ../spikes/s4-chunks
+          export BASE=http://127.0.0.1:8787 VOLUME=dev TOKEN="$token"
+          node --experimental-transform-types commit-probe.ts 1000 | tee "$RUNNER_TEMP/probe.json"
+          grep -q '"commit":"ok"' "$RUNNER_TEMP/probe.json"
+          node --experimental-transform-types commit-probe.ts 1000 missing | tee "$RUNNER_TEMP/missing.json"
+          grep -q '"outcome":"ok"' "$RUNNER_TEMP/missing.json"

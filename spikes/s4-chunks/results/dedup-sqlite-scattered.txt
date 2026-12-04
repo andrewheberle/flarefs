@@ -1,0 +1,45 @@
+label        average  ver   size KiB  chunks    new    new KiB  new %
+sqlite-scattered    256K    0     308064    1035   1035     308064 100.0%
+sqlite-scattered    256K    1     308288    1036    415     133671  43.4%
+sqlite-scattered    256K    2     308508    1037    403     128812  41.8%
+sqlite-scattered    256K    3     308728    1036    405     129740  42.0%
+sqlite-scattered    256K    4     308936    1037    422     135492  43.9%
+sqlite-scattered    256K    5     309172    1038    421     137340  44.4%
+sqlite-scattered    256K    6     309384    1039    403     130494  42.2%
+sqlite-scattered    256K    7     309604    1040    421     135226  43.7%
+sqlite-scattered    256K    8     309820    1041    426     137536  44.4%
+sqlite-scattered    256K  per save: median 135226 KiB, worst 137536 KiB
+
+sqlite-scattered    512K    0     308064     532    532     308064 100.0%
+sqlite-scattered    512K    1     308288     532    340     206272  66.9%
+sqlite-scattered    512K    2     308508     532    316     193679  62.8%
+sqlite-scattered    512K    3     308728     533    335     202999  65.8%
+sqlite-scattered    512K    4     308936     533    330     202882  65.7%
+sqlite-scattered    512K    5     309172     533    328     201566  65.2%
+sqlite-scattered    512K    6     309384     534    331     202059  65.3%
+sqlite-scattered    512K    7     309604     534    333     202843  65.5%
+sqlite-scattered    512K    8     309820     534    336     205059  66.2%
+sqlite-scattered    512K  per save: median 202882 KiB, worst 206272 KiB
+
+sqlite-scattered      1M    0     308064     271    271     308064 100.0%
+sqlite-scattered      1M    1     308288     271    223     262322  85.1%
+sqlite-scattered      1M    2     308508     271    218     260846  84.6%
+sqlite-scattered      1M    3     308728     271    222     262905  85.2%
+sqlite-scattered      1M    4     308936     272    233     272883  88.3%
+sqlite-scattered      1M    5     309172     272    223     265599  85.9%
+sqlite-scattered      1M    6     309384     272    231     271698  87.8%
+sqlite-scattered      1M    7     309604     272    231     271275  87.6%
+sqlite-scattered      1M    8     309820     272    228     269959  87.1%
+sqlite-scattered      1M  per save: median 269959 KiB, worst 272883 KiB
+
+sqlite-scattered      2M    0     308064     135    135     308064 100.0%
+sqlite-scattered      2M    1     308288     135    130     299174  97.0%
+sqlite-scattered      2M    2     308508     135    125     295256  95.7%
+sqlite-scattered      2M    3     308728     135    133     305680  99.0%
+sqlite-scattered      2M    4     308936     135    127     298604  96.7%
+sqlite-scattered      2M    5     309172     136    132     303499  98.2%
+sqlite-scattered      2M    6     309384     136    132     302147  97.7%
+sqlite-scattered      2M    7     309604     136    132     304659  98.4%
+sqlite-scattered      2M    8     309820     136    131     302540  97.7%
+sqlite-scattered      2M  per save: median 302540 KiB, worst 305680 KiB
+
