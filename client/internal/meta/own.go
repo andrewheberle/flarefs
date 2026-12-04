@@ -102,6 +102,81 @@ func (c *Cache) Moved(from uint64, fromName string, e vfs.Entry) {
 	c.place(e)
 }
 
+// Renamed records that this Session renamed an entry through a Handle, as
+// the server's reply describes it, replacing whatever had the new name. A
+// folder keeps its listing: what's in it hasn't changed.
+func (c *Cache) Renamed(e vfs.Entry) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.epoch++
+	l := c.dirs[e.ID]
+	c.unplace(e.Parent, e.Name)
+	c.place(e)
+	if l != nil && e.Folder {
+		c.dirs[e.ID] = l
+	}
+}
+
+// Stale drops the entry with the ID, and the listing of the folder it's
+// in, so both are asked for again: for a change the server made without
+// saying, such as removing a Delete pending file when its last Handle went.
+func (c *Cache) Stale(id uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.epoch++
+	if n := c.nodes[id]; n != nil {
+		n.entry = nil
+		delete(c.dirs, n.parent)
+	}
+}
+
+// StaleFolder drops the listing of the folder at path, and the attributes
+// of everything in it, so they're asked for again. It makes no calls: a
+// folder the cache can't find has nothing cached to drop.
+func (c *Cache) StaleFolder(path []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	id, ok := c.cachedID(path)
+	if !ok {
+		return
+	}
+	c.epoch++
+	delete(c.dirs, id)
+	for _, n := range c.nodes {
+		if n.parent == id {
+			n.entry = nil
+		}
+	}
+}
+
+// cachedID finds the ID at path from what's cached. c.mu is held.
+func (c *Cache) cachedID(path []string) (uint64, bool) {
+	cur := uint64(vfs.RootID)
+	for _, name := range path {
+		next, ok := c.childID(cur, names.Key(name))
+		if !ok {
+			return 0, false
+		}
+		cur = next
+	}
+	return cur, true
+}
+
+// childID finds the ID of the name with the key in the folder, from its
+// listing or, without one, from the names known. c.mu is held.
+func (c *Cache) childID(folder uint64, key string) (uint64, bool) {
+	if l := c.dirs[folder]; l != nil {
+		id, ok := l.byKey[key]
+		return id, ok
+	}
+	for id, n := range c.nodes {
+		if n.parent == folder && n.name != "" && names.Key(n.name) == key {
+			return id, true
+		}
+	}
+	return 0, false
+}
+
 // place puts e under its name in its folder. c.mu is held.
 func (c *Cache) place(e vfs.Entry) {
 	if old := c.nodes[e.ID]; old != nil && old.name != "" && (old.parent != e.Parent || old.name != e.Name) {

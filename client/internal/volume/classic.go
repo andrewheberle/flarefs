@@ -1,0 +1,249 @@
+package volume
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"strings"
+
+	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/meta"
+	"github.com/andrewheberle/flarefs/client/internal/session"
+	"github.com/andrewheberle/flarefs/client/internal/vfs"
+)
+
+var _ vfs.Classic = (*FS)(nil)
+
+// dispositions maps each vfs.Disposition to the proto's.
+var dispositions = map[vfs.Disposition]flarefsv1.Disposition{
+	vfs.DispositionSupersede:   flarefsv1.Disposition_DISPOSITION_SUPERSEDE,
+	vfs.DispositionOpen:        flarefsv1.Disposition_DISPOSITION_OPEN,
+	vfs.DispositionCreate:      flarefsv1.Disposition_DISPOSITION_CREATE,
+	vfs.DispositionOpenIf:      flarefsv1.Disposition_DISPOSITION_OPEN_IF,
+	vfs.DispositionOverwrite:   flarefsv1.Disposition_DISPOSITION_OVERWRITE,
+	vfs.DispositionOverwriteIf: flarefsv1.Disposition_DISPOSITION_OVERWRITE_IF,
+}
+
+var wants = map[vfs.Want]flarefsv1.Want{
+	vfs.WantAny:    flarefsv1.Want_WANT_UNSPECIFIED,
+	vfs.WantFile:   flarefsv1.Want_WANT_FILE,
+	vfs.WantFolder: flarefsv1.Want_WANT_FOLDER,
+}
+
+// Resolve implements vfs.Classic, with the size of a file being written.
+func (f *FS) Resolve(ctx context.Context, path []string) (vfs.Entry, error) {
+	e, err := f.Cache.Resolve(ctx, path)
+	if err != nil {
+		return e, err
+	}
+	return f.overlay(e), nil
+}
+
+// Open implements vfs.Classic. An open that only finds what's there, and
+// that the server wouldn't register a Handle for, is answered from the
+// cache with no call (ADR 0006). The rest are one Open call by path (ADR
+// 0010). A Sharing violation drops the cached listing of the folder, since
+// another Session is working in it: Office's next lookup of the owner file
+// then finds who has the document open.
+func (f *FS) Open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Handle, error) {
+	d, ok := dispositions[req.Disposition]
+	if !ok {
+		return vfs.Entry{}, nil, fmt.Errorf("opening %q: disposition %d", strings.Join(req.Path, `\`), req.Disposition)
+	}
+	want, ok := wants[req.Want]
+	if !ok {
+		return vfs.Entry{}, nil, fmt.Errorf("opening %q: want %d", strings.Join(req.Path, `\`), req.Want)
+	}
+	o := &flarefsv1.Open{
+		Path:        req.Path,
+		Disposition: d,
+		Want:        want,
+		Attributes:  req.Attributes,
+		Access:      protoAccess(req.Access),
+		Share:       protoAccess(req.Share),
+	}
+	if skipsServer(req) {
+		e, err := f.Resolve(ctx, req.Path)
+		missing := errors.Is(err, fs.ErrNotExist) && !errors.Is(err, vfs.ErrPathNotFound)
+		switch {
+		case err == nil:
+			if err := check(e, req.Want); err != nil {
+				return vfs.Entry{}, nil, fmt.Errorf("opening %q: %w", strings.Join(req.Path, `\`), err)
+			}
+			return e, f.newHandle(e, 0, false, o), nil
+		case missing && req.Disposition == vfs.DispositionOpenIf:
+			// The server creates it.
+		default:
+			return vfs.Entry{}, nil, fmt.Errorf("opening %q: %w", strings.Join(req.Path, `\`), err)
+		}
+	}
+	r, err := f.open(ctx, o)
+	if err != nil {
+		if code(err) == flarefsv1.Code_CODE_SHARING_VIOLATION && len(req.Path) > 0 {
+			f.StaleFolder(req.Path[:len(req.Path)-1])
+		}
+		return vfs.Entry{}, nil, fmt.Errorf("opening %q: %w", strings.Join(req.Path, `\`), err)
+	}
+	e := meta.EntryOf(r.GetEntry())
+	f.Created(e)
+	empty := r.GetCreated()
+	if !empty && !e.Folder && replaces(req.Disposition) {
+		// Overwritten or superseded: the content cached, and any this
+		// machine was writing, is gone.
+		empty = true
+		f.extents.Apply([]*flarefsv1.Change{{Id: e.ID, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
+		if c := f.work.Peek(e.ID); c != nil {
+			c.Discard()
+			f.work.Release(c)
+		}
+	}
+	h := f.newHandle(e, r.GetHandle(), empty, o)
+	return f.overlay(e), h, nil
+}
+
+// skipsServer reports whether an open can be answered from the cache: it
+// only finds what's there, and asks for no read, write or delete, or only
+// reads and shares all three, so the server wouldn't register a Handle
+// (ADR 0006).
+func skipsServer(req vfs.OpenRequest) bool {
+	if req.Disposition != vfs.DispositionOpen && req.Disposition != vfs.DispositionOpenIf {
+		return false
+	}
+	a := req.Access
+	return !a.Write && !a.Delete && (!a.Read || req.Share == vfs.ShareAll)
+}
+
+// check refuses e as the server would for an open wanting want.
+func check(e vfs.Entry, want vfs.Want) error {
+	switch {
+	case e.DeletePending:
+		return vfs.ErrDeletePending
+	case want == vfs.WantFile && e.Folder:
+		return vfs.ErrIsFolder
+	case want == vfs.WantFolder && !e.Folder:
+		return vfs.ErrNotFolder
+	}
+	return nil
+}
+
+// replaces reports whether the disposition replaces a file that exists.
+func replaces(d vfs.Disposition) bool {
+	return d == vfs.DispositionOverwrite || d == vfs.DispositionOverwriteIf || d == vfs.DispositionSupersede
+}
+
+func protoAccess(a vfs.Access) *flarefsv1.Access {
+	return &flarefsv1.Access{Read: a.Read, Write: a.Write, Delete: a.Delete}
+}
+
+// SetDelete implements vfs.Handle.
+func (h *handle) SetDelete(ctx context.Context, pending bool) (vfs.Entry, error) {
+	handle, err := h.through(ctx)
+	if err != nil {
+		return vfs.Entry{}, err
+	}
+	reply, err := h.fs.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_SetDelete{SetDelete: &flarefsv1.SetDelete{
+		Id: h.id, Handle: handle, DeletePending: pending,
+	}}})
+	if err != nil {
+		return vfs.Entry{}, fmt.Errorf("marking %d Delete pending (%t): %w", h.id, pending, err)
+	}
+	r := reply.GetSetDelete()
+	if r == nil {
+		return vfs.Entry{}, errors.New("the server answered SetDelete with something else")
+	}
+	e := meta.EntryOf(r)
+	h.fs.Updated(e)
+	return h.fs.overlay(e), nil
+}
+
+// Rename implements vfs.Handle.
+func (h *handle) Rename(ctx context.Context, to []string, replace bool) (vfs.Entry, error) {
+	handle, err := h.through(ctx)
+	if err != nil {
+		return vfs.Entry{}, err
+	}
+	reply, err := h.fs.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Rename{Rename: &flarefsv1.Rename{
+		Id: h.id, Handle: handle, To: to, Replace: replace,
+	}}})
+	if err != nil {
+		return vfs.Entry{}, fmt.Errorf("renaming %d to %q: %w", h.id, strings.Join(to, `\`), err)
+	}
+	r := reply.GetRename()
+	if r == nil {
+		return vfs.Entry{}, errors.New("the server answered Rename with something else")
+	}
+	e := meta.EntryOf(r)
+	h.fs.Renamed(e)
+	if h.copy != nil && h.copy.HasContent() {
+		// For a Recovered copy, if it comes to that.
+		_ = h.copy.SetPath(to)
+	}
+	return h.fs.overlay(e), nil
+}
+
+// through returns the Handle to make a call through, waiting while a
+// reconnect registers it again.
+func (h *handle) through(ctx context.Context) (uint64, error) {
+	handle, err := h.registered(ctx)
+	if errors.Is(err, errLost) {
+		return 0, &session.RefusalError{Code: flarefsv1.Code_CODE_NO_HANDLE, Detail: err.Error()}
+	}
+	if err != nil {
+		return 0, err
+	}
+	if handle == 0 {
+		return 0, &session.RefusalError{Code: flarefsv1.Code_CODE_ACCESS_DENIED, Detail: "the open has no Handle: it asked for no delete access"}
+	}
+	return handle, nil
+}
+
+// Cleanup implements vfs.Handle.
+func (h *handle) Cleanup(ctx context.Context, del bool) error {
+	if del {
+		return h.cleanupDelete(ctx)
+	}
+	if err := h.Flush(ctx); err != nil {
+		return err
+	}
+	return h.releaseAtCleanup(ctx)
+}
+
+// cleanupDelete deletes the file or folder: it's marked Delete pending, if
+// it isn't already, and the server removes it once no Session has a Handle
+// on it. What this machine wrote to it is dropped.
+func (h *handle) cleanupDelete(ctx context.Context) error {
+	var markErr error
+	e, err := h.fs.Cache.GetInfo(ctx, h.id)
+	switch {
+	case err == nil && !e.DeletePending:
+		_, markErr = h.SetDelete(ctx, true)
+	case err != nil && !errors.Is(err, fs.ErrNotExist):
+		markErr = err
+	}
+	if h.copy != nil && h.copy.HasContent() {
+		h.copy.Discard()
+	}
+	err = h.releaseAtCleanup(ctx)
+	// The server says nothing to this Session when it removes the file.
+	h.fs.Stale(h.id)
+	return errors.Join(markErr, err)
+}
+
+// releaseAtCleanup releases the Handle, so other Sessions can open the
+// file at once, rather than at Close. A Handle being registered again is
+// released by the round registering it.
+func (h *handle) releaseAtCleanup(ctx context.Context) error {
+	h.mu.Lock()
+	h.cleaned = true
+	reg := h.reg
+	if reg.state == registered {
+		h.reg.handle = 0
+	}
+	h.mu.Unlock()
+	h.fs.dropHandle(h)
+	if reg.state != registered || reg.handle == 0 {
+		return nil
+	}
+	return h.fs.release(ctx, reg.handle)
+}

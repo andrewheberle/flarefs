@@ -1,0 +1,520 @@
+package volume
+
+import (
+	"errors"
+	"io/fs"
+	"slices"
+	"testing"
+
+	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/vfs"
+)
+
+var (
+	shareNone = vfs.Access{}
+	shareRead = vfs.Access{Read: true}
+	readOnly  = vfs.Access{Read: true}
+	aPath     = []string{"Docs", "a.txt"}
+)
+
+func mustOpen(t *testing.T, fsys *FS, req vfs.OpenRequest) (vfs.Entry, vfs.Handle) {
+	t.Helper()
+	e, h, err := fsys.Open(t.Context(), req)
+	if err != nil {
+		t.Fatalf("Open(%+v): %v", req, err)
+	}
+	t.Cleanup(func() { _ = h.Close() })
+	return e, h
+}
+
+func sameAccess(p *flarefsv1.Access, a vfs.Access) bool {
+	return p.GetRead() == a.Read && p.GetWrite() == a.Write && p.GetDelete() == a.Delete
+}
+
+func TestClassicOpen(t *testing.T) {
+	tests := []struct {
+		name string
+		req  vfs.OpenRequest
+		// call is whether it's sent to the server, and registered whether
+		// the server registers a Handle for it.
+		call, registered bool
+	}{
+		{"reads, sharing all", vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: readOnly, Share: vfs.ShareAll}, false, false},
+		{"attributes only", vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Share: shareNone}, false, false},
+		{"a folder, to list it", vfs.OpenRequest{Path: []string{"Docs"}, Disposition: vfs.DispositionOpen, Want: vfs.WantFolder,
+			Access: readOnly, Share: vfs.ShareAll}, false, false},
+		{"the root", vfs.OpenRequest{Disposition: vfs.DispositionOpen, Want: vfs.WantFolder, Access: readOnly, Share: vfs.ShareAll}, false, false},
+		{"open-if an existing file, reading", vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpenIf, Access: readOnly,
+			Share: vfs.ShareAll}, false, false},
+		{"reads, denying write", vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Want: vfs.WantFile, Access: readOnly,
+			Share: shareRead}, true, true},
+		{"writes", vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: vfs.Access{Read: true, Write: true},
+			Share: shareRead}, true, true},
+		{"deletes", vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: vfs.Access{Delete: true},
+			Share: vfs.ShareAll}, true, true},
+		{"a folder, to delete it", vfs.OpenRequest{Path: []string{"Docs"}, Disposition: vfs.DispositionOpen, Want: vfs.WantFolder,
+			Access: vfs.Access{Delete: true}, Share: vfs.ShareAll}, true, true},
+		{"open-if a missing file, reading", vfs.OpenRequest{Path: []string{"Docs", "new.txt"}, Disposition: vfs.DispositionOpenIf,
+			Access: readOnly, Share: vfs.ShareAll}, true, false},
+		{"creates", vfs.OpenRequest{Path: []string{"Docs", "new.txt"}, Disposition: vfs.DispositionCreate,
+			Access: vfs.Access{Write: true}, Share: shareNone, Attributes: vfs.AttributeReadOnly}, true, true},
+		{"creates a folder", vfs.OpenRequest{Path: []string{"Docs", "Sub"}, Disposition: vfs.DispositionCreate, Want: vfs.WantFolder,
+			Share: vfs.ShareAll}, true, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newServer()
+			fsys := newWriteFS(t, s, t.TempDir())
+			_, before := s.stats()
+			e, h, err := fsys.Open(t.Context(), tt.req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, opens := s.stats()
+			opens = opens[len(before):]
+			if got := len(opens) > 0; got != tt.call {
+				t.Fatalf("sent to the server: %t, want %t", got, tt.call)
+			}
+			if _, _, handles := s.counts(); (handles > 0) != tt.registered {
+				t.Errorf("%d Handles registered: want any: %t", handles, tt.registered)
+			}
+			if tt.call {
+				o := opens[0]
+				if o.GetPosix() || !slices.Equal(o.GetPath(), tt.req.Path) ||
+					int(o.GetDisposition()) != int(tt.req.Disposition) || int(o.GetWant()) != int(tt.req.Want) ||
+					!sameAccess(o.GetAccess(), tt.req.Access) || !sameAccess(o.GetShare(), tt.req.Share) ||
+					o.GetAttributes() != tt.req.Attributes {
+					t.Errorf("Open = %v: want a classic open as asked", o)
+				}
+			}
+			if want := tt.req.Want == vfs.WantFolder; e.Folder != want {
+				t.Errorf("entry %+v: want a folder: %t", e, want)
+			}
+			if err := h.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, handles := s.counts(); handles != 0 {
+				t.Errorf("%d Handles left after Close", handles)
+			}
+		})
+	}
+}
+
+func TestClassicOpenFromTheCacheRefuses(t *testing.T) {
+	tests := []struct {
+		name    string
+		path    []string
+		want    vfs.Want
+		pending bool
+		wantErr error
+	}{
+		{"a name not found", []string{"Docs", "nope.txt"}, vfs.WantAny, false, fs.ErrNotExist},
+		{"a folder not found", []string{"Nope", "x.txt"}, vfs.WantAny, false, vfs.ErrPathNotFound},
+		{"a file as a folder", aPath, vfs.WantFolder, false, vfs.ErrNotFolder},
+		{"a folder as a file", []string{"Docs"}, vfs.WantFile, false, vfs.ErrIsFolder},
+		{"Delete pending", aPath, vfs.WantAny, true, vfs.ErrDeletePending},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newServer()
+			s.files[3].deletePending = tt.pending
+			fsys := newWriteFS(t, s, t.TempDir())
+			_, before := s.stats()
+			_, _, err := fsys.Open(t.Context(), vfs.OpenRequest{
+				Path: tt.path, Disposition: vfs.DispositionOpen, Want: tt.want, Access: readOnly, Share: vfs.ShareAll,
+			})
+			if !errors.Is(err, tt.wantErr) {
+				t.Errorf("err = %v, want %v", err, tt.wantErr)
+			}
+			if _, opens := s.stats(); len(opens) != len(before) {
+				t.Error("sent an Open: want it answered from the cache")
+			}
+		})
+	}
+}
+
+func TestClassicOpenNeedsADisposition(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	if _, _, err := fsys.Open(t.Context(), vfs.OpenRequest{Path: aPath, Access: vfs.Access{Write: true}}); err == nil {
+		t.Error("Open with no disposition succeeded")
+	}
+}
+
+func TestSharingViolationDropsTheFolder(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	owner := []string{"Docs", "~$a.txt"}
+	if _, err := fsys.Resolve(ctx, owner); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("Resolve before = %v, want not found", err)
+	}
+	// Another Session creates the owner file, and has it open; the push
+	// saying so hasn't come yet.
+	s.mu.Lock()
+	s.files[50] = &sfile{parent: 2, name: "~$a.txt"}
+	s.put(50, []byte("someone else"))
+	s.mu.Unlock()
+	s.setOnOpen(func(*flarefsv1.Open) error { return refusal(flarefsv1.Code_CODE_SHARING_VIOLATION) })
+
+	_, _, err := fsys.Open(ctx, vfs.OpenRequest{
+		Path: owner, Disposition: vfs.DispositionOpenIf, Access: vfs.Access{Read: true, Write: true}, Share: shareRead,
+	})
+	if code(err) != flarefsv1.Code_CODE_SHARING_VIOLATION {
+		t.Fatalf("Open = %v, want a Sharing violation", err)
+	}
+	if e, err := fsys.Resolve(ctx, owner); err != nil || e.ID != 50 || e.Size != 12 {
+		t.Errorf("Resolve after = %+v, %v: want the folder listed again, with the owner file in it", e, err)
+	}
+}
+
+func TestClassicOverwriteStartsEmpty(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	r, err := fsys.OpenRead(ctx, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readAll(t, r); got != "original" {
+		t.Fatalf("read %q before", got)
+	}
+	_ = r.Close()
+
+	e, h := mustOpen(t, fsys, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOverwrite, Access: vfs.Access{Write: true}, Share: shareRead})
+	if e.Size != 0 || e.Generation != 2 {
+		t.Errorf("entry %+v: want the overwritten file", e)
+	}
+	_, reader := mustOpen(t, fsys, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: readOnly, Share: vfs.ShareAll})
+	if got := readAll(t, reader); got != "" {
+		t.Errorf("another open reads %q: want the overwritten file, empty", got)
+	}
+	mustWrite(t, h, "new", 0)
+	if err := h.Cleanup(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if got, gen := s.content(3); got != "new" || gen != 3 {
+		t.Errorf("server has %q at generation %d", got, gen)
+	}
+}
+
+func TestCleanup(t *testing.T) {
+	writer := vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: vfs.Access{Read: true, Write: true}, Share: shareRead}
+	t.Run("commits and releases", func(t *testing.T) {
+		s := newServer()
+		fsys := newWriteFS(t, s, t.TempDir())
+		_, h := mustOpen(t, fsys, writer)
+		mustWrite(t, h, "mine", 0)
+		if err := h.Cleanup(t.Context(), false); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := s.content(3); got != "mineinal" {
+			t.Errorf("server has %q", got)
+		}
+		if _, _, handles := s.counts(); handles != 0 {
+			t.Errorf("%d Handles left after Cleanup: want it released", handles)
+		}
+		if err := h.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if s.releases != 1 {
+			t.Errorf("%d releases, want 1", s.releases)
+		}
+	})
+	t.Run("close with no cleanup releases", func(t *testing.T) {
+		s := newServer()
+		fsys := newWriteFS(t, s, t.TempDir())
+		_, h := mustOpen(t, fsys, writer)
+		if err := h.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, handles := s.counts(); handles != 0 {
+			t.Errorf("%d Handles left after Close", handles)
+		}
+	})
+	t.Run("a failed commit keeps the Handle", func(t *testing.T) {
+		s := newServer()
+		fsys := newWriteFS(t, s, t.TempDir())
+		_, h := mustOpen(t, fsys, writer)
+		mustWrite(t, h, "mine", 0)
+		s.mu.Lock()
+		s.uploadErr = errors.New("no network")
+		s.mu.Unlock()
+		if err := h.Cleanup(t.Context(), false); err == nil {
+			t.Fatal("Cleanup succeeded with uploads failing")
+		}
+		if _, _, handles := s.counts(); handles != 1 {
+			t.Fatalf("%d Handles after a failed Cleanup: want it kept", handles)
+		}
+		s.mu.Lock()
+		s.uploadErr = nil
+		s.mu.Unlock()
+		if err := h.Flush(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := s.content(3); got != "mineinal" {
+			t.Errorf("server has %q", got)
+		}
+		if _, _, handles := s.counts(); handles != 0 {
+			t.Errorf("%d Handles left after Close", handles)
+		}
+	})
+}
+
+func TestReadOnlyHandle(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	w, err := fsys.OpenWrite(ctx, 3, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = w.Close() }()
+	mustWrite(t, w, "mine", 0)
+
+	_, r := mustOpen(t, fsys, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: readOnly, Share: vfs.ShareAll})
+	if got := readAll(t, r); got != "mineinal" {
+		t.Errorf("reads %q: want the Working copy", got)
+	}
+	if _, err := r.WriteAt(ctx, []byte("x"), 0); !errors.Is(err, vfs.ErrNotWritable) {
+		t.Errorf("WriteAt = %v, want ErrNotWritable", err)
+	}
+	if err := r.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Cleanup(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if commits, _, _ := s.counts(); commits != 0 {
+		t.Errorf("%d commits: a read-only open mustn't commit another's writes", commits)
+	}
+
+	_, folder := mustOpen(t, fsys, vfs.OpenRequest{Path: []string{"Docs"}, Disposition: vfs.DispositionOpen, Want: vfs.WantFolder,
+		Access: readOnly, Share: vfs.ShareAll})
+	if _, err := folder.ReadAt(ctx, make([]byte, 1), 0); !errors.Is(err, vfs.ErrIsFolder) {
+		t.Errorf("reading a folder = %v, want ErrIsFolder", err)
+	}
+}
+
+func TestClassicDelete(t *testing.T) {
+	deleter := vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: vfs.Access{Write: true, Delete: true}, Share: shareRead}
+	t.Run("marked, then deleted", func(t *testing.T) {
+		s := newServer()
+		fsys := newWriteFS(t, s, t.TempDir())
+		ctx := t.Context()
+		_, h := mustOpen(t, fsys, deleter)
+		e, err := h.SetDelete(ctx, true)
+		if err != nil || !e.DeletePending {
+			t.Fatalf("SetDelete = %+v, %v", e, err)
+		}
+		if e, err := fsys.GetInfo(ctx, 3); err != nil || !e.DeletePending {
+			t.Errorf("GetInfo = %+v, %v: want it Delete pending", e, err)
+		}
+		if err := h.Cleanup(ctx, true); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := s.named(2, "a.txt"); ok {
+			t.Error("the file is still on the server")
+		}
+		if _, err := fsys.Resolve(ctx, aPath); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("Resolve = %v, want not found", err)
+		}
+	})
+	t.Run("deleted at Cleanup, dropping what was written", func(t *testing.T) {
+		s := newServer()
+		fsys := newWriteFS(t, s, t.TempDir())
+		_, h := mustOpen(t, fsys, deleter)
+		mustWrite(t, h, "mine", 0)
+		if err := h.Cleanup(t.Context(), true); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := s.named(2, "a.txt"); ok {
+			t.Error("the file is still on the server")
+		}
+		if commits, _, _ := s.counts(); commits != 0 {
+			t.Errorf("%d commits of a file being deleted", commits)
+		}
+	})
+	t.Run("unmarked", func(t *testing.T) {
+		s := newServer()
+		fsys := newWriteFS(t, s, t.TempDir())
+		ctx := t.Context()
+		_, h := mustOpen(t, fsys, deleter)
+		if _, err := h.SetDelete(ctx, true); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.SetDelete(ctx, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Cleanup(ctx, false); err != nil {
+			t.Fatal(err)
+		}
+		if e, err := fsys.Resolve(ctx, aPath); err != nil || e.DeletePending {
+			t.Errorf("Resolve = %+v, %v: want it there", e, err)
+		}
+	})
+	t.Run("kept while another Session has it open", func(t *testing.T) {
+		s := newServer()
+		fsys := newWriteFS(t, s, t.TempDir())
+		ctx := t.Context()
+		s.mu.Lock()
+		s.handles[99] = 3
+		s.mu.Unlock()
+		_, h := mustOpen(t, fsys, deleter)
+		if err := h.Cleanup(ctx, true); err != nil {
+			t.Fatal(err)
+		}
+		if e, err := fsys.Resolve(ctx, aPath); err != nil || !e.DeletePending {
+			t.Errorf("Resolve = %+v, %v: want it there, Delete pending", e, err)
+		}
+	})
+	t.Run("not without delete access", func(t *testing.T) {
+		s := newServer()
+		fsys := newWriteFS(t, s, t.TempDir())
+		ctx := t.Context()
+		for _, share := range []vfs.Access{shareRead, vfs.ShareAll} {
+			_, h := mustOpen(t, fsys, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: readOnly, Share: share})
+			if _, err := h.SetDelete(ctx, true); code(err) != flarefsv1.Code_CODE_ACCESS_DENIED {
+				t.Errorf("SetDelete sharing %+v = %v, want access denied", share, err)
+			}
+		}
+	})
+}
+
+func TestClassicRename(t *testing.T) {
+	renamer := vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: vfs.Access{Write: true, Delete: true}, Share: shareRead}
+	addB := func(s *server) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.files[50] = &sfile{parent: 2, name: "b.txt"}
+	}
+	tests := []struct {
+		name    string
+		setUp   func(s *server)
+		req     vfs.OpenRequest
+		to      []string
+		replace bool
+		wantErr flarefsv1.Code
+		// path is where a.txt is after, and gone the paths now not found.
+		path []string
+		gone [][]string
+	}{
+		{"in its folder", nil, renamer, []string{"Docs", "b.txt"}, false, 0, []string{"Docs", "b.txt"}, [][]string{aPath}},
+		{"to another folder", nil, renamer, []string{"a.txt"}, false, 0, []string{"a.txt"}, [][]string{aPath}},
+		{"onto a file", addB, renamer, []string{"Docs", "b.txt"}, false, flarefsv1.Code_CODE_EXISTS, aPath, nil},
+		{"replacing a file", addB, renamer, []string{"Docs", "b.txt"}, true, 0, []string{"Docs", "b.txt"}, [][]string{aPath}},
+		{"a folder", nil, vfs.OpenRequest{Path: []string{"Docs"}, Disposition: vfs.DispositionOpen, Want: vfs.WantFolder,
+			Access: vfs.Access{Delete: true}, Share: vfs.ShareAll}, []string{"Papers"}, false, 0,
+			[]string{"Papers", "a.txt"}, [][]string{aPath}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newServer()
+			if tt.setUp != nil {
+				tt.setUp(s)
+			}
+			fsys := newWriteFS(t, s, t.TempDir())
+			ctx := t.Context()
+			if _, err := fsys.Resolve(ctx, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := fsys.ReadDir(ctx, 1); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := fsys.ReadDir(ctx, 2); err != nil {
+				t.Fatal(err)
+			}
+			_, h := mustOpen(t, fsys, tt.req)
+			_, err := h.Rename(ctx, tt.to, tt.replace)
+			if code(err) != tt.wantErr || (err != nil) != (tt.wantErr != 0) {
+				t.Fatalf("Rename = %v, want %v", err, tt.wantErr)
+			}
+			calls, _ := s.stats()
+			if e, err := fsys.Resolve(ctx, tt.path); err != nil || e.ID != 3 {
+				t.Errorf("Resolve(%q) = %+v, %v: want a.txt", tt.path, e, err)
+			}
+			for _, p := range tt.gone {
+				if _, err := fsys.Resolve(ctx, p); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("Resolve(%q) = %v, want not found", p, err)
+				}
+			}
+			if after, _ := s.stats(); after != calls {
+				t.Errorf("%d calls to find the renamed file: want the cache updated", after-calls)
+			}
+		})
+	}
+}
+
+func TestWritesFollowARename(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	_, h := mustOpen(t, fsys, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: vfs.Access{Write: true, Delete: true},
+		Share: shareRead})
+	mustWrite(t, h, "mine", 0)
+	if _, err := h.Rename(ctx, []string{"Docs", "b.txt"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Cleanup(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := s.named(2, "b.txt"); !ok || got != "mineinal" {
+		t.Errorf("b.txt has %q (%t)", got, ok)
+	}
+}
+
+func TestReconnectRegistersClassicHandlesAgain(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	_, file := mustOpen(t, fsys, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOverwrite, Access: vfs.Access{Write: true},
+		Share: shareRead})
+	_, folder := mustOpen(t, fsys, vfs.OpenRequest{Path: []string{"Docs"}, Disposition: vfs.DispositionOpen, Want: vfs.WantFolder,
+		Access: vfs.Access{Delete: true}, Share: vfs.ShareAll})
+	// Neither of these is registered again: the first has no Handle, and
+	// Cleanup released the second's.
+	mustOpen(t, fsys, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: readOnly, Share: vfs.ShareAll})
+	_, cleaned := mustOpen(t, fsys, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: readOnly, Share: shareRead})
+	if err := cleaned.Cleanup(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, file, "new", 0)
+	_, before := s.stats()
+
+	s.dropSession()
+	fsys.Reconnected()
+	if err := file.Flush(ctx); err != nil {
+		t.Fatalf("Flush after a reconnect: %v", err)
+	}
+	if _, err := folder.Rename(ctx, []string{"Papers"}, false); err != nil {
+		t.Fatalf("Rename after a reconnect: %v", err)
+	}
+	if got, gen := s.content(3); got != "new" || gen != 3 {
+		t.Errorf("server has %q at generation %d: want the write committed once, not overwritten again", got, gen)
+	}
+	_, opens := s.stats()
+	opens = opens[len(before):]
+	if len(opens) != 2 {
+		t.Fatalf("%d Opens to register again, want 2: %v", len(opens), opens)
+	}
+	for _, o := range opens {
+		if o.GetPosix() || o.GetDisposition() != flarefsv1.Disposition_DISPOSITION_OPEN {
+			t.Errorf("registered again with %v: want a classic open of what's there", o)
+		}
+		switch o.GetWant() {
+		case flarefsv1.Want_WANT_FILE:
+			if !sameAccess(o.GetAccess(), vfs.Access{Write: true}) || !sameAccess(o.GetShare(), shareRead) {
+				t.Errorf("the file registered again with %v: want its own access and Share mode", o)
+			}
+		case flarefsv1.Want_WANT_FOLDER:
+			if !sameAccess(o.GetAccess(), vfs.Access{Delete: true}) || !sameAccess(o.GetShare(), vfs.ShareAll) {
+				t.Errorf("the folder registered again with %v: want its own access and Share mode", o)
+			}
+		default:
+			t.Errorf("registered again with %v", o)
+		}
+	}
+}

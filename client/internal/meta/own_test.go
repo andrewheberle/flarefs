@@ -88,6 +88,14 @@ func TestOwnChanges(t *testing.T) {
 			[]string{"Docs", "Report.docx"}, nil},
 		{"updated", func(c *Cache) { c.Updated(vfs.Entry{ID: 3, Parent: 1, Name: "Report.docx", Size: 7}) },
 			[]string{"Docs", "Report.docx"}, nil},
+		{"renamed through a Handle", func(c *Cache) { c.Renamed(file(3, 1, "Answer.docx")) },
+			[]string{"Answer.docx", "Docs"}, []string{"Report.docx"}},
+		{"renamed in", func(c *Cache) { c.Renamed(file(4, 1, "notes.txt")) },
+			[]string{"Docs", "notes.txt", "Report.docx"}, nil},
+		{"renamed onto another", func(c *Cache) { c.Renamed(file(4, 1, "Report.docx")) },
+			[]string{"Docs", "Report.docx"}, nil},
+		{"a folder renamed", func(c *Cache) { c.Renamed(vfs.Entry{ID: 2, Parent: 1, Name: "Papers", Folder: true}) },
+			[]string{"Papers", "Report.docx"}, []string{"Docs"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -123,6 +131,9 @@ func TestOwnChanges(t *testing.T) {
 					t.Errorf("Lookup(%s) = %v, %v", e.Name, got, err)
 				}
 			}
+			if _, err := c.ReadDir(ctx, 2); err != nil {
+				t.Fatal(err)
+			}
 			if n := v.callCount(); n != calls {
 				t.Errorf("%d more calls, want none: the change should update the cache", n-calls)
 			}
@@ -140,5 +151,52 @@ func TestUpdatedSize(t *testing.T) {
 	c.Updated(vfs.Entry{ID: 3, Parent: 1, Name: "Report.docx", Size: 7})
 	if e, err := c.GetInfo(ctx, 3); err != nil || e.Size != 7 {
 		t.Errorf("GetInfo = %v, %v", e, err)
+	}
+}
+
+func TestStale(t *testing.T) {
+	tests := []struct {
+		name  string
+		stale func(c *Cache)
+		// calls is how many calls looking up notes.txt and Report.docx
+		// take after, and seesNew whether a name added to Docs since is
+		// found.
+		calls   int
+		seesNew bool
+	}{
+		{"an entry", func(c *Cache) { c.Stale(4) }, 1, true},
+		{"a folder by its path", func(c *Cache) { c.StaleFolder([]string{"docs"}) }, 1, true},
+		{"the root", func(c *Cache) { c.StaleFolder(nil) }, 1, false},
+		{"a folder not known", func(c *Cache) { c.StaleFolder([]string{"Nope", "x"}) }, 0, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := newFakeVolume()
+			c := New(v)
+			ctx := context.Background()
+			if _, err := c.Lookup(ctx, 2, "notes.txt"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.Lookup(ctx, 1, "Report.docx"); err != nil {
+				t.Fatal(err)
+			}
+			// What's there now, which only a call finds.
+			v.set(2, &flarefsv1.Entry{Id: 4, Parent: 2, Name: "notes.txt", Kind: flarefsv1.Kind_KIND_FILE, Size: 9},
+				&flarefsv1.Entry{Id: 5, Parent: 2, Name: "~$notes.txt", Kind: flarefsv1.Kind_KIND_FILE})
+			calls := v.callCount()
+			tt.stale(c)
+			if _, err := c.Lookup(ctx, 2, "notes.txt"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.Lookup(ctx, 1, "Report.docx"); err != nil {
+				t.Fatal(err)
+			}
+			if n := v.callCount() - calls; n != tt.calls {
+				t.Errorf("%d calls, want %d", n, tt.calls)
+			}
+			if _, err := c.Lookup(ctx, 2, "~$notes.txt"); tt.seesNew != (err == nil) {
+				t.Errorf("Lookup of the name added since = %v, want it found: %t", err, tt.seesNew)
+			}
+		})
 	}
 }

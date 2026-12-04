@@ -52,6 +52,10 @@ func TestOf(t *testing.T) {
 		{"not in the cache", fmt.Errorf("x: %w", fs.ErrNotExist), Status{syscall.ENOENT, StatusObjectNameNotFound}},
 		{"opening a folder", fmt.Errorf("x: %w", vfs.ErrIsFolder), Status{syscall.EISDIR, StatusFileIsADirectory}},
 		{"writing a file open for reading", fmt.Errorf("x: %w", vfs.ErrNotWritable), Status{syscall.EBADF, StatusAccessDenied}},
+		{"opening a file as a folder", fmt.Errorf("x: %w", vfs.ErrNotFolder), Status{syscall.ENOTDIR, StatusNotADirectory}},
+		{"a folder on the path not in the cache", fmt.Errorf("x: %w: %w", vfs.ErrPathNotFound, fs.ErrNotExist),
+			Status{syscall.ENOENT, StatusObjectPathNotFound}},
+		{"opening a file Delete pending", fmt.Errorf("x: %w", vfs.ErrDeletePending), Status{syscall.ENOENT, StatusDeletePending}},
 		{"anything else", errors.New("disk full"), Status{syscall.EIO, StatusUnexpectedIOError}},
 	}
 	for _, tt := range tests {

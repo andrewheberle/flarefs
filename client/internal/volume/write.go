@@ -17,39 +17,61 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/work"
 )
 
-// handle is a file opened for writing. Its writes go to the file's Working
-// copy, shared with every other handle on the file, and Flush commits it.
+// handle is an open file or folder: every open for writing, and every
+// classic open. A file's writes go to its Working copy, shared with every
+// other handle on the file, and Flush commits it.
 type handle struct {
 	fs *FS
 	id uint64
-	// access is what the open asked for, to register the Handle again with
-	// after a reconnect.
-	access *flarefsv1.Access
+	// reopen is the Open that registers the Handle again after a
+	// reconnect, without its path: the open's access and Share mode,
+	// opening only what's there.
+	reopen   *flarefsv1.Open
+	folder   bool
+	writable bool
 	// gen is the file's Generation when it was opened: the base for a
 	// Working copy that starts empty.
 	gen     uint64
 	created bool
-	copy    *work.Copy
+	copy    *work.Copy // nil for a folder
 
 	mu      sync.Mutex
 	content *data.File // the server's content, read before any write
 	closed  bool
+	// cleaned is set once Cleanup has released the Handle.
+	cleaned bool
 	reg     registration
 }
 
-// newHandle returns the open file for a Handle on e, opened with access.
-func (f *FS) newHandle(e vfs.Entry, h uint64, created bool, access *flarefsv1.Access) *handle {
+// newHandle returns the open file or folder for a Handle h on e, made by
+// the Open o. A file that's empty starts its Working copy empty, without
+// fetching the content.
+func (f *FS) newHandle(e vfs.Entry, h uint64, empty bool, o *flarefsv1.Open) *handle {
+	want := flarefsv1.Want_WANT_FILE
+	if e.Folder {
+		want = flarefsv1.Want_WANT_FOLDER
+	}
 	fh := &handle{
-		fs: f, id: e.ID, access: access, gen: e.Generation, created: created, copy: f.work.Acquire(e.ID),
+		fs: f, id: e.ID, folder: e.Folder, writable: o.GetAccess().GetWrite(), gen: e.Generation, created: empty,
+		reopen: &flarefsv1.Open{
+			Disposition: flarefsv1.Disposition_DISPOSITION_OPEN, Want: want,
+			Access: o.GetAccess(), Share: o.GetShare(), Posix: o.GetPosix(),
+		},
 		reg: registration{handle: h},
 	}
-	f.addWriter(fh)
+	if !e.Folder {
+		fh.copy = f.work.Acquire(e.ID)
+	}
+	f.addHandle(fh)
 	return fh
 }
 
 // ReadAt implements vfs.File: the Working copy if there's one, and the
 // server's content otherwise.
 func (h *handle) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
+	if h.folder {
+		return 0, vfs.ErrIsFolder
+	}
 	if h.copy.HasContent() {
 		n, err := h.copy.ReadAt(p, off)
 		if !errors.Is(err, work.ErrNoContent) {
@@ -91,6 +113,9 @@ func (h *handle) serverContent(ctx context.Context) (*data.File, error) {
 
 // WriteAt implements vfs.File.
 func (h *handle) WriteAt(ctx context.Context, p []byte, off int64) (int, error) {
+	if err := h.canWrite(); err != nil {
+		return 0, err
+	}
 	if err := h.fill(ctx, false); err != nil {
 		return 0, err
 	}
@@ -100,10 +125,23 @@ func (h *handle) WriteAt(ctx context.Context, p []byte, off int64) (int, error) 
 // Truncate implements vfs.File. Truncating to zero starts the Working copy
 // empty, without fetching the content it replaces.
 func (h *handle) Truncate(ctx context.Context, size int64) error {
+	if err := h.canWrite(); err != nil {
+		return err
+	}
 	if err := h.fill(ctx, size == 0); err != nil {
 		return err
 	}
 	return h.copy.Truncate(size)
+}
+
+func (h *handle) canWrite() error {
+	switch {
+	case h.folder:
+		return vfs.ErrIsFolder
+	case !h.writable:
+		return vfs.ErrNotWritable
+	}
+	return nil
 }
 
 // fill gives the Working copy content if it has none yet: the server's
@@ -146,9 +184,10 @@ func (h *handle) fill(ctx context.Context, empty bool) error {
 
 // Flush implements vfs.File: it commits the Working copy if it's dirty
 // (ADR 0009). After a reconnect it waits for the Handle to be registered
-// again; if that failed, the changes go to a Conflicted copy.
+// again; if that failed, the changes go to a Conflicted copy. An open
+// that can't write commits nothing, even if another has written.
 func (h *handle) Flush(ctx context.Context) error {
-	if !h.copy.State().Dirty {
+	if !h.writable || h.folder || !h.copy.State().Dirty {
 		return nil
 	}
 	var err error
@@ -183,7 +222,7 @@ func (h *handle) Flush(ctx context.Context) error {
 }
 
 // Close implements vfs.File: it lets go of the Working copy and releases
-// the Handle.
+// the Handle, unless Cleanup has.
 func (h *handle) Close() error {
 	h.mu.Lock()
 	closed := h.closed
@@ -193,8 +232,10 @@ func (h *handle) Close() error {
 	if closed {
 		return nil
 	}
-	h.fs.dropWriter(h)
-	h.fs.work.Release(h.copy)
+	h.fs.dropHandle(h)
+	if h.copy != nil {
+		h.fs.work.Release(h.copy)
+	}
 	// A Handle being registered again is released by the round that
 	// registers it; a lost one, or one not yet registered, isn't held.
 	if reg.state != registered || reg.handle == 0 {
@@ -383,6 +424,7 @@ func (f *FS) saveBeside(ctx context.Context, st work.State, naming func(name, ma
 		Disposition: flarefsv1.Disposition_DISPOSITION_CREATE,
 		Want:        flarefsv1.Want_WANT_FILE,
 		Access:      &flarefsv1.Access{Write: true},
+		Posix:       true,
 	})
 	if c := code(err); len(folder) > 0 && (c == flarefsv1.Code_CODE_PATH_NOT_FOUND || c == flarefsv1.Code_CODE_NOT_FOUND) {
 		where = []string{cname}
@@ -391,6 +433,7 @@ func (f *FS) saveBeside(ctx context.Context, st work.State, naming func(name, ma
 			Disposition: flarefsv1.Disposition_DISPOSITION_CREATE,
 			Want:        flarefsv1.Want_WANT_FILE,
 			Access:      &flarefsv1.Access{Write: true},
+			Posix:       true,
 		})
 	}
 	if err != nil {

@@ -18,19 +18,20 @@ func (f *FS) OpenWrite(ctx context.Context, id uint64, read bool) (vfs.File, err
 	if err != nil {
 		return nil, err
 	}
-	access := &flarefsv1.Access{Read: read, Write: true}
-	r, err := f.open(ctx, &flarefsv1.Open{
+	o := &flarefsv1.Open{
 		Path:        path,
 		Disposition: flarefsv1.Disposition_DISPOSITION_OPEN,
 		Want:        flarefsv1.Want_WANT_FILE,
-		Access:      access,
-	})
+		Access:      &flarefsv1.Access{Read: read, Write: true},
+		Posix:       true,
+	}
+	r, err := f.open(ctx, o)
 	if err != nil {
 		return nil, fmt.Errorf("opening %d for writing: %w", id, err)
 	}
 	e := meta.EntryOf(r.GetEntry())
 	f.Updated(e)
-	h := f.newHandle(e, r.GetHandle(), false, access)
+	h := f.newHandle(e, r.GetHandle(), false, o)
 	if e.ID != id {
 		_ = h.Close()
 		return nil, fmt.Errorf("opening %d for writing: another file has its name: %w", id, fs.ErrNotExist)
@@ -44,24 +45,25 @@ func (f *FS) Create(ctx context.Context, parent uint64, name string, opts vfs.Cr
 	if err != nil {
 		return vfs.Entry{}, nil, err
 	}
-	access := &flarefsv1.Access{Read: opts.Read, Write: true}
 	disposition := flarefsv1.Disposition_DISPOSITION_OPEN_IF
 	if opts.Exclusive {
 		disposition = flarefsv1.Disposition_DISPOSITION_CREATE
 	}
-	r, err := f.open(ctx, &flarefsv1.Open{
+	o := &flarefsv1.Open{
 		Path:        path,
 		Disposition: disposition,
 		Want:        flarefsv1.Want_WANT_FILE,
 		Attributes:  opts.Attributes,
-		Access:      access,
-	})
+		Access:      &flarefsv1.Access{Read: opts.Read, Write: true},
+		Posix:       true,
+	}
+	r, err := f.open(ctx, o)
 	if err != nil {
 		return vfs.Entry{}, nil, fmt.Errorf("creating %q: %w", name, err)
 	}
 	e := meta.EntryOf(r.GetEntry())
 	f.Created(e)
-	return e, f.newHandle(e, r.GetHandle(), r.GetCreated(), access), nil
+	return e, f.newHandle(e, r.GetHandle(), r.GetCreated(), o), nil
 }
 
 // Mkdir implements vfs.FileSystem.
@@ -75,6 +77,7 @@ func (f *FS) Mkdir(ctx context.Context, parent uint64, name string) (vfs.Entry, 
 		Disposition: flarefsv1.Disposition_DISPOSITION_CREATE,
 		Want:        flarefsv1.Want_WANT_FOLDER,
 		Access:      &flarefsv1.Access{},
+		Posix:       true,
 	})
 	if err != nil {
 		return vfs.Entry{}, fmt.Errorf("creating folder %q: %w", name, err)
@@ -142,10 +145,9 @@ func (f *FS) SetInfo(ctx context.Context, id uint64, info vfs.Info) (vfs.Entry, 
 	return e, nil
 }
 
-// open makes a POSIX Open call. Linux has no Share modes: its opens share
-// read, write and delete (ADR 0007).
+// open makes an Open call. A POSIX open, from Linux, has no Share mode: it
+// shares read, write and delete (ADR 0007).
 func (f *FS) open(ctx context.Context, o *flarefsv1.Open) (*flarefsv1.OpenResult, error) {
-	o.Posix = true
 	reply, err := f.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Open{Open: o}})
 	if err != nil {
 		return nil, err
