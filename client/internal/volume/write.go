@@ -151,12 +151,25 @@ func (h *handle) Flush(ctx context.Context) error {
 	if !h.copy.State().Dirty {
 		return nil
 	}
-	id, err := h.registered(ctx)
-	lost := errors.Is(err, errLost)
-	if err != nil && !lost {
-		return err
+	var err error
+	for prev := uint64(0); ; {
+		id, rerr := h.registered(ctx)
+		lost := errors.Is(rerr, errLost)
+		if rerr != nil && !lost {
+			return rerr
+		}
+		err = h.fs.commit(ctx, h.copy, h.id, id, lost)
+		// A reconnect during the Commit, after it took the Handle's ID,
+		// registered the Handle again under a new one, or lost it: commit
+		// again through that.
+		if code(err) != flarefsv1.Code_CODE_NO_HANDLE || id == prev {
+			break
+		}
+		prev = id
+		if again, rerr := h.registered(ctx); rerr == nil && again == id {
+			break
+		}
 	}
-	err = h.fs.commit(ctx, h.copy, h.id, id, lost)
 	if errors.Is(err, errConflicted) {
 		// The changes are saved, in the Conflicted copy. Reads now see the
 		// file as the other Session left it.
