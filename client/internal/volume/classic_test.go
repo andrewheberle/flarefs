@@ -1,6 +1,7 @@
 package volume
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"slices"
@@ -272,7 +273,11 @@ func TestReadOnlyHandle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = w.Close() }()
+	// Committed at the end, so Windows can remove the Working copy.
+	t.Cleanup(func() {
+		_ = w.Flush(context.Background())
+		_ = w.Close()
+	})
 	mustWrite(t, w, "mine", 0)
 
 	_, r := mustOpen(t, fsys, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: readOnly, Share: vfs.ShareAll})

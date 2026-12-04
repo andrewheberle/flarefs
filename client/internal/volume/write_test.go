@@ -5,9 +5,9 @@ import (
 	"crypto/sha256"
 	"errors"
 	"io"
+	"maps"
 	"math/rand/v2"
 	"os"
-	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -31,8 +31,8 @@ type server struct {
 	handles map[uint64]uint64 // Handle -> file ID
 	// deleters are the Handles with delete access.
 	deleters map[uint64]bool
-	nextID  uint64
-	nextH   uint64
+	nextID   uint64
+	nextH    uint64
 	// hideMissing has the next MissingChunks report nothing missing.
 	hideMissing bool
 	commits     int
@@ -64,8 +64,8 @@ type sfile struct {
 
 func newServer() *server {
 	s := &server{
-		files:   map[uint64]*sfile{1: {folder: true}},
-		chunks:  map[[32]byte][]byte{},
+		files:    map[uint64]*sfile{1: {folder: true}},
+		chunks:   map[[32]byte][]byte{},
 		handles:  map[uint64]uint64{},
 		deleters: map[uint64]bool{},
 		nextID:   10,
