@@ -11,6 +11,7 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/meta"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
+	"google.golang.org/protobuf/proto"
 )
 
 var _ vfs.Classic = (*FS)(nil)
@@ -178,6 +179,59 @@ func (h *handle) Rename(ctx context.Context, to []string, replace bool) (vfs.Ent
 	if h.copy != nil && h.copy.HasContent() {
 		// For a Recovered copy, if it comes to that.
 		_ = h.copy.SetPath(to)
+	}
+	return h.fs.overlay(e), nil
+}
+
+// Overwrite implements vfs.Handle. It opens the file again, overwriting
+// it, with the open's own access and Share mode, and releases the first
+// Handle for the second.
+func (h *handle) Overwrite(ctx context.Context, supersede bool, attributes uint32) (vfs.Entry, error) {
+	if h.folder {
+		return vfs.Entry{}, vfs.ErrIsFolder
+	}
+	first, err := h.through(ctx)
+	if err != nil {
+		return vfs.Entry{}, err
+	}
+	path, err := h.fs.Path(ctx, h.id)
+	if err != nil {
+		return vfs.Entry{}, err
+	}
+	o := proto.CloneOf(h.reopen)
+	o.Path, o.Attributes = path, attributes
+	o.Disposition = flarefsv1.Disposition_DISPOSITION_OVERWRITE
+	if supersede {
+		o.Disposition = flarefsv1.Disposition_DISPOSITION_SUPERSEDE
+	}
+	r, err := h.fs.open(ctx, o)
+	if err != nil {
+		return vfs.Entry{}, fmt.Errorf("overwriting %q: %w", strings.Join(path, `\`), err)
+	}
+	e := meta.EntryOf(r.GetEntry())
+	if e.ID != h.id {
+		h.fs.releaseQuietly(ctx, r.GetHandle())
+		return vfs.Entry{}, fmt.Errorf("overwriting %q: another file has its name: %w", strings.Join(path, `\`), fs.ErrNotExist)
+	}
+	h.fs.Updated(e)
+	h.fs.extents.Apply([]*flarefsv1.Change{{Id: e.ID, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
+	if h.copy.HasContent() {
+		h.copy.Discard()
+	}
+
+	h.mu.Lock()
+	swapped := h.reg.state == registered && h.reg.handle == first
+	if swapped {
+		h.reg.handle = r.GetHandle()
+	}
+	h.gen, h.created, h.content = e.Generation, true, nil
+	h.mu.Unlock()
+	if swapped {
+		h.fs.releaseQuietly(ctx, first)
+	} else {
+		// A reconnect is registering the Handle again meanwhile, and
+		// registers its own.
+		h.fs.releaseQuietly(ctx, r.GetHandle())
 	}
 	return h.fs.overlay(e), nil
 }

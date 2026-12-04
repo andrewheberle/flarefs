@@ -523,3 +523,59 @@ func TestReconnectRegistersClassicHandlesAgain(t *testing.T) {
 		}
 	}
 }
+
+func TestHandleOverwrite(t *testing.T) {
+	const hidden = 0x2
+	tests := []struct {
+		name      string
+		supersede bool
+		want      flarefsv1.Disposition
+	}{
+		{"overwrite", false, flarefsv1.Disposition_DISPOSITION_OVERWRITE},
+		{"supersede", true, flarefsv1.Disposition_DISPOSITION_SUPERSEDE},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newServer()
+			fsys := newWriteFS(t, s, t.TempDir())
+			ctx := t.Context()
+			_, h := mustOpen(t, fsys, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen,
+				Access: vfs.Access{Read: true, Write: true}, Share: shareRead})
+			if got := readAll(t, h); got != "original" {
+				t.Fatalf("read %q before", got)
+			}
+			_, before := s.stats()
+			e, err := h.Overwrite(ctx, tt.supersede, hidden)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if e.Size != 0 || e.Generation != 2 || e.Attributes != hidden {
+				t.Errorf("entry %+v: want it overwritten, with the new attributes", e)
+			}
+			_, opens := s.stats()
+			if opens = opens[len(before):]; len(opens) != 1 {
+				t.Fatalf("%d Opens, want 1", len(opens))
+			}
+			if o := opens[0]; o.GetDisposition() != tt.want || o.GetAttributes() != hidden || o.GetPosix() ||
+				!sameAccess(o.GetShare(), shareRead) || !slices.Equal(o.GetPath(), aPath) {
+				t.Errorf("Open = %v: want the open's own, overwriting", o)
+			}
+			if _, _, handles := s.counts(); handles != 1 {
+				t.Errorf("%d Handles: want the first released for the second", handles)
+			}
+			if got := readAll(t, h); got != "" {
+				t.Errorf("reads %q after: want it empty", got)
+			}
+			mustWrite(t, h, "new", 0)
+			if err := h.Cleanup(ctx, false); err != nil {
+				t.Fatal(err)
+			}
+			if got, gen := s.content(3); got != "new" || gen != 3 {
+				t.Errorf("server has %q at generation %d", got, gen)
+			}
+			if _, _, handles := s.counts(); handles != 0 {
+				t.Errorf("%d Handles left after Cleanup", handles)
+			}
+		})
+	}
+}

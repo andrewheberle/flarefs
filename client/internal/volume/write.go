@@ -29,13 +29,13 @@ type handle struct {
 	reopen   *flarefsv1.Open
 	folder   bool
 	writable bool
-	// gen is the file's Generation when it was opened: the base for a
-	// Working copy that starts empty.
+	copy     *work.Copy // nil for a folder
+
+	mu sync.Mutex
+	// gen is the file's Generation when it was opened, or overwritten: the
+	// base for a Working copy that starts empty.
 	gen     uint64
 	created bool
-	copy    *work.Copy // nil for a folder
-
-	mu      sync.Mutex
 	content *data.File // the server's content, read before any write
 	closed  bool
 	// cleaned is set once Cleanup has released the Handle.
@@ -89,12 +89,12 @@ func (h *handle) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 // first time. A file just created is empty, so it needs no call.
 func (h *handle) serverContent(ctx context.Context) (*data.File, error) {
 	h.mu.Lock()
-	content, created := h.content, h.created
+	content, created, gen := h.content, h.created, h.gen
 	h.mu.Unlock()
 	if content != nil {
 		return content, nil
 	}
-	c := data.Content{Generation: h.gen}
+	c := data.Content{Generation: gen}
 	if !created {
 		var err error
 		if c, err = h.fs.extents.Get(ctx, h.id); err != nil {
@@ -151,9 +151,9 @@ func (h *handle) fill(ctx context.Context, empty bool) error {
 		return nil
 	}
 	h.mu.Lock()
-	created := h.created
+	created, gen := h.created, h.gen
 	h.mu.Unlock()
-	st := work.State{Generation: h.gen}
+	st := work.State{Generation: gen}
 	if path, err := h.fs.Path(ctx, h.id); err == nil {
 		st.Path = path
 	}

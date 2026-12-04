@@ -1,0 +1,546 @@
+// Package winfsp mounts a vfs.Classic on Windows with WinFsp's native API,
+// through go-winfsp without cgo (ADR 0005). It's thin: it translates
+// WinFsp's callbacks into vfs calls and back, and holds no state beyond
+// open files and folder listings. The translation is platform-neutral, so
+// it's tested everywhere; only the binding to WinFsp is Windows-only.
+package winfsp
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/andrewheberle/flarefs/client/internal/fserr"
+	"github.com/andrewheberle/flarefs/client/internal/vfs"
+)
+
+// Windows values the adapter reads and returns, from the Windows SDK and
+// WinFsp's headers.
+const (
+	// CreateOptions' low 24 bits.
+	fileDirectoryFile    = 0x00000001
+	fileNonDirectoryFile = 0x00000040
+
+	// Dispositions, in CreateOptions' high 8 bits.
+	fileSupersede   = 0
+	fileOverwrite   = 4
+	fileOverwriteIf = 5
+
+	// Access rights.
+	fileReadData   = 0x0001
+	fileWriteData  = 0x0002
+	fileAppendData = 0x0004
+	fileExecute    = 0x0020
+	accessDelete   = 0x00010000
+
+	// Share modes.
+	fileShareRead   = 0x1
+	fileShareWrite  = 0x2
+	fileShareDelete = 0x4
+
+	// Attributes.
+	attributeDirectory = 0x10
+	attributeNormal    = 0x80
+
+	// FspCleanupDelete: the last close of a file marked for deletion.
+	cleanupDelete = 0x01
+
+	// NTSTATUS values not in fserr.
+	statusEndOfFile = 0xC0000011
+
+	// filetimeEpoch is 1970-01-01 as a FILETIME: 100 ns intervals since
+	// 1601.
+	filetimeEpoch = 116444736000000000
+)
+
+// errNoFile is a callback for a file context the adapter doesn't hold.
+var errNoFile = errors.New("no such open file")
+
+// Info is what WinFsp's FSP_FSCTL_FILE_INFO carries. Times are FILETIMEs.
+type Info struct {
+	Attributes     uint32
+	AllocationSize uint64
+	FileSize       uint64
+	CreationTime   uint64
+	LastAccessTime uint64
+	LastWriteTime  uint64
+	ChangeTime     uint64
+	IndexNumber    uint64
+}
+
+// DirEntry is one name in a folder listing.
+type DirEntry struct {
+	Name string
+	Info Info
+}
+
+// FS translates WinFsp's callbacks into calls on a vfs.Classic. Its methods
+// take what WinFsp gives a callback, and return errors that Status turns
+// into the NTSTATUS to answer with.
+type FS struct {
+	ctx  context.Context
+	fsys vfs.Classic
+	log  *slog.Logger
+
+	mu    sync.Mutex
+	files map[uintptr]*file
+	next  uintptr
+}
+
+// file is an open file or folder: WinFsp's file context.
+type file struct {
+	id     uint64
+	folder bool
+	h      vfs.Handle
+
+	mu sync.Mutex
+	// written is a time the application set, which a commit at Cleanup
+	// would otherwise replace.
+	written *time.Time
+	// unsaved is set when the commit at Cleanup failed, so Close tries
+	// again.
+	unsaved bool
+}
+
+// NewFS returns the translation onto fsys. Calls are made with ctx, which
+// ends at unmount.
+func NewFS(ctx context.Context, fsys vfs.Classic, logger *slog.Logger) *FS {
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	return &FS{ctx: ctx, fsys: fsys, log: logger, files: map[uintptr]*file{}}
+}
+
+// Status returns the NTSTATUS for an error from one of FS's methods. A
+// read at the end of a file gives STATUS_END_OF_FILE.
+func Status(err error) uint32 {
+	switch {
+	case err == nil:
+		return fserr.StatusSuccess
+	case errors.Is(err, io.EOF):
+		return statusEndOfFile
+	case errors.Is(err, errNoFile):
+		return fserr.StatusInvalidHandle
+	}
+	return fserr.Of(err).NTStatus
+}
+
+// SecurityByName returns the attributes of the file or folder at name.
+// WinFsp asks it before every open, so it's answered from the metadata
+// cache when it can be (ADR 0010).
+func (f *FS) SecurityByName(name string) (uint32, error) {
+	e, err := f.fsys.Resolve(f.ctx, split(name))
+	if err != nil {
+		return 0, err
+	}
+	return infoOf(e).Attributes, nil
+}
+
+// Open opens an existing file or folder, with the access WinFsp granted
+// and the Share mode the request asked for, and returns the file context.
+// An overwrite or supersede asks for write or delete access, as the
+// server counts them, and waits for Overwrite to empty the file: WinFsp
+// sends that only once its kernel has checked this machine's own opens.
+func (f *FS) Open(name string, createOptions, grantedAccess, shareAccess uint32) (uintptr, Info, error) {
+	req := vfs.OpenRequest{
+		Path:        split(name),
+		Disposition: vfs.DispositionOpen,
+		Want:        wantOf(createOptions),
+		Access:      accessOf(grantedAccess),
+		Share:       shareOf(shareAccess),
+	}
+	switch createOptions >> 24 {
+	case fileOverwrite, fileOverwriteIf:
+		req.Access.Write = true
+	case fileSupersede:
+		req.Access.Delete = true
+	}
+	return f.open(req)
+}
+
+// Create creates a file or folder that doesn't exist, and returns the file
+// context.
+func (f *FS) Create(name string, createOptions, grantedAccess, attributes, shareAccess uint32) (uintptr, Info, error) {
+	want := vfs.WantFile
+	if createOptions&fileDirectoryFile != 0 {
+		want = vfs.WantFolder
+	}
+	return f.open(vfs.OpenRequest{
+		Path:        split(name),
+		Disposition: vfs.DispositionCreate,
+		Want:        want,
+		Access:      accessOf(grantedAccess),
+		Share:       shareOf(shareAccess),
+		Attributes:  attributes &^ (attributeDirectory | attributeNormal),
+	})
+}
+
+func (f *FS) open(req vfs.OpenRequest) (uintptr, Info, error) {
+	e, h, err := f.fsys.Open(f.ctx, req)
+	if err != nil {
+		return 0, Info{}, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.next++
+	f.files[f.next] = &file{id: e.ID, folder: e.Folder, h: h}
+	return f.next, infoOf(e), nil
+}
+
+// file returns the open file for a file context.
+func (f *FS) file(fc uintptr) (*file, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	fl := f.files[fc]
+	if fl == nil {
+		return nil, errNoFile
+	}
+	return fl, nil
+}
+
+// Overwrite empties a file opened to overwrite or supersede it. A
+// supersede replaces its attributes; an overwrite adds to them.
+func (f *FS) Overwrite(fc uintptr, attributes uint32, replace bool) (Info, error) {
+	fl, err := f.file(fc)
+	if err != nil {
+		return Info{}, err
+	}
+	attributes &^= attributeDirectory | attributeNormal
+	if !replace {
+		e, err := f.fsys.GetInfo(f.ctx, fl.id)
+		if err != nil {
+			return Info{}, err
+		}
+		attributes |= e.Attributes
+	}
+	e, err := fl.h.Overwrite(f.ctx, replace, attributes)
+	if err != nil {
+		return Info{}, err
+	}
+	return infoOf(e), nil
+}
+
+// Cleanup is the application's last close of a file context. It commits
+// what was written, and releases the Handle; with FspCleanupDelete in
+// flags, it deletes the file or folder instead. WinFsp can't be told if it
+// fails, so a failure is logged, and Close tries the commit again.
+func (f *FS) Cleanup(fc uintptr, name string, flags uint32) {
+	fl, err := f.file(fc)
+	if err != nil {
+		return
+	}
+	del := flags&cleanupDelete != 0
+	err = fl.h.Cleanup(f.ctx, del)
+	fl.mu.Lock()
+	fl.unsaved = err != nil && !del
+	written := fl.written
+	fl.mu.Unlock()
+	if err != nil {
+		f.log.Warn("closing a file", slog.String("file", name), slog.Bool("delete", del), slog.Any("err", err))
+		return
+	}
+	if written != nil && !del {
+		// The commit set the time to now; the application's stands.
+		if _, err := f.fsys.SetInfo(f.ctx, fl.id, vfs.Info{Written: written}); err != nil {
+			f.log.Warn("setting a file's last write time again after saving it", slog.String("file", name), slog.Any("err", err))
+		}
+	}
+}
+
+// Close lets go of a file context. A commit that failed at Cleanup is tried
+// once more; if it fails again, the changes stay in the Working copy, for
+// the next save or the next start.
+func (f *FS) Close(fc uintptr) {
+	f.mu.Lock()
+	fl := f.files[fc]
+	delete(f.files, fc)
+	f.mu.Unlock()
+	if fl == nil {
+		return
+	}
+	fl.mu.Lock()
+	unsaved := fl.unsaved
+	fl.mu.Unlock()
+	if unsaved {
+		if err := fl.h.Flush(f.ctx); err != nil {
+			f.log.Error("can't save a file's changes: they're kept on this machine, for its next save or the next start",
+				slog.Uint64("id", fl.id), slog.Any("err", err))
+		}
+	}
+	if err := fl.h.Close(); err != nil {
+		f.log.Debug("releasing a Handle", slog.Uint64("id", fl.id), slog.Any("err", err))
+	}
+}
+
+// Read reads at off. Reading at or past the end gives io.EOF.
+func (f *FS) Read(fc uintptr, buf []byte, off uint64) (int, error) {
+	fl, err := f.file(fc)
+	if err != nil {
+		return 0, err
+	}
+	n, err := fl.h.ReadAt(f.ctx, buf, int64(off))
+	if n > 0 && errors.Is(err, io.EOF) {
+		err = nil
+	}
+	return n, err
+}
+
+// Write writes at off, or at the end with toEnd set. A constrained write,
+// from paging I/O, doesn't extend the file.
+func (f *FS) Write(fc uintptr, buf []byte, off uint64, toEnd, constrained bool) (int, Info, error) {
+	fl, err := f.file(fc)
+	if err != nil {
+		return 0, Info{}, err
+	}
+	if toEnd || constrained {
+		e, err := f.fsys.GetInfo(f.ctx, fl.id)
+		if err != nil {
+			return 0, Info{}, err
+		}
+		if toEnd {
+			off = e.Size
+		}
+		if constrained {
+			if off >= e.Size {
+				return 0, infoOf(e), nil
+			}
+			buf = buf[:min(uint64(len(buf)), e.Size-off)]
+		}
+	}
+	n, err := fl.h.WriteAt(f.ctx, buf, int64(off))
+	if err != nil {
+		return n, Info{}, err
+	}
+	info, err := f.info(fl)
+	return n, info, err
+}
+
+// Flush commits what's been written to the file (ADR 0009). A flush of the
+// whole volume, file context 0, has nothing to do: each file commits at
+// its Cleanup.
+func (f *FS) Flush(fc uintptr) (Info, error) {
+	if fc == 0 {
+		return Info{}, nil
+	}
+	fl, err := f.file(fc)
+	if err != nil {
+		return Info{}, err
+	}
+	if err := fl.h.Flush(f.ctx); err != nil {
+		return Info{}, err
+	}
+	return f.info(fl)
+}
+
+// GetFileInfo returns the file's or folder's attributes, with the size of
+// what's been written to it on this machine.
+func (f *FS) GetFileInfo(fc uintptr) (Info, error) {
+	fl, err := f.file(fc)
+	if err != nil {
+		return Info{}, err
+	}
+	return f.info(fl)
+}
+
+func (f *FS) info(fl *file) (Info, error) {
+	e, err := f.fsys.GetInfo(f.ctx, fl.id)
+	if err != nil {
+		return Info{}, err
+	}
+	return infoOf(e), nil
+}
+
+// SetBasicInfo changes attributes and times: attributes if it isn't nil,
+// and each time that's set. WinFsp gives 0 for a time left as it is, and
+// -1 or -2 for stopping or resuming automatic updates, which FlareFS
+// doesn't make. A last write time set here is set again after the commit
+// at Cleanup.
+func (f *FS) SetBasicInfo(fc uintptr, attributes *uint32, created, written, changed uint64) (Info, error) {
+	fl, err := f.file(fc)
+	if err != nil {
+		return Info{}, err
+	}
+	var info vfs.Info
+	if attributes != nil {
+		a := *attributes &^ (attributeDirectory | attributeNormal)
+		info.Attributes = &a
+	}
+	if t, ok := timeOf(created); ok {
+		info.Created = &t
+	}
+	if t, ok := timeOf(written); ok {
+		info.Written = &t
+		fl.mu.Lock()
+		fl.written = &t
+		fl.mu.Unlock()
+	}
+	if t, ok := timeOf(changed); ok {
+		info.Changed = &t
+	}
+	if info != (vfs.Info{}) {
+		if _, err := f.fsys.SetInfo(f.ctx, fl.id, info); err != nil {
+			return Info{}, err
+		}
+	}
+	return f.info(fl)
+}
+
+// SetFileSize sets the file's size or, with allocation set, its allocation
+// size, which truncates a file that's longer and is otherwise ignored.
+func (f *FS) SetFileSize(fc uintptr, size uint64, allocation bool) (Info, error) {
+	fl, err := f.file(fc)
+	if err != nil {
+		return Info{}, err
+	}
+	if allocation {
+		e, err := f.fsys.GetInfo(f.ctx, fl.id)
+		if err != nil {
+			return Info{}, err
+		}
+		if size >= e.Size {
+			return infoOf(e), nil
+		}
+	}
+	if err := fl.h.Truncate(f.ctx, int64(size)); err != nil {
+		return Info{}, err
+	}
+	return f.info(fl)
+}
+
+// SetDelete marks the file or folder Delete pending, or unmarks it (a
+// classic delete, ADR 0007). It's removed once no Session has it open.
+func (f *FS) SetDelete(fc uintptr, del bool) error {
+	fl, err := f.file(fc)
+	if err != nil {
+		return err
+	}
+	_, err = fl.h.SetDelete(f.ctx, del)
+	return err
+}
+
+// Rename moves the file or folder to target, replacing a file there if
+// replace is set (a classic rename, ADR 0007).
+func (f *FS) Rename(fc uintptr, target string, replace bool) error {
+	fl, err := f.file(fc)
+	if err != nil {
+		return err
+	}
+	_, err = fl.h.Rename(f.ctx, split(target), replace)
+	return err
+}
+
+// ReadDir lists a folder, with "." and ".." first in any but the root.
+func (f *FS) ReadDir(fc uintptr) ([]DirEntry, error) {
+	fl, err := f.file(fc)
+	if err != nil {
+		return nil, err
+	}
+	if !fl.folder {
+		return nil, fmt.Errorf("listing %d: %w", fl.id, vfs.ErrNotFolder)
+	}
+	entries, err := f.fsys.ReadDir(f.ctx, fl.id)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]DirEntry, 0, len(entries)+2)
+	if fl.id != vfs.RootID {
+		self, err := f.fsys.GetInfo(f.ctx, fl.id)
+		if err != nil {
+			return nil, err
+		}
+		parent, err := f.fsys.GetInfo(f.ctx, self.Parent)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, DirEntry{".", infoOf(self)}, DirEntry{"..", infoOf(parent)})
+	}
+	for _, e := range entries {
+		out = append(out, DirEntry{e.Name, infoOf(e)})
+	}
+	return out, nil
+}
+
+// split turns WinFsp's `\Docs\a.txt` into the names from the root down.
+func split(name string) []string {
+	name = strings.Trim(name, `\`)
+	if name == "" {
+		return nil
+	}
+	return strings.Split(name, `\`)
+}
+
+// accessOf is the part of an access mask that Share modes check.
+func accessOf(mask uint32) vfs.Access {
+	return vfs.Access{
+		Read:   mask&(fileReadData|fileExecute) != 0,
+		Write:  mask&(fileWriteData|fileAppendData) != 0,
+		Delete: mask&accessDelete != 0,
+	}
+}
+
+func shareOf(share uint32) vfs.Access {
+	return vfs.Access{
+		Read:   share&fileShareRead != 0,
+		Write:  share&fileShareWrite != 0,
+		Delete: share&fileShareDelete != 0,
+	}
+}
+
+func wantOf(createOptions uint32) vfs.Want {
+	switch {
+	case createOptions&fileDirectoryFile != 0:
+		return vfs.WantFolder
+	case createOptions&fileNonDirectoryFile != 0:
+		return vfs.WantFile
+	}
+	return vfs.WantAny
+}
+
+// infoOf describes an entry as WinFsp wants it. A file with no attributes
+// is FILE_ATTRIBUTE_NORMAL, as on NTFS, and the ID is the index number.
+func infoOf(e vfs.Entry) Info {
+	attrs := e.Attributes
+	switch {
+	case e.Folder:
+		attrs |= attributeDirectory
+	case attrs == 0:
+		attrs = attributeNormal
+	}
+	size := e.Size
+	if e.Folder {
+		size = 0
+	}
+	written := filetime(e.Written)
+	return Info{
+		Attributes:     attrs,
+		AllocationSize: (size + 4095) &^ 4095,
+		FileSize:       size,
+		CreationTime:   filetime(e.Created),
+		LastAccessTime: written,
+		LastWriteTime:  written,
+		ChangeTime:     filetime(e.Changed),
+		IndexNumber:    e.ID,
+	}
+}
+
+// filetime converts a time to a FILETIME; the zero time is 0.
+func filetime(t time.Time) uint64 {
+	if t.IsZero() {
+		return 0
+	}
+	return uint64(t.UnixNano()/100 + filetimeEpoch)
+}
+
+// timeOf converts a FILETIME from SetBasicInfo. 0 leaves the time as it
+// is, and -1 and -2 stop and resume automatic updates.
+func timeOf(ft uint64) (time.Time, bool) {
+	if ft == 0 || ft == ^uint64(0) || ft == ^uint64(1) {
+		return time.Time{}, false
+	}
+	return time.Unix(0, (int64(ft)-filetimeEpoch)*100), true
+}
