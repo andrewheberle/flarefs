@@ -241,7 +241,11 @@ func (h *handle) Close() error {
 	if reg.state != registered || reg.handle == 0 {
 		return nil
 	}
-	return h.fs.release(context.Background(), reg.handle)
+	err := h.fs.release(context.Background(), reg.handle)
+	// Another Session may have marked the file, so this release removed
+	// it; the server says nothing to this Session when it does.
+	h.fs.StaleIfDeletePending(h.id)
+	return err
 }
 
 // release releases a Handle.
