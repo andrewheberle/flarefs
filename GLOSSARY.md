@@ -24,6 +24,10 @@ _Avoid_: Cache, buffer
 Making a file's changed content part of the **Volume**, so other **Sessions** see it the next time they open it.
 _Avoid_: Upload, sync, save (a user's save may or may not lead to a **Commit**)
 
+**Pending commit**:
+A saved state of a file's **Working copy**, waiting on its **Session**'s machine to be committed: an application has closed or flushed the file, but other **Sessions** don't see the change yet.
+_Avoid_: Queued upload, unsynced, dirty (a dirty **Working copy** holds changes no application has saved)
+
 **Generation**:
 One committed state of a file's content. Each **Commit** creates the file's next **Generation**.
 _Avoid_: Revision, version number

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"io"
+	"io/fs"
 	"sync"
 	"testing"
 
@@ -160,5 +161,79 @@ func TestOpenReadFolder(t *testing.T) {
 	}
 	if _, err := fsys.OpenRead(t.Context(), 2); !errors.Is(err, vfs.ErrIsFolder) {
 		t.Errorf("err = %v, want ErrIsFolder", err)
+	}
+}
+
+// TestOpenReadDeletePending checks that a read, which makes no call, still
+// refuses a file another Session has marked Delete pending, as the server
+// refuses every other open of it (ADR 0007).
+func TestOpenReadDeletePending(t *testing.T) {
+	tests := []struct {
+		name    string
+		pending bool
+		wantErr error
+	}{
+		{"not pending", false, nil},
+		{"Delete pending", true, vfs.ErrDeletePending},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newServer()
+			s.files[3].deletePending = tt.pending
+			fsys := newWriteFS(t, s, t.TempDir())
+			if _, err := fsys.Resolve(t.Context(), aPath); err != nil {
+				t.Fatal(err)
+			}
+			r, err := fsys.OpenRead(t.Context(), 3)
+			if !errors.Is(err, tt.wantErr) {
+				t.Errorf("err = %v, want %v", err, tt.wantErr)
+			}
+			if err == nil {
+				_ = r.Close()
+			}
+		})
+	}
+}
+
+// TestCloseDropsWhatTheLastReleaseRemoved checks that closing a Linux open
+// of a file another Session has marked Delete pending drops the file from
+// the cache: that release was the last, so the server removed the file,
+// and it tells only the other Sessions.
+func TestCloseDropsWhatTheLastReleaseRemoved(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	if _, err := fsys.Resolve(ctx, aPath); err != nil {
+		t.Fatal(err)
+	}
+	h, err := fsys.OpenWrite(ctx, 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Another Session marks it, and the cache hears of it.
+	s.mu.Lock()
+	s.files[3].deletePending = true
+	s.mu.Unlock()
+	fsys.Stale(3)
+	if e, err := fsys.GetInfo(ctx, 3); err != nil || !e.DeletePending {
+		t.Fatalf("GetInfo = %+v, %v: want it Delete pending", e, err)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.named(2, "a.txt"); ok {
+		t.Fatal("the file is still on the server")
+	}
+	if e, err := fsys.Lookup(ctx, 2, "a.txt"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Lookup = %+v, %v: want not found", e, err)
+	}
+	entries, err := fsys.ReadDir(ctx, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.Name == "a.txt" {
+			t.Errorf("ReadDir still lists %+v", e)
+		}
 	}
 }

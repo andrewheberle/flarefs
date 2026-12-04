@@ -381,6 +381,8 @@ func newWriteFS(t *testing.T, s *server, workRoot string) *FS {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Windows can't remove the folder while a dirty Working copy is open.
+	t.Cleanup(wd.Close)
 	fsys := New(s, Options{Chunks: store, Uploader: s, Work: wd, Machine: "test-host", Now: func() time.Time { return testTime }})
 	if _, err := fsys.Lookup(t.Context(), 1, "Docs"); err != nil {
 		t.Fatal(err)
@@ -779,4 +781,113 @@ func TestRecoverLeftovers(t *testing.T) {
 			}
 		})
 	}
+}
+
+// withoutWaiting runs f, which a Commit is waiting on, and fails the test
+// if f doesn't finish within a second, as when it waits for the Commit.
+func withoutWaiting(t *testing.T, what string, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f()
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Errorf("%s waited for the Commit", what)
+	}
+}
+
+func TestReadsAndWritesGoOnDuringACommit(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	a, err := fsys.OpenWrite(ctx, 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := fsys.OpenWrite(ctx, 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, a, "O", 0)
+
+	// While a's Commit uploads, b reads and writes the file.
+	var read string
+	s.onUpload = func() {
+		withoutWaiting(t, "a read and a write through another Handle", func() {
+			p := make([]byte, 8)
+			n, err := b.ReadAt(ctx, p, 0)
+			read = string(p[:n])
+			if err != nil && !errors.Is(err, io.EOF) {
+				t.Error(err)
+			}
+			if _, err := b.WriteAt(ctx, []byte("!"), 8); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	if err := a.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if read != "Original" {
+		t.Errorf("b read %q during the Commit", read)
+	}
+	if got, gen := s.content(3); got != "Original" || gen != 2 {
+		t.Errorf("server has %q at generation %d: want the content when the Commit started", got, gen)
+	}
+	// b's write is committed by the next flush, on the new Generation.
+	if err := b.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, gen := s.content(3); got != "Original!" || gen != 3 {
+		t.Errorf("server has %q at generation %d", got, gen)
+	}
+	_ = a.Close()
+	_ = b.Close()
+}
+
+func TestConflictKeepsWritesMadeDuringTheCommit(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	a, err := fsys.OpenWrite(ctx, 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := fsys.OpenWrite(ctx, 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, a, "mine", 0)
+	s.commitElsewhere(3, []byte("theirs"))
+	// The Conflicted copy's chunk uploads while b writes on.
+	s.onUpload = func() {
+		withoutWaiting(t, "a write through another Handle", func() {
+			if _, err := b.WriteAt(ctx, []byte("!"), 8); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	if err := a.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := s.named(2, conflictedA); !ok || got != "mineinal" {
+		t.Errorf("first Conflicted copy has %q, %v", got, ok)
+	}
+	// b's write isn't lost: the Working copy still holds it, still based on
+	// the Generation the Commit was refused at, so its next flush saves it
+	// as a Conflicted copy too.
+	if got := readAll(t, b); got != "mineinal!" {
+		t.Errorf("b reads %q", got)
+	}
+	if st := b.(*handle).copy.State(); !st.Dirty || st.Generation != 1 {
+		t.Errorf("Working copy state %+v, want dirty at Generation 1", st)
+	}
+	if got, _ := s.content(3); got != "theirs" {
+		t.Errorf("the original has %q", got)
+	}
+	_ = a.Close()
+	_ = b.Close()
 }

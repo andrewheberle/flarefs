@@ -136,11 +136,15 @@ func (f *FS) overlay(e vfs.Entry) vfs.Entry {
 }
 
 // OpenRead implements vfs.FileSystem. A file being written on this machine
-// reads its Working copy.
+// reads its Working copy. It makes no call, so it refuses a file Delete
+// pending itself, as the server refuses every other open of one.
 func (f *FS) OpenRead(ctx context.Context, id uint64) (vfs.File, error) {
 	e, err := f.GetInfo(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	if e.DeletePending {
+		return nil, fmt.Errorf("opening %d: %w", id, vfs.ErrDeletePending)
 	}
 	if e.Folder {
 		return nil, fmt.Errorf("opening %d: %w", id, vfs.ErrIsFolder)

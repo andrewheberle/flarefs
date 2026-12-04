@@ -243,7 +243,11 @@ func (h *handle) Close() error {
 	if reg.state != registered || reg.handle == 0 {
 		return nil
 	}
-	return h.fs.release(context.Background(), reg.handle)
+	err := h.fs.release(context.Background(), reg.handle)
+	// Another Session may have marked the file, so this release removed
+	// it; the server says nothing to this Session when it does.
+	h.fs.StaleIfDeletePending(h.id)
+	return err
 }
 
 // release releases a Handle.
@@ -256,12 +260,13 @@ func (f *FS) release(ctx context.Context, handle uint64) error {
 }
 
 // errConflicted says a Working copy's changes went to a Conflicted copy.
-var errConflicted = errors.New("committed as a Conflicted copy")
+var errConflicted = fmt.Errorf("committed as a Conflicted copy: %w", work.ErrSavedElsewhere)
 
 // commit commits a dirty Working copy through the Handle. If another
 // Session committed the file first, or the Handle was lost in a reconnect,
 // the changes go to a Conflicted copy beside it, the Working copy is
-// dropped, and it returns errConflicted.
+// dropped unless it was written during the Commit, and it returns
+// errConflicted.
 func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost bool) (err error) {
 	ctx, span := tracing.Start(ctx, "commit")
 	defer func() {
@@ -304,7 +309,6 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 		return e.Generation, nil
 	})
 	if errors.Is(err, errConflicted) {
-		c.Discard()
 		// The refusal says the file has a newer Generation: drop what's
 		// cached of it now, rather than wait for the push.
 		f.Apply([]*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
