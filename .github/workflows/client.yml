@@ -146,8 +146,8 @@ jobs:
   integration:
     name: integration
     # Mounts a Volume from wrangler dev through a fault-injecting proxy
-    # (client/internal/integration). The Windows share checks are
-    # integration-windows.
+    # (client/internal/integration). integration-windows runs the same
+    # tests on Windows, with the share checks.
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -180,10 +180,19 @@ jobs:
         run: go test -tags integration -count=1 -v ./internal/integration/
 
   integration-windows:
-    name: integration (windows)
-    # Mounts a Volume from wrangler dev twice with WinFsp, and compares
-    # Share modes, renames and deletes across the two Sessions with NTFS
-    # (client/internal/integration, #114).
+    name: integration (windows, ${{ matrix.tests }})
+    # Mounts a Volume from wrangler dev with WinFsp (client/internal/
+    # integration), in two parallel jobs: the tests the Linux job runs
+    # (#118), and the share checks, which compare Share modes, renames and
+    # deletes across two Sessions with NTFS (#114).
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tests: mounts
+            run: TestTwoMounts|TestKill|TestDrop
+          - tests: share checks
+            run: TestShareModes|TestRenameAndDelete|TestPlainDelete
     runs-on: windows-latest
     timeout-minutes: 30
     permissions:
@@ -219,7 +228,9 @@ jobs:
         run: npm ci
       - name: Integration tests
         working-directory: client
-        run: go test -tags integration -count=1 -v -timeout 25m ./internal/integration/
+        env:
+          TESTS: ${{ matrix.run }}
+        run: go test -tags integration -count=1 -v -timeout 25m -run "$TESTS" ./internal/integration/
 
   client-ok:
     name: client-ok

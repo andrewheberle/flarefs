@@ -1,4 +1,4 @@
-//go:build integration && linux
+//go:build integration
 
 package integration
 
@@ -6,7 +6,6 @@ import (
 	"errors"
 	"os"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -133,20 +132,13 @@ func TestDropPastTheTimeoutLosesNothing(t *testing.T) {
 		env.proxy.outage(8 * time.Second)
 		close(outage)
 	})
-	err := writeFile(a.path(name), content)
-	if !errors.Is(err, syscall.EIO) {
-		t.Fatalf("saving across an 8 s outage with a 3 s timeout = %v, want EIO", err)
-	}
+	saveFailsPastTimeout(t, a.path(name), content)
 	<-outage
 
-	// The changes are still in the Working copy: the next close of the
-	// file commits them.
-	eventually(t, 15*time.Second, "a later close commits the save", func() bool {
-		f, err := os.OpenFile(a.path(name), os.O_WRONLY, 0)
-		if err != nil {
-			return false
-		}
-		return f.Close() == nil
+	// The changes are still in the Working copy: the next save of the file
+	// commits them.
+	eventually(t, 15*time.Second, "a later save commits the changes", func() bool {
+		return saveAgain(a.path(name))
 	})
 	eventually(t, 10*time.Second, "b reads the save", func() bool { return contentIs(b.path(name), content) })
 }

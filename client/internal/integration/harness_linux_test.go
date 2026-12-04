@@ -3,45 +3,15 @@
 package integration
 
 import (
-	"crypto/rand"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"syscall"
 	"testing"
-	"time"
 )
 
 const exeSuffix = ""
-
-// platformEnv is the proxy the Linux tests mount through, which adds
-// latency and injects faults.
-type platformEnv struct {
-	proxy *proxy
-}
-
-// setUpPlatform puts the proxy in front of wrangler dev.
-func setUpPlatform() error {
-	var err error
-	env.proxy, err = newProxy(env.server, 30*time.Millisecond)
-	return err
-}
-
-// tearDownPlatform stops the proxy.
-func tearDownPlatform() {
-	if env.proxy != nil {
-		env.proxy.close()
-	}
-}
-
-// startMount mounts the Volume through the proxy, with its cache in cache
-// (a new one if empty), and unmounts it when the test ends.
-func startMount(t *testing.T, cache string, flags ...string) *mount {
-	t.Helper()
-	return startMountAt(t, env.proxy.addr(), cache, flags...)
-}
-
-func (m *mount) path(name string) string { return filepath.Join(m.dir, name) }
 
 // wranglerCommand runs the server's wrangler with args.
 func wranglerCommand(server string, args ...string) *exec.Cmd {
@@ -83,21 +53,22 @@ func (m *mount) kill() {
 	m.clear()
 }
 
-// randomBytes returns n random bytes.
-func randomBytes(n int) []byte {
-	b := make([]byte, n)
-	_, _ = rand.Read(b)
-	return b
+// saveFailsPastTimeout writes b to path while the connection stays down
+// past --reconnect-timeout, and checks that the failed save is reported:
+// on Linux, by close (FUSE flush) as EIO.
+func saveFailsPastTimeout(t *testing.T, path string, b []byte) {
+	t.Helper()
+	if err := writeFile(path, b); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("saving across the outage = %v, want EIO", err)
+	}
 }
 
-// writeFile writes b to path through the mount, and closes it, which
-// commits.
-func writeFile(path string, b []byte) error {
-	return os.WriteFile(path, b, 0o644)
-}
-
-// contentIs reports whether path holds want.
-func contentIs(path string, want []byte) bool {
-	b, err := os.ReadFile(path)
-	return err == nil && string(b) == string(want)
+// saveAgain opens path and closes it, which commits what its Working copy
+// holds, and reports whether that worked.
+func saveAgain(path string) bool {
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		return false
+	}
+	return f.Close() == nil
 }
