@@ -162,3 +162,34 @@ func TestOpenReadFolder(t *testing.T) {
 		t.Errorf("err = %v, want ErrIsFolder", err)
 	}
 }
+
+// TestOpenReadDeletePending checks that a read, which makes no call, still
+// refuses a file another Session has marked Delete pending, as the server
+// refuses every other open of it (ADR 0007).
+func TestOpenReadDeletePending(t *testing.T) {
+	tests := []struct {
+		name    string
+		pending bool
+		wantErr error
+	}{
+		{"not pending", false, nil},
+		{"Delete pending", true, vfs.ErrDeletePending},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newServer()
+			s.files[3].deletePending = tt.pending
+			fsys := newWriteFS(t, s, t.TempDir())
+			if _, err := fsys.Resolve(t.Context(), aPath); err != nil {
+				t.Fatal(err)
+			}
+			r, err := fsys.OpenRead(t.Context(), 3)
+			if !errors.Is(err, tt.wantErr) {
+				t.Errorf("err = %v, want %v", err, tt.wantErr)
+			}
+			if err == nil {
+				_ = r.Close()
+			}
+		})
+	}
+}
