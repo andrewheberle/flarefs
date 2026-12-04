@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
@@ -40,6 +41,8 @@ type Store struct {
 	log   *slog.Logger
 	slots chan struct{}
 
+	hits, misses, evictions atomic.Uint64
+
 	mu      sync.Mutex
 	lru     *list.List // of *chunk, most recently read first
 	byHash  map[[32]byte]*list.Element
@@ -60,6 +63,33 @@ type chunk struct {
 type flight struct {
 	done chan struct{}
 	err  error
+	// downloaded is set if the chunk had to be downloaded.
+	downloaded bool
+}
+
+// StoreStats counts what a Store has done since it was opened.
+type StoreStats struct {
+	// Hits counts reads of chunks found on disk, and Misses those that
+	// waited for a download.
+	Hits, Misses uint64
+	// Evictions counts chunks dropped to stay within the limit.
+	Evictions uint64
+	// Used is the bytes of chunks cached, and Limit the most kept.
+	Used, Limit int64
+}
+
+// Stats returns the Store's counts.
+func (s *Store) Stats() StoreStats {
+	s.mu.Lock()
+	used := s.used
+	s.mu.Unlock()
+	return StoreStats{
+		Hits:      s.hits.Load(),
+		Misses:    s.misses.Load(),
+		Evictions: s.evictions.Load(),
+		Used:      used,
+		Limit:     s.limit,
+	}
 }
 
 // OpenStore opens the chunk cache in dir, creating it if needed, and
@@ -146,8 +176,16 @@ func (s *Store) index() error {
 // ends first.
 func (s *Store) ReadAt(ctx context.Context, e Extent, p []byte, off int64) (int, error) {
 	// A chunk evicted between ensuring it and opening it is fetched again.
-	for range 2 {
-		if err := s.ensure(ctx, e); err != nil {
+	for try := range 2 {
+		downloaded, err := s.ensure(ctx, e)
+		if try == 0 {
+			if downloaded {
+				s.misses.Add(1)
+			} else {
+				s.hits.Add(1)
+			}
+		}
+		if err != nil {
 			return 0, err
 		}
 		f, err := os.Open(s.path(e.Hash))
@@ -196,15 +234,16 @@ func (s *Store) Put(hash [32]byte, b []byte) error {
 func (s *Store) Prefetch(ctx context.Context, e Extent) {
 	ctx = context.WithoutCancel(ctx)
 	go func() {
-		if err := s.ensure(ctx, e); err != nil {
+		if _, err := s.ensure(ctx, e); err != nil {
 			s.log.DebugContext(ctx, "prefetching a chunk", slog.String("chunk", hex.EncodeToString(e.Hash[:])), slog.Any("err", err))
 		}
 	}()
 }
 
-// ensure returns once the chunk is on disk and checked. Readers of the same
+// ensure returns once the chunk is on disk and checked, and whether it had
+// to be downloaded, by this call or one it waited for. Readers of the same
 // chunk share one fetch, which carries on if they give up.
-func (s *Store) ensure(ctx context.Context, e Extent) error {
+func (s *Store) ensure(ctx context.Context, e Extent) (downloaded bool, err error) {
 	s.mu.Lock()
 	if el, ok := s.byHash[e.Hash]; ok {
 		c := el.Value.(*chunk)
@@ -218,7 +257,7 @@ func (s *Store) ensure(ctx context.Context, e Extent) error {
 			if stale {
 				_ = os.Chtimes(s.path(e.Hash), time.Time{}, c.touched)
 			}
-			return nil
+			return false, nil
 		}
 	}
 	fl, ok := s.flights[e.Hash]
@@ -230,9 +269,10 @@ func (s *Store) ensure(ctx context.Context, e Extent) error {
 	s.mu.Unlock()
 	select {
 	case <-fl.done:
-		return fl.err
+		return fl.downloaded, fl.err
 	case <-ctx.Done():
-		return fmt.Errorf("waiting for chunk %x: %w", e.Hash, ctx.Err())
+		// Waiting on the network, so counted as downloaded.
+		return true, fmt.Errorf("waiting for chunk %x: %w", e.Hash, ctx.Err())
 	}
 }
 
@@ -240,6 +280,7 @@ func (s *Store) ensure(ctx context.Context, e Extent) error {
 func (s *Store) run(ctx context.Context, e Extent, fl *flight) {
 	err := s.check(e)
 	if err != nil {
+		fl.downloaded = true
 		err = s.download(ctx, e)
 	}
 	s.mu.Lock()
@@ -343,6 +384,7 @@ func (s *Store) evict() {
 			return
 		}
 		s.remove(el)
+		s.evictions.Add(1)
 	}
 }
 

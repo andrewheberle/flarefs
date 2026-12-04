@@ -19,6 +19,7 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Windows values the adapter reads and returns, from the Windows SDK and
@@ -88,6 +89,7 @@ type FS struct {
 	ctx  context.Context
 	fsys vfs.Classic
 	log  *slog.Logger
+	obs  Observer
 
 	mu    sync.Mutex
 	files map[uintptr]*file
@@ -109,13 +111,28 @@ type file struct {
 	unsaved bool
 }
 
+// Observer is told how long each callback took, by its name, such as
+// "Cleanup", and its error, if any.
+type Observer interface {
+	ObserveOp(ctx context.Context, op string, d time.Duration, err error)
+}
+
 // NewFS returns the translation onto fsys. Calls are made with ctx, which
-// ends at unmount.
-func NewFS(ctx context.Context, fsys vfs.Classic, logger *slog.Logger) *FS {
+// ends at unmount. obs, if not nil, is told how long each callback took.
+func NewFS(ctx context.Context, fsys vfs.Classic, logger *slog.Logger, obs Observer) *FS {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	return &FS{ctx: ctx, fsys: fsys, log: logger, files: map[uintptr]*file{}}
+	return &FS{ctx: ctx, fsys: fsys, log: logger, obs: obs, files: map[uintptr]*file{}}
+}
+
+// end ends a callback's span, recording *err, and tells the Observer how
+// long the callback took.
+func (f *FS) end(ctx context.Context, span trace.Span, op string, start time.Time, err *error) {
+	tracing.End(span, err)
+	if f.obs != nil {
+		f.obs.ObserveOp(ctx, op, time.Since(start), *err)
+	}
 }
 
 // Status returns the NTSTATUS for an error from one of FS's methods. A
@@ -137,7 +154,7 @@ func Status(err error) uint32 {
 // cache when it can be (ADR 0010).
 func (f *FS) SecurityByName(name string) (_ uint32, err error) {
 	ctx, span := tracing.Start(f.ctx, "GetSecurityByName")
-	defer tracing.End(span, &err)
+	defer f.end(ctx, span, "GetSecurityByName", time.Now(), &err)
 	tracing.SetName(span, name)
 	e, err := f.fsys.Resolve(ctx, split(name))
 	if err != nil {
@@ -153,7 +170,7 @@ func (f *FS) SecurityByName(name string) (_ uint32, err error) {
 // sends that only once its kernel has checked this machine's own opens.
 func (f *FS) Open(name string, createOptions, grantedAccess, shareAccess uint32) (_ uintptr, _ Info, err error) {
 	ctx, span := tracing.Start(f.ctx, "Open")
-	defer tracing.End(span, &err)
+	defer f.end(ctx, span, "Open", time.Now(), &err)
 	tracing.SetName(span, name)
 	req := vfs.OpenRequest{
 		Path:        split(name),
@@ -175,7 +192,7 @@ func (f *FS) Open(name string, createOptions, grantedAccess, shareAccess uint32)
 // context.
 func (f *FS) Create(name string, createOptions, grantedAccess, attributes, shareAccess uint32) (_ uintptr, _ Info, err error) {
 	ctx, span := tracing.Start(f.ctx, "Create")
-	defer tracing.End(span, &err)
+	defer f.end(ctx, span, "Create", time.Now(), &err)
 	tracing.SetName(span, name)
 	want := vfs.WantFile
 	if createOptions&fileDirectoryFile != 0 {
@@ -218,7 +235,7 @@ func (f *FS) file(fc uintptr) (*file, error) {
 // supersede replaces its attributes; an overwrite adds to them.
 func (f *FS) Overwrite(fc uintptr, attributes uint32, replace bool) (_ Info, err error) {
 	ctx, span := tracing.Start(f.ctx, "Overwrite")
-	defer tracing.End(span, &err)
+	defer f.end(ctx, span, "Overwrite", time.Now(), &err)
 	fl, err := f.file(fc)
 	if err != nil {
 		return Info{}, err
@@ -245,7 +262,8 @@ func (f *FS) Overwrite(fc uintptr, attributes uint32, replace bool) (_ Info, err
 // fails, so a failure is logged, and Close tries the commit again.
 func (f *FS) Cleanup(fc uintptr, name string, flags uint32) {
 	ctx, span := tracing.Start(f.ctx, "Cleanup")
-	defer span.End()
+	var err error
+	defer f.end(ctx, span, "Cleanup", time.Now(), &err)
 	tracing.SetName(span, name)
 	fl, err := f.file(fc)
 	if err != nil {
@@ -275,7 +293,8 @@ func (f *FS) Cleanup(fc uintptr, name string, flags uint32) {
 // the next save or the next start.
 func (f *FS) Close(fc uintptr) {
 	ctx, span := tracing.Start(f.ctx, "Close")
-	defer span.End()
+	var err error
+	defer f.end(ctx, span, "Close", time.Now(), &err)
 	f.mu.Lock()
 	fl := f.files[fc]
 	delete(f.files, fc)
@@ -287,7 +306,7 @@ func (f *FS) Close(fc uintptr) {
 	unsaved := fl.unsaved
 	fl.mu.Unlock()
 	if unsaved {
-		if err := fl.h.Flush(ctx); err != nil {
+		if err = fl.h.Flush(ctx); err != nil {
 			f.log.ErrorContext(ctx, "can't save a file's changes: they're kept on this machine, for its next save or the next start",
 				slog.Uint64("id", fl.id), slog.Any("err", err))
 		}
@@ -300,7 +319,7 @@ func (f *FS) Close(fc uintptr) {
 // Read reads at off. Reading at or past the end gives io.EOF.
 func (f *FS) Read(fc uintptr, buf []byte, off uint64) (_ int, err error) {
 	ctx, span := tracing.Start(f.ctx, "Read")
-	defer tracing.End(span, &err)
+	defer f.end(ctx, span, "Read", time.Now(), &err)
 	fl, err := f.file(fc)
 	if err != nil {
 		return 0, err
@@ -320,7 +339,7 @@ func (f *FS) Read(fc uintptr, buf []byte, off uint64) (_ int, err error) {
 // from paging I/O, doesn't extend the file.
 func (f *FS) Write(fc uintptr, buf []byte, off uint64, toEnd, constrained bool) (_ int, _ Info, err error) {
 	ctx, span := tracing.Start(f.ctx, "Write")
-	defer tracing.End(span, &err)
+	defer f.end(ctx, span, "Write", time.Now(), &err)
 	fl, err := f.file(fc)
 	if err != nil {
 		return 0, Info{}, err
@@ -357,7 +376,7 @@ func (f *FS) Write(fc uintptr, buf []byte, off uint64, toEnd, constrained bool) 
 // its Cleanup.
 func (f *FS) Flush(fc uintptr) (_ Info, err error) {
 	ctx, span := tracing.Start(f.ctx, "Flush")
-	defer tracing.End(span, &err)
+	defer f.end(ctx, span, "Flush", time.Now(), &err)
 	if fc == 0 {
 		return Info{}, nil
 	}
@@ -376,7 +395,7 @@ func (f *FS) Flush(fc uintptr) (_ Info, err error) {
 // what's been written to it on this machine.
 func (f *FS) GetFileInfo(fc uintptr) (_ Info, err error) {
 	ctx, span := tracing.Start(f.ctx, "GetFileInfo")
-	defer tracing.End(span, &err)
+	defer f.end(ctx, span, "GetFileInfo", time.Now(), &err)
 	fl, err := f.file(fc)
 	if err != nil {
 		return Info{}, err
@@ -400,7 +419,7 @@ func (f *FS) info(ctx context.Context, fl *file) (Info, error) {
 // at Cleanup.
 func (f *FS) SetBasicInfo(fc uintptr, attributes *uint32, created, written, changed uint64) (_ Info, err error) {
 	ctx, span := tracing.Start(f.ctx, "SetBasicInfo")
-	defer tracing.End(span, &err)
+	defer f.end(ctx, span, "SetBasicInfo", time.Now(), &err)
 	fl, err := f.file(fc)
 	if err != nil {
 		return Info{}, err
@@ -435,7 +454,7 @@ func (f *FS) SetBasicInfo(fc uintptr, attributes *uint32, created, written, chan
 // size, which truncates a file that's longer and is otherwise ignored.
 func (f *FS) SetFileSize(fc uintptr, size uint64, allocation bool) (_ Info, err error) {
 	ctx, span := tracing.Start(f.ctx, "SetFileSize")
-	defer tracing.End(span, &err)
+	defer f.end(ctx, span, "SetFileSize", time.Now(), &err)
 	fl, err := f.file(fc)
 	if err != nil {
 		return Info{}, err
@@ -460,7 +479,7 @@ func (f *FS) SetFileSize(fc uintptr, size uint64, allocation bool) (_ Info, err 
 // classic delete, ADR 0007). It's removed once no Session has it open.
 func (f *FS) SetDelete(fc uintptr, del bool) (err error) {
 	ctx, span := tracing.Start(f.ctx, "SetDelete")
-	defer tracing.End(span, &err)
+	defer f.end(ctx, span, "SetDelete", time.Now(), &err)
 	fl, err := f.file(fc)
 	if err != nil {
 		return err
@@ -474,7 +493,7 @@ func (f *FS) SetDelete(fc uintptr, del bool) (err error) {
 // replace is set (a classic rename, ADR 0007).
 func (f *FS) Rename(fc uintptr, target string, replace bool) (err error) {
 	ctx, span := tracing.Start(f.ctx, "Rename")
-	defer tracing.End(span, &err)
+	defer f.end(ctx, span, "Rename", time.Now(), &err)
 	tracing.SetTarget(span, target)
 	fl, err := f.file(fc)
 	if err != nil {
@@ -488,7 +507,7 @@ func (f *FS) Rename(fc uintptr, target string, replace bool) (err error) {
 // ReadDir lists a folder, with "." and ".." first in any but the root.
 func (f *FS) ReadDir(fc uintptr) (_ []DirEntry, err error) {
 	ctx, span := tracing.Start(f.ctx, "ReadDir")
-	defer tracing.End(span, &err)
+	defer f.end(ctx, span, "ReadDir", time.Now(), &err)
 	fl, err := f.file(fc)
 	if err != nil {
 		return nil, err

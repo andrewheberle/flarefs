@@ -123,6 +123,14 @@ func TestLookup(t *testing.T) {
 		{"not found", 1, "Thumbs.db", 0, fs.ErrNotExist, 1},
 		{"in a subfolder", 2, "notes.txt", 4, nil, 1},
 	}
+	// The first lookup asks the server; the other two are answered from
+	// the cache.
+	wantStats := func(err error) Stats {
+		if err != nil {
+			return Stats{NotFound: 2, Misses: 1}
+		}
+		return Stats{Hits: 2, Misses: 1}
+	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			v := newFakeVolume()
@@ -138,6 +146,9 @@ func TestLookup(t *testing.T) {
 			}
 			if got := v.callCount(); got != tt.wantCalls {
 				t.Errorf("%d calls, want %d", got, tt.wantCalls)
+			}
+			if got, want := c.Stats(), wantStats(tt.wantErr); got != want {
+				t.Errorf("Stats() = %+v, want %+v", got, want)
 			}
 		})
 	}

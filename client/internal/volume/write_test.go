@@ -371,7 +371,7 @@ func (s *server) named(parent uint64, name string) (string, bool) {
 
 var testTime = time.Date(2026, 12, 3, 9, 5, 7, 0, time.Local)
 
-func newWriteFS(t *testing.T, s *server, workRoot string) *FS {
+func newWriteFS(t *testing.T, s *server, workRoot string, opts ...func(*Options)) *FS {
 	t.Helper()
 	store, err := data.OpenStore(t.TempDir(), 64<<20, s, nil)
 	if err != nil {
@@ -383,7 +383,11 @@ func newWriteFS(t *testing.T, s *server, workRoot string) *FS {
 	}
 	// Windows can't remove the folder while a dirty Working copy is open.
 	t.Cleanup(wd.Close)
-	fsys := New(s, Options{Chunks: store, Uploader: s, Work: wd, Machine: "test-host", Now: func() time.Time { return testTime }})
+	o := Options{Chunks: store, Uploader: s, Work: wd, Machine: "test-host", Now: func() time.Time { return testTime }}
+	for _, opt := range opts {
+		opt(&o)
+	}
+	fsys := New(s, o)
 	if _, err := fsys.Lookup(t.Context(), 1, "Docs"); err != nil {
 		t.Fatal(err)
 	}
@@ -613,6 +617,66 @@ func TestCommitIsTraced(t *testing.T) {
 	}
 }
 
+// commitObserver records the errors of the Commits it's told of.
+type commitObserver struct {
+	mu   sync.Mutex
+	errs []error
+}
+
+func (o *commitObserver) ObserveCommit(_ context.Context, d time.Duration, err error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	// A quick Commit can take no measurable time on Windows, whose clock
+	// moves in coarse steps, so only a negative duration is wrong.
+	if d < 0 {
+		err = errors.New("a negative duration")
+	}
+	o.errs = append(o.errs, err)
+}
+
+func TestCommitsAreCountedAndObserved(t *testing.T) {
+	s := newServer()
+	obs := &commitObserver{}
+	fsys := newWriteFS(t, s, t.TempDir(), func(o *Options) { o.Observer = obs })
+	ctx := t.Context()
+	h, err := fsys.OpenWrite(ctx, 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = h.Close() }()
+	save := func(content string) {
+		t.Helper()
+		mustWrite(t, h, content, 0)
+		if err := h.Flush(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save("new content")
+	if got, want := fsys.CommitStats(), (CommitStats{Uploaded: 1}); got != want {
+		t.Errorf("after a new chunk, CommitStats() = %+v, want %+v", got, want)
+	}
+	save("new content") // the same chunk, which the server has
+	if got, want := fsys.CommitStats(), (CommitStats{Uploaded: 1, Reused: 1}); got != want {
+		t.Errorf("after a known chunk, CommitStats() = %+v, want %+v", got, want)
+	}
+	s.commitElsewhere(3, []byte("theirs"))
+	save("mine")
+
+	obs.mu.Lock()
+	defer obs.mu.Unlock()
+	if len(obs.errs) != 3 {
+		t.Fatalf("told of %d Commits, want 3", len(obs.errs))
+	}
+	for i, err := range obs.errs[:2] {
+		if err != nil {
+			t.Errorf("Commit %d observed with %v, want no error", i, err)
+		}
+	}
+	if !errors.Is(obs.errs[2], work.ErrSavedElsewhere) {
+		t.Errorf("the conflicted Commit was observed with %v, want one wrapping work.ErrSavedElsewhere", obs.errs[2])
+	}
+}
+
 func TestTruncateThroughAnOpenWriter(t *testing.T) {
 	s := newServer()
 	fsys := newWriteFS(t, s, t.TempDir())
@@ -765,6 +829,9 @@ func TestRecoverLeftovers(t *testing.T) {
 			}
 			if got, _ := s.content(3); got != "original" {
 				t.Errorf("the original now has %q", got)
+			}
+			if got, want := fsys.CommitStats().Recovered, map[bool]uint64{true: 1}[tt.dirty]; got != want {
+				t.Errorf("%d Recovered copies counted, want %d", got, want)
 			}
 			if commits, _, handles := s.counts(); handles != 0 || (commits != 0) != tt.dirty {
 				t.Errorf("%d Commits, %d Handles held", commits, handles)

@@ -271,7 +271,7 @@ func TestPushDelivered(t *testing.T) {
 	got := make(chan []*flarefsv1.Change, 1)
 	cfg := testConfig(f)
 	cfg.OnChanges = func(c []*flarefsv1.Change) { got <- c }
-	open(t, cfg)
+	s := open(t, cfg)
 	c := nextConn(t, f)
 	c.send(&flarefsv1.ServerMessage{Kind: &flarefsv1.ServerMessage_Changes{Changes: &flarefsv1.Changes{
 		Changes: []*flarefsv1.Change{{Seq: 7, Id: 42, Parent: 1, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}},
@@ -283,6 +283,9 @@ func TestPushDelivered(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("no push")
+	}
+	if got := s.Stats().Changes; got != 1 {
+		t.Errorf("Stats().Changes = %d, want 1", got)
 	}
 }
 
@@ -309,10 +312,19 @@ func TestCallWaitsThroughReconnect(t *testing.T) {
 	cfg.OnReconnect = func() { reconnected <- struct{}{} }
 	s := open(t, cfg)
 	first := nextConn(t, f)
+	if st := s.Stats(); !st.Connected || st.Reconnects != 0 {
+		t.Errorf("Stats() = %+v, want connected, with no reconnects", st)
+	}
 
 	// Refuse to connect for a while, then let it.
 	f.setDialErr(errors.New("connection refused"))
 	first.drop()
+	for deadline := time.Now().Add(5 * time.Second); s.Stats().Connected; {
+		if time.Now().After(deadline) {
+			t.Fatal("still connected after the drop")
+		}
+		time.Sleep(time.Millisecond)
+	}
 	go func() {
 		time.Sleep(100 * time.Millisecond)
 		f.setDialErr(nil)
@@ -332,6 +344,27 @@ func TestCallWaitsThroughReconnect(t *testing.T) {
 	}
 	if got := s.Info().SessionID; got != "s2" {
 		t.Errorf("SessionID = %q, want the new Session's", got)
+	}
+	if st := s.Stats(); !st.Connected || st.Reconnects != 1 {
+		t.Errorf("Stats() = %+v, want connected, after 1 reconnect", st)
+	}
+}
+
+func TestCallKind(t *testing.T) {
+	tests := []struct {
+		msg  *flarefsv1.ClientMessage
+		want string
+	}{
+		{lookup("x"), "lookup"},
+		{&flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Commit{Commit: &flarefsv1.Commit{}}}, "commit"},
+		{&flarefsv1.ClientMessage{}, "unknown"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.want, func(t *testing.T) {
+			if got := CallKind(tt.msg); got != tt.want {
+				t.Errorf("CallKind() = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
 

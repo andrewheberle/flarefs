@@ -29,6 +29,8 @@ type Options struct {
 	// mounts on one machine can't share one.
 	UNCName string
 	Logger  *slog.Logger
+	// Observer, if set, is told how long each callback took.
+	Observer Observer
 }
 
 // Mount is a mounted Volume.
@@ -57,7 +59,7 @@ func New(ctx context.Context, mountpoint string, fsys vfs.Classic, opts Options)
 	if err != nil {
 		return nil, err
 	}
-	b := &binding{core: NewFS(ctx, fsys, opts.Logger), log: opts.Logger, sd: sd, label: opts.Volume,
+	b := &binding{core: NewFS(ctx, fsys, opts.Logger, opts.Observer), log: opts.Logger, sd: sd, label: opts.Volume,
 		dirs: map[uintptr]*winfsp.DirBuffer{}}
 	if !mounted.CompareAndSwap(nil, b) {
 		return nil, errMounted

@@ -590,3 +590,26 @@ func TestSnapshotsAreRemoved(t *testing.T) {
 		t.Errorf("snapshots left after a restart: %v", names)
 	}
 }
+
+func TestLen(t *testing.T) {
+	d, err := OpenDir(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(d.Close)
+	clean, dirty := d.Acquire(1), d.Acquire(2)
+	if err := dirty.Fill(State{ID: 2}, func(io.Writer) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dirty.WriteAt([]byte("x"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.Len(); got != 2 {
+		t.Errorf("Len() = %d with two open, want 2", got)
+	}
+	d.Release(clean)
+	d.Release(dirty)
+	if got := d.Len(); got != 1 {
+		t.Errorf("Len() = %d after both closed, want 1: the dirty one waits to be committed", got)
+	}
+}

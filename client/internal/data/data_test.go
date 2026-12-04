@@ -399,13 +399,46 @@ func TestStoreEvicts(t *testing.T) {
 			t.Errorf("chunk %d kept %v", i, kept)
 		}
 	}
-	// A restart with a smaller limit trims the cache.
+	// A restart with a smaller limit trims the cache, keeping the chunk
+	// read last by its file's time. Reads a moment apart can share a time
+	// on Windows, whose file times move in steps of about 15 ms, so the
+	// times are set as reads spread over minutes would leave them.
+	base := time.Now().Add(-time.Hour)
+	for i, e := range c.Extents[2:] {
+		at := base.Add(time.Duration(i) * time.Minute)
+		if err := os.Chtimes(s.path(e.Hash), at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
 	small := openStore(t, dir, 30, f)
 	if small.lru.Len() != 1 || small.used != 25 {
 		t.Errorf("after restart %d chunks, %d bytes", small.lru.Len(), small.used)
 	}
 	if _, ok := small.byHash[c.Extents[3].Hash]; !ok {
 		t.Error("kept the wrong chunk: want the most recently read")
+	}
+}
+
+func TestStoreStats(t *testing.T) {
+	_, chunks := contentOf(pattern(100), 25, 25, 25, 25)
+	f := newFakeFetcher(chunks...)
+	s := openStore(t, t.TempDir(), 60, f)
+	read := func(i int) {
+		t.Helper()
+		e := Extent{Hash: sha256.Sum256(chunks[i]), Length: 25}
+		if _, err := s.ReadAt(t.Context(), e, make([]byte, 1), 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 4 {
+		read(i) // each a miss; the first two are evicted
+	}
+	read(3) // a hit
+	read(0) // evicted, so a miss, and evicts chunk 2
+	got := s.Stats()
+	want := StoreStats{Hits: 1, Misses: 5, Evictions: 3, Used: 50, Limit: 60}
+	if got != want {
+		t.Errorf("Stats() = %+v, want %+v", got, want)
 	}
 }
 
@@ -637,7 +670,14 @@ func TestHTTPFetcherRetries(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			u, requests := flakyServer(t, tt.fails, tt.status, chunk)
-			f := HTTPFetcher{Server: u, Volume: "vol", Token: "secret", RetryFor: 500 * time.Millisecond, backoff: 10 * time.Millisecond}
+			var retries, wrong atomic.Int32
+			f := HTTPFetcher{Server: u, Volume: "vol", Token: "secret", RetryFor: 500 * time.Millisecond, backoff: 10 * time.Millisecond,
+				OnRetry: func(upload bool) {
+					retries.Add(1)
+					if upload != tt.upload {
+						wrong.Add(1)
+					}
+				}}
 			var err error
 			if tt.upload {
 				err = f.Upload(t.Context(), hash, chunk)
@@ -670,6 +710,12 @@ func TestHTTPFetcherRetries(t *testing.T) {
 			}
 			if tt.wantRequests != 0 && requests.Load() != tt.wantRequests {
 				t.Errorf("%d requests, want %d", requests.Load(), tt.wantRequests)
+			}
+			if got := retries.Load(); got != requests.Load()-1 {
+				t.Errorf("OnRetry was told of %d retries in %d requests", got, requests.Load())
+			}
+			if wrong.Load() != 0 {
+				t.Errorf("OnRetry was told the wrong direction %d times", wrong.Load())
 			}
 		})
 	}

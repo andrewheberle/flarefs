@@ -10,12 +10,13 @@ import (
 )
 
 // serve mounts the Volume with go-fuse, and unmounts it when ctx ends.
-func serve(ctx context.Context, cfg mountConfig, fsys *volume.FS, logger *slog.Logger) error {
+func serve(ctx context.Context, cfg mountConfig, fsys *volume.FS, logger *slog.Logger, obs opObserver) error {
 	m, err := gofuse.New(cfg.mountpoint, fsys, gofuse.Options{
-		UID:    uint32(os.Getuid()),
-		GID:    uint32(os.Getgid()),
-		FsName: "flarefs:" + cfg.volume,
-		Logger: logger,
+		UID:      uint32(os.Getuid()),
+		GID:      uint32(os.Getgid()),
+		FsName:   "flarefs:" + cfg.volume,
+		Logger:   logger,
+		Observer: obs,
 	})
 	if err != nil {
 		return err

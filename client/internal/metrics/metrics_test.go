@@ -1,0 +1,264 @@
+package metrics
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/andrewheberle/flarefs/client/internal/data"
+	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/meta"
+	"github.com/andrewheberle/flarefs/client/internal/session"
+	"github.com/andrewheberle/flarefs/client/internal/volume"
+	"github.com/andrewheberle/flarefs/client/internal/work"
+	"go.opentelemetry.io/otel/trace"
+)
+
+// value returns the value of the series name with exactly labels: a
+// counter's or gauge's value, or a histogram's count. ok is false if
+// there's no such series.
+func value(t *testing.T, m *Metrics, name string, labels map[string]string) (v float64, ok bool) {
+	t.Helper()
+	families, err := m.reg.Gather()
+	if err != nil {
+		t.Fatalf("Gather: %v", err)
+	}
+	for _, f := range families {
+		if f.GetName() != name {
+			continue
+		}
+	series:
+		for _, s := range f.GetMetric() {
+			if len(s.GetLabel()) != len(labels) {
+				continue
+			}
+			for _, l := range s.GetLabel() {
+				if labels[l.GetName()] != l.GetValue() {
+					continue series
+				}
+			}
+			switch {
+			case s.GetCounter() != nil:
+				return s.GetCounter().GetValue(), true
+			case s.GetGauge() != nil:
+				return s.GetGauge().GetValue(), true
+			case s.GetHistogram() != nil:
+				return float64(s.GetHistogram().GetSampleCount()), true
+			}
+		}
+	}
+	return 0, false
+}
+
+func wantValue(t *testing.T, m *Metrics, name string, labels map[string]string, want float64) {
+	t.Helper()
+	got, ok := value(t, m, name, labels)
+	if !ok {
+		t.Errorf("no series %s%v", name, labels)
+		return
+	}
+	if got != want {
+		t.Errorf("%s%v = %v, want %v", name, labels, got, want)
+	}
+}
+
+// fakeCaller answers every call with err.
+type fakeCaller struct{ err error }
+
+func (f fakeCaller) Call(context.Context, *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &flarefsv1.Reply{}, nil
+}
+
+func TestCalls(t *testing.T) {
+	commit := &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Commit{Commit: &flarefsv1.Commit{}}}
+	tests := []struct {
+		name        string
+		err         error
+		wantOutcome string
+		wantCode    string
+	}{
+		{name: "ok", wantOutcome: "ok"},
+		{name: "refused", err: fmt.Errorf("committing: %w", &session.RefusalError{Code: flarefsv1.Code_CODE_STALE_GENERATION}),
+			wantOutcome: "refused", wantCode: "CODE_STALE_GENERATION"},
+		{name: "failed", err: session.ErrDisconnected, wantOutcome: "error"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := New()
+			if _, err := m.Calls(fakeCaller{tt.err}).Call(t.Context(), commit); !errors.Is(err, tt.err) {
+				t.Fatalf("err = %v, want %v", err, tt.err)
+			}
+			wantValue(t, m, "flarefs_server_call_duration_seconds", map[string]string{"call": "commit", "outcome": tt.wantOutcome}, 1)
+			_, refused := value(t, m, "flarefs_server_call_refusals_total", map[string]string{"call": "commit", "code": tt.wantCode})
+			if refused != (tt.wantCode != "") {
+				t.Errorf("refusal counted %v, want %v", refused, tt.wantCode != "")
+			}
+		})
+	}
+}
+
+// fakeTransferer downloads 10 bytes, or fails with err.
+type fakeTransferer struct{ err error }
+
+func (f fakeTransferer) Fetch(context.Context, [32]byte) ([]byte, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return make([]byte, 10), nil
+}
+
+func (f fakeTransferer) Upload(context.Context, [32]byte, []byte) error { return f.err }
+
+func TestTransfers(t *testing.T) {
+	m := New()
+	ctx := t.Context()
+	ok, failing := m.Transfers(fakeTransferer{}), m.Transfers(fakeTransferer{errors.New("boom")})
+	_, _ = ok.Fetch(ctx, [32]byte{})
+	_ = ok.Upload(ctx, [32]byte{}, make([]byte, 5))
+	_, _ = failing.Fetch(ctx, [32]byte{})
+	m.RetryHook()(true)
+
+	down, up := map[string]string{"direction": "download"}, map[string]string{"direction": "upload"}
+	wantValue(t, m, "flarefs_chunk_transfer_duration_seconds", down, 2)
+	wantValue(t, m, "flarefs_chunk_transfer_duration_seconds", up, 1)
+	wantValue(t, m, "flarefs_chunk_transfer_bytes_total", down, 10)
+	wantValue(t, m, "flarefs_chunk_transfer_bytes_total", up, 5)
+	wantValue(t, m, "flarefs_chunk_transfer_retries_total", down, 0)
+	wantValue(t, m, "flarefs_chunk_transfer_retries_total", up, 1)
+}
+
+func TestObserveOp(t *testing.T) {
+	tests := []struct {
+		op, wantOp  string
+		err         error
+		wantOutcome string
+	}{
+		{"GetSecurityByName", "getsecuritybyname", nil, "ok"},
+		{"lookup", "lookup", fmt.Errorf("x: %w", fs.ErrNotExist), "not_found"},
+		{"read", "read", io.EOF, "ok"},
+		{"write", "write", errors.New("disk full"), "error"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.op, func(t *testing.T) {
+			m := New()
+			m.ObserveOp(t.Context(), tt.op, time.Millisecond, tt.err)
+			m.ObserveOp(t.Context(), tt.op, time.Millisecond, tt.err) // from the name cache
+			wantValue(t, m, "flarefs_fs_operation_duration_seconds", map[string]string{"op": tt.wantOp, "outcome": tt.wantOutcome}, 2)
+		})
+	}
+}
+
+func TestObserveCommit(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"saved", nil, "ok"},
+		{"conflicted", fmt.Errorf("committed as a Conflicted copy: %w", work.ErrSavedElsewhere), "conflicted"},
+		{"failed", errors.New("boom"), "error"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := New()
+			m.ObserveCommit(t.Context(), time.Second, tt.err)
+			wantValue(t, m, "flarefs_commit_duration_seconds", map[string]string{"outcome": tt.want}, 1)
+		})
+	}
+}
+
+func TestWatch(t *testing.T) {
+	m := New()
+	m.Mount("home")
+	store, err := data.OpenStore(t.TempDir(), 1<<20, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.WatchChunks(store)
+	wd, err := work.OpenDir(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(wd.Close)
+	c := wd.Acquire(1)
+	defer wd.Release(c)
+	m.WatchWork(wd)
+	m.WatchMetadata(meta.New(fakeCaller{}))
+	m.WatchVolume(volume.New(fakeCaller{}, volume.Options{}))
+
+	wantValue(t, m, "flarefs_mount_info", map[string]string{"volume": "home"}, 1)
+	wantValue(t, m, "flarefs_chunk_cache_limit_bytes", nil, 1<<20)
+	wantValue(t, m, "flarefs_chunk_cache_bytes", nil, 0)
+	wantValue(t, m, "flarefs_chunk_cache_requests_total", map[string]string{"result": "hit"}, 0)
+	wantValue(t, m, "flarefs_chunk_cache_requests_total", map[string]string{"result": "miss"}, 0)
+	wantValue(t, m, "flarefs_chunk_cache_evictions_total", nil, 0)
+	wantValue(t, m, "flarefs_working_copies_open", nil, 1)
+	wantValue(t, m, "flarefs_metadata_cache_requests_total", map[string]string{"result": "not_found"}, 0)
+	wantValue(t, m, "flarefs_commit_chunks_total", map[string]string{"result": "reused"}, 0)
+	wantValue(t, m, "flarefs_recovered_copies_total", nil, 0)
+}
+
+// scrape returns what m's handler serves, in the format accept asks for.
+func scrape(t *testing.T, m *Metrics, accept string) string {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	if accept != "" {
+		req.Header.Set("Accept", accept)
+	}
+	rec := httptest.NewRecorder()
+	m.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("scrape: %d", rec.Code)
+	}
+	return rec.Body.String()
+}
+
+func TestExemplars(t *testing.T) {
+	traceID := trace.TraceID{0xab, 1, 2, 3}
+	tests := []struct {
+		name string
+		ctx  context.Context
+		want bool
+	}{
+		{
+			name: "in a sampled trace",
+			ctx: trace.ContextWithSpanContext(context.Background(), trace.NewSpanContext(trace.SpanContextConfig{
+				TraceID: traceID, SpanID: trace.SpanID{1}, TraceFlags: trace.FlagsSampled,
+			})),
+			want: true,
+		},
+		{name: "without tracing", ctx: context.Background()},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := New()
+			m.ObserveCommit(tt.ctx, 30*time.Millisecond, nil)
+			out := scrape(t, m, "application/openmetrics-text; version=1.0.0")
+			if got := strings.Contains(out, `trace_id="`+traceID.String()+`"`); got != tt.want {
+				t.Errorf("exemplar present %v, want %v:\n%s", got, tt.want, out)
+			}
+		})
+	}
+}
+
+func TestStandardCollectors(t *testing.T) {
+	out := scrape(t, New(), "")
+	for _, want := range []string{"flarefs_build_info{", `goversion="go`, "go_goroutines ", "process_start_time_seconds "} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the scrape lacks %q", want)
+		}
+	}
+	if strings.Contains(out, "flarefs_fs_operation_duration_seconds_bucket{le=") {
+		t.Error("a histogram without labels was served")
+	}
+}

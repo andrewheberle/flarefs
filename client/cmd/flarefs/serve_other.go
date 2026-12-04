@@ -10,6 +10,6 @@ import (
 )
 
 // serve can't mount anything here: only Linux and Windows are supported.
-func serve(context.Context, mountConfig, *volume.FS, *slog.Logger) error {
+func serve(context.Context, mountConfig, *volume.FS, *slog.Logger, opObserver) error {
 	return errNotImplemented
 }
