@@ -52,6 +52,8 @@ jobs:
         with:
           version: ${{ env.GOLANGCI_LINT_VERSION }}
           working-directory: client
+          # The integration tests too, which the tag otherwise leaves out.
+          args: --build-tags integration
 
   test:
     name: test (${{ matrix.os }})
@@ -141,6 +143,41 @@ jobs:
             exit 1
           fi
 
+  integration:
+    name: integration
+    # Mounts a Volume from wrangler dev through a fault-injecting proxy
+    # (client/internal/integration). Linux only: Windows runs stay manual.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: server/.node-version
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: client/go.mod
+          cache-dependency-path: client/go.sum
+      - name: Install FUSE
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fuse3
+      - name: Install the server
+        working-directory: server
+        run: npm ci
+      - name: Vet with the integration tag
+        working-directory: client
+        run: go vet -tags integration ./internal/integration/
+      - name: Integration tests
+        working-directory: client
+        run: go test -tags integration -count=1 -v ./internal/integration/
+
   client-ok:
     name: client-ok
     if: always()
@@ -149,6 +186,7 @@ jobs:
       - test
       - build
       - generated
+      - integration
     runs-on: ubuntu-latest
     permissions: {}
     steps:
