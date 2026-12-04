@@ -1,0 +1,76 @@
+name: S4 spike
+
+# Automated checks for spike S4 (#75): the Go tool's tests, deduplication of a
+# small generated SQLite database, and a short transport run against the
+# server under `wrangler dev`. Measuring the deployed Worker, and real files,
+# happens by hand.
+
+on:
+  push:
+    paths:
+      - "spikes/s4-chunks/**"
+      - ".github/workflows/s4-spike.yml"
+  pull_request:
+    paths:
+      - "spikes/s4-chunks/**"
+      - ".github/workflows/s4-spike.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Test the tool, run it against wrangler dev
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: spikes/s4-chunks/go.mod
+          cache-dependency-path: spikes/s4-chunks/go.sum
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: server/.node-version
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+
+      - name: Go format, vet, test and build
+        working-directory: spikes/s4-chunks
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then echo "Needs gofmt:"; echo "$unformatted"; exit 1; fi
+          go vet ./...
+          go test ./...
+          go build -o "$RUNNER_TEMP/s4" ./cmd/s4
+
+      - name: Deduplicate a small generated database
+        working-directory: spikes/s4-chunks
+        run: |
+          python3 -I sqlite-versions.py "$RUNNER_TEMP/sqlite" --size-mib 20 --rounds 2
+          "$RUNNER_TEMP/s4" dedup -label ci "$RUNNER_TEMP"/sqlite/v*.db
+
+      - name: Install the server
+        working-directory: server
+        run: npm ci
+
+      - name: Transport against wrangler dev
+        working-directory: server
+        run: |
+          token=$(openssl rand -hex 32)
+          echo "FLAREFS_TOKEN=$token" > .dev.vars
+          printf '%s' "$token" > "$RUNNER_TEMP/token"
+          npx wrangler dev --port 8787 --ip 127.0.0.1 < /dev/null > "$RUNNER_TEMP/wrangler.log" 2>&1 &
+          for i in $(seq 1 60); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/v1/volumes/dev/chunks/x || true)
+            [ "$code" = 401 ] && break
+            sleep 1
+          done
+          [ "$code" = 401 ] || { cat "$RUNNER_TEMP/wrangler.log"; exit 1; }
+          "$RUNNER_TEMP/s4" transport -url http://127.0.0.1:8787 -volume dev -token-file "$RUNNER_TEMP/token" \
+            -sizes 256K,1M -parallel 1,4 -count 4 -label ci -out "$RUNNER_TEMP/transport.jsonl"
+          # Every operation succeeded.
+          if grep -q '"failed":[1-9]' "$RUNNER_TEMP/transport.jsonl"; then
+            cat "$RUNNER_TEMP/transport.jsonl"; exit 1
+          fi
