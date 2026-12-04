@@ -626,8 +626,10 @@ type commitObserver struct {
 func (o *commitObserver) ObserveCommit(_ context.Context, d time.Duration, err error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if d <= 0 {
-		err = errors.New("no duration")
+	// A quick Commit can take no measurable time on Windows, whose clock
+	// moves in coarse steps, so only a negative duration is wrong.
+	if d < 0 {
+		err = errors.New("a negative duration")
 	}
 	o.errs = append(o.errs, err)
 }
