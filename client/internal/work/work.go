@@ -43,8 +43,22 @@ func OpenDir(root string) (*Dir, error) {
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return nil, fmt.Errorf("creating the Working copies' folder: %w", err)
 	}
+	// Snapshots left by a crash: each Working copy's own content is newer.
+	stale, err := filepath.Glob(filepath.Join(root, snapshotPrefix+"*"))
+	if err != nil {
+		return nil, fmt.Errorf("listing old snapshots: %w", err)
+	}
+	for _, name := range stale {
+		if err := os.Remove(name); err != nil {
+			return nil, fmt.Errorf("removing an old snapshot: %w", err)
+		}
+	}
 	return &Dir{root: root, copies: map[uint64]*Copy{}}, nil
 }
+
+// snapshotPrefix starts the name of a snapshot of a Working copy that a
+// Commit is reading.
+const snapshotPrefix = "snapshot-"
 
 // Leftovers lists the Working copies on disk that no Copy has open: those a
 // crash left behind. Call it before opening any.
@@ -186,10 +200,23 @@ type Copy struct {
 	id   uint64
 	refs int // guarded by dir.mu
 
+	// committing makes one Commit at a time, so a flush during another's
+	// Commit waits, then commits what changed meanwhile.
+	committing sync.Mutex
+
 	mu    sync.RWMutex
 	f     *os.File
 	state State
+	// writes counts writes and truncations, and replaced counts the times
+	// the content was replaced, so that a Commit, which doesn't hold mu
+	// while it runs, can tell what happened meanwhile.
+	writes, replaced uint64
 }
+
+// ErrSavedElsewhere, wrapped in the error a Commit's function returns, says
+// it saved the changes somewhere other than the file, such as a Conflicted
+// copy.
+var ErrSavedElsewhere = errors.New("the changes were saved elsewhere")
 
 // ErrNoContent is returned by reads and writes of a Copy with no content.
 var ErrNoContent = errors.New("the Working copy has no content")
@@ -227,6 +254,7 @@ func (c *Copy) Fill(st State, fill func(w io.Writer) error) error {
 	st.Dirty = false
 	c.f = f
 	c.state = st
+	c.replaced++
 	if err := c.saveLocked(); err != nil {
 		c.closeLocked()
 		c.dir.remove(c.id)
@@ -245,6 +273,7 @@ func (c *Copy) WriteAt(p []byte, off int64) (int, error) {
 	if err := c.dirtyLocked(); err != nil {
 		return 0, err
 	}
+	c.writes++
 	n, err := c.f.WriteAt(p, off)
 	if err != nil {
 		return n, fmt.Errorf("writing Working copy %d: %w", c.id, err)
@@ -262,6 +291,7 @@ func (c *Copy) Truncate(size int64) error {
 	if err := c.dirtyLocked(); err != nil {
 		return err
 	}
+	c.writes++
 	if err := c.f.Truncate(size); err != nil {
 		return fmt.Errorf("truncating Working copy %d: %w", c.id, err)
 	}
@@ -303,35 +333,86 @@ func (c *Copy) State() State {
 	return c.state
 }
 
-// Commit runs commit with the content while holding off writes, and records
-// its result: on success the Copy is clean and based on the Generation it
-// returns. A clean Copy commits nothing.
+// Commit runs commit with a snapshot of the content, and records its
+// result. Reads and writes go on while commit runs. On success the Copy is
+// based on the Generation commit returns, and clean unless it was written
+// meanwhile. If commit's error wraps ErrSavedElsewhere, the content is
+// dropped, as Discard does, unless it was written meanwhile: then it stays
+// dirty, so its next Commit saves those writes too. If the content was
+// replaced meanwhile, as by Discard, the result isn't recorded. A clean
+// Copy commits nothing.
 func (c *Copy) Commit(commit func(content io.ReaderAt, size int64, st State) (uint64, error)) error {
+	c.committing.Lock()
+	defer c.committing.Unlock()
+	snap, size, st, writes, replaced, err := c.snapshot()
+	if err != nil || snap == nil {
+		return err
+	}
+	defer func() {
+		_ = snap.Close()
+		_ = os.Remove(snap.Name())
+	}()
+	gen, err := commit(snap, size, st)
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.f == nil || !c.state.Dirty {
-		return nil
-	}
-	fi, err := c.f.Stat()
-	if err != nil {
-		return fmt.Errorf("checking Working copy %d: %w", c.id, err)
-	}
-	gen, err := commit(c.f, fi.Size(), c.state)
-	if err != nil {
+	switch {
+	case c.replaced != replaced:
+		return err
+	case errors.Is(err, ErrSavedElsewhere):
+		if c.writes == writes {
+			c.discardLocked()
+		}
+		return err
+	case err != nil:
 		return err
 	}
 	c.state.Generation = gen
-	c.state.Dirty = false
+	c.state.Dirty = c.writes != writes
 	return c.saveLocked()
 }
 
-// Discard drops the content, as after its changes went to a Conflicted
-// copy: the next write fills the Copy again from the current Generation.
+// snapshot copies dirty content to a file of its own, for a Commit to read
+// while writes go on, and returns it with its size, and the State and
+// counts it was taken at. It returns no file if there's nothing to commit.
+// Writes wait for the copy, but reads go on.
+func (c *Copy) snapshot() (snap *os.File, size int64, st State, writes, replaced uint64, err error) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.f == nil || !c.state.Dirty {
+		return nil, 0, State{}, 0, 0, nil
+	}
+	snap, err = os.CreateTemp(c.dir.root, snapshotPrefix+"*")
+	if err != nil {
+		return nil, 0, State{}, 0, 0, fmt.Errorf("creating a snapshot of Working copy %d: %w", c.id, err)
+	}
+	// Copying file to file lets Linux use copy_file_range, which is from
+	// the file's offset. Every other read and write gives its own offset,
+	// and Commits are one at a time, so moving it races with nothing.
+	if _, err = c.f.Seek(0, io.SeekStart); err == nil {
+		size, err = io.Copy(snap, c.f)
+	}
+	if err != nil {
+		_ = snap.Close()
+		_ = os.Remove(snap.Name())
+		return nil, 0, State{}, 0, 0, fmt.Errorf("taking a snapshot of Working copy %d: %w", c.id, err)
+	}
+	return snap, size, c.state, c.writes, c.replaced, nil
+}
+
+// Discard drops the content, as after an overwrite: the next write fills
+// the Copy again from the current Generation.
 func (c *Copy) Discard() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.discardLocked()
+}
+
+// discardLocked drops the content. c.mu is held.
+func (c *Copy) discardLocked() {
 	c.closeLocked()
 	c.state = State{}
+	c.replaced++
 	c.dir.remove(c.id)
 }
 
