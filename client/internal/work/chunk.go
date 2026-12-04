@@ -14,12 +14,12 @@ import (
 	_ "github.com/PlakarKorp/go-cdc-chunkers/chunkers/fastcdc"
 )
 
-// Chunk sizes for FastCDC. The target is 1 MiB until spike S4 tunes it
-// (#75); the largest is the most the server accepts.
+// Chunk sizes for FastCDC, from spike S4 (ADR 0016): a 256 KiB target,
+// from a quarter of it to four times it.
 const (
-	ChunkMin    = 256 << 10
-	ChunkTarget = 1 << 20
-	ChunkMax    = 4 << 20
+	ChunkMin    = 64 << 10
+	ChunkTarget = 256 << 10
+	ChunkMax    = 1 << 20
 )
 
 // chunkAlgorithm names the chunker by its version, so its cut points, and

@@ -57,6 +57,40 @@ func TestChunk(t *testing.T) {
 	}
 }
 
+// TestChunkSizes pins the sizes spike S4 chose (ADR 0016): a 256 KiB
+// average, from 64 KiB to 1 MiB.
+func TestChunkSizes(t *testing.T) {
+	tests := []struct {
+		name               string
+		data               []byte
+		minAvg, maxAvg     int
+		largest, smallest  uint32
+		checkSmallestPiece bool
+	}{
+		{"random data averages about 256 KiB", randomBytes(32<<20, 4), 192 << 10, 320 << 10, 1 << 20, 64 << 10, true},
+		{"zeros are cut at 1 MiB", make([]byte, 4<<20), 1 << 20, 1 << 20, 1 << 20, 0, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pieces, err := Chunk(bytes.NewReader(tt.data))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if avg := len(tt.data) / len(pieces); avg < tt.minAvg || avg > tt.maxAvg {
+				t.Errorf("%d pieces average %d bytes, want %d to %d", len(pieces), avg, tt.minAvg, tt.maxAvg)
+			}
+			for i, p := range pieces {
+				if p.Length > tt.largest {
+					t.Errorf("piece %d is %d bytes, more than %d", i, p.Length, tt.largest)
+				}
+				if tt.checkSmallestPiece && i < len(pieces)-1 && p.Length < tt.smallest {
+					t.Errorf("piece %d is %d bytes, less than %d", i, p.Length, tt.smallest)
+				}
+			}
+		})
+	}
+}
+
 func TestChunkFindsAnEditedFilesOtherChunks(t *testing.T) {
 	data := randomBytes(16<<20, 3)
 	before, err := Chunk(bytes.NewReader(data))
