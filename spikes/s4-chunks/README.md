@@ -56,11 +56,15 @@ python3 sqlite-versions.py /tmp/sqlite-scattered --pattern scattered # edits any
 
 ```sh
 npm ci
-BASE=https://flarefs.example.com VOLUME=s4 TOKEN=... node --experimental-transform-types commit-probe.ts 400000
-BASE=... VOLUME=... TOKEN=... node --experimental-transform-types commit-probe.ts 400000 missing
+(cd ../../server && npm ci)
+npm run build-probe
+BASE=https://flarefs.example.com VOLUME=s4 TOKEN=... node dist/commit-probe.mjs 400000
+BASE=... VOLUME=... TOKEN=... node dist/commit-probe.mjs 400000 missing
 ```
 
-It uploads one 1 MiB chunk, commits N extents of it to a new file, reads them back and deletes the file. A server refuses more than `MAX_EXTENTS`, so testing above it needs a build with that raised. Add `--import ./dns-override.mjs` with `S4_DNS=1.1.1.1` to resolve through that server.
+The generated protobuf code uses TypeScript enums, which Node's type stripping can't run, so `build-probe` bundles the probe with the esbuild the server installs.
+
+It uploads one 1 MiB chunk, commits N extents of it to a new file, reads them back and deletes the file. A server refuses more than `MAX_EXTENTS`, so testing above it needs a build with that raised. Add `--import ./dns-override.mjs` before the script, with `S4_DNS=1.1.1.1` to resolve through that server.
 
 ## Checks
 

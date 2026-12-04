@@ -2,7 +2,10 @@
   "name": "flarefs-spike-s4",
   "private": true,
   "type": "module",
-  "description": "Spike S4's Commit-size probe (#75); run with node --experimental-transform-types commit-probe.ts",
+  "description": "Spike S4's Commit-size probe (#75); build with npm run build-probe, then run node dist/commit-probe.mjs",
+  "scripts": {
+    "build-probe": "../../server/node_modules/.bin/esbuild commit-probe.ts --bundle --platform=node --format=esm --log-level=warning --outfile=dist/commit-probe.mjs"
+  },
   "dependencies": {
     "@bufbuild/protobuf": "2.17.0"
   }

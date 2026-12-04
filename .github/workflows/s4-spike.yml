@@ -54,7 +54,7 @@ jobs:
       - name: Install the server and the Commit probe
         run: |
           (cd server && npm ci)
-          (cd spikes/s4-chunks && npm ci)
+          (cd spikes/s4-chunks && npm ci && npm run build-probe)
 
       - name: Transport and the Commit probe against wrangler dev
         working-directory: server
@@ -77,7 +77,7 @@ jobs:
           fi
           cd ../spikes/s4-chunks
           export BASE=http://127.0.0.1:8787 VOLUME=dev TOKEN="$token"
-          node --experimental-transform-types commit-probe.ts 1000 | tee "$RUNNER_TEMP/probe.json"
+          node dist/commit-probe.mjs 1000 | tee "$RUNNER_TEMP/probe.json"
           grep -q '"commit":"ok"' "$RUNNER_TEMP/probe.json"
-          node --experimental-transform-types commit-probe.ts 1000 missing | tee "$RUNNER_TEMP/missing.json"
+          node dist/commit-probe.mjs 1000 missing | tee "$RUNNER_TEMP/missing.json"
           grep -q '"outcome":"ok"' "$RUNNER_TEMP/missing.json"
