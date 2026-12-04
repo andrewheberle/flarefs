@@ -17,6 +17,7 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/data"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/session"
+	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"github.com/andrewheberle/flarefs/client/internal/volume"
 	"github.com/andrewheberle/iecbyte"
 	"google.golang.org/protobuf/proto"
@@ -158,6 +159,9 @@ func TestNewMountConfig(t *testing.T) {
 				}
 				if c.uncName != "home" {
 					t.Errorf("uncName = %q, want the volume ID", c.uncName)
+				}
+				if c.trace != nil {
+					t.Errorf("trace = %+v, want tracing off", *c.trace)
 				}
 			},
 		},
@@ -316,6 +320,55 @@ func TestNewMountConfig(t *testing.T) {
 			flags:    func(f *mountFlags) { f.reconnectTimeout = 0 },
 			wantErr:  "must be positive",
 		},
+		{
+			name:     "tracing over OTLP",
+			args:     validArgs,
+			envToken: envToken,
+			flags: func(f *mountFlags) {
+				f.trace = true
+				f.traceMinDuration = tracing.DefaultMinDuration
+			},
+			check: func(t *testing.T, c mountConfig) {
+				t.Helper()
+				want := tracing.Options{MinDuration: tracing.DefaultMinDuration}
+				if c.trace == nil || *c.trace != want {
+					t.Errorf("trace = %+v, want %+v", c.trace, want)
+				}
+			},
+		},
+		{
+			name:     "a trace file turns tracing on",
+			args:     validArgs,
+			envToken: envToken,
+			flags: func(f *mountFlags) {
+				f.traceFile = "-"
+				f.traceNames = true
+			},
+			check: func(t *testing.T, c mountConfig) {
+				t.Helper()
+				want := tracing.Options{File: "-", Names: true}
+				if c.trace == nil || *c.trace != want {
+					t.Errorf("trace = %+v, want %+v", c.trace, want)
+				}
+			},
+		},
+		{
+			name:     "trace names without tracing",
+			args:     validArgs,
+			envToken: envToken,
+			flags:    func(f *mountFlags) { f.traceNames = true },
+			wantErr:  "--trace-names needs",
+		},
+		{
+			name:     "negative trace minimum duration",
+			args:     validArgs,
+			envToken: envToken,
+			flags: func(f *mountFlags) {
+				f.trace = true
+				f.traceMinDuration = -time.Millisecond
+			},
+			wantErr: "must not be negative",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -441,5 +494,31 @@ func TestRunMountOpensSession(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRunMountWritesTraces(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	env := fakeEnv(envToken, "", &stderr)
+	env.stdout = &stdout
+	env.userCacheDir = func() (string, error) { return t.TempDir(), nil }
+	env.serve = func(ctx context.Context, _ mountConfig, _ *volume.FS, logger *slog.Logger) error {
+		ctx, span := tracing.Start(ctx, "a file system call")
+		logger.InfoContext(ctx, "inside the call")
+		span.End()
+		return errNotImplemented
+	}
+	args := []string{"mount", "https://flarefs.example.com", "home", "/mnt", "--trace-file", "-", "--trace-min-duration", "0"}
+	if err := run(context.Background(), args, env); !errors.Is(err, errNotImplemented) {
+		t.Fatalf("err = %v, want %v", err, errNotImplemented)
+	}
+	if tracing.Enabled() {
+		t.Error("tracing is still on after the mount ended")
+	}
+	if !strings.Contains(stdout.String(), `"Name":"a file system call"`) {
+		t.Errorf("the span wasn't written to standard output: %s", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "inside the call") || !strings.Contains(stderr.String(), "trace_id=") {
+		t.Errorf("the log line has no trace ID: %s", stderr.String())
 	}
 }

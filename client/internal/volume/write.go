@@ -13,8 +13,10 @@ import (
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/meta"
 	"github.com/andrewheberle/flarefs/client/internal/session"
+	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
 	"github.com/andrewheberle/flarefs/client/internal/work"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 // handle is an open file or folder: every open for writing, and every
@@ -265,9 +267,20 @@ var errConflicted = fmt.Errorf("committed as a Conflicted copy: %w", work.ErrSav
 // the changes go to a Conflicted copy beside it, the Working copy is
 // dropped unless it was written during the Commit, and it returns
 // errConflicted.
-func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost bool) error {
-	err := c.Commit(func(content io.ReaderAt, size int64, st work.State) (uint64, error) {
-		pieces, err := work.Chunk(io.NewSectionReader(content, 0, size))
+func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost bool) (err error) {
+	ctx, span := tracing.Start(ctx, "commit")
+	defer func() {
+		// The changes are saved: a Conflicted copy isn't a failure.
+		traced := err
+		if errors.Is(traced, errConflicted) {
+			span.SetAttributes(attribute.Bool("flarefs.conflicted", true))
+			traced = nil
+		}
+		tracing.End(span, &traced)
+	}()
+	tracing.SetID(span, id)
+	err = c.Commit(func(content io.ReaderAt, size int64, st work.State) (uint64, error) {
+		pieces, err := chunk(ctx, content, size)
 		if err != nil {
 			return 0, err
 		}
@@ -287,7 +300,7 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 			if lost {
 				msg = "the file's Handle couldn't be registered again after a reconnect: saved this machine's changes as a Conflicted copy"
 			}
-			f.log.Warn(msg, slog.Any("file", st.Path), slog.Any("conflicted_copy", where))
+			f.log.WarnContext(ctx, msg, slog.Any("file", st.Path), slog.Any("conflicted_copy", where))
 			return 0, errConflicted
 		}
 		if err != nil {
@@ -349,7 +362,9 @@ func (f *FS) commitCall(ctx context.Context, id, handle, base uint64, size int64
 // uploadMissing asks which chunks the Volume lacks, and uploads them, up to
 // data.MaxTransfers at once. Each one uploaded goes into the chunk cache
 // too, so reading it back needs no download.
-func (f *FS) uploadMissing(ctx context.Context, content io.ReaderAt, pieces []work.Piece) error {
+func (f *FS) uploadMissing(ctx context.Context, content io.ReaderAt, pieces []work.Piece) (err error) {
+	ctx, span := tracing.Start(ctx, "upload missing chunks")
+	defer tracing.End(span, &err)
 	byHash := make(map[[32]byte]work.Piece, len(pieces))
 	hashes := make([][]byte, 0, len(pieces))
 	for _, p := range pieces {
@@ -366,6 +381,9 @@ func (f *FS) uploadMissing(ctx context.Context, content io.ReaderAt, pieces []wo
 		return fmt.Errorf("asking which chunks are missing: %w", err)
 	}
 	missing := reply.GetMissingChunks().GetMissing()
+	if span.IsRecording() {
+		span.SetAttributes(attribute.Int("flarefs.chunks", len(hashes)), attribute.Int("flarefs.missing", len(missing)))
+	}
 
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -399,7 +417,7 @@ func (f *FS) uploadMissing(ctx context.Context, content io.ReaderAt, pieces []wo
 				return
 			}
 			if err := f.chunks.Put(p.Hash, b); err != nil {
-				f.log.Debug("caching an uploaded chunk", slog.Any("err", err))
+				f.log.DebugContext(ctx, "caching an uploaded chunk", slog.Any("err", err))
 			}
 		})
 	}
@@ -414,7 +432,9 @@ func (f *FS) uploadMissing(ctx context.Context, content io.ReaderAt, pieces []wo
 // named by naming: a Conflicted copy or a Recovered copy. It goes in the
 // same folder, or at the root if that has gone. It returns the new file's
 // path.
-func (f *FS) saveBeside(ctx context.Context, st work.State, naming func(name, machine string, t time.Time) string, content io.ReaderAt, size int64, pieces []work.Piece) ([]string, error) {
+func (f *FS) saveBeside(ctx context.Context, st work.State, naming func(name, machine string, t time.Time) string, content io.ReaderAt, size int64, pieces []work.Piece) (_ []string, err error) {
+	ctx, span := tracing.Start(ctx, "save beside")
+	defer tracing.End(span, &err)
 	var folder []string
 	name := fmt.Sprintf("file %d", st.ID)
 	if n := len(st.Path); n > 0 {
@@ -495,7 +515,7 @@ func (f *FS) recover(ctx context.Context, st work.State) error {
 	if err != nil {
 		return fmt.Errorf("checking a leftover Working copy: %w", err)
 	}
-	pieces, err := work.Chunk(io.NewSectionReader(content, 0, fi.Size()))
+	pieces, err := chunk(ctx, content, fi.Size())
 	if err != nil {
 		return err
 	}
@@ -506,6 +526,17 @@ func (f *FS) recover(ctx context.Context, st work.State) error {
 	f.log.Warn("the client stopped before these changes were saved: kept them as a Recovered copy beside the file",
 		slog.Any("file", st.Path), slog.Any("recovered_copy", where))
 	return nil
+}
+
+// chunk cuts the first size bytes of content into chunks.
+func chunk(ctx context.Context, content io.ReaderAt, size int64) (pieces []work.Piece, err error) {
+	_, span := tracing.Start(ctx, "chunking")
+	defer tracing.End(span, &err)
+	pieces, err = work.Chunk(io.NewSectionReader(content, 0, size))
+	if span.IsRecording() {
+		span.SetAttributes(attribute.Int64("flarefs.bytes", size), attribute.Int("flarefs.pieces", len(pieces)))
+	}
+	return pieces, err
 }
 
 // code returns err's refusal code, or CODE_UNSPECIFIED.

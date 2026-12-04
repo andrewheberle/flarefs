@@ -16,6 +16,7 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/data"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/session"
+	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"github.com/andrewheberle/flarefs/client/internal/volume"
 	"github.com/andrewheberle/flarefs/client/internal/work"
 	"github.com/andrewheberle/iecbyte"
@@ -43,6 +44,10 @@ const defaultCacheSize = 10 * iecbyte.Gigabyte
 // minCacheSize is the smallest chunk cache allowed: room for the chunks of
 // every transfer and readahead in flight, with plenty to spare.
 const minCacheSize = 64 << 20
+
+// traceShutdownTimeout bounds how long an unmount waits to export the spans
+// it still holds.
+const traceShutdownTimeout = 5 * time.Second
 
 // volumeID matches the IDs the Worker accepts: lower-case letters, digits and
 // dashes, starting with a letter or digit (server/src/config.ts).
@@ -72,6 +77,10 @@ type mountFlags struct {
 	reconnectTimeout time.Duration
 	cacheSize        iecbyte.Flag
 	uncName          string
+	trace            bool
+	traceFile        string
+	traceNames       bool
+	traceMinDuration time.Duration
 }
 
 // mountConfig is a validated mount request.
@@ -86,6 +95,8 @@ type mountConfig struct {
 	reconnectTimeout time.Duration
 	// uncName is the <name> in \\flarefs\<name>, on Windows.
 	uncName string
+	// trace is nil unless tracing is on.
+	trace *tracing.Options
 }
 
 func newMountCommand(env environment) *mountCommand {
@@ -113,6 +124,10 @@ func (c *mountCommand) Init(cd *simplecobra.Commandeer) error {
 	flags.StringVar(&c.flags.logLevel, "log-level", "info", "debug, info, warn or error")
 	flags.DurationVar(&c.flags.reconnectTimeout, "reconnect-timeout", defaultReconnectTimeout, "how long calls wait for a dropped connection to come back before failing")
 	flags.StringVar(&c.flags.uncName, "unc-name", "", `on Windows, serve the Volume as \\flarefs\<name> (default: the volume ID); a second mount of a Volume on one machine needs its own`)
+	flags.BoolVar(&c.flags.trace, "trace", false, "export traces over OTLP/HTTP, configured by the standard OTEL_EXPORTER_OTLP_* environment variables")
+	flags.StringVar(&c.flags.traceFile, "trace-file", "", `write traces to this file as JSON instead, or to standard output if "-"; implies --trace`)
+	flags.BoolVar(&c.flags.traceNames, "trace-names", false, "put file names in traces, not only their extensions")
+	flags.DurationVar(&c.flags.traceMinDuration, "trace-min-duration", tracing.DefaultMinDuration, "drop traces of file system calls that took less than this and made no server call or transfer; 0 keeps them all")
 	return nil
 }
 
@@ -123,7 +138,11 @@ func (c *mountCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args 
 	if err != nil {
 		return err
 	}
-	logger := slog.New(slog.NewTextHandler(c.env.stderr, &slog.HandlerOptions{Level: cfg.logLevel}))
+	var handler slog.Handler = slog.NewTextHandler(c.env.stderr, &slog.HandlerOptions{Level: cfg.logLevel})
+	if cfg.trace != nil {
+		handler = tracing.LogHandler(handler)
+	}
+	logger := slog.New(handler)
 	logger.Info("mount requested",
 		slog.String("server", cfg.server.String()),
 		slog.String("volume", cfg.volume),
@@ -132,6 +151,28 @@ func (c *mountCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args 
 		slog.Int64("cache_size", cfg.cacheSize),
 		slog.Duration("reconnect_timeout", cfg.reconnectTimeout),
 	)
+	if cfg.trace != nil {
+		opts := *cfg.trace
+		opts.Stdout = c.env.stdout
+		opts.Logger = logger
+		shutdown, err := tracing.Setup(ctx, opts)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			// ctx is cancelled by the time the mount ends.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), traceShutdownTimeout)
+			defer cancel()
+			if err := shutdown(ctx); err != nil {
+				logger.Warn("exporting the last spans", slog.Any("err", err))
+			}
+		}()
+		logger.Info("tracing",
+			slog.String("file", opts.File),
+			slog.Bool("names", opts.Names),
+			slog.Duration("min_duration", opts.MinDuration),
+		)
+	}
 	transfer := c.env.newFetcher(cfg)
 	chunks, err := data.OpenStore(cfg.cacheDir, cfg.cacheSize, transfer, logger)
 	if err != nil {
@@ -258,6 +299,10 @@ func newMountConfig(args []string, flags mountFlags, env environment) (mountConf
 	if !uncName.MatchString(unc) {
 		return mountConfig{}, fmt.Errorf("UNC name %q must be 1–80 letters, digits, dots, dashes or underscores, not starting with a dot", unc)
 	}
+	trace, err := newTraceOptions(flags)
+	if err != nil {
+		return mountConfig{}, err
+	}
 	return mountConfig{
 		server:           server,
 		volume:           args[1],
@@ -268,6 +313,25 @@ func newMountConfig(args []string, flags mountFlags, env environment) (mountConf
 		logLevel:         level,
 		reconnectTimeout: flags.reconnectTimeout,
 		uncName:          unc,
+		trace:            trace,
+	}, nil
+}
+
+// newTraceOptions returns the tracing the flags ask for, or nil for none.
+func newTraceOptions(flags mountFlags) (*tracing.Options, error) {
+	if flags.traceMinDuration < 0 {
+		return nil, fmt.Errorf("trace minimum duration %v must not be negative", flags.traceMinDuration)
+	}
+	if !flags.trace && flags.traceFile == "" {
+		if flags.traceNames {
+			return nil, errors.New("--trace-names needs --trace or --trace-file")
+		}
+		return nil, nil
+	}
+	return &tracing.Options{
+		File:        flags.traceFile,
+		Names:       flags.traceNames,
+		MinDuration: flags.traceMinDuration,
 	}, nil
 }
 

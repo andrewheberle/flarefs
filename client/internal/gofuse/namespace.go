@@ -7,12 +7,14 @@ import (
 	"math"
 	"syscall"
 
+	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
 	"github.com/hanwen/go-fuse/v2/fuse"
 )
 
 func (r *rawFS) Open(cancel <-chan struct{}, in *fuse.OpenIn, out *fuse.OpenOut) fuse.Status {
-	ctx := ctxOf(cancel)
+	ctx, span := tracing.Start(ctxOf(cancel), "open")
+	defer span.End()
 	var f vfs.File
 	var err error
 	switch in.Flags & syscall.O_ACCMODE {
@@ -25,7 +27,7 @@ func (r *rawFS) Open(cancel <-chan struct{}, in *fuse.OpenIn, out *fuse.OpenOut)
 		f, err = r.fsys.OpenWrite(ctx, in.NodeId, true)
 	}
 	if err != nil {
-		return r.status("open", err)
+		return r.traced(span, "open", err)
 	}
 	out.Fh = r.addFile(f)
 	// Without FOPEN_KEEP_CACHE the kernel drops its cached pages for the
@@ -39,6 +41,9 @@ func (r *rawFS) Open(cancel <-chan struct{}, in *fuse.OpenIn, out *fuse.OpenOut)
 // Session may have created it meanwhile: without O_EXCL that file is
 // opened.
 func (r *rawFS) Create(cancel <-chan struct{}, in *fuse.CreateIn, name string, out *fuse.CreateOut) fuse.Status {
+	ctx, span := tracing.Start(ctxOf(cancel), "create")
+	defer span.End()
+	tracing.SetName(span, name)
 	opts := vfs.CreateOptions{
 		Exclusive: in.Flags&syscall.O_EXCL != 0,
 		Read:      in.Flags&syscall.O_ACCMODE == syscall.O_RDWR,
@@ -46,9 +51,9 @@ func (r *rawFS) Create(cancel <-chan struct{}, in *fuse.CreateIn, name string, o
 	if in.Mode&0o200 == 0 {
 		opts.Attributes = vfs.AttributeReadOnly
 	}
-	e, f, err := r.fsys.Create(ctxOf(cancel), in.NodeId, name, opts)
+	e, f, err := r.fsys.Create(ctx, in.NodeId, name, opts)
 	if err != nil {
-		return r.status("create", err)
+		return r.traced(span, "create", err)
 	}
 	r.entryOut(&out.EntryOut, e)
 	out.Fh = r.addFile(f)
@@ -57,31 +62,44 @@ func (r *rawFS) Create(cancel <-chan struct{}, in *fuse.CreateIn, name string, o
 }
 
 func (r *rawFS) Mkdir(cancel <-chan struct{}, in *fuse.MkdirIn, name string, out *fuse.EntryOut) fuse.Status {
-	e, err := r.fsys.Mkdir(ctxOf(cancel), in.NodeId, name)
+	ctx, span := tracing.Start(ctxOf(cancel), "mkdir")
+	defer span.End()
+	tracing.SetName(span, name)
+	e, err := r.fsys.Mkdir(ctx, in.NodeId, name)
 	if err != nil {
-		return r.status("mkdir", err)
+		return r.traced(span, "mkdir", err)
 	}
 	r.entryOut(out, e)
 	return fuse.OK
 }
 
 func (r *rawFS) Unlink(cancel <-chan struct{}, header *fuse.InHeader, name string) fuse.Status {
-	return r.status("unlink", r.fsys.Unlink(ctxOf(cancel), header.NodeId, name, false))
+	ctx, span := tracing.Start(ctxOf(cancel), "unlink")
+	defer span.End()
+	tracing.SetName(span, name)
+	return r.traced(span, "unlink", r.fsys.Unlink(ctx, header.NodeId, name, false))
 }
 
 func (r *rawFS) Rmdir(cancel <-chan struct{}, header *fuse.InHeader, name string) fuse.Status {
-	return r.status("rmdir", r.fsys.Unlink(ctxOf(cancel), header.NodeId, name, true))
+	ctx, span := tracing.Start(ctxOf(cancel), "rmdir")
+	defer span.End()
+	tracing.SetName(span, name)
+	return r.traced(span, "rmdir", r.fsys.Unlink(ctx, header.NodeId, name, true))
 }
 
 func (r *rawFS) Rename(cancel <-chan struct{}, in *fuse.RenameIn, oldName, newName string) fuse.Status {
+	ctx, span := tracing.Start(ctxOf(cancel), "rename")
+	defer span.End()
+	tracing.SetName(span, oldName)
+	tracing.SetTarget(span, newName)
 	// RENAME_NOREPLACE and RENAME_EXCHANGE have no call. EINVAL is what a
 	// file system without them returns, and tools such as mv then make a
 	// plain rename.
 	if in.Flags != 0 {
 		return fuse.EINVAL
 	}
-	_, err := r.fsys.Rename(ctxOf(cancel), in.NodeId, oldName, in.Newdir, newName)
-	return r.status("rename", err)
+	_, err := r.fsys.Rename(ctx, in.NodeId, oldName, in.Newdir, newName)
+	return r.traced(span, "rename", err)
 }
 
 // SetAttr maps chmod to the read-only attribute: a file without the owner's
@@ -89,10 +107,11 @@ func (r *rawFS) Rename(cancel <-chan struct{}, in *fuse.RenameIn, oldName, newNa
 // folder's. chown to anyone but the mounting user is refused, and atime
 // isn't kept. A size change truncates or extends the file.
 func (r *rawFS) SetAttr(cancel <-chan struct{}, in *fuse.SetAttrIn, out *fuse.AttrOut) fuse.Status {
-	ctx := ctxOf(cancel)
+	ctx, span := tracing.Start(ctxOf(cancel), "setattr")
+	defer span.End()
 	e, err := r.fsys.GetInfo(ctx, in.NodeId)
 	if err != nil {
-		return r.status("setattr", err)
+		return r.traced(span, "setattr", err)
 	}
 	if uid, ok := in.GetUID(); ok && uid != r.opts.UID {
 		return fuse.EPERM
@@ -102,7 +121,7 @@ func (r *rawFS) SetAttr(cancel <-chan struct{}, in *fuse.SetAttrIn, out *fuse.At
 	}
 	if size, ok := in.GetSize(); ok && size != e.Size {
 		if e, err = r.truncate(ctx, in, size); err != nil {
-			return r.status("truncate", err)
+			return r.traced(span, "truncate", err)
 		}
 	}
 	var info vfs.Info
@@ -127,7 +146,7 @@ func (r *rawFS) SetAttr(cancel <-chan struct{}, in *fuse.SetAttrIn, out *fuse.At
 	}
 	if changed {
 		if e, err = r.fsys.SetInfo(ctx, in.NodeId, info); err != nil {
-			return r.status("setattr", err)
+			return r.traced(span, "setattr", err)
 		}
 	}
 	out.SetTimeout(r.opts.Timeout)
@@ -159,13 +178,15 @@ func (r *rawFS) truncate(ctx context.Context, in *fuse.SetAttrIn, size uint64) (
 }
 
 func (r *rawFS) Write(cancel <-chan struct{}, in *fuse.WriteIn, data []byte) (uint32, fuse.Status) {
+	ctx, span := tracing.Start(ctxOf(cancel), "write")
+	defer span.End()
 	f, ok := r.file(in.Fh)
 	if !ok {
 		return 0, fuse.EBADF
 	}
-	n, err := f.WriteAt(ctxOf(cancel), data, int64(in.Offset))
+	n, err := f.WriteAt(ctx, data, int64(in.Offset))
 	if err != nil {
-		return uint32(n), r.status("write", err)
+		return uint32(n), r.traced(span, "write", err)
 	}
 	return uint32(n), fuse.OK
 }
@@ -174,19 +195,23 @@ func (r *rawFS) Write(cancel <-chan struct{}, in *fuse.WriteIn, data []byte) (ui
 // then, and close returns the result (ADR 0009). A signal to the closing
 // process doesn't stop a Commit half way.
 func (r *rawFS) Flush(_ <-chan struct{}, in *fuse.FlushIn) fuse.Status {
+	ctx, span := tracing.Start(context.Background(), "flush")
+	defer span.End()
 	f, ok := r.file(in.Fh)
 	if !ok {
 		return fuse.EBADF
 	}
-	return r.status("flush", f.Flush(context.Background()))
+	return r.traced(span, "flush", f.Flush(ctx))
 }
 
 func (r *rawFS) Fsync(_ <-chan struct{}, in *fuse.FsyncIn) fuse.Status {
+	ctx, span := tracing.Start(context.Background(), "fsync")
+	defer span.End()
 	f, ok := r.file(in.Fh)
 	if !ok {
 		return fuse.EBADF
 	}
-	return r.status("fsync", f.Flush(context.Background()))
+	return r.traced(span, "fsync", f.Flush(ctx))
 }
 
 // file returns the open file with the file handle.

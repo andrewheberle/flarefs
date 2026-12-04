@@ -16,6 +16,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/andrewheberle/flarefs/client/internal/tracing"
 )
 
 // MaxTransfers is how many chunks download at once (milestone 3 grilling,
@@ -190,10 +192,12 @@ func (s *Store) Put(hash [32]byte, b []byte) error {
 }
 
 // Prefetch fetches the extent's chunk in the background, if it isn't cached.
-func (s *Store) Prefetch(e Extent) {
+// The fetch carries on after ctx ends, but is traced as part of its span.
+func (s *Store) Prefetch(ctx context.Context, e Extent) {
+	ctx = context.WithoutCancel(ctx)
 	go func() {
-		if err := s.ensure(context.Background(), e); err != nil {
-			s.log.Debug("prefetching a chunk", slog.String("chunk", hex.EncodeToString(e.Hash[:])), slog.Any("err", err))
+		if err := s.ensure(ctx, e); err != nil {
+			s.log.DebugContext(ctx, "prefetching a chunk", slog.String("chunk", hex.EncodeToString(e.Hash[:])), slog.Any("err", err))
 		}
 	}()
 }
@@ -273,7 +277,11 @@ func (s *Store) check(e Extent) error {
 }
 
 // download fetches a chunk, checks it and adds it to the cache.
-func (s *Store) download(ctx context.Context, e Extent) error {
+func (s *Store) download(ctx context.Context, e Extent) (err error) {
+	// Covers the wait for a transfer slot, which the fetch's own span
+	// doesn't.
+	ctx, span := tracing.Start(ctx, "chunk download")
+	defer tracing.End(span, &err)
 	select {
 	case s.slots <- struct{}{}:
 	case <-ctx.Done():

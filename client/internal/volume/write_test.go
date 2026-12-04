@@ -1,8 +1,10 @@
 package volume
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"io"
 	"maps"
@@ -17,6 +19,7 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/data"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/session"
+	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
 	"github.com/andrewheberle/flarefs/client/internal/work"
 	"google.golang.org/protobuf/proto"
@@ -554,6 +557,60 @@ func TestMissingChunkIsUploadedAndRetried(t *testing.T) {
 		t.Errorf("server has %q", got)
 	}
 	_ = h.Close()
+}
+
+func TestCommitIsTraced(t *testing.T) {
+	var out bytes.Buffer
+	shutdown, err := tracing.Setup(t.Context(), tracing.Options{File: "-", Stdout: &out})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	h, err := fsys.OpenWrite(t.Context(), 3, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, h, "new content", 0)
+	ctx, root := tracing.Start(t.Context(), "Flush")
+	err = h.Flush(ctx)
+	root.End()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = h.Close()
+	if err := shutdown(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	// span is the part of the exporter's JSON this test reads.
+	type span struct {
+		Name                string
+		SpanContext, Parent struct{ SpanID string }
+	}
+	parents := map[string]string{} // span name to its parent's name
+	byID := map[string]string{}
+	var spans []span
+	for line := range strings.Lines(out.String()) {
+		var sp span
+		if err := json.Unmarshal([]byte(line), &sp); err != nil {
+			t.Fatalf("decoding %q: %v", line, err)
+		}
+		spans = append(spans, sp)
+		byID[sp.SpanContext.SpanID] = sp.Name
+	}
+	for _, sp := range spans {
+		parents[sp.Name] = byID[sp.Parent.SpanID]
+	}
+	for name, parent := range map[string]string{
+		"commit":                "Flush",
+		"chunking":              "commit",
+		"upload missing chunks": "commit",
+	} {
+		if got, ok := parents[name]; !ok || got != parent {
+			t.Errorf("span %q has parent %q (present %v), want %q; spans: %v", name, got, ok, parent, parents)
+		}
+	}
 }
 
 func TestTruncateThroughAnOpenWriter(t *testing.T) {

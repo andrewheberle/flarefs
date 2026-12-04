@@ -3,8 +3,10 @@
 package integration
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -141,4 +143,70 @@ func TestDropPastTheTimeoutLosesNothing(t *testing.T) {
 		return saveAgain(a.path(name))
 	})
 	eventually(t, 10*time.Second, "b reads the save", func() bool { return contentIs(b.path(name), content) })
+}
+
+// TestSaveIsTraced checks that --trace-file writes a save's spans: the
+// Commit and the chunk upload, each under the file system callback that
+// made it.
+func TestSaveIsTraced(t *testing.T) {
+	traceFile := filepath.Join(t.TempDir(), "trace.json")
+	m := startMount(t, "", "--trace-file", traceFile)
+	if err := writeFile(m.path("traced.docx"), randomBytes(100_000)); err != nil {
+		t.Fatal(err)
+	}
+	m.stop() // flushes the spans not yet written
+	b, err := os.ReadFile(traceFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// span is the part of the exporter's JSON this test reads.
+	type span struct {
+		Name        string
+		SpanContext struct{ SpanID string }
+		Parent      struct{ SpanID string }
+		Attributes  []struct{ Key string }
+	}
+	var spans []span
+	byID := map[string]span{}
+	for line := range strings.Lines(string(b)) {
+		var s span
+		if err := json.Unmarshal([]byte(line), &s); err != nil {
+			t.Fatalf("decoding %q: %v", line, err)
+		}
+		spans = append(spans, s)
+		byID[s.SpanContext.SpanID] = s
+	}
+	// root follows s up to its root span.
+	root := func(s span) span {
+		for {
+			p, ok := byID[s.Parent.SpanID]
+			if !ok {
+				return s
+			}
+			s = p
+		}
+	}
+	found := map[string]string{} // span name to its root's name
+	for _, s := range spans {
+		for _, a := range s.Attributes {
+			if a.Key == "flarefs.name" {
+				t.Errorf("span %q has a file name without --trace-names", s.Name)
+			}
+		}
+		if s.Name == "call commit" || s.Name == "chunk PUT" {
+			found[s.Name] = root(s).Name
+		}
+	}
+	for _, name := range []string{"call commit", "chunk PUT"} {
+		r, ok := found[name]
+		if !ok {
+			t.Errorf("no %q span in %d spans", name, len(spans))
+			continue
+		}
+		if r == name || strings.HasPrefix(r, "call ") || strings.HasPrefix(r, "chunk ") {
+			t.Errorf("%q's root span is %q, want a file system callback", name, r)
+		}
+		t.Logf("%q is under %q", name, r)
+	}
 }

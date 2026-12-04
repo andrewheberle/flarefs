@@ -29,6 +29,7 @@ func main() {
 		newDialer:    webSocketDialer,
 		newFetcher:   httpFetcher,
 		serve:        serve,
+		stdout:       os.Stdout,
 		stderr:       os.Stderr,
 	}
 	if err := run(ctx, os.Args[1:], env); err != nil {
@@ -49,6 +50,7 @@ type environment struct {
 	newFetcher   func(mountConfig) chunkClient
 	// serve mounts the Volume and returns once it's unmounted.
 	serve  func(ctx context.Context, cfg mountConfig, fsys *volume.FS, logger *slog.Logger) error
+	stdout io.Writer
 	stderr io.Writer
 }
 
