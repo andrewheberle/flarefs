@@ -199,7 +199,9 @@ func webSocketDialer(cfg mountConfig) session.Dialer {
 // httpFetcher downloads and uploads chunks at the server the configuration
 // names.
 func httpFetcher(cfg mountConfig) chunkClient {
-	return data.HTTPFetcher{Server: cfg.server, Volume: cfg.volume, Token: cfg.token}
+	// A transfer is retried for as long as a call waits for the Session to
+	// reconnect.
+	return data.HTTPFetcher{Server: cfg.server, Volume: cfg.volume, Token: cfg.token, RetryFor: cfg.reconnectTimeout}
 }
 
 // newMountConfig validates the mount command's arguments and flags, and

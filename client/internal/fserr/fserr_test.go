@@ -8,6 +8,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/andrewheberle/flarefs/client/internal/data"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
@@ -45,6 +46,7 @@ func TestOf(t *testing.T) {
 		{"connection lost", session.ErrConnectionLost, Status{syscall.EIO, StatusUnexpectedNetworkError}},
 		{"rejected", session.ErrRejected, Status{syscall.EIO, StatusUnexpectedNetworkError}},
 		{"closed", session.ErrClosed, Status{syscall.EIO, StatusUnexpectedNetworkError}},
+		{"a chunk transfer failed", fmt.Errorf("committing: %w", data.ErrTransferFailed), Status{syscall.EIO, StatusUnexpectedNetworkError}},
 		{"cancelled", context.Canceled, Status{syscall.EINTR, StatusCancelled}},
 		{"timed out", context.DeadlineExceeded, Status{syscall.ETIMEDOUT, StatusIOTimeout}},
 		{"not in the cache", fmt.Errorf("x: %w", fs.ErrNotExist), Status{syscall.ENOENT, StatusObjectNameNotFound}},
