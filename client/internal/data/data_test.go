@@ -399,7 +399,17 @@ func TestStoreEvicts(t *testing.T) {
 			t.Errorf("chunk %d kept %v", i, kept)
 		}
 	}
-	// A restart with a smaller limit trims the cache.
+	// A restart with a smaller limit trims the cache, keeping the chunk
+	// read last by its file's time. Reads a moment apart can share a time
+	// on Windows, whose file times move in steps of about 15 ms, so the
+	// times are set as reads spread over minutes would leave them.
+	base := time.Now().Add(-time.Hour)
+	for i, e := range c.Extents[2:] {
+		at := base.Add(time.Duration(i) * time.Minute)
+		if err := os.Chtimes(s.path(e.Hash), at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
 	small := openStore(t, dir, 30, f)
 	if small.lru.Len() != 1 || small.used != 25 {
 		t.Errorf("after restart %d chunks, %d bytes", small.lru.Len(), small.used)
