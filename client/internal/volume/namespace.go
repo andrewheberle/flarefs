@@ -124,6 +124,10 @@ func (f *FS) Rename(ctx context.Context, parent uint64, name string, newParent u
 // SetInfo implements vfs.FileSystem.
 func (f *FS) SetInfo(ctx context.Context, id uint64, info vfs.Info) (vfs.Entry, error) {
 	msg := &flarefsv1.SetInfo{Id: id, Attributes: info.Attributes}
+	if info.Created != nil {
+		ns := info.Created.UnixNano()
+		msg.CreatedNs = &ns
+	}
 	if info.Written != nil {
 		ns := info.Written.UnixNano()
 		msg.WrittenNs = &ns

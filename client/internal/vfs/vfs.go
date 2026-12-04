@@ -171,6 +171,10 @@ type Handle interface {
 	// there if replace is set (a classic rename, ADR 0007). The open needs
 	// delete access.
 	Rename(ctx context.Context, to []string, replace bool) (Entry, error)
+	// Overwrite empties the file and gives it new attributes, for an open
+	// that overwrites, or with supersede set supersedes, once the kernel has
+	// let the open through. Until then, it opens the file as it is.
+	Overwrite(ctx context.Context, supersede bool, attributes uint32) (Entry, error)
 	// Cleanup is for the application closing the open: it commits what's
 	// been written (ADR 0009), and releases the Handle, so other Sessions
 	// can open the file at once. If the commit fails, the Handle stays, so
@@ -194,6 +198,7 @@ type CreateOptions struct {
 // Info is a change to a file's or folder's attributes or times.
 type Info struct {
 	Attributes *uint32
+	Created    *time.Time
 	Written    *time.Time
 	Changed    *time.Time
 }

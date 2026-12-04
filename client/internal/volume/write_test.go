@@ -60,6 +60,7 @@ type sfile struct {
 	// deletePending is set by SetDelete: the file goes when its last
 	// Handle does.
 	deletePending bool
+	attributes    uint32
 }
 
 func newServer() *server {
@@ -105,7 +106,7 @@ func (s *server) entry(id uint64) *flarefsv1.Entry {
 	}
 	return &flarefsv1.Entry{
 		Id: id, Parent: f.parent, Name: f.name, Kind: kind, Size: uint64(len(f.content)), Generation: f.gen,
-		DeletePending: f.deletePending,
+		DeletePending: f.deletePending, Attributes: f.attributes,
 	}
 }
 
@@ -181,6 +182,7 @@ func (s *server) Call(_ context.Context, m *flarefsv1.ClientMessage) (*flarefsv1
 			d == flarefsv1.Disposition_DISPOSITION_SUPERSEDE):
 			s.put(id, nil)
 			s.files[id].gen++
+			s.files[id].attributes = o.GetAttributes()
 		case !exists:
 			parent, ok := s.find(path[:len(path)-1])
 			if !ok {

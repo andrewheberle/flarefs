@@ -1,4 +1,4 @@
-//go:build !linux
+//go:build !linux && !windows
 
 package main
 
@@ -9,7 +9,7 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/volume"
 )
 
-// serve can't mount anything here yet: the Windows adapter is #86.
+// serve can't mount anything here: only Linux and Windows are supported.
 func serve(context.Context, mountConfig, *volume.FS, *slog.Logger) error {
 	return errNotImplemented
 }

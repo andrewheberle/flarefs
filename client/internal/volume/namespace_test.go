@@ -271,6 +271,15 @@ func TestNamespaceCalls(t *testing.T) {
 			},
 			want: []*flarefsv1.ClientMessage{call(&flarefsv1.SetInfo{Id: 3, Attributes: &ro, WrittenNs: &whenNs})},
 		},
+		{
+			name:    "set the creation time",
+			replies: map[string]*flarefsv1.Reply{"set_info": {Result: &flarefsv1.Reply_SetInfo{SetInfo: aTxt}}},
+			do: func(ctx context.Context, f *FS) error {
+				_, err := f.SetInfo(ctx, 3, vfs.Info{Created: &when})
+				return err
+			},
+			want: []*flarefsv1.ClientMessage{call(&flarefsv1.SetInfo{Id: 3, CreatedNs: &whenNs})},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
