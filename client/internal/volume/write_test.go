@@ -378,6 +378,8 @@ func newWriteFS(t *testing.T, s *server, workRoot string) *FS {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Windows can't remove the folder while a dirty Working copy is open.
+	t.Cleanup(wd.Close)
 	fsys := New(s, Options{Chunks: store, Uploader: s, Work: wd, Machine: "test-host", Now: func() time.Time { return testTime }})
 	if _, err := fsys.Lookup(t.Context(), 1, "Docs"); err != nil {
 		t.Fatal(err)

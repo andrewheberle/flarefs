@@ -355,6 +355,8 @@ func filledCopy(t *testing.T, content string) (*Dir, *Copy) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Windows can't remove the folder while the copy is open.
+	t.Cleanup(d.Close)
 	c := d.Acquire(1)
 	if err := c.Fill(State{Generation: 3}, nil); err != nil {
 		t.Fatal(err)
@@ -550,6 +552,7 @@ func TestSnapshotsAreRemoved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(d.Close)
 	c := d.Acquire(1)
 	if err := c.Fill(State{}, nil); err != nil {
 		t.Fatal(err)
