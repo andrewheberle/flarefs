@@ -20,16 +20,16 @@ import (
 // volume is the Volume wrangler.jsonc serves locally.
 const volume = "dev"
 
-// env is shared by every test: the server and the client binary, with
-// what the platform adds, such as Linux's proxy.
+// env is shared by every test: the server, the proxy in front of it, and
+// the client binary.
 var env struct {
-	platformEnv
-
 	tmp   string
 	bin   string
 	token string
-	// server is wrangler dev's address.
+	// server is wrangler dev's address, and proxy is in front of it, adding
+	// latency and injecting faults.
 	server string
+	proxy  *proxy
 	// wrangler is wrangler dev's process, with its children.
 	wrangler int
 }
@@ -63,14 +63,16 @@ func run(m *testing.M) int {
 
 // tearDown stops what setUp started.
 func tearDown() {
-	tearDownPlatform()
+	if env.proxy != nil {
+		env.proxy.close()
+	}
 	if env.wrangler != 0 {
 		killTree(env.wrangler)
 	}
 }
 
-// setUp builds the client and starts wrangler dev, with what the platform
-// adds.
+// setUp builds the client, starts wrangler dev, and puts the proxy in
+// front of it.
 func setUp(tmp string) error {
 	env.bin = filepath.Join(tmp, "flarefs"+exeSuffix)
 	build := exec.Command("go", "build", "-o", env.bin, "./cmd/flarefs")
@@ -114,7 +116,8 @@ func setUp(tmp string) error {
 	if err := waitForServer("http://" + env.server); err != nil {
 		return err
 	}
-	return setUpPlatform()
+	env.proxy, err = newProxy(env.server, 30*time.Millisecond)
+	return err
 }
 
 func freePort() (int, error) {
@@ -156,8 +159,15 @@ type mount struct {
 	done  chan struct{}
 }
 
-// startMountAt mounts the Volume from the server at addr, with its cache
-// in cache (a new one if empty), and unmounts it when the test ends.
+// startMount mounts the Volume through the proxy, with its cache in cache
+// (a new one if empty), and unmounts it when the test ends.
+func startMount(t *testing.T, cache string, flags ...string) *mount {
+	t.Helper()
+	return startMountAt(t, env.proxy.addr(), cache, flags...)
+}
+
+// startMountAt mounts the Volume from the server at addr, such as
+// env.server to skip the proxy.
 func startMountAt(t *testing.T, addr, cache string, flags ...string) *mount {
 	t.Helper()
 	if cache == "" {
@@ -238,4 +248,25 @@ func eventually(t *testing.T, within time.Duration, what string, cond func() boo
 		time.Sleep(20 * time.Millisecond)
 	}
 	return time.Since(start)
+}
+
+func (m *mount) path(name string) string { return filepath.Join(m.dir, name) }
+
+// randomBytes returns n random bytes.
+func randomBytes(n int) []byte {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return b
+}
+
+// writeFile writes b to path through the mount, and closes it, which
+// commits.
+func writeFile(path string, b []byte) error {
+	return os.WriteFile(path, b, 0o644)
+}
+
+// contentIs reports whether path holds want.
+func contentIs(path string, want []byte) bool {
+	b, err := os.ReadFile(path)
+	return err == nil && string(b) == string(want)
 }

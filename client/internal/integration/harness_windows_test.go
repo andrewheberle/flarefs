@@ -3,7 +3,9 @@
 package integration
 
 import (
+	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"sync"
@@ -14,14 +16,6 @@ import (
 )
 
 const exeSuffix = ".exe"
-
-// platformEnv adds nothing on Windows: the share checks mount the server
-// directly.
-type platformEnv struct{}
-
-func setUpPlatform() error { return nil }
-
-func tearDownPlatform() {}
 
 // wranglerCommand runs the server's wrangler with args, through node, as
 // node_modules\.bin holds only scripts for cmd.exe.
@@ -85,3 +79,44 @@ func (m *mount) unmount() {
 
 // clear has nothing to do: WinFsp removes a mount when its process ends.
 func (m *mount) clear() {}
+
+// kill ends the client at once, as a crash would. WinFsp removes the mount
+// when its process ends.
+func (m *mount) kill() {
+	_ = m.cmd.Process.Kill()
+	<-m.done
+}
+
+// saveFailsPastTimeout writes b to path while the connection stays down
+// past --reconnect-timeout, and checks that the failed save is reported. A
+// close can't fail on Windows, as WinFsp's Cleanup reports nothing, so the
+// failure shows only at FlushFileBuffers, as ERROR_UNEXP_NET_ERR; the
+// close that follows succeeds.
+func saveFailsPastTimeout(t *testing.T, path string, b []byte) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write(b); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Sync(); !errors.Is(err, windows.ERROR_UNEXP_NET_ERR) {
+		t.Errorf("FlushFileBuffers across the outage = %v, want ERROR_UNEXP_NET_ERR", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("closing after the failed save = %v, want success", err)
+	}
+}
+
+// saveAgain opens path and flushes it, which commits what its Working copy
+// holds, and reports whether that worked: on Windows only FlushFileBuffers
+// can say.
+func saveAgain(path string) bool {
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	return f.Sync() == nil
+}

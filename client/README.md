@@ -54,9 +54,9 @@ CGO_ENABLED=0 go build ./... && CGO_ENABLED=0 GOOS=windows go build ./...
 go test -tags integration -count=1 -v ./internal/integration/
 ```
 
-On Linux they mount through a proxy that adds 60 ms of round-trip latency and cuts connections on demand. They cover two mounts seeing each other's changes, a `kill -9` mid-save, and a connection dropped mid-upload, both within `--reconnect-timeout` and past it.
+They mount through a proxy that adds 60 ms of round-trip latency and cuts connections on demand, and cover two mounts seeing each other's changes, a crash mid-save, and a connection dropped mid-upload, both within `--reconnect-timeout` and past it. Past the timeout, Linux reports the failed save at close, as EIO. On Windows a close can't fail, so it shows only at `FlushFileBuffers`, as `ERROR_UNEXP_NET_ERR`; either way the changes stay in the **Working copy** for the next save.
 
-On Windows they mount the **Volume** twice, on free drive letters, and compare what Windows does across the two **Sessions** with the same calls on a local NTFS folder:
+On Windows they also mount the **Volume** twice, on free drive letters and without the proxy, and compare what Windows does across the two **Sessions** with the same calls on a local NTFS folder:
 
 - 12,288 pairs of opens: every access × **Share mode** of the first, and every access × **Share mode** × open, overwrite or supersede of the second;
 - with a file held open with every access × **Share mode**: renaming a file onto it, renaming its folder, and marking it **Delete pending**;
@@ -64,7 +64,7 @@ On Windows they mount the **Volume** twice, on free drive letters, and compare w
 
 The deviations ADR 0006 and ADR 0007 document are allowed and logged by case: an open that only reads and shares everything, or has no data access, skips the server, so it neither refuses nor is refused by another **Session**'s open, and blocks no rename or delete there; and `DeleteFileW` leaves the file **Delete pending** where NTFS removes the name at once. Any other difference fails.
 
-Without the `integration` tag, `go test ./...` stays off the network. CI runs them on Linux and Windows.
+Without the `integration` tag, `go test ./...` stays off the network. CI runs them on Linux and Windows, where the share checks run as a job of their own.
 
 ## Generated code
 
