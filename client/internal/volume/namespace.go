@@ -18,18 +18,19 @@ func (f *FS) OpenWrite(ctx context.Context, id uint64, read bool) (vfs.File, err
 	if err != nil {
 		return nil, err
 	}
+	access := &flarefsv1.Access{Read: read, Write: true}
 	r, err := f.open(ctx, &flarefsv1.Open{
 		Path:        path,
 		Disposition: flarefsv1.Disposition_DISPOSITION_OPEN,
 		Want:        flarefsv1.Want_WANT_FILE,
-		Access:      &flarefsv1.Access{Read: read, Write: true},
+		Access:      access,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("opening %d for writing: %w", id, err)
 	}
 	e := meta.EntryOf(r.GetEntry())
 	f.Updated(e)
-	h := f.newHandle(e, r.GetHandle(), false)
+	h := f.newHandle(e, r.GetHandle(), false, access)
 	if e.ID != id {
 		_ = h.Close()
 		return nil, fmt.Errorf("opening %d for writing: another file has its name: %w", id, fs.ErrNotExist)
@@ -43,6 +44,7 @@ func (f *FS) Create(ctx context.Context, parent uint64, name string, opts vfs.Cr
 	if err != nil {
 		return vfs.Entry{}, nil, err
 	}
+	access := &flarefsv1.Access{Read: opts.Read, Write: true}
 	disposition := flarefsv1.Disposition_DISPOSITION_OPEN_IF
 	if opts.Exclusive {
 		disposition = flarefsv1.Disposition_DISPOSITION_CREATE
@@ -52,14 +54,14 @@ func (f *FS) Create(ctx context.Context, parent uint64, name string, opts vfs.Cr
 		Disposition: disposition,
 		Want:        flarefsv1.Want_WANT_FILE,
 		Attributes:  opts.Attributes,
-		Access:      &flarefsv1.Access{Read: opts.Read, Write: true},
+		Access:      access,
 	})
 	if err != nil {
 		return vfs.Entry{}, nil, fmt.Errorf("creating %q: %w", name, err)
 	}
 	e := meta.EntryOf(r.GetEntry())
 	f.Created(e)
-	return e, f.newHandle(e, r.GetHandle(), r.GetCreated()), nil
+	return e, f.newHandle(e, r.GetHandle(), r.GetCreated(), access), nil
 }
 
 // Mkdir implements vfs.FileSystem.

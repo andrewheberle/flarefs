@@ -32,6 +32,10 @@ type server struct {
 	hideMissing bool
 	commits     int
 	uploads     int
+	releases    int
+	// onOpen, if set, runs before each Open, outside the lock; an error
+	// it returns is the Open's.
+	onOpen func(*flarefsv1.Open) error
 }
 
 type sfile struct {
@@ -106,6 +110,16 @@ func (s *server) find(path []string) (uint64, bool) {
 func refusal(c flarefsv1.Code) error { return &session.RefusalError{Code: c} }
 
 func (s *server) Call(_ context.Context, m *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+	if o := m.GetOpen(); o != nil {
+		s.mu.Lock()
+		hook := s.onOpen
+		s.mu.Unlock()
+		if hook != nil {
+			if err := hook(o); err != nil {
+				return nil, err
+			}
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch c := m.GetCall().(type) {
@@ -148,6 +162,7 @@ func (s *server) Call(_ context.Context, m *flarefsv1.ClientMessage) (*flarefsv1
 		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Open{Open: &flarefsv1.OpenResult{Entry: s.entry(id), Created: created, Handle: h}}}, nil
 	case *flarefsv1.ClientMessage_Release:
 		delete(s.handles, c.Release.GetHandle())
+		s.releases++
 		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Release{Release: &flarefsv1.ReleaseResult{}}}, nil
 	case *flarefsv1.ClientMessage_GetExtents:
 		f := s.files[c.GetExtents.GetId()]
