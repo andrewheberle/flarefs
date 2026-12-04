@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/winfsp/go-winfsp"
@@ -35,8 +36,9 @@ type Options struct {
 
 // Mount is a mounted Volume.
 type Mount struct {
-	fs *winfsp.FileSystem
-	b  *binding
+	fs       *winfsp.FileSystem
+	b        *binding
+	notifier *Notifier
 }
 
 // mounted is the binding the SetDelete callback answers for. go-winfsp
@@ -85,11 +87,41 @@ func New(ctx context.Context, mountpoint string, fsys vfs.Classic, opts Options)
 		opts.Logger.Warn("an application clearing a file's delete-on-close won't be seen; the file is deleted at its last close",
 			slog.Any("err", err))
 	}
+	m.notifier = NewNotifier(ctx, fsys, m.notify, opts.Logger)
 	return m, nil
+}
+
+// Observer is told of the changes other Sessions make, and reports them
+// to Windows. It doesn't block.
+func (m *Mount) Observer() vfs.ChangeObserver { return m.notifier }
+
+// notify reports changes to Windows: watchers of their folders are told,
+// and WinFsp drops what it cached of them. While a rename is in progress,
+// WinFsp retries for up to 5 s.
+func (m *Mount) notify(ns []Notification) error {
+	if err := m.fs.NotifyBegin(5 * time.Second); err != nil {
+		return fmt.Errorf("beginning change notifications: %w", err)
+	}
+	infos := make([]winfsp.NotifyInfo, len(ns))
+	for i, n := range ns {
+		infos[i] = winfsp.NotifyInfo{FileName: n.Path, Filter: n.Filter, Action: n.Action}
+	}
+	err := m.fs.Notify(infos...)
+	if endErr := m.fs.NotifyEnd(); err == nil && endErr != nil {
+		err = endErr
+	}
+	if err != nil {
+		return fmt.Errorf("sending change notifications: %w", err)
+	}
+	m.b.log.Debug("sent change notifications", slog.Int("count", len(ns)))
+	return nil
 }
 
 // Unmount stops serving the mount, and lets another be made.
 func (m *Mount) Unmount() {
+	if m.notifier != nil {
+		m.notifier.Close()
+	}
 	m.fs.Unmount()
 	mounted.CompareAndSwap(m.b, nil)
 }
@@ -254,7 +286,23 @@ func (b *binding) Open(_ *winfsp.FileSystemRef, name string, createOptions, gran
 	}
 	fc, i, err := b.core.Open(name, createOptions, grantedAccess, share)
 	fill(info, i)
+	if err == nil {
+		b.normalize(fc, name, info)
+	}
 	return fc, ntErr(err)
+}
+
+// normalize reports the open file's path with its names as stored, when
+// it differs from name only in case, so WinFsp keeps that case and change
+// notifications match it.
+func (b *binding) normalize(fc uintptr, name string, info *winfsp.FSP_FSCTL_FILE_INFO) {
+	stored, ok := b.core.NormalizedName(fc, name)
+	if !ok || info == nil {
+		return
+	}
+	if !winfsp.GetOpenFileInfo(info).SetNormalizedName(stored) {
+		b.log.Debug("the normalized name doesn't fit WinFsp's buffer", slog.String("name", stored))
+	}
 }
 
 func (b *binding) Create(_ *winfsp.FileSystemRef, name string, createOptions, grantedAccess, attributes uint32,
@@ -265,6 +313,9 @@ func (b *binding) Create(_ *winfsp.FileSystemRef, name string, createOptions, gr
 	}
 	fc, i, err := b.core.Create(name, createOptions, grantedAccess, attributes, share)
 	fill(info, i)
+	if err == nil {
+		b.normalize(fc, name, info)
+	}
 	return fc, ntErr(err)
 }
 

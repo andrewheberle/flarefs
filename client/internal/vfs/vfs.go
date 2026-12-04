@@ -220,6 +220,45 @@ type File interface {
 	Close() error
 }
 
+// ChangeKind is what another Session changed.
+type ChangeKind int
+
+// The kinds of change, as the server pushes them.
+const (
+	// ChangeCreated: it was created in Parent.
+	ChangeCreated ChangeKind = iota + 1
+	// ChangeInfo: its attributes, times, size or Delete pending mark.
+	ChangeInfo
+	// ChangeContent: its content, and with it its size and times.
+	ChangeContent
+	// ChangeRenamedFrom: it was renamed out of Parent.
+	ChangeRenamedFrom
+	// ChangeRenamedTo: it was renamed into Parent.
+	ChangeRenamedTo
+	// ChangeUnlinked: its name was removed from Parent.
+	ChangeUnlinked
+)
+
+// Change is a change another Session made, for an adapter that reports
+// changes by path rather than by ID, as Windows does.
+type Change struct {
+	Kind   ChangeKind
+	ID     uint64
+	Parent uint64
+	// OldPath is where the cache last knew the file or folder to be, from
+	// the root, before the change; nil if it didn't know.
+	OldPath []string
+	// Folder is set if the cache knew it to be a folder.
+	Folder bool
+}
+
+// ChangeObserver is told of each push of changes from other Sessions,
+// after the cache has dropped what they changed. Its method must not
+// block.
+type ChangeObserver interface {
+	Changed(changes []Change)
+}
+
 // Invalidator is told when something an adapter's kernel may have cached
 // has changed elsewhere. Its methods must not block.
 type Invalidator interface {

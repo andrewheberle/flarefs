@@ -410,3 +410,69 @@ func TestResolve(t *testing.T) {
 		})
 	}
 }
+
+// observer records what a ChangeObserver is told.
+type observer struct{ changes []vfs.Change }
+
+func (o *observer) Changed(changes []vfs.Change) { o.changes = append(o.changes, changes...) }
+
+func TestApplyTellsTheObserver(t *testing.T) {
+	tests := []struct {
+		name   string
+		change []*flarefsv1.Change
+		want   []vfs.Change
+	}{
+		{
+			name:   "unlinked: with its old path",
+			change: change(flarefsv1.ChangeKind_CHANGE_KIND_UNLINKED, 3, 1),
+			want:   []vfs.Change{{Kind: vfs.ChangeUnlinked, ID: 3, Parent: 1, OldPath: []string{"Report.docx"}}},
+		},
+		{
+			name: "a folder renamed: the old path, then none once it's gone",
+			change: []*flarefsv1.Change{
+				{Id: 2, Parent: 1, Kind: flarefsv1.ChangeKind_CHANGE_KIND_RENAMED_FROM},
+				{Id: 2, Parent: 1, Kind: flarefsv1.ChangeKind_CHANGE_KIND_RENAMED_TO},
+			},
+			want: []vfs.Change{
+				{Kind: vfs.ChangeRenamedFrom, ID: 2, Parent: 1, OldPath: []string{"Docs"}, Folder: true},
+				{Kind: vfs.ChangeRenamedTo, ID: 2, Parent: 1, Folder: true},
+			},
+		},
+		{
+			name:   "content of a file in a folder",
+			change: change(flarefsv1.ChangeKind_CHANGE_KIND_CONTENT, 4, 2),
+			want:   []vfs.Change{{Kind: vfs.ChangeContent, ID: 4, Parent: 2, OldPath: []string{"Docs", "notes.txt"}}},
+		},
+		{
+			name:   "created: nothing known of it",
+			change: change(flarefsv1.ChangeKind_CHANGE_KIND_CREATED, 9, 1),
+			want:   []vfs.Change{{Kind: vfs.ChangeCreated, ID: 9, Parent: 1}},
+		},
+		{
+			name:   "a kind this client doesn't know",
+			change: change(flarefsv1.ChangeKind(99), 3, 1),
+			want:   []vfs.Change{{ID: 3, Parent: 1, OldPath: []string{"Report.docx"}}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := New(newFakeVolume())
+			ctx := context.Background()
+			if _, err := c.Lookup(ctx, 1, "Report.docx"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.ReadDir(ctx, 2); err != nil {
+				t.Fatal(err)
+			}
+			o := &observer{}
+			c.SetObserver(o)
+			c.Apply(tt.change)
+			if !slices.EqualFunc(o.changes, tt.want, func(a, b vfs.Change) bool {
+				return a.Kind == b.Kind && a.ID == b.ID && a.Parent == b.Parent &&
+					slices.Equal(a.OldPath, b.OldPath) && a.Folder == b.Folder
+			}) {
+				t.Errorf("observed %+v, want %+v", o.changes, tt.want)
+			}
+		})
+	}
+}
