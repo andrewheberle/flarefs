@@ -222,6 +222,11 @@ func (m *mount) stop() {
 		}
 	}
 	m.clear()
+	for _, line := range strings.Split(m.logText(), "\n") {
+		if strings.Contains(line, "PROBE") {
+			m.t.Logf("%s: %s", m.dir, line)
+		}
+	}
 	if m.t.Failed() {
 		m.t.Logf("--- the log of the mount on %s:\n%s", m.dir, m.logText())
 	}

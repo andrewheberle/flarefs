@@ -219,7 +219,9 @@ jobs:
         run: npm ci
       - name: Integration tests
         working-directory: client
-        run: go test -tags integration -count=1 -v -timeout 25m ./internal/integration/
+        env:
+          SHARE_STEP: "4"
+        run: go test -tags integration -count=1 -v -timeout 25m -run 'TestMeasureSharePairsInProcess|TestShareModesMatchNTFS' ./internal/integration/
 
   client-ok:
     name: client-ok

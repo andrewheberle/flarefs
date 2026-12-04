@@ -13,11 +13,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/winfsp/go-winfsp"
 	"golang.org/x/sys/windows"
 
+	"github.com/andrewheberle/flarefs/client/internal/probe"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
 )
 
@@ -246,6 +248,7 @@ func fill(dst *winfsp.FSP_FSCTL_FILE_INFO, info Info) {
 }
 
 func (b *binding) Open(_ *winfsp.FileSystemRef, name string, createOptions, grantedAccess uint32, info *winfsp.FSP_FSCTL_FILE_INFO) (uintptr, error) {
+	defer probe.Since("winfsp Open", time.Now())
 	share, err := b.share()
 	if err != nil {
 		return 0, err
@@ -257,6 +260,7 @@ func (b *binding) Open(_ *winfsp.FileSystemRef, name string, createOptions, gran
 
 func (b *binding) Create(_ *winfsp.FileSystemRef, name string, createOptions, grantedAccess, attributes uint32,
 	_ *windows.SECURITY_DESCRIPTOR, _ uint64, info *winfsp.FSP_FSCTL_FILE_INFO) (uintptr, error) {
+	defer probe.Since("winfsp Create", time.Now())
 	share, err := b.share()
 	if err != nil {
 		return 0, err
@@ -267,6 +271,7 @@ func (b *binding) Create(_ *winfsp.FileSystemRef, name string, createOptions, gr
 }
 
 func (b *binding) Close(_ *winfsp.FileSystemRef, fc uintptr) {
+	defer probe.Since("winfsp Close", time.Now())
 	b.core.Close(fc)
 	b.dmu.Lock()
 	buf := b.dirs[fc]
@@ -278,27 +283,32 @@ func (b *binding) Close(_ *winfsp.FileSystemRef, fc uintptr) {
 }
 
 func (b *binding) Overwrite(_ *winfsp.FileSystemRef, fc uintptr, attributes uint32, replace bool, _ uint64, info *winfsp.FSP_FSCTL_FILE_INFO) error {
+	defer probe.Since("winfsp Overwrite", time.Now())
 	i, err := b.core.Overwrite(fc, attributes, replace)
 	fill(info, i)
 	return ntErr(err)
 }
 
 func (b *binding) Cleanup(_ *winfsp.FileSystemRef, fc uintptr, name string, flags uint32) {
+	defer probe.Since("winfsp Cleanup", time.Now())
 	b.core.Cleanup(fc, name, flags)
 }
 
 func (b *binding) Read(_ *winfsp.FileSystemRef, fc uintptr, buf []byte, off uint64) (int, error) {
+	defer probe.Since("winfsp Read", time.Now())
 	n, err := b.core.Read(fc, buf, off)
 	return n, ntErr(err)
 }
 
 func (b *binding) Write(_ *winfsp.FileSystemRef, fc uintptr, buf []byte, off uint64, toEnd, constrained bool, info *winfsp.FSP_FSCTL_FILE_INFO) (int, error) {
+	defer probe.Since("winfsp Write", time.Now())
 	n, i, err := b.core.Write(fc, buf, off, toEnd, constrained)
 	fill(info, i)
 	return n, ntErr(err)
 }
 
 func (b *binding) Flush(_ *winfsp.FileSystemRef, fc uintptr, info *winfsp.FSP_FSCTL_FILE_INFO) error {
+	defer probe.Since("winfsp Flush", time.Now())
 	i, err := b.core.Flush(fc)
 	if fc != 0 {
 		fill(info, i)
@@ -307,6 +317,7 @@ func (b *binding) Flush(_ *winfsp.FileSystemRef, fc uintptr, info *winfsp.FSP_FS
 }
 
 func (b *binding) GetFileInfo(_ *winfsp.FileSystemRef, fc uintptr, info *winfsp.FSP_FSCTL_FILE_INFO) error {
+	defer probe.Since("winfsp GetFileInfo", time.Now())
 	i, err := b.core.GetFileInfo(fc)
 	fill(info, i)
 	return ntErr(err)
@@ -314,6 +325,7 @@ func (b *binding) GetFileInfo(_ *winfsp.FileSystemRef, fc uintptr, info *winfsp.
 
 func (b *binding) SetBasicInfo(_ *winfsp.FileSystemRef, fc uintptr, flags winfsp.SetBasicInfoFlags, attributes uint32,
 	created, _, written, changed uint64, info *winfsp.FSP_FSCTL_FILE_INFO) error {
+	defer probe.Since("winfsp SetBasicInfo", time.Now())
 	var attrs *uint32
 	if flags&winfsp.SetBasicInfoAttributes != 0 {
 		attrs = &attributes
@@ -324,6 +336,7 @@ func (b *binding) SetBasicInfo(_ *winfsp.FileSystemRef, fc uintptr, flags winfsp
 }
 
 func (b *binding) SetFileSize(_ *winfsp.FileSystemRef, fc uintptr, size uint64, allocation bool, info *winfsp.FSP_FSCTL_FILE_INFO) error {
+	defer probe.Since("winfsp SetFileSize", time.Now())
 	i, err := b.core.SetFileSize(fc, size, allocation)
 	fill(info, i)
 	return ntErr(err)
@@ -331,19 +344,23 @@ func (b *binding) SetFileSize(_ *winfsp.FileSystemRef, fc uintptr, size uint64, 
 
 // CanDelete is WinFsp's fallback when SetDelete couldn't be installed.
 func (b *binding) CanDelete(_ *winfsp.FileSystemRef, fc uintptr, _ string) error {
+	defer probe.Since("winfsp CanDelete", time.Now())
 	return ntErr(b.core.SetDelete(fc, true))
 }
 
 func (b *binding) Rename(_ *winfsp.FileSystemRef, fc uintptr, _, target string, replace bool) error {
+	defer probe.Since("winfsp Rename", time.Now())
 	return ntErr(b.core.Rename(fc, target, replace))
 }
 
 func (b *binding) GetSecurityByName(_ *winfsp.FileSystemRef, name string, _ winfsp.GetSecurityByNameFlags) (uint32, *windows.SECURITY_DESCRIPTOR, error) {
+	defer probe.Since("winfsp GetSecurityByName", time.Now())
 	attrs, err := b.core.SecurityByName(name)
 	return attrs, b.sd, ntErr(err)
 }
 
 func (b *binding) GetSecurity(_ *winfsp.FileSystemRef, fc uintptr) (*windows.SECURITY_DESCRIPTOR, error) {
+	defer probe.Since("winfsp GetSecurity", time.Now())
 	if _, err := b.core.GetFileInfo(fc); err != nil {
 		return nil, ntErr(err)
 	}
@@ -354,11 +371,13 @@ func (b *binding) GetSecurity(_ *winfsp.FileSystemRef, fc uintptr) (*windows.SEC
 // descriptor. Refusing breaks applications, Office among them, that copy a
 // document's security onto the file they save (spike S3).
 func (b *binding) SetSecurity(_ *winfsp.FileSystemRef, fc uintptr, _ windows.SECURITY_INFORMATION, _ *windows.SECURITY_DESCRIPTOR) error {
+	defer probe.Since("winfsp SetSecurity", time.Now())
 	_, err := b.core.GetFileInfo(fc)
 	return ntErr(err)
 }
 
 func (b *binding) GetVolumeInfo(_ *winfsp.FileSystemRef, info *winfsp.FSP_FSCTL_VOLUME_INFO) error {
+	defer probe.Since("winfsp GetVolumeInfo", time.Now())
 	// The Volume has no fixed size: report plenty of room.
 	info.TotalSize = 1 << 50
 	info.FreeSize = 1 << 49
@@ -384,6 +403,7 @@ func (b *binding) GetOrNewDirBuffer(_ *winfsp.FileSystemRef, fc uintptr) (*winfs
 }
 
 func (b *binding) ReadDirectory(_ *winfsp.FileSystemRef, fc uintptr, _ string, add func(string, *winfsp.FSP_FSCTL_FILE_INFO) (bool, error)) error {
+	defer probe.Since("winfsp ReadDirectory", time.Now())
 	entries, err := b.core.ReadDir(fc)
 	if err != nil {
 		return ntErr(err)

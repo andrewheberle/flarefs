@@ -15,6 +15,7 @@ import (
 
 	"github.com/andrewheberle/flarefs/client/internal/data"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/probe"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/volume"
 	"github.com/andrewheberle/flarefs/client/internal/work"
@@ -184,6 +185,7 @@ func (l *lazyCaller) Call(ctx context.Context, msg *flarefsv1.ClientMessage) (*f
 	if s == nil {
 		return nil, errors.New("no session yet")
 	}
+	defer probe.Since(fmt.Sprintf("call %T", msg.GetCall()), time.Now())
 	return s.Call(ctx, msg)
 }
 

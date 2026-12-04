@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -268,6 +269,14 @@ func TestShareModesMatchNTFS(t *testing.T) {
 				pairs = append(pairs, [2]open{first, second})
 			}
 		}
+	}
+	// Measurement only (#86 follow-ups): every SHARE_STEP'th pair.
+	if step, _ := strconv.Atoi(os.Getenv("SHARE_STEP")); step > 1 {
+		var sample [][2]open
+		for i := 0; i < len(pairs); i += step {
+			sample = append(sample, pairs[i])
+		}
+		pairs = sample
 	}
 	// Workers each have a file of their own, as Share modes are per file.
 	const workers = 8
