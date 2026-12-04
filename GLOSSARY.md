@@ -29,7 +29,7 @@ One committed state of a file's content. Each **Commit** creates the file's next
 _Avoid_: Revision, version number
 
 **Conflicted copy**:
-A new file holding a **Session**'s changes when its **Commit** would replace a **Generation** that **Session** never saw, so that neither person's work is lost.
+A new file holding a **Session**'s changes when its **Commit** would replace a **Generation** that **Session** never saw, or when a reconnect couldn't register its **Handle** on the file again, so that neither person's work is lost.
 _Avoid_: Conflict file, duplicate
 
 **Recovered copy**:

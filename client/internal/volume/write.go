@@ -20,9 +20,11 @@ import (
 // handle is a file opened for writing. Its writes go to the file's Working
 // copy, shared with every other handle on the file, and Flush commits it.
 type handle struct {
-	fs     *FS
-	id     uint64
-	handle uint64
+	fs *FS
+	id uint64
+	// access is what the open asked for, to register the Handle again with
+	// after a reconnect.
+	access *flarefsv1.Access
 	// gen is the file's Generation when it was opened: the base for a
 	// Working copy that starts empty.
 	gen     uint64
@@ -32,11 +34,15 @@ type handle struct {
 	mu      sync.Mutex
 	content *data.File // the server's content, read before any write
 	closed  bool
+	reg     registration
 }
 
-// newHandle returns the open file for a Handle on e.
-func (f *FS) newHandle(e vfs.Entry, h uint64, created bool) *handle {
-	fh := &handle{fs: f, id: e.ID, handle: h, gen: e.Generation, created: created, copy: f.work.Acquire(e.ID)}
+// newHandle returns the open file for a Handle on e, opened with access.
+func (f *FS) newHandle(e vfs.Entry, h uint64, created bool, access *flarefsv1.Access) *handle {
+	fh := &handle{
+		fs: f, id: e.ID, access: access, gen: e.Generation, created: created, copy: f.work.Acquire(e.ID),
+		reg: registration{handle: h},
+	}
 	f.addWriter(fh)
 	return fh
 }
@@ -139,9 +145,18 @@ func (h *handle) fill(ctx context.Context, empty bool) error {
 }
 
 // Flush implements vfs.File: it commits the Working copy if it's dirty
-// (ADR 0009).
+// (ADR 0009). After a reconnect it waits for the Handle to be registered
+// again; if that failed, the changes go to a Conflicted copy.
 func (h *handle) Flush(ctx context.Context) error {
-	err := h.fs.commit(ctx, h.copy, h.id, h.handle)
+	if !h.copy.State().Dirty {
+		return nil
+	}
+	id, err := h.registered(ctx)
+	lost := errors.Is(err, errLost)
+	if err != nil && !lost {
+		return err
+	}
+	err = h.fs.commit(ctx, h.copy, h.id, id, lost)
 	if errors.Is(err, errConflicted) {
 		// The changes are saved, in the Conflicted copy. Reads now see the
 		// file as the other Session left it.
@@ -160,16 +175,19 @@ func (h *handle) Close() error {
 	h.mu.Lock()
 	closed := h.closed
 	h.closed = true
+	reg := h.reg
 	h.mu.Unlock()
 	if closed {
 		return nil
 	}
 	h.fs.dropWriter(h)
 	h.fs.work.Release(h.copy)
-	if h.handle == 0 {
+	// A Handle being registered again is released by the round that
+	// registers it; a lost one, or one not yet registered, isn't held.
+	if reg.state != registered || reg.handle == 0 {
 		return nil
 	}
-	return h.fs.release(context.Background(), h.handle)
+	return h.fs.release(context.Background(), reg.handle)
 }
 
 // release releases a Handle.
@@ -185,16 +203,20 @@ func (f *FS) release(ctx context.Context, handle uint64) error {
 var errConflicted = errors.New("committed as a Conflicted copy")
 
 // commit commits a dirty Working copy through the Handle. If another
-// Session committed the file first, the changes go to a Conflicted copy
-// beside it, the Working copy is dropped, and it returns errConflicted.
-func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64) error {
+// Session committed the file first, or the Handle was lost in a reconnect,
+// the changes go to a Conflicted copy beside it, the Working copy is
+// dropped, and it returns errConflicted.
+func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost bool) error {
 	err := c.Commit(func(content io.ReaderAt, size int64, st work.State) (uint64, error) {
 		pieces, err := work.Chunk(io.NewSectionReader(content, 0, size))
 		if err != nil {
 			return 0, err
 		}
-		e, err := f.commitPieces(ctx, id, handle, st.Generation, content, size, pieces)
-		if code(err) == flarefsv1.Code_CODE_STALE_GENERATION {
+		var e vfs.Entry
+		if !lost {
+			e, err = f.commitPieces(ctx, id, handle, st.Generation, content, size, pieces)
+		}
+		if lost || code(err) == flarefsv1.Code_CODE_STALE_GENERATION {
 			if path, err := f.Path(ctx, id); err == nil {
 				st.Path = path
 			}
@@ -202,8 +224,11 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64) error 
 			if err != nil {
 				return 0, err
 			}
-			f.log.Warn("another machine changed the file first: saved this machine's changes as a Conflicted copy",
-				slog.Any("file", st.Path), slog.Any("conflicted_copy", where))
+			msg := "another machine changed the file first: saved this machine's changes as a Conflicted copy"
+			if lost {
+				msg = "the file's Handle couldn't be registered again after a reconnect: saved this machine's changes as a Conflicted copy"
+			}
+			f.log.Warn(msg, slog.Any("file", st.Path), slog.Any("conflicted_copy", where))
 			return 0, errConflicted
 		}
 		if err != nil {

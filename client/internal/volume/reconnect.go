@@ -1,0 +1,196 @@
+package volume
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+
+	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/meta"
+	"github.com/andrewheberle/flarefs/client/internal/session"
+)
+
+// regState is where a Handle stands with the server after reconnects.
+type regState int
+
+const (
+	// registered: the server holds the Handle.
+	registered regState = iota
+	// pending: a reconnect's round is registering it again.
+	pending
+	// unregistered: the round stopped before it got to it, because the
+	// connection dropped again; the next reconnect tries again.
+	unregistered
+	// lost: it can't be registered again, because the server refused or
+	// the file has gone from its path.
+	lost
+)
+
+// registration is a handle's standing with the server, guarded by the
+// handle's mu.
+type registration struct {
+	handle uint64 // the server's Handle; 0 for none
+	state  regState
+	// round is the reconnect round that last set state pending, and done
+	// is closed when that round has finished with it.
+	round uint64
+	done  chan struct{}
+}
+
+// errLost says a Handle couldn't be registered again after a reconnect.
+var errLost = errors.New("the Handle couldn't be registered again after a reconnect")
+
+// registered returns the handle's server Handle, waiting while a reconnect
+// registers it again. It returns errLost if that failed, and an error
+// wrapping session.ErrDisconnected if the connection dropped before it
+// got to it.
+func (h *handle) registered(ctx context.Context) (uint64, error) {
+	for {
+		h.mu.Lock()
+		reg := h.reg
+		h.mu.Unlock()
+		switch reg.state {
+		case registered:
+			return reg.handle, nil
+		case lost:
+			return 0, errLost
+		case unregistered:
+			return 0, fmt.Errorf("the Handle isn't registered again after a reconnect yet: %w", session.ErrDisconnected)
+		}
+		select {
+		case <-reg.done:
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	}
+}
+
+// Reconnected is for the Session's OnReconnect: it clears the caches, and
+// starts registering every Handle again in the background, since the
+// server released them when the old connection closed. It makes no calls
+// itself, because none can be sent until it returns. Until a Handle is
+// registered again, a Commit through it waits.
+func (f *FS) Reconnected() {
+	f.Reset()
+
+	f.wmu.Lock()
+	var handles []*handle
+	for _, ws := range f.writers {
+		handles = append(handles, ws...)
+	}
+	f.wmu.Unlock()
+
+	f.rmu.Lock()
+	if f.cancelRound != nil {
+		f.cancelRound()
+	}
+	f.round++
+	round := f.round
+	ctx, cancel := context.WithCancel(context.Background())
+	f.cancelRound = cancel
+	f.rmu.Unlock()
+
+	var mine []*handle
+	var dones []chan struct{}
+	for _, h := range handles {
+		h.mu.Lock()
+		// A Handle that's lost, or that the open never had, isn't
+		// registered again.
+		if !h.closed && h.reg.state != lost && h.reg.handle != 0 {
+			done := make(chan struct{})
+			h.reg.state, h.reg.round, h.reg.done = pending, round, done
+			mine = append(mine, h)
+			dones = append(dones, done)
+		}
+		h.mu.Unlock()
+	}
+	go f.registerAgain(ctx, round, mine, dones)
+}
+
+// registerAgain is a reconnect's round: it registers each handle again, in
+// turn, until a newer round replaces it or the connection drops again.
+func (f *FS) registerAgain(ctx context.Context, round uint64, handles []*handle, dones []chan struct{}) {
+	defer func() {
+		for _, d := range dones {
+			close(d)
+		}
+	}()
+	for i, h := range handles {
+		err := f.registerOne(ctx, round, h)
+		if err == nil {
+			continue
+		}
+		if ctx.Err() == nil {
+			f.log.Info("stopped registering Handles again: the connection dropped; the next reconnect tries again",
+				slog.Any("err", err))
+		}
+		for _, h := range handles[i:] {
+			h.mu.Lock()
+			if h.reg.round == round && h.reg.state == pending {
+				h.reg.state = unregistered
+			}
+			h.mu.Unlock()
+		}
+		return
+	}
+}
+
+// registerOne registers h again, as it was opened. A refusal, or the file
+// gone from its path, loses the Handle; any other error is returned, and
+// stops the round.
+func (f *FS) registerOne(ctx context.Context, round uint64, h *handle) error {
+	path, err := f.Path(ctx, h.id)
+	var r *flarefsv1.OpenResult
+	if err == nil {
+		r, err = f.open(ctx, &flarefsv1.Open{
+			Path:        path,
+			Disposition: flarefsv1.Disposition_DISPOSITION_OPEN,
+			Want:        flarefsv1.Want_WANT_FILE,
+			Access:      h.access,
+		})
+	}
+	if err == nil && meta.EntryOf(r.GetEntry()).ID != h.id {
+		f.releaseQuietly(ctx, r.GetHandle())
+		err = fmt.Errorf("another file has its name: %w", fs.ErrNotExist)
+	}
+	if err != nil && code(err) == flarefsv1.Code_CODE_UNSPECIFIED && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+
+	h.mu.Lock()
+	current, closed := h.reg.round == round, h.closed
+	if current && err != nil {
+		h.reg.state = lost
+	}
+	if current && err == nil {
+		h.reg.state, h.reg.handle = registered, r.GetHandle()
+	}
+	h.mu.Unlock()
+	switch {
+	case !current:
+		// A newer round has it. In case this Open still reached the server,
+		// release what it registered.
+		if err == nil {
+			f.releaseQuietly(ctx, r.GetHandle())
+		}
+	case err != nil:
+		f.log.Warn("can't register a file's Handle again after a reconnect: its next save goes to a Conflicted copy",
+			slog.Any("file", path), slog.Any("err", err))
+	case closed:
+		f.releaseQuietly(ctx, r.GetHandle())
+	}
+	return nil
+}
+
+// releaseQuietly releases a Handle that nothing uses, logging a failure.
+// It goes ahead even if a newer round has cancelled ctx.
+func (f *FS) releaseQuietly(ctx context.Context, handle uint64) {
+	if handle == 0 {
+		return
+	}
+	if err := f.release(context.WithoutCancel(ctx), handle); err != nil {
+		f.log.Debug("releasing an unused Handle", slog.Any("err", err))
+	}
+}

@@ -152,7 +152,7 @@ func (c *mountCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args 
 		ReconnectTimeout: cfg.reconnectTimeout,
 		Logger:           logger,
 		OnChanges:        fsys.Apply,
-		OnReconnect:      fsys.Reset,
+		OnReconnect:      fsys.Reconnected,
 	})
 	if err != nil {
 		return fmt.Errorf("opening a session: %w", err)

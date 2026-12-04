@@ -50,6 +50,11 @@ type FS struct {
 	// writers are the files open for writing, by ID.
 	wmu     sync.Mutex
 	writers map[uint64][]*handle
+
+	// The reconnect round registering Handles again, and how to stop it.
+	rmu         sync.Mutex
+	round       uint64
+	cancelRound context.CancelFunc
 }
 
 var _ vfs.FileSystem = (*FS)(nil)
