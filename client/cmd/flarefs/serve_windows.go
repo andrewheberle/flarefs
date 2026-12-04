@@ -10,13 +10,14 @@ import (
 
 // serve mounts the Volume with WinFsp at a drive letter, as
 // \\flarefs\<volume>, and unmounts it when ctx ends.
-func serve(ctx context.Context, cfg mountConfig, fsys *volume.FS, logger *slog.Logger) error {
+func serve(ctx context.Context, cfg mountConfig, fsys *volume.FS, logger *slog.Logger, obs opObserver) error {
 	// Calls outlive ctx, so a save in flight at Ctrl-C finishes before the
 	// unmount.
 	m, err := winfsp.New(context.WithoutCancel(ctx), cfg.mountpoint, fsys, winfsp.Options{
-		Volume:  cfg.volume,
-		UNCName: cfg.uncName,
-		Logger:  logger,
+		Volume:   cfg.volume,
+		UNCName:  cfg.uncName,
+		Logger:   logger,
+		Observer: obs,
 	})
 	if err != nil {
 		return err

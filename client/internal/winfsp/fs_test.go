@@ -220,7 +220,7 @@ func (h *fakeHandle) Overwrite(_ context.Context, supersede bool, attributes uin
 func newTestFS(t *testing.T) (*FS, *fakeFS) {
 	t.Helper()
 	fake := newFakeFS()
-	return NewFS(t.Context(), fake, nil), fake
+	return NewFS(t.Context(), fake, nil, nil), fake
 }
 
 // openA opens a.txt for reading and writing, and returns its file context
@@ -632,5 +632,46 @@ func TestReadDir(t *testing.T) {
 	fc, _ := openA(t, f, fake)
 	if _, err := f.ReadDir(fc); Status(err) != fserr.StatusNotADirectory {
 		t.Errorf("listing a file = %v, want STATUS_NOT_A_DIRECTORY", err)
+	}
+}
+
+// recordingObserver records the callbacks it's told of.
+type recordingObserver struct {
+	mu   sync.Mutex
+	ops  []string
+	errs []error
+}
+
+func (o *recordingObserver) ObserveOp(_ context.Context, op string, _ time.Duration, err error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.ops = append(o.ops, op)
+	o.errs = append(o.errs, err)
+}
+
+func TestCallbacksAreObserved(t *testing.T) {
+	obs := &recordingObserver{}
+	f := NewFS(t.Context(), newFakeFS(), nil, obs)
+	if _, err := f.SecurityByName(`\Docs\a.txt`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.Open(`\Docs\missing.txt`, fileOpen<<24, fileReadData, fileShareRead); err == nil {
+		t.Fatal("opened a missing file")
+	}
+	f.Cleanup(12345, `\Docs\a.txt`, 0) // no such file context
+
+	obs.mu.Lock()
+	defer obs.mu.Unlock()
+	if want := []string{"GetSecurityByName", "Open", "Cleanup"}; !slices.Equal(obs.ops, want) {
+		t.Fatalf("observed %q, want %q", obs.ops, want)
+	}
+	if obs.errs[0] != nil {
+		t.Errorf("GetSecurityByName observed with %v, want no error", obs.errs[0])
+	}
+	if !errors.Is(obs.errs[1], fs.ErrNotExist) {
+		t.Errorf("Open observed with %v, want not found", obs.errs[1])
+	}
+	if obs.errs[2] == nil {
+		t.Error("Cleanup of an unknown file context observed with no error")
 	}
 }

@@ -4,10 +4,15 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"math"
+	"net"
+	"net/http"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -47,8 +52,8 @@ func fakeEnv(envValue, fileValue string, stderr *bytes.Buffer) environment {
 		userCacheDir: func() (string, error) { return "/home/u/.cache", nil },
 		hostname:     func() (string, error) { return "test-host", nil },
 		newDialer:    func(mountConfig) session.Dialer { return &helloDialer{} },
-		newFetcher:   func(mountConfig) chunkClient { return noFetcher{} },
-		serve: func(context.Context, mountConfig, *volume.FS, *slog.Logger) error {
+		newFetcher:   func(mountConfig, func(bool)) chunkClient { return noFetcher{} },
+		serve: func(context.Context, mountConfig, *volume.FS, *slog.Logger, opObserver) error {
 			return errNotImplemented
 		},
 		stderr: stderr,
@@ -118,7 +123,7 @@ func (t *helloTransport) Close() error {
 }
 
 func defaultFlags() mountFlags {
-	return mountFlags{logLevel: "info", reconnectTimeout: defaultReconnectTimeout, cacheSize: iecbyte.NewFlag(defaultCacheSize)}
+	return mountFlags{logLevel: "info", reconnectTimeout: defaultReconnectTimeout, cacheSize: iecbyte.NewFlag(defaultCacheSize), metricsPath: defaultMetricsPath}
 }
 
 func TestNewMountConfig(t *testing.T) {
@@ -162,6 +167,9 @@ func TestNewMountConfig(t *testing.T) {
 				}
 				if c.trace != nil {
 					t.Errorf("trace = %+v, want tracing off", *c.trace)
+				}
+				if c.metricsAddr != "" || c.metricsPath != "/metrics" {
+					t.Errorf("metrics at %q%q, want none, at /metrics", c.metricsAddr, c.metricsPath)
 				}
 			},
 		},
@@ -353,6 +361,42 @@ func TestNewMountConfig(t *testing.T) {
 			},
 		},
 		{
+			name:     "metrics address and path",
+			args:     validArgs,
+			envToken: envToken,
+			flags: func(f *mountFlags) {
+				f.metricsAddr = "127.0.0.1:9464"
+				f.metricsPath = "/flarefs/metrics"
+			},
+			check: func(t *testing.T, c mountConfig) {
+				t.Helper()
+				if c.metricsAddr != "127.0.0.1:9464" || c.metricsPath != "/flarefs/metrics" {
+					t.Errorf("metrics at %q%q", c.metricsAddr, c.metricsPath)
+				}
+			},
+		},
+		{
+			name:     "metrics address without a port",
+			args:     validArgs,
+			envToken: envToken,
+			flags:    func(f *mountFlags) { f.metricsAddr = "127.0.0.1" },
+			wantErr:  "must be host:port",
+		},
+		{
+			name:     "metrics path without a slash",
+			args:     validArgs,
+			envToken: envToken,
+			flags:    func(f *mountFlags) { f.metricsPath = "metrics" },
+			wantErr:  "must start with /",
+		},
+		{
+			name:     "metrics path with a pattern wildcard",
+			args:     validArgs,
+			envToken: envToken,
+			flags:    func(f *mountFlags) { f.metricsPath = "/{x}" },
+			wantErr:  "no spaces or braces",
+		},
+		{
 			name:     "trace names without tracing",
 			args:     validArgs,
 			envToken: envToken,
@@ -502,7 +546,7 @@ func TestRunMountWritesTraces(t *testing.T) {
 	env := fakeEnv(envToken, "", &stderr)
 	env.stdout = &stdout
 	env.userCacheDir = func() (string, error) { return t.TempDir(), nil }
-	env.serve = func(ctx context.Context, _ mountConfig, _ *volume.FS, logger *slog.Logger) error {
+	env.serve = func(ctx context.Context, _ mountConfig, _ *volume.FS, logger *slog.Logger, _ opObserver) error {
 		ctx, span := tracing.Start(ctx, "a file system call")
 		logger.InfoContext(ctx, "inside the call")
 		span.End()
@@ -520,5 +564,67 @@ func TestRunMountWritesTraces(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "inside the call") || !strings.Contains(stderr.String(), "trace_id=") {
 		t.Errorf("the log line has no trace ID: %s", stderr.String())
+	}
+}
+
+// servingAddr matches the log line that says where metrics are served.
+var servingAddr = regexp.MustCompile(`msg="serving metrics" addr=(\S+)`)
+
+func TestRunMountServesMetrics(t *testing.T) {
+	var stderr bytes.Buffer
+	var scraped string
+	env := fakeEnv(envToken, "", &stderr)
+	env.userCacheDir = func() (string, error) { return t.TempDir(), nil }
+	env.serve = func(ctx context.Context, _ mountConfig, _ *volume.FS, _ *slog.Logger, obs opObserver) error {
+		obs.ObserveOp(ctx, "GetSecurityByName", time.Millisecond, nil)
+		m := servingAddr.FindStringSubmatch(stderr.String())
+		if m == nil {
+			return fmt.Errorf("no address logged: %s", stderr.String())
+		}
+		resp, err := http.Get("http://" + m[1] + "/custom")
+		if err != nil {
+			return err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		b, err := io.ReadAll(resp.Body)
+		scraped = string(b)
+		if err != nil {
+			return err
+		}
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("scrape: %s", resp.Status)
+		}
+		return errNotImplemented
+	}
+	args := []string{"mount", "https://flarefs.example.com", "home", "/mnt", "--metrics-addr", "127.0.0.1:0", "--metrics-path", "/custom"}
+	if err := run(context.Background(), args, env); !errors.Is(err, errNotImplemented) {
+		t.Fatalf("err = %v, want %v", err, errNotImplemented)
+	}
+	for _, want := range []string{
+		`flarefs_mount_info{volume="home"} 1`,
+		`flarefs_build_info{`,
+		`flarefs_session_connected 1`,
+		`flarefs_chunk_cache_limit_bytes 1.073741824e+10`,
+		`flarefs_working_copies_open 0`,
+		`flarefs_fs_operation_duration_seconds_count{op="getsecuritybyname",outcome="ok"} 1`,
+		`go_goroutines `,
+	} {
+		if !strings.Contains(scraped, want) {
+			t.Errorf("the scrape lacks %q:\n%s", want, scraped)
+		}
+	}
+}
+
+func TestRunMountFailsIfMetricsCantListen(t *testing.T) {
+	taken, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = taken.Close() }()
+	env := fakeEnv(envToken, "", &bytes.Buffer{})
+	env.userCacheDir = func() (string, error) { return t.TempDir(), nil }
+	args := []string{"mount", "https://flarefs.example.com", "home", "/mnt", "--metrics-addr", taken.Addr().String()}
+	if err := run(context.Background(), args, env); err == nil || !strings.Contains(err.Error(), "listening for metrics scrapes") {
+		t.Fatalf("err = %v, want one listening for metrics scrapes", err)
 	}
 }

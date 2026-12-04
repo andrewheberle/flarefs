@@ -5,8 +5,11 @@ package integration
 import (
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -208,5 +211,45 @@ func TestSaveIsTraced(t *testing.T) {
 			t.Errorf("%q's root span is %q, want a file system callback", name, r)
 		}
 		t.Logf("%q is under %q", name, r)
+	}
+}
+
+// metricsAddr matches the log line that says where metrics are served.
+var metricsAddr = regexp.MustCompile(`msg="serving metrics" addr=(\S+)`)
+
+// TestSaveShowsInMetrics checks that --metrics-addr serves metrics, and
+// that a save shows in them: a Commit, a chunk uploaded, and the file
+// system calls that made them.
+func TestSaveShowsInMetrics(t *testing.T) {
+	m := startMount(t, "", "--metrics-addr", "127.0.0.1:0")
+	found := metricsAddr.FindStringSubmatch(m.logText())
+	if found == nil {
+		t.Fatalf("no metrics address in the log:\n%s", m.logText())
+	}
+	if err := writeFile(m.path("metered.docx"), randomBytes(100_000)); err != nil {
+		t.Fatal(err)
+	}
+	var body string
+	eventually(t, 5*time.Second, "the save shows in the metrics", func() bool {
+		resp, err := http.Get("http://" + found[1] + "/metrics")
+		if err != nil {
+			return false
+		}
+		defer func() { _ = resp.Body.Close() }()
+		b, err := io.ReadAll(resp.Body)
+		body = string(b)
+		return err == nil && strings.Contains(body, `flarefs_commit_duration_seconds_count{outcome="ok"} 1`)
+	})
+	for _, want := range []*regexp.Regexp{
+		regexp.MustCompile(`flarefs_chunk_transfer_bytes_total\{direction="upload"\} [1-9]`),
+		regexp.MustCompile(`flarefs_commit_chunks_total\{result="uploaded"\} [1-9]`),
+		regexp.MustCompile(`flarefs_server_call_duration_seconds_count\{call="commit",outcome="ok"\} 1`),
+		regexp.MustCompile(`flarefs_fs_operation_duration_seconds_count\{op="[a-z]+",outcome="ok"\} [1-9]`),
+		regexp.MustCompile(`flarefs_session_connected 1`),
+		regexp.MustCompile(`flarefs_mount_info\{volume="` + volume + `"\} 1`),
+	} {
+		if !want.MatchString(body) {
+			t.Errorf("the metrics lack %s:\n%s", want, body)
+		}
 	}
 }

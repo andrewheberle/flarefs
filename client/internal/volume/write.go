@@ -269,7 +269,11 @@ var errConflicted = fmt.Errorf("committed as a Conflicted copy: %w", work.ErrSav
 // errConflicted.
 func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost bool) (err error) {
 	ctx, span := tracing.Start(ctx, "commit")
+	start := time.Now()
 	defer func() {
+		if f.obs != nil {
+			f.obs.ObserveCommit(ctx, time.Since(start), err)
+		}
 		// The changes are saved: a Conflicted copy isn't a failure.
 		traced := err
 		if errors.Is(traced, errConflicted) {
@@ -320,12 +324,15 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 // commitPieces uploads what the server lacks, and commits. A chunk that
 // went missing meanwhile is uploaded, and the Commit tried again once.
 func (f *FS) commitPieces(ctx context.Context, id, handle, base uint64, content io.ReaderAt, size int64, pieces []work.Piece) (vfs.Entry, error) {
-	if err := f.uploadMissing(ctx, content, pieces); err != nil {
+	reused, err := f.uploadMissing(ctx, content, pieces)
+	if err != nil {
 		return vfs.Entry{}, err
 	}
+	// Counted once: a retry checks the same chunks again.
+	f.reused.Add(uint64(reused))
 	e, err := f.commitCall(ctx, id, handle, base, size, pieces)
 	if code(err) == flarefsv1.Code_CODE_MISSING_CHUNK {
-		if err := f.uploadMissing(ctx, content, pieces); err != nil {
+		if _, err := f.uploadMissing(ctx, content, pieces); err != nil {
 			return vfs.Entry{}, err
 		}
 		e, err = f.commitCall(ctx, id, handle, base, size, pieces)
@@ -362,7 +369,8 @@ func (f *FS) commitCall(ctx context.Context, id, handle, base uint64, size int64
 // uploadMissing asks which chunks the Volume lacks, and uploads them, up to
 // data.MaxTransfers at once. Each one uploaded goes into the chunk cache
 // too, so reading it back needs no download.
-func (f *FS) uploadMissing(ctx context.Context, content io.ReaderAt, pieces []work.Piece) (err error) {
+// It returns how many of the distinct chunks the server already had.
+func (f *FS) uploadMissing(ctx context.Context, content io.ReaderAt, pieces []work.Piece) (reused int, err error) {
 	ctx, span := tracing.Start(ctx, "upload missing chunks")
 	defer tracing.End(span, &err)
 	byHash := make(map[[32]byte]work.Piece, len(pieces))
@@ -374,13 +382,14 @@ func (f *FS) uploadMissing(ctx context.Context, content io.ReaderAt, pieces []wo
 		}
 	}
 	if len(hashes) == 0 {
-		return nil
+		return 0, nil
 	}
 	reply, err := f.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_MissingChunks{MissingChunks: &flarefsv1.MissingChunks{Hashes: hashes}}})
 	if err != nil {
-		return fmt.Errorf("asking which chunks are missing: %w", err)
+		return 0, fmt.Errorf("asking which chunks are missing: %w", err)
 	}
 	missing := reply.GetMissingChunks().GetMissing()
+	reused = max(len(hashes)-len(missing), 0)
 	if span.IsRecording() {
 		span.SetAttributes(attribute.Int("flarefs.chunks", len(hashes)), attribute.Int("flarefs.missing", len(missing)))
 	}
@@ -392,11 +401,11 @@ func (f *FS) uploadMissing(ctx context.Context, content io.ReaderAt, pieces []wo
 	for _, m := range missing {
 		var h [32]byte
 		if copy(h[:], m) != 32 {
-			return errors.New("the server listed a missing chunk with a bad hash")
+			return 0, errors.New("the server listed a missing chunk with a bad hash")
 		}
 		p, ok := byHash[h]
 		if !ok {
-			return fmt.Errorf("the server listed chunk %x, which wasn't asked about", h)
+			return 0, fmt.Errorf("the server listed chunk %x, which wasn't asked about", h)
 		}
 		select {
 		case slots <- struct{}{}:
@@ -416,6 +425,7 @@ func (f *FS) uploadMissing(ctx context.Context, content io.ReaderAt, pieces []wo
 				cancel(err)
 				return
 			}
+			f.uploaded.Add(1)
 			if err := f.chunks.Put(p.Hash, b); err != nil {
 				f.log.DebugContext(ctx, "caching an uploaded chunk", slog.Any("err", err))
 			}
@@ -423,9 +433,9 @@ func (f *FS) uploadMissing(ctx context.Context, content io.ReaderAt, pieces []wo
 	}
 	wg.Wait()
 	if err := context.Cause(ctx); err != nil {
-		return err
+		return 0, err
 	}
-	return nil
+	return reused, nil
 }
 
 // saveBeside commits content as a new file beside the file at st.Path,
@@ -523,6 +533,7 @@ func (f *FS) recover(ctx context.Context, st work.State) error {
 	if err != nil {
 		return err
 	}
+	f.recovered.Add(1)
 	f.log.Warn("the client stopped before these changes were saved: kept them as a Recovered copy beside the file",
 		slog.Any("file", st.Path), slog.Any("recovered_copy", where))
 	return nil

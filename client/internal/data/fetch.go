@@ -53,6 +53,8 @@ type HTTPFetcher struct {
 	// a 429 or 5xx, is tried again, as a dropped Session waits to
 	// reconnect. Zero means it isn't.
 	RetryFor time.Duration
+	// OnRetry, if set, is told of each request tried again.
+	OnRetry func(upload bool)
 	// backoff is the first wait between tries; zero means defaultBackoff.
 	backoff time.Duration
 }
@@ -151,6 +153,9 @@ func (f HTTPFetcher) do(ctx context.Context, method string, hash [32]byte, body 
 			return nil, ctx.Err()
 		}
 		wait = min(wait*2, maxBackoff)
+		if f.OnRetry != nil {
+			f.OnRetry(method == http.MethodPut)
+		}
 	}
 }
 

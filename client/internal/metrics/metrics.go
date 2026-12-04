@@ -1,0 +1,293 @@
+// Package metrics is the client's Prometheus metrics (#140). They're always
+// collected, and served only when the mount is given an address to serve
+// them on.
+//
+// Counts that a component keeps for itself, such as the chunk cache's hits,
+// are read from it when Prometheus scrapes, so the component needn't know
+// about Prometheus. Durations are observed as they happen: through
+// decorators of the interfaces at the seams (server calls, chunk transfers),
+// and through the Observer interfaces the file system adapters and the
+// volume define.
+package metrics
+
+import (
+	"context"
+	"errors"
+	"io"
+	"io/fs"
+	"net/http"
+	"runtime/debug"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/andrewheberle/flarefs/client/internal/data"
+	"github.com/andrewheberle/flarefs/client/internal/meta"
+	"github.com/andrewheberle/flarefs/client/internal/session"
+	"github.com/andrewheberle/flarefs/client/internal/volume"
+	"github.com/andrewheberle/flarefs/client/internal/work"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
+	"github.com/prometheus/client_golang/prometheus/collectors/version"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+	promversion "github.com/prometheus/common/version"
+	"go.opentelemetry.io/otel/trace"
+)
+
+// namespace prefixes every metric of the client's own.
+const namespace = "flarefs"
+
+// Buckets are the upper bounds of every duration histogram, in seconds:
+// fine below 5 ms, where cached calls fall, with the 60–75 ms round trip
+// between buckets and room for a slow upload.
+var Buckets = []float64{0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30}
+
+// Outcomes of a file system operation, a server call or a Commit.
+const (
+	outcomeOK         = "ok"
+	outcomeNotFound   = "not_found"
+	outcomeRefused    = "refused"
+	outcomeError      = "error"
+	outcomeConflicted = "conflicted"
+)
+
+// Directions of a chunk transfer.
+const (
+	download = "download"
+	upload   = "upload"
+)
+
+// Metrics holds the client's metrics, in a registry of their own.
+type Metrics struct {
+	reg *prometheus.Registry
+
+	fsOps           *prometheus.HistogramVec
+	calls           *prometheus.HistogramVec
+	refusals        *prometheus.CounterVec
+	transfers       *prometheus.HistogramVec
+	transferBytes   *prometheus.CounterVec
+	transferRetries *prometheus.CounterVec
+	commits         *prometheus.HistogramVec
+
+	// opNames caches each operation name's lower-case form, so observing
+	// one doesn't allocate.
+	opNames sync.Map // of string to string
+}
+
+// New returns the client's metrics, with the Go runtime's, the process's
+// and the build's.
+func New() *Metrics {
+	setVersion()
+	m := &Metrics{
+		reg: prometheus.NewRegistry(),
+		fsOps: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Namespace: namespace, Name: "fs_operation_duration_seconds",
+			Help:    "How long the file system took to answer an operation, by the operation's name on this platform and its outcome.",
+			Buckets: Buckets,
+		}, []string{"op", "outcome"}),
+		calls: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Namespace: namespace, Name: "server_call_duration_seconds",
+			Help:    "How long calls on the Session took, by kind of call and outcome, including any wait for a reconnect.",
+			Buckets: Buckets,
+		}, []string{"call", "outcome"}),
+		refusals: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: namespace, Name: "server_call_refusals_total",
+			Help: "Calls the server refused, by kind of call and refusal code.",
+		}, []string{"call", "code"}),
+		transfers: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Namespace: namespace, Name: "chunk_transfer_duration_seconds",
+			Help:    "How long chunk downloads and uploads took, retries included.",
+			Buckets: Buckets,
+		}, []string{"direction"}),
+		transferBytes: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: namespace, Name: "chunk_transfer_bytes_total",
+			Help: "Bytes of chunks downloaded and uploaded.",
+		}, []string{"direction"}),
+		transferRetries: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: namespace, Name: "chunk_transfer_retries_total",
+			Help: "Chunk requests tried again after a network failure, a 429 or a 5xx.",
+		}, []string{"direction"}),
+		commits: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Namespace: namespace, Name: "commit_duration_seconds",
+			Help:    "How long Commits took, from chunking to the server's answer, by outcome.",
+			Buckets: Buckets,
+		}, []string{"outcome"}),
+	}
+	m.reg.MustRegister(
+		collectors.NewGoCollector(),
+		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
+		version.NewCollector(namespace),
+		m.fsOps, m.calls, m.refusals, m.transfers, m.transferBytes, m.transferRetries, m.commits,
+	)
+	for _, d := range []string{download, upload} {
+		m.transfers.WithLabelValues(d)
+		m.transferBytes.WithLabelValues(d)
+		m.transferRetries.WithLabelValues(d)
+	}
+	for _, o := range []string{outcomeOK, outcomeConflicted, outcomeError} {
+		m.commits.WithLabelValues(o)
+	}
+	return m
+}
+
+// setOnce guards setVersion.
+var setOnce sync.Once
+
+// setVersion fills in the build's version from what Go recorded, unless it
+// was set at link time.
+func setVersion() {
+	setOnce.Do(func() {
+		if promversion.Version != "" {
+			return
+		}
+		if bi, ok := debug.ReadBuildInfo(); ok {
+			promversion.Version = bi.Main.Version
+		}
+	})
+}
+
+// Handler serves the metrics, in the OpenMetrics format to a scraper that
+// asks for it, which carries exemplars.
+func (m *Metrics) Handler() http.Handler {
+	return promhttp.HandlerFor(m.reg, promhttp.HandlerOpts{EnableOpenMetrics: true})
+}
+
+// Mount describes the mount, as flarefs_mount_info.
+func (m *Metrics) Mount(volumeID string) {
+	g := prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: namespace, Name: "mount_info",
+		Help:        "The mounted Volume, always 1.",
+		ConstLabels: prometheus.Labels{"volume": volumeID},
+	})
+	g.Set(1)
+	m.reg.MustRegister(g)
+}
+
+// WatchChunks reads the chunk cache's counts at each scrape.
+func (m *Metrics) WatchChunks(s *data.Store) {
+	m.reg.MustRegister(
+		counterFunc("chunk_cache_requests_total", "Reads of chunks, by whether the chunk was on disk or had to be downloaded.",
+			prometheus.Labels{"result": "hit"}, func() uint64 { return s.Stats().Hits }),
+		counterFunc("chunk_cache_requests_total", "Reads of chunks, by whether the chunk was on disk or had to be downloaded.",
+			prometheus.Labels{"result": "miss"}, func() uint64 { return s.Stats().Misses }),
+		counterFunc("chunk_cache_evictions_total", "Chunks dropped from the cache to keep it within its size.",
+			nil, func() uint64 { return s.Stats().Evictions }),
+		gaugeFunc("chunk_cache_bytes", "Bytes of chunks in the cache.", func() float64 { return float64(s.Stats().Used) }),
+		gaugeFunc("chunk_cache_limit_bytes", "The most bytes of chunks the cache keeps.", func() float64 { return float64(s.Stats().Limit) }),
+	)
+}
+
+// WatchMetadata reads the metadata cache's counts at each scrape.
+func (m *Metrics) WatchMetadata(c *meta.Cache) {
+	const help = "Lookups, listings and attribute reads, by whether the cache answered them, found or not found, or the server was asked."
+	m.reg.MustRegister(
+		counterFunc("metadata_cache_requests_total", help, prometheus.Labels{"result": "hit"}, func() uint64 { return c.Stats().Hits }),
+		counterFunc("metadata_cache_requests_total", help, prometheus.Labels{"result": "not_found"}, func() uint64 { return c.Stats().NotFound }),
+		counterFunc("metadata_cache_requests_total", help, prometheus.Labels{"result": "miss"}, func() uint64 { return c.Stats().Misses }),
+	)
+}
+
+// WatchSession reads the Session's state at each scrape.
+func (m *Metrics) WatchSession(s *session.Session) {
+	m.reg.MustRegister(
+		gaugeFunc("session_connected", "1 while the Session is connected, 0 while it's reconnecting.", func() float64 {
+			if s.Stats().Connected {
+				return 1
+			}
+			return 0
+		}),
+		counterFunc("session_reconnects_total", "Times the Session connected again after a drop.", nil, func() uint64 { return s.Stats().Reconnects }),
+		counterFunc("session_changes_applied_total", "Changes by other Sessions pushed to this one.", nil, func() uint64 { return s.Stats().Changes }),
+	)
+}
+
+// WatchWork reads the Working copies' count at each scrape.
+func (m *Metrics) WatchWork(d *work.Dir) {
+	m.reg.MustRegister(gaugeFunc("working_copies_open", "Working copies held: open, or waiting to be committed.", func() float64 { return float64(d.Len()) }))
+}
+
+// WatchVolume reads the volume's Commit counts at each scrape.
+func (m *Metrics) WatchVolume(f *volume.FS) {
+	const help = "Chunks of committed content, by whether they were uploaded or the server already had them."
+	m.reg.MustRegister(
+		counterFunc("commit_chunks_total", help, prometheus.Labels{"result": "uploaded"}, func() uint64 { return f.CommitStats().Uploaded }),
+		counterFunc("commit_chunks_total", help, prometheus.Labels{"result": "reused"}, func() uint64 { return f.CommitStats().Reused }),
+		counterFunc("recovered_copies_total", "Recovered copies saved, of changes a crash left.", nil, func() uint64 { return f.CommitStats().Recovered }),
+	)
+}
+
+func counterFunc(name, help string, labels prometheus.Labels, f func() uint64) prometheus.Collector {
+	return prometheus.NewCounterFunc(prometheus.CounterOpts{Namespace: namespace, Name: name, Help: help, ConstLabels: labels},
+		func() float64 { return float64(f()) })
+}
+
+func gaugeFunc(name, help string, f func() float64) prometheus.Collector {
+	return prometheus.NewGaugeFunc(prometheus.GaugeOpts{Namespace: namespace, Name: name, Help: help}, f)
+}
+
+// ObserveOp records a file system operation. It implements the adapters'
+// Observer interfaces.
+func (m *Metrics) ObserveOp(ctx context.Context, op string, d time.Duration, err error) {
+	observe(ctx, m.fsOps.WithLabelValues(m.opName(op), fsOutcome(err)), d)
+}
+
+// ObserveCommit records a Commit. It implements volume.Observer.
+func (m *Metrics) ObserveCommit(ctx context.Context, d time.Duration, err error) {
+	outcome := outcomeOK
+	switch {
+	case errors.Is(err, work.ErrSavedElsewhere):
+		outcome = outcomeConflicted
+	case err != nil:
+		outcome = outcomeError
+	}
+	observe(ctx, m.commits.WithLabelValues(outcome), d)
+}
+
+// RetryHook returns a function that counts a chunk request tried again,
+// for data.HTTPFetcher's OnRetry.
+func (m *Metrics) RetryHook() func(upload bool) {
+	down, up := m.transferRetries.WithLabelValues(download), m.transferRetries.WithLabelValues(upload)
+	return func(isUpload bool) {
+		if isUpload {
+			up.Inc()
+		} else {
+			down.Inc()
+		}
+	}
+}
+
+// opName returns op in lower case, as WinFsp's operations are named in
+// mixed case.
+func (m *Metrics) opName(op string) string {
+	if v, ok := m.opNames.Load(op); ok {
+		return v.(string) // only strings are stored
+	}
+	lower := strings.ToLower(op)
+	m.opNames.Store(op, lower)
+	return lower
+}
+
+// fsOutcome classifies a file system operation's error. The end of a file
+// isn't a failure, and "not found" is told apart, as lookups meet it as a
+// matter of course.
+func fsOutcome(err error) string {
+	switch {
+	case err == nil, errors.Is(err, io.EOF):
+		return outcomeOK
+	case errors.Is(err, fs.ErrNotExist):
+		return outcomeNotFound
+	}
+	return outcomeError
+}
+
+// observe records d, with the trace it was part of as an exemplar if
+// tracing is on.
+func observe(ctx context.Context, o prometheus.Observer, d time.Duration) {
+	if sc := trace.SpanContextFromContext(ctx); sc.IsSampled() {
+		if eo, ok := o.(prometheus.ExemplarObserver); ok {
+			eo.ObserveWithExemplar(d.Seconds(), prometheus.Labels{"trace_id": sc.TraceID().String()})
+			return
+		}
+	}
+	o.Observe(d.Seconds())
+}

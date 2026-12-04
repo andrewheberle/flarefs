@@ -116,6 +116,8 @@ type Session struct {
 	log    *slog.Logger
 	nextID atomic.Uint64
 
+	reconnects, changes atomic.Uint64
+
 	mu sync.Mutex
 	// conn is the live connection, or nil while reconnecting.
 	conn *connection
@@ -161,6 +163,13 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 	if s.log == nil {
 		s.log = slog.New(slog.DiscardHandler)
 	}
+	onChanges := cfg.OnChanges
+	s.cfg.OnChanges = func(changes []*flarefsv1.Change) {
+		s.changes.Add(uint64(len(changes)))
+		if onChanges != nil {
+			onChanges(changes)
+		}
+	}
 	conn, info, err := s.connect(ctx)
 	if err != nil {
 		return nil, err
@@ -176,6 +185,25 @@ func (s *Session) Info() Info {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.info
+}
+
+// Stats describes a Session's connection since it was opened.
+type Stats struct {
+	// Connected is set while a connection is up.
+	Connected bool
+	// Reconnects counts the times the Session connected again after a
+	// drop.
+	Reconnects uint64
+	// Changes counts the changes by other Sessions pushed to this one.
+	Changes uint64
+}
+
+// Stats returns the Session's state and counts.
+func (s *Session) Stats() Stats {
+	s.mu.Lock()
+	connected := s.conn != nil
+	s.mu.Unlock()
+	return Stats{Connected: connected, Reconnects: s.reconnects.Load(), Changes: s.changes.Load()}
 }
 
 // Close ends the Session. Calls waiting for a reconnect fail with
@@ -209,6 +237,15 @@ var spanNames = func() map[protoreflect.Name]string {
 	}
 	return names
 }()
+
+// CallKind names the kind of call msg carries, such as "open" or
+// "commit", or returns "unknown".
+func CallKind(msg *flarefsv1.ClientMessage) string {
+	if f := msg.ProtoReflect().WhichOneof(callOneof); f != nil {
+		return string(f.Name())
+	}
+	return "unknown"
+}
 
 // Call sends msg, which must carry a call and no id, and returns the reply.
 // A refusal is returned as a *RefusalError. While the connection is down,
@@ -341,6 +378,7 @@ func (s *Session) supervise(conn *connection) {
 			}
 			return
 		}
+		s.reconnects.Add(1)
 		if s.cfg.OnReconnect != nil {
 			s.cfg.OnReconnect()
 		}

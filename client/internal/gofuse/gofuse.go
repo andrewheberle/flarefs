@@ -44,6 +44,14 @@ type Options struct {
 	Logger *slog.Logger
 	// Debug logs every FUSE request.
 	Debug bool
+	// Observer, if set, is told how long each request took.
+	Observer Observer
+}
+
+// Observer is told how long each request took, by its name, such as
+// "lookup", and its error, if any.
+type Observer interface {
+	ObserveOp(ctx context.Context, op string, d time.Duration, err error)
 }
 
 // Mount is a mounted Volume.
@@ -155,12 +163,12 @@ func (r *rawFS) Init(s *fuse.Server) { r.server = s }
 func (r *rawFS) String() string { return "flarefs" }
 
 func (r *rawFS) Lookup(cancel <-chan struct{}, header *fuse.InHeader, name string, out *fuse.EntryOut) fuse.Status {
-	ctx, span := tracing.Start(ctxOf(cancel), "lookup")
-	defer span.End()
-	tracing.SetName(span, name)
+	ctx, o := r.begin(ctxOf(cancel), "lookup")
+	defer o.end()
+	tracing.SetName(o.span, name)
 	e, err := r.fsys.Lookup(ctx, header.NodeId, name)
 	if err != nil {
-		st := r.traced(span, "lookup", err)
+		st := o.fail(err)
 		if st == fuse.ENOENT {
 			// Node ID 0 with a timeout has the kernel cache "not found".
 			out.NodeId = 0
@@ -174,11 +182,11 @@ func (r *rawFS) Lookup(cancel <-chan struct{}, header *fuse.InHeader, name strin
 }
 
 func (r *rawFS) GetAttr(cancel <-chan struct{}, in *fuse.GetAttrIn, out *fuse.AttrOut) fuse.Status {
-	ctx, span := tracing.Start(ctxOf(cancel), "getattr")
-	defer span.End()
+	ctx, o := r.begin(ctxOf(cancel), "getattr")
+	defer o.end()
 	e, err := r.fsys.GetInfo(ctx, in.NodeId)
 	if err != nil {
-		return r.traced(span, "getattr", err)
+		return o.fail(err)
 	}
 	out.SetTimeout(r.opts.Timeout)
 	r.fill(&out.Attr, e)
@@ -186,11 +194,11 @@ func (r *rawFS) GetAttr(cancel <-chan struct{}, in *fuse.GetAttrIn, out *fuse.At
 }
 
 func (r *rawFS) OpenDir(cancel <-chan struct{}, in *fuse.OpenIn, out *fuse.OpenOut) fuse.Status {
-	ctx, span := tracing.Start(ctxOf(cancel), "opendir")
-	defer span.End()
+	ctx, o := r.begin(ctxOf(cancel), "opendir")
+	defer o.end()
 	entries, err := r.fsys.ReadDir(ctx, in.NodeId)
 	if err != nil {
-		return r.traced(span, "opendir", err)
+		return o.fail(err)
 	}
 	r.mu.Lock()
 	r.nextFh++
@@ -233,8 +241,8 @@ func (r *rawFS) ReleaseDir(in *fuse.ReleaseIn) {
 }
 
 func (r *rawFS) Read(cancel <-chan struct{}, in *fuse.ReadIn, buf []byte) (fuse.ReadResult, fuse.Status) {
-	ctx, span := tracing.Start(ctxOf(cancel), "read")
-	defer span.End()
+	ctx, o := r.begin(ctxOf(cancel), "read")
+	defer o.end()
 	r.mu.Lock()
 	f, ok := r.files[in.Fh]
 	r.mu.Unlock()
@@ -243,21 +251,21 @@ func (r *rawFS) Read(cancel <-chan struct{}, in *fuse.ReadIn, buf []byte) (fuse.
 	}
 	n, err := f.ReadAt(ctx, buf[:min(len(buf), int(in.Size))], int64(in.Offset))
 	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, r.traced(span, "read", err)
+		return nil, o.fail(err)
 	}
 	return fuse.ReadResultData(buf[:n]), fuse.OK
 }
 
 func (r *rawFS) Release(_ <-chan struct{}, in *fuse.ReleaseIn) {
-	_, span := tracing.Start(context.Background(), "release")
-	defer span.End()
+	_, o := r.begin(context.Background(), "release")
+	defer o.end()
 	r.mu.Lock()
 	f, ok := r.files[in.Fh]
 	delete(r.files, in.Fh)
 	r.mu.Unlock()
 	if ok {
 		if err := f.Close(); err != nil {
-			tracing.Record(span, err)
+			o.record(err)
 			r.opts.Logger.Warn("closing a file", slog.Any("err", err))
 		}
 	}
@@ -342,10 +350,41 @@ func (r *rawFS) mode(e vfs.Entry) uint32 {
 	}
 }
 
-// traced records err on span, and maps it as status does.
-func (r *rawFS) traced(span trace.Span, op string, err error) fuse.Status {
-	tracing.Record(span, err)
-	return r.status(op, err)
+// op is one FUSE request being answered: traced, and timed for the
+// Observer.
+type op struct {
+	r     *rawFS
+	ctx   context.Context
+	span  trace.Span
+	name  string
+	start time.Time
+	err   error
+}
+
+// begin starts answering the request named name.
+func (r *rawFS) begin(ctx context.Context, name string) (context.Context, op) {
+	ctx, span := tracing.Start(ctx, name)
+	return ctx, op{r: r, ctx: ctx, span: span, name: name, start: time.Now()}
+}
+
+// record records err as the request's error.
+func (o *op) record(err error) {
+	o.err = err
+	tracing.Record(o.span, err)
+}
+
+// fail records err, and maps it to a status as rawFS.status does.
+func (o *op) fail(err error) fuse.Status {
+	o.record(err)
+	return o.r.status(o.name, err)
+}
+
+// end ends the request's span, and tells the Observer how long it took.
+func (o *op) end() {
+	o.span.End()
+	if obs := o.r.opts.Observer; obs != nil {
+		obs.ObserveOp(o.ctx, o.name, time.Since(o.start), o.err)
+	}
 }
 
 // status maps err to a FUSE status, logging what isn't a plain refusal.

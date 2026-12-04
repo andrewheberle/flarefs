@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
@@ -28,6 +29,8 @@ type Caller interface {
 // changed, and a reconnect invalidates everything.
 type Cache struct {
 	call Caller
+
+	hits, notFound, misses atomic.Uint64
 
 	mu sync.Mutex
 	// epoch counts invalidations, so a reply fetched before one isn't
@@ -74,6 +77,18 @@ func New(c Caller) *Cache {
 	}
 }
 
+// Stats counts how a Cache answered lookups, listings and attribute reads.
+type Stats struct {
+	// Hits counts those answered from the cache, NotFound the lookups it
+	// answered "not found", and Misses those that asked the server.
+	Hits, NotFound, Misses uint64
+}
+
+// Stats returns the Cache's counts.
+func (c *Cache) Stats() Stats {
+	return Stats{Hits: c.hits.Load(), NotFound: c.notFound.Load(), Misses: c.misses.Load()}
+}
+
 // SetInvalidator sets who is told about invalidations, such as the kernel
 // through an adapter.
 func (c *Cache) SetInvalidator(inv vfs.Invalidator) {
@@ -86,8 +101,14 @@ func (c *Cache) SetInvalidator(inv vfs.Invalidator) {
 func (c *Cache) Lookup(ctx context.Context, parent uint64, name string) (vfs.Entry, error) {
 	key := names.Key(name)
 	if e, ok, err := c.lookupCached(parent, key, name); ok {
+		if err != nil {
+			c.notFound.Add(1)
+		} else {
+			c.hits.Add(1)
+		}
 		return e, err
 	}
+	c.misses.Add(1)
 	entries, err := c.readDir(ctx, parent)
 	if err != nil {
 		return vfs.Entry{}, err
@@ -151,12 +172,15 @@ func (c *Cache) GetInfo(ctx context.Context, id uint64) (vfs.Entry, error) {
 	if n != nil && n.entry != nil {
 		e := *n.entry
 		c.mu.Unlock()
+		c.hits.Add(1)
 		return e, nil
 	}
 	c.mu.Unlock()
 	if n == nil {
+		c.notFound.Add(1)
 		return vfs.Entry{}, notExist(fmt.Sprintf("ID %d", id))
 	}
+	c.misses.Add(1)
 	if id == vfs.RootID {
 		return c.fetchRoot(ctx)
 	}
@@ -178,8 +202,10 @@ func (c *Cache) GetInfo(ctx context.Context, id uint64) (vfs.Entry, error) {
 // ReadDir implements vfs.FileSystem.
 func (c *Cache) ReadDir(ctx context.Context, folder uint64) ([]vfs.Entry, error) {
 	if entries, ok := c.readDirCached(folder); ok {
+		c.hits.Add(1)
 		return entries, nil
 	}
+	c.misses.Add(1)
 	return c.readDir(ctx, folder)
 }
 

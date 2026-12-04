@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net"
+	"net/http"
 	"net/url"
 	"path/filepath"
 	"regexp"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/andrewheberle/flarefs/client/internal/data"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/metrics"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"github.com/andrewheberle/flarefs/client/internal/volume"
@@ -49,6 +52,13 @@ const minCacheSize = 64 << 20
 // it still holds.
 const traceShutdownTimeout = 5 * time.Second
 
+// defaultMetricsPath is where metrics are served by default.
+const defaultMetricsPath = "/metrics"
+
+// metricsShutdownTimeout bounds how long an unmount waits for scrapes in
+// flight.
+const metricsShutdownTimeout = 5 * time.Second
+
 // volumeID matches the IDs the Worker accepts: lower-case letters, digits and
 // dashes, starting with a letter or digit (server/src/config.ts).
 var volumeID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
@@ -81,6 +91,8 @@ type mountFlags struct {
 	traceFile        string
 	traceNames       bool
 	traceMinDuration time.Duration
+	metricsAddr      string
+	metricsPath      string
 }
 
 // mountConfig is a validated mount request.
@@ -97,6 +109,10 @@ type mountConfig struct {
 	uncName string
 	// trace is nil unless tracing is on.
 	trace *tracing.Options
+	// metricsAddr is where metrics are served, at metricsPath; "" serves
+	// none.
+	metricsAddr string
+	metricsPath string
 }
 
 func newMountCommand(env environment) *mountCommand {
@@ -128,6 +144,8 @@ func (c *mountCommand) Init(cd *simplecobra.Commandeer) error {
 	flags.StringVar(&c.flags.traceFile, "trace-file", "", `write traces to this file as JSON instead, or to standard output if "-"; implies --trace`)
 	flags.BoolVar(&c.flags.traceNames, "trace-names", false, "put file names in traces, not only their extensions")
 	flags.DurationVar(&c.flags.traceMinDuration, "trace-min-duration", tracing.DefaultMinDuration, "drop traces of file system calls that took less than this and made no server call or transfer; 0 keeps them all")
+	flags.StringVar(&c.flags.metricsAddr, "metrics-addr", "", "serve Prometheus metrics at this host:port, such as 127.0.0.1:9464, without authentication; a bare :port listens on every interface")
+	flags.StringVar(&c.flags.metricsPath, "metrics-path", defaultMetricsPath, "the path --metrics-addr serves metrics at")
 	return nil
 }
 
@@ -173,11 +191,21 @@ func (c *mountCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args 
 			slog.Duration("min_duration", opts.MinDuration),
 		)
 	}
-	transfer := c.env.newFetcher(cfg)
+	m := metrics.New()
+	m.Mount(cfg.volume)
+	if cfg.metricsAddr != "" {
+		stop, err := serveMetrics(cfg, m, logger)
+		if err != nil {
+			return err
+		}
+		defer stop()
+	}
+	transfer := m.Transfers(c.env.newFetcher(cfg, m.RetryHook()))
 	chunks, err := data.OpenStore(cfg.cacheDir, cfg.cacheSize, transfer, logger)
 	if err != nil {
 		return fmt.Errorf("opening the chunk cache: %w", err)
 	}
+	m.WatchChunks(chunks)
 	// Working copies are per Volume, unlike chunks, which are named by
 	// their content.
 	wd, err := work.OpenDir(filepath.Join(cfg.cacheDir, "work", cfg.volume))
@@ -185,17 +213,21 @@ func (c *mountCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args 
 		return err
 	}
 	defer wd.Close()
+	m.WatchWork(wd)
 	machine := machineName(c.env.hostname)
 	// The file system and the Session need each other: the file system makes
 	// calls on the Session, and the Session hands it pushes and reconnects.
 	caller := &lazyCaller{}
-	fsys := volume.New(caller, volume.Options{
+	fsys := volume.New(m.Calls(caller), volume.Options{
 		Chunks:   chunks,
 		Uploader: transfer,
 		Work:     wd,
 		Machine:  machine,
 		Logger:   logger,
+		Observer: m,
 	})
+	m.WatchMetadata(fsys.Cache)
+	m.WatchVolume(fsys)
 	s, err := session.Open(ctx, session.Config{
 		Dialer:           c.env.newDialer(cfg),
 		Machine:          machine,
@@ -209,10 +241,39 @@ func (c *mountCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args 
 	}
 	defer func() { _ = s.Close() }()
 	caller.s.Store(s)
+	m.WatchSession(s)
 	if err := fsys.Recover(ctx); err != nil {
 		logger.Error("can't look for changes a crash left", slog.Any("err", err))
 	}
-	return c.env.serve(ctx, cfg, fsys, logger)
+	return c.env.serve(ctx, cfg, fsys, logger, m)
+}
+
+// serveMetrics listens at cfg.metricsAddr, failing if it can't, and serves
+// m there until the returned function is called.
+func serveMetrics(cfg mountConfig, m *metrics.Metrics, logger *slog.Logger) (stop func(), err error) {
+	ln, err := net.Listen("tcp", cfg.metricsAddr)
+	if err != nil {
+		return nil, fmt.Errorf("listening for metrics scrapes: %w", err)
+	}
+	// Its own handler: client_golang links expvar, which registers
+	// /debug/vars on http.DefaultServeMux.
+	mux := http.NewServeMux()
+	mux.Handle("GET "+cfg.metricsPath, m.Handler())
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+			logger.Error("serving metrics", slog.Any("err", err))
+		}
+	}()
+	logger.Info("serving metrics", slog.String("addr", ln.Addr().String()), slog.String("path", cfg.metricsPath))
+	return func() {
+		ctx, cancel := context.WithTimeout(context.Background(), metricsShutdownTimeout)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+		<-done
+	}, nil
 }
 
 // lazyCaller makes calls on a Session set once it's open.
@@ -248,10 +309,10 @@ func webSocketDialer(cfg mountConfig) session.Dialer {
 
 // httpFetcher downloads and uploads chunks at the server the configuration
 // names.
-func httpFetcher(cfg mountConfig) chunkClient {
+func httpFetcher(cfg mountConfig, onRetry func(upload bool)) chunkClient {
 	// A transfer is retried for as long as a call waits for the Session to
 	// reconnect.
-	return data.HTTPFetcher{Server: cfg.server, Volume: cfg.volume, Token: cfg.token, RetryFor: cfg.reconnectTimeout}
+	return data.HTTPFetcher{Server: cfg.server, Volume: cfg.volume, Token: cfg.token, RetryFor: cfg.reconnectTimeout, OnRetry: onRetry}
 }
 
 // newMountConfig validates the mount command's arguments and flags, and
@@ -303,6 +364,14 @@ func newMountConfig(args []string, flags mountFlags, env environment) (mountConf
 	if err != nil {
 		return mountConfig{}, err
 	}
+	if flags.metricsAddr != "" {
+		if _, _, err := net.SplitHostPort(flags.metricsAddr); err != nil {
+			return mountConfig{}, fmt.Errorf("metrics address %q must be host:port, such as 127.0.0.1:9464: %w", flags.metricsAddr, err)
+		}
+	}
+	if !strings.HasPrefix(flags.metricsPath, "/") || strings.ContainsAny(flags.metricsPath, " {}") {
+		return mountConfig{}, fmt.Errorf("metrics path %q must start with / and have no spaces or braces", flags.metricsPath)
+	}
 	return mountConfig{
 		server:           server,
 		volume:           args[1],
@@ -314,6 +383,8 @@ func newMountConfig(args []string, flags mountFlags, env environment) (mountConf
 		reconnectTimeout: flags.reconnectTimeout,
 		uncName:          unc,
 		trace:            trace,
+		metricsAddr:      flags.metricsAddr,
+		metricsPath:      flags.metricsPath,
 	}, nil
 }
 

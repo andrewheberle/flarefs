@@ -147,6 +147,14 @@ func (d *Dir) remove(id uint64) {
 	_ = os.Remove(d.statePath(id))
 }
 
+// Len returns how many Working copies the Dir holds: open, or dirty and
+// waiting for the next writer.
+func (d *Dir) Len() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.copies)
+}
+
 // Acquire returns the file's Copy, holding a reference to it until Release.
 // The Copy may not have content yet: see Fill.
 func (d *Dir) Acquire(id uint64) *Copy {

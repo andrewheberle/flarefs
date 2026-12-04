@@ -409,6 +409,29 @@ func TestStoreEvicts(t *testing.T) {
 	}
 }
 
+func TestStoreStats(t *testing.T) {
+	_, chunks := contentOf(pattern(100), 25, 25, 25, 25)
+	f := newFakeFetcher(chunks...)
+	s := openStore(t, t.TempDir(), 60, f)
+	read := func(i int) {
+		t.Helper()
+		e := Extent{Hash: sha256.Sum256(chunks[i]), Length: 25}
+		if _, err := s.ReadAt(t.Context(), e, make([]byte, 1), 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 4 {
+		read(i) // each a miss; the first two are evicted
+	}
+	read(3) // a hit
+	read(0) // evicted, so a miss, and evicts chunk 2
+	got := s.Stats()
+	want := StoreStats{Hits: 1, Misses: 5, Evictions: 3, Used: 50, Limit: 60}
+	if got != want {
+		t.Errorf("Stats() = %+v, want %+v", got, want)
+	}
+}
+
 func TestStoreSharesFetches(t *testing.T) {
 	c, chunks := contentOf(pattern(10), 10)
 	f := newFakeFetcher(chunks...)
@@ -637,7 +660,14 @@ func TestHTTPFetcherRetries(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			u, requests := flakyServer(t, tt.fails, tt.status, chunk)
-			f := HTTPFetcher{Server: u, Volume: "vol", Token: "secret", RetryFor: 500 * time.Millisecond, backoff: 10 * time.Millisecond}
+			var retries, wrong atomic.Int32
+			f := HTTPFetcher{Server: u, Volume: "vol", Token: "secret", RetryFor: 500 * time.Millisecond, backoff: 10 * time.Millisecond,
+				OnRetry: func(upload bool) {
+					retries.Add(1)
+					if upload != tt.upload {
+						wrong.Add(1)
+					}
+				}}
 			var err error
 			if tt.upload {
 				err = f.Upload(t.Context(), hash, chunk)
@@ -670,6 +700,12 @@ func TestHTTPFetcherRetries(t *testing.T) {
 			}
 			if tt.wantRequests != 0 && requests.Load() != tt.wantRequests {
 				t.Errorf("%d requests, want %d", requests.Load(), tt.wantRequests)
+			}
+			if got := retries.Load(); got != requests.Load()-1 {
+				t.Errorf("OnRetry was told of %d retries in %d requests", got, requests.Load())
+			}
+			if wrong.Load() != 0 {
+				t.Errorf("OnRetry was told the wrong direction %d times", wrong.Load())
 			}
 		})
 	}

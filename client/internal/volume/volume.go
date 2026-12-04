@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/data"
@@ -33,6 +34,29 @@ type Options struct {
 	Logger  *slog.Logger
 	// Now is the clock for Conflicted copies' names; nil means time.Now.
 	Now func() time.Time
+	// Observer, if set, is told how long each Commit took.
+	Observer Observer
+}
+
+// Observer is told how long each Commit took, and its error: one wrapping
+// work.ErrSavedElsewhere if it went to a Conflicted copy.
+type Observer interface {
+	ObserveCommit(ctx context.Context, d time.Duration, err error)
+}
+
+// CommitStats counts what Commits have done since the file system was
+// made.
+type CommitStats struct {
+	// Uploaded counts the chunks Commits uploaded, and Reused those the
+	// server already had.
+	Uploaded, Reused uint64
+	// Recovered counts the Recovered copies saved.
+	Recovered uint64
+}
+
+// CommitStats returns the file system's Commit counts.
+func (f *FS) CommitStats() CommitStats {
+	return CommitStats{Uploaded: f.uploaded.Load(), Reused: f.reused.Load(), Recovered: f.recovered.Load()}
 }
 
 // FS is a mounted Volume's file system.
@@ -46,6 +70,9 @@ type FS struct {
 	machine string
 	log     *slog.Logger
 	now     func() time.Time
+	obs     Observer
+
+	uploaded, reused, recovered atomic.Uint64
 
 	// handles are the open files and folders, by ID.
 	hmu     sync.Mutex
@@ -78,6 +105,7 @@ func New(c meta.Caller, opts Options) *FS {
 		machine: opts.Machine,
 		log:     opts.Logger,
 		now:     opts.Now,
+		obs:     opts.Observer,
 		handles: map[uint64][]*handle{},
 	}
 }

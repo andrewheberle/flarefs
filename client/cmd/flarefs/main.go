@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/data"
 	"github.com/andrewheberle/flarefs/client/internal/session"
@@ -47,11 +48,20 @@ type environment struct {
 	userCacheDir func() (string, error)
 	hostname     func() (string, error)
 	newDialer    func(mountConfig) session.Dialer
-	newFetcher   func(mountConfig) chunkClient
-	// serve mounts the Volume and returns once it's unmounted.
-	serve  func(ctx context.Context, cfg mountConfig, fsys *volume.FS, logger *slog.Logger) error
+	// newFetcher returns the chunk client, which tells onRetry of each
+	// request it tries again.
+	newFetcher func(cfg mountConfig, onRetry func(upload bool)) chunkClient
+	// serve mounts the Volume and returns once it's unmounted, telling obs
+	// how long each file system callback took.
+	serve  func(ctx context.Context, cfg mountConfig, fsys *volume.FS, logger *slog.Logger, obs opObserver) error
 	stdout io.Writer
 	stderr io.Writer
+}
+
+// opObserver is told how long each file system callback took, as the
+// adapters' Observer interfaces are.
+type opObserver interface {
+	ObserveOp(ctx context.Context, op string, d time.Duration, err error)
 }
 
 // chunkClient downloads and uploads chunks.
