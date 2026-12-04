@@ -155,6 +155,33 @@ func probe(path string) string {
 	return status(s)
 }
 
+// syncFile is the file catchUp opens. A test that calls catchUp creates
+// it through makeFiles.
+const syncFile = `sync\file`
+
+// catchUp makes side a take in every change already made through side b,
+// so that a probe through a after a change through b compares the state
+// both Sessions have, not how quickly a push arrives. An open that skips
+// the server is answered from the Session's cache, which learns of other
+// Sessions' changes only from pushes (ADR 0006), and the server replies to
+// a call before pushing its changes to the other Sessions.
+//
+// It opens syncFile through a for reading with no sharing, which the
+// client can't answer from its cache, and closes it. That's exact, with no
+// polling, because the server pushes b's change to a in the same handler
+// that replies to b, so a's open is answered after the push, on the same
+// connection; and the client applies each push before it reads the next
+// message. If a server change ever queued pushes instead, the probes after
+// catchUp would fail rather than flake. On NTFS it's an ordinary open.
+func catchUp(s sides) string {
+	pa, _ := s.paths(syncFile)
+	h, st := openFile(pa, open{access: bitRead, share: 0, disposition: windows.FILE_OPEN})
+	if st == 0 {
+		_ = windows.CloseHandle(h)
+	}
+	return status(st)
+}
+
 // renameTo does a classic rename (FileRenameInformation, not the POSIX
 // FileRenameInformationEx) of the file or folder open as h.
 func renameTo(h windows.Handle, target string, replace bool) uint32 {
@@ -357,6 +384,7 @@ func TestRenameAndDeleteMatchNTFS(t *testing.T) {
 			fmt.Sprintf(`folder\dir-%d\inner`, i),
 			fmt.Sprintf(`delete\file-%d`, i))
 	}
+	files = append(files, syncFile)
 	makeFiles(t, ntfs, files)
 	makeFiles(t, vol, files)
 
@@ -421,7 +449,8 @@ func renameFolder(s sides, i int, first open) string {
 
 // deletePending holds file-i open with first, marks it delete pending from
 // the other side, and probes it from both sides while it's marked, after
-// the marking handle closes, and once the first closes too.
+// the marking handle closes, and once the first closes too. The first side
+// catches up with the mark before its probes.
 func deletePending(s sides, i int, first open) string {
 	pa, pb := s.paths(fmt.Sprintf(`delete\file-%d`, i))
 	h1, s1 := openFile(pa, first)
@@ -440,6 +469,9 @@ func deletePending(s sides, i int, first open) string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "mark %s", status(markDelete(h)))
+	if c := catchUp(s); c != "ok" {
+		fmt.Fprintf(&b, ", catch up %s", c)
+	}
 	fmt.Fprintf(&b, ", probe a %s, probe b %s", probe(pa), probe(pb))
 	_ = windows.CloseHandle(h)
 	fmt.Fprintf(&b, ", after the mark closes: probe a %s", probe(pa))
@@ -458,8 +490,8 @@ func deletePending(s sides, i int, first open) string {
 func TestPlainDeleteIsDeletePending(t *testing.T) {
 	ntfs, vol := shareSetUp(t)
 	const name = `plain\file`
-	makeFiles(t, ntfs, []string{name})
-	makeFiles(t, vol, []string{name})
+	makeFiles(t, ntfs, []string{name, syncFile})
+	makeFiles(t, vol, []string{name, syncFile})
 	run := func(s sides) string {
 		pa, pb := s.paths(name)
 		h1, s1 := openFile(pa, open{access: bitRead | bitWrite, share: shareAll, disposition: windows.FILE_OPEN})
@@ -469,6 +501,11 @@ func TestPlainDeleteIsDeletePending(t *testing.T) {
 		result := "delete ok"
 		if err := windows.DeleteFile(windows.StringToUTF16Ptr(pb)); err != nil {
 			result = "delete " + err.Error()
+		}
+		// The first side's close has to know the file is delete pending,
+		// to forget it once its close removes it.
+		if c := catchUp(s); c != "ok" {
+			result += ", catch up " + c
 		}
 		result += ", probe b " + probe(pb)
 		_ = windows.CloseHandle(h1)
