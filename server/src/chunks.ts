@@ -1,13 +1,16 @@
-import { MAX_CHUNK_LENGTH, chunkKey, isChunkHash } from "./volume/chunks";
+import { MAX_UPLOAD_LENGTH, chunkKey, isChunkHash } from "./volume/chunks";
 
 /** What {@link serveChunk} needs from the Worker's environment. */
 export interface ChunkStore {
-  /** The bucket holding every Volume's chunks. */
+  /** The bucket holding every Volume's chunks, which downloads read. */
   readonly bucket: R2Bucket;
   /** The edge cache for downloads (design review §3.2.6). */
   readonly cache: Cache;
-  /** Records a chunk that R2 has with its Volume's object (ADR 0013). */
-  readonly record: (hash: string, length: number) => Promise<void>;
+  /**
+   * Puts a checked chunk to R2 and records it, through its Volume's object
+   * (ADR 0020). Resolves to whether the chunk was created.
+   */
+  readonly store: (hash: string, body: ArrayBuffer) => Promise<boolean>;
   /** Keeps the Worker running until `promise` settles, after the response. */
   readonly waitUntil: (promise: Promise<unknown>) => void;
 }
@@ -43,9 +46,10 @@ export async function serveChunk(
 }
 
 /**
- * Stores a chunk in R2 unless it's already there, then records it with the
- * Volume's object. Returns 201 when it created the chunk and 200 when the
- * chunk already existed, so a retry is harmless.
+ * Checks a chunk, then has the Volume's object store it in R2 unless it's
+ * already there and record it (ADR 0020). Returns 201 when it created the
+ * chunk and 200 when the chunk already existed, so a retry is harmless, and
+ * 503 when the object couldn't store it, which the client retries.
  */
 async function upload(
   request: Request,
@@ -61,15 +65,15 @@ async function upload(
     return text(400, "The Content-Length isn't a number");
   }
   const length = Number(declared);
-  if (length > MAX_CHUNK_LENGTH) {
-    return text(413, `A chunk is at most ${String(MAX_CHUNK_LENGTH)} bytes`);
+  if (length > MAX_UPLOAD_LENGTH) {
+    return text(413, `A chunk upload is at most ${String(MAX_UPLOAD_LENGTH)} bytes`);
   }
   if (length === 0) {
     return text(400, "A chunk is at least 1 byte");
   }
-  // At most 4 MiB, so the Worker reads the body whole and checks its hash
+  // At most 1 MiB, so the Worker reads the body whole and checks its hash
   // itself: a mismatch is then the client's fault (400), told apart from
-  // R2 failing (500).
+  // storing it failing (503), and never reaches the Volume's object.
   const body = await request.arrayBuffer();
   if (body.byteLength !== length) {
     return text(400, "The body's length doesn't match its Content-Length");
@@ -78,20 +82,16 @@ async function upload(
     return text(400, "The body's SHA-256 doesn't match the chunk's name");
   }
 
-  const key = chunkKey(volume, hash);
-  // R2 checks the hash too, and If-None-Match: * never overwrites a chunk.
-  const created = await store.bucket.put(key, body, {
-    sha256: hash,
-    onlyIf: new Headers({ "If-None-Match": "*" }),
-  });
-  // A put that finds the chunk there returns null. Record the length R2 has,
-  // whether or not this request stored it (ADR 0013).
-  const stored = created ?? (await store.bucket.head(key));
-  if (stored === null) {
-    throw new Error(`R2 refused to create ${key}, but has no object there`);
+  let created: boolean;
+  try {
+    created = await store.store(hash, body);
+  } catch (err) {
+    // The object reset, was overloaded or mid-deploy, or R2 failed: no row
+    // was added without the chunk, and a retry is harmless.
+    console.error({ message: "storing a chunk", volume, error: err instanceof Error ? err.message : String(err) });
+    return text(503, "Couldn't store the chunk; try again");
   }
-  await store.record(hash, stored.size);
-  return new Response(null, { status: created === null ? 200 : 201 });
+  return new Response(null, { status: created ? 201 : 200 });
 }
 
 /**

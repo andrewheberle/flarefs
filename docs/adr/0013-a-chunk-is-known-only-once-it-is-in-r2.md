@@ -1,5 +1,7 @@
 # A chunk is known to the Volume only once it is in R2
 
+_The rule stands. Who makes the put changed in ADR 0020: the **Volume**'s object now puts the chunk to R2 and adds its row, in place of the Worker._
+
 A **Volume**'s `chunks` table holds a row for a chunk only once R2 has the chunk's object. The Worker adds the row after its `PUT` of the chunk succeeds, or finds the object already there, taking the length from R2's object rather than the request. `MissingChunks` answers from the table, and a **Commit** is refused if any of its extents names a hash without a row, or with a different length. So every extent of every **Generation** names a chunk that can be read, whatever the client sends.
 
 ## Considered Options

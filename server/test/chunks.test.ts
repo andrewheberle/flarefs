@@ -1,8 +1,8 @@
 import { env } from "cloudflare:workers";
 import { createExecutionContext, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { CACHE_STATUS_HEADER } from "../src/chunks";
-import { MAX_CHUNK_LENGTH, chunkKey, recordChunk } from "../src/volume/chunks";
+import { CACHE_STATUS_HEADER, serveChunk } from "../src/chunks";
+import { MAX_CHUNK_LENGTH, MAX_UPLOAD_LENGTH, chunkKey, recordChunk, storeChunk } from "../src/volume/chunks";
 import worker from "../src/worker";
 import { TEST_TOKEN } from "./token";
 
@@ -84,8 +84,8 @@ describe("the chunk endpoints", () => {
     expect(new Uint8Array(await fetched.arrayBuffer())).toEqual(bytes);
   });
 
-  it("accepts a chunk of 4 MiB", async () => {
-    const bytes = randomBytes(MAX_CHUNK_LENGTH);
+  it("accepts a chunk of 1 MiB", async () => {
+    const bytes = randomBytes(MAX_UPLOAD_LENGTH);
     const response = await put(await sha256(bytes), bytes);
     expect(response.status).toBe(201);
   });
@@ -104,7 +104,7 @@ describe("the chunk endpoints", () => {
   });
 
   it("records a chunk that R2 already had without a row, with R2's length", async () => {
-    // As if a Worker stored it and then failed to record it.
+    // As if the object stored it and then failed to record it.
     const bytes = randomBytes(300);
     const hash = await sha256(bytes);
     await env.CHUNKS.put(chunkKey("dev", hash), bytes);
@@ -155,8 +155,8 @@ describe("the chunk endpoints", () => {
     expect(response.status).toBe(411);
   });
 
-  it("refuses an upload over 4 MiB", async () => {
-    const bytes = randomBytes(MAX_CHUNK_LENGTH + 1);
+  it("refuses an upload over 1 MiB", async () => {
+    const bytes = randomBytes(MAX_UPLOAD_LENGTH + 1);
     const response = await put(await sha256(bytes), bytes);
     expect(response.status).toBe(413);
   });
@@ -194,6 +194,69 @@ describe("the chunk endpoints", () => {
     expect((await get(hash)).status).toBe(404);
     await put(hash, bytes);
     expect((await get(hash)).status).toBe(200);
+  });
+});
+
+describe("serveChunk", () => {
+  it("answers 503 when the Volume's object can't store a chunk, so the client retries", async () => {
+    const bytes = randomBytes(100);
+    const hash = await sha256(bytes);
+    const request = new Request(chunkUrl(hash), {
+      method: "PUT",
+      body: bytes,
+      headers: { "Content-Length": String(bytes.byteLength) },
+    });
+    const response = await serveChunk(
+      request,
+      {
+        bucket: env.CHUNKS,
+        cache: caches.default,
+        store: () => Promise.reject(new Error("Durable Object reset")),
+        waitUntil: () => undefined,
+      },
+      "dev",
+      hash,
+    );
+    expect(response.status).toBe(503);
+  });
+});
+
+describe("storeChunk", () => {
+  const clock = (): bigint => 5_000n;
+
+  it("creates and records a chunk, and reports a second store as not created", async () => {
+    const bytes = randomBytes(200);
+    const hash = await sha256(bytes);
+    const results = await runInDurableObject(dev(), async (_, state) => [
+      await storeChunk(env.CHUNKS, state.storage.sql, "dev", hash, bytes.buffer, clock),
+      await storeChunk(env.CHUNKS, state.storage.sql, "dev", hash, bytes.buffer, () => 9_000n),
+    ]);
+    expect(results).toEqual([true, false]);
+    expect((await env.CHUNKS.head(chunkKey("dev", hash)))?.size).toBe(200);
+    expect(await chunkRow(hash)).toMatchObject({ len: 200, first_seen: 5_000 });
+  });
+
+  it.each([
+    { name: "a hash that isn't hex", hash: "zz".repeat(32), length: 10 },
+    { name: "an empty body", hash: "ef".repeat(32), length: 0 },
+    { name: "a body over 1 MiB", hash: "ef".repeat(32), length: MAX_UPLOAD_LENGTH + 1 },
+  ])("throws on $name, putting nothing in R2", async ({ hash, length }) => {
+    await runInDurableObject(dev(), async (_, state) => {
+      await expect(storeChunk(env.CHUNKS, state.storage.sql, "dev", hash, new ArrayBuffer(length), clock)).rejects.toThrow();
+    });
+    expect(await env.CHUNKS.head(chunkKey("dev", hash))).toBeNull();
+  });
+
+  it("adds no row when R2 fails", async () => {
+    const bytes = randomBytes(50);
+    const hash = await sha256(bytes);
+    // A stand-in for the bucket with only the method storeChunk calls first;
+    // the cast is because R2Bucket has no smaller interface to implement.
+    const failing = { put: () => Promise.reject(new Error("R2 is down")) } as unknown as R2Bucket;
+    await runInDurableObject(dev(), async (_, state) => {
+      await expect(storeChunk(failing, state.storage.sql, "dev", hash, bytes.buffer, clock)).rejects.toThrow("R2 is down");
+    });
+    expect(await chunkRow(hash)).toBeUndefined();
   });
 });
 

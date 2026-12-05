@@ -62,7 +62,7 @@ export default {
           {
             bucket: env.CHUNKS,
             cache: caches.default,
-            record: (hash, length) => volumeObject(env, volume).recordChunk(hash, length),
+            store: (hash, body) => volumeObject(env, volume).storeChunk(volume.id, hash, body),
             waitUntil: (promise) => {
               ctx.waitUntil(promise);
             },

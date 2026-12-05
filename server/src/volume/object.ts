@@ -13,7 +13,7 @@ import {
   type Reply,
 } from "../gen/flarefs/v1/flarefs_pb";
 import { changesSince, lastSeq } from "./changes";
-import { recordChunk } from "./chunks";
+import { storeChunk } from "./chunks";
 import { commit, getExtents, missingChunks } from "./content";
 import { MIGRATIONS, migrate } from "./schema";
 import { closeSession, closeSessionsExcept, isValidMachine, openSession } from "./sessions";
@@ -108,11 +108,15 @@ export class VolumeObject extends DurableObject<Env> {
   }
 
   /**
-   * Records that R2 has the chunk `hash` (lowercase hex), `length` bytes long
-   * (ADR 0013). Called over RPC by the Worker once R2 has the chunk's object.
+   * Puts the chunk `hash` (lowercase hex) of the Volume `volume` to R2 unless
+   * it's there, and records it (ADR 0013, ADR 0020). Called over RPC by the
+   * Worker, which has checked the body's length and hash. The object takes
+   * other calls while it awaits R2.
+   *
+   * @returns whether this call created the chunk in R2.
    */
-  recordChunk(hash: string, length: number): void {
-    recordChunk(this.ctx.storage.sql, hash, length, nowNs());
+  async storeChunk(volume: string, hash: string, body: ArrayBuffer): Promise<boolean> {
+    return storeChunk(this.env.CHUNKS, this.ctx.storage.sql, volume, hash, body, nowNs);
   }
 
   /** Ends the WebSocket's Session, if it had one. */
