@@ -9,4 +9,5 @@ An open that could conflict registers a **Handle** with the **Volume**'s object,
 ## Consequences
 
 - **A deliberate deviation from NTFS:** an open that skips registration isn't blocked by another machine's deny-read open. In spike S3 this accounted for all 120 differences from NTFS in 12,288 pairs of opens.
+- **An open that skips registration can miss another Session's change:** the client answers it from its metadata cache, which learns of other **Sessions**' changes only when the server pushes them. In a connected **Session** the gap is about as long as a push takes to arrive, since the server replies to a call before pushing its changes to the others. While the connection is down it lasts until the client reconnects, including the up to about 30 s it takes to notice a silent drop (a 15 s ping, with 15 s for the answer). What happens while disconnected is open in #144.
 - Because the kernel checks after the server, an open the kernel refuses arrives as a Close with no Cleanup. The client must then release the **Handle** it just registered.
