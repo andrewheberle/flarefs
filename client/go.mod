@@ -55,4 +55,4 @@ require (
 	google.golang.org/grpc v1.85.0 // indirect
 )
 
-replace github.com/winfsp/go-winfsp => github.com/andrewheberle/go-winfsp v1.0.7-0.20261205033114-c1ee5e5ecf52
+replace github.com/winfsp/go-winfsp => github.com/andrewheberle/go-winfsp v1.0.7-0.20261205033457-e9167b42cced

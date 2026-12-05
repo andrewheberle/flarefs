@@ -1,7 +1,7 @@
 github.com/PlakarKorp/go-cdc-chunkers/v2 v2.0.0 h1:EoV6ySZM8uYvEvSEmgrX4DvYcvqG5b6j0gZU/qzzOMs=
 github.com/PlakarKorp/go-cdc-chunkers/v2 v2.0.0/go.mod h1:nnRWIaHoKQ2TTSclxzHAfupJShjUFmK8bpYoLwsgez0=
-github.com/andrewheberle/go-winfsp v1.0.7-0.20261205033114-c1ee5e5ecf52 h1:zGixza484IRMx3u8/HS8CyIXLYkf0y/CmRy4JHzS7b4=
-github.com/andrewheberle/go-winfsp v1.0.7-0.20261205033114-c1ee5e5ecf52/go.mod h1:aE+JiVxKhiHzrCTmmk1aB83aZv68JAQqUO+jni6q1Cg=
+github.com/andrewheberle/go-winfsp v1.0.7-0.20261205033457-e9167b42cced h1:kdpbSAKTk0ETOBCWI93zo6SdS16YMc24DpAjDiRV4Os=
+github.com/andrewheberle/go-winfsp v1.0.7-0.20261205033457-e9167b42cced/go.mod h1:aE+JiVxKhiHzrCTmmk1aB83aZv68JAQqUO+jni6q1Cg=
 github.com/andrewheberle/iecbyte v1.1.0 h1:WxdEuCP22vNgDGE1Aq/wt6uqi9YCvh30DKYlxX5yuI8=
 github.com/andrewheberle/iecbyte v1.1.0/go.mod h1:bp/RIuEA9WsYLdugF4RagZ5jiFX5uD8AlEpQo7fD8yo=
 github.com/andrewheberle/simplecommand v0.8.0 h1:9zX9qmydlTx7KyVXmQat8gam31OrdX5ImPicH1Ujh4A=
