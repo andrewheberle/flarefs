@@ -9,7 +9,9 @@ import (
 	"io"
 	"math/rand/v2"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
@@ -159,8 +161,18 @@ func (f HTTPFetcher) do(ctx context.Context, method string, hash [32]byte, body 
 	}
 }
 
-// try sends one request for the chunk.
+// try sends one request for the chunk. On a recording span it notes
+// whether the connection was reused and the Cloudflare Ray ID of the reply,
+// which names the request in the Worker's traces (#156).
 func (f HTTPFetcher) try(ctx context.Context, method string, hash [32]byte, body []byte) (*http.Response, error) {
+	span := trace.SpanFromContext(ctx)
+	if span.IsRecording() {
+		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+			GotConn: func(info httptrace.GotConnInfo) {
+				span.SetAttributes(attribute.Bool("flarefs.conn_reused", info.Reused))
+			},
+		})
+	}
 	u := *f.Server
 	u.Path = "/v1/volumes/" + url.PathEscape(f.Volume) + "/chunks/" + hex.EncodeToString(hash[:])
 	var r io.Reader
@@ -178,5 +190,21 @@ func (f HTTPFetcher) try(ctx context.Context, method string, hash [32]byte, body
 	if client == nil {
 		client = http.DefaultClient
 	}
-	return client.Do(req)
+	resp, err := client.Do(req)
+	if err == nil && span.IsRecording() {
+		setRay(span, resp.Header.Get("CF-Ray"))
+	}
+	return resp, err
+}
+
+// setRay records a reply's Cloudflare Ray ID on span, and the colo that
+// served it, which is the ID's suffix after its last "-".
+func setRay(span trace.Span, ray string) {
+	if ray == "" {
+		return
+	}
+	span.SetAttributes(attribute.StringSlice("http.response.header.cf-ray", []string{ray}))
+	if i := strings.LastIndexByte(ray, '-'); i >= 0 && i < len(ray)-1 {
+		span.SetAttributes(attribute.String("flarefs.colo", ray[i+1:]))
+	}
 }
