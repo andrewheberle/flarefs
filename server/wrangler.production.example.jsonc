@@ -13,8 +13,8 @@
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["VolumeObject"] }],
   // Your bucket, created near the Volumes' users (README.md).
   "r2_buckets": [{ "binding": "CHUNKS", "bucket_name": "flarefs-chunks" }],
-  // A custom domain: the Cache API does nothing on *.workers.dev, so that's
-  // turned off.
+  // A custom domain, the Worker's only address: *.workers.dev and preview
+  // URLs are turned off.
   "routes": [{ "pattern": "flarefs.example.com", "custom_domain": true }],
   "workers_dev": false,
   "preview_urls": false,
