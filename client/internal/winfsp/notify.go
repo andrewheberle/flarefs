@@ -191,11 +191,13 @@ func winPath(path []string) string {
 }
 
 // NormalizedName returns the path of the open file fc with its names as
-// stored, if it differs from opened, the path as Windows opened it, only
-// in case. WinFsp keeps that name for the open, and expects it in change
-// notifications. It refuses any other difference, such as another Unicode
-// normalization (ADR 0011), by failing the open; then WinFsp upper-cases
-// the opened name instead.
+// stored, if it matches opened, the path as Windows opened it, in all but
+// case. It returns it even when the two are the same: on a case-insensitive
+// volume, WinFsp upper-cases the name of an open given no normalized name,
+// and a watched folder's name must match the change notifications' paths
+// exactly. WinFsp keeps the name for the open. It refuses any other
+// difference, such as another Unicode normalization (ADR 0011), by failing
+// the open, so then none is returned and the opened name is upper-cased.
 func (f *FS) NormalizedName(fc uintptr, opened string) (string, bool) {
 	paths, ok := f.fsys.(pathFinder)
 	if !ok {
@@ -210,7 +212,7 @@ func (f *FS) NormalizedName(fc uintptr, opened string) (string, bool) {
 		return "", false
 	}
 	stored := winPath(path)
-	if stored == opened || !sameButCase(stored, opened) {
+	if !sameButCase(stored, opened) {
 		return "", false
 	}
 	return stored, true

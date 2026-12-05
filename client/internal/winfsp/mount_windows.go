@@ -113,7 +113,10 @@ func (m *Mount) notify(ns []Notification) error {
 	if err != nil {
 		return fmt.Errorf("sending change notifications: %w", err)
 	}
-	m.b.log.Debug("sent change notifications", slog.Int("count", len(ns)))
+	for _, n := range ns {
+		m.b.log.Debug("sent a change notification", slog.String("path", n.Path),
+			slog.Uint64("action", uint64(n.Action)), slog.Uint64("filter", uint64(n.Filter)))
+	}
 	return nil
 }
 
@@ -293,8 +296,8 @@ func (b *binding) Open(_ *winfsp.FileSystemRef, name string, createOptions, gran
 }
 
 // normalize reports the open file's path with its names as stored, when
-// it differs from name only in case, so WinFsp keeps that case and change
-// notifications match it.
+// it matches name in all but case, so WinFsp keeps that case rather than
+// upper-casing it, and change notifications match it.
 func (b *binding) normalize(fc uintptr, name string, info *winfsp.FSP_FSCTL_FILE_INFO) {
 	stored, ok := b.core.NormalizedName(fc, name)
 	if !ok || info == nil {

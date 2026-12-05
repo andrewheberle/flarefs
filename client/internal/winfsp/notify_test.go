@@ -107,7 +107,8 @@ func TestNormalizedName(t *testing.T) {
 		wantOK bool
 	}{
 		{"differs in case", `\docs\A.TXT`, `\Docs\a.txt`, true},
-		{"as stored", `\Docs\a.txt`, "", false},
+		// Still returned, or WinFsp would upper-case the name.
+		{"as stored", `\Docs\a.txt`, `\Docs\a.txt`, true},
 		{"differs in more than case", `\Docs\a.txt.bak`, "", false},
 	}
 	for _, tt := range tests {
