@@ -17,7 +17,7 @@ The Worker used to make the put itself and then call the object to record the ch
 - **Placing the Worker near the bucket with `placement.region`.** It's as fast for uploads, but the edge cache moves with the Worker, so cache hits went from 13–15 ms to 71–73 ms in S5.
 - **An edge Worker passing uploads to a placed Worker over a service binding.** It's as fast for uploads and keeps the edge cache, but it needs a second Worker and a region chosen per deployment to match the bucket. It also made large cache misses slower when they went through it.
 - **Recording the chunk alongside the put.** It's faster still, but it records chunks R2 may not have, against ADR 0013.
-- **The Commit carrying small chunks, for the object to put.** It's faster again for small saves, but it's undecided. It needs the object to keep a **Session**'s calls in order while it awaits R2, and more measurement (#156).
+- **The Commit carrying small chunks, for the object to put.** It's faster again for small saves, but it's undecided. It needs the object to keep a **Session**'s calls in order while it awaits R2, and more measurement (#156). *Decided against in ADR 0021, in favour of a Commit sent alongside its chunks.*
 
 ## Consequences
 
