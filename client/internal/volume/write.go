@@ -357,7 +357,7 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 // commitPieces uploads what the server lacks, and commits. A chunk that
 // went missing meanwhile is uploaded, and the Commit tried again once.
 func (f *FS) commitPieces(ctx context.Context, id, handle, base uint64, content io.ReaderAt, size int64, pieces []work.Piece) (vfs.Entry, error) {
-	reused, err := f.uploadMissing(ctx, content, pieces)
+	reused, err := f.uploadUnseen(ctx, id, content, pieces, false)
 	if err != nil {
 		return vfs.Entry{}, err
 	}
@@ -365,7 +365,9 @@ func (f *FS) commitPieces(ctx context.Context, id, handle, base uint64, content 
 	f.reused.Add(uint64(reused))
 	e, err := f.commitCall(ctx, id, handle, base, size, pieces)
 	if code(err) == flarefsv1.Code_CODE_MISSING_CHUNK {
-		if _, err := f.uploadMissing(ctx, content, pieces); err != nil {
+		// A chunk seen in the Volume has gone from it, such as after garbage
+		// collection: ask about every chunk, and upload what's missing.
+		if _, err := f.uploadUnseen(ctx, id, content, pieces, true); err != nil {
 			return vfs.Entry{}, err
 		}
 		e, err = f.commitCall(ctx, id, handle, base, size, pieces)
@@ -399,47 +401,62 @@ func (f *FS) commitCall(ctx context.Context, id, handle, base uint64, size int64
 	return e, nil
 }
 
-// uploadMissing asks which chunks the Volume lacks, and uploads them, up to
-// data.MaxTransfers at once. Each one uploaded goes into the chunk cache
-// too, so reading it back needs no download.
-// It returns how many of the distinct chunks the server already had.
-func (f *FS) uploadMissing(ctx context.Context, content io.ReaderAt, pieces []work.Piece) (reused int, err error) {
+// askAbove is the most a Commit uploads of chunks it hasn't seen in the
+// Volume without first asking which the Volume lacks. A small edit's new
+// chunks then cost no MissingChunks round trip. If the Volume has one
+// already, its PUT stores nothing, wasting only the upload; with seen
+// chunks skipped, that's rare (#136, ADR 0013).
+const askAbove = 1 << 20
+
+// uploadUnseen uploads the chunks of pieces the Volume may lack, up to
+// data.MaxTransfers at once, and returns how many of the distinct chunks it
+// didn't need to upload. A chunk in the chunk cache, which holds this
+// Volume's chunks, or in the file's cached extents has been seen in the
+// Volume, and is skipped. Unseen chunks totalling up to askAbove are
+// uploaded straight away; above that, the Volume is asked which it lacks
+// first. With askAll, every chunk is asked about. Each chunk uploaded goes
+// into the chunk cache too, so reading it back needs no download.
+func (f *FS) uploadUnseen(ctx context.Context, id uint64, content io.ReaderAt, pieces []work.Piece, askAll bool) (reused int, err error) {
 	ctx, span := tracing.Start(ctx, "upload missing chunks")
 	defer tracing.End(span, &err)
-	byHash := make(map[[32]byte]work.Piece, len(pieces))
-	hashes := make([][]byte, 0, len(pieces))
-	for _, p := range pieces {
-		if _, ok := byHash[p.Hash]; !ok {
-			byHash[p.Hash] = p
-			hashes = append(hashes, p.Hash[:])
+	inExtents := map[[32]byte]bool{}
+	if c, ok := f.extents.Peek(id); ok && !askAll {
+		for _, e := range c.Extents {
+			inExtents[e.Hash] = true
 		}
 	}
-	if len(hashes) == 0 {
-		return 0, nil
+	distinct := map[[32]byte]bool{}
+	var unseen []work.Piece
+	var unseenBytes int64
+	for _, p := range pieces {
+		if distinct[p.Hash] {
+			continue
+		}
+		distinct[p.Hash] = true
+		if !askAll && (inExtents[p.Hash] || (f.chunks != nil && f.chunks.Has(p.Hash))) {
+			continue
+		}
+		unseen = append(unseen, p)
+		unseenBytes += int64(p.Length)
 	}
-	reply, err := f.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_MissingChunks{MissingChunks: &flarefsv1.MissingChunks{Hashes: hashes}}})
-	if err != nil {
-		return 0, fmt.Errorf("asking which chunks are missing: %w", err)
+	upload := unseen
+	asked := len(unseen) > 0 && (askAll || unseenBytes > askAbove)
+	if asked {
+		if upload, err = f.missingOf(ctx, unseen); err != nil {
+			return 0, err
+		}
 	}
-	missing := reply.GetMissingChunks().GetMissing()
-	reused = max(len(hashes)-len(missing), 0)
+	reused = max(len(distinct)-len(upload), 0)
 	if span.IsRecording() {
-		span.SetAttributes(attribute.Int("flarefs.chunks", len(hashes)), attribute.Int("flarefs.missing", len(missing)))
+		span.SetAttributes(attribute.Int("flarefs.chunks", len(distinct)), attribute.Int("flarefs.unseen", len(unseen)),
+			attribute.Bool("flarefs.asked", asked), attribute.Int("flarefs.missing", len(upload)))
 	}
 
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	slots := make(chan struct{}, data.MaxTransfers)
 	var wg sync.WaitGroup
-	for _, m := range missing {
-		var h [32]byte
-		if copy(h[:], m) != 32 {
-			return 0, errors.New("the server listed a missing chunk with a bad hash")
-		}
-		p, ok := byHash[h]
-		if !ok {
-			return 0, fmt.Errorf("the server listed chunk %x, which wasn't asked about", h)
-		}
+	for _, p := range upload {
 		select {
 		case slots <- struct{}{}:
 		case <-ctx.Done():
@@ -469,6 +486,35 @@ func (f *FS) uploadMissing(ctx context.Context, content io.ReaderAt, pieces []wo
 		return 0, err
 	}
 	return reused, nil
+}
+
+// missingOf asks which of pieces' chunks the Volume lacks, and returns
+// those pieces.
+func (f *FS) missingOf(ctx context.Context, pieces []work.Piece) ([]work.Piece, error) {
+	byHash := make(map[[32]byte]work.Piece, len(pieces))
+	hashes := make([][]byte, len(pieces))
+	for i, p := range pieces {
+		byHash[p.Hash] = p
+		hashes[i] = p.Hash[:]
+	}
+	reply, err := f.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_MissingChunks{MissingChunks: &flarefsv1.MissingChunks{Hashes: hashes}}})
+	if err != nil {
+		return nil, fmt.Errorf("asking which chunks are missing: %w", err)
+	}
+	missing := reply.GetMissingChunks().GetMissing()
+	out := make([]work.Piece, 0, len(missing))
+	for _, m := range missing {
+		var h [32]byte
+		if copy(h[:], m) != 32 {
+			return nil, errors.New("the server listed a missing chunk with a bad hash")
+		}
+		p, ok := byHash[h]
+		if !ok {
+			return nil, fmt.Errorf("the server listed chunk %x, which wasn't asked about", h)
+		}
+		out = append(out, p)
+	}
+	return out, nil
 }
 
 // saveBeside commits content as a new file beside the file at st.Path,

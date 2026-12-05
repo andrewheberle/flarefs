@@ -10,5 +10,5 @@ A **Volume**'s `chunks` table holds a row for a chunk only once R2 has the chunk
 
 ## Consequences
 
-- Each new chunk costs one call from the Worker to the **Volume**'s object, made in parallel with the other uploads. A chunk the **Volume** already knows isn't uploaded, so it costs nothing.
+- Each new chunk costs one call from the Worker to the **Volume**'s object, made in parallel with the other uploads. A chunk the client has seen in the **Volume** isn't uploaded, so it costs nothing. An unseen chunk may be uploaded although the **Volume** knows it: to save a round trip, a **Commit** asks which chunks the **Volume** lacks only when its unseen chunks total over 1 MiB (#136). Its `PUT` then finds the chunk in R2 and stores nothing, but still costs the upload, a `HEAD` and the call recording it.
 - Garbage collection (Phase 4) must keep the rule under concurrent uploads. Deleting a row and then its object lets a `PUT` in between record a row for an object about to go; deleting the object first lets a **Commit** in between name it. The sweep needs a way to stop a chunk from being revived or named while it's deleted.

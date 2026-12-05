@@ -34,6 +34,8 @@ const touchEvery = time.Hour
 // and fetches the ones it doesn't have. It holds at most its limit in bytes,
 // dropping the least recently read chunks to stay under it. Chunks are named
 // by their SHA-256, so a chunk never changes and the cache survives restarts.
+// A Store holds one Volume's chunks: R2 keeps chunks per Volume (ADR 0018),
+// so a chunk from one Volume says nothing about another.
 type Store struct {
 	fetch Fetcher
 	dir   string
@@ -203,6 +205,16 @@ func (s *Store) ReadAt(ctx context.Context, e Extent, p []byte, off int64) (int,
 		return n, nil
 	}
 	return 0, fmt.Errorf("cached chunk %x keeps being evicted", e.Hash)
+}
+
+// Has reports whether the chunk is cached. A Store holds the chunks of one
+// Volume, downloaded from it or uploaded to it, so a cached chunk has been
+// seen in the Volume (#136). It doesn't count as a read.
+func (s *Store) Has(hash [32]byte) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.byHash[hash]
+	return ok
 }
 
 // Put adds a chunk this client already has, such as one it uploaded, so it

@@ -218,10 +218,18 @@ func TestExtentCache(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			f := &fakeCaller{results: map[uint64]*flarefsv1.GetExtentsResult{7: result(1)}}
 			x := NewExtentCache(f)
+			if _, ok := x.Peek(7); ok {
+				t.Error("Peek found extents before any Get")
+			}
 			if _, err := x.Get(t.Context(), 7); err != nil {
 				t.Fatal(err)
 			}
 			tt.between(x)
+			// Peek makes no call, and sees what Get would answer from the
+			// cache.
+			if _, ok := x.Peek(7); ok != (tt.wantCalls == 1) {
+				t.Errorf("Peek found extents %v, want %v", ok, tt.wantCalls == 1)
+			}
 			f.results[7] = result(2)
 			c, err := x.Get(t.Context(), 7)
 			if err != nil {
@@ -334,6 +342,42 @@ func TestStoreSurvivesRestart(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "chunks", "tmp", "partial")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the temporary file is still there: %v", err)
+	}
+}
+
+// TestStoreHas checks that Has reports the chunks a Store holds: read
+// through it, or put after an upload, and still there after a restart.
+func TestStoreHas(t *testing.T) {
+	data := pattern(60)
+	c, chunks := contentOf(data, 20, 20, 20)
+	read, put, other := sha256.Sum256(chunks[0]), sha256.Sum256(chunks[1]), sha256.Sum256(chunks[2])
+	dir := t.TempDir()
+	s := openStore(t, dir, 1<<20, newFakeFetcher(chunks...))
+	if _, err := NewFile(s, Content{Size: 20, Extents: c.Extents[:1]}).ReadAt(t.Context(), make([]byte, 20), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put(put, chunks[1]); err != nil {
+		t.Fatal(err)
+	}
+	again := openStore(t, dir, 1<<20, nil)
+	tests := []struct {
+		name string
+		s    *Store
+		hash [32]byte
+		want bool
+	}{
+		{"a chunk read", s, read, true},
+		{"a chunk put", s, put, true},
+		{"a chunk neither read nor put", s, other, false},
+		{"a chunk read, after a restart", again, read, true},
+		{"a chunk put, after a restart", again, put, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.s.Has(tt.hash); got != tt.want {
+				t.Errorf("Has = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 

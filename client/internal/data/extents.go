@@ -110,6 +110,14 @@ func (x *ExtentCache) Get(ctx context.Context, id uint64) (Content, error) {
 	return c, nil
 }
 
+// Peek returns the file's current content if it's cached, without a call.
+func (x *ExtentCache) Peek(id uint64) (Content, bool) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	c, ok := x.byID[id]
+	return c, ok
+}
+
 // Put records a file's content after this Session committed it: the server
 // doesn't push a Session its own changes.
 func (x *ExtentCache) Put(id uint64, c Content) {
