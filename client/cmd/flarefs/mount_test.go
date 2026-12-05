@@ -11,6 +11,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -626,5 +627,58 @@ func TestRunMountFailsIfMetricsCantListen(t *testing.T) {
 	args := []string{"mount", "https://flarefs.example.com", "home", "/mnt", "--metrics-addr", taken.Addr().String()}
 	if err := run(context.Background(), args, env); err == nil || !strings.Contains(err.Error(), "listening for metrics scrapes") {
 		t.Fatalf("err = %v, want one listening for metrics scrapes", err)
+	}
+}
+
+func TestRemoveSharedChunks(t *testing.T) {
+	tests := []struct {
+		name  string
+		files map[string]string // path under the cache directory to content
+		want  int64
+	}{
+		{"none", nil, -1},
+		{"empty", map[string]string{"chunks/": ""}, 0},
+		{"chunks", map[string]string{"chunks/ab/ab01": "12345", "chunks/cd/cd02": "678", "chunks/tmp/x": "9"}, 9},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			// A Volume's own cache stays.
+			kept := filepath.Join(dir, "volumes", "chunks", "chunks", "ab", "ab01")
+			if err := os.MkdirAll(filepath.Dir(kept), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(kept, []byte("own"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for path, content := range tt.files {
+				full := filepath.Join(dir, filepath.FromSlash(path))
+				if strings.HasSuffix(path, "/") {
+					if err := os.MkdirAll(full, 0o700); err != nil {
+						t.Fatal(err)
+					}
+					continue
+				}
+				if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := removeSharedChunks(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tt.want {
+				t.Errorf("removeSharedChunks() = %d, want %d", got, tt.want)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "chunks")); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("chunks/ is still there: %v", err)
+			}
+			if _, err := os.Stat(kept); err != nil {
+				t.Errorf("a Volume's own cache went: %v", err)
+			}
+		})
 	}
 }

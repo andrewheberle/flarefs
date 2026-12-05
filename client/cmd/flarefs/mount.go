@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"math"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -136,7 +138,7 @@ func (c *mountCommand) Init(cd *simplecobra.Commandeer) error {
 	flags.StringVar(&c.flags.tokenFile, "token-file", "", "read the bearer token from this file instead of "+tokenEnv)
 	flags.StringVar(&c.flags.cacheDir, "cache-dir", "", "where to keep cached chunks and Working copies (default: the user cache directory)")
 	c.flags.cacheSize = iecbyte.NewFlag(defaultCacheSize)
-	flags.Var(&c.flags.cacheSize, "cache-size", "the most cached file content to keep on disk, in bytes or with a Ki, Mi, Gi or Ti suffix")
+	flags.Var(&c.flags.cacheSize, "cache-size", "the most cached file content to keep on disk for each Volume, in bytes or with a Ki, Mi, Gi or Ti suffix")
 	flags.StringVar(&c.flags.logLevel, "log-level", "info", "debug, info, warn or error")
 	flags.DurationVar(&c.flags.reconnectTimeout, "reconnect-timeout", defaultReconnectTimeout, "how long calls wait for a dropped connection to come back before failing")
 	flags.StringVar(&c.flags.uncName, "unc-name", "", `on Windows, serve the Volume as \\flarefs\<name> (default: the volume ID); a second mount of a Volume on one machine needs its own`)
@@ -201,13 +203,18 @@ func (c *mountCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args 
 		defer stop()
 	}
 	transfer := m.Transfers(c.env.newFetcher(cfg, m.RetryHook()))
-	chunks, err := data.OpenStore(cfg.cacheDir, cfg.cacheSize, transfer, logger)
+	if n, err := removeSharedChunks(cfg.cacheDir); err != nil {
+		logger.Warn("removing the chunk cache shared by every Volume", slog.Any("err", err))
+	} else if n >= 0 {
+		logger.Info("removed the chunk cache shared by every Volume, as each Volume now has its own", slog.Int64("bytes", n))
+	}
+	// A chunk cache per Volume: a chunk from one Volume says nothing about
+	// another, as R2 keeps chunks per Volume (ADR 0018).
+	chunks, err := data.OpenStore(filepath.Join(cfg.cacheDir, "volumes", cfg.volume), cfg.cacheSize, transfer, logger)
 	if err != nil {
 		return fmt.Errorf("opening the chunk cache: %w", err)
 	}
 	m.WatchChunks(chunks)
-	// Working copies are per Volume, unlike chunks, which are named by
-	// their content.
 	wd, err := work.OpenDir(filepath.Join(cfg.cacheDir, "work", cfg.volume))
 	if err != nil {
 		return err
@@ -469,4 +476,33 @@ func resolveCacheDir(dir string, env environment) (string, error) {
 		return "", fmt.Errorf("finding the user cache directory (use --cache-dir): %w", err)
 	}
 	return filepath.Join(base, "flarefs"), nil
+}
+
+// removeSharedChunks removes the chunk cache that every Volume shared, in
+// chunks/ under the cache directory, before each Volume had its own (#136).
+// It returns the bytes it held, or -1 if there was none.
+func removeSharedChunks(cacheDir string) (int64, error) {
+	dir := filepath.Join(cacheDir, "chunks")
+	var n int64
+	err := filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Type().IsRegular() {
+			if info, err := d.Info(); err == nil {
+				n += info.Size()
+			}
+		}
+		return nil
+	})
+	if errors.Is(err, fs.ErrNotExist) {
+		return -1, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("measuring %s: %w", dir, err)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		return 0, fmt.Errorf("removing %s: %w", dir, err)
+	}
+	return n, nil
 }

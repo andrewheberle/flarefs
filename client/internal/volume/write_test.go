@@ -53,6 +53,8 @@ type server struct {
 	uploadErr error
 	// kinds lists the calls made, by kind, in order.
 	kinds []string
+	// asked lists how many chunks each MissingChunks asked about.
+	asked []int
 	// sendErr, if set, fails every Send, as a Session whose connection is
 	// down does. holdReplies, if set, holds the replies to sent calls
 	// until it's closed, and replyErr, if set, is their error.
@@ -91,6 +93,14 @@ func (s *server) callKinds() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.kinds)
+}
+
+// missingAsks returns how many chunks each MissingChunks asked about, in
+// order.
+func (s *server) missingAsks() []int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.asked)
 }
 
 type sfile struct {
@@ -285,6 +295,7 @@ func (s *server) Call(_ context.Context, m *flarefsv1.ClientMessage) (*flarefsv1
 			Generation: f.gen, Size: uint64(len(f.content)), Extents: f.extents,
 		}}}, nil
 	case *flarefsv1.ClientMessage_MissingChunks:
+		s.asked = append(s.asked, len(c.MissingChunks.GetHashes()))
 		var missing [][]byte
 		for _, h := range c.MissingChunks.GetHashes() {
 			if _, ok := s.chunks[[32]byte(h)]; !ok && !s.hideMissing {
@@ -584,24 +595,207 @@ func TestStaleGenerationMakesAConflictedCopy(t *testing.T) {
 	_ = h.Close()
 }
 
-func TestMissingChunkIsUploadedAndRetried(t *testing.T) {
-	s := newServer()
-	fsys := newWriteFS(t, s, t.TempDir())
-	h, err := fsys.OpenWrite(t.Context(), 3, false)
+// randomBytes returns n bytes that chunk into chunks of their own.
+func randomBytes(seed uint64, n int) []byte {
+	r := rand.New(rand.NewPCG(seed, seed))
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = byte(r.Uint32())
+	}
+	return b
+}
+
+// saveNew creates a file named name in Docs with content b, commits it and
+// closes it, returning its ID.
+func saveNew(t *testing.T, fsys *FS, name string, b []byte) uint64 {
+	t.Helper()
+	e, h, err := fsys.Create(t.Context(), 2, name, vfs.CreateOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	mustWrite(t, h, "new content", 0)
-	s.mu.Lock()
-	s.hideMissing = true
-	s.mu.Unlock()
+	for off := 0; off < len(b); off += 128 << 10 {
+		mustWrite(t, h, string(b[off:min(off+128<<10, len(b))]), int64(off))
+	}
 	if err := h.Flush(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := s.content(3); got != "new content" {
-		t.Errorf("server has %q", got)
-	}
 	_ = h.Close()
+	return e.ID
+}
+
+// countOf returns how many of kinds are kind.
+func countOf(kinds []string, kind string) int {
+	n := 0
+	for _, k := range kinds {
+		if k == kind {
+			n++
+		}
+	}
+	return n
+}
+
+// TestUnseenChunksAreAskedAboutAboveALimit checks that a Commit uploads
+// unseen chunks totalling up to askAbove without asking which the Volume
+// lacks, and asks first above that.
+func TestUnseenChunksAreAskedAboutAboveALimit(t *testing.T) {
+	tests := []struct {
+		name    string
+		size    int
+		wantAsk bool
+	}{
+		{"small", 100 << 10, false},
+		{"at the limit", askAbove, false},
+		{"large", 3 << 20, true},
+	}
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newServer()
+			fsys := newWriteFS(t, s, t.TempDir())
+			id := saveNew(t, fsys, "new.bin", randomBytes(uint64(i), tt.size))
+			_, uploads, _ := s.counts()
+			asks := s.missingAsks()
+			if tt.wantAsk {
+				if len(asks) != 1 || asks[0] != uploads {
+					t.Errorf("MissingChunks asked about %v chunks, want one call asking about the %d uploaded", asks, uploads)
+				}
+			} else if len(asks) != 0 {
+				t.Errorf("MissingChunks asked about %v chunks, want no call", asks)
+			}
+			if got, _ := s.content(id); len(got) != tt.size {
+				t.Errorf("the server has %d bytes, want %d", len(got), tt.size)
+			}
+		})
+	}
+}
+
+// TestSeenChunksAreSkipped checks that a Commit neither asks about nor
+// uploads chunks seen in the Volume: in the chunk cache, or in the file's
+// cached extents when the cache has dropped them.
+func TestSeenChunksAreSkipped(t *testing.T) {
+	tests := []struct {
+		name  string
+		cache int64
+	}{
+		{"in the chunk cache", 64 << 20},
+		// The cache holds a few chunks of the 12 MiB file, so most are
+		// known only from its extents.
+		{"in the file's extents", 2 << 20},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newServer()
+			store, err := data.OpenStore(t.TempDir(), tt.cache, s, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fsys := newWriteFS(t, s, t.TempDir(), func(o *Options) { o.Chunks = store })
+			ctx := t.Context()
+			big := randomBytes(1, 12<<20)
+			id := saveNew(t, fsys, "big.bin", big)
+			asked := len(s.missingAsks())
+			_, uploaded, _ := s.counts()
+
+			// An edit in the middle changes a chunk or two.
+			h, err := fsys.OpenWrite(ctx, id, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustWrite(t, h, "an edit", 6<<20)
+			if err := h.Flush(ctx); err != nil {
+				t.Fatal(err)
+			}
+			_ = h.Close()
+			for _, n := range s.missingAsks()[asked:] {
+				if n > 2 {
+					t.Errorf("MissingChunks asked about %d chunks after an edit, want at most 2", n)
+				}
+			}
+			if _, uploads, _ := s.counts(); uploads-uploaded > 2 {
+				t.Errorf("an edit uploaded %d chunks, want at most 2", uploads-uploaded)
+			}
+
+			// Saving the same content again asks about and uploads nothing.
+			asked = len(s.missingAsks())
+			_, uploaded, _ = s.counts()
+			h, err = fsys.OpenWrite(ctx, id, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustWrite(t, h, "an edit", 6<<20)
+			if err := h.Flush(ctx); err != nil {
+				t.Fatal(err)
+			}
+			_ = h.Close()
+			if got := s.missingAsks()[asked:]; len(got) != 0 {
+				t.Errorf("MissingChunks asked about %v chunks after saving seen content, want no call", got)
+			}
+			if _, uploads, _ := s.counts(); uploads != uploaded {
+				t.Errorf("saving seen content uploaded %d chunks, want none", uploads-uploaded)
+			}
+			copy(big[6<<20:], "an edit")
+			if got, _ := s.content(id); got != string(big) {
+				t.Error("the server's content differs")
+			}
+		})
+	}
+}
+
+// TestMissingChunkIsUploadedAndRetried checks that a Commit refused for a
+// missing chunk asks about every chunk, uploads what's missing and commits
+// again: whether the chunk was seen in the Volume and has gone from it, or
+// MissingChunks didn't list it.
+func TestMissingChunkIsUploadedAndRetried(t *testing.T) {
+	small := []byte("new content")
+	large := randomBytes(1, 3<<20)
+	tests := []struct {
+		name    string
+		content []byte
+		// lose prepares the server to refuse the next Commit.
+		lose func(s *server)
+	}{
+		{"a seen chunk gone from the Volume", small, func(s *server) {
+			delete(s.chunks, sha256.Sum256(small))
+		}},
+		{"a chunk MissingChunks didn't list", large, func(s *server) {
+			s.hideMissing = true
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newServer()
+			fsys := newWriteFS(t, s, t.TempDir())
+			h, err := fsys.OpenWrite(t.Context(), 3, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = h.Close() }()
+			save := func() {
+				t.Helper()
+				mustWrite(t, h, string(tt.content), 0)
+				if err := h.Flush(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if bytes.Equal(tt.content, small) {
+				save() // now seen in the Volume
+			}
+			s.mu.Lock()
+			tt.lose(s)
+			s.mu.Unlock()
+			before := len(s.callKinds())
+			save()
+			if got, _ := s.content(3); got != string(tt.content) {
+				t.Errorf("the server has %d bytes, want %d", len(got), len(tt.content))
+			}
+			kinds := s.callKinds()[before:]
+			if n := countOf(kinds, "commit"); n != 2 {
+				t.Errorf("calls %v, want two Commits", kinds)
+			}
+			if !slices.Contains(kinds, "missing_chunks") {
+				t.Errorf("calls %v, want a MissingChunks after the refusal", kinds)
+			}
+		})
+	}
 }
 
 func TestCommitIsTraced(t *testing.T) {
