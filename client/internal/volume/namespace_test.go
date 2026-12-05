@@ -55,6 +55,10 @@ func (s *recordingSession) Call(_ context.Context, m *flarefsv1.ClientMessage) (
 	return nil, errors.New("no reply set for " + kind)
 }
 
+func (s *recordingSession) Send(ctx context.Context, m *flarefsv1.ClientMessage) (func(context.Context) (*flarefsv1.Reply, error), error) {
+	return sendByCall(ctx, s, m)
+}
+
 func (s *recordingSession) took() []*flarefsv1.ClientMessage {
 	s.mu.Lock()
 	defer s.mu.Unlock()

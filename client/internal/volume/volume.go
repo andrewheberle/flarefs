@@ -21,6 +21,15 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/work"
 )
 
+// Caller makes calls on the Session. Send writes a call and returns at
+// once, with a function that waits for its reply; calls made after Send
+// returns reach the server after it. Send doesn't wait for a connection
+// that's down.
+type Caller interface {
+	meta.Caller
+	Send(ctx context.Context, msg *flarefsv1.ClientMessage) (func(context.Context) (*flarefsv1.Reply, error), error)
+}
+
 // Options are what a file system needs besides its Session.
 type Options struct {
 	// Chunks caches and fetches content.
@@ -62,7 +71,7 @@ func (f *FS) CommitStats() CommitStats {
 // FS is a mounted Volume's file system.
 type FS struct {
 	*meta.Cache
-	call    meta.Caller
+	call    Caller
 	extents *data.ExtentCache
 	chunks  *data.Store
 	upload  data.Uploader
@@ -88,7 +97,7 @@ var _ vfs.FileSystem = (*FS)(nil)
 
 // New returns the file system, calling c for metadata, extents and
 // Commits.
-func New(c meta.Caller, opts Options) *FS {
+func New(c Caller, opts Options) *FS {
 	if opts.Logger == nil {
 		opts.Logger = slog.New(slog.DiscardHandler)
 	}

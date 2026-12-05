@@ -69,8 +69,12 @@ func wantValue(t *testing.T, m *Metrics, name string, labels map[string]string, 
 	}
 }
 
-// fakeCaller answers every call with err.
-type fakeCaller struct{ err error }
+// fakeCaller answers every call with err: a sent one when it's waited for,
+// or, with notSent, when it's sent.
+type fakeCaller struct {
+	err     error
+	notSent bool
+}
 
 func (f fakeCaller) Call(context.Context, *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
 	if f.err != nil {
@@ -79,32 +83,68 @@ func (f fakeCaller) Call(context.Context, *flarefsv1.ClientMessage) (*flarefsv1.
 	return &flarefsv1.Reply{}, nil
 }
 
+func (f fakeCaller) Send(ctx context.Context, m *flarefsv1.ClientMessage) (func(context.Context) (*flarefsv1.Reply, error), error) {
+	if f.notSent {
+		return nil, f.err
+	}
+	return func(context.Context) (*flarefsv1.Reply, error) { return f.Call(ctx, m) }, nil
+}
+
 func TestCalls(t *testing.T) {
 	commit := &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Commit{Commit: &flarefsv1.Commit{}}}
 	tests := []struct {
 		name        string
-		err         error
+		caller      fakeCaller
 		wantOutcome string
 		wantCode    string
 	}{
 		{name: "ok", wantOutcome: "ok"},
-		{name: "refused", err: fmt.Errorf("committing: %w", &session.RefusalError{Code: flarefsv1.Code_CODE_STALE_GENERATION}),
+		{name: "refused", caller: fakeCaller{err: fmt.Errorf("committing: %w", &session.RefusalError{Code: flarefsv1.Code_CODE_STALE_GENERATION})},
 			wantOutcome: "refused", wantCode: "CODE_STALE_GENERATION"},
-		{name: "failed", err: session.ErrDisconnected, wantOutcome: "error"},
+		{name: "failed", caller: fakeCaller{err: session.ErrConnectionLost}, wantOutcome: "error"},
+		{name: "not sent", caller: fakeCaller{err: session.ErrDisconnected, notSent: true}, wantOutcome: "error"},
 	}
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			m := New()
-			if _, err := m.Calls(fakeCaller{tt.err}).Call(t.Context(), commit); !errors.Is(err, tt.err) {
-				t.Fatalf("err = %v, want %v", err, tt.err)
+		for _, send := range []bool{false, true} {
+			name := tt.name + " by Call"
+			if send {
+				name = tt.name + " by Send"
 			}
-			wantValue(t, m, "flarefs_server_call_duration_seconds", map[string]string{"call": "commit", "outcome": tt.wantOutcome}, 1)
-			_, refused := value(t, m, "flarefs_server_call_refusals_total", map[string]string{"call": "commit", "code": tt.wantCode})
-			if refused != (tt.wantCode != "") {
-				t.Errorf("refusal counted %v, want %v", refused, tt.wantCode != "")
-			}
-		})
+			t.Run(name, func(t *testing.T) {
+				m := New()
+				err := makeCall(t, m, m.Calls(tt.caller), commit, send)
+				if !errors.Is(err, tt.caller.err) {
+					t.Fatalf("err = %v, want %v", err, tt.caller.err)
+				}
+				wantValue(t, m, "flarefs_server_call_duration_seconds", map[string]string{"call": "commit", "outcome": tt.wantOutcome}, 1)
+				_, refused := value(t, m, "flarefs_server_call_refusals_total", map[string]string{"call": "commit", "code": tt.wantCode})
+				if refused != (tt.wantCode != "") {
+					t.Errorf("refusal counted %v, want %v", refused, tt.wantCode != "")
+				}
+			})
+		}
 	}
+}
+
+// makeCall makes msg through c, by Call or by Send. A sent call mustn't be
+// recorded before its reply is waited for.
+func makeCall(t *testing.T, m *Metrics, c Caller, msg *flarefsv1.ClientMessage, send bool) error {
+	t.Helper()
+	if !send {
+		_, err := c.Call(t.Context(), msg)
+		return err
+	}
+	wait, err := c.Send(t.Context(), msg)
+	if err != nil {
+		return err
+	}
+	for _, outcome := range []string{"ok", "refused", "error"} {
+		if n, ok := value(t, m, "flarefs_server_call_duration_seconds", map[string]string{"call": "commit", "outcome": outcome}); ok && n != 0 {
+			t.Errorf("a sent call recorded as %s before its reply", outcome)
+		}
+	}
+	_, err = wait(t.Context())
+	return err
 }
 
 // fakeTransferer downloads 10 bytes, or fails with err.

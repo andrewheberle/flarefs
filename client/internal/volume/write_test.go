@@ -51,6 +51,46 @@ type server struct {
 	onUpload func()
 	// uploadErr, if set, fails every upload.
 	uploadErr error
+	// kinds lists the calls made, by kind, in order.
+	kinds []string
+	// sendErr, if set, fails every Send, as a Session whose connection is
+	// down does. holdReplies, if set, holds the replies to sent calls
+	// until it's closed, and replyErr, if set, is their error.
+	sendErr     error
+	holdReplies chan struct{}
+	replyErr    error
+}
+
+// Send makes the call at once, as the server would once it's written, and
+// gives its reply when wait is called, unless holdReplies holds it.
+func (s *server) Send(ctx context.Context, m *flarefsv1.ClientMessage) (func(context.Context) (*flarefsv1.Reply, error), error) {
+	s.mu.Lock()
+	sendErr, hold, replyErr := s.sendErr, s.holdReplies, s.replyErr
+	s.mu.Unlock()
+	if sendErr != nil {
+		return nil, sendErr
+	}
+	r, err := s.Call(ctx, m)
+	return func(ctx context.Context) (*flarefsv1.Reply, error) {
+		if hold != nil {
+			select {
+			case <-hold:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		if replyErr != nil {
+			return nil, replyErr
+		}
+		return r, err
+	}, nil
+}
+
+// callKinds returns the kinds of the calls made, in order.
+func (s *server) callKinds() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.kinds)
 }
 
 type sfile struct {
@@ -146,6 +186,7 @@ func (s *server) Call(_ context.Context, m *flarefsv1.ClientMessage) (*flarefsv1
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.calls++
+	s.kinds = append(s.kinds, session.CallKind(m))
 	switch c := m.GetCall().(type) {
 	case *flarefsv1.ClientMessage_ReadDir:
 		var entries []*flarefsv1.Entry

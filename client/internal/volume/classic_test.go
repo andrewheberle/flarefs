@@ -1,13 +1,20 @@
 package volume
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
+	"log/slog"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
 )
 
@@ -263,6 +270,149 @@ func TestCleanup(t *testing.T) {
 			t.Errorf("%d Handles left after Close", handles)
 		}
 	})
+}
+
+// TestCleanupDoesntWaitForTheRelease checks that Cleanup sends the Release
+// and returns without its reply (#125), and what it does when the Release
+// fails or can't be sent.
+func TestCleanupDoesntWaitForTheRelease(t *testing.T) {
+	writer := vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: vfs.Access{Read: true, Write: true}, Share: shareRead}
+	tests := []struct {
+		name string
+		// sendErr and replyErr fail the Release.
+		sendErr, replyErr error
+		// wantReleases is how many Releases reach the server, and wantLog
+		// what's logged, at what level.
+		wantReleases int
+		wantLog      string
+	}{
+		{"released", nil, nil, 1, ""},
+		{"a failed Release is logged", nil, errors.New("the server failed"), 1,
+			`level=WARN msg="releasing a Handle at Cleanup"`},
+		{"a dropped connection is logged quietly", nil, session.ErrConnectionLost, 1,
+			`level=DEBUG msg="releasing a Handle at Cleanup"`},
+		{"not sent while disconnected", fmt.Errorf("sending: %w", session.ErrDisconnected), nil, 0,
+			`level=DEBUG msg="releasing a Handle at Cleanup"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newServer()
+			var logs logBuffer
+			fsys := newWriteFS(t, s, t.TempDir(), func(o *Options) {
+				o.Logger = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			})
+			_, h := mustOpen(t, fsys, writer)
+			mustWrite(t, h, "mine", 0)
+			hold := make(chan struct{})
+			s.mu.Lock()
+			s.holdReplies, s.sendErr, s.replyErr = hold, tt.sendErr, tt.replyErr
+			s.mu.Unlock()
+
+			done := make(chan error, 1)
+			go func() { done <- h.Cleanup(t.Context(), false) }()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatalf("Cleanup = %v, want success: the changes are saved", err)
+				}
+			case <-time.After(5 * time.Second):
+				close(hold)
+				t.Fatal("Cleanup waited for the Release's reply")
+			}
+			if got, _ := s.content(3); got != "mineinal" {
+				t.Errorf("server has %q", got)
+			}
+			// The Release was sent before Cleanup returned, so this
+			// Session's next call reaches the server after it.
+			atCleanup := s.callKinds()
+			fsys.Stale(3)
+			if _, err := fsys.GetInfo(t.Context(), 3); err != nil {
+				t.Fatal(err)
+			}
+			kinds := s.callKinds()
+			if releases := strings.Count(strings.Join(kinds, " "), "release"); releases != tt.wantReleases {
+				t.Errorf("%d Releases reached the server, want %d (calls %q)", releases, tt.wantReleases, kinds)
+			}
+			if tt.wantReleases > 0 && !slices.Contains(atCleanup, "release") {
+				t.Errorf("calls %q when Cleanup returned: want the Release sent before it returns", atCleanup)
+			}
+			if !slices.Contains(kinds[len(atCleanup):], "read_dir") {
+				t.Errorf("calls %q: want the next call after the ones made by Cleanup", kinds)
+			}
+
+			close(hold)
+			waitFor(t, func() bool { return tt.wantLog == "" || strings.Contains(logs.String(), tt.wantLog) },
+				"the log to hold "+tt.wantLog)
+			if tt.wantLog == "" && strings.Contains(logs.String(), "releasing a Handle") {
+				t.Errorf("logged %s", logs.String())
+			}
+			if err := h.Close(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// TestCleanupForgetsADeletePendingFileAtOnce checks that Cleanup drops a
+// file another Session marked Delete pending from the cache as soon as it
+// sends the Release, which removes it, rather than once the reply comes:
+// the next lookup then reaches the server after the Release.
+func TestCleanupForgetsADeletePendingFileAtOnce(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	_, h := mustOpen(t, fsys, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: vfs.Access{Write: true}, Share: vfs.ShareAll})
+	// Another Session marks it, and the cache hears of it.
+	s.mu.Lock()
+	s.files[3].deletePending = true
+	s.mu.Unlock()
+	fsys.Stale(3)
+	if e, err := fsys.GetInfo(ctx, 3); err != nil || !e.DeletePending {
+		t.Fatalf("GetInfo = %+v, %v: want it Delete pending", e, err)
+	}
+	hold := make(chan struct{})
+	defer close(hold)
+	s.mu.Lock()
+	s.holdReplies = hold
+	s.mu.Unlock()
+	if err := h.Cleanup(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if e, err := fsys.Lookup(ctx, 2, "a.txt"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Lookup with the Release's reply held = %+v, %v: want not found", e, err)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// logBuffer is a log destination that's safe to read while it's written.
+type logBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *logBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *logBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// waitFor polls cond for up to 5 s.
+func waitFor(t *testing.T, cond func() bool, what string) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); !cond(); {
+		if time.Now().After(deadline) {
+			t.Fatalf("waited 5 s for %s", what)
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 func TestReadOnlyHandle(t *testing.T) {

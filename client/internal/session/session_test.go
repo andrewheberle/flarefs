@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -23,6 +24,15 @@ type fakeServer struct {
 	helloCode flarefsv1.Code
 	onCall    func(c *fakeConn, m *flarefsv1.ClientMessage)
 	conns     chan *fakeConn
+	// written holds the path of each Lookup, in the order they were
+	// written.
+	written []string
+}
+
+func (f *fakeServer) writtenLookups() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.written)
 }
 
 func newFakeServer() *fakeServer {
@@ -83,6 +93,11 @@ func (c *fakeConn) Write(_ context.Context, b []byte) error {
 	var m flarefsv1.ClientMessage
 	if err := proto.Unmarshal(b, &m); err != nil {
 		return err
+	}
+	if l := m.GetLookup(); l != nil {
+		c.server.mu.Lock()
+		c.server.written = append(c.server.written, l.GetPath()[0])
+		c.server.mu.Unlock()
 	}
 	go c.handle(&m)
 	return nil
@@ -365,6 +380,76 @@ func TestCallKind(t *testing.T) {
 				t.Errorf("CallKind() = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestSend sends a call whose reply is held back: Send returns at once, a
+// call made after it is written after it, and wait gives the reply or the
+// refusal when it comes.
+func TestSend(t *testing.T) {
+	tests := []struct {
+		name    string
+		code    flarefsv1.Code
+		wantErr bool
+	}{
+		{"a reply", flarefsv1.Code_CODE_UNSPECIFIED, false},
+		{"a refusal", flarefsv1.Code_CODE_NOT_FOUND, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFakeServer()
+			hold := make(chan struct{})
+			f.onCall = func(c *fakeConn, m *flarefsv1.ClientMessage) {
+				if m.GetLookup().GetPath()[0] != "held" {
+					answerLookups(c, m)
+					return
+				}
+				<-hold
+				if tt.code != flarefsv1.Code_CODE_UNSPECIFIED {
+					c.reply(&flarefsv1.Reply{Id: m.GetId(), Result: &flarefsv1.Reply_Error{Error: &flarefsv1.Error{Code: tt.code}}})
+					return
+				}
+				answerLookups(c, m)
+			}
+			s := open(t, testConfig(f))
+
+			wait, err := s.Send(t.Context(), lookup("held"))
+			if err != nil {
+				t.Fatalf("Send: %v", err)
+			}
+			if _, err := s.Call(t.Context(), lookup("after")); err != nil {
+				t.Fatalf("the call after Send: %v", err)
+			}
+			if got, want := f.writtenLookups(), []string{"held", "after"}; !slices.Equal(got, want) {
+				t.Errorf("written in the order %q, want %q", got, want)
+			}
+			close(hold)
+			r, err := wait(t.Context())
+			var refusal *RefusalError
+			switch {
+			case tt.wantErr && (!errors.As(err, &refusal) || refusal.Code != tt.code):
+				t.Errorf("wait: err = %v, want a refusal with %s", err, tt.code)
+			case !tt.wantErr && (err != nil || r.GetLookup().GetEntry().GetName() != "held"):
+				t.Errorf("wait = %v, %v, want the reply to the held call", r, err)
+			}
+		})
+	}
+}
+
+// TestSendDoesntWaitForAConnection sends while the connection is down: it
+// fails at once, rather than waiting for a reconnect as Call does.
+func TestSendDoesntWaitForAConnection(t *testing.T) {
+	f := newFakeServer()
+	s := open(t, testConfig(f))
+	f.setDialErr(errors.New("connection refused"))
+	nextConn(t, f).drop()
+
+	start := time.Now()
+	if _, err := s.Send(t.Context(), lookup("x")); !errors.Is(err, ErrDisconnected) {
+		t.Fatalf("err = %v, want ErrDisconnected", err)
+	}
+	if d := time.Since(start); d > 100*time.Millisecond {
+		t.Errorf("Send waited %v", d)
 	}
 }
 

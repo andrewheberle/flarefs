@@ -190,7 +190,7 @@ jobs:
       matrix:
         include:
           - tests: mounts
-            run: TestTwoMounts|TestKill|TestDrop
+            run: TestTwoMounts|TestKill|TestDrop|TestClose
           - tests: share checks
             run: TestShareModes|TestRenameAndDelete|TestPlainDelete
     runs-on: windows-latest

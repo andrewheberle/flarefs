@@ -16,6 +16,7 @@ import (
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
@@ -252,18 +253,8 @@ func CallKind(msg *flarefsv1.ClientMessage) string {
 // Call waits for it to come back, for up to the reconnect timeout counted
 // from the drop.
 func (s *Session) Call(ctx context.Context, msg *flarefsv1.ClientMessage) (reply *flarefsv1.Reply, err error) {
-	name := "call"
-	if f := msg.ProtoReflect().WhichOneof(callOneof); f != nil {
-		name = spanNames[f.Name()]
-	}
-	ctx, span := tracing.Start(ctx, name)
-	defer tracing.End(span, &err)
-	defer func() {
-		var r *RefusalError
-		if span.IsRecording() && errors.As(err, &r) {
-			span.SetAttributes(attribute.String("flarefs.refusal", r.Code.String()))
-		}
-	}()
+	ctx, span := tracing.Start(ctx, spanName(msg))
+	defer endCall(span, &err)
 	for {
 		s.mu.Lock()
 		err, conn, up := s.err, s.conn, s.up
@@ -304,11 +295,77 @@ func (s *Session) callOn(ctx context.Context, conn *connection, msg *flarefsv1.C
 	if err != nil {
 		return nil, err
 	}
+	return s.result(ctx, reply)
+}
+
+// result returns reply, or a refusal in it as a *RefusalError.
+func (s *Session) result(ctx context.Context, reply *flarefsv1.Reply) (*flarefsv1.Reply, error) {
 	if e := reply.GetError(); e != nil {
 		s.log.DebugContext(ctx, "call refused", slog.String("code", e.GetCode().String()), slog.String("detail", e.GetDetail()))
 		return nil, &RefusalError{Code: e.GetCode(), Detail: e.GetDetail()}
 	}
 	return reply, nil
+}
+
+// spanName names the span of msg's call.
+func spanName(msg *flarefsv1.ClientMessage) string {
+	if f := msg.ProtoReflect().WhichOneof(callOneof); f != nil {
+		return spanNames[f.Name()]
+	}
+	return "call"
+}
+
+// endCall ends a call's span, with the code of a refusal.
+func endCall(span trace.Span, err *error) {
+	var r *RefusalError
+	if span.IsRecording() && errors.As(*err, &r) {
+		span.SetAttributes(attribute.String("flarefs.refusal", r.Code.String()))
+	}
+	tracing.End(span, err)
+}
+
+// Send sends msg, which must carry a call and no id, as Call does, but
+// returns once it's written, with a function that waits for the reply and
+// returns it as Call would. Calls made after Send returns reach the server
+// after msg. wait must be called, from any goroutine.
+//
+// Unlike Call, Send doesn't wait for a connection that's down: it returns
+// an error wrapping ErrDisconnected at once. It's for calls that don't
+// matter once the Session's connection has gone, such as a Release: the
+// server releases a Session's Handles as it ends the Session.
+func (s *Session) Send(ctx context.Context, msg *flarefsv1.ClientMessage) (wait func(context.Context) (*flarefsv1.Reply, error), err error) {
+	ctx, span := tracing.Start(ctx, spanName(msg))
+	defer func() {
+		if err != nil {
+			endCall(span, &err)
+		}
+	}()
+	s.mu.Lock()
+	serr, conn := s.err, s.conn
+	s.mu.Unlock()
+	switch {
+	case serr != nil:
+		return nil, serr
+	case conn == nil:
+		return nil, fmt.Errorf("sending while the connection is down: %w", ErrDisconnected)
+	}
+	m := proto.CloneOf(msg)
+	m.Id = s.nextID.Add(1)
+	await, err := conn.send(ctx, m)
+	if errors.Is(err, errNotSent) {
+		return nil, fmt.Errorf("the connection had gone when sending: %w", ErrDisconnected)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return func(wctx context.Context) (reply *flarefsv1.Reply, err error) {
+		defer endCall(span, &err)
+		reply, err = await(wctx)
+		if err != nil {
+			return nil, err
+		}
+		return s.result(ctx, reply)
+	}, nil
 }
 
 // connect dials and says Hello.
