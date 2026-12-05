@@ -39,6 +39,11 @@ func (c *Cache) Path(ctx context.Context, id uint64) ([]string, error) {
 func (c *Cache) pathCached(id uint64) (path []string, missing uint64, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.pathLocked(id)
+}
+
+// pathLocked is pathCached with c.mu held.
+func (c *Cache) pathLocked(id uint64) (path []string, missing uint64, err error) {
 	for cur := id; cur != vfs.RootID; {
 		n := c.nodes[cur]
 		if n == nil || n.parent == 0 {

@@ -40,8 +40,9 @@ type Cache struct {
 	dirs  map[uint64]*listing
 	// fetches are the ReadDirs in flight, so concurrent lookups in one
 	// folder share one call.
-	fetches map[uint64]*fetch
-	inval   vfs.Invalidator
+	fetches  map[uint64]*fetch
+	inval    vfs.Invalidator
+	observer vfs.ChangeObserver
 }
 
 // node is what's known of a file or folder: always where it is, and its
@@ -95,6 +96,14 @@ func (c *Cache) SetInvalidator(inv vfs.Invalidator) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.inval = inv
+}
+
+// SetObserver sets who is told of each push of changes, with what the
+// cache knew of them, such as an adapter that reports changes by path.
+func (c *Cache) SetObserver(o vfs.ChangeObserver) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.observer = o
 }
 
 // Lookup implements vfs.FileSystem.
@@ -327,13 +336,18 @@ func (c *Cache) Apply(changes []*flarefsv1.Change) {
 	}
 	var entries []entryRef
 	var inodes []uint64
+	var observed []vfs.Change
 
 	c.mu.Lock()
 	c.epoch++
+	observer := c.observer
 	for _, ch := range changes {
 		id, parent := ch.GetId(), ch.GetParent()
 		inodes = append(inodes, id)
 		n := c.nodes[id]
+		if observer != nil {
+			observed = append(observed, c.observedLocked(ch, n))
+		}
 		if n != nil {
 			n.entry = nil
 		}
@@ -371,6 +385,9 @@ func (c *Cache) Apply(changes []*flarefsv1.Change) {
 	inv := c.inval
 	c.mu.Unlock()
 
+	if observer != nil {
+		observer.Changed(observed)
+	}
 	if inv == nil {
 		return
 	}
@@ -413,4 +430,29 @@ func toEntry(e *flarefsv1.Entry) vfs.Entry {
 		Changed:       time.Unix(0, e.GetChangedNs()),
 		DeletePending: e.GetDeletePending(),
 	}
+}
+
+// changeKinds maps the server's change kinds to vfs's.
+var changeKinds = map[flarefsv1.ChangeKind]vfs.ChangeKind{
+	flarefsv1.ChangeKind_CHANGE_KIND_CREATED:      vfs.ChangeCreated,
+	flarefsv1.ChangeKind_CHANGE_KIND_INFO:         vfs.ChangeInfo,
+	flarefsv1.ChangeKind_CHANGE_KIND_CONTENT:      vfs.ChangeContent,
+	flarefsv1.ChangeKind_CHANGE_KIND_RENAMED_FROM: vfs.ChangeRenamedFrom,
+	flarefsv1.ChangeKind_CHANGE_KIND_RENAMED_TO:   vfs.ChangeRenamedTo,
+	flarefsv1.ChangeKind_CHANGE_KIND_UNLINKED:     vfs.ChangeUnlinked,
+}
+
+// observedLocked describes ch for an observer, with where n, the cache's
+// node for it if any, was before the change. c.mu is held.
+func (c *Cache) observedLocked(ch *flarefsv1.Change, n *node) vfs.Change {
+	o := vfs.Change{Kind: changeKinds[ch.GetKind()], ID: ch.GetId(), Parent: ch.GetParent()}
+	if n == nil {
+		return o
+	}
+	if path, missing, err := c.pathLocked(ch.GetId()); err == nil && missing == 0 {
+		o.OldPath = path
+	}
+	_, listed := c.dirs[ch.GetId()]
+	o.Folder = listed || (n.entry != nil && n.entry.Folder)
+	return o
 }

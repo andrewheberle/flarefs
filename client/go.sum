@@ -1,5 +1,7 @@
 github.com/PlakarKorp/go-cdc-chunkers/v2 v2.0.0 h1:EoV6ySZM8uYvEvSEmgrX4DvYcvqG5b6j0gZU/qzzOMs=
 github.com/PlakarKorp/go-cdc-chunkers/v2 v2.0.0/go.mod h1:nnRWIaHoKQ2TTSclxzHAfupJShjUFmK8bpYoLwsgez0=
+github.com/andrewheberle/go-winfsp v1.0.7-0.20261205033457-e9167b42cced h1:kdpbSAKTk0ETOBCWI93zo6SdS16YMc24DpAjDiRV4Os=
+github.com/andrewheberle/go-winfsp v1.0.7-0.20261205033457-e9167b42cced/go.mod h1:aE+JiVxKhiHzrCTmmk1aB83aZv68JAQqUO+jni6q1Cg=
 github.com/andrewheberle/iecbyte v1.1.0 h1:WxdEuCP22vNgDGE1Aq/wt6uqi9YCvh30DKYlxX5yuI8=
 github.com/andrewheberle/iecbyte v1.1.0/go.mod h1:bp/RIuEA9WsYLdugF4RagZ5jiFX5uD8AlEpQo7fD8yo=
 github.com/andrewheberle/simplecommand v0.8.0 h1:9zX9qmydlTx7KyVXmQat8gam31OrdX5ImPicH1Ujh4A=
@@ -70,8 +72,6 @@ github.com/spf13/pflag v1.0.10 h1:4EBh2KAYBwaONj6b2Ye1GiHfwjqyROoF4RwYO+vPwFk=
 github.com/spf13/pflag v1.0.10/go.mod h1:McXfInJRrz4CZXVZOBLb0bTZqETkiAhM9Iw0y3An2Bg=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
-github.com/winfsp/go-winfsp v1.0.6 h1:ZwHU5jL2VwybL6XOO9mHKAJ+6k+aCubdOPaQIG0dXUI=
-github.com/winfsp/go-winfsp v1.0.6/go.mod h1:aE+JiVxKhiHzrCTmmk1aB83aZv68JAQqUO+jni6q1Cg=
 github.com/zeebo/assert v1.1.0 h1:hU1L1vLTHsnO8x8c9KAR5GmM5QscxHg5RNU5z5qbUWY=
 github.com/zeebo/assert v1.1.0/go.mod h1:Pq9JiuJQpG8JLJdtkwrJESF0Foym2/D9XMU5ciN/wJ0=
 github.com/zeebo/blake3 v0.2.4 h1:KYQPkhpRtcqh0ssGYcKLG1JYvddkEA8QwCM/yBqhaZI=

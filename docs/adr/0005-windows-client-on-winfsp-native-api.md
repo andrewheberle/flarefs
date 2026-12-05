@@ -13,5 +13,5 @@ Office shows "locked for editing" only when the filesystem sees each open's **Sh
 
 ## Consequences
 
-- The client reads the request through WinFsp's exported `FspFileSystemGetOperationContext`, at fixed offsets on x64 (`DesiredAccess` at byte 48, `ShareAccess` at 56). That's WinFsp's internal layout, so a WinFsp upgrade must be checked against it, until an upstream `go-winfsp` helper for the request context replaces it.
+- The client reads the **Share mode** through `FileSystemRef.CreateRequest`, which our fork of `go-winfsp` adds (ADR 0019). It reads the request through WinFsp's exported `FspFileSystemGetOperationContext` and copies it from WinFsp's internal layout (`ShareAccess` at byte 56), which a test in the fork checks, so a WinFsp upgrade must be checked against it.
 - Linux gets its own adapter (`go-fuse`); there's no shared FUSE layer.

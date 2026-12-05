@@ -23,7 +23,9 @@ func serve(ctx context.Context, cfg mountConfig, fsys *volume.FS, logger *slog.L
 		return err
 	}
 	logger.Info("mounted", slog.String("mountpoint", cfg.mountpoint), slog.String("share", `\\flarefs\`+cfg.uncName))
+	fsys.SetObserver(m.Observer())
 	<-ctx.Done()
+	fsys.SetObserver(nil)
 	m.Unmount()
 	logger.Info("unmounted", slog.String("mountpoint", cfg.mountpoint))
 	return nil

@@ -4,16 +4,10 @@ package winfsp
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
-	"path/filepath"
-	"reflect"
-	"runtime"
 	"sync"
-	"sync/atomic"
-	"syscall"
-	"unsafe"
+	"time"
 
 	"github.com/winfsp/go-winfsp"
 	"golang.org/x/sys/windows"
@@ -35,16 +29,10 @@ type Options struct {
 
 // Mount is a mounted Volume.
 type Mount struct {
-	fs *winfsp.FileSystem
-	b  *binding
+	fs       *winfsp.FileSystem
+	b        *binding
+	notifier *Notifier
 }
-
-// mounted is the binding the SetDelete callback answers for. go-winfsp
-// keeps its file system lookup to itself, so the process mounts one Volume.
-var mounted atomic.Pointer[binding]
-
-// errMounted refuses a second mount in one process.
-var errMounted = errors.New("a Volume is already mounted by this process")
 
 // New mounts fsys at mountpoint, a drive letter such as X:. Calls are made
 // with ctx, which should outlive the mount.
@@ -61,9 +49,6 @@ func New(ctx context.Context, mountpoint string, fsys vfs.Classic, opts Options)
 	}
 	b := &binding{core: NewFS(ctx, fsys, opts.Logger, opts.Observer), log: opts.Logger, sd: sd, label: opts.Volume,
 		dirs: map[uintptr]*winfsp.DirBuffer{}}
-	if !mounted.CompareAndSwap(nil, b) {
-		return nil, errMounted
-	}
 	fs, err := winfsp.Mount(b, mountpoint,
 		winfsp.CaseSensitive(false),
 		winfsp.CasePreserveNames(true),
@@ -71,27 +56,48 @@ func New(ctx context.Context, mountpoint string, fsys vfs.Classic, opts Options)
 		winfsp.VolumePrefix(`\flarefs\`+opts.UNCName),
 	)
 	if err != nil {
-		mounted.Store(nil)
 		return nil, fmt.Errorf("mounting with WinFsp at %s: %w", mountpoint, err)
 	}
 	m := &Mount{fs: fs, b: b}
-	// The DLL is loaded once Mount returns. Without the Share mode every
-	// open would be checked wrongly, so it's no mount.
-	if b.opContext, err = operationContextProc(); err != nil {
-		m.Unmount()
-		return nil, err
-	}
-	if err := installSetDelete(fs); err != nil {
-		opts.Logger.Warn("an application clearing a file's delete-on-close won't be seen; the file is deleted at its last close",
-			slog.Any("err", err))
-	}
+	m.notifier = NewNotifier(ctx, fsys, m.notify, opts.Logger)
 	return m, nil
+}
+
+// Observer is told of the changes other Sessions make, and reports them
+// to Windows. It doesn't block.
+func (m *Mount) Observer() vfs.ChangeObserver { return m.notifier }
+
+// notify reports changes to Windows: watchers of their folders are told,
+// and WinFsp drops what it cached of them. While a rename is in progress,
+// WinFsp retries for up to 5 s.
+func (m *Mount) notify(ns []Notification) error {
+	if err := m.fs.NotifyBegin(5 * time.Second); err != nil {
+		return fmt.Errorf("beginning change notifications: %w", err)
+	}
+	infos := make([]winfsp.NotifyInfo, len(ns))
+	for i, n := range ns {
+		infos[i] = winfsp.NotifyInfo{FileName: n.Path, Filter: n.Filter, Action: n.Action}
+	}
+	err := m.fs.Notify(infos...)
+	if endErr := m.fs.NotifyEnd(); err == nil && endErr != nil {
+		err = endErr
+	}
+	if err != nil {
+		return fmt.Errorf("sending change notifications: %w", err)
+	}
+	for _, n := range ns {
+		m.b.log.Debug("sent a change notification", slog.String("path", n.Path),
+			slog.Uint64("action", uint64(n.Action)), slog.Uint64("filter", uint64(n.Filter)))
+	}
+	return nil
 }
 
 // Unmount stops serving the mount, and lets another be made.
 func (m *Mount) Unmount() {
+	if m.notifier != nil {
+		m.notifier.Close()
+	}
 	m.fs.Unmount()
-	mounted.CompareAndSwap(m.b, nil)
 }
 
 // securityDescriptor is the one every file and folder has: owned by the
@@ -110,113 +116,25 @@ func securityDescriptor() (*windows.SECURITY_DESCRIPTOR, error) {
 	return sd, nil
 }
 
-// createRequest is the start of WinFsp's FSP_FSCTL_TRANSACT_REQ for a
-// create, up to the Share mode: go-winfsp's Open and Create don't pass it.
-type createRequest struct {
-	Version, Size      uint16
-	Kind               uint32
-	Hint               uint64
-	CreateOptions      uint32
-	FileAttributes     uint32
-	SecurityDescriptor [2]uint16
-	// The padding C puts before AllocationSize, written out so 32-bit
-	// builds lay it out the same.
-	_              uint32
-	AllocationSize uint64
-	AccessToken    uint64
-	DesiredAccess  uint32
-	GrantedAccess  uint32
-	ShareAccess    uint32
-}
-
-// operationContext is WinFsp's FSP_FILE_SYSTEM_OPERATION_CONTEXT.
-type operationContext struct {
-	Request  *createRequest
-	Response uintptr
-}
-
-// createKind is FspFsctlTransactCreateKind.
-const createKind = 1
-
-// operationContextProc finds FspFileSystemGetOperationContext, which gives
-// the request a callback is answering.
-func operationContextProc() (*windows.LazyProc, error) {
-	dir, err := winfsp.BinPath()
-	if err != nil {
-		return nil, fmt.Errorf("finding WinFsp: %w", err)
-	}
-	names := map[string]string{"amd64": "winfsp-x64.dll", "arm64": "winfsp-a64.dll", "386": "winfsp-x86.dll"}
-	name, ok := names[runtime.GOARCH]
-	if !ok {
-		return nil, fmt.Errorf("WinFsp doesn't run on %s", runtime.GOARCH)
-	}
-	proc := windows.NewLazyDLL(filepath.Join(dir, name)).NewProc("FspFileSystemGetOperationContext")
-	if err := proc.Find(); err != nil {
-		return nil, fmt.Errorf("finding WinFsp's operation context: %w", err)
-	}
-	return proc, nil
-}
-
 // errNoShare is an open whose Share mode can't be read.
 var errNoShare = windows.STATUS_INTERNAL_ERROR
 
-// share returns the Share mode of the create being answered.
-func (b *binding) share() (uint32, error) {
-	r, _, _ := b.opContext.Call()
-	// r points to WinFsp's operation context, in C memory; converting
-	// through a pointer keeps vet's unsafeptr check satisfied.
-	oc := *(**operationContext)(unsafe.Pointer(&r))
-	if oc == nil || oc.Request == nil || oc.Request.Kind != createKind {
+// share returns the Share mode of the create or open being answered.
+func (b *binding) share(ref *winfsp.FileSystemRef) (uint32, error) {
+	req, ok := ref.CreateRequest()
+	if !ok {
 		b.log.Error("no create request to read the Share mode from")
 		return 0, errNoShare
 	}
-	return oc.Request.ShareAccess, nil
+	return req.ShareAccess, nil
 }
-
-// installSetDelete puts the SetDelete callback in the table WinFsp calls.
-// go-winfsp offers only CanDelete, which WinFsp calls to mark a file but
-// not to clear the mark; WinFsp prefers SetDelete when it's there.
-func installSetDelete(fs *winfsp.FileSystem) error {
-	fsp, err := fileSystemOf(fs)
-	if err != nil {
-		return err
-	}
-	if fsp == nil || fsp.Interface == nil {
-		return errors.New("go-winfsp's file system isn't mounted")
-	}
-	atomic.StoreUintptr(&fsp.Interface.SetDelete, setDeleteCallback)
-	return nil
-}
-
-// fileSystemOf finds the FSP_FILE_SYSTEM inside go-winfsp's FileSystem,
-// which go-winfsp doesn't export, checking its type so that a go-winfsp
-// that moves it is caught rather than misread.
-func fileSystemOf(fs *winfsp.FileSystem) (*winfsp.FSP_FILE_SYSTEM, error) {
-	v := reflect.ValueOf(fs).Elem().FieldByName("fileSystem")
-	if !v.IsValid() || v.Type() != reflect.TypeFor[*winfsp.FSP_FILE_SYSTEM]() {
-		return nil, errors.New("go-winfsp's FileSystem has no fileSystem field of type *FSP_FILE_SYSTEM")
-	}
-	return (*winfsp.FSP_FILE_SYSTEM)(v.UnsafePointer()), nil
-}
-
-// setDeleteCallback is WinFsp's SetDelete(FileSystem, FileContext,
-// FileName, DeleteFile).
-var setDeleteCallback = syscall.NewCallbackCDecl(func(_, fileContext, _, deleteFile uintptr) uintptr {
-	b := mounted.Load()
-	if b == nil {
-		return uintptr(windows.STATUS_DEVICE_OFF_LINE)
-	}
-	// DeleteFile is a BOOLEAN: only its low byte is set.
-	return uintptr(Status(b.core.SetDelete(fileContext, uint8(deleteFile) != 0)))
-})
 
 // binding implements go-winfsp's behaviours over an FS.
 type binding struct {
-	core      *FS
-	log       *slog.Logger
-	sd        *windows.SECURITY_DESCRIPTOR
-	label     string
-	opContext *windows.LazyProc
+	core  *FS
+	log   *slog.Logger
+	sd    *windows.SECURITY_DESCRIPTOR
+	label string
 
 	dmu  sync.Mutex
 	dirs map[uintptr]*winfsp.DirBuffer
@@ -247,24 +165,43 @@ func fill(dst *winfsp.FSP_FSCTL_FILE_INFO, info Info) {
 	}
 }
 
-func (b *binding) Open(_ *winfsp.FileSystemRef, name string, createOptions, grantedAccess uint32, info *winfsp.FSP_FSCTL_FILE_INFO) (uintptr, error) {
-	share, err := b.share()
+func (b *binding) Open(ref *winfsp.FileSystemRef, name string, createOptions, grantedAccess uint32, info *winfsp.FSP_FSCTL_FILE_INFO) (uintptr, error) {
+	share, err := b.share(ref)
 	if err != nil {
 		return 0, err
 	}
 	fc, i, err := b.core.Open(name, createOptions, grantedAccess, share)
 	fill(info, i)
+	if err == nil {
+		b.normalize(fc, name, info)
+	}
 	return fc, ntErr(err)
 }
 
-func (b *binding) Create(_ *winfsp.FileSystemRef, name string, createOptions, grantedAccess, attributes uint32,
+// normalize reports the open file's path with its names as stored, when
+// it matches name in all but case, so WinFsp keeps that case rather than
+// upper-casing it, and change notifications match it.
+func (b *binding) normalize(fc uintptr, name string, info *winfsp.FSP_FSCTL_FILE_INFO) {
+	stored, ok := b.core.NormalizedName(fc, name)
+	if !ok || info == nil {
+		return
+	}
+	if !winfsp.GetOpenFileInfo(info).SetNormalizedName(stored) {
+		b.log.Debug("the normalized name doesn't fit WinFsp's buffer", slog.String("name", stored))
+	}
+}
+
+func (b *binding) Create(ref *winfsp.FileSystemRef, name string, createOptions, grantedAccess, attributes uint32,
 	_ *windows.SECURITY_DESCRIPTOR, _ uint64, info *winfsp.FSP_FSCTL_FILE_INFO) (uintptr, error) {
-	share, err := b.share()
+	share, err := b.share(ref)
 	if err != nil {
 		return 0, err
 	}
 	fc, i, err := b.core.Create(name, createOptions, grantedAccess, attributes, share)
 	fill(info, i)
+	if err == nil {
+		b.normalize(fc, name, info)
+	}
 	return fc, ntErr(err)
 }
 
@@ -331,9 +268,11 @@ func (b *binding) SetFileSize(_ *winfsp.FileSystemRef, fc uintptr, size uint64, 
 	return ntErr(err)
 }
 
-// CanDelete is WinFsp's fallback when SetDelete couldn't be installed.
-func (b *binding) CanDelete(_ *winfsp.FileSystemRef, fc uintptr, _ string) error {
-	return ntErr(b.core.SetDelete(fc, true))
+// SetDelete implements winfsp.BehaviourSetDelete. WinFsp reports clearing
+// a file's delete flag as well as setting it, and the server keeps the flag
+// as Delete pending for every Session.
+func (b *binding) SetDelete(_ *winfsp.FileSystemRef, fc uintptr, _ string, deleteFile bool) error {
+	return ntErr(b.core.SetDelete(fc, deleteFile))
 }
 
 func (b *binding) Rename(_ *winfsp.FileSystemRef, fc uintptr, _, target string, replace bool) error {

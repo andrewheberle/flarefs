@@ -87,6 +87,22 @@ func (f *fakeFS) find(path []string) (vfs.Entry, error) {
 	return cur, nil
 }
 
+// Path implements pathFinder.
+func (f *fakeFS) Path(_ context.Context, id uint64) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var path []string
+	for cur := id; cur != 1; {
+		e, ok := f.entries[cur]
+		if !ok {
+			return nil, fs.ErrNotExist
+		}
+		path = append([]string{e.Name}, path...)
+		cur = e.Parent
+	}
+	return path, nil
+}
+
 func (f *fakeFS) Resolve(_ context.Context, path []string) (vfs.Entry, error) {
 	return f.find(path)
 }
