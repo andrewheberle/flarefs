@@ -121,9 +121,13 @@ func setUp(tmp string) error {
 	if err := waitForServer("http://" + env.server); err != nil {
 		return err
 	}
-	env.proxy, err = newProxy(env.server, 30*time.Millisecond)
+	env.proxy, err = newProxy(env.server, proxyDelay)
 	return err
 }
+
+// proxyDelay is how long the proxy holds traffic each way: a 60 ms round
+// trip, close to the 65–75 ms from Perth in design review §5.4.
+const proxyDelay = 30 * time.Millisecond
 
 func freePort() (int, error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
