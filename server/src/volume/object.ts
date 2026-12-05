@@ -348,7 +348,7 @@ export class VolumeObject extends DurableObject<Env> {
             return create(ReplySchema, { id, result: { case: "missingChunks", value: { missing } } });
           }
           case "commit": {
-            const { writtenNs, changedNs } = c.value;
+            const { writtenNs, changedNs, createdNs } = c.value;
             const entry = commit(
               sql,
               {
@@ -362,6 +362,7 @@ export class VolumeObject extends DurableObject<Env> {
                 extents: c.value.extents,
                 writtenNs,
                 changedNs,
+                createdNs,
               },
               now,
             );

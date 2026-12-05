@@ -425,4 +425,7 @@ message Commit {
   // Set to now unless given.
   optional int64 written_ns = 6;
   optional int64 changed_ns = 7;
+  // Unchanged unless given: a creation time set while the file was open,
+  // held by the client until its Commit.
+  optional int64 created_ns = 8;
 }

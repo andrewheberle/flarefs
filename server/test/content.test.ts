@@ -143,17 +143,24 @@ describe("commit", () => {
       const first = commit(sql, commitOf(file, chunks(sql, 2)), LATER);
       const second = commit(
         sql,
-        commitOf(file, chunks(sql, 1, { salt: 1 }), { baseGeneration: 1, writtenNs: 5n, changedNs: 6n }),
+        commitOf(file, chunks(sql, 1, { salt: 1 }), {
+          baseGeneration: 1,
+          writtenNs: 5n,
+          changedNs: 6n,
+          createdNs: 4n,
+        }),
         LATER,
       );
       const change = sql
         .exec<{ ino: number; kind: number }>("SELECT ino, kind FROM changes ORDER BY seq DESC LIMIT 1")
         .one();
-      return { first, second, change, pages: pageCount(sql, file.entry.id) };
+      return { first, second, change, created: file.entry.createdNs, pages: pageCount(sql, file.entry.id) };
     });
     expect(result.first).toMatchObject({ size: 2000, generation: 1, writtenNs: LATER, changedNs: LATER });
+    // The creation time stays unless given.
+    expect(result.first.createdNs).toBe(result.created);
     expect(result.first.attributes & ARCHIVE).toBe(ARCHIVE);
-    expect(result.second).toMatchObject({ size: 1000, generation: 2, writtenNs: 5n, changedNs: 6n });
+    expect(result.second).toMatchObject({ size: 1000, generation: 2, writtenNs: 5n, changedNs: 6n, createdNs: 4n });
     expect(result.change).toEqual({ ino: result.second.id, kind: ChangeKind.CONTENT });
     // The first Commit's page went with it.
     expect(result.pages).toBe(1);

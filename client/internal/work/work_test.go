@@ -613,3 +613,94 @@ func TestLen(t *testing.T) {
 		t.Errorf("Len() = %d after both closed, want 1: the dirty one waits to be committed", got)
 	}
 }
+
+func TestHeldTimes(t *testing.T) {
+	at := func(s int64) time.Time { return time.Unix(s, 0) }
+	conflicted := fmt.Errorf("conflicted: %w", ErrSavedElsewhere)
+	failed := errors.New("the connection went")
+	tests := []struct {
+		name string
+		// before are held in order before the Commit, and during while it
+		// runs.
+		before []Times
+		during Times
+		result error
+		// committed is what the Commit got, after is held after it, and
+		// take is what TakeTimes then gives.
+		committed, after, take Times
+	}{
+		{
+			name:      "the Commit carries them, newer over older, and forgets them",
+			before:    []Times{{Created: at(1), Written: at(2)}, {Written: at(3)}},
+			committed: Times{Created: at(1), Written: at(3)},
+		},
+		{
+			name:      "times held during the Commit are kept, to be sent",
+			before:    []Times{{Written: at(2)}},
+			during:    Times{Written: at(4)},
+			committed: Times{Written: at(2)},
+			after:     Times{Written: at(4)},
+			take:      Times{Written: at(4)},
+		},
+		{
+			name:      "a Conflicted copy carries them",
+			before:    []Times{{Written: at(2)}},
+			result:    conflicted,
+			committed: Times{Written: at(2)},
+		},
+		{
+			name:      "a failed Commit keeps them for the next",
+			before:    []Times{{Changed: at(5)}},
+			result:    failed,
+			committed: Times{Changed: at(5)},
+			after:     Times{Changed: at(5)},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, c := filledCopy(t, "content")
+			for _, held := range tt.before {
+				if !c.HoldTimes(held) {
+					t.Fatal("a dirty copy didn't hold times")
+				}
+			}
+			var committed Times
+			err := c.Commit(func(_ io.ReaderAt, _ int64, st State) (uint64, error) {
+				committed = st.Times
+				if !tt.during.IsZero() && !c.HoldTimes(tt.during) {
+					t.Error("a copy being committed didn't hold times")
+				}
+				return st.Generation + 1, tt.result
+			})
+			if !errors.Is(err, tt.result) {
+				t.Fatalf("err = %v, want %v", err, tt.result)
+			}
+			if committed != tt.committed {
+				t.Errorf("the Commit got %+v, want %+v", committed, tt.committed)
+			}
+			if got := c.State().Times; got != tt.after {
+				t.Errorf("held %+v after the Commit, want %+v", got, tt.after)
+			}
+			take, ok := c.TakeTimes()
+			if take != tt.take || ok != !tt.take.IsZero() {
+				t.Errorf("TakeTimes = %+v, %v, want %+v", take, ok, tt.take)
+			}
+			if !tt.take.IsZero() && !c.State().Times.IsZero() {
+				t.Errorf("held %+v after TakeTimes", c.State().Times)
+			}
+		})
+	}
+}
+
+func TestCleanCopyHoldsNoTimes(t *testing.T) {
+	_, c := filledCopy(t, "content")
+	if err := c.Commit(func(_ io.ReaderAt, _ int64, st State) (uint64, error) { return st.Generation + 1, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if c.HoldTimes(Times{Written: time.Unix(1, 0)}) {
+		t.Error("a clean copy held times")
+	}
+	if !c.State().Times.IsZero() {
+		t.Errorf("held %+v", c.State().Times)
+	}
+}

@@ -323,7 +323,7 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 		}
 		var e vfs.Entry
 		if !lost {
-			e, err = f.commitPieces(ctx, id, handle, st.Generation, content, size, pieces)
+			e, err = f.commitPieces(ctx, id, handle, st.Generation, st.Times, content, size, pieces)
 		}
 		if lost || code(err) == flarefsv1.Code_CODE_STALE_GENERATION {
 			if path, err := f.Path(ctx, id); err == nil {
@@ -351,38 +351,50 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 		f.Apply([]*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
 		return errConflicted
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	// Times held while another Commit ran, too late for it.
+	if times, ok := c.TakeTimes(); ok {
+		if _, err := f.setInfoCall(ctx, id, vfs.Info{Created: timeOf(times.Created), Written: timeOf(times.Written), Changed: timeOf(times.Changed)}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-// commitPieces uploads what the server lacks, and commits. A chunk that
-// went missing meanwhile is uploaded, and the Commit tried again once.
-func (f *FS) commitPieces(ctx context.Context, id, handle, base uint64, content io.ReaderAt, size int64, pieces []work.Piece) (vfs.Entry, error) {
+// commitPieces uploads what the server lacks, and commits, setting the
+// times given. A chunk that went missing meanwhile is uploaded, and the
+// Commit tried again once.
+func (f *FS) commitPieces(ctx context.Context, id, handle, base uint64, times work.Times, content io.ReaderAt, size int64, pieces []work.Piece) (vfs.Entry, error) {
 	reused, err := f.uploadUnseen(ctx, id, content, pieces, false)
 	if err != nil {
 		return vfs.Entry{}, err
 	}
 	// Counted once: a retry checks the same chunks again.
 	f.reused.Add(uint64(reused))
-	e, err := f.commitCall(ctx, id, handle, base, size, pieces)
+	e, err := f.commitCall(ctx, id, handle, base, times, size, pieces)
 	if code(err) == flarefsv1.Code_CODE_MISSING_CHUNK {
 		// A chunk seen in the Volume has gone from it, such as after garbage
 		// collection: ask about every chunk, and upload what's missing.
 		if _, err := f.uploadUnseen(ctx, id, content, pieces, true); err != nil {
 			return vfs.Entry{}, err
 		}
-		e, err = f.commitCall(ctx, id, handle, base, size, pieces)
+		e, err = f.commitCall(ctx, id, handle, base, times, size, pieces)
 	}
 	return e, err
 }
 
-// commitCall makes the Commit, and records the new content.
-func (f *FS) commitCall(ctx context.Context, id, handle, base uint64, size int64, pieces []work.Piece) (vfs.Entry, error) {
+// commitCall makes the Commit, and records the new content. The server
+// sets the written and change times it isn't given to now.
+func (f *FS) commitCall(ctx context.Context, id, handle, base uint64, times work.Times, size int64, pieces []work.Piece) (vfs.Entry, error) {
 	extents := make([]*flarefsv1.Extent, len(pieces))
 	for i, p := range pieces {
 		extents[i] = &flarefsv1.Extent{Sha256: p.Hash[:], Length: p.Length}
 	}
 	reply, err := f.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Commit{Commit: &flarefsv1.Commit{
 		Id: id, Handle: handle, BaseGeneration: base, Size: uint64(size), Extents: extents,
+		CreatedNs: nsOf(times.Created), WrittenNs: nsOf(times.Written), ChangedNs: nsOf(times.Changed),
 	}}})
 	if err != nil {
 		return vfs.Entry{}, fmt.Errorf("committing %d: %w", id, err)
@@ -554,7 +566,7 @@ func (f *FS) saveBeside(ctx context.Context, st work.State, naming func(name, ma
 	}
 	e := meta.EntryOf(r.GetEntry())
 	f.Created(e)
-	_, err = f.commitPieces(ctx, e.ID, r.GetHandle(), e.Generation, content, size, pieces)
+	_, err = f.commitPieces(ctx, e.ID, r.GetHandle(), e.Generation, st.Times, content, size, pieces)
 	err = errors.Join(err, f.release(ctx, r.GetHandle()))
 	if err != nil {
 		return nil, fmt.Errorf("committing %q: %w", cname, err)

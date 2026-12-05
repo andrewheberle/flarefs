@@ -5,10 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
+	"time"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/meta"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
+	"github.com/andrewheberle/flarefs/client/internal/work"
 )
 
 // OpenWrite implements vfs.FileSystem. The open goes by path (ADR 0010); if
@@ -121,22 +124,37 @@ func (f *FS) Rename(ctx context.Context, parent uint64, name string, newParent u
 	return e, nil
 }
 
-// SetInfo implements vfs.FileSystem.
+// SetInfo implements vfs.FileSystem. Times set on a file with changes not
+// yet committed are held for its Commit, with no call, and win over later
+// writes (#135). Other times, set alone, are sent without waiting for the
+// reply. Attributes wait for it.
 func (f *FS) SetInfo(ctx context.Context, id uint64, info vfs.Info) (vfs.Entry, error) {
-	msg := &flarefsv1.SetInfo{Id: id, Attributes: info.Attributes}
-	if info.Created != nil {
-		ns := info.Created.UnixNano()
-		msg.CreatedNs = &ns
+	times := work.Times{Created: valueOf(info.Created), Written: valueOf(info.Written), Changed: valueOf(info.Changed)}
+	if !times.IsZero() {
+		if c := f.work.Peek(id); c != nil {
+			held := c.HoldTimes(times)
+			f.work.Release(c)
+			if held {
+				if info.Attributes == nil {
+					return f.GetInfo(ctx, id)
+				}
+				info = vfs.Info{Attributes: info.Attributes}
+			}
+		}
+		if info.Attributes == nil {
+			return f.setTimesLater(ctx, id, info)
+		}
 	}
-	if info.Written != nil {
-		ns := info.Written.UnixNano()
-		msg.WrittenNs = &ns
+	e, err := f.setInfoCall(ctx, id, info)
+	if err != nil {
+		return vfs.Entry{}, err
 	}
-	if info.Changed != nil {
-		ns := info.Changed.UnixNano()
-		msg.ChangedNs = &ns
-	}
-	reply, err := f.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_SetInfo{SetInfo: msg}})
+	return f.overlay(e), nil
+}
+
+// setInfoCall makes a SetInfo call, and records its result.
+func (f *FS) setInfoCall(ctx context.Context, id uint64, info vfs.Info) (vfs.Entry, error) {
+	reply, err := f.call.Call(ctx, setInfoMessage(id, info))
 	if err != nil {
 		return vfs.Entry{}, fmt.Errorf("changing the attributes of %d: %w", id, err)
 	}
@@ -147,6 +165,82 @@ func (f *FS) SetInfo(ctx context.Context, id uint64, info vfs.Info) (vfs.Entry, 
 	e := meta.EntryOf(r)
 	f.Updated(e)
 	return e, nil
+}
+
+// setTimesLater sends a SetInfo of times alone without waiting for the
+// reply, which would cost a round trip (#135), and records the times in
+// the cache as the server will: a change time not given is now. The
+// SetInfo is written before it returns, so this Session's later calls
+// reach the server after it. A refusal is logged, and drops the cached
+// entry so the next lookup asks the server.
+func (f *FS) setTimesLater(ctx context.Context, id uint64, info vfs.Info) (vfs.Entry, error) {
+	e, err := f.Cache.GetInfo(ctx, id)
+	if err != nil {
+		return vfs.Entry{}, err
+	}
+	ctx = context.WithoutCancel(ctx)
+	wait, err := f.call.Send(ctx, setInfoMessage(id, info))
+	if err != nil {
+		return vfs.Entry{}, fmt.Errorf("changing the times of %d: %w", id, err)
+	}
+	if info.Created != nil {
+		e.Created = *info.Created
+	}
+	if info.Written != nil {
+		e.Written = *info.Written
+	}
+	e.Changed = f.now()
+	if info.Changed != nil {
+		e.Changed = *info.Changed
+	}
+	f.Updated(e)
+	go func() {
+		if _, err := wait(ctx); err != nil {
+			f.log.WarnContext(ctx, "changing a file's times", slog.Uint64("id", id), slog.Any("err", err))
+			f.Apply([]*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_INFO}})
+		}
+	}()
+	return f.overlay(e), nil
+}
+
+// setInfoMessage is a SetInfo call of info.
+func setInfoMessage(id uint64, info vfs.Info) *flarefsv1.ClientMessage {
+	msg := &flarefsv1.SetInfo{Id: id, Attributes: info.Attributes}
+	if info.Created != nil {
+		msg.CreatedNs = nsOf(*info.Created)
+	}
+	if info.Written != nil {
+		msg.WrittenNs = nsOf(*info.Written)
+	}
+	if info.Changed != nil {
+		msg.ChangedNs = nsOf(*info.Changed)
+	}
+	return &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_SetInfo{SetInfo: msg}}
+}
+
+// nsOf returns t in nanoseconds since the Unix epoch, or nil if t is zero.
+func nsOf(t time.Time) *int64 {
+	if t.IsZero() {
+		return nil
+	}
+	ns := t.UnixNano()
+	return &ns
+}
+
+// valueOf returns *t, or the zero time if t is nil.
+func valueOf(t *time.Time) time.Time {
+	if t == nil {
+		return time.Time{}
+	}
+	return *t
+}
+
+// timeOf returns a pointer to t, or nil if t is zero.
+func timeOf(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	return &t
 }
 
 // open makes an Open call. A POSIX open, from Linux, has no Share mode: it

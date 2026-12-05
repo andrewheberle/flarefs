@@ -148,6 +148,44 @@ func TestDropPastTheTimeoutLosesNothing(t *testing.T) {
 	eventually(t, 10*time.Second, "b reads the save", func() bool { return contentIs(b.path(name), content) })
 }
 
+// TestCloseKeepsATimeSetWhileOpen sets a file's last write time while it's
+// open with changes, as an archiver or a copy does, and checks that the
+// Commit at its close keeps that time rather than stamping its own (#135).
+// The name matches the Windows job's tests too.
+func TestCloseKeepsATimeSetWhileOpen(t *testing.T) {
+	a := startMount(t, "")
+	b := startMount(t, "")
+	name := "time-set-while-open.txt"
+	f, err := os.Create(a.path(name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := []byte("content")
+	if _, err := f.Write(content); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	when := time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
+	if err := os.Chtimes(a.path(name), time.Time{}, when); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(a.path(name)); err != nil || !fi.ModTime().Equal(when) {
+		t.Errorf("after the close, this mount has %v, %v: want %v", fi.ModTime(), err, when)
+	}
+	// The other mount reads the content once it's committed, with the
+	// time committed with it.
+	eventually(t, 5*time.Second, "the other mount reads the file", func() bool {
+		return contentIs(b.path(name), content)
+	})
+	if fi, err := os.Stat(b.path(name)); err != nil || !fi.ModTime().Equal(when) {
+		t.Errorf("the other mount has %v, %v: want %v", fi.ModTime(), err, when)
+	}
+}
+
 // TestLostConnectionIsSeen checks that lostConnection sees a mount that
 // lost its connection and reconnected, as the share checks rely on it to
 // void a run in which that happened.

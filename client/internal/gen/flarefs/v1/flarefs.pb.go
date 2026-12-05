@@ -2629,8 +2629,11 @@ type Commit struct {
 	// 400 GiB at 1 MiB chunks.
 	Extents []*Extent `protobuf:"bytes,5,rep,name=extents,proto3" json:"extents,omitempty"`
 	// Set to now unless given.
-	WrittenNs     *int64 `protobuf:"varint,6,opt,name=written_ns,json=writtenNs,proto3,oneof" json:"written_ns,omitempty"`
-	ChangedNs     *int64 `protobuf:"varint,7,opt,name=changed_ns,json=changedNs,proto3,oneof" json:"changed_ns,omitempty"`
+	WrittenNs *int64 `protobuf:"varint,6,opt,name=written_ns,json=writtenNs,proto3,oneof" json:"written_ns,omitempty"`
+	ChangedNs *int64 `protobuf:"varint,7,opt,name=changed_ns,json=changedNs,proto3,oneof" json:"changed_ns,omitempty"`
+	// Unchanged unless given: a creation time set while the file was open,
+	// held by the client until its Commit.
+	CreatedNs     *int64 `protobuf:"varint,8,opt,name=created_ns,json=createdNs,proto3,oneof" json:"created_ns,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2710,6 +2713,13 @@ func (x *Commit) GetWrittenNs() int64 {
 func (x *Commit) GetChangedNs() int64 {
 	if x != nil && x.ChangedNs != nil {
 		return *x.ChangedNs
+	}
+	return 0
+}
+
+func (x *Commit) GetCreatedNs() int64 {
+	if x != nil && x.CreatedNs != nil {
+		return *x.CreatedNs
 	}
 	return 0
 }
@@ -2879,7 +2889,7 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\rMissingChunks\x12\x16\n" +
 	"\x06hashes\x18\x01 \x03(\fR\x06hashes\"/\n" +
 	"\x13MissingChunksResult\x12\x18\n" +
-	"\amissing\x18\x01 \x03(\fR\amissing\"\x81\x02\n" +
+	"\amissing\x18\x01 \x03(\fR\amissing\"\xb4\x02\n" +
 	"\x06Commit\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x16\n" +
 	"\x06handle\x18\x02 \x01(\x04R\x06handle\x12'\n" +
@@ -2889,9 +2899,12 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\n" +
 	"written_ns\x18\x06 \x01(\x03H\x00R\twrittenNs\x88\x01\x01\x12\"\n" +
 	"\n" +
-	"changed_ns\x18\a \x01(\x03H\x01R\tchangedNs\x88\x01\x01B\r\n" +
+	"changed_ns\x18\a \x01(\x03H\x01R\tchangedNs\x88\x01\x01\x12\"\n" +
+	"\n" +
+	"created_ns\x18\b \x01(\x03H\x02R\tcreatedNs\x88\x01\x01B\r\n" +
 	"\v_written_nsB\r\n" +
-	"\v_changed_ns*\xc5\x01\n" +
+	"\v_changed_nsB\r\n" +
+	"\v_created_ns*\xc5\x01\n" +
 	"\n" +
 	"ChangeKind\x12\x1b\n" +
 	"\x17CHANGE_KIND_UNSPECIFIED\x10\x00\x12\x17\n" +
