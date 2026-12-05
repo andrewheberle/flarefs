@@ -148,6 +148,23 @@ func TestDropPastTheTimeoutLosesNothing(t *testing.T) {
 	eventually(t, 10*time.Second, "b reads the save", func() bool { return contentIs(b.path(name), content) })
 }
 
+// TestLostConnectionIsSeen checks that lostConnection sees a mount that
+// lost its connection and reconnected, as the share checks rely on it to
+// void a run in which that happened.
+func TestLostConnectionIsSeen(t *testing.T) {
+	a := startMount(t, "")
+	if lost := lostConnection(a); lost != "" {
+		t.Fatalf("before the cut: %s", lost)
+	}
+	env.proxy.cut()
+	eventually(t, 30*time.Second, "the mount reconnects", func() bool {
+		return strings.Contains(a.logText(), "msg=reconnected")
+	})
+	if lost := lostConnection(a); !strings.Contains(lost, a.dir) {
+		t.Errorf("after the cut: lostConnection gave %q, want it to name %s", lost, a.dir)
+	}
+}
+
 // TestSaveIsTraced checks that --trace-file writes a save's spans: the
 // Commit and the chunk upload, each under the file system callback that
 // made it.
