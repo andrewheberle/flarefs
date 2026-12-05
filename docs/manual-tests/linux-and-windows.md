@@ -37,7 +37,7 @@ $env:FLAREFS_TOKEN = "<token>"
 
 In the second PowerShell window, run `cd X:\cross`.
 
-**Seeing changes.** Linux sees Windows' changes within about a second, because the Linux client gets change notifications. Windows Explorer doesn't refresh on its own (#90), so press F5 there. PowerShell commands always see the latest state.
+**Seeing changes.** Each side sees the other's changes within about a second: the clients get change notifications, and the Windows client passes them on to Explorer, which refreshes on its own (#90). PowerShell commands always see the latest state.
 
 ## 2. Basics
 
@@ -47,7 +47,7 @@ In the second PowerShell window, run `cd X:\cross`.
 | A2 | `cat hello-win.txt` | First: `Set-Content hello-win.txt "from windows"` | `from windows` |
 | A3 | `head -c 100M /dev/urandom > big.bin; sha256sum big.bin` | `Get-FileHash big.bin` | The same hash (Windows prints it in upper case). |
 | A4 | `sha256sum big-win.bin` | First: `$b = [byte[]]::new(100MB); [Random]::new().NextBytes($b); [IO.File]::WriteAllBytes("X:\cross\big-win.bin", $b); Get-FileHash big-win.bin` | The same hash. |
-| A5 | `echo hi > "Café ñ résumé.txt"` | Open it from Explorer (F5 first). | The name shows correctly, and the file opens with `hi`. |
+| A5 | `echo hi > "Café ñ résumé.txt"` | Open it from Explorer. | The name shows correctly, and the file opens with `hi`. |
 | A6 | `mkdir sub; mv hello.txt sub/moved.txt; rm big.bin` | `Get-ChildItem -Recurse` | `sub\moved.txt` is there, and `hello.txt` and `big.bin` are gone. |
 | A7 | `ls` | First: in Explorer, rename `hello-win.txt` to `renamed.txt`, and delete `big-win.bin`. | Linux shows the rename and the delete within about a second. |
 
