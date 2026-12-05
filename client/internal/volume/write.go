@@ -259,6 +259,39 @@ func (f *FS) release(ctx context.Context, handle uint64) error {
 	return nil
 }
 
+// releaseLater releases a Handle on the file with the ID id without waiting
+// for the reply, which would cost a round trip on every close (#125). The
+// Release is written before it returns, so this Session's later calls
+// reach the server after it. afterReply is called once the server has
+// answered. A Release that fails is logged. While the connection is down
+// it isn't sent: the server released the Session's Handles as it ended the
+// Session, and the reconnect doesn't register this one again.
+func (f *FS) releaseLater(ctx context.Context, id, handle uint64, afterReply func()) {
+	ctx = context.WithoutCancel(ctx)
+	wait, err := f.call.Send(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Release{Release: &flarefsv1.Release{Handle: handle}}})
+	if err != nil {
+		f.logRelease(ctx, id, handle, err)
+		return
+	}
+	go func() {
+		_, err := wait(ctx)
+		afterReply()
+		if err != nil {
+			f.logRelease(ctx, id, handle, err)
+		}
+	}()
+}
+
+// logRelease logs a Release that failed: at debug level if the connection
+// went, as the server releases a Session's Handles as it ends the Session.
+func (f *FS) logRelease(ctx context.Context, id, handle uint64, err error) {
+	level := slog.LevelWarn
+	if errors.Is(err, session.ErrDisconnected) || errors.Is(err, session.ErrConnectionLost) || errors.Is(err, session.ErrClosed) {
+		level = slog.LevelDebug
+	}
+	f.log.Log(ctx, level, "releasing a Handle at Cleanup", slog.Uint64("id", id), slog.Uint64("handle", handle), slog.Any("err", err))
+}
+
 // errConflicted says a Working copy's changes went to a Conflicted copy.
 var errConflicted = fmt.Errorf("committed as a Conflicted copy: %w", work.ErrSavedElsewhere)
 

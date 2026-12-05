@@ -260,11 +260,10 @@ func (h *handle) Cleanup(ctx context.Context, del bool) error {
 	if err := h.Flush(ctx); err != nil {
 		return err
 	}
-	err := h.releaseAtCleanup(ctx)
 	// Another Session may have marked the file, so this release removed
 	// it; the server says nothing to this Session when it does.
-	h.fs.StaleIfDeletePending(h.id)
-	return err
+	h.releaseAtCleanup(ctx, func() { h.fs.StaleIfDeletePending(h.id) })
+	return nil
 }
 
 // cleanupDelete deletes the file or folder: it's marked Delete pending, if
@@ -282,16 +281,19 @@ func (h *handle) cleanupDelete(ctx context.Context) error {
 	if h.copy != nil && h.copy.HasContent() {
 		h.copy.Discard()
 	}
-	err = h.releaseAtCleanup(ctx)
 	// The server says nothing to this Session when it removes the file.
-	h.fs.Stale(h.id)
-	return errors.Join(markErr, err)
+	h.releaseAtCleanup(ctx, func() { h.fs.Stale(h.id) })
+	return markErr
 }
 
 // releaseAtCleanup releases the Handle, so other Sessions can open the
-// file at once, rather than at Close. A Handle being registered again is
-// released by the round registering it.
-func (h *handle) releaseAtCleanup(ctx context.Context) error {
+// file at once, rather than at Close, without waiting for the reply (see
+// FS.releaseLater). A Handle being registered again is released by the
+// round registering it. stale drops what the release may have made stale
+// in the cache: it's called once the Release is sent, so this Session's
+// next lookup reaches the server after the Release, and again once it's
+// answered.
+func (h *handle) releaseAtCleanup(ctx context.Context, stale func()) {
 	h.mu.Lock()
 	h.cleaned = true
 	reg := h.reg
@@ -300,8 +302,8 @@ func (h *handle) releaseAtCleanup(ctx context.Context) error {
 	}
 	h.mu.Unlock()
 	h.fs.dropHandle(h)
-	if reg.state != registered || reg.handle == 0 {
-		return nil
+	if reg.state == registered && reg.handle != 0 {
+		h.fs.releaseLater(ctx, h.id, reg.handle, stale)
 	}
-	return h.fs.release(ctx, reg.handle)
+	stale()
 }

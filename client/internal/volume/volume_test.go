@@ -11,6 +11,7 @@ import (
 
 	"github.com/andrewheberle/flarefs/client/internal/data"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/meta"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
 	"github.com/andrewheberle/flarefs/client/internal/work"
 )
@@ -62,6 +63,17 @@ func (s *fakeServer) Call(_ context.Context, m *flarefsv1.ClientMessage) (*flare
 		return &flarefsv1.Reply{Result: &flarefsv1.Reply_GetExtents{GetExtents: r}}, nil
 	}
 	return nil, errors.New("unexpected call")
+}
+
+func (s *fakeServer) Send(ctx context.Context, m *flarefsv1.ClientMessage) (func(context.Context) (*flarefsv1.Reply, error), error) {
+	return sendByCall(ctx, s, m)
+}
+
+// sendByCall is a Send for fakes that answer at once: it makes the call,
+// and wait gives its reply.
+func sendByCall(ctx context.Context, c meta.Caller, m *flarefsv1.ClientMessage) (func(context.Context) (*flarefsv1.Reply, error), error) {
+	r, err := c.Call(ctx, m)
+	return func(context.Context) (*flarefsv1.Reply, error) { return r, err }, nil
 }
 
 func (s *fakeServer) Fetch(_ context.Context, hash [32]byte) ([]byte, error) {

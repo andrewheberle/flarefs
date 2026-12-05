@@ -289,6 +289,14 @@ func (l *lazyCaller) Call(ctx context.Context, msg *flarefsv1.ClientMessage) (*f
 	return s.Call(ctx, msg)
 }
 
+func (l *lazyCaller) Send(ctx context.Context, msg *flarefsv1.ClientMessage) (func(context.Context) (*flarefsv1.Reply, error), error) {
+	s := l.s.Load()
+	if s == nil {
+		return nil, errors.New("no session yet")
+	}
+	return s.Send(ctx, msg)
+}
+
 // machineName is the name sent in Hello: the host name, cut to the 255
 // characters the server accepts.
 func machineName(hostname func() (string, error)) string {

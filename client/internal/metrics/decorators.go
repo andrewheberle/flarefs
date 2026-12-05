@@ -11,9 +11,11 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// Caller makes calls on the Session.
+// Caller makes calls on the Session, as volume.Caller does: Send writes a
+// call, and returns a function that waits for its reply.
 type Caller interface {
 	Call(ctx context.Context, msg *flarefsv1.ClientMessage) (*flarefsv1.Reply, error)
+	Send(ctx context.Context, msg *flarefsv1.ClientMessage) (func(context.Context) (*flarefsv1.Reply, error), error)
 }
 
 // Calls returns next, with each call's duration and outcome recorded, and
@@ -28,6 +30,27 @@ type calls struct {
 func (c calls) Call(ctx context.Context, msg *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
 	start := time.Now()
 	reply, err := c.next.Call(ctx, msg)
+	c.record(ctx, msg, start, err)
+	return reply, err
+}
+
+// Send records the call when its reply arrives, or when it can't be sent.
+func (c calls) Send(ctx context.Context, msg *flarefsv1.ClientMessage) (func(context.Context) (*flarefsv1.Reply, error), error) {
+	start := time.Now()
+	wait, err := c.next.Send(ctx, msg)
+	if err != nil {
+		c.record(ctx, msg, start, err)
+		return nil, err
+	}
+	return func(wctx context.Context) (*flarefsv1.Reply, error) {
+		reply, err := wait(wctx)
+		c.record(ctx, msg, start, err)
+		return reply, err
+	}, nil
+}
+
+// record records a call that started at start and ended with err.
+func (c calls) record(ctx context.Context, msg *flarefsv1.ClientMessage, start time.Time, err error) {
 	kind := session.CallKind(msg)
 	outcome := outcomeOK
 	var r *session.RefusalError
@@ -39,7 +62,6 @@ func (c calls) Call(ctx context.Context, msg *flarefsv1.ClientMessage) (*flarefs
 		outcome = outcomeError
 	}
 	observe(ctx, c.m.calls.WithLabelValues(kind, outcome), time.Since(start))
-	return reply, err
 }
 
 // Transferer downloads and uploads chunks.

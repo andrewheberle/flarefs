@@ -46,25 +46,38 @@ func newConnection(t Transport, onChanges func([]*flarefsv1.Change), onFail func
 
 // call sends msg, whose id is set, and waits for its reply.
 func (c *connection) call(ctx context.Context, msg *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+	await, err := c.send(ctx, msg)
+	if err != nil {
+		return nil, err
+	}
+	return await(ctx)
+}
+
+// send writes msg, whose id is set, and returns a function that waits for
+// its reply. Whatever is written after send returns reaches the server
+// after msg.
+func (c *connection) send(ctx context.Context, msg *flarefsv1.ClientMessage) (func(context.Context) (*flarefsv1.Reply, error), error) {
 	b, err := proto.Marshal(msg)
 	if err != nil {
 		return nil, fmt.Errorf("encoding the call: %w", err)
 	}
+	id := msg.GetId()
 	ch := make(chan *flarefsv1.Reply, 1)
 	c.mu.Lock()
 	if c.failErr != nil {
 		c.mu.Unlock()
 		return nil, errNotSent
 	}
-	c.pending[msg.GetId()] = ch
+	c.pending[id] = ch
 	c.mu.Unlock()
-	defer func() {
+	forget := func() {
 		c.mu.Lock()
-		delete(c.pending, msg.GetId())
+		delete(c.pending, id)
 		c.mu.Unlock()
-	}()
+	}
 
 	if err := c.t.Write(ctx, b); err != nil {
+		forget()
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -74,6 +87,14 @@ func (c *connection) call(ctx context.Context, msg *flarefsv1.ClientMessage) (*f
 		// next connection.
 		return nil, errNotSent
 	}
+	return func(ctx context.Context) (*flarefsv1.Reply, error) {
+		defer forget()
+		return c.await(ctx, ch)
+	}, nil
+}
+
+// await waits for the reply sent to ch.
+func (c *connection) await(ctx context.Context, ch chan *flarefsv1.Reply) (*flarefsv1.Reply, error) {
 	select {
 	case reply := <-ch:
 		return reply, nil
