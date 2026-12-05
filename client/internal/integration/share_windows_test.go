@@ -159,23 +159,31 @@ func probe(path string) string {
 // it through makeFiles.
 const syncFile = `sync\file`
 
-// catchUp makes side a take in every change already made through side b,
-// so that a probe through a after a change through b compares the state
-// both Sessions have, not how quickly a push arrives. An open that skips
-// the server is answered from the Session's cache, which learns of other
-// Sessions' changes only from pushes (ADR 0006), and the server replies to
-// a call before pushing its changes to the other Sessions.
+// catchUp makes a round trip to the server through the mount at dir, so
+// that the steps after it compare the state both Sessions have, not how
+// quickly messages arrive (ADR 0006). It's for two cases:
 //
-// It opens syncFile through a for reading with no sharing, which the
-// client can't answer from its cache, and closes it. That's exact, with no
-// polling, because the server pushes b's change to a in the same handler
-// that replies to b, so a's open is answered after the push, on the same
-// connection; and the client applies each push before it reads the next
-// message. If a server change ever queued pushes instead, the probes after
-// catchUp would fail rather than flake. On NTFS it's an ordinary open.
-func catchUp(s sides) string {
-	pa, _ := s.paths(syncFile)
-	h, st := openFile(pa, open{access: bitRead, share: 0, disposition: windows.FILE_OPEN})
+//   - After a change through the other side, so that a probe through dir
+//     sees it. An open that skips the server is answered from the
+//     Session's cache, which learns of other Sessions' changes only from
+//     pushes, and the server replies to a call before pushing its changes
+//     to the other Sessions.
+//   - After a close through dir, so that the other side's next step
+//     reaches the server after the close's Release, which Cleanup sends
+//     without waiting for the reply.
+//
+// It opens syncFile through dir for writing, which the client can't answer
+// from its cache, sharing everything so parallel callers don't block each
+// other, and closes it. That's exact, with no polling. The server handles
+// each Session's messages in order, so the open is answered after
+// everything sent through dir before it. It pushes another Session's
+// change in the same handler that replies to that Session, so the open is
+// answered after the push, on the same connection. And the client applies
+// each push before it reads the next message. If the server ever queued
+// pushes or replies instead, the steps after catchUp would fail rather
+// than flake. On NTFS it's an ordinary open.
+func catchUp(dir string) string {
+	h, st := openFile(filepath.Join(dir, syncFile), open{access: bitWrite, share: shareAll, disposition: windows.FILE_OPEN})
 	if st == 0 {
 		_ = windows.CloseHandle(h)
 	}
@@ -317,6 +325,7 @@ func TestShareModesMatchNTFS(t *testing.T) {
 	for w := range workers {
 		files = append(files, fmt.Sprintf(`open\file-%d.bin`, w))
 	}
+	files = append(files, syncFile)
 	makeFiles(t, ntfs, files)
 	makeFiles(t, vol, files)
 
@@ -325,9 +334,8 @@ func TestShareModesMatchNTFS(t *testing.T) {
 		var wg sync.WaitGroup
 		for w := range workers {
 			wg.Go(func() {
-				pa, pb := s.paths(files[w])
 				for i := w; i < len(pairs); i += workers {
-					results[i] = openPair(pa, pb, pairs[i][0], pairs[i][1])
+					results[i] = openPair(s, files[w], pairs[i][0], pairs[i][1])
 				}
 			})
 		}
@@ -354,19 +362,26 @@ func TestShareModesMatchNTFS(t *testing.T) {
 	noConflictedCopies(t, vol, "open")
 }
 
-// openPair makes first on pa and then second on pb, closes both, and
-// returns how they went.
-func openPair(pa, pb string, first, second open) string {
+// openPair makes first on name through side a and then second through
+// side b, closes both, and returns how they went. Side b catches up after
+// its close, so the next pair's first open reaches the server after the
+// Release.
+func openPair(s sides, name string, first, second open) string {
+	pa, pb := s.paths(name)
 	h1, s1 := openFile(pa, first)
 	if s1 != 0 {
 		return "first " + status(s1)
 	}
 	defer func() { _ = windows.CloseHandle(h1) }()
 	h2, s2 := openFile(pb, second)
+	result := "second " + status(s2)
 	if s2 == 0 {
 		_ = windows.CloseHandle(h2)
+		if c := catchUp(s.b); c != "ok" {
+			result += ", catch up " + c
+		}
 	}
-	return "second " + status(s2)
+	return result
 }
 
 // noConflictedCopies checks that the folder holds no conflicted or
@@ -467,7 +482,8 @@ func renameFolder(s sides, i int, first open) string {
 // deletePending holds file-i open with first, marks it delete pending from
 // the other side, and probes it from both sides while it's marked, after
 // the marking handle closes, and once the first closes too. The first side
-// catches up with the mark before its probes.
+// catches up with the mark before its probes, and the other side catches
+// up after the marking handle closes.
 func deletePending(s sides, i int, first open) string {
 	pa, pb := s.paths(fmt.Sprintf(`delete\file-%d`, i))
 	h1, s1 := openFile(pa, first)
@@ -486,11 +502,16 @@ func deletePending(s sides, i int, first open) string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "mark %s", status(markDelete(h)))
-	if c := catchUp(s); c != "ok" {
+	if c := catchUp(s.a); c != "ok" {
 		fmt.Fprintf(&b, ", catch up %s", c)
 	}
 	fmt.Fprintf(&b, ", probe a %s, probe b %s", probe(pa), probe(pb))
 	_ = windows.CloseHandle(h)
+	// The first side's close is the last release only once the server has
+	// had the mark's.
+	if c := catchUp(s.b); c != "ok" {
+		fmt.Fprintf(&b, ", catch up %s", c)
+	}
 	fmt.Fprintf(&b, ", after the mark closes: probe a %s", probe(pa))
 	_ = windows.CloseHandle(h1)
 	firstOpen = false
@@ -519,10 +540,13 @@ func TestPlainDeleteIsDeletePending(t *testing.T) {
 		if err := windows.DeleteFile(windows.StringToUTF16Ptr(pb)); err != nil {
 			result = "delete " + err.Error()
 		}
-		// The first side's close has to know the file is delete pending,
-		// to forget it once its close removes it.
-		if c := catchUp(s); c != "ok" {
-			result += ", catch up " + c
+		// The first side's close is the last release only once the server
+		// has had the delete's, and it has to know the file is delete
+		// pending, to forget it once its close removes it.
+		for _, dir := range []string{s.b, s.a} {
+			if c := catchUp(dir); c != "ok" {
+				result += ", catch up " + c
+			}
 		}
 		result += ", probe b " + probe(pb)
 		_ = windows.CloseHandle(h1)
