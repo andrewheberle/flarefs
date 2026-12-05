@@ -28,6 +28,35 @@ type State struct {
 	Path []string `json:"path"`
 	// Dirty is set when the content has changes not yet committed.
 	Dirty bool `json:"dirty"`
+	// Times are those held for the Commit. They aren't saved, so a copy
+	// left by a crash has none.
+	Times Times `json:"-"`
+}
+
+// Times are times set on a file while it has changes not yet committed,
+// held to go with the Commit rather than sent at once (#135). A zero time
+// isn't set.
+type Times struct {
+	Created, Written, Changed time.Time
+}
+
+// IsZero says whether no time is set.
+func (t Times) IsZero() bool {
+	return t.Created.IsZero() && t.Written.IsZero() && t.Changed.IsZero()
+}
+
+// over returns t with the times set in newer replacing its own.
+func (t Times) over(newer Times) Times {
+	if !newer.Created.IsZero() {
+		t.Created = newer.Created
+	}
+	if !newer.Written.IsZero() {
+		t.Written = newer.Written
+	}
+	if !newer.Changed.IsZero() {
+		t.Changed = newer.Changed
+	}
+	return t
 }
 
 // Dir holds a Volume's Working copies, in a folder of their own.
@@ -215,10 +244,11 @@ type Copy struct {
 	mu    sync.RWMutex
 	f     *os.File
 	state State
-	// writes counts writes and truncations, and replaced counts the times
-	// the content was replaced, so that a Commit, which doesn't hold mu
-	// while it runs, can tell what happened meanwhile.
-	writes, replaced uint64
+	// writes counts writes and truncations, replaced counts the times the
+	// content was replaced, and holds counts calls to HoldTimes, so that a
+	// Commit, which doesn't hold mu while it runs, can tell what happened
+	// meanwhile.
+	writes, replaced, holds uint64
 }
 
 // ErrSavedElsewhere, wrapped in the error a Commit's function returns, says
@@ -341,18 +371,48 @@ func (c *Copy) State() State {
 	return c.state
 }
 
+// HoldTimes holds t for the next Commit, over any times held already, if
+// the Copy is dirty, and reports whether it did. Times held win over later
+// writes: the Commit sets them, not the time it's made.
+func (c *Copy) HoldTimes(t Times) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.f == nil || !c.state.Dirty {
+		return false
+	}
+	c.state.Times = c.state.Times.over(t)
+	c.holds++
+	return true
+}
+
+// TakeTimes returns the times held and forgets them, if the Copy is clean.
+// Such times were held while a Commit ran, too late for it, and no write
+// since will bring another: the caller must send them itself.
+func (c *Copy) TakeTimes() (Times, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	t := c.state.Times
+	if c.state.Dirty || t.IsZero() {
+		return Times{}, false
+	}
+	c.state.Times = Times{}
+	return t, true
+}
+
 // Commit runs commit with a snapshot of the content, and records its
 // result. Reads and writes go on while commit runs. On success the Copy is
 // based on the Generation commit returns, and clean unless it was written
 // meanwhile. If commit's error wraps ErrSavedElsewhere, the content is
 // dropped, as Discard does, unless it was written meanwhile: then it stays
 // dirty, so its next Commit saves those writes too. If the content was
-// replaced meanwhile, as by Discard, the result isn't recorded. A clean
-// Copy commits nothing.
+// replaced meanwhile, as by Discard, the result isn't recorded. The State
+// commit gets carries the times held, which are forgotten once committed or
+// saved elsewhere, unless more were held meanwhile. A clean Copy commits
+// nothing.
 func (c *Copy) Commit(commit func(content io.ReaderAt, size int64, st State) (uint64, error)) error {
 	c.committing.Lock()
 	defer c.committing.Unlock()
-	snap, size, st, writes, replaced, err := c.snapshot()
+	snap, size, st, writes, replaced, holds, err := c.snapshot()
 	if err != nil || snap == nil {
 		return err
 	}
@@ -370,10 +430,15 @@ func (c *Copy) Commit(commit func(content io.ReaderAt, size int64, st State) (ui
 	case errors.Is(err, ErrSavedElsewhere):
 		if c.writes == writes {
 			c.discardLocked()
+		} else if c.holds == holds {
+			c.state.Times = Times{}
 		}
 		return err
 	case err != nil:
 		return err
+	}
+	if c.holds == holds {
+		c.state.Times = Times{}
 	}
 	c.state.Generation = gen
 	c.state.Dirty = c.writes != writes
@@ -384,15 +449,15 @@ func (c *Copy) Commit(commit func(content io.ReaderAt, size int64, st State) (ui
 // while writes go on, and returns it with its size, and the State and
 // counts it was taken at. It returns no file if there's nothing to commit.
 // Writes wait for the copy, but reads go on.
-func (c *Copy) snapshot() (snap *os.File, size int64, st State, writes, replaced uint64, err error) {
+func (c *Copy) snapshot() (snap *os.File, size int64, st State, writes, replaced, holds uint64, err error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	if c.f == nil || !c.state.Dirty {
-		return nil, 0, State{}, 0, 0, nil
+		return nil, 0, State{}, 0, 0, 0, nil
 	}
 	snap, err = os.CreateTemp(c.dir.root, snapshotPrefix+"*")
 	if err != nil {
-		return nil, 0, State{}, 0, 0, fmt.Errorf("creating a snapshot of Working copy %d: %w", c.id, err)
+		return nil, 0, State{}, 0, 0, 0, fmt.Errorf("creating a snapshot of Working copy %d: %w", c.id, err)
 	}
 	// Copying file to file lets Linux use copy_file_range, which is from
 	// the file's offset. Every other read and write gives its own offset,
@@ -403,9 +468,9 @@ func (c *Copy) snapshot() (snap *os.File, size int64, st State, writes, replaced
 	if err != nil {
 		_ = snap.Close()
 		_ = os.Remove(snap.Name())
-		return nil, 0, State{}, 0, 0, fmt.Errorf("taking a snapshot of Working copy %d: %w", c.id, err)
+		return nil, 0, State{}, 0, 0, 0, fmt.Errorf("taking a snapshot of Working copy %d: %w", c.id, err)
 	}
-	return snap, size, c.state, c.writes, c.replaced, nil
+	return snap, size, c.state, c.writes, c.replaced, c.holds, nil
 }
 
 // Discard drops the content, as after an overwrite: the next write fills

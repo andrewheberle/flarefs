@@ -103,9 +103,6 @@ type file struct {
 	h      vfs.Handle
 
 	mu sync.Mutex
-	// written is a time the application set, which a commit at Cleanup
-	// would otherwise replace.
-	written *time.Time
 	// unsaved is set when the commit at Cleanup failed, so Close tries
 	// again.
 	unsaved bool
@@ -274,17 +271,9 @@ func (f *FS) Cleanup(fc uintptr, name string, flags uint32) {
 	err = fl.h.Cleanup(ctx, del)
 	fl.mu.Lock()
 	fl.unsaved = err != nil && !del
-	written := fl.written
 	fl.mu.Unlock()
 	if err != nil {
 		f.log.WarnContext(ctx, "closing a file", slog.String("file", name), slog.Bool("delete", del), slog.Any("err", err))
-		return
-	}
-	if written != nil && !del {
-		// The commit set the time to now; the application's stands.
-		if _, err := f.fsys.SetInfo(ctx, fl.id, vfs.Info{Written: written}); err != nil {
-			f.log.WarnContext(ctx, "setting a file's last write time again after saving it", slog.String("file", name), slog.Any("err", err))
-		}
 	}
 }
 
@@ -426,21 +415,26 @@ func (f *FS) SetBasicInfo(fc uintptr, attributes *uint32, created, written, chan
 	}
 	tracing.SetID(span, fl.id)
 	var info vfs.Info
+	var set []string // for the trace: what the application set
 	if attributes != nil {
 		a := *attributes &^ (attributeDirectory | attributeNormal)
 		info.Attributes = &a
+		set = append(set, "attributes")
 	}
 	if t, ok := timeOf(created); ok {
 		info.Created = &t
+		set = append(set, "created")
 	}
 	if t, ok := timeOf(written); ok {
 		info.Written = &t
-		fl.mu.Lock()
-		fl.written = &t
-		fl.mu.Unlock()
+		set = append(set, "written")
 	}
 	if t, ok := timeOf(changed); ok {
 		info.Changed = &t
+		set = append(set, "changed")
+	}
+	if span.IsRecording() {
+		span.SetAttributes(attribute.StringSlice("flarefs.set", set))
 	}
 	if info != (vfs.Info{}) {
 		if _, err := f.fsys.SetInfo(ctx, fl.id, info); err != nil {

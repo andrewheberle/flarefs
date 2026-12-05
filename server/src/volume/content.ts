@@ -73,9 +73,12 @@ export interface CommitRequest {
   readonly baseGeneration: number;
   readonly size: number;
   readonly extents: readonly Extent[];
+  /** Set to `now` unless given. */
   readonly writtenNs?: bigint;
   /** Set to `now` unless given. */
   readonly changedNs?: bigint;
+  /** Unchanged unless given. */
+  readonly createdNs?: bigint;
 }
 
 /**
@@ -138,11 +141,12 @@ export function commit(sql: SqlStorage, request: CommitRequest, now: bigint): En
   writeExtents(sql, entry.id, generation, extents);
   sql.exec(
     `UPDATE inodes SET size = ?, generation = ?, win_attrs = win_attrs | ?,
-       mtime_ns = CAST(? AS INTEGER), ctime_ns = CAST(? AS INTEGER)
+       btime_ns = CAST(? AS INTEGER), mtime_ns = CAST(? AS INTEGER), ctime_ns = CAST(? AS INTEGER)
      WHERE ino = ?`,
     request.size,
     generation,
     ARCHIVE,
+    (request.createdNs ?? entry.createdNs).toString(),
     (request.writtenNs ?? now).toString(),
     (request.changedNs ?? now).toString(),
     entry.id,

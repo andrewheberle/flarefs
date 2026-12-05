@@ -2,6 +2,7 @@ package volume
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -61,6 +62,8 @@ type server struct {
 	sendErr     error
 	holdReplies chan struct{}
 	replyErr    error
+	// sends counts the calls made by Send.
+	sends int
 }
 
 // Send makes the call at once, as the server would once it's written, and
@@ -68,6 +71,7 @@ type server struct {
 func (s *server) Send(ctx context.Context, m *flarefsv1.ClientMessage) (func(context.Context) (*flarefsv1.Reply, error), error) {
 	s.mu.Lock()
 	sendErr, hold, replyErr := s.sendErr, s.holdReplies, s.replyErr
+	s.sends++
 	s.mu.Unlock()
 	if sendErr != nil {
 		return nil, sendErr
@@ -114,6 +118,20 @@ type sfile struct {
 	// Handle does.
 	deletePending bool
 	attributes    uint32
+	// The times, in nanoseconds since the Unix epoch.
+	created, written, changed int64
+}
+
+// serverNow is the time the server stamps on a Commit or a SetInfo that
+// isn't given one, unlike the client's testTime.
+var serverNow = time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC).UnixNano()
+
+// timesOf returns the file's times.
+func (s *server) timesOf(id uint64) (created, written, changed int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f := s.files[id]
+	return f.created, f.written, f.changed
 }
 
 func newServer() *server {
@@ -160,6 +178,7 @@ func (s *server) entry(id uint64) *flarefsv1.Entry {
 	return &flarefsv1.Entry{
 		Id: id, Parent: f.parent, Name: f.name, Kind: kind, Size: uint64(len(f.content)), Generation: f.gen,
 		DeletePending: f.deletePending, Attributes: f.attributes,
+		CreatedNs: f.created, WrittenNs: f.written, ChangedNs: f.changed,
 	}
 }
 
@@ -263,6 +282,19 @@ func (s *server) Call(_ context.Context, m *flarefsv1.ClientMessage) (*flarefsv1
 			delete(s.files, id)
 		}
 		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Release{Release: &flarefsv1.ReleaseResult{}}}, nil
+	case *flarefsv1.ClientMessage_SetInfo:
+		si := c.SetInfo
+		f := s.files[si.GetId()]
+		if f == nil {
+			return nil, refusal(flarefsv1.Code_CODE_NOT_FOUND)
+		}
+		if si.Attributes != nil {
+			f.attributes = si.GetAttributes()
+		}
+		f.created = cmp.Or(si.GetCreatedNs(), f.created)
+		f.written = cmp.Or(si.GetWrittenNs(), f.written)
+		f.changed = cmp.Or(si.GetChangedNs(), serverNow)
+		return &flarefsv1.Reply{Result: &flarefsv1.Reply_SetInfo{SetInfo: s.entry(si.GetId())}}, nil
 	case *flarefsv1.ClientMessage_SetDelete:
 		sd := c.SetDelete
 		if err := s.requireDelete(sd.GetHandle(), sd.GetId()); err != nil {
@@ -323,6 +355,8 @@ func (s *server) Call(_ context.Context, m *flarefsv1.ClientMessage) (*flarefsv1
 		}
 		f.content, f.extents = content, cm.GetExtents()
 		f.gen++
+		f.written, f.changed = cmp.Or(cm.GetWrittenNs(), serverNow), cmp.Or(cm.GetChangedNs(), serverNow)
+		f.created = cmp.Or(cm.GetCreatedNs(), f.created)
 		s.commits++
 		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Commit{Commit: s.entry(cm.GetId())}}, nil
 	}

@@ -1,7 +1,9 @@
 package winfsp
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +17,7 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/fserr"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/session"
+	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
 )
 
@@ -430,8 +433,10 @@ func TestCleanupAndClose(t *testing.T) {
 	}{
 		{"saves", 0, false, nil, []string{"cleanup false", "close"}},
 		{"deletes", cleanupDelete, false, nil, []string{"cleanup true", "close"}},
-		{"keeps a last write time set", 0, true, nil, []string{"set info", "cleanup false", "set info", "close"}},
-		{"not when deleting", cleanupDelete, true, nil, []string{"set info", "cleanup true", "close"}},
+		// The file system holds a time set on a file with changes for
+		// its Commit (#135): Cleanup doesn't set it again.
+		{"sets a last write time once", 0, true, nil, []string{"set info", "cleanup false", "close"}},
+		{"or when deleting", cleanupDelete, true, nil, []string{"set info", "cleanup true", "close"}},
 		{"tries the save again at Close", 0, false, errors.New("offline"), []string{"cleanup false", "flush", "close"}},
 	}
 	for _, tt := range tests {
@@ -448,11 +453,6 @@ func TestCleanupAndClose(t *testing.T) {
 			f.Close(fc)
 			if got := fake.calls(); !slices.Equal(got, tt.want) {
 				t.Errorf("calls %q, want %q", got, tt.want)
-			}
-			if tt.setWritten && tt.flags == 0 {
-				if last := fake.infos[len(fake.infos)-1]; last.Written == nil || !last.Written.Equal(when) {
-					t.Errorf("after the save, set %+v: want the application's last write time", last)
-				}
 			}
 			if _, err := f.GetFileInfo(fc); Status(err) != fserr.StatusInvalidHandle {
 				t.Errorf("after Close, GetFileInfo = %v: want the file context gone", err)
@@ -689,5 +689,46 @@ func TestCallbacksAreObserved(t *testing.T) {
 	}
 	if obs.errs[2] == nil {
 		t.Error("Cleanup of an unknown file context observed with no error")
+	}
+}
+
+func TestSetBasicInfoTracesWhatWasSet(t *testing.T) {
+	var out bytes.Buffer
+	shutdown, err := tracing.Setup(t.Context(), tracing.Options{File: "-", Stdout: &out})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, fake := newTestFS(t)
+	fc, _ := openA(t, f, fake)
+	ro := uint32(attributeReadOnly)
+	if _, err := f.SetBasicInfo(fc, &ro, 0, filetime(when), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := shutdown(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// span is the part of the exporter's JSON this test reads.
+	type span struct {
+		Name       string
+		Attributes []map[string]any
+	}
+	raw := out.String()
+	for dec := json.NewDecoder(strings.NewReader(raw)); ; {
+		var s span
+		if err := dec.Decode(&s); err != nil {
+			t.Fatalf("no SetBasicInfo span: %v", err)
+		}
+		if s.Name != "SetBasicInfo" {
+			continue
+		}
+		for _, a := range s.Attributes {
+			if v, ok := a["flarefs.set"]; ok {
+				if got := fmt.Sprint(v); got != "[attributes written]" {
+					t.Errorf("flarefs.set = %s, want [attributes written]", got)
+				}
+				return
+			}
+		}
+		t.Fatalf("the SetBasicInfo span has no flarefs.set: %s", raw)
 	}
 }

@@ -152,7 +152,7 @@ func (f *FS) ReadDir(ctx context.Context, folder uint64) ([]vfs.Entry, error) {
 
 // overlay gives a file with uncommitted writes its Working copy's size and
 // written time, which the kernel would otherwise see shrink back to the
-// server's until the Commit.
+// server's until the Commit, and the times held for the Commit.
 func (f *FS) overlay(e vfs.Entry) vfs.Entry {
 	if e.Folder {
 		return e
@@ -162,12 +162,22 @@ func (f *FS) overlay(e vfs.Entry) vfs.Entry {
 		return e
 	}
 	defer f.work.Release(c)
-	if !c.State().Dirty {
+	st := c.State()
+	if !st.Dirty {
 		return e
 	}
 	if size, written, err := c.Stat(); err == nil {
 		e.Size = uint64(size)
 		e.Written = written
+	}
+	if t := st.Times.Created; !t.IsZero() {
+		e.Created = t
+	}
+	if t := st.Times.Written; !t.IsZero() {
+		e.Written = t
+	}
+	if t := st.Times.Changed; !t.IsZero() {
+		e.Changed = t
 	}
 	return e
 }
