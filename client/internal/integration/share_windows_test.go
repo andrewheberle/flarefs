@@ -218,8 +218,23 @@ func markDelete(h windows.Handle) uint32 {
 }
 
 // sides is where a case's opens go: the first through a, the rest through
-// b. On NTFS both name the same folder.
-type sides struct{ a, b string }
+// b. On NTFS both name the same folder, and there are no mounts.
+type sides struct {
+	a, b   string
+	mounts []*mount
+}
+
+// requireConnected fails the test if a mount of s lost its connection to
+// the server during it. A reconnect changes which Handles the server
+// knows of, and can leave a file's Handle unregistered, so the comparison
+// with NTFS no longer means anything; failing says so plainly, rather than
+// with misleading mismatches.
+func requireConnected(t *testing.T, s sides) {
+	t.Helper()
+	if lost := lostConnection(s.mounts...); lost != "" {
+		t.Fatalf("%s during the test, so its comparison with NTFS is void; rerun it (the mount logs follow)", lost)
+	}
+}
 
 func (s sides) paths(name string) (string, string) {
 	return filepath.Join(s.a, name), filepath.Join(s.b, name)
@@ -231,7 +246,7 @@ func shareSetUp(t *testing.T) (ntfs, volume sides) {
 	a := startMountAt(t, env.server, "")
 	b := startMountAt(t, env.server, "")
 	dir := t.TempDir()
-	return sides{dir, dir}, sides{a.dir, b.dir}
+	return sides{a: dir, b: dir}, sides{a: a.dir, b: b.dir, mounts: []*mount{a, b}}
 }
 
 // makeFiles creates names, with folders as needed, through the first side,
@@ -325,6 +340,7 @@ func TestShareModesMatchNTFS(t *testing.T) {
 	start = time.Now()
 	volResults := run(vol)
 	t.Logf("Volume: %d pairs in %s", len(pairs), time.Since(start).Round(time.Millisecond))
+	requireConnected(t, vol)
 
 	names := make([]string, len(pairs))
 	for i, p := range pairs {
@@ -406,6 +422,7 @@ func TestRenameAndDeleteMatchNTFS(t *testing.T) {
 				ntfsResults[i] = k.run(ntfs, i, first)
 				volResults[i] = k.run(vol, i, first)
 			}
+			requireConnected(t, vol)
 			compare(t, names, ntfsResults, volResults, func(i int) bool { return firsts[i].skipsServer() })
 		})
 	}
@@ -521,7 +538,9 @@ func TestPlainDeleteIsDeletePending(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := run(tt.s); got != tt.want {
+			got := run(tt.s)
+			requireConnected(t, tt.s)
+			if got != tt.want {
 				t.Errorf("got %q, want %q", got, tt.want)
 			}
 		})

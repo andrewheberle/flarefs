@@ -228,6 +228,18 @@ func (m *mount) logText() string {
 	return string(b)
 }
 
+// lostConnection names the mounts whose logs show they lost their
+// connection to the server, or returns "" if none did.
+func lostConnection(mounts ...*mount) string {
+	var lost []string
+	for _, m := range mounts {
+		if strings.Contains(m.logText(), `msg="connection lost"`) {
+			lost = append(lost, "the mount on "+m.dir+" lost its connection")
+		}
+	}
+	return strings.Join(lost, "; ")
+}
+
 // stop unmounts, and shows the log if the test failed.
 func (m *mount) stop() {
 	select {
