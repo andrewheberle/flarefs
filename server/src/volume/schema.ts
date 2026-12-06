@@ -100,6 +100,15 @@ export const MIGRATIONS: readonly Migration[] = [
       PRIMARY KEY (ino, generation, page)
     ) WITHOUT ROWID`);
   },
+
+  // 7: Garbage collection's chunk states (ADR 0022). `state` is 0 live, 1
+  // condemned or 2 deleting, as chunks.ts's ChunkState names them.
+  // `unreferenced_since` is nanoseconds on the object's clock: when a mark
+  // first found the chunk unreferenced, or NULL while it's referenced.
+  (sql: SqlStorage): void => {
+    sql.exec("ALTER TABLE chunks ADD COLUMN state INTEGER NOT NULL DEFAULT 0 CHECK (state IN (0, 1, 2))");
+    sql.exec("ALTER TABLE chunks ADD COLUMN unreferenced_since INTEGER");
+  },
 ];
 
 /**

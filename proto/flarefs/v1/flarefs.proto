@@ -446,4 +446,13 @@ message Commit {
   // HelloResult.holds_commits says the server holds Commits. Without it, a
   // Commit naming a missing chunk is refused at once.
   bool await_chunks = 9;
+  // With await_chunks: the SHA-256 of each chunk the client is uploading
+  // alongside the Commit (ADR 0022). The server holds the Commit only for
+  // those of them it lacks, including any it's reviving from condemned. Any
+  // other chunk the Commit names that the Volume lacks, has condemned or is
+  // deleting refuses the Commit at once with CODE_MISSING_CHUNK, and the
+  // client asks about every chunk, uploads what's missing and commits again.
+  // Left empty, the server holds the Commit for every chunk it lacks, as
+  // above. Ignored without await_chunks.
+  repeated bytes uploading = 10;
 }

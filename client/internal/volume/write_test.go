@@ -67,8 +67,12 @@ type server struct {
 	// awaits lists each Commit's await_chunks, in the order they arrived,
 	// and commitArrived is closed when the first one does. A Commit marked
 	// await_chunks is held until its chunks are uploaded, for up to
-	// holdFor (default 5 s), as the real server holds it (ADR 0021).
+	// holdFor (default 5 s), as the real server holds it (ADR 0021). One
+	// that lists the chunks uploading alongside it is held only for those,
+	// and refused at once if another is missing (ADR 0022). uploading
+	// lists each Commit's list.
 	awaits        []bool
+	uploading     [][][32]byte
 	commitArrived chan struct{}
 	holdFor       time.Duration
 	// stored is closed and replaced by each upload.
@@ -94,16 +98,29 @@ const (
 )
 
 // arrive records a Commit's arrival, and holds one marked await_chunks
-// until its chunks are uploaded or holdFor passes.
+// until its chunks are uploaded or holdFor passes. If it lists the chunks
+// uploading alongside it, it's held only for those, and not at all if
+// another is missing, so the Commit is refused at once.
 func (s *server) arrive(ctx context.Context, cm *flarefsv1.Commit) {
+	listed := map[[32]byte]bool{}
+	var uploading [][32]byte
+	for _, h := range cm.GetUploading() {
+		listed[[32]byte(h)] = true
+		uploading = append(uploading, [32]byte(h))
+	}
 	s.mu.Lock()
 	s.awaits = append(s.awaits, cm.GetAwaitChunks())
+	s.uploading = append(s.uploading, uploading)
 	if len(s.awaits) == 1 {
 		close(s.commitArrived)
 	}
 	hold := cmp.Or(s.holdFor, 5*time.Second)
+	unlisted := len(listed) > 0 && slices.ContainsFunc(cm.GetExtents(), func(e *flarefsv1.Extent) bool {
+		_, ok := s.chunks[[32]byte(e.GetSha256())]
+		return !ok && !listed[[32]byte(e.GetSha256())]
+	})
 	s.mu.Unlock()
-	if !cm.GetAwaitChunks() {
+	if !cm.GetAwaitChunks() || unlisted {
 		return
 	}
 	deadline := time.After(hold)
@@ -126,6 +143,14 @@ func (s *server) arrive(ctx context.Context, cm *flarefsv1.Commit) {
 			return
 		}
 	}
+}
+
+// commitUploading returns the chunks each Commit listed as uploading
+// alongside it, in the order they arrived.
+func (s *server) commitUploading() [][][32]byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.uploading)
 }
 
 // commitAwaits returns each Commit's await_chunks, in the order they
@@ -1006,6 +1031,116 @@ func TestCommitGoesAfterItsUploads(t *testing.T) {
 			t.Errorf("Commits' await_chunks %v, want the second unmarked, as its chunk was seen", got)
 		}
 	})
+}
+
+// TestCommitAlongsideListsItsUploads checks that a Commit sent alongside
+// its uploads lists exactly the chunks it uploads (ADR 0022): every chunk
+// of a new file, and only the new ones after an edit.
+func TestCommitAlongsideListsItsUploads(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir(), holding)
+	big := randomBytes(7, 3<<20)
+	id := saveNew(t, fsys, "big.bin", big)
+	s.mu.Lock()
+	first := map[[32]byte]bool{}
+	for _, e := range s.files[id].extents {
+		first[[32]byte(e.GetSha256())] = true
+	}
+	s.mu.Unlock()
+
+	h, err := fsys.OpenWrite(t.Context(), id, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, h, "an edit", 2<<20)
+	if err := h.Flush(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	_ = h.Close()
+	s.mu.Lock()
+	edited := map[[32]byte]bool{}
+	for _, e := range s.files[id].extents {
+		if h := [32]byte(e.GetSha256()); !first[h] {
+			edited[h] = true
+		}
+	}
+	s.mu.Unlock()
+
+	got := s.commitUploading()
+	if len(got) != 2 {
+		t.Fatalf("%d Commits, want 2", len(got))
+	}
+	for i, want := range []map[[32]byte]bool{first, edited} {
+		listed := map[[32]byte]bool{}
+		for _, h := range got[i] {
+			listed[h] = true
+		}
+		if len(got[i]) != len(want) || !maps.Equal(listed, want) {
+			t.Errorf("Commit %d listed %d chunks uploading, want the %d it uploaded", i+1, len(got[i]), len(want))
+		}
+	}
+}
+
+// TestSeenChunkGoneFromTheVolumeRecoversAtOnce checks that a save whose
+// chunk the chunk cache says the Volume has, but which the Volume lacks,
+// such as after garbage collection condemned it, is refused at once
+// rather than held, and recovers by uploading it (ADR 0022).
+func TestSeenChunkGoneFromTheVolumeRecoversAtOnce(t *testing.T) {
+	s := newServer()
+	// Long enough that a held Commit would fail the time check below.
+	s.holdFor = 30 * time.Second
+	fsys := newWriteFS(t, s, t.TempDir(), holding)
+	big := randomBytes(8, 3<<20)
+	id := saveNew(t, fsys, "big.bin", big)
+	s.mu.Lock()
+	gone := [32]byte(s.files[id].extents[0].GetSha256())
+	delete(s.chunks, gone)
+	s.mu.Unlock()
+	before := len(s.callKinds())
+
+	// An edit at the end makes a new chunk to upload alongside the Commit,
+	// and leaves the first chunk, which the chunk cache has, as it was.
+	start := time.Now()
+	h, err := fsys.OpenWrite(t.Context(), id, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, h, "an edit", int64(len(big)))
+	if err := h.Flush(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	_ = h.Close()
+	if took := time.Since(start); took > s.holdFor/2 {
+		t.Errorf("the save took %v, as if the Commit were held for the chunk the Volume lacked", took)
+	}
+	if got, _ := s.content(id); got != string(big)+"an edit" {
+		t.Errorf("the server has %d bytes, want %d", len(got), len(big)+len("an edit"))
+	}
+	kinds := s.callKinds()[before:]
+	if n := countOf(kinds, "commit"); n != 2 {
+		t.Errorf("calls %v, want two Commits", kinds)
+	}
+	uploading := s.commitUploading()
+	if last := uploading[len(uploading)-1]; !slices.Contains(last, gone) {
+		t.Errorf("the second Commit listed %d chunks uploading, without the one the Volume lacked", len(last))
+	}
+
+	// The chunk cache is right again: saving the same content asks about
+	// and uploads nothing.
+	asked := len(s.missingAsks())
+	_, uploaded, _ := s.counts()
+	h, err = fsys.OpenWrite(t.Context(), id, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, h, "an edit", int64(len(big)))
+	if err := h.Flush(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	_ = h.Close()
+	if _, uploads, _ := s.counts(); len(s.missingAsks()) != asked || uploads != uploaded {
+		t.Error("saving seen content again asked about or uploaded chunks")
+	}
 }
 
 // TestCommitAlongsideBelievesItsReply checks that a Commit sent alongside

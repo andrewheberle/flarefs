@@ -2665,7 +2665,16 @@ type Commit struct {
 	// The reply can follow replies to calls sent after it. Set only when
 	// HelloResult.holds_commits says the server holds Commits. Without it, a
 	// Commit naming a missing chunk is refused at once.
-	AwaitChunks   bool `protobuf:"varint,9,opt,name=await_chunks,json=awaitChunks,proto3" json:"await_chunks,omitempty"`
+	AwaitChunks bool `protobuf:"varint,9,opt,name=await_chunks,json=awaitChunks,proto3" json:"await_chunks,omitempty"`
+	// With await_chunks: the SHA-256 of each chunk the client is uploading
+	// alongside the Commit (ADR 0022). The server holds the Commit only for
+	// those of them it lacks, including any it's reviving from condemned. Any
+	// other chunk the Commit names that the Volume lacks, has condemned or is
+	// deleting refuses the Commit at once with CODE_MISSING_CHUNK, and the
+	// client asks about every chunk, uploads what's missing and commits again.
+	// Left empty, the server holds the Commit for every chunk it lacks, as
+	// above. Ignored without await_chunks.
+	Uploading     [][]byte `protobuf:"bytes,10,rep,name=uploading,proto3" json:"uploading,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2761,6 +2770,13 @@ func (x *Commit) GetAwaitChunks() bool {
 		return x.AwaitChunks
 	}
 	return false
+}
+
+func (x *Commit) GetUploading() [][]byte {
+	if x != nil {
+		return x.Uploading
+	}
+	return nil
 }
 
 var File_flarefs_v1_flarefs_proto protoreflect.FileDescriptor
@@ -2930,7 +2946,7 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\rMissingChunks\x12\x16\n" +
 	"\x06hashes\x18\x01 \x03(\fR\x06hashes\"/\n" +
 	"\x13MissingChunksResult\x12\x18\n" +
-	"\amissing\x18\x01 \x03(\fR\amissing\"\xd7\x02\n" +
+	"\amissing\x18\x01 \x03(\fR\amissing\"\xf5\x02\n" +
 	"\x06Commit\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x16\n" +
 	"\x06handle\x18\x02 \x01(\x04R\x06handle\x12'\n" +
@@ -2943,7 +2959,9 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"changed_ns\x18\a \x01(\x03H\x01R\tchangedNs\x88\x01\x01\x12\"\n" +
 	"\n" +
 	"created_ns\x18\b \x01(\x03H\x02R\tcreatedNs\x88\x01\x01\x12!\n" +
-	"\fawait_chunks\x18\t \x01(\bR\vawaitChunksB\r\n" +
+	"\fawait_chunks\x18\t \x01(\bR\vawaitChunks\x12\x1c\n" +
+	"\tuploading\x18\n" +
+	" \x03(\fR\tuploadingB\r\n" +
 	"\v_written_nsB\r\n" +
 	"\v_changed_nsB\r\n" +
 	"\v_created_ns*\xc5\x01\n" +

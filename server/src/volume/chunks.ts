@@ -1,7 +1,31 @@
 /**
  * The chunks a Volume knows: those in R2 (ADR 0013). A row is added only once
- * R2 has the chunk's object, so a Commit can trust any hash with a row.
+ * R2 has the chunk's object, so a Commit can trust any hash with a live row.
+ * Garbage collection condemns a row, then deletes it (ADR 0022): both count
+ * as missing for a new reference.
  */
+
+/**
+ * A chunk row's state in garbage collection (ADR 0022), as `chunks.state`
+ * stores it.
+ */
+export const ChunkState = {
+  /** In R2, and usable by any Commit. */
+  LIVE: 0,
+  /** Unreferenced and still in R2, but missing for a new reference until uploaded again. */
+  CONDEMNED: 1,
+  /** On its way out of R2; the row goes once the delete succeeds. */
+  DELETING: 2,
+} as const;
+
+/** One of the {@link ChunkState} values. */
+export type ChunkState = (typeof ChunkState)[keyof typeof ChunkState];
+
+/**
+ * What {@link storeChunk} did: created the chunk's object in R2, found it
+ * there, or found the chunk deleting and recorded nothing.
+ */
+export type Stored = "created" | "existed" | "deleting";
 
 /**
  * The largest chunk a Commit's extents may name (design review §3.2.6).
@@ -32,23 +56,48 @@ export function chunkKey(volume: string, hash: string): string {
 /**
  * Records that R2 has the chunk `hash` (lowercase hex), `length` bytes long.
  * A chunk already recorded keeps its row, and with it when it was first seen.
+ * A condemned chunk is made live again, with `unreferenced_since` cleared,
+ * since R2 still has it (ADR 0022). A chunk that's deleting is left alone:
+ * its object may already have gone.
  *
+ * @returns `false` if the chunk is deleting, so nothing was recorded.
  * @throws Error if `hash` isn't a chunk's name or `length` is out of range:
  * the Worker checks both, so either is a bug.
  */
-export function recordChunk(sql: SqlStorage, hash: string, length: number, now: bigint): void {
+export function recordChunk(sql: SqlStorage, hash: string, length: number, now: bigint): boolean {
   if (!isChunkHash(hash)) {
     throw new Error(`not a chunk hash: ${JSON.stringify(hash)}`);
   }
   if (!Number.isInteger(length) || length < 1 || length > MAX_CHUNK_LENGTH) {
     throw new Error(`chunk length out of range: ${String(length)}`);
   }
+  const key = hexToBytes(hash).buffer;
+  if (chunkState(sql, key) === ChunkState.DELETING) {
+    return false;
+  }
   sql.exec(
-    "INSERT OR IGNORE INTO chunks (hash, len, first_seen) VALUES (?, ?, CAST(? AS INTEGER))",
-    hexToBytes(hash).buffer,
+    `INSERT INTO chunks (hash, len, first_seen) VALUES (?, ?, CAST(? AS INTEGER))
+     ON CONFLICT (hash) DO UPDATE SET state = ?, unreferenced_since = NULL WHERE state = ?`,
+    key,
     length,
     now.toString(),
+    ChunkState.LIVE,
+    ChunkState.CONDEMNED,
   );
+  return true;
+}
+
+/** The state of the chunk whose SHA-256 is `key`, or `null` if it has no row. */
+function chunkState(sql: SqlStorage, key: ArrayBuffer): ChunkState | null {
+  const row = sql.exec("SELECT state FROM chunks WHERE hash = ?", key).toArray()[0];
+  if (row === undefined) {
+    return null;
+  }
+  const { state } = row;
+  if (state !== ChunkState.LIVE && state !== ChunkState.CONDEMNED && state !== ChunkState.DELETING) {
+    throw new Error(`malformed chunks row: ${JSON.stringify(row)}`);
+  }
+  return state;
 }
 
 /** Decodes lowercase hex, which {@link isChunkHash} has already checked. */
@@ -62,11 +111,12 @@ function hexToBytes(hex: string): Uint8Array<ArrayBuffer> {
 
 /**
  * The length of the chunk whose SHA-256 is `sha256` (32 bytes), or `null`
- * if the Volume doesn't have it.
+ * if the Volume doesn't have it live: it has no row, or is condemned or
+ * deleting, which count as missing for a new reference (ADR 0022).
  */
 export function chunkLength(sql: SqlStorage, sha256: Uint8Array): number | null {
   const row = sql
-    .exec("SELECT len FROM chunks WHERE hash = ?", sha256.slice().buffer)
+    .exec("SELECT len FROM chunks WHERE hash = ? AND state = ?", sha256.slice().buffer, ChunkState.LIVE)
     .toArray()[0];
   if (row === undefined) {
     return null;
@@ -80,9 +130,12 @@ export function chunkLength(sql: SqlStorage, sha256: Uint8Array): number | null 
 /**
  * Puts the chunk `hash` of `volume` to R2 unless R2 already has it, then
  * records it with the length R2 holds (ADR 0013). The Volume's object calls
- * this, so the put and the row happen in one place (ADR 0020).
+ * this, so the put and the row happen in one place (ADR 0020). The row is
+ * checked only once the awaits on R2 return, as garbage collection may have
+ * moved it on meanwhile: a condemned chunk is made live, and a deleting one
+ * gets no row, so the client retries (ADR 0022).
  *
- * @returns whether this call created the chunk's object in R2.
+ * @returns what this call did: see {@link Stored}.
  * @throws Error if `hash` isn't a chunk's name or `body` is empty or over
  * {@link MAX_UPLOAD_LENGTH}: the Worker checks all three, so any is a bug. Also
  * if R2 fails, in which case no row is added.
@@ -94,7 +147,7 @@ export async function storeChunk(
   hash: string,
   body: ArrayBuffer,
   now: () => bigint,
-): Promise<boolean> {
+): Promise<Stored> {
   if (!isChunkHash(hash)) {
     throw new Error(`not a chunk hash: ${JSON.stringify(hash)}`);
   }
@@ -113,6 +166,8 @@ export async function storeChunk(
   if (stored === null) {
     throw new Error(`R2 refused to create ${key}, but has no object there`);
   }
-  recordChunk(sql, hash, stored.size, now());
-  return created !== null;
+  if (!recordChunk(sql, hash, stored.size, now())) {
+    return "deleting";
+  }
+  return created === null ? "existed" : "created";
 }
