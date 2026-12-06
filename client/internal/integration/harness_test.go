@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -240,6 +241,10 @@ func mountOn(t *testing.T, addr, cache, dir, point string, extra, flags []string
 			t.Fatalf("not mounted after 20 s:\n%s", m.logText())
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+	// The mounted line names the build, so a log shows which one ran.
+	if !regexp.MustCompile(`msg=mounted .*version=`).MatchString(m.logText()) {
+		t.Fatalf("the mounted line has no version:\n%s", m.logText())
 	}
 	return m
 }

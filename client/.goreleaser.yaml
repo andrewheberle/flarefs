@@ -1,0 +1,97 @@
+# GoReleaser builds the client for a release (.github/workflows/release.yml)
+# and as a snapshot in CI (client.yml), from this folder. GORELEASER_VERSION
+# in both workflows pins the same version.
+version: 2
+
+project_name: flarefs
+
+builds:
+  - id: flarefs
+    main: ./cmd/flarefs
+    binary: flarefs
+    env:
+      # The Windows client reaches WinFsp without cgo (ADR 0005).
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    goos:
+      - linux
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    ldflags:
+      - -s -w
+      - -X github.com/andrewheberle/flarefs/client/internal/buildinfo.version={{ .Version }}
+      - -X github.com/andrewheberle/flarefs/client/internal/buildinfo.commit={{ .FullCommit }}
+      - -X github.com/andrewheberle/flarefs/client/internal/buildinfo.date={{ .CommitDate }}
+
+archives:
+  - ids:
+      - flarefs
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      # The licence is at the repo's root, above this folder.
+      - src: ../LICENSE
+        strip_parent: true
+      - README.md
+
+nfpms:
+  - ids:
+      - flarefs
+    package_name: flarefs
+    file_name_template: "{{ .ConventionalFileName }}"
+    homepage: https://github.com/andrewheberle/flarefs
+    maintainer: Andrew Heberle <15024240+andrewheberle@users.noreply.github.com>
+    vendor: Andrew Heberle
+    description: |-
+      The client for FlareFS, a multi-user distributed file system on
+      Cloudflare: mounts a Volume with FUSE.
+    license: MIT
+    section: utils
+    formats:
+      - deb
+      - rpm
+    bindir: /usr/bin
+    dependencies:
+      - fuse3
+
+checksum:
+  name_template: checksums.txt
+
+sboms:
+  - artifacts: archive
+
+# cosign signs the checksums keylessly, with the workflow's OIDC identity,
+# so a download is checked against checksums.txt and its bundle.
+signs:
+  - cmd: cosign
+    signature: "${artifact}.sigstore.json"
+    args:
+      - sign-blob
+      - "--bundle=${signature}"
+      - "${artifact}"
+      - "--yes"
+    artifacts: checksum
+    output: true
+
+# release-please writes CHANGELOG.md and the release notes, and creates the
+# draft release this adds the assets to. The release stays a draft for the
+# Release workflow's publish job, as an immutable release can't take assets
+# once it's published.
+changelog:
+  disable: true
+
+release:
+  mode: keep-existing
+  draft: true
+  use_existing_draft: true
+  replace_existing_artifacts: true
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-snapshot+{{ .ShortCommit }}"

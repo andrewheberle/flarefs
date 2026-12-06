@@ -6,7 +6,7 @@ The Go client that mounts a **Volume**: go-fuse on Linux, and WinFsp's native AP
 
 ## Build and run
 
-The `toolchain` line in `go.mod` names the Go that CI and releases use (ADR 0008); with `GOTOOLCHAIN=auto`, the default, `go` fetches it. The client is built without cgo.
+Releases carry built binaries and Linux packages (the repo's `README.md`, "Installing"); GoReleaser builds them from `.goreleaser.yaml`, and `goreleaser release --snapshot --clean --skip=sign` builds the same locally into `dist/`. The `toolchain` line in `go.mod` names the Go that CI and releases use (ADR 0008); with `GOTOOLCHAIN=auto`, the default, `go` fetches it. The client is built without cgo.
 
 ```sh
 CGO_ENABLED=0 go build -o flarefs ./cmd/flarefs
@@ -17,7 +17,7 @@ On Linux it needs FUSE (`/dev/fuse` and `fusermount3`). It runs until Ctrl-C or 
 
 On Windows it needs [WinFsp](https://winfsp.dev) installed. The mountpoint is a free drive letter, such as `X:`, and the **Volume** shows there and as `\\flarefs\<volume-id>`. It runs until Ctrl-C, which unmounts it even while files are open. A process mounts one **Volume**; run the client again for another. Each mount on a machine needs its own UNC name, so a second mount of the same **Volume** takes `--unc-name <name>` to show as `\\flarefs\<name>` instead. WinFsp caches each file's and folder's metadata, listings and security for up to a second, but not file content; a change from another machine drops what's cached as its change notification arrives, which also refreshes Explorer.
 
-The token is the server's `FLAREFS_TOKEN` (see `../server/README.md`). Give it in the `FLAREFS_TOKEN` environment variable or with `--token-file`, never as a flag's value. Other flags: `--cache-dir` (default: `flarefs` under the user cache directory), `--cache-size` (the most file content kept on disk for each **Volume**, default `10Gi`), `--log-level`, `--reconnect-timeout` (default 30 s) and, on Windows, `--unc-name`. `flarefs mount --help` lists them.
+The token is the server's `FLAREFS_TOKEN` (see `../server/README.md`). Give it in the `FLAREFS_TOKEN` environment variable or with `--token-file`, never as a flag's value. Other flags: `--cache-dir` (default: `flarefs` under the user cache directory), `--cache-size` (the most file content kept on disk for each **Volume**, default `10Gi`), `--log-level`, `--reconnect-timeout` (default 30 s) and, on Windows, `--unc-name`. `flarefs mount --help` lists them. `flarefs version` prints the build's version, commit and date, and the `mounted` log line names the version too.
 
 Tracing is off unless asked for. `--trace` exports OpenTelemetry traces over OTLP/HTTP, configured by the standard `OTEL_EXPORTER_OTLP_*` environment variables, and `--trace-file <path>` appends them to a file instead, as one JSON span a line (`-` writes them to standard output). Each file system call is a trace, with the server calls, chunk transfers and chunking it waits on as its spans; log lines made inside one carry its `trace_id`. Calls that finish within `--trace-min-duration` (default 5 ms) without touching the server are dropped, and the next trace kept counts them. Spans, and the text of errors in spans and logs, name a file only by its extension unless `--trace-names` is given, which works with tracing off too.
 

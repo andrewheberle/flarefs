@@ -16,11 +16,11 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
-	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/andrewheberle/flarefs/client/internal/buildinfo"
 	"github.com/andrewheberle/flarefs/client/internal/data"
 	"github.com/andrewheberle/flarefs/client/internal/meta"
 	"github.com/andrewheberle/flarefs/client/internal/session"
@@ -133,16 +133,13 @@ func New() *Metrics {
 // setOnce guards setVersion.
 var setOnce sync.Once
 
-// setVersion fills in the build's version from what Go recorded, unless it
-// was set at link time.
+// setVersion fills in flarefs_build_info from the build's description.
 func setVersion() {
 	setOnce.Do(func() {
-		if promversion.Version != "" {
-			return
-		}
-		if bi, ok := debug.ReadBuildInfo(); ok {
-			promversion.Version = bi.Main.Version
-		}
+		i := buildinfo.Get()
+		promversion.Version = i.Version
+		promversion.Revision = i.Commit
+		promversion.BuildDate = i.Date
 	})
 }
 

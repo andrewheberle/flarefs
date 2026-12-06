@@ -49,6 +49,26 @@ Phase 2 of the design review's plan builds a single-user prototype in three mile
 
 The server runs locally under `wrangler dev`, and is deployed by hand for now ([server/README.md](server/README.md)). ADRs 0008–0016 record the decisions made since the spikes.
 
+## Installing
+
+Releases are on [GitHub Releases](https://github.com/andrewheberle/flarefs/releases), with the client for Linux and Windows on amd64 and arm64. Every 0.x release is a pre-release: FlareFS is experimental, so keep copies of anything it holds that matters. The client needs a server to mount; `server/README.md` covers deploying one.
+
+- **Linux:** install the `.deb` or `.rpm`, which puts `flarefs` in `/usr/bin` and pulls in `fuse3`, or unpack the `.tar.gz` and install FUSE 3 yourself.
+- **Windows:** install [WinFsp](https://winfsp.dev) first, such as with `winget install WinFsp.WinFsp`, then unpack the `.zip`. `flarefs.exe` isn't Authenticode-signed yet, so SmartScreen may warn about it (#203).
+
+`flarefs version` prints the version, and `client/README.md` covers mounting. To check a download, verify the signature on `checksums.txt`, then the file against it, or verify the file's build provenance with the GitHub CLI:
+
+```sh
+cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
+  --certificate-identity "https://github.com/andrewheberle/flarefs/.github/workflows/release.yml@refs/tags/v<version>" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+sha256sum --ignore-missing -c checksums.txt
+
+gh attestation verify <file> --repo andrewheberle/flarefs
+```
+
+Each archive has an SBOM beside it, as `<archive>.sbom.json`.
+
 ## Repository layout
 
 ```
