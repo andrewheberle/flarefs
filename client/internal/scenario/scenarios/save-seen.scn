@@ -1,0 +1,22 @@
+# A document saved through one Session while another has it open to read,
+# then read again there: the change pushed to the other Session, and the
+# refresh it causes.
+sessions 2
+cache warm
+repeat 10
+warmup 1
+
+setup
+seed doc.docx 20480 ok
+@b open r doc.docx open r rwd file ok
+@b read r 0 20480 ok
+
+action save
+open w doc.docx overwrite rw rwd file ok
+write w 0 20480 ok
+close w ok
+
+action reread
+@b open h doc.docx open r rwd file ok
+@b read h 0 20480 ok
+@b close h ok

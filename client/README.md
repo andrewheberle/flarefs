@@ -44,7 +44,7 @@ Run from `client/`, as CI's `client.yml` does:
 ```sh
 gofmt -s -l .
 go vet ./... && GOOS=windows go vet ./...
-golangci-lint run --build-tags integration && GOOS=windows golangci-lint run --build-tags integration
+golangci-lint run --build-tags integration,bench && GOOS=windows golangci-lint run --build-tags integration,bench
 go test -race ./...
 CGO_ENABLED=0 go build ./... && CGO_ENABLED=0 GOOS=windows go build ./...
 ```
@@ -69,6 +69,25 @@ On Windows they also mount the **Volume** twice, on free drive letters and witho
 The deviations ADR 0006 and ADR 0007 document are allowed and logged by case: an open that only reads and shares everything, or has no data access, skips the server, so it neither refuses nor is refused by another **Session**'s open, and blocks no rename or delete there; and `DeleteFileW` leaves the file **Delete pending** where NTFS removes the name at once. Any other difference fails.
 
 Without the `integration` tag, `go test ./...` stays off the network. CI runs them on Linux and Windows, where the share checks run as a job of their own. A Linux mount and a Windows mount of one **Volume** at once is tested by hand, with [`docs/manual-tests/linux-and-windows.md`](../docs/manual-tests/linux-and-windows.md).
+
+### Scenario suite
+
+`internal/scenario` replays recorded file system calls that stand for user actions, such as creating, renaming and deleting a file, or saving a document another **Session** has open (#162). Its format and scenarios are in [`internal/scenario/scenarios`](internal/scenario/scenarios/README.md). With the `bench` tag as well, the integration harness runs each scenario against mounts through the proxy, one per **Session**, and reports for each action:
+- its server calls by kind, and its chunk uploads and downloads, from each mount's metrics;
+- its median and p90 time.
+
+```sh
+go test -tags integration,bench -count=1 -v -run TestScenarios ./internal/integration/
+```
+
+Each scenario's counts are checked against the budget committed beside it. On Linux a difference either way fails, so a change that adds or removes server calls updates the budget in the same PR, and the diff shows it. On Windows differences are reported, until the counts are shown stable there. Times are reported, never checked.
+
+- `FLAREFS_BENCH_UPDATE=1` writes the budgets for the platform from the run, instead of checking them.
+- `FLAREFS_BENCH_REPEAT` changes how many times each scenario runs.
+- `FLAREFS_BENCH_RESULTS` names a file to write the results to as JSON. CI keeps it as an artifact.
+- `-run TestScenarios/NAME` runs one scenario.
+
+`go test ./internal/scenario/` also runs every scenario against a plain folder, so a scenario that records the wrong status fails there, on ext4 and NTFS.
 
 ## Generated code
 

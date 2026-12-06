@@ -20,10 +20,11 @@ A change is complete when the checks for every area it touches pass:
 - `client/`, run from `client/`:
   - `gofmt -s -l .` prints nothing
   - `go vet ./...` and `GOOS=windows go vet ./...`
-  - `golangci-lint run --build-tags integration` and `GOOS=windows golangci-lint run --build-tags integration`
+  - `golangci-lint run --build-tags integration,bench` and `GOOS=windows golangci-lint run --build-tags integration,bench`
   - `go test -race ./...`
   - `go build ./...`
   - On Linux, for a change to how the client talks to the server or saves files: `go test -tags integration -count=1 ./internal/integration/`. It needs FUSE and `npm ci` in `server/`, and starts its own `wrangler dev` (`client/README.md`).
+  - The same change also runs the scenario suite: `go test -tags integration,bench -count=1 -run TestScenarios ./internal/integration/`. It fails when an action's server calls differ from its committed budget. When the difference is the change's intent, rewrite the budgets with `FLAREFS_BENCH_UPDATE=1` and commit them.
 - `server/`, run from `server/`: `npm run lint`, `npm test` and `npm run build`. Use the `package.json` scripts rather than calling the tools directly.
 - `proto/`: `npm run generate` from `server/` (it needs Go as well as Node, for the client's code), with its output committed, then the `server/` and `client/` checks (`npm run lint` runs `buf lint`). CI also refuses breaking changes against `main`'s schema.
 - A spike: the commands in its README, which its CI workflow also runs.
@@ -32,7 +33,7 @@ New behaviour needs a test. A bug fix needs a test that fails without the fix.
 
 ## Investigating performance
 
-Work a performance issue from measurements. Reproduce it on a client mounted with `--trace-file` and `--metrics-addr` (`client/README.md`): the trace shows where one slow call spends its time, and the metrics show how often and how slow across many. Measure again after the change, the same way, and put the before and after in the PR.
+Work a performance issue from measurements. Reproduce it on a client mounted with `--trace-file` and `--metrics-addr` (`client/README.md`): the trace shows where one slow call spends its time, and the metrics show how often and how slow across many. Measure again after the change, the same way, and put the before and after in the PR, with the scenario suite's counts and times from before and after.
 
 ## Go conventions (`client/`)
 

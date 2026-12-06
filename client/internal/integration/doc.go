@@ -11,5 +11,8 @@
 // free drive letters, and also mount the Volume twice, without the proxy,
 // to compare Share modes, renames and deletes across the two Sessions
 // with NTFS.
-// Without the tag, go test ./... stays off the network.
+// With the bench tag as well, TestScenarios runs the scenario suite
+// (internal/scenario) against mounts through the proxy, and checks each
+// action's server calls against its budget.
+// Without the tags, go test ./... stays off the network.
 package integration

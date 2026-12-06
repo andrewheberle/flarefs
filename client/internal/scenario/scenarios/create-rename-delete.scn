@@ -1,0 +1,23 @@
+# Creating a 4 KiB file, renaming it, and deleting it, each through a
+# Handle, as a program saving a file of its own does.
+cache warm
+repeat 10
+warmup 1
+
+action create
+open h new.txt create rw - file ok
+write h 0 4096 ok
+close h ok
+
+action rename
+open h new.txt open d rwd file ok
+rename h renamed.txt keep ok
+close h ok
+
+action delete
+open h renamed.txt open d rwd file ok
+delete h on ok
+close h ok
+
+action gone
+stat renamed.txt notfound

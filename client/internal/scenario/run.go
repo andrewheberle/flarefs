@@ -1,0 +1,432 @@
+package scenario
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"io/fs"
+	mrand "math/rand/v2"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"time"
+)
+
+// Target is where a scenario runs: a plain folder, or a mount of a Volume
+// through one or two Sessions.
+type Target interface {
+	// Dir is the folder session works in. Every Session's folder is the
+	// same folder of the Volume.
+	Dir(session string) string
+	// Counts returns session's running totals, or nil if the target has
+	// no metrics, as a plain folder hasn't.
+	Counts(ctx context.Context, session string) (Counts, error)
+	// Restart starts every Session again with an empty cache, for a cold
+	// run, keeping their folders. A target that can't does nothing.
+	Restart(ctx context.Context) error
+}
+
+// Options adjust a Run.
+type Options struct {
+	// Repeat, if above zero, replaces the scenario's repeat count. The
+	// scenario's warmup still applies, keeping at least one run measured.
+	Repeat int
+	// Quiet is how long a target's counts must stay the same before an
+	// action counts as finished: long enough for what the client sends
+	// without waiting, such as a Release, to be answered, and for pushes
+	// to reach the other Session. Zero means DefaultQuiet.
+	Quiet time.Duration
+	// Gap is how long to wait before each action, once the counts have
+	// settled. Longer than the kernel caches names and attributes (1 s on
+	// FUSE), it makes each action start with them expired, so its counts
+	// don't depend on how quickly the step before it finished.
+	Gap time.Duration
+	// Logf, if set, is told of each run.
+	Logf func(format string, args ...any)
+}
+
+// DefaultQuiet is the Quiet a Run uses unless told otherwise: a few round
+// trips from Perth.
+const DefaultQuiet = 300 * time.Millisecond
+
+// settleWithin is how long an action's counts may keep changing before the
+// run gives up on them.
+const settleWithin = 30 * time.Second
+
+// Result is what a Run measured.
+type Result struct {
+	Scenario string         `json:"scenario"`
+	Office   string         `json:"office,omitempty"`
+	Cache    string         `json:"cache"`
+	Runs     int            `json:"runs"`
+	Actions  []ActionResult `json:"actions"`
+}
+
+// ActionResult is what one action took, over the measured runs.
+type ActionResult struct {
+	Name string `json:"name"`
+	// Counts are each Session's counts in the first measured run, or nil
+	// against a target without metrics.
+	Counts map[string]Counts `json:"counts,omitempty"`
+	// Varied names the Sessions whose counts weren't the same in every
+	// run, and PerRun then holds every measured run's counts.
+	Varied map[string]bool     `json:"varied,omitempty"`
+	PerRun []map[string]Counts `json:"per_run,omitempty"`
+	// Times are how long each measured run of the action took, without
+	// the wait for its counts to settle.
+	TimesMS  []float64 `json:"times_ms"`
+	MedianMS float64   `json:"median_ms"`
+	P90MS    float64   `json:"p90_ms"`
+}
+
+// ResultError says an operation gave a different result from the one the
+// scenario records.
+type ResultError struct {
+	Scenario, Action string
+	Run              int
+	Op               Op
+	Got              Status
+}
+
+func (e *ResultError) Error() string {
+	return fmt.Sprintf("%s, run %d, %s, %s: want %s, got %s", e.Scenario, e.Run, e.Action, e.Op, e.Op.Want, e.Got)
+}
+
+// Run runs sc against tgt. Each run works in a new folder of its own,
+// named run1, run2 and so on, inside the target's folder. It stops at the
+// first operation whose result differs from the scenario's, with a
+// *ResultError.
+func Run(ctx context.Context, sc *Scenario, tgt Target, opt Options) (*Result, error) {
+	runs := sc.Repeat
+	if opt.Repeat > 0 {
+		runs = opt.Repeat
+	}
+	warmup := min(sc.Warmup, runs-1)
+	if opt.Quiet == 0 {
+		opt.Quiet = DefaultQuiet
+	}
+	var seed [32]byte
+	_, _ = rand.Read(seed[:])
+	res := &Result{Scenario: sc.Name, Office: sc.Office, Cache: sc.Cache.String(), Runs: runs - warmup}
+	perRun := make([][]map[string]Counts, len(sc.Actions))
+	times := make([][]time.Duration, len(sc.Actions))
+	for i := range runs {
+		r := &run{
+			sc: sc, n: i + 1, dirs: map[string]string{}, handles: map[string]*handle{},
+			data: mrand.NewChaCha8(seed),
+		}
+		seed[0]++
+		name := fmt.Sprintf("run%d", i+1)
+		for _, s := range sc.Sessions {
+			r.dirs[s] = filepath.Join(tgt.Dir(s), name)
+		}
+		if err := os.Mkdir(r.dirs["a"], 0o755); err != nil {
+			return nil, fmt.Errorf("making the folder for run %d: %w", r.n, err)
+		}
+		measured := i >= warmup
+		counts, err := r.do(ctx, "setup", sc.Setup, tgt, opt)
+		if err != nil {
+			return nil, err
+		}
+		if sc.Cache == Cold {
+			if err := tgt.Restart(ctx); err != nil {
+				return nil, fmt.Errorf("restarting for run %d: %w", r.n, err)
+			}
+			if counts, err = settle(ctx, tgt, sc.Sessions, opt.Quiet); err != nil {
+				return nil, err
+			}
+		}
+		for j, a := range sc.Actions {
+			if err := sleep(ctx, opt.Gap); err != nil {
+				return nil, err
+			}
+			start := time.Now()
+			after, err := r.do(ctx, a.Name, a.Ops, tgt, opt)
+			took := time.Since(start) - r.settled
+			if err != nil {
+				return nil, err
+			}
+			if measured {
+				times[j] = append(times[j], took)
+				if after != nil {
+					d := map[string]Counts{}
+					for _, s := range sc.Sessions {
+						d[s] = after[s].Sub(counts[s])
+					}
+					perRun[j] = append(perRun[j], d)
+				}
+			}
+			counts = after
+		}
+		r.closeAll()
+		if opt.Logf != nil {
+			state := "measured"
+			if !measured {
+				state = "warmup"
+			}
+			opt.Logf("%s: run %d of %d (%s) done", sc.Name, r.n, runs, state)
+		}
+	}
+	for j, a := range sc.Actions {
+		res.Actions = append(res.Actions, summarise(a.Name, sc.Sessions, perRun[j], times[j]))
+	}
+	return res, nil
+}
+
+func summarise(name string, sessions []string, perRun []map[string]Counts, times []time.Duration) ActionResult {
+	ar := ActionResult{Name: name}
+	for _, t := range times {
+		ar.TimesMS = append(ar.TimesMS, float64(t.Microseconds())/1000)
+	}
+	ar.MedianMS, ar.P90MS = percentile(ar.TimesMS, 0.5), percentile(ar.TimesMS, 0.9)
+	if len(perRun) == 0 {
+		return ar
+	}
+	ar.Counts = map[string]Counts{}
+	for _, s := range sessions {
+		ar.Counts[s] = perRun[0][s]
+		for _, r := range perRun[1:] {
+			if !r[s].Budgeted().Equal(perRun[0][s].Budgeted()) {
+				if ar.Varied == nil {
+					ar.Varied = map[string]bool{}
+				}
+				ar.Varied[s] = true
+			}
+		}
+	}
+	if ar.Varied != nil {
+		ar.PerRun = perRun
+	}
+	return ar
+}
+
+// percentile is the nearest-rank percentile p of v.
+func percentile(v []float64, p float64) float64 {
+	if len(v) == 0 {
+		return 0
+	}
+	s := slices.Sorted(slices.Values(v))
+	i := int(float64(len(s))*p+0.999999) - 1
+	return s[max(0, min(i, len(s)-1))]
+}
+
+// run is one run of a scenario: its folders, and the Handles open in it.
+type run struct {
+	sc      *Scenario
+	n       int
+	dirs    map[string]string
+	handles map[string]*handle
+	data    *mrand.ChaCha8
+	// settled is how long the last do waited for counts to settle.
+	settled time.Duration
+}
+
+// do runs ops, then waits for the target's counts to settle and returns
+// them, or nil if the target has none.
+func (r *run) do(ctx context.Context, action string, ops []Op, tgt Target, opt Options) (map[string]Counts, error) {
+	for _, op := range ops {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if got := r.exec(op); got != op.Want {
+			return nil, &ResultError{Scenario: r.sc.Name, Action: action, Run: r.n, Op: op, Got: got}
+		}
+	}
+	start := time.Now()
+	c, err := settle(ctx, tgt, r.sc.Sessions, opt.Quiet)
+	r.settled = time.Since(start)
+	return c, err
+}
+
+// exec makes op and returns its result.
+func (r *run) exec(op Op) Status {
+	p := r.path(op.Session, op.Path)
+	switch op.Kind {
+	case OpOpen:
+		h, got := openHandle(p, op)
+		if got == OK {
+			h.path, h.deleteOnClose = p, op.DeleteOnClose
+			r.handles[op.Handle] = h
+		}
+		return got
+	case OpStat:
+		_, err := os.Lstat(p)
+		return resultOf(err)
+	case OpList:
+		_, err := os.ReadDir(p)
+		return resultOf(err)
+	case OpMkdir:
+		return resultOf(os.Mkdir(p, 0o755))
+	case OpSeed:
+		return resultOf(os.WriteFile(p, r.bytes(op.Length), 0o644))
+	case OpSeeds:
+		return r.seeds(p, int(op.Offset), op.Length)
+	}
+	h := r.handles[op.Handle]
+	switch op.Kind {
+	case OpClose:
+		delete(r.handles, op.Handle)
+		return h.close()
+	case OpRead:
+		return h.read(op.Offset, op.Length)
+	case OpWrite:
+		return h.write(op.Offset, r.bytes(op.Length))
+	case OpTruncate:
+		return h.truncate(op.Length)
+	case OpSetBasic:
+		return h.setBasic(time.Now())
+	case OpQuery:
+		return h.query()
+	case OpFlush:
+		return h.flush()
+	case OpRename:
+		return h.rename(r.path(op.Session, op.Path), op.Replace)
+	case OpDelete:
+		return h.setDelete(op.Delete)
+	}
+	return Status("unknown operation " + string(op.Kind))
+}
+
+// path is the platform path of a scenario path in session's run folder.
+func (r *run) path(session, p string) string {
+	if p == "" || p == "." {
+		return r.dirs[session]
+	}
+	return filepath.Join(r.dirs[session], filepath.FromSlash(p))
+}
+
+// bytes returns n bytes of new content, so every write uploads new chunks.
+func (r *run) bytes(n int64) []byte {
+	b := make([]byte, n)
+	_, _ = r.data.Read(b)
+	return b
+}
+
+// seeds writes n files of size bytes into dir, named f001, f002 and so
+// on, 8 at a time, and returns the first failure's status.
+func (r *run) seeds(dir string, n int, size int64) Status {
+	content := make([][]byte, n)
+	for i := range content {
+		content[i] = r.bytes(size)
+	}
+	statuses := make([]Status, n)
+	var g sync.WaitGroup
+	sem := make(chan struct{}, 8)
+	for i := range n {
+		g.Go(func() {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			statuses[i] = resultOf(os.WriteFile(filepath.Join(dir, fmt.Sprintf("f%03d", i+1)), content[i], 0o644))
+		})
+	}
+	g.Wait()
+	for _, s := range statuses {
+		if s != OK {
+			return s
+		}
+	}
+	return OK
+}
+
+// closeAll closes the Handles a run left open.
+func (r *run) closeAll() {
+	for k, h := range r.handles {
+		h.close()
+		delete(r.handles, k)
+	}
+}
+
+// settle waits until no Session's budgeted counts have changed for quiet,
+// and returns them, or nil if the target has no metrics.
+func settle(ctx context.Context, tgt Target, sessions []string, quiet time.Duration) (map[string]Counts, error) {
+	scrape := func() (map[string]Counts, error) {
+		all := map[string]Counts{}
+		for _, s := range sessions {
+			c, err := tgt.Counts(ctx, s)
+			if err != nil || c == nil {
+				return nil, err
+			}
+			all[s] = c
+		}
+		return all, nil
+	}
+	same := func(x, y map[string]Counts) bool {
+		for _, s := range sessions {
+			if !x[s].Budgeted().Equal(y[s].Budgeted()) {
+				return false
+			}
+		}
+		return true
+	}
+	last, err := scrape()
+	if last == nil || err != nil {
+		return nil, err
+	}
+	start, stable := time.Now(), time.Now()
+	for {
+		if err := sleep(ctx, 25*time.Millisecond); err != nil {
+			return nil, err
+		}
+		cur, err := scrape()
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case !same(cur, last):
+			last, stable = cur, time.Now()
+		case time.Since(stable) >= quiet:
+			return cur, nil
+		}
+		if time.Since(start) > settleWithin {
+			return nil, fmt.Errorf("the counts were still changing after %s", settleWithin)
+		}
+	}
+}
+
+// Folder is a Target that's a plain folder, with no metrics: for checking
+// that a scenario's recorded results match the local file system.
+type Folder string
+
+// Dir returns the folder, for every Session.
+func (f Folder) Dir(string) string { return string(f) }
+
+// Counts returns nil: a plain folder has no metrics.
+func (Folder) Counts(context.Context, string) (Counts, error) { return nil, nil }
+
+// Restart does nothing: a plain folder has no cache to empty.
+func (Folder) Restart(context.Context) error { return nil }
+
+// resultOf maps an error onto a Status: first by the platform's own
+// codes, as fs.ErrExist also matches a folder that isn't empty.
+func resultOf(err error) Status {
+	if err == nil {
+		return OK
+	}
+	if r := platformResult(err); r != "" {
+		return r
+	}
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return NotFound
+	case errors.Is(err, fs.ErrExist):
+		return Exists
+	}
+	return Status(fmt.Sprintf("error(%v)", err))
+}
+
+// sleep waits for d, or until ctx is done.
+func sleep(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
