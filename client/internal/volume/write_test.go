@@ -64,6 +64,76 @@ type server struct {
 	replyErr    error
 	// sends counts the calls made by Send.
 	sends int
+	// awaits lists each Commit's await_chunks, in the order they arrived,
+	// and commitArrived is closed when the first one does. A Commit marked
+	// await_chunks is held until its chunks are uploaded, for up to
+	// holdFor (default 5 s), as the real server holds it (ADR 0021).
+	awaits        []bool
+	commitArrived chan struct{}
+	holdFor       time.Duration
+	// stored is closed and replaced by each upload.
+	stored chan struct{}
+	// storeThenFail, if set, is the error of every upload, after it has
+	// stored its chunk, as when an upload's response is lost.
+	storeThenFail error
+	// loseHeld, if set, loses the reply to the next Commit marked
+	// await_chunks, as when the connection drops while the server holds
+	// it: dropped, or landed just before the drop.
+	loseHeld lostReply
+}
+
+// lostReply is how the reply to a held Commit is lost.
+type lostReply int
+
+const (
+	keptReply lostReply = iota
+	// droppedHeld: the server dropped the Commit with the connection.
+	droppedHeld
+	// landedThenLost: the Commit landed, and only its reply was lost.
+	landedThenLost
+)
+
+// arrive records a Commit's arrival, and holds one marked await_chunks
+// until its chunks are uploaded or holdFor passes.
+func (s *server) arrive(ctx context.Context, cm *flarefsv1.Commit) {
+	s.mu.Lock()
+	s.awaits = append(s.awaits, cm.GetAwaitChunks())
+	if len(s.awaits) == 1 {
+		close(s.commitArrived)
+	}
+	hold := cmp.Or(s.holdFor, 5*time.Second)
+	s.mu.Unlock()
+	if !cm.GetAwaitChunks() {
+		return
+	}
+	deadline := time.After(hold)
+	for {
+		s.mu.Lock()
+		missing := slices.ContainsFunc(cm.GetExtents(), func(e *flarefsv1.Extent) bool {
+			_, ok := s.chunks[[32]byte(e.GetSha256())]
+			return !ok
+		})
+		stored := s.stored
+		s.mu.Unlock()
+		if !missing {
+			return
+		}
+		select {
+		case <-stored:
+		case <-deadline:
+			return
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+// commitAwaits returns each Commit's await_chunks, in the order they
+// arrived.
+func (s *server) commitAwaits() []bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.awaits)
 }
 
 // Send makes the call at once, as the server would once it's written, and
@@ -141,6 +211,9 @@ func newServer() *server {
 		handles:  map[uint64]uint64{},
 		deleters: map[uint64]bool{},
 		nextID:   10,
+
+		commitArrived: make(chan struct{}),
+		stored:        make(chan struct{}),
 	}
 	s.files[2] = &sfile{parent: 1, name: "Docs", folder: true}
 	s.files[3] = &sfile{parent: 2, name: "a.txt", gen: 1}
@@ -201,7 +274,32 @@ func (s *server) find(path []string) (uint64, bool) {
 
 func refusal(c flarefsv1.Code) error { return &session.RefusalError{Code: c} }
 
-func (s *server) Call(_ context.Context, m *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+func (s *server) Call(ctx context.Context, m *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+	if cm := m.GetCommit(); cm != nil {
+		s.arrive(ctx, cm)
+		s.mu.Lock()
+		lose := s.loseHeld
+		if cm.GetAwaitChunks() {
+			s.loseHeld = keptReply
+		} else {
+			lose = keptReply
+		}
+		s.mu.Unlock()
+		switch lose {
+		case droppedHeld:
+			return nil, session.ErrConnectionLost
+		case landedThenLost:
+			if _, err := s.answer(ctx, m); err != nil {
+				return nil, err
+			}
+			return nil, session.ErrConnectionLost
+		}
+	}
+	return s.answer(ctx, m)
+}
+
+// answer makes the call m.
+func (s *server) answer(ctx context.Context, m *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
 	if o := m.GetOpen(); o != nil {
 		s.mu.Lock()
 		hook := s.onOpen
@@ -427,7 +525,9 @@ func (s *server) Upload(_ context.Context, hash [32]byte, b []byte) error {
 	}
 	s.chunks[hash] = slices.Clone(b)
 	s.uploads++
-	return nil
+	close(s.stored)
+	s.stored = make(chan struct{})
+	return s.storeThenFail
 }
 
 func (s *server) content(id uint64) (string, uint64) {
@@ -827,6 +927,197 @@ func TestMissingChunkIsUploadedAndRetried(t *testing.T) {
 			}
 			if !slices.Contains(kinds, "missing_chunks") {
 				t.Errorf("calls %v, want a MissingChunks after the refusal", kinds)
+			}
+		})
+	}
+}
+
+// holding has the file system send Commits alongside their uploads, as
+// for a server that holds them (ADR 0021).
+func holding(o *Options) { o.HoldsCommits = func() bool { return true } }
+
+// TestCommitGoesAlongsideItsUploads checks that, when the server holds
+// Commits, a Commit with chunks to upload is sent marked await_chunks
+// before its uploads finish: straight away for a small save, and after
+// MissingChunks for a large one.
+func TestCommitGoesAlongsideItsUploads(t *testing.T) {
+	tests := []struct {
+		name    string
+		size    int
+		wantAsk bool
+	}{
+		{"small", 100 << 10, false},
+		{"large", 3 << 20, true},
+	}
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newServer()
+			waited := make(chan bool, 1)
+			// The first upload waits for the Commit, which can only arrive
+			// first if it was sent alongside.
+			s.onUpload = func() {
+				select {
+				case <-s.commitArrived:
+					waited <- true
+				case <-time.After(5 * time.Second):
+					waited <- false
+				}
+			}
+			fsys := newWriteFS(t, s, t.TempDir(), holding)
+			content := randomBytes(uint64(i), tt.size)
+			id := saveNew(t, fsys, "new.bin", content)
+			if !<-waited {
+				t.Error("the Commit didn't arrive before the first upload finished")
+			}
+			if got := s.commitAwaits(); !slices.Equal(got, []bool{true}) {
+				t.Errorf("Commits' await_chunks %v, want one marked", got)
+			}
+			if asked := len(s.missingAsks()) > 0; asked != tt.wantAsk {
+				t.Errorf("asked MissingChunks %v, want %v", asked, tt.wantAsk)
+			}
+			if got, _ := s.content(id); got != string(content) {
+				t.Errorf("the server has %d bytes, want %d", len(got), len(content))
+			}
+		})
+	}
+}
+
+// TestCommitGoesAfterItsUploads checks that a Commit isn't marked
+// await_chunks, and goes after its uploads, when the server doesn't hold
+// Commits, or there's nothing to upload.
+func TestCommitGoesAfterItsUploads(t *testing.T) {
+	t.Run("the server doesn't hold Commits", func(t *testing.T) {
+		s := newServer()
+		fsys := newWriteFS(t, s, t.TempDir())
+		id := saveNew(t, fsys, "new.bin", []byte("new content"))
+		if got := s.commitAwaits(); !slices.Equal(got, []bool{false}) {
+			t.Errorf("Commits' await_chunks %v, want one unmarked", got)
+		}
+		if got, _ := s.content(id); got != "new content" {
+			t.Errorf("the server has %q", got)
+		}
+	})
+	t.Run("nothing to upload", func(t *testing.T) {
+		s := newServer()
+		fsys := newWriteFS(t, s, t.TempDir(), holding)
+		saveNew(t, fsys, "one.bin", []byte("same content"))
+		saveNew(t, fsys, "two.bin", []byte("same content"))
+		if got := s.commitAwaits(); !slices.Equal(got, []bool{true, false}) {
+			t.Errorf("Commits' await_chunks %v, want the second unmarked, as its chunk was seen", got)
+		}
+	})
+}
+
+// TestCommitAlongsideBelievesItsReply checks that a Commit sent alongside
+// its uploads stands on its own reply: it lands when an upload reports
+// failure after storing its chunk, and the save fails with the upload's
+// error when the chunk never arrives.
+func TestCommitAlongsideBelievesItsReply(t *testing.T) {
+	lost := errors.New("the upload's response was lost")
+	failed := errors.New("the upload failed")
+	tests := []struct {
+		name string
+		// fail sets how the uploads fail.
+		fail    func(s *server)
+		wantErr error
+	}{
+		{"an upload reports failure after storing its chunk", func(s *server) { s.storeThenFail = lost }, nil},
+		{"an upload fails", func(s *server) { s.uploadErr = failed }, failed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newServer()
+			s.holdFor = 50 * time.Millisecond
+			tt.fail(s)
+			fsys := newWriteFS(t, s, t.TempDir(), holding)
+			e, h, err := fsys.Create(t.Context(), 2, "new.bin", vfs.CreateOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = h.Close() }()
+			mustWrite(t, h, "new content", 0)
+			err = h.Flush(t.Context())
+			if !errors.Is(err, tt.wantErr) {
+				t.Errorf("Flush = %v, want %v", err, tt.wantErr)
+			}
+			if got := s.commitAwaits(); len(got) != 1 {
+				t.Errorf("%d Commits, want one", len(got))
+			}
+			want := ""
+			if tt.wantErr == nil {
+				want = "new content"
+			}
+			if got, _ := s.content(e.ID); got != want {
+				t.Errorf("the server has %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// TestCommitAlongsideOutlivesALostReply checks that a save survives the
+// connection dropping while the server holds its Commit: it commits again
+// if the server dropped the Commit and the uploads finished, and doesn't
+// if the Commit landed first, even when an upload reported failure, so
+// neither makes a Conflicted copy. If the Commit didn't land and an
+// upload failed, the save fails with the upload's error.
+func TestCommitAlongsideOutlivesALostReply(t *testing.T) {
+	lostUpload := errors.New("the upload's response was lost")
+	failed := errors.New("the upload failed")
+	tests := []struct {
+		name string
+		lose lostReply
+		// fail, if set, sets how the uploads fail.
+		fail        func(s *server)
+		wantErr     error
+		wantAwaits  []bool
+		wantCommits int
+	}{
+		{"the server dropped the Commit", droppedHeld, nil, nil, []bool{true, false}, 1},
+		{"the Commit landed before the drop", landedThenLost, nil, nil, []bool{true}, 1},
+		{"the Commit landed, and an upload reported failure after storing its chunk", landedThenLost,
+			func(s *server) { s.storeThenFail = lostUpload }, nil, []bool{true}, 1},
+		{"the server dropped the Commit, and an upload failed", droppedHeld,
+			func(s *server) { s.uploadErr = failed }, failed, []bool{true}, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newServer()
+			s.holdFor = 50 * time.Millisecond
+			s.loseHeld = tt.lose
+			if tt.fail != nil {
+				tt.fail(s)
+			}
+			fsys := newWriteFS(t, s, t.TempDir(), holding)
+			e, h, err := fsys.Create(t.Context(), 2, "new.bin", vfs.CreateOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = h.Close() }()
+			mustWrite(t, h, "new content", 0)
+			if err := h.Flush(t.Context()); !errors.Is(err, tt.wantErr) {
+				t.Fatalf("Flush = %v, want %v", err, tt.wantErr)
+			}
+			if got := s.commitAwaits(); !slices.Equal(got, tt.wantAwaits) {
+				t.Errorf("Commits' await_chunks %v, want %v", got, tt.wantAwaits)
+			}
+			s.mu.Lock()
+			commits := s.commits
+			s.mu.Unlock()
+			if commits != tt.wantCommits {
+				t.Errorf("%d Commits landed, want %d and no Conflicted copy", commits, tt.wantCommits)
+			}
+			if tt.wantErr != nil {
+				return
+			}
+			if got, _ := s.content(e.ID); got != "new content" {
+				t.Errorf("the server has %q", got)
+			}
+			got, err := fsys.GetInfo(t.Context(), e.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Size != uint64(len("new content")) {
+				t.Errorf("the file's size is %d after the save, want %d", got.Size, len("new content"))
 			}
 		})
 	}

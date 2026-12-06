@@ -139,6 +139,12 @@ func (n *Notifier) notifications(changes []vfs.Change) []Notification {
 			if path == nil && n.paths != nil {
 				path, _ = n.paths.Path(n.ctx, ch.ID)
 			}
+			if path == nil && ch.Parent != 0 {
+				// The cache can't place a file whose listing it didn't
+				// keep, as when this change arrived while the listing
+				// for its creation was in flight: find it in its folder.
+				path, _, _ = n.newPath(ch)
+			}
 			if path != nil {
 				add(path, notifyAttributes|notifySize|notifyLastWrite, actionModified)
 			}

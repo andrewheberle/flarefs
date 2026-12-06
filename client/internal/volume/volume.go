@@ -45,6 +45,11 @@ type Options struct {
 	Now func() time.Time
 	// Observer, if set, is told how long each Commit took.
 	Observer Observer
+	// HoldsCommits, if set, reports whether the server holds a Commit
+	// until its chunks are recorded, so a Commit can go alongside its
+	// uploads (ADR 0021). The Session's Hello reply says, for each
+	// connection.
+	HoldsCommits func() bool
 }
 
 // Observer is told how long each Commit took, and its error: one wrapping
@@ -80,6 +85,8 @@ type FS struct {
 	log     *slog.Logger
 	now     func() time.Time
 	obs     Observer
+	// holdsCommits is Options.HoldsCommits.
+	holdsCommits func() bool
 
 	uploaded, reused, recovered atomic.Uint64
 
@@ -116,6 +123,8 @@ func New(c Caller, opts Options) *FS {
 		now:     opts.Now,
 		obs:     opts.Observer,
 		handles: map[uint64][]*handle{},
+
+		holdsCommits: opts.HoldsCommits,
 	}
 }
 

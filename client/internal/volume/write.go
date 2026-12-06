@@ -1,6 +1,7 @@
 package volume
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
 	"github.com/andrewheberle/flarefs/client/internal/work"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // handle is an open file or folder: every open for writing, and every
@@ -367,27 +369,108 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 // times given. A chunk that went missing meanwhile is uploaded, and the
 // Commit tried again once.
 func (f *FS) commitPieces(ctx context.Context, id, handle, base uint64, times work.Times, content io.ReaderAt, size int64, pieces []work.Piece) (vfs.Entry, error) {
-	reused, err := f.uploadUnseen(ctx, id, content, pieces, false)
+	plan, err := f.planUploads(ctx, id, pieces, false)
 	if err != nil {
 		return vfs.Entry{}, err
 	}
 	// Counted once: a retry checks the same chunks again.
-	f.reused.Add(uint64(reused))
-	e, err := f.commitCall(ctx, id, handle, base, times, size, pieces)
+	f.reused.Add(uint64(plan.reused))
+	e, err := f.uploadAndCommit(ctx, id, handle, base, times, content, size, pieces, plan)
 	if code(err) == flarefsv1.Code_CODE_MISSING_CHUNK {
 		// A chunk seen in the Volume has gone from it, such as after garbage
 		// collection: ask about every chunk, and upload what's missing.
-		if _, err := f.uploadUnseen(ctx, id, content, pieces, true); err != nil {
+		if plan, err = f.planUploads(ctx, id, pieces, true); err != nil {
 			return vfs.Entry{}, err
 		}
-		e, err = f.commitCall(ctx, id, handle, base, times, size, pieces)
+		e, err = f.uploadAndCommit(ctx, id, handle, base, times, content, size, pieces, plan)
 	}
 	return e, err
 }
 
+// uploadAndCommit uploads plan's chunks and commits pieces. When there are
+// chunks to upload and the server holds Commits, the Commit goes alongside
+// the uploads, marked await_chunks, and the server holds it until they're
+// recorded (ADR 0021). Otherwise it goes after them.
+func (f *FS) uploadAndCommit(ctx context.Context, id, handle, base uint64, times work.Times, content io.ReaderAt, size int64, pieces []work.Piece, plan uploadPlan) (vfs.Entry, error) {
+	if len(plan.upload) == 0 || f.holdsCommits == nil || !f.holdsCommits() {
+		if err := f.uploadChunks(ctx, content, plan); err != nil {
+			return vfs.Entry{}, err
+		}
+		return f.commitCall(ctx, id, handle, base, times, size, pieces, false)
+	}
+	trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("flarefs.alongside", true))
+	uploaded := make(chan error, 1)
+	go func() { uploaded <- f.uploadChunks(ctx, content, plan) }()
+	e, err := f.commitCall(ctx, id, handle, base, times, size, pieces, true)
+	// Wait for both, and believe the Commit's reply over the uploads': an
+	// upload that reported failure may still have recorded its chunk, for
+	// instance when its response was lost, and the Commit can land on it.
+	upErr := <-uploaded
+	if err == nil {
+		return e, nil
+	}
+	if errors.Is(err, session.ErrConnectionLost) {
+		// The connection dropped before the Commit's reply arrived.
+		return f.afterLostReply(ctx, id, handle, base, times, size, pieces, upErr)
+	}
+	if upErr != nil && code(err) == flarefsv1.Code_CODE_MISSING_CHUNK {
+		// Refused for the chunk that failed to upload.
+		return vfs.Entry{}, upErr
+	}
+	return vfs.Entry{}, err
+}
+
+// afterLostReply finishes a Commit whose connection dropped while the
+// server held it, once its uploads have finished, upErr being their error.
+// The server drops a held Commit with its connection, but one that landed
+// just before may have lost only its reply, even if an upload reported
+// failure after storing its chunk. So if the file has moved on from base
+// to exactly this content, the Commit landed. Otherwise it returns upErr
+// if an upload failed, or commits again; after a reconnect, the old Handle
+// is refused with CODE_NO_HANDLE, and Flush commits through the Handle
+// registered in its place.
+func (f *FS) afterLostReply(ctx context.Context, id, handle, base uint64, times work.Times, size int64, pieces []work.Piece, upErr error) (vfs.Entry, error) {
+	reply, err := f.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_GetExtents{GetExtents: &flarefsv1.GetExtents{Id: id}}})
+	if err != nil {
+		return vfs.Entry{}, fmt.Errorf("checking whether the Commit of %d landed: %w", id, err)
+	}
+	r := reply.GetGetExtents()
+	if r == nil {
+		return vfs.Entry{}, errors.New("the server answered GetExtents with something else")
+	}
+	if r.GetGeneration() <= base || !holds(r, size, pieces) {
+		if upErr != nil {
+			return vfs.Entry{}, upErr
+		}
+		return f.commitCall(ctx, id, handle, base, times, size, pieces, false)
+	}
+	// It landed. The reply's entry is lost, so drop the cached one.
+	f.Apply([]*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
+	content := data.Content{Generation: r.GetGeneration(), Size: size, Extents: make([]data.Extent, len(pieces))}
+	for i, p := range pieces {
+		content.Extents[i] = data.Extent{Hash: p.Hash, Offset: p.Offset, Length: p.Length}
+	}
+	f.extents.Put(id, content)
+	return vfs.Entry{ID: id, Generation: r.GetGeneration(), Size: uint64(size)}, nil
+}
+
+// holds says whether r's content is pieces, of size bytes.
+func holds(r *flarefsv1.GetExtentsResult, size int64, pieces []work.Piece) bool {
+	if r.GetSize() != uint64(size) || len(r.GetExtents()) != len(pieces) {
+		return false
+	}
+	for i, e := range r.GetExtents() {
+		if e.GetLength() != pieces[i].Length || !bytes.Equal(e.GetSha256(), pieces[i].Hash[:]) {
+			return false
+		}
+	}
+	return true
+}
+
 // commitCall makes the Commit, and records the new content. The server
-// sets the written and change times it isn't given to now.
-func (f *FS) commitCall(ctx context.Context, id, handle, base uint64, times work.Times, size int64, pieces []work.Piece) (vfs.Entry, error) {
+// sets the written and change times it isn't given to now. With
+// awaitChunks, the server holds the Commit until its chunks are recorded.
+func (f *FS) commitCall(ctx context.Context, id, handle, base uint64, times work.Times, size int64, pieces []work.Piece, awaitChunks bool) (vfs.Entry, error) {
 	extents := make([]*flarefsv1.Extent, len(pieces))
 	for i, p := range pieces {
 		extents[i] = &flarefsv1.Extent{Sha256: p.Hash[:], Length: p.Length}
@@ -395,6 +478,7 @@ func (f *FS) commitCall(ctx context.Context, id, handle, base uint64, times work
 	reply, err := f.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Commit{Commit: &flarefsv1.Commit{
 		Id: id, Handle: handle, BaseGeneration: base, Size: uint64(size), Extents: extents,
 		CreatedNs: nsOf(times.Created), WrittenNs: nsOf(times.Written), ChangedNs: nsOf(times.Changed),
+		AwaitChunks: awaitChunks,
 	}}})
 	if err != nil {
 		return vfs.Entry{}, fmt.Errorf("committing %d: %w", id, err)
@@ -420,17 +504,24 @@ func (f *FS) commitCall(ctx context.Context, id, handle, base uint64, times work
 // chunks skipped, that's rare (#136, ADR 0013).
 const askAbove = 1 << 20
 
-// uploadUnseen uploads the chunks of pieces the Volume may lack, up to
-// data.MaxTransfers at once, and returns how many of the distinct chunks it
-// didn't need to upload. A chunk in the chunk cache, which holds this
-// Volume's chunks, or in the file's cached extents has been seen in the
-// Volume, and is skipped. Unseen chunks totalling up to askAbove are
-// uploaded straight away; above that, the Volume is asked which it lacks
-// first. With askAll, every chunk is asked about. Each chunk uploaded goes
-// into the chunk cache too, so reading it back needs no download.
-func (f *FS) uploadUnseen(ctx context.Context, id uint64, content io.ReaderAt, pieces []work.Piece, askAll bool) (reused int, err error) {
-	ctx, span := tracing.Start(ctx, "upload missing chunks")
-	defer tracing.End(span, &err)
+// uploadPlan is which of a Commit's chunks to upload, and how it decided.
+type uploadPlan struct {
+	upload []work.Piece
+	// reused is how many of the distinct chunks needn't be uploaded.
+	reused int
+	// distinct and unseen count the chunks, and those not seen in the
+	// Volume; asked says the Volume was asked which it lacks.
+	distinct, unseen int
+	asked            bool
+}
+
+// planUploads decides which chunks of pieces to upload: those the Volume
+// may lack. A chunk in the chunk cache, which holds this Volume's chunks,
+// or in the file's cached extents has been seen in the Volume, and is
+// skipped. Unseen chunks totalling up to askAbove are uploaded straight
+// away; above that, the Volume is asked which it lacks first. With askAll,
+// every chunk is asked about.
+func (f *FS) planUploads(ctx context.Context, id uint64, pieces []work.Piece, askAll bool) (uploadPlan, error) {
 	inExtents := map[[32]byte]bool{}
 	if c, ok := f.extents.Peek(id); ok && !askAll {
 		for _, e := range c.Extents {
@@ -451,24 +542,34 @@ func (f *FS) uploadUnseen(ctx context.Context, id uint64, content io.ReaderAt, p
 		unseen = append(unseen, p)
 		unseenBytes += int64(p.Length)
 	}
-	upload := unseen
-	asked := len(unseen) > 0 && (askAll || unseenBytes > askAbove)
-	if asked {
-		if upload, err = f.missingOf(ctx, unseen); err != nil {
-			return 0, err
+	plan := uploadPlan{upload: unseen, distinct: len(distinct), unseen: len(unseen)}
+	plan.asked = len(unseen) > 0 && (askAll || unseenBytes > askAbove)
+	if plan.asked {
+		var err error
+		if plan.upload, err = f.missingOf(ctx, unseen); err != nil {
+			return uploadPlan{}, err
 		}
 	}
-	reused = max(len(distinct)-len(upload), 0)
+	plan.reused = max(len(distinct)-len(plan.upload), 0)
+	return plan, nil
+}
+
+// uploadChunks uploads plan's chunks, up to data.MaxTransfers at once.
+// Each chunk uploaded goes into the chunk cache too, so reading it back
+// needs no download.
+func (f *FS) uploadChunks(ctx context.Context, content io.ReaderAt, plan uploadPlan) (err error) {
+	ctx, span := tracing.Start(ctx, "upload missing chunks")
+	defer tracing.End(span, &err)
 	if span.IsRecording() {
-		span.SetAttributes(attribute.Int("flarefs.chunks", len(distinct)), attribute.Int("flarefs.unseen", len(unseen)),
-			attribute.Bool("flarefs.asked", asked), attribute.Int("flarefs.missing", len(upload)))
+		span.SetAttributes(attribute.Int("flarefs.chunks", plan.distinct), attribute.Int("flarefs.unseen", plan.unseen),
+			attribute.Bool("flarefs.asked", plan.asked), attribute.Int("flarefs.missing", len(plan.upload)))
 	}
 
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	slots := make(chan struct{}, data.MaxTransfers)
 	var wg sync.WaitGroup
-	for _, p := range upload {
+	for _, p := range plan.upload {
 		select {
 		case slots <- struct{}{}:
 		case <-ctx.Done():
@@ -494,10 +595,7 @@ func (f *FS) uploadUnseen(ctx context.Context, id uint64, content io.ReaderAt, p
 		})
 	}
 	wg.Wait()
-	if err := context.Cause(ctx); err != nil {
-		return 0, err
-	}
-	return reused, nil
+	return context.Cause(ctx)
 }
 
 // missingOf asks which of pieces' chunks the Volume lacks, and returns
