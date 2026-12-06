@@ -56,6 +56,15 @@ func (c *connection) call(ctx context.Context, msg *flarefsv1.ClientMessage) (*f
 // send writes msg, whose id is set, and returns a function that waits for
 // its reply. Whatever is written after send returns reaches the server
 // after msg.
+//
+// Once msg is being written, the server may act on it, so ctx no longer
+// stops it. The write itself ignores ctx: coder/websocket closes the
+// connection when a write's context is cancelled, which would fail every
+// call on it. And a call that changes the Volume waits for its reply
+// whatever ctx says, so its caller learns what the server did: a file
+// system call interrupted by a signal mustn't report a create the server
+// made as failed, or the caller's retry finds the file there. Calls that
+// change nothing stop waiting when ctx is done.
 func (c *connection) send(ctx context.Context, msg *flarefsv1.ClientMessage) (func(context.Context) (*flarefsv1.Reply, error), error) {
 	b, err := proto.Marshal(msg)
 	if err != nil {
@@ -76,21 +85,29 @@ func (c *connection) send(ctx context.Context, msg *flarefsv1.ClientMessage) (fu
 		c.mu.Unlock()
 	}
 
-	if err := c.t.Write(ctx, b); err != nil {
+	if err := c.t.Write(context.WithoutCancel(ctx), b); err != nil {
 		forget()
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
 		c.fail(fmt.Errorf("writing: %w", err))
 		// A WebSocket message whose write failed never arrives whole, and
 		// the server acts only on whole messages, so the call can go on the
 		// next connection.
 		return nil, errNotSent
 	}
+	waitsOut := !canStopWaiting[CallKind(msg)]
 	return func(ctx context.Context) (*flarefsv1.Reply, error) {
 		defer forget()
+		if waitsOut {
+			ctx = context.WithoutCancel(ctx)
+		}
 		return c.await(ctx, ch)
 	}, nil
+}
+
+// canStopWaiting holds the calls whose callers can stop waiting for the
+// reply: those that change nothing on the server, and Hello, whose
+// connection is closed if it isn't answered.
+var canStopWaiting = map[string]bool{
+	"hello": true, "lookup": true, "read_dir": true, "get_extents": true, "missing_chunks": true,
 }
 
 // await waits for the reply sent to ch.
