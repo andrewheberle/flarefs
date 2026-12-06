@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 
@@ -14,15 +15,17 @@ func serve(ctx context.Context, cfg mountConfig, fsys *volume.FS, logger *slog.L
 	// Calls outlive ctx, so a save in flight at Ctrl-C finishes before the
 	// unmount.
 	m, err := winfsp.New(context.WithoutCancel(ctx), cfg.mountpoint, fsys, winfsp.Options{
-		Volume:   cfg.volume,
-		UNCName:  cfg.uncName,
-		Logger:   logger,
-		Observer: obs,
+		Volume:          cfg.volume,
+		UNCName:         cfg.uncName,
+		Logger:          logger,
+		Observer:        obs,
+		FileInfoTimeout: cfg.fileInfoTimeout,
 	})
 	if err != nil {
 		return err
 	}
-	logger.Info("mounted", slog.String("mountpoint", cfg.mountpoint), slog.String("share", `\\flarefs\`+cfg.uncName))
+	logger.Info("mounted", slog.String("mountpoint", cfg.mountpoint), slog.String("share", `\\flarefs\`+cfg.uncName),
+		slog.Duration("file_info_timeout", cmp.Or(cfg.fileInfoTimeout, winfsp.DefaultFileInfoTimeout)))
 	fsys.SetObserver(m.Observer())
 	<-ctx.Done()
 	fsys.SetObserver(nil)

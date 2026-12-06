@@ -15,7 +15,7 @@ FLAREFS_TOKEN=<token> ./flarefs mount http://127.0.0.1:8787 <volume-id> <mountpo
 
 On Linux it needs FUSE (`/dev/fuse` and `fusermount3`). It runs until Ctrl-C or `fusermount -u <mountpoint>`; Ctrl-C can't unmount while files on the **Volume** are in use.
 
-On Windows it needs [WinFsp](https://winfsp.dev) installed. The mountpoint is a free drive letter, such as `X:`, and the **Volume** shows there and as `\\flarefs\<volume-id>`. It runs until Ctrl-C, which unmounts it even while files are open. A process mounts one **Volume**; run the client again for another. Each mount on a machine needs its own UNC name, so a second mount of the same **Volume** takes `--unc-name <name>` to show as `\\flarefs\<name>` instead.
+On Windows it needs [WinFsp](https://winfsp.dev) installed. The mountpoint is a free drive letter, such as `X:`, and the **Volume** shows there and as `\\flarefs\<volume-id>`. It runs until Ctrl-C, which unmounts it even while files are open. A process mounts one **Volume**; run the client again for another. Each mount on a machine needs its own UNC name, so a second mount of the same **Volume** takes `--unc-name <name>` to show as `\\flarefs\<name>` instead. WinFsp caches each file's and folder's metadata, listings and security for up to a second, but not file content; a change from another machine drops what's cached as its change notification arrives, which also refreshes Explorer.
 
 The token is the server's `FLAREFS_TOKEN` (see `../server/README.md`). Give it in the `FLAREFS_TOKEN` environment variable or with `--token-file`, never as a flag's value. Other flags: `--cache-dir` (default: `flarefs` under the user cache directory), `--cache-size` (the most file content kept on disk for each **Volume**, default `10Gi`), `--log-level`, `--reconnect-timeout` (default 30 s) and, on Windows, `--unc-name`. `flarefs mount --help` lists them.
 
@@ -67,6 +67,8 @@ On Windows they also mount the **Volume** twice, on free drive letters and witho
 - `DeleteFileW` while the file is open elsewhere.
 
 The deviations ADR 0006 and ADR 0007 document are allowed and logged by case: an open that only reads and shares everything, or has no data access, skips the server, so it neither refuses nor is refused by another **Session**'s open, and blocks no rename or delete there; and `DeleteFileW` leaves the file **Delete pending** where NTFS removes the name at once. Any other difference fails.
+
+They also mount the **Volume** twice with WinFsp caching metadata for a minute, through `--file-info-timeout`, a hidden flag for tests. They check that the cache is on, and that a change through one mount is seen through the other as soon as its change notification arrives.
 
 Without the `integration` tag, `go test ./...` stays off the network. CI runs them on Linux and Windows, where the share checks run as a job of their own. A Linux mount and a Windows mount of one **Volume** at once is tested by hand, with [`docs/manual-tests/linux-and-windows.md`](../docs/manual-tests/linux-and-windows.md).
 

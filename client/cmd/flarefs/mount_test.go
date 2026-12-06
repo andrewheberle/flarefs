@@ -276,6 +276,18 @@ func TestNewMountConfig(t *testing.T) {
 			},
 		},
 		{
+			name:     "file info timeout",
+			args:     validArgs,
+			envToken: envToken,
+			flags:    func(f *mountFlags) { f.fileInfoTimeout = time.Minute },
+			check: func(t *testing.T, c mountConfig) {
+				t.Helper()
+				if c.fileInfoTimeout != time.Minute {
+					t.Errorf("fileInfoTimeout = %v, want the flag's", c.fileInfoTimeout)
+				}
+			},
+		},
+		{
 			name:     "UNC name with a backslash",
 			args:     validArgs,
 			envToken: envToken,
@@ -486,6 +498,47 @@ func TestRunMount(t *testing.T) {
 				t.Errorf("the token was logged: %s", stderr.String())
 			}
 		})
+	}
+}
+
+// TestRunMountFileInfoTimeout checks that the hidden --file-info-timeout
+// reaches the mount, and that --help doesn't list it.
+func TestRunMountFileInfoTimeout(t *testing.T) {
+	var stderr bytes.Buffer
+	env := fakeEnv(envToken, "", &stderr)
+	env.userCacheDir = func() (string, error) { return t.TempDir(), nil }
+	var got time.Duration
+	env.serve = func(_ context.Context, cfg mountConfig, _ *volume.FS, _ *slog.Logger, _ opObserver) error {
+		got = cfg.fileInfoTimeout
+		return errNotImplemented
+	}
+	err := run(t.Context(), []string{"mount", "https://flarefs.example.com", "home", "/mnt/flarefs", "--file-info-timeout", "1m"}, env)
+	if !errors.Is(err, errNotImplemented) {
+		t.Fatalf("err = %v, want the mount reached", err)
+	}
+	if got != time.Minute {
+		t.Errorf("the mount got a file info timeout of %v, want 1m", got)
+	}
+
+	// Cobra writes help to the process's standard output.
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout := os.Stdout
+	os.Stdout = w
+	err = run(t.Context(), []string{"mount", "--help"}, env)
+	os.Stdout = stdout
+	_ = w.Close()
+	help, _ := io.ReadAll(r)
+	if err != nil {
+		t.Fatalf("--help = %v", err)
+	}
+	if !strings.Contains(string(help), "--unc-name") {
+		t.Fatalf("the help lists no flags:\n%s", help)
+	}
+	if strings.Contains(string(help), "file-info-timeout") {
+		t.Errorf("the help lists the hidden --file-info-timeout:\n%s", help)
 	}
 }
 
