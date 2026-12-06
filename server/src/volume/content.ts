@@ -1,6 +1,7 @@
 import { ChangeKind, Code, Kind } from "../gen/flarefs/v1/flarefs_pb";
 import { MAX_CHUNK_LENGTH, chunkLength } from "./chunks";
 import { dropExtents, readExtents, writeExtents, type Extent } from "./extents";
+import { markExtents } from "./gc";
 import { requireHandle } from "./handles";
 import { Refusal } from "./refusal";
 import { WRITE } from "./share";
@@ -233,6 +234,8 @@ export function commit(sql: SqlStorage, request: CommitRequest, now: bigint): En
   const generation = entry.generation + 1;
   dropExtents(sql, entry.id);
   writeExtents(sql, entry.id, generation, extents);
+  // A garbage collection run may have passed this file's pages already.
+  markExtents(sql, extents);
   sql.exec(
     `UPDATE inodes SET size = ?, generation = ?, win_attrs = win_attrs | ?,
        btime_ns = CAST(? AS INTEGER), mtime_ns = CAST(? AS INTEGER), ctime_ns = CAST(? AS INTEGER)

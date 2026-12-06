@@ -27,6 +27,7 @@ import {
   type CommitRequest,
   type Download,
 } from "./content";
+import { LIMITS, nextRunAt, runBatch, startRun, type Batch, type Limits } from "./gc";
 import { MIGRATIONS, migrate } from "./schema";
 import { closeSession, closeSessionsExcept, isValidMachine, openSession } from "./sessions";
 import { Refusal } from "./refusal";
@@ -60,6 +61,18 @@ export const COMMIT_HOLD_MS = 60_000;
  * 128 MB. A Commit that would hold more is answered at once instead.
  */
 export const MAX_HELD_EXTENTS = MAX_EXTENTS;
+
+/** How long after a call starts a garbage collection run its first batch runs. */
+export const GC_START_MS = 1000;
+
+/**
+ * The pause between a garbage collection run's batches, in which the
+ * object answers calls.
+ */
+export const GC_BATCH_GAP_MS = 50;
+
+/** How long after a failed garbage collection batch it's tried again. */
+export const GC_RETRY_MS = 60_000;
 
 /** Headers the Worker sets on the upgrade request it forwards. Clients can't set them. */
 export const PRINCIPAL_HEADER = "X-FlareFS-Principal";
@@ -115,9 +128,21 @@ export class VolumeObject extends DurableObject<Env> {
   /** The most extents held at once: {@link MAX_HELD_EXTENTS}. Tests lower it. */
   maxHeldExtents = MAX_HELD_EXTENTS;
 
+  /** How much a garbage collection batch may do: {@link LIMITS}. Tests lower them. */
+  gcLimits: Limits = LIMITS;
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     migrate(ctx.storage, MIGRATIONS);
+    if (nextRunAt(ctx.storage.sql) === null) {
+      // A run in progress has an alarm pending, unless the object stopped
+      // between a batch and scheduling the next.
+      void ctx.blockConcurrencyWhile(async () => {
+        if ((await ctx.storage.getAlarm()) === null) {
+          await ctx.storage.setAlarm(Date.now() + GC_START_MS);
+        }
+      });
+    }
     // A Session whose WebSocket has gone without a close reaching us (a crash
     // or a deploy) would otherwise keep its row, and later its Handles.
     const live = new Set<string>();
@@ -135,6 +160,7 @@ export class VolumeObject extends DurableObject<Env> {
 
   /** Accepts a Session's WebSocket, which the Worker has already authenticated. */
   override fetch(request: Request): Response {
+    this.collect();
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return new Response("Expected a WebSocket upgrade", { status: 426 });
     }
@@ -158,6 +184,7 @@ export class VolumeObject extends DurableObject<Env> {
    * it. The object answers the Session's other calls meanwhile.
    */
   override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    this.collect();
     const since = lastSeq(this.ctx.storage.sql);
     const answer = this.answer(ws, message);
     if (answer instanceof Promise) {
@@ -178,6 +205,7 @@ export class VolumeObject extends DurableObject<Env> {
    * @returns what this call did: see {@link Stored}.
    */
   async storeChunk(volume: string, hash: string, body: ArrayBuffer): Promise<Stored> {
+    this.collect();
     const stored = await storeChunk(this.env.CHUNKS, this.ctx.storage.sql, volume, hash, body, nowNs);
     if (stored !== "deleting") {
       this.recorded(hash);
@@ -191,7 +219,54 @@ export class VolumeObject extends DurableObject<Env> {
    * {@link download}. Called over RPC by the Worker.
    */
   download(id: number): Download | null {
+    this.collect();
     return Number.isSafeInteger(id) && id > 0 ? download(this.ctx.storage.sql, id) : null;
+  }
+
+  /**
+   * Runs the next batch of the garbage collection run in progress (ADR
+   * 0022), then schedules the batch after it, or logs what the run found
+   * once it's finished, leaving no alarm pending. It catches its own errors
+   * and tries again a minute later, rather than relying on the alarm's
+   * limited retries.
+   */
+  override async alarm(): Promise<void> {
+    const { sql } = this.ctx.storage;
+    let batch: Batch;
+    try {
+      if (nextRunAt(sql) !== null) {
+        return; // No run in progress: an alarm left over from before.
+      }
+      batch = this.ctx.storage.transactionSync(() => runBatch(sql, nowNs(), this.gcLimits));
+    } catch (err) {
+      console.error({ message: "garbage collection batch", error: err instanceof Error ? err.message : String(err) });
+      await this.ctx.storage.setAlarm(Date.now() + GC_RETRY_MS);
+      return;
+    }
+    if (batch.report === undefined) {
+      await this.ctx.storage.setAlarm(Date.now() + GC_BATCH_GAP_MS);
+      return;
+    }
+    console.log({ message: "garbage collection mark", volume: this.ctx.id.name ?? this.ctx.id.toString(), ...batch.report });
+  }
+
+  /**
+   * Starts a garbage collection run if the last finished more than a day
+   * ago, with its first batch in an alarm a second away (ADR 0022). Every
+   * call checks, so a Volume nobody uses isn't collected, and a run starts
+   * only while the object is awake.
+   */
+  private collect(): void {
+    const { sql } = this.ctx.storage;
+    const due = nextRunAt(sql);
+    const now = nowNs();
+    if (due === null || now < due) {
+      return;
+    }
+    this.ctx.storage.transactionSync(() => {
+      startRun(sql, now);
+    });
+    void this.ctx.storage.setAlarm(Date.now() + GC_START_MS);
   }
 
   /** Ends the WebSocket's Session, if it had one. */
