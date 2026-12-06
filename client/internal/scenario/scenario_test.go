@@ -13,6 +13,7 @@ office 16.0 # a trailing comment
 platforms windows
 sessions 2
 cache cold
+content fixed
 repeat 5
 warmup 1
 
@@ -38,7 +39,7 @@ open h2 x open wd - deleteonclose sharing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sc.Name != "saved" || sc.Office != "16.0" || sc.Cache != Cold || sc.Repeat != 5 || sc.Warmup != 1 {
+	if sc.Name != "saved" || sc.Office != "16.0" || sc.Cache != Cold || !sc.FixedContent || sc.Repeat != 5 || sc.Warmup != 1 {
 		t.Errorf("header = %+v", sc)
 	}
 	if !reflect.DeepEqual(sc.Platforms, []string{"windows"}) || !reflect.DeepEqual(sc.Sessions, []string{"a", "b"}) {
@@ -51,7 +52,7 @@ open h2 x open wd - deleteonclose sharing
 		t.Fatalf("actions = %v", got)
 	}
 	save := sc.Actions[0].Ops
-	want := Op{Line: 15, Session: "a", Kind: OpOpen, Handle: "h", Path: "doc.docx", Disposition: OverwriteIf,
+	want := Op{Line: 16, Session: "a", Kind: OpOpen, Handle: "h", Path: "doc.docx", Disposition: OverwriteIf,
 		Access: Read | Write | WriteAttrs, Share: Read | Delete, File: true, Want: OK}
 	if save[0] != want {
 		t.Errorf("open = %+v\nwant %+v", save[0], want)
@@ -76,7 +77,7 @@ func TestParseDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sc.Name != "named" || sc.Cache != Warm || sc.Repeat != 1 || !sc.RunsOn("linux") || !sc.RunsOn("windows") ||
+	if sc.Name != "named" || sc.Cache != Warm || sc.FixedContent || sc.Repeat != 1 || !sc.RunsOn("linux") || !sc.RunsOn("windows") ||
 		!reflect.DeepEqual(sc.Sessions, []string{"a"}) {
 		t.Errorf("defaults = %+v", sc)
 	}
@@ -112,6 +113,7 @@ func TestParseRefuses(t *testing.T) {
 		{"seeds in an action", "action a\nseeds d 10 1 ok\n", "seeds belongs in setup"},
 		{"duplicate action", "action a\nstat x ok\naction a\nstat x ok\n", "second action named a"},
 		{"cold with a Handle open", "cache cold\nsetup\nopen h x openif rw - ok\naction a\nstat x ok\n", "still open after setup"},
+		{"content neither fixed nor random", "content same\naction a\nstat x ok\n", "isn't fixed or random"},
 		{"warmup leaves nothing", "repeat 2\nwarmup 2\naction a\nstat x ok\n", "leaves none"},
 		{"bad platform", "platforms darwin\naction a\nstat x ok\n", "isn't linux or windows"},
 		{"three sessions", "sessions 3\naction a\nstat x ok\n", "1 or 2"},

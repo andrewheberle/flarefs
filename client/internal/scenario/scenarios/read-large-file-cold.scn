@@ -1,0 +1,47 @@
+# Reading a 32 MiB file not yet on the machine, from start to end in 1 MiB
+# reads, as copying it or opening a large file does. Its downloads are
+# latency-bound, so this shows what readahead gains (#127). The content is
+# fixed, so the file's chunks, and so its downloads, are the same every run.
+cache cold
+content fixed
+repeat 3
+
+setup
+mkdir docs ok
+seed docs/large.bin 33554432 ok
+
+action read
+open h docs/large.bin open r rwd file ok
+read h 0 1048576 ok
+read h 1048576 1048576 ok
+read h 2097152 1048576 ok
+read h 3145728 1048576 ok
+read h 4194304 1048576 ok
+read h 5242880 1048576 ok
+read h 6291456 1048576 ok
+read h 7340032 1048576 ok
+read h 8388608 1048576 ok
+read h 9437184 1048576 ok
+read h 10485760 1048576 ok
+read h 11534336 1048576 ok
+read h 12582912 1048576 ok
+read h 13631488 1048576 ok
+read h 14680064 1048576 ok
+read h 15728640 1048576 ok
+read h 16777216 1048576 ok
+read h 17825792 1048576 ok
+read h 18874368 1048576 ok
+read h 19922944 1048576 ok
+read h 20971520 1048576 ok
+read h 22020096 1048576 ok
+read h 23068672 1048576 ok
+read h 24117248 1048576 ok
+read h 25165824 1048576 ok
+read h 26214400 1048576 ok
+read h 27262976 1048576 ok
+read h 28311552 1048576 ok
+read h 29360128 1048576 ok
+read h 30408704 1048576 ok
+read h 31457280 1048576 ok
+read h 32505856 1048576 ok
+close h ok

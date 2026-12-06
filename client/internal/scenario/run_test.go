@@ -124,6 +124,48 @@ close h ok
 	}
 }
 
+func TestRunContent(t *testing.T) {
+	tests := []struct {
+		name   string
+		header string
+		// same is whether every run, in both invocations, seeds the same
+		// content.
+		same bool
+	}{
+		{"random by default", "", false},
+		{"fixed", "content fixed\n", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sc, err := Parse(strings.NewReader(tt.header+"repeat 2\nsetup\nseed doc.bin 4096 ok\nmkdir many ok\nseeds many 2 512 ok\naction a\nstat doc.bin ok\n"), "content")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var files [][]byte
+			for range 2 {
+				tgt := newFilesTarget(t)
+				if _, err := Run(context.Background(), sc, tgt, Options{Quiet: 10 * time.Millisecond}); err != nil {
+					t.Fatal(err)
+				}
+				for _, run := range []string{"run1", "run2"} {
+					for _, name := range []string{"doc.bin", "many/f002"} {
+						b, err := os.ReadFile(filepath.Join(tgt.Dir("a"), run, filepath.FromSlash(name)))
+						if err != nil {
+							t.Fatal(err)
+						}
+						files = append(files, b)
+					}
+				}
+			}
+			for i := 2; i < len(files); i++ {
+				if got := string(files[i]) == string(files[i%2]); got != tt.same {
+					t.Errorf("file %d matches the first run's: %v, want %v", i, got, tt.same)
+				}
+			}
+		})
+	}
+}
+
 func TestRunStopsAtADifferentStatus(t *testing.T) {
 	sc, err := Parse(strings.NewReader("setup\nseed x 1 ok\naction look\nstat x notfound\n"), "wrong")
 	if err != nil {

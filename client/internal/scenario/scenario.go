@@ -19,6 +19,10 @@ type Scenario struct {
 	// Platforms are the GOOS values the scenario runs on.
 	Platforms []string
 	Cache     Cache
+	// FixedContent has seed and seeds write the same content in every run
+	// and every invocation, so chunk boundaries, and so chunk counts, don't
+	// change between runs. Otherwise each run's content is new.
+	FixedContent bool
 	// Repeat is how many times the scenario runs, and Warmup how many of
 	// the first runs aren't measured.
 	Repeat, Warmup int
@@ -208,7 +212,7 @@ type parser struct {
 
 func (p *parser) parseLine(f []string) error {
 	switch f[0] {
-	case "scenario", "office", "platforms", "cache", "repeat", "warmup", "sessions":
+	case "scenario", "office", "platforms", "cache", "content", "repeat", "warmup", "sessions":
 		if p.section != "" {
 			return fmt.Errorf("%s belongs in the header, before setup and the actions", f[0])
 		}
@@ -300,6 +304,18 @@ func (p *parser) header(f []string) error {
 				p.sc.Cache = Cold
 			default:
 				err = fmt.Errorf("cache: %q isn't cold or warm", v)
+			}
+		}
+	case "content":
+		var v string
+		if v, err = arg(); err == nil {
+			switch v {
+			case "fixed":
+				p.sc.FixedContent = true
+			case "random":
+				p.sc.FixedContent = false
+			default:
+				err = fmt.Errorf("content: %q isn't fixed or random", v)
 			}
 		}
 	case "repeat":
