@@ -1,0 +1,19 @@
+# A few small reads at scattered offsets of a 32 MiB file not yet on the
+# machine, as a database or an antivirus scanner reads. Its download budget
+# is only the chunks those reads need: readahead mustn't fetch chunks nobody
+# asked for (#127). The content is fixed, so the chunks are the same every run.
+cache cold
+content fixed
+repeat 3
+
+setup
+mkdir docs ok
+seed docs/large.bin 33554432 ok
+
+action read
+open h docs/large.bin open r rwd file ok
+read h 3158073 4096 ok
+read h 11563008 4096 ok
+read h 19923943 4096 ok
+read h 28508160 4096 ok
+close h ok
