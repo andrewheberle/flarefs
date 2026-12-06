@@ -32,6 +32,10 @@ _Avoid_: Queued upload, unsynced, dirty (a dirty **Working copy** holds changes 
 One committed state of a file's content. Each **Commit** creates the file's next **Generation**.
 _Avoid_: Revision, version number
 
+**Generation history**:
+A file's earlier **Generations** that the **Volume** keeps for a while, so that one can be restored.
+_Avoid_: Version history, versions, revisions
+
 **Conflicted copy**:
 A new file holding a **Session**'s changes when its **Commit** would replace a **Generation** that **Session** never saw, or when a reconnect couldn't register its **Handle** on the file again, so that neither person's work is lost.
 _Avoid_: Conflict file, duplicate
