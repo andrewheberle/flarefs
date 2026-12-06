@@ -1,0 +1,225 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/andrewheberle/flarefs/client/internal/scenario"
+)
+
+// metricsServer serves the same counts every time, as an idle mount does,
+// and calls onRequest, if set, on each request.
+func metricsServer(t *testing.T, onRequest func()) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if onRequest != nil {
+			onRequest()
+		}
+		_, _ = w.Write([]byte("flarefs_server_call_duration_seconds_count{call=\"open\",outcome=\"ok\"} 3\n"))
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// fast are flags that keep a run against a plain folder short.
+var fast = []string{"-repeat", "1", "-gap", "0", "-quiet", "10ms"}
+
+func bench(ctx context.Context, args ...string) (string, error) {
+	var stdout, stderr bytes.Buffer
+	err := run(ctx, append(append([]string{}, fast...), args...), &stdout, &stderr)
+	return stdout.String(), err
+}
+
+func isEmpty(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("%s holds %d entries, want none: the working folder wasn't removed", dir, len(entries))
+	}
+}
+
+func TestRunReportsAndRemovesTheFolder(t *testing.T) {
+	mount := t.TempDir()
+	results := filepath.Join(t.TempDir(), "results.json")
+	out, err := bench(t.Context(), "-a", mount, "-a-metrics", metricsServer(t, nil),
+		"-run", "^create-rename-delete$", "-folder", "work", "-results", results)
+	if err != nil {
+		t.Fatalf("run = %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "create-rename-delete (warm cache, 1 measured runs)") {
+		t.Errorf("no report:\n%s", out)
+	}
+	// A plain folder makes no server calls, so on Linux, which has a
+	// budget, every budgeted count differs, and the run still succeeds.
+	if want := "differs from the budget: create: Session a's commit: the budget is 1, the run made 0"; runtime.GOOS == "linux" && !strings.Contains(out, want) {
+		t.Errorf("no budget difference reported, want %q:\n%s", want, out)
+	}
+	isEmpty(t, mount)
+
+	b, err := os.ReadFile(results)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r scenario.Results
+	if err := json.Unmarshal(b, &r); err != nil {
+		t.Fatal(err)
+	}
+	if r.Platform != runtime.GOOS || r.Target != "a mount, with flarefs-bench" || len(r.Scenarios) != 1 || r.Scenarios[0].Scenario != "create-rename-delete" {
+		t.Errorf("results = %+v", r)
+	}
+}
+
+func TestRunSkipsWhatItCantRun(t *testing.T) {
+	mount := t.TempDir()
+	out, err := bench(t.Context(), "-a", mount, "-a-metrics", metricsServer(t, nil))
+	if err != nil {
+		t.Fatalf("run = %v\n%s", err, out)
+	}
+	sharing := "skipping sharing-violation: it runs on windows only"
+	if runtime.GOOS == "windows" {
+		sharing = "skipping sharing-violation: it needs Session b's mount (-b)"
+	}
+	for _, want := range []string{
+		"skipping list-folder: it needs a cold cache, which needs -restart",
+		"skipping lookup-missing: it needs a cold cache, which needs -restart",
+		"skipping save-seen: it needs Session b's mount (-b)",
+		sharing,
+		"create-rename-delete (warm cache",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the output lacks %q:\n%s", want, out)
+		}
+	}
+	isEmpty(t, mount)
+}
+
+func TestRunRestartsForAColdCache(t *testing.T) {
+	mount := t.TempDir()
+	log := filepath.Join(t.TempDir(), "restarts")
+	out, err := bench(t.Context(), "-a", mount, "-a-metrics", metricsServer(t, nil),
+		"-run", "^lookup-missing$", "-repeat", "2", "-restart", `echo restarted >> "`+log+`"`)
+	if err != nil {
+		t.Fatalf("run = %v\n%s", err, out)
+	}
+	b, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatalf("the restart command didn't run: %v", err)
+	}
+	if n := strings.Count(string(b), "restarted"); n != 2 {
+		t.Errorf("the restart command ran %d times, want once per run, 2", n)
+	}
+	if !strings.Contains(out, "lookup-missing (cold cache, 2 measured runs)") {
+		t.Errorf("no report:\n%s", out)
+	}
+	isEmpty(t, mount)
+}
+
+func TestRunWithTwoSessions(t *testing.T) {
+	// Against a plain folder, both Sessions are the same folder.
+	mount := t.TempDir()
+	url := metricsServer(t, nil)
+	out, err := bench(t.Context(), "-a", mount, "-a-metrics", url, "-b", mount, "-b-metrics", url, "-run", "^save-seen$")
+	if err != nil {
+		t.Fatalf("run = %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "save-seen (warm cache, 1 measured runs)") {
+		t.Errorf("no report:\n%s", out)
+	}
+	isEmpty(t, mount)
+}
+
+func TestRunRefusesAnExistingFolder(t *testing.T) {
+	mount := t.TempDir()
+	kept := filepath.Join(mount, "work", "keep.txt")
+	if err := os.Mkdir(filepath.Dir(kept), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(kept, []byte("mine"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := bench(t.Context(), "-a", mount, "-a-metrics", metricsServer(t, nil), "-folder", "work")
+	if err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Errorf("run = %v, want a refusal of the existing folder", err)
+	}
+	if b, err := os.ReadFile(kept); err != nil || string(b) != "mine" {
+		t.Errorf("the existing folder's file is %q, %v, want it untouched", b, err)
+	}
+}
+
+func TestRunRemovesTheFolderWhenInterrupted(t *testing.T) {
+	mount := t.TempDir()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var requests atomic.Int32
+	url := metricsServer(t, func() {
+		if requests.Add(1) == 5 {
+			cancel()
+		}
+	})
+	_, err := bench(ctx, "-a", mount, "-a-metrics", url, "-run", "^create-rename-delete$")
+	if err == nil || !strings.Contains(err.Error(), "1 of 1 scenarios failed") {
+		t.Errorf("run = %v, want the interrupted scenario to fail", err)
+	}
+	isEmpty(t, mount)
+}
+
+func TestRunRefuses(t *testing.T) {
+	url := metricsServer(t, nil)
+	down := httptest.NewServer(http.NotFoundHandler())
+	down.Close()
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"no mount", []string{"-a-metrics", url}, "-a and -a-metrics are required"},
+		{"no metrics", []string{"-a", "MOUNT"}, "-a and -a-metrics are required"},
+		{"b without its metrics", []string{"-a", "MOUNT", "-a-metrics", url, "-b", "MOUNT"}, "-b and -b-metrics go together"},
+		{"an absolute folder", []string{"-a", "MOUNT", "-a-metrics", url, "-folder", filepath.Join(os.TempDir(), "x")}, "isn't a path inside the mount"},
+		{"a folder outside the mount", []string{"-a", "MOUNT", "-a-metrics", url, "-folder", "../x"}, "isn't a path inside the mount"},
+		{"a bad pattern", []string{"-a", "MOUNT", "-a-metrics", url, "-run", "("}, "-run"},
+		{"a negative repeat", []string{"-a", "MOUNT", "-a-metrics", url, "-repeat", "-1"}, "below zero"},
+		{"an argument", []string{"-a", "MOUNT", "-a-metrics", url, "extra"}, "unexpected arguments: extra"},
+		{"no scenario matches", []string{"-a", "MOUNT", "-a-metrics", url, "-run", "^nothing$"}, "no scenario to run"},
+		{"metrics down", []string{"-a", "MOUNT", "-a-metrics", down.URL}, "the mount of Session a"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mount := t.TempDir()
+			args := make([]string, len(tt.args))
+			for i, a := range tt.args {
+				args[i] = strings.ReplaceAll(a, "MOUNT", mount)
+			}
+			_, err := bench(t.Context(), args...)
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("run = %v, want an error containing %q", err, tt.want)
+			}
+			isEmpty(t, mount)
+		})
+	}
+}
+
+func TestMetricsURL(t *testing.T) {
+	tests := []struct{ in, want string }{
+		{"127.0.0.1:9464", "http://127.0.0.1:9464/metrics"},
+		{"[::1]:9464", "http://[::1]:9464/metrics"},
+		{"https://example.test/m", "https://example.test/m"},
+	}
+	for _, tt := range tests {
+		if got := metricsURL(tt.in); got != tt.want {
+			t.Errorf("metricsURL(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}

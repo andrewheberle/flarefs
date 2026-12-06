@@ -89,6 +89,20 @@ Each scenario's counts are checked against the budget committed beside it. On Li
 
 `go test ./internal/scenario/` also runs every scenario against a plain folder, so a scenario that records the wrong status fails there, on ext4 and NTFS.
 
+#### Against a real mount
+
+`flarefs-bench` runs the suite against mounts that are already running, such as a mount of production, for numbers on the real network. It isn't part of the `flarefs` command line. Each mount needs `--metrics-addr`, as the counts come from its metrics:
+
+```sh
+go run ./cmd/flarefs-bench -a /mnt/flarefs -a-metrics 127.0.0.1:9464 -results results.json
+```
+
+- It works in a new folder in the root of each mount, `flarefs-bench-` and the time unless `-folder` names one. It refuses a folder that already exists, and removes it at the end, even after a failure or Ctrl-C.
+- Scenarios with two **Sessions** run only with a second mount of the same **Volume**, given by `-b` and `-b-metrics`.
+- Cold-cache scenarios run only with `-restart`, a shell command that restarts every mount with an empty cache, such as a `systemctl --user restart` of the mount's unit. It must return once the old mounts have stopped, and each mount must serve metrics at the same address again.
+- Differences from the budgets are reported, but don't fail the run, as a real **Volume** has other users and other latencies.
+- `-run` picks scenarios by a regular expression, and `-repeat` sets the number of runs. The results file has the same format as CI's.
+
 ## Generated code
 
 `internal/gen` is generated from `../proto` by `buf.gen.yaml`, with `protoc-gen-go` from the `tool` directive in `go.mod`. Regenerate it with `npm run generate` in `../server`, which generates the server's code too, and commit the result.

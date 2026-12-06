@@ -1,0 +1,236 @@
+// Command flarefs-bench runs the scenario suite (#162) against mounts of
+// a Volume that are already running, such as a mount of production, and
+// reports each action's server calls and times as the integration harness
+// does. It's a developer tool, apart from the flarefs command line.
+//
+//	flarefs-bench -a /mnt/flarefs -a-metrics 127.0.0.1:9464 -results out.json
+//
+// It works in a new folder in the root of each mount, which it refuses if
+// it already exists and removes at the end. Each mount must serve metrics
+// (flarefs mount --metrics-addr), which is where the counts come from.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/andrewheberle/flarefs/client/internal/scenario"
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	err := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	stop()
+	switch {
+	case errors.Is(err, flag.ErrHelp):
+		os.Exit(2)
+	case err != nil:
+		fmt.Fprintf(os.Stderr, "flarefs-bench: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+// config is what the command line asks for.
+type config struct {
+	// mounts and metrics are each Session's mount and the URL its metrics
+	// are served at. Session a is required; b is for scenarios that need
+	// a second Session.
+	mounts, metrics map[string]string
+	// folder is the working folder, relative to each mount's root.
+	folder  string
+	match   *regexp.Regexp
+	repeat  int
+	gap     time.Duration
+	quiet   time.Duration
+	restart string
+	results string
+	target  string
+}
+
+// defaultGap is longer than the 1 s FUSE lets the kernel cache names and
+// attributes, as in the integration harness.
+const defaultGap = 1100 * time.Millisecond
+
+func parseFlags(args []string, stderr io.Writer) (*config, error) {
+	fs := flag.NewFlagSet("flarefs-bench", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() {
+		_, _ = fmt.Fprint(stderr, `Usage: flarefs-bench -a MOUNT -a-metrics ADDR [flags]
+
+Runs the scenario suite against running mounts of a Volume, in a new folder
+in the root of each mount, and removes the folder at the end. Cold-cache
+scenarios run only with -restart, and two-Session scenarios only with -b.
+Differences from the committed budgets are reported, but don't fail the run.
+
+`)
+		fs.PrintDefaults()
+	}
+	cfg := &config{mounts: map[string]string{}, metrics: map[string]string{}}
+	var a, aMetrics, b, bMetrics, match string
+	fs.StringVar(&a, "a", "", "the root of Session a's mount (required)")
+	fs.StringVar(&aMetrics, "a-metrics", "", "where Session a's mount serves metrics: its --metrics-addr, or a URL (required)")
+	fs.StringVar(&b, "b", "", "the root of Session b's mount of the same Volume, for scenarios with two Sessions")
+	fs.StringVar(&bMetrics, "b-metrics", "", "where Session b's mount serves metrics (required with -b)")
+	fs.StringVar(&cfg.folder, "folder", "flarefs-bench-"+time.Now().UTC().Format("20060102-150405"), "the working folder to make in the root of each mount; it mustn't exist")
+	fs.StringVar(&match, "run", "", "run only the scenarios whose names match this regular expression")
+	fs.IntVar(&cfg.repeat, "repeat", 0, "how many runs of each scenario, in place of the scenario's own count")
+	fs.DurationVar(&cfg.gap, "gap", defaultGap, "how long to wait before each action, so the kernel's caches have expired")
+	fs.DurationVar(&cfg.quiet, "quiet", scenario.DefaultQuiet, "how long a mount's counts must stay the same before an action counts as finished")
+	fs.StringVar(&cfg.restart, "restart", "", "a shell command that restarts every mount with an empty cache, for cold-cache scenarios; it must return once the old mounts have stopped, and each mount must serve metrics at the same address again")
+	fs.StringVar(&cfg.results, "results", "", "a file to write the results to, as JSON")
+	fs.StringVar(&cfg.target, "target", "a mount, with flarefs-bench", "what the results file says the suite ran against")
+	if err := fs.Parse(args); err != nil {
+		return nil, err
+	}
+	if fs.NArg() > 0 {
+		return nil, fmt.Errorf("unexpected arguments: %s", strings.Join(fs.Args(), " "))
+	}
+	if a == "" || aMetrics == "" {
+		return nil, errors.New("-a and -a-metrics are required")
+	}
+	cfg.mounts["a"], cfg.metrics["a"] = a, metricsURL(aMetrics)
+	switch {
+	case b != "" && bMetrics != "":
+		cfg.mounts["b"], cfg.metrics["b"] = b, metricsURL(bMetrics)
+	case b != "" || bMetrics != "":
+		return nil, errors.New("-b and -b-metrics go together")
+	}
+	if !filepath.IsLocal(cfg.folder) {
+		return nil, fmt.Errorf("-folder %q isn't a path inside the mount", cfg.folder)
+	}
+	var err error
+	if cfg.match, err = regexp.Compile(match); err != nil {
+		return nil, fmt.Errorf("-run: %w", err)
+	}
+	if cfg.repeat < 0 {
+		return nil, errors.New("-repeat can't be below zero")
+	}
+	return cfg, nil
+}
+
+// metricsURL turns a mount's --metrics-addr into the URL of its metrics,
+// and leaves a URL as it is.
+func metricsURL(addr string) string {
+	if strings.Contains(addr, "://") {
+		return addr
+	}
+	return "http://" + addr + "/metrics"
+}
+
+// skipReason says why sc can't run with cfg, or returns "" if it can.
+func skipReason(sc *scenario.Scenario, cfg *config) string {
+	if !sc.RunsOn(runtime.GOOS) {
+		return fmt.Sprintf("runs on %s only", strings.Join(sc.Platforms, " and "))
+	}
+	for _, s := range sc.Sessions {
+		if cfg.mounts[s] == "" {
+			return fmt.Sprintf("needs Session %s's mount (-%s)", s, s)
+		}
+	}
+	if sc.Cache == scenario.Cold && cfg.restart == "" {
+		return "needs a cold cache, which needs -restart"
+	}
+	return ""
+}
+
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	cfg, err := parseFlags(args, stderr)
+	if err != nil {
+		return err
+	}
+	all, err := scenario.All()
+	if err != nil {
+		return err
+	}
+	var todo []*scenario.Scenario
+	for _, sc := range all {
+		if !cfg.match.MatchString(sc.Name) {
+			continue
+		}
+		if why := skipReason(sc, cfg); why != "" {
+			_, _ = fmt.Fprintf(stdout, "skipping %s: it %s\n", sc.Name, why)
+			continue
+		}
+		todo = append(todo, sc)
+	}
+	if len(todo) == 0 {
+		return errors.New("no scenario to run")
+	}
+
+	client := &http.Client{Timeout: 10 * time.Second}
+	for s, url := range cfg.metrics {
+		if _, err := scenario.Scrape(ctx, client, url); err != nil {
+			return fmt.Errorf("the mount of Session %s: %w", s, err)
+		}
+	}
+	work := filepath.Join(cfg.mounts["a"], cfg.folder)
+	if err := os.Mkdir(work, 0o755); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("the working folder %s already exists: name a new one with -folder", work)
+		}
+		return fmt.Errorf("making the working folder: %w", err)
+	}
+	defer func() {
+		if err := os.RemoveAll(work); err != nil {
+			_, _ = fmt.Fprintf(stderr, "flarefs-bench: removing the working folder: %v\n", err)
+		}
+	}()
+
+	results := &scenario.Results{Platform: runtime.GOOS, Target: cfg.target, Started: time.Now().UTC()}
+	var failed []string
+	for _, sc := range todo {
+		r, err := runOne(ctx, sc, cfg, client, stderr)
+		if err != nil {
+			_, _ = fmt.Fprintf(stdout, "%s failed: %v\n", sc.Name, err)
+			failed = append(failed, sc.Name)
+			if ctx.Err() != nil {
+				break
+			}
+			continue
+		}
+		results.Scenarios = append(results.Scenarios, r)
+		if err := scenario.Report(stdout, r); err != nil {
+			return err
+		}
+		budget, err := scenario.LoadBudget(sc.Name)
+		if err != nil {
+			return err
+		}
+		for _, m := range budget.Check(runtime.GOOS, r) {
+			_, _ = fmt.Fprintf(stdout, "  differs from the budget: %s\n", m)
+		}
+	}
+	if cfg.results != "" {
+		if err := results.WriteFile(cfg.results); err != nil {
+			return err
+		}
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("%d of %d scenarios failed: %s", len(failed), len(todo), strings.Join(failed, ", "))
+	}
+	return nil
+}
+
+// runOne runs sc in a folder of its own inside the working folder.
+func runOne(ctx context.Context, sc *scenario.Scenario, cfg *config, client *http.Client, stderr io.Writer) (*scenario.Result, error) {
+	tgt := &mounts{cfg: cfg, client: client, sc: sc, stderr: stderr}
+	if err := os.Mkdir(tgt.Dir("a"), 0o755); err != nil {
+		return nil, fmt.Errorf("making the scenario's folder: %w", err)
+	}
+	return scenario.Run(ctx, sc, tgt, scenario.Options{
+		Repeat: cfg.repeat, Gap: cfg.gap, Quiet: cfg.quiet,
+		Logf: func(format string, args ...any) { _, _ = fmt.Fprintf(stderr, format+"\n", args...) },
+	})
+}

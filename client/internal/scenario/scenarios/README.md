@@ -66,6 +66,7 @@ Every write is new random content, so every save uploads. A file of 64 KiB or le
 
 - **Against a plain folder:** `go test ./internal/scenario/` runs every scenario for the platform it runs on against a temporary folder, and fails if any status differs from the one recorded. CI runs it on Linux and Windows.
 - **Against a mount:** the integration harness runs them with `-tags integration,bench`. It mounts the **Volume** through the 60 ms proxy, one mount per **Session**, and counts each action's server calls and chunk transfers from the mount's metrics. It then compares them with the budget (`client/README.md`).
+- **Against a real mount:** `flarefs-bench` runs them against mounts already running, such as production's, and reports differences from the budget without failing (`client/README.md`).
 
 ## Budgets
 
