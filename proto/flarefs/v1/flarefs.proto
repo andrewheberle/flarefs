@@ -176,6 +176,9 @@ message HelloResult {
   string session = 1;
   // The Volume's label, for example for the Windows volume label.
   string volume_label = 2;
+  // The server holds a Commit marked await_chunks until its chunks are
+  // recorded (ADR 0021). A client sets await_chunks only when this is set.
+  bool holds_commits = 3;
 }
 
 // A file or folder, as Lookup, ReadDir and Open return it.
@@ -428,4 +431,11 @@ message Commit {
   // Unchanged unless given: a creation time set while the file was open,
   // held by the client until its Commit.
   optional int64 created_ns = 8;
+  // Sent alongside the uploads of its chunks (ADR 0021): the server holds the
+  // Commit until every chunk it names is recorded, for up to 60 s, then runs
+  // it as usual, refusing it with CODE_MISSING_CHUNK if one never arrives.
+  // The reply can follow replies to calls sent after it. Set only when
+  // HelloResult.holds_commits says the server holds Commits. Without it, a
+  // Commit naming a missing chunk is refused at once.
+  bool await_chunks = 9;
 }

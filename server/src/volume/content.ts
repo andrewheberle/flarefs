@@ -82,18 +82,14 @@ export interface CommitRequest {
 }
 
 /**
- * Makes `extents` file `id`'s content, as its next Generation: the old pages
- * go, the new ones are written, and the file's size, times and archive
- * attribute follow. Allowed on a file that's Delete pending or has lost its
- * name, as long as the Handle is still held.
+ * Checks what a Commit carries, as nothing the Volume does can change: the
+ * extents' count, hashes and lengths, and that they add up to the size. A
+ * Commit held for its chunks (ADR 0021) is checked this far before it waits.
  *
- * @throws {@link Refusal} if the extents are malformed or too many, the size
- * isn't their sum, the file is missing or a folder, the Handle isn't the
- * Session's or lacks write, `baseGeneration` isn't current
- * ({@link Code.STALE_GENERATION}), or a chunk is missing or the wrong length
- * ({@link Code.MISSING_CHUNK}).
+ * @throws {@link Refusal} if the extents are malformed or too many, or the
+ * size isn't their sum.
  */
-export function commit(sql: SqlStorage, request: CommitRequest, now: bigint): Entry {
+export function checkCommit(request: CommitRequest): void {
   const { extents } = request;
   if (extents.length > MAX_EXTENTS) {
     throw new Refusal(Code.INVALID_ARGUMENT, `a Commit carries at most ${String(MAX_EXTENTS)} extents`);
@@ -115,7 +111,38 @@ export function commit(sql: SqlStorage, request: CommitRequest, now: bigint): En
       `the extents add up to ${String(sum)} bytes, not the size ${String(request.size)}`,
     );
   }
+}
 
+/**
+ * Returns the chunks `extents` name that the Volume has no row for, as
+ * lowercase hex: those a held Commit waits for (ADR 0021). A chunk recorded
+ * with another length isn't waited for, as its row won't change.
+ */
+export function unrecordedChunks(sql: SqlStorage, extents: readonly Extent[]): Set<string> {
+  const missing = new Set<string>();
+  for (const extent of extents) {
+    if (chunkLength(sql, extent.sha256) === null) {
+      missing.add(toHex(extent.sha256));
+    }
+  }
+  return missing;
+}
+
+/**
+ * Makes `extents` file `id`'s content, as its next Generation: the old pages
+ * go, the new ones are written, and the file's size, times and archive
+ * attribute follow. Allowed on a file that's Delete pending or has lost its
+ * name, as long as the Handle is still held.
+ *
+ * @throws {@link Refusal} if the extents are malformed or too many, the size
+ * isn't their sum, the file is missing or a folder, the Handle isn't the
+ * Session's or lacks write, `baseGeneration` isn't current
+ * ({@link Code.STALE_GENERATION}), or a chunk is missing or the wrong length
+ * ({@link Code.MISSING_CHUNK}).
+ */
+export function commit(sql: SqlStorage, request: CommitRequest, now: bigint): Entry {
+  checkCommit(request);
+  const { extents } = request;
   const entry = fileById(sql, request.id);
   requireHandle(sql, { session: request.session, handle: request.handle, ino: entry.id, access: WRITE });
   if (request.baseGeneration !== entry.generation) {
