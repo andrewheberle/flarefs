@@ -172,6 +172,8 @@ func (m *Metrics) WatchChunks(s *data.Store) {
 			prometheus.Labels{"result": "miss"}, func() uint64 { return s.Stats().Misses }),
 		counterFunc("chunk_cache_evictions_total", "Chunks dropped from the cache to keep it within its size.",
 			nil, func() uint64 { return s.Stats().Evictions }),
+		counterFunc("chunk_readahead_downloads_total", "Chunks downloaded because readahead asked for them, before any read did.",
+			nil, func() uint64 { return s.Stats().Readaheads }),
 		gaugeFunc("chunk_cache_bytes", "Bytes of chunks in the cache.", func() float64 { return float64(s.Stats().Used) }),
 		gaugeFunc("chunk_cache_limit_bytes", "The most bytes of chunks the cache keeps.", func() float64 { return float64(s.Stats().Limit) }),
 	)

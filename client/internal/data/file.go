@@ -7,8 +7,15 @@ import (
 )
 
 // Readahead is how many chunks past the one being read a sequential reader
-// fetches ahead (milestone 3 grilling, #64).
+// first fetches ahead (milestone 3 grilling, #64). Each sequential read
+// doubles it, up to MaxReadahead, and a read that isn't sequential puts it
+// back (#127).
 const Readahead = 2
+
+// MaxReadahead is the most chunks a sequential reader fetches ahead: as
+// many as readahead may download at once across every file, so readahead
+// alone can fill its share of the transfers.
+const MaxReadahead = ReadaheadTransfers
 
 // span is the part of one extent a read covers.
 type span struct {
@@ -42,15 +49,19 @@ type File struct {
 	content Content
 
 	mu sync.Mutex
-	// next is where a sequential read would start.
-	next int64
-	// fetched is the highest extent index prefetched so far.
+	// read is the index of the extent holding the furthest byte a
+	// sequential run of reads has reached, or -1 before any read.
+	read int
+	// window is how many chunks past read the next sequential read fetches
+	// ahead.
+	window int
+	// fetched is the highest extent index read or prefetched so far.
 	fetched int
 }
 
 // NewFile returns a File reading content from the store.
 func NewFile(store *Store, content Content) *File {
-	return &File{store: store, content: content, fetched: -1}
+	return &File{store: store, content: content, read: -1, window: Readahead, fetched: -1}
 }
 
 // Size is the file's size in bytes.
@@ -60,7 +71,7 @@ func (f *File) Size() int64 { return f.content.Size }
 // end of the file returns io.EOF.
 func (f *File) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 	ss := spans(f.content, off, len(p))
-	f.readahead(ctx, off, int64(len(p)), ss)
+	f.readahead(ctx, ss)
 	n := 0
 	for _, s := range ss {
 		got, err := f.store.ReadAt(ctx, f.content.Extents[s.extent], p[n:n+int(s.to-s.from)], s.from)
@@ -75,25 +86,33 @@ func (f *File) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 	return n, nil
 }
 
-// readahead prefetches the chunks after a read that follows on from the last
-// one.
-func (f *File) readahead(ctx context.Context, off, n int64, ss []span) {
+// readahead prefetches the chunks after a sequential read, and widens the
+// window for the next.
+//
+// A read is sequential if it starts within the window around where the
+// reader has got to: from window chunks before it to whatever is already
+// prefetched. The kernel sends a file's reads concurrently, and they can
+// arrive out of order, so a read that starts exactly where the last one
+// ended is too narrow a test: it switched readahead off for a few reads of
+// every few megabytes (#127).
+func (f *File) readahead(ctx context.Context, ss []span) {
 	if len(ss) == 0 {
 		return
 	}
+	first, last := ss[0].extent, ss[len(ss)-1].extent
 	f.mu.Lock()
-	sequential := off == f.next
-	f.next = off + n
-	last := ss[len(ss)-1].extent
-	from := max(last+1, f.fetched+1)
-	to := min(last+Readahead, len(f.content.Extents)-1)
-	if sequential && from <= to {
-		f.fetched = to
-	}
-	f.mu.Unlock()
+	sequential := first >= f.read-f.window && first <= max(f.fetched, f.read+f.window)
 	if !sequential {
+		f.read, f.window, f.fetched = last, Readahead, last
+		f.mu.Unlock()
 		return
 	}
+	f.read = max(f.read, last)
+	from := max(f.read+1, f.fetched+1)
+	to := min(f.read+f.window, len(f.content.Extents)-1)
+	f.fetched = max(f.fetched, to, last)
+	f.window = min(f.window*2, MaxReadahead)
+	f.mu.Unlock()
 	for i := from; i <= to; i++ {
 		f.store.Prefetch(ctx, f.content.Extents[i])
 	}
