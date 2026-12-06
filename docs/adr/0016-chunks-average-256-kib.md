@@ -1,6 +1,6 @@
 # Chunks average 256 KiB
 
-The client cuts a **Working copy** with FastCDC (ADR 0015) at a 256 KiB target, a 64 KiB minimum and a 1 MiB maximum: a quarter and four times the target, as before. Spike S4 (#75, `spikes/s4-chunks/FINDINGS.md`) measured the deployed Worker from home and the office in Perth, and chunked saved versions of Word documents, Excel workbooks, exported PDFs and a SQLite database at 256 KiB to 2 MiB.
+The client cuts a **Working copy** with FastCDC (ADR 0015) at a 256 KiB target, a 64 KiB minimum and a 1 MiB maximum: a quarter and four times the target, as before. Spike S4 (#75, `docs/spikes/s4-chunks/FINDINGS.md`) measured the deployed Worker from home and the office in Perth, and chunked saved versions of Word documents, Excel workbooks, exported PDFs and a SQLite database at 256 KiB to 2 MiB.
 
 Uploading a save is limited by the uplink. From the office (about 1 MiB/s up) every chunk size uploads at the same rate, so the size that uploads the fewest bytes saves fastest, and 256 KiB uploads the least for every file tested: a Word save's median upload was 0.3–1.1 MiB, against 1.7–3.3 MiB at 1 MiB, and a 300 MiB database's 68 MiB against 173 MiB. Excel workbooks and PDFs are close to full rewrites at any size, and smaller chunks never made them worse. From home (about 6 MiB/s up), every upload's fixed cost of about 430 ms means 256 KiB chunks reach only 3.4 MiB/s at eight in flight, but it still saves Word documents and the database fastest.
 

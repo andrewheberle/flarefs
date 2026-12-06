@@ -2,8 +2,8 @@ name: PR title
 
 # PRs are squash merged using the PR title as the commit message, which
 # release-please reads to build CHANGELOG.md and choose the next version.
-# The types are the action's defaults plus `spike`, for the throwaway
-# harnesses in spikes/, which release-please never releases.
+# The types are the action's defaults plus `spike`, for throwaway
+# harnesses, which release-please never releases.
 on:
   pull_request:
     types:

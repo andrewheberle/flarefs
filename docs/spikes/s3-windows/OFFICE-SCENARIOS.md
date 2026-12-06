@@ -2,6 +2,8 @@
 
 This runbook is for [#16](https://github.com/andrewheberle/flarefs/issues/16): the evidence for questions (B) and (C) of spike S3 ([#10](https://github.com/andrewheberle/flarefs/issues/10)). Terms in bold are defined in the repo's `GLOSSARY.md`.
 
+The spike's code was removed once it had served its purpose; it's in git history up to commit 817fe6e, under `spikes/s3-windows/`. The commands below ran from that folder.
+
 - **(B):** when A has a document open for editing, Office on B says it's **Locked** for editing by A. *Read-Only* works, and *Notify* lets B edit it with A's changes once A closes it.
 - **(C):** Word, Excel and PowerPoint save repeatedly with **Handles** tracked by file ID.
 

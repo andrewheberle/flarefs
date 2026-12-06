@@ -9,7 +9,7 @@ FlareFS is a multi-user, distributed file system on Cloudflare. A Go client (Win
 - `client/`: the Go module for the client. All packages live under `internal/`, so the module has no importable Go API. A public package becomes part of the semver promise, so add one only when asked.
 - `server/`: the TypeScript Worker and the **Volume** Durable Object, deployed with wrangler.
 - `proto/`: the API schema, generated into Go and TypeScript with buf. Each consumer has its own `buf.gen.yaml` (`server/buf.gen.yaml`, `client/buf.gen.yaml`), `npm run generate` in `server/` runs both, and the generated code is committed.
-- `spikes/`: throwaway harnesses, each its own module. See **Spikes** below.
+- `docs/spikes/`: what each finished spike found, with its raw results. See **Spikes** below.
 
 `client/` so far holds `cmd/flarefs` and the generated code. Its planned internals, and the server's, are in design review §6.
 
@@ -69,9 +69,9 @@ Work a performance issue from measurements. Reproduce it on a client mounted wit
 
 ## Spikes
 
-- `spikes/` holds throwaway harnesses. The convention and test rules above don't apply to them, but each spike must pass its own CI workflow.
+- A running spike is a throwaway harness in `spikes/<name>/`, its own module. The convention and test rules above don't apply to it, but it must pass its own CI workflow.
 - `client/`, `server/` and `proto/` neither import from nor copy out of `spikes/`. What a spike taught carries over through its `FINDINGS.md` and the ADRs.
-- Finished spikes (S1–S3) change only when asked.
+- Once a spike is finished, its `FINDINGS.md` and raw results move to `docs/spikes/<name>/`, and its code and CI workflow are deleted. The findings of finished spikes (S1–S4) change only when asked.
 
 ## Commits, pull requests and releases
 

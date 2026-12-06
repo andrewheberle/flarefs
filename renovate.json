@@ -3,11 +3,6 @@
   "extends": ["github>andrewheberle/renovate-config#v1.2.0", "customManagers:githubActionsVersions"],
   "packageRules": [
     {
-      "description": "Spikes are finished throwaway harnesses that never ship, so nothing under spikes/ is updated; a package rule rather than ignorePaths keeps the ignorePaths that config:recommended sets",
-      "matchFileNames": ["spikes/**"],
-      "enabled": false
-    },
-    {
       "description": "client/go.mod pins a commit on the go-winfsp fork's flarefs branch, moved by hand when the fork is resynced (ADR 0019). Renovate would move it to the fork's default branch, which is upstream without the client's changes",
       "matchPackageNames": ["github.com/andrewheberle/go-winfsp"],
       "enabled": false

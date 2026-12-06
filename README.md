@@ -39,7 +39,7 @@ Three spikes tested the parts of the design most likely to fail, and all three p
 
 S3 also showed that the client needs a metadata cache from the start. Without one, opening a Word document at 60 ms of latency took about 27 s, and about three-quarters of the server calls were repeated lookups that a cache can answer locally.
 
-The write-ups are [spikes/s1s2-do/FINDINGS.md](spikes/s1s2-do/FINDINGS.md) and [spikes/s3-windows/FINDINGS.md](spikes/s3-windows/FINDINGS.md), and ADRs 0001–0007 record the decisions they settled.
+The write-ups are [docs/spikes/s1s2-do/FINDINGS.md](docs/spikes/s1s2-do/FINDINGS.md) and [docs/spikes/s3-windows/FINDINGS.md](docs/spikes/s3-windows/FINDINGS.md), with S4's in [docs/spikes/s4-chunks/FINDINGS.md](docs/spikes/s4-chunks/FINDINGS.md), and ADRs 0001–0007 record the decisions they settled.
 
 Phase 2 of the design review's plan builds a single-user prototype in three milestones, server first:
 
@@ -56,26 +56,17 @@ client/                the Go client
 docs/
 ├── design-review.md   design, feasibility and plan
 ├── adr/               architecture decision records
-└── agents/            configuration for AI coding agents
+├── agents/            configuration for AI coding agents
+└── spikes/            what the finished spikes found, with their raw results
 proto/                 the API schema (protobuf)
 server/                the Worker and the Volume Durable Object (TypeScript)
-spikes/                finished spikes, each self-contained
-├── s1s2-do/           S1 and S2: a Worker, a Durable Object and Go measuring tools
-└── s3-windows/        S3: a Windows client and an in-memory server
 GLOSSARY.md            the project's vocabulary
 AGENTS.md              notes for AI coding agents
 ```
 
-## Trying the spikes
-
-Each spike's README covers building, running and its automated checks.
-
-- **S3** ([spikes/s3-windows/README.md](spikes/s3-windows/README.md)) needs Go 1.25 or later to build, and Windows with [WinFsp](https://winfsp.dev) installed to run the client. The server runs anywhere.
-- **S1 and S2** ([spikes/s1s2-do/README.md](spikes/s1s2-do/README.md)) need Node 22 and Go 1.24 or later, and run locally against `wrangler dev`. The deployed Worker has been deleted, so measuring again means redeploying it to a Cloudflare account.
-
 ## History
 
-FlareFS began in 2025 as a design and a local-only Go prototype. In November 2026 the design was reviewed and revised, and in December the prototype was replaced by the spikes above; the original code remains in git history.
+FlareFS began in 2025 as a design and a local-only Go prototype. In November 2026 the design was reviewed and revised, and in December the prototype was replaced by the spikes above. The original code, and the spikes' code, remain in git history.
 
 ## License
 

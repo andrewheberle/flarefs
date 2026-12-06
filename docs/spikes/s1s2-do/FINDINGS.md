@@ -1,6 +1,8 @@
 # Spikes S1 and S2: findings
 
-Results of [#30](https://github.com/andrewheberle/flarefs/issues/30), measured on 2026-12-03 from Perth: S1 at home (laptop on Wi-Fi) and at the office, S2 from home. The raw data is in `results/`, and the method is in `README.md`. Terms in bold are in the repo's `GLOSSARY.md`.
+Results of [#30](https://github.com/andrewheberle/flarefs/issues/30), measured on 2026-12-03 from Perth: S1 at home (laptop on Wi-Fi) and at the office, S2 from home. The raw data is in `results/`, and the method was in the spike's `README.md`. Terms in bold are in the repo's `GLOSSARY.md`.
+
+The spike's code was removed once it had served its purpose; it's in git history up to commit 817fe6e, under `spikes/s1s2-do/`.
 
 ## Answer
 
