@@ -52,6 +52,10 @@ type Store struct {
 	// ahead holds a place for each chunk readahead is fetching, of
 	// ReadaheadTransfers.
 	ahead chan struct{}
+	// background tracks the goroutines that prefetch and download chunks,
+	// so tests can wait for them to finish writing before their TempDir is
+	// removed.
+	background sync.WaitGroup
 
 	hits, misses, evictions, readaheads atomic.Uint64
 
@@ -263,7 +267,7 @@ func (s *Store) Put(hash [32]byte, b []byte) error {
 // after ctx ends, but is traced as part of its span.
 func (s *Store) Prefetch(ctx context.Context, e Extent) {
 	ctx = context.WithoutCancel(ctx)
-	go func() {
+	s.background.Go(func() {
 		if s.cached(e) {
 			return
 		}
@@ -272,7 +276,7 @@ func (s *Store) Prefetch(ctx context.Context, e Extent) {
 		if _, err := s.ensure(ctx, e, true); err != nil {
 			s.log.DebugContext(ctx, "prefetching a chunk", slog.String("chunk", hex.EncodeToString(e.Hash[:])), slog.Any("err", err))
 		}
-	}()
+	})
 }
 
 // cached says whether the extent's chunk is on disk and checked.
@@ -308,7 +312,8 @@ func (s *Store) ensure(ctx context.Context, e Extent, readahead bool) (downloade
 	if !ok {
 		fl = &flight{done: make(chan struct{}), readahead: readahead}
 		s.flights[e.Hash] = fl
-		go s.run(context.WithoutCancel(ctx), e, fl)
+		runCtx := context.WithoutCancel(ctx)
+		s.background.Go(func() { s.run(runCtx, e, fl) })
 	}
 	s.mu.Unlock()
 	select {
