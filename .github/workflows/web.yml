@@ -1,0 +1,127 @@
+name: Web
+
+# Lints, type-checks, tests and builds web/, checks that web/src/gen matches
+# proto/, and runs the end-to-end tests: Playwright drives the built app
+# against wrangler dev, with a stand-in for Cloudflare Access. It runs on
+# every pull request, so web-ok can be a required check.
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions: {}
+
+jobs:
+  web:
+    name: Lint, test and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: web/.node-version
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install
+        run: npm ci
+      - name: Lint and type-check
+        run: npm run lint
+      - name: Test
+        run: npm test
+      - name: Build
+        run: npm run build
+
+  generated:
+    name: generated code
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: server/.node-version
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      # npm run generate also generates the client's Go, with protoc-gen-go
+      # from client/go.mod's tool directive.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: client/go.mod
+          cache-dependency-path: client/go.sum
+      - name: Install
+        working-directory: server
+        run: npm ci
+      - name: Generated code matches proto/
+        working-directory: server
+        run: |
+          npm run generate
+          if [ -n "$(git status --porcelain -- ../web/src/gen)" ]; then
+            git status --short -- ../web/src/gen
+            echo "web/src/gen is stale: run 'npm run generate' in server/ and commit the result."
+            exit 1
+          fi
+
+  e2e:
+    name: end to end
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: web/.node-version
+          cache: npm
+          cache-dependency-path: |
+            server/package-lock.json
+            web/package-lock.json
+
+      # The tests start wrangler dev from server/.
+      - name: Install the server
+        working-directory: server
+        run: npm ci
+      - name: Install
+        working-directory: web
+        run: npm ci
+      - name: Install Chromium
+        working-directory: web
+        run: npx playwright install --with-deps chromium
+      - name: End-to-end tests
+        working-directory: web
+        run: npm run e2e
+
+  web-ok:
+    name: web-ok
+    if: always()
+    needs:
+      - web
+      - generated
+      - e2e
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Every web job passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Results: $RESULTS"
+          for result in $RESULTS; do
+            [ "$result" = success ] || exit 1
+          done

@@ -1,0 +1,387 @@
+import { useEffect, useMemo, useState } from "preact/hooks";
+import { Fragment, type JSX } from "preact";
+import { fetchAccount, type Account } from "./api";
+import { Folder, type FolderState } from "./folder";
+import { formatSize, formatTime } from "./format";
+import { Kind, type Entry } from "./gen/flarefs/v1/flarefs_pb";
+import { fileHref, folderHref, routeOf, sessionUrl, type Route } from "./routes";
+import { WebSocketSession, machineName } from "./session";
+import { sortEntries, type Sort, type SortKey } from "./sort";
+
+/** Moves to `href` within the app, without loading the page again. */
+type Navigate = (href: string) => void;
+
+/** The web app: the start page, or a folder of a Volume. */
+export function App(): JSX.Element {
+  const [route, setRoute] = useState<Route>(() => routeOf(location.pathname));
+  useEffect(() => {
+    const onPop = (): void => {
+      setRoute(routeOf(location.pathname));
+    };
+    addEventListener("popstate", onPop);
+    return () => {
+      removeEventListener("popstate", onPop);
+    };
+  }, []);
+  const navigate: Navigate = (href) => {
+    history.pushState(null, "", href);
+    setRoute(routeOf(location.pathname));
+  };
+
+  switch (route.page) {
+    case "start":
+      return <StartPage navigate={navigate} />;
+    case "folder":
+      return <VolumePage volume={route.volume} path={route.path} navigate={navigate} />;
+    case "unknown":
+      return (
+        <main>
+          <p>There's nothing here.</p>
+          <Link href="/" navigate={navigate}>
+            Back to your Volumes
+          </Link>
+        </main>
+      );
+    default: {
+      const unhandled: never = route;
+      throw new Error(`unhandled route ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
+/** The Volumes the user may use. */
+function StartPage({ navigate }: { readonly navigate: Navigate }): JSX.Element {
+  const [account, setAccount] = useState<Account | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    document.title = "FlareFS";
+    fetchAccount().then(setAccount, (err: unknown) => {
+      setError(err instanceof Error ? err.message : String(err));
+    });
+  }, []);
+
+  if (error !== null) {
+    return (
+      <main>
+        <p role="alert">Couldn't load your Volumes: {error}</p>
+      </main>
+    );
+  }
+  if (account === null) {
+    return (
+      <main>
+        <p>Loading…</p>
+      </main>
+    );
+  }
+  return (
+    <main>
+      <header class="bar">
+        <h1>Your Volumes</h1>
+        <span class="who">{account.email}</span>
+      </header>
+      {account.volumes.length === 0 ? (
+        <p>No Volumes are on the web for {account.email}.</p>
+      ) : (
+        <ul class="volumes">
+          {account.volumes.map((v) => (
+            <li key={v.id}>
+              <Link href={folderHref(v.id, [])} navigate={navigate}>
+                {v.label}
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+    </main>
+  );
+}
+
+/** How long to wait before each reconnect, in turn, then the last again. */
+const RECONNECT_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 30_000];
+
+/** A connection to a Volume's Session, as the page shows it. */
+type Connection =
+  /** The Volume isn't one the user may use from the web. */
+  | { readonly status: "unavailable" }
+  | { readonly status: "connecting" }
+  | { readonly status: "connected"; readonly session: WebSocketSession }
+  | { readonly status: "waiting"; readonly reason: string };
+
+/** A Volume's folder, over a Session that reconnects when it drops. */
+function VolumePage({
+  volume,
+  path,
+  navigate,
+}: {
+  readonly volume: string;
+  readonly path: readonly string[];
+  readonly navigate: Navigate;
+}): JSX.Element {
+  const [connection, setConnection] = useState<Connection>({ status: "connecting" });
+  useEffect(() => {
+    let stopped = false;
+    // The current attempt's WebSocket, closed on leaving the page even while
+    // its Hello is pending.
+    let socket: WebSocket | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let attempt = 0;
+    let confirmed = false;
+    const stop = (): void => {
+      stopped = true;
+      clearTimeout(timer);
+      socket?.close();
+    };
+    const connect = (): void => {
+      setConnection({ status: "connecting" });
+      // The WebSocket can't say why it was refused, so check the Volume is
+      // one the user may use, rather than retry one that never will. The
+      // check is made again with each attempt until it gets an answer.
+      if (!confirmed) {
+        fetchAccount().then(
+          (account) => {
+            if (stopped) {
+              return;
+            }
+            if (account.volumes.some((v) => v.id === volume)) {
+              confirmed = true;
+            } else {
+              stop();
+              setConnection({ status: "unavailable" });
+            }
+          },
+          () => undefined,
+        );
+      }
+      const ws = new WebSocket(sessionUrl(location, volume));
+      socket = ws;
+      WebSocketSession.open(ws, machineName(navigator.userAgent)).then(
+        (s) => {
+          if (stopped) {
+            s.close();
+            return;
+          }
+          attempt = 0;
+          setConnection({ status: "connected", session: s });
+          s.onClose(() => {
+            if (!stopped) {
+              retry("The connection dropped.");
+            }
+          });
+        },
+        (err: unknown) => {
+          if (!stopped) {
+            retry(err instanceof Error ? err.message : String(err));
+          }
+        },
+      );
+    };
+    const retry = (reason: string): void => {
+      setConnection({ status: "waiting", reason });
+      timer = setTimeout(connect, RECONNECT_DELAYS_MS[Math.min(attempt, RECONNECT_DELAYS_MS.length - 1)]);
+      attempt++;
+    };
+    connect();
+    return stop;
+  }, [volume]);
+
+  const label = connection.status === "connected" ? connection.session.label : volume;
+  useEffect(() => {
+    document.title = path.length === 0 ? `${label} · FlareFS` : `${path[path.length - 1] ?? ""} · ${label} · FlareFS`;
+  }, [label, path]);
+
+  return (
+    <main>
+      <nav class="crumbs" aria-label="Folders">
+        <Link href="/" navigate={navigate}>
+          Volumes
+        </Link>
+        <span aria-hidden="true">›</span>
+        {path.length === 0 ? (
+          <span aria-current="page">{label}</span>
+        ) : (
+          <Link href={folderHref(volume, [])} navigate={navigate}>
+            {label}
+          </Link>
+        )}
+        {path.map((name, i) => (
+          <Fragment key={i}>
+            <span aria-hidden="true">›</span>
+            {i === path.length - 1 ? (
+              <span aria-current="page">{name}</span>
+            ) : (
+              <Link href={folderHref(volume, path.slice(0, i + 1))} navigate={navigate}>
+                {name}
+              </Link>
+            )}
+          </Fragment>
+        ))}
+      </nav>
+      {connection.status === "connected" ? (
+        <FolderView session={connection.session} volume={volume} path={path} navigate={navigate} />
+      ) : connection.status === "unavailable" ? (
+        <p role="alert">This Volume doesn't exist, or isn't on the web for you.</p>
+      ) : connection.status === "connecting" ? (
+        <p>Connecting…</p>
+      ) : (
+        <p role="status">{connection.reason} Reconnecting…</p>
+      )}
+    </main>
+  );
+}
+
+/** A folder's listing, sorted as the user picks and kept up to date. */
+function FolderView({
+  session,
+  volume,
+  path,
+  navigate,
+}: {
+  readonly session: WebSocketSession;
+  readonly volume: string;
+  readonly path: readonly string[];
+  readonly navigate: Navigate;
+}): JSX.Element {
+  const [state, setState] = useState<FolderState>({ status: "loading" });
+  const [sort, setSort] = useState<Sort>({ key: "name", descending: false });
+  const key = path.join("/");
+  useEffect(() => {
+    const folder = new Folder(session, path, setState);
+    setState(folder.current);
+    void folder.start();
+    return () => {
+      folder.stop();
+    };
+    // The path's joined form stands for the path, which is a new array on
+    // each render.
+  }, [session, key]);
+  const entries = useMemo(() => (state.status === "ready" ? sortEntries(state.entries, sort) : []), [state, sort]);
+
+  switch (state.status) {
+    case "loading":
+      return <p>Loading…</p>;
+    case "missing":
+      return <p role="alert">This folder doesn't exist, or has been moved or deleted.</p>;
+    case "failed":
+      return <p role="alert">Couldn't list this folder: {state.error}</p>;
+    case "ready":
+      break;
+    default: {
+      const unhandled: never = state;
+      throw new Error(`unhandled state ${JSON.stringify(unhandled)}`);
+    }
+  }
+
+  const header = (k: SortKey, title: string, className: string): JSX.Element => (
+    <th class={className} aria-sort={sort.key === k ? (sort.descending ? "descending" : "ascending") : "none"}>
+      <button
+        type="button"
+        onClick={() => {
+          setSort({ key: k, descending: sort.key === k && !sort.descending });
+        }}
+      >
+        {title}
+        {sort.key === k ? (sort.descending ? " ↓" : " ↑") : ""}
+      </button>
+    </th>
+  );
+  return (
+    <table class="listing">
+      <thead>
+        <tr>
+          {header("name", "Name", "name")}
+          {header("date", "Modified", "date")}
+          {header("size", "Size", "size")}
+          <th class="actions">
+            <span class="hidden">Actions</span>
+          </th>
+        </tr>
+      </thead>
+      <tbody>
+        {entries.length === 0 ? (
+          <tr>
+            <td colSpan={4} class="empty">
+              This folder is empty.
+            </td>
+          </tr>
+        ) : (
+          entries.map((e) => <Row key={e.id.toString()} entry={e} volume={volume} path={path} navigate={navigate} />)
+        )}
+      </tbody>
+    </table>
+  );
+}
+
+/** One file or folder in a listing. */
+function Row({
+  entry,
+  volume,
+  path,
+  navigate,
+}: {
+  readonly entry: Entry;
+  readonly volume: string;
+  readonly path: readonly string[];
+  readonly navigate: Navigate;
+}): JSX.Element {
+  const folder = entry.kind === Kind.FOLDER;
+  const href = folder ? folderHref(volume, [...path, entry.name]) : fileHref(volume, entry.id);
+  const modified = formatTime(entry.writtenNs);
+  const size = folder ? "" : formatSize(entry.size);
+  return (
+    <tr class={folder ? "folder" : "file"}>
+      <td class="name">
+        {folder ? (
+          <Link href={href} navigate={navigate}>
+            <span class="icon" aria-hidden="true">
+              📁
+            </span>
+            {entry.name}
+          </Link>
+        ) : (
+          <a href={href} target="_blank" rel="noopener noreferrer">
+            <span class="icon" aria-hidden="true">
+              📄
+            </span>
+            {entry.name}
+          </a>
+        )}
+        <span class="details">{folder ? modified : `${modified} · ${size}`}</span>
+      </td>
+      <td class="date">{modified}</td>
+      <td class="size">{size}</td>
+      <td class="actions">
+        {folder ? null : (
+          <a href={href} download={entry.name} aria-label={`Download ${entry.name}`} title="Download">
+            ⬇
+          </a>
+        )}
+      </td>
+    </tr>
+  );
+}
+
+/** A link within the app: a plain click moves without loading the page again. */
+function Link({
+  href,
+  navigate,
+  children,
+}: {
+  readonly href: string;
+  readonly navigate: Navigate;
+  readonly children: JSX.Element | string | (JSX.Element | string)[];
+}): JSX.Element {
+  return (
+    <a
+      href={href}
+      onClick={(event) => {
+        if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+          event.preventDefault();
+          navigate(href);
+        }
+      }}
+    >
+      {children}
+    </a>
+  );
+}

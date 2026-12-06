@@ -13,15 +13,36 @@
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["VolumeObject"] }],
   // Your bucket, created near the Volumes' users (README.md).
   "r2_buckets": [{ "binding": "CHUNKS", "bucket_name": "flarefs-chunks" }],
-  // A custom domain, the Worker's only address: *.workers.dev and preview
-  // URLs are turned off.
-  "routes": [{ "pattern": "flarefs.example.com", "custom_domain": true }],
+  // Custom domains, the Worker's only addresses: *.workers.dev and preview
+  // URLs are turned off. The second is for the web app, and is optional: it
+  // needs an Access application covering it, and FLAREFS_WEB below.
+  "routes": [
+    { "pattern": "flarefs.example.com", "custom_domain": true },
+    { "pattern": "flarefs-web.example.com", "custom_domain": true }
+  ],
   "workers_dev": false,
   "preview_urls": false,
   "vars": {
     // A Volume's object is created where its first request comes from
     // (ADR 0003), so make the first request from near its users.
-    "FLAREFS_VOLUMES": [{ "id": "main", "label": "FlareFS" }]
+    // A Volume's "web" list gives the emails that may use it from the web,
+    // or "*" for everyone the Access application lets in. A Volume without
+    // one isn't on the web (ADR 0026).
+    "FLAREFS_VOLUMES": [{ "id": "main", "label": "FlareFS", "web": ["you@example.com"] }],
+    // The web hostname, your Access team domain and the Access application's
+    // audience tag. Leave it out to turn the web app off.
+    "FLAREFS_WEB": {
+      "hostname": "flarefs-web.example.com",
+      "teamDomain": "https://example.cloudflareaccess.com",
+      "audience": "the application's audience tag"
+    }
+  },
+  // The web app, built first with `npm run build` in web/.
+  "assets": {
+    "directory": "../web/dist",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    "not_found_handling": "single-page-application"
   },
   "observability": { "enabled": true }
 }

@@ -1,0 +1,219 @@
+:root {
+  color-scheme: light dark;
+  --fg: #1d1d1f;
+  --muted: #6e6e73;
+  --bg: #ffffff;
+  --line: #e5e5ea;
+  --hover: #f2f2f7;
+  --link: #0a66c2;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-size: 15px;
+  line-height: 1.4;
+  color: var(--fg);
+  background: var(--bg);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fg: #f2f2f7;
+    --muted: #a1a1a6;
+    --bg: #1c1c1e;
+    --line: #38383a;
+    --hover: #2c2c2e;
+    --link: #64a8f0;
+  }
+}
+
+body {
+  margin: 0;
+}
+
+main {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 1rem;
+}
+
+a {
+  color: var(--link);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+.bar {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+h1 {
+  font-size: 1.4rem;
+  margin: 0 0 1rem;
+}
+
+.who {
+  color: var(--muted);
+}
+
+.volumes {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.volumes li {
+  border-bottom: 1px solid var(--line);
+}
+
+.volumes a {
+  display: block;
+  padding: 0.75rem 0.5rem;
+}
+
+.crumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: 1rem;
+  font-size: 1.05rem;
+}
+
+.crumbs [aria-current] {
+  font-weight: 600;
+}
+
+.listing {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.listing th {
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+  padding: 0;
+}
+
+.listing th button {
+  font: inherit;
+  font-weight: 600;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  padding: 0.5rem;
+  cursor: pointer;
+  width: 100%;
+  text-align: inherit;
+}
+
+.listing td {
+  border-bottom: 1px solid var(--line);
+  padding: 0.5rem;
+  vertical-align: middle;
+}
+
+.listing tbody tr:hover {
+  background: var(--hover);
+}
+
+.listing .name {
+  word-break: break-word;
+}
+
+.listing .icon {
+  margin-right: 0.5rem;
+}
+
+.listing .date,
+.listing .size {
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.listing .size {
+  text-align: right;
+}
+
+.listing th.size {
+  text-align: right;
+}
+
+.listing .actions {
+  width: 2.5rem;
+  text-align: center;
+}
+
+.listing .details {
+  display: none;
+}
+
+.listing .empty {
+  color: var(--muted);
+  text-align: center;
+  padding: 2rem;
+}
+
+.hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* On a phone, the date and size go under the name, and the sort buttons share one row. */
+@media (max-width: 640px) {
+  .listing td.date,
+  .listing td.size,
+  .listing th.actions {
+    display: none;
+  }
+
+  .listing,
+  .listing thead,
+  .listing tbody {
+    display: block;
+  }
+
+  .listing thead tr,
+  .listing tbody tr {
+    display: flex;
+    align-items: center;
+  }
+
+  .listing thead {
+    border-bottom: 1px solid var(--line);
+  }
+
+  .listing thead th {
+    border-bottom: 0;
+  }
+
+  .listing thead th button {
+    width: auto;
+  }
+
+  .listing td.name {
+    flex: 1;
+  }
+
+  .listing td {
+    border-bottom: 0;
+    padding: 0.75rem 0.5rem;
+  }
+
+  .listing tbody tr {
+    border-bottom: 1px solid var(--line);
+  }
+
+  .listing .details {
+    display: block;
+    color: var(--muted);
+    font-size: 0.85rem;
+    margin-left: 1.75rem;
+  }
+}

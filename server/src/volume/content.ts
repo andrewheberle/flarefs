@@ -4,7 +4,7 @@ import { dropExtents, readExtents, writeExtents, type Extent } from "./extents";
 import { requireHandle } from "./handles";
 import { Refusal } from "./refusal";
 import { WRITE } from "./share";
-import { ARCHIVE, entryById, recordChange, type Entry } from "./volume";
+import { ARCHIVE, entryById, namedEntry, recordChange, type Entry } from "./volume";
 
 /**
  * File content (design review §4.3): which chunks a Volume lacks, Commits of
@@ -44,6 +44,35 @@ export function getExtents(sql: SqlStorage, id: number): Content {
     generation: entry.generation,
     size: entry.size,
     extents: readExtents(sql, entry.id, entry.generation),
+  };
+}
+
+/** A file's name and current content, as {@link download} returns them. */
+export interface Download {
+  readonly name: string;
+  readonly generation: number;
+  readonly size: number;
+  /** In order, each chunk named by its SHA-256 in lowercase hex. */
+  readonly extents: readonly { readonly hash: string; readonly length: number }[];
+}
+
+/**
+ * Returns file `id`'s name and current Generation, for the web's download
+ * route (ADR 0025), or `null` if it isn't a file that can be listed: there's
+ * none, it's a folder, a POSIX delete left it without a name, or it's
+ * Delete pending. Like a read-only open sharing everything, it registers no
+ * Handle (ADR 0006).
+ */
+export function download(sql: SqlStorage, id: number): Download | null {
+  const entry = namedEntry(sql, id);
+  if (entry?.kind !== Kind.FILE || entry.deletePending) {
+    return null;
+  }
+  return {
+    name: entry.name,
+    generation: entry.generation,
+    size: entry.size,
+    extents: readExtents(sql, entry.id, entry.generation).map((e) => ({ hash: toHex(e.sha256), length: e.length })),
   };
 }
 
