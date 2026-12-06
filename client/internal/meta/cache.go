@@ -260,27 +260,28 @@ func (c *Cache) readDir(ctx context.Context, folder uint64) ([]vfs.Entry, error)
 		}
 	}
 
-	// The fetch is shared, so one caller's cancellation mustn't end it for
-	// the others.
-	reply, err := c.call.Call(context.WithoutCancel(ctx), &flarefsv1.ClientMessage{
-		Call: &flarefsv1.ClientMessage_ReadDir{ReadDir: &flarefsv1.ReadDir{Folder: folder}},
-	})
+	// A listing fetched across an invalidation, such as a push or the reset
+	// at a reconnect, may predate it, so it isn't stored. Its entries can't
+	// be returned unstored either: a file in it that the cache doesn't know
+	// would then have no node, and the caller's next GetInfo of it would
+	// fail. So it's fetched again, under the new epoch. A call sent again
+	// after a dropped connection (#144) always crosses the reconnect's
+	// reset. Pushes arriving faster than listings return could keep moving
+	// the epoch, so after maxListingFetches the last listing is returned
+	// unstored, as before.
 	var entries []vfs.Entry
-	if err == nil {
-		r := reply.GetReadDir()
-		if r == nil {
-			err = errors.New("the server answered ReadDir with something else")
-		} else {
-			entries = make([]vfs.Entry, 0, len(r.GetEntries()))
-			for _, e := range r.GetEntries() {
-				entries = append(entries, toEntry(e))
-			}
+	var err error
+	for attempt := 1; ; attempt++ {
+		entries, err = c.fetchListing(ctx, folder)
+		c.mu.Lock()
+		if err == nil && c.epoch == epoch {
+			c.storeListing(folder, entries)
 		}
-	}
-
-	c.mu.Lock()
-	if err == nil && c.epoch == epoch {
-		c.storeListing(folder, entries)
+		if err != nil || c.epoch == epoch || attempt == maxListingFetches {
+			break // with c.mu held
+		}
+		epoch = c.epoch
+		c.mu.Unlock()
 	}
 	delete(c.fetches, folder)
 	c.mu.Unlock()
@@ -288,6 +289,30 @@ func (c *Cache) readDir(ctx context.Context, folder uint64) ([]vfs.Entry, error)
 	close(f.done)
 	if err != nil {
 		return nil, fmt.Errorf("listing folder %d: %w", folder, err)
+	}
+	return entries, nil
+}
+
+// maxListingFetches bounds the fetches of one listing that each cross an
+// invalidation.
+const maxListingFetches = 3
+
+// fetchListing asks the server for a folder's listing. The fetch is shared,
+// so one caller's cancellation mustn't end it for the others.
+func (c *Cache) fetchListing(ctx context.Context, folder uint64) ([]vfs.Entry, error) {
+	reply, err := c.call.Call(context.WithoutCancel(ctx), &flarefsv1.ClientMessage{
+		Call: &flarefsv1.ClientMessage_ReadDir{ReadDir: &flarefsv1.ReadDir{Folder: folder}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	r := reply.GetReadDir()
+	if r == nil {
+		return nil, errors.New("the server answered ReadDir with something else")
+	}
+	entries := make([]vfs.Entry, 0, len(r.GetEntries()))
+	for _, e := range r.GetEntries() {
+		entries = append(entries, toEntry(e))
 	}
 	return entries, nil
 }

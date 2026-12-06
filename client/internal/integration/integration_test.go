@@ -237,16 +237,20 @@ func TestRideOutAStall(t *testing.T) {
 		}
 	}()
 
-	start := time.Now()
-	if _, err := os.Stat(cached); err != nil {
-		t.Errorf("stat of a cached file while stalled: %v", err)
+	checkCached := func(when string) {
+		t.Helper()
+		start := time.Now()
+		if _, err := os.Stat(cached); err != nil {
+			t.Errorf("stat of a cached file %s: %v", when, err)
+		}
+		if entries, err := os.ReadDir(a.path("stall-cached")); err != nil || len(entries) != 1 {
+			t.Errorf("listing a cached folder %s: %d entries, %v", when, len(entries), err)
+		}
+		if d := time.Since(start); d > time.Second {
+			t.Errorf("cached answers took %v %s", d, when)
+		}
 	}
-	if entries, err := os.ReadDir(a.path("stall-cached")); err != nil || len(entries) != 1 {
-		t.Errorf("listing a cached folder while stalled: %d entries, %v", len(entries), err)
-	}
-	if d := time.Since(start); d > time.Second {
-		t.Errorf("cached answers took %v while stalled", d)
-	}
+	checkCached("as the stall begins")
 
 	looked := make(chan error, 1)
 	go func() {
@@ -265,6 +269,9 @@ func TestRideOutAStall(t *testing.T) {
 		t.Fatalf("the uncached lookup returned during the stall: %v", err)
 	default:
 	}
+	// The Session is down now: past the kernel's own cache (a second on
+	// Windows), the client's cache answers.
+	checkCached("while the Session is down")
 
 	env.proxy.stall(false)
 	lifted = true

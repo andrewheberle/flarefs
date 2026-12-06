@@ -319,7 +319,10 @@ func TestResetFetchesEverythingAgain(t *testing.T) {
 	}
 }
 
-func TestListingFetchedDuringAPushIsNotCached(t *testing.T) {
+// TestListingFetchedDuringAPushIsFetchedAgain checks that a listing whose
+// fetch a push crossed, so it may predate the change, isn't stored, and is
+// fetched again and stored.
+func TestListingFetchedDuringAPushIsFetchedAgain(t *testing.T) {
 	created := &flarefsv1.Change{Id: 9, Parent: 1, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CREATED}
 	withEntry := &flarefsv1.Change{Id: 9, Parent: 1, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CREATED,
 		Entry: &flarefsv1.Entry{Id: 9, Parent: 1, Name: "new.txt"}}
@@ -327,20 +330,56 @@ func TestListingFetchedDuringAPushIsNotCached(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			v := newFakeVolume()
 			c := New(v)
-			// The push arrives while the ReadDir is in flight, so the reply
-			// may predate the change.
-			v.duringFn = func() { c.Apply([]*flarefsv1.Change{ch}) }
-			if _, err := c.Lookup(context.Background(), 1, "Report.docx"); err != nil {
-				t.Fatal(err)
-			}
-			v.duringFn = nil
-			if _, err := c.Lookup(context.Background(), 1, "Report.docx"); err != nil {
-				t.Fatal(err)
+			// The push arrives while the first ReadDir is in flight, so its
+			// reply may predate the change.
+			var once sync.Once
+			v.duringFn = func() { once.Do(func() { c.Apply([]*flarefsv1.Change{ch}) }) }
+			for range 2 {
+				if _, err := c.Lookup(context.Background(), 1, "Report.docx"); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if got := v.callCount(); got != 2 {
-				t.Errorf("%d calls, want 2: the first listing shouldn't have been cached", got)
+				t.Errorf("%d calls, want 2: the listing fetched again should have been cached", got)
 			}
 		})
+	}
+}
+
+// TestFileFoundAcrossAResetCanBeOpened looks up a file the cache doesn't
+// know while the cache is reset, as a reconnect does when a lookup is sent
+// again after the connection dropped (#144). The listing is fetched again,
+// so the file's attributes can be got, as an open does next.
+func TestFileFoundAcrossAResetCanBeOpened(t *testing.T) {
+	v := newFakeVolume()
+	v.set(1, &flarefsv1.Entry{Id: 9, Parent: 1, Name: "new.txt", Kind: flarefsv1.Kind_KIND_FILE, Size: 3})
+	c := New(v)
+	var once sync.Once
+	v.duringFn = func() { once.Do(c.Reset) }
+	e, err := c.Lookup(context.Background(), 1, "new.txt")
+	if err != nil {
+		t.Fatalf("Lookup: %v", err)
+	}
+	if got, err := c.GetInfo(context.Background(), e.ID); err != nil || got.Size != 3 {
+		t.Fatalf("GetInfo of the file found = %v, %v", got, err)
+	}
+	if got := v.callCount(); got != 2 {
+		t.Errorf("%d calls, want 2", got)
+	}
+}
+
+// TestListingFetchesAreBounded checks that pushes crossing every fetch of a
+// listing stop the fetching after maxListingFetches, returning the last
+// listing without storing it.
+func TestListingFetchesAreBounded(t *testing.T) {
+	v := newFakeVolume()
+	c := New(v)
+	v.duringFn = func() { c.Apply(change(flarefsv1.ChangeKind_CHANGE_KIND_CREATED, 9, 1)) }
+	if _, err := c.Lookup(context.Background(), 1, "Report.docx"); err != nil {
+		t.Fatalf("Lookup: %v", err)
+	}
+	if got := v.callCount(); got != maxListingFetches {
+		t.Errorf("%d calls, want %d", got, maxListingFetches)
 	}
 }
 
