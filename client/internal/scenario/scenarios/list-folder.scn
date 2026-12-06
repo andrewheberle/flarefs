@@ -1,0 +1,14 @@
+# Listing a folder of 100 files, as Explorer or a file dialog does, then
+# listing it again.
+cache cold
+repeat 5
+
+setup
+mkdir docs ok
+seeds docs 100 1024 ok
+
+action list
+list docs ok
+
+action again
+list docs ok

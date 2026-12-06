@@ -166,6 +166,9 @@ type mount struct {
 	log   string
 	cmd   *exec.Cmd
 	done  chan struct{}
+	// addr, extra and flags are what it was mounted with, for remount.
+	addr         string
+	extra, flags []string
 }
 
 // startMount mounts the Volume through the proxy, with its cache in cache
@@ -179,6 +182,22 @@ func startMount(t *testing.T, cache string, flags ...string) *mount {
 // env.server to skip the proxy.
 func startMountAt(t *testing.T, addr, cache string, flags ...string) *mount {
 	t.Helper()
+	dir, point, extra := newMountpoint(t)
+	return mountOn(t, addr, cache, dir, point, extra, flags)
+}
+
+// remount unmounts m, and mounts the Volume again on the same mountpoint,
+// from the same server with the same flags, and a new, empty cache.
+func (m *mount) remount() *mount {
+	m.t.Helper()
+	m.stop()
+	return mountOn(m.t, m.addr, "", m.dir, m.point, m.extra, m.flags)
+}
+
+// mountOn mounts the Volume on dir, which flarefs mount is given as point
+// with the flags extra that newMountpoint returned.
+func mountOn(t *testing.T, addr, cache, dir, point string, extra, flags []string) *mount {
+	t.Helper()
 	if cache == "" {
 		var err error
 		if cache, err = os.MkdirTemp(env.tmp, "cache-"); err != nil {
@@ -187,9 +206,7 @@ func startMountAt(t *testing.T, addr, cache string, flags ...string) *mount {
 		// Registered before m.stop, so it runs after it.
 		t.Cleanup(func() { _ = os.RemoveAll(cache) })
 	}
-	m := &mount{t: t, cache: cache, done: make(chan struct{})}
-	var extra []string
-	m.dir, m.point, extra = newMountpoint(t)
+	m := &mount{t: t, dir: dir, point: point, cache: cache, done: make(chan struct{}), addr: addr, extra: extra, flags: flags}
 	logFile, err := os.CreateTemp(t.TempDir(), "mount-*.log")
 	if err != nil {
 		t.Fatal(err)

@@ -1,0 +1,10 @@
+# A lookup of a name that doesn't exist, as an application makes before it
+# creates a file, then the same lookup again.
+cache cold
+repeat 10
+
+action first
+stat missing.txt notfound
+
+action again
+stat missing.txt notfound

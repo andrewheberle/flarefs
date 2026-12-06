@@ -1,0 +1,79 @@
+# Scenarios
+
+Each `.scn` file is a scenario: recorded file system calls that stand for user actions, replayed against a folder by the scenario suite (#162). Each `.budget` file beside it holds the server calls and chunk transfers each action makes, per platform. The format is modelled on dbench's loadfile.
+
+## The format
+
+One line per header field or operation. A `#` starts a comment.
+
+The header comes first, with these lines, all optional:
+
+| Line | Meaning | Default |
+| --- | --- | --- |
+| `scenario NAME` | The scenario's name. | The file name |
+| `office VERSION` | The Office version a captured scenario came from. | |
+| `platforms linux windows` | Where it runs. | Both |
+| `sessions 1` or `2` | How many **Sessions** it goes through, `a` and `b`. Against a plain folder both are the same folder. | 1 |
+| `cache warm` or `cold` | `warm` leaves the caches as the setup left them. `cold` restarts every mount with an empty cache after the setup, and looks up the scenario's folder, so only the root's listing is cached, as a desktop's file services would leave it. A cold scenario's setup must close every Handle it opens. | `warm` |
+| `repeat N` | How many runs. | 1 |
+| `warmup N` | How many of the first runs aren't measured, for a steady state. | 0 |
+
+Then `setup`, on a line of its own, followed by the operations that make the starting files. Then one or more `action NAME` lines, each followed by the operations measured together as that action. The setup isn't counted or timed.
+
+Each run works in a new folder of its own, `run1`, `run2` and so on, inside the folder the suite is given. Paths are relative to it, with `/` between names. Handles are named, and the name is reused once the Handle is closed. Handles still open after the last action are closed, unmeasured.
+
+An operation line is an optional `@b` (for **Session** b; `@a` is the default), the operation, its arguments, and the status the local file system gives it. The run stops at the first status that differs.
+
+| Operation | Arguments | Windows | Linux |
+| --- | --- | --- | --- |
+| `open` | handle path disposition access share [flags] | `NtCreateFile` | `open(2)` |
+| `close` | handle | `CloseHandle` | `close(2)`, then unlink if delete is on |
+| `read` | handle offset length | `ReadFile` | `pread(2)` |
+| `write` | handle offset length | `WriteFile` | `pwrite(2)` |
+| `truncate` | handle size | `FileEndOfFileInfo` | `ftruncate(2)` |
+| `setbasic` | handle | `FileBasicInfo`, setting the last write time | `utimensat(2)` on the Handle's path |
+| `query` | handle | `GetFileInformationByHandle` | `fstat(2)` |
+| `flush` | handle | `FlushFileBuffers` | `fsync(2)` |
+| `rename` | handle newpath `replace`\|`keep` | `FileRenameInformation` | `rename(2)` on the Handle's path; with `keep`, a lookup of the new name first, as FUSE refuses `RENAME_NOREPLACE` |
+| `delete` | handle `on`\|`off` | `FileDispositionInformation` | Marks the file to be unlinked at close |
+| `stat` | path | `GetFileAttributesEx` | `lstat(2)` |
+| `list` | path | `FindFirstFile` and `FindNextFile` | `getdents64(2)` |
+| `mkdir` | path | `CreateDirectory` | `mkdir(2)` |
+| `seed` | path size | Writes a file of new content | The same |
+| `seeds` | folder count size | Setup only: writes `count` files named `f001` on, 8 at a time | The same |
+
+- **Dispositions** are NtCreateFile's: `open`, `create`, `openif`, `overwrite`, `overwriteif` and `supersede`. On Linux:
+  - `create` is `O_CREAT|O_EXCL`;
+  - `openif` is `O_CREAT`;
+  - `overwrite` is `O_TRUNC`;
+  - `overwriteif` and `supersede` are `O_CREAT|O_TRUNC`.
+- **Access** is letters from `rwda`, or `-` for none:
+  - `r` and `w` are `FILE_GENERIC_READ` and `FILE_GENERIC_WRITE`;
+  - `d` is `DELETE`;
+  - `a` is `FILE_WRITE_ATTRIBUTES`.
+
+  Every open also reads attributes. On Linux, `r`, `w` or both choose `O_RDONLY`, `O_WRONLY` or `O_RDWR`, and an open with neither is `O_PATH`.
+- **Share** is letters from `rwd`, or `-`. Linux ignores it.
+- **Flags:**
+  - `dir` is `FILE_DIRECTORY_FILE`, and `O_DIRECTORY` on Linux;
+  - `file` is `FILE_NON_DIRECTORY_FILE`; on Linux, an open that finds a folder is closed and gives `isdir`;
+  - `deleteonclose` is `FILE_DELETE_ON_CLOSE`, and needs `d`.
+- **Statuses:** `ok`, `notfound`, `exists`, `sharing` (a **Sharing violation**), `deletepending`, `denied`, `notempty`, `isdir` and `notdir`. Linux has no delete pending or **Share modes**, so a scenario that expects `sharing` or `deletepending` runs on Windows only.
+
+Every write is new random content, so every save uploads. A file of 64 KiB or less is always one chunk. A larger one is cut where its content says (ADR 0016), so its upload count can vary from run to run. Keep the files a scenario writes to 64 KiB or less.
+
+## Checks
+
+- **Against a plain folder:** `go test ./internal/scenario/` runs every scenario for the platform it runs on against a temporary folder, and fails if any status differs from the one recorded. CI runs it on Linux and Windows.
+- **Against a mount:** the integration harness runs them with `-tags integration,bench`. It mounts the **Volume** through the 60 ms proxy, one mount per **Session**, and counts each action's server calls and chunk transfers from the mount's metrics. It then compares them with the budget (`client/README.md`).
+
+## Budgets
+
+A budget line is the action, the platform, the **Session**, the counter, and its count in one run. A counter not listed is zero. The counters are:
+- the server calls, by the name the `call` oneof in `proto/` gives them, such as `open`, `commit` or `release`;
+- `upload` and `download`, the chunk transfers;
+- `changes`, the changes pushed from other **Sessions**.
+
+The file system operations the mount answered are reported but not budgeted, as they depend on the kernel's caching.
+
+On Linux, CI requires an exact match, so a change that adds or removes calls updates the budget in the same PR. On Windows, differences are reported but don't fail until the counts are shown stable. To write the budgets from a run, set `FLAREFS_BENCH_UPDATE=1`, then review the diff.

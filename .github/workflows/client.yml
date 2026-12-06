@@ -52,8 +52,9 @@ jobs:
         with:
           version: ${{ env.GOLANGCI_LINT_VERSION }}
           working-directory: client
-          # The integration tests too, which the tag otherwise leaves out.
-          args: --build-tags integration
+          # The integration tests and the scenario suite too, which the
+          # tags otherwise leave out.
+          args: --build-tags integration,bench
 
   test:
     name: test (${{ matrix.os }})
@@ -147,9 +148,11 @@ jobs:
     name: integration
     # Mounts a Volume from wrangler dev through a fault-injecting proxy
     # (client/internal/integration). integration-windows runs the same
-    # tests on Windows, with the share checks.
+    # tests on Windows, with the share checks. Then it runs the scenario
+    # suite (client/internal/scenario), which fails if an action's server
+    # calls differ from its budget, and uploads the results.
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     permissions:
       contents: read
     steps:
@@ -172,27 +175,46 @@ jobs:
       - name: Install the server
         working-directory: server
         run: npm ci
-      - name: Vet with the integration tag
+      - name: Vet with the integration and bench tags
         working-directory: client
-        run: go vet -tags integration ./internal/integration/
+        run: go vet -tags integration,bench ./internal/integration/
       - name: Integration tests
         working-directory: client
         run: go test -tags integration -count=1 -v ./internal/integration/
+      - name: Scenarios
+        working-directory: client
+        env:
+          FLAREFS_BENCH_RESULTS: ${{ runner.temp }}/scenarios-linux.json
+        run: go test -tags integration,bench -count=1 -v -run TestScenarios ./internal/integration/
+      - name: Upload the scenario results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: scenarios-linux
+          path: ${{ runner.temp }}/scenarios-linux.json
+          if-no-files-found: ignore
 
   integration-windows:
     name: integration (windows, ${{ matrix.tests }})
     # Mounts a Volume from wrangler dev with WinFsp (client/internal/
-    # integration), in two parallel jobs: the tests the Linux job runs
-    # (#118), and the share checks, which compare Share modes, renames and
-    # deletes across two Sessions with NTFS (#114).
+    # integration), in three parallel jobs: the tests the Linux job runs
+    # (#118); the share checks, which compare Share modes, renames and
+    # deletes across two Sessions with NTFS (#114); and the scenario suite,
+    # which reports how its counts differ from the budgets without failing,
+    # until they're shown stable on Windows (#162).
     strategy:
       fail-fast: false
       matrix:
         include:
           - tests: mounts
             run: TestTwoMounts|TestKill|TestDrop|TestClose|TestChanges
+            tags: integration
           - tests: share checks
             run: TestShareModes|TestRenameAndDelete|TestPlainDelete
+            tags: integration
+          - tests: scenarios
+            run: TestScenarios
+            tags: integration,bench
     runs-on: windows-latest
     timeout-minutes: 30
     permissions:
@@ -258,6 +280,22 @@ jobs:
           fsutil devdrv query R:
           # fsutil fails on the NTFS fallback, which is fine.
           exit 0
+      - name: Keep Defender off the mounts
+        # Defender's scans of files on a mount would add opens to the
+        # scenario suite's counts. The mounts take free letters from Z:
+        # down.
+        if: matrix.tests == 'scenarios'
+        shell: pwsh
+        run: |
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+            Add-MpPreference -ExclusionPath 'W:\', 'X:\', 'Y:\', 'Z:\' -ErrorAction Stop
+          } catch {
+            Write-Host "Couldn't change Defender's settings: $_"
+          }
+          Get-MpComputerStatus | Format-List AMServiceEnabled, RealTimeProtectionEnabled
+          # The counts are reported either way, so carry on.
+          exit 0
       - name: Install the server
         working-directory: server
         run: npm ci
@@ -265,7 +303,16 @@ jobs:
         working-directory: client
         env:
           TESTS: ${{ matrix.run }}
-        run: go test -tags integration -count=1 -v -timeout 25m -run "$TESTS" ./internal/integration/
+          TAGS: ${{ matrix.tags }}
+          FLAREFS_BENCH_RESULTS: ${{ runner.temp }}/scenarios-windows.json
+        run: go test -tags "$TAGS" -count=1 -v -timeout 25m -run "$TESTS" ./internal/integration/
+      - name: Upload the scenario results
+        if: ${{ !cancelled() && matrix.tests == 'scenarios' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: scenarios-windows
+          path: ${{ runner.temp }}/scenarios-windows.json
+          if-no-files-found: ignore
 
   client-ok:
     name: client-ok

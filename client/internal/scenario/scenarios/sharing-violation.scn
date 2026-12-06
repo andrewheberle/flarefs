@@ -1,0 +1,20 @@
+# A second Session opening a document that the first has open for
+# writing, sharing only reads: what a second person opening a document
+# being edited sees. Windows only, as Linux has no Share modes.
+platforms windows
+sessions 2
+cache warm
+repeat 10
+warmup 1
+
+setup
+seed doc.docx 20480 ok
+open w doc.docx open rw r file ok
+
+action refused
+@b open h doc.docx open rw rwd file sharing
+
+action readonly
+@b open h doc.docx open r rw file ok
+@b read h 0 20480 ok
+@b close h ok
