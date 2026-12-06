@@ -6,7 +6,7 @@ const PORT = 8788;
 /** The bearer token native clients use, for the tests' writes. Not a secret: it's for this run only. */
 export const E2E_TOKEN = "e2e-token-0123456789abcdef0123456789";
 
-/** The Worker's web settings, with the stand-in for Access (e2e/access.mjs) as the team. */
+/** The Worker's web settings, with the stand-in for Access (e2e/access.ts) as the team. */
 const WEB = { hostname: "localhost", teamDomain: "http://127.0.0.1:8790", audience: "flarefs-e2e" };
 
 /** One Volume on the web for everyone, and one off it. */
@@ -32,7 +32,7 @@ export default defineConfig({
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
   webServer: [
     {
-      command: "node e2e/access.mjs",
+      command: "node e2e/access.ts",
       url: "http://127.0.0.1:8790/cdn-cgi/access/certs",
       reuseExistingServer: false,
     },

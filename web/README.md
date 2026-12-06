@@ -14,7 +14,7 @@ npx playwright install chromium   # once
 npm run e2e                       # builds dist/, then starts wrangler dev and a stand-in for Access
 ```
 
-To click around by hand, run the same stand-in for Access, `node e2e/access.mjs`, which publishes a key at `http://127.0.0.1:8790/cdn-cgi/access/certs` and signs JWTs at `/sign?email=<email>`. Then build the app (`npm run build`) and start `wrangler dev` in `../server` with the web settings that `playwright.config.ts` passes, which make `localhost` the web hostname and `127.0.0.1` the native one. Open `http://localhost:8788` with the JWT from `/sign` in a `CF_Authorization` cookie for `localhost`.
+To click around by hand, run the same stand-in for Access, `node e2e/access.ts`, which publishes a key at `http://127.0.0.1:8790/cdn-cgi/access/certs` and signs JWTs at `/sign?email=<email>`. Then build the app (`npm run build`) and start `wrangler dev` in `../server` with the web settings that `playwright.config.ts` passes, which make `localhost` the web hostname and `127.0.0.1` the native one. Open `http://localhost:8788` with the JWT from `/sign` in a `CF_Authorization` cookie for `localhost`.
 
 ## Scripts
 

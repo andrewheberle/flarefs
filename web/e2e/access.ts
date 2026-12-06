@@ -3,7 +3,7 @@
 // under `wrangler dev` fetches to check JWTs, and signs JWTs for the tests at
 // /sign?email=<email>, which they put in Access's cookie.
 //
-// It's plain JavaScript because the web package has no Node types.
+// Node runs it as TypeScript, stripping the types.
 import { createServer } from "node:http";
 
 const PORT = 8790;
@@ -18,14 +18,14 @@ const { publicKey, privateKey } = await crypto.subtle.generateKey(
 );
 const jwk = { ...(await crypto.subtle.exportKey("jwk", publicKey)), kid: KID, alg: "RS256", use: "sig" };
 
-/** @param {string | Uint8Array} value */
-function base64url(value) {
+/** Where the tests ask for keys and JWTs. */
+
+function base64url(value: string | Uint8Array): string {
   const bytes = typeof value === "string" ? new TextEncoder().encode(value) : value;
   return Buffer.from(bytes).toString("base64url");
 }
 
-/** @param {string} email */
-async function sign(email) {
+async function sign(email: string): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   const header = base64url(JSON.stringify({ alg: "RS256", kid: KID, typ: "JWT" }));
   const payload = base64url(JSON.stringify({ iss: ISSUER, aud: [AUDIENCE], email, iat: now, exp: now + 3600 }));

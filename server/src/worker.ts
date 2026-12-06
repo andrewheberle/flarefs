@@ -1,4 +1,4 @@
-import { authenticate, authenticateAccess, type Principal } from "./auth";
+import { ACCESS_JWT_HEADER, authenticate, authenticateAccess, type Principal } from "./auth";
 import { serveChunk } from "./chunks";
 import {
   ConfigError,
@@ -145,6 +145,13 @@ async function serveWeb(request: Request, env: Env, config: Config, web: WebConf
   }
   switch (route.kind) {
     case "session":
+      // Whether Access forwards its header on a WebSocket upgrade, or only
+      // the cookie arrives (#210). Neither the email nor the JWT is logged.
+      console.log({
+        message: "opening a web Session",
+        volume: volume.id,
+        jwtFrom: request.headers.has(ACCESS_JWT_HEADER) ? "header" : "cookie",
+      });
       return openSession(request, env, volume, principal);
     case "file":
       return serveDownload(
