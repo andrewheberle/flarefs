@@ -91,6 +91,8 @@ Path resolution then becomes a walk over `(parent, name)`. It costs O(depth) wor
 
 **Fix:** use the WebSocket that's already planned for push **invalidations**. Every mutation appends to a `changes` table with a volume-wide sequence number, and the DO broadcasts `{seq, ino, parent}` to connected sessions. Clients can then cache metadata aggressively and drop entries when told. On reconnect, a client asks for "changes since seq N", or flushes its cache if N has been trimmed. This also gives Windows Explorer live folder refresh, and lets Office's `~$file.docx` owner files show up promptly on other machines. With the WebSocket Hibernation API, idle connections incur no duration charges.
 
+**Pushes carry entries.** A change that adds a name or changes a file is pushed with the file's entry, as it is when the push is sent. A client updates its cached entry and its cached listings of the folder in place, rather than dropping them and listing the whole folder again, which costs every machine browsing a large folder a round trip after each save elsewhere. A removal takes the name out of the cached listing. A change without an entry, from an older server, is dropped as before. *Added for #126, December 2026.*
+
 #### 3.2.5 "Multi-user" has no identity, authorisation or tenancy
 
 The README never mentions authentication. Permissions are explicitly out of scope, yet the goal is a multi-user system. At minimum, decide:
@@ -257,7 +259,7 @@ CREATE INDEX handles_by_ino ON handles (ino);
 
 ### 4.3 Operation sketch
 
-The calls over the **Session**'s WebSocket, as decided in the Phase 2 grilling (December 2026, ADR 0010). Every call that changes something appends a `changes` row in the same transaction, and the DO pushes it to the other **Sessions** (from Phase 2; §4.4).
+The calls over the **Session**'s WebSocket, as decided in the Phase 2 grilling (December 2026, ADR 0010). Every call that changes something appends a `changes` row in the same transaction, and the DO pushes it to the other **Sessions** (from Phase 2; §4.4). A change that adds a name or changes a file is pushed with the file's entry, so their caches update in place (§3.2.4).
 
 | Call | Round trips (uncached) | What happens in the DO |
 |---|---|---|

@@ -25,8 +25,8 @@ type Caller interface {
 // Cache implements vfs.FileSystem's reads over a Session. A folder's listing
 // is fetched whole by ReadDir on the first lookup in it, so every name in it,
 // present or not, is answered locally after that. Entries stay valid while
-// the Session is up: a push from another Session invalidates what it
-// changed, and a reconnect invalidates everything.
+// the Session is up: a push from another Session updates or invalidates
+// what it changed, and a reconnect invalidates everything.
 type Cache struct {
 	call Caller
 
@@ -327,7 +327,10 @@ func (c *Cache) fetchRoot(ctx context.Context) (vfs.Entry, error) {
 	return e, nil
 }
 
-// Apply invalidates what a push from another Session changed. It doesn't
+// Apply brings the cache up to date with a push from another Session. A
+// change that carries the file's entry updates the cached entry and moves
+// its name between the cached listings, and a removal takes the name out of
+// its folder's listing; any other change drops what it changed. It doesn't
 // block, so it can run on the Session's reading goroutine.
 func (c *Cache) Apply(changes []*flarefsv1.Change) {
 	type entryRef struct {
@@ -339,47 +342,35 @@ func (c *Cache) Apply(changes []*flarefsv1.Change) {
 	var observed []vfs.Change
 
 	c.mu.Lock()
+	// A listing fetched before the push mustn't be stored over what it
+	// patches.
 	c.epoch++
 	observer := c.observer
 	for _, ch := range changes {
-		id, parent := ch.GetId(), ch.GetParent()
+		id, parent, kind := ch.GetId(), ch.GetParent(), ch.GetKind()
 		inodes = append(inodes, id)
 		n := c.nodes[id]
 		if observer != nil {
 			observed = append(observed, c.observedLocked(ch, n))
 		}
-		if n != nil {
-			n.entry = nil
-		}
-		switch ch.GetKind() {
-		case flarefsv1.ChangeKind_CHANGE_KIND_INFO, flarefsv1.ChangeKind_CHANGE_KIND_CONTENT:
-			continue
-		case flarefsv1.ChangeKind_CHANGE_KIND_CREATED,
-			flarefsv1.ChangeKind_CHANGE_KIND_RENAMED_FROM,
-			flarefsv1.ChangeKind_CHANGE_KIND_RENAMED_TO,
-			flarefsv1.ChangeKind_CHANGE_KIND_UNLINKED:
-		default:
-			// A kind this client doesn't know: assume the worst.
-		}
-		// The name changed: drop the listings that held it, and tell the
-		// kernel to forget the old name.
-		if n != nil && n.name != "" {
-			entries = append(entries, entryRef{n.parent, n.name})
-			delete(c.dirs, n.parent)
-			inodes = append(inodes, n.parent)
-		}
-		if parent != 0 {
-			delete(c.dirs, parent)
-			inodes = append(inodes, parent)
-		}
-		if n != nil {
-			n.name = ""
-			if ch.GetKind() == flarefsv1.ChangeKind_CHANGE_KIND_RENAMED_TO && parent != 0 {
-				n.parent = parent
+		nameChanged := kind != flarefsv1.ChangeKind_CHANGE_KIND_INFO && kind != flarefsv1.ChangeKind_CHANGE_KIND_CONTENT
+		if nameChanged {
+			// Tell the kernel to forget the old name, and the folders'
+			// listings.
+			if n != nil && n.name != "" {
+				entries = append(entries, entryRef{n.parent, n.name})
+				inodes = append(inodes, n.parent)
+			}
+			if parent != 0 {
+				inodes = append(inodes, parent)
 			}
 		}
-		if ch.GetKind() == flarefsv1.ChangeKind_CHANGE_KIND_UNLINKED {
-			delete(c.dirs, id) // a folder that's gone has no listing
+		switch {
+		case c.applyEntryLocked(ch):
+		case kind == flarefsv1.ChangeKind_CHANGE_KIND_RENAMED_FROM || kind == flarefsv1.ChangeKind_CHANGE_KIND_UNLINKED:
+			c.applyRemovalLocked(ch, n)
+		default:
+			c.dropLocked(ch, n, nameChanged)
 		}
 	}
 	inv := c.inval
@@ -396,6 +387,87 @@ func (c *Cache) Apply(changes []*flarefsv1.Change) {
 	}
 	for _, id := range inodes {
 		inv.InvalidateInode(id)
+	}
+}
+
+// applyEntryLocked records the entry ch carries, as the file is now, and
+// reports whether it had one. The entry may be newer than ch, as the server
+// reads it when it sends the push. c.mu is held.
+func (c *Cache) applyEntryLocked(ch *flarefsv1.Change) bool {
+	switch ch.GetKind() {
+	case flarefsv1.ChangeKind_CHANGE_KIND_CREATED,
+		flarefsv1.ChangeKind_CHANGE_KIND_INFO,
+		flarefsv1.ChangeKind_CHANGE_KIND_RENAMED_TO,
+		flarefsv1.ChangeKind_CHANGE_KIND_CONTENT:
+	default:
+		return false
+	}
+	pushed := ch.GetEntry()
+	if pushed == nil || pushed.GetId() != ch.GetId() || pushed.GetName() == "" || pushed.GetParent() == 0 {
+		return false
+	}
+	e := toEntry(pushed)
+	// A folder renamed keeps its listing: what's in it hasn't changed.
+	l := c.dirs[e.ID]
+	c.place(e)
+	if l != nil && e.Folder {
+		c.dirs[e.ID] = l
+	}
+	return true
+}
+
+// applyRemovalLocked takes the name ch removed out of its folder's listing.
+// A name the cache has elsewhere is left: a later change in the push moved
+// it there. c.mu is held.
+func (c *Cache) applyRemovalLocked(ch *flarefsv1.Change, n *node) {
+	if ch.GetKind() == flarefsv1.ChangeKind_CHANGE_KIND_UNLINKED {
+		defer delete(c.dirs, ch.GetId()) // a folder that's gone has no listing
+	}
+	if n == nil {
+		return
+	}
+	if n.name == "" || n.parent != ch.GetParent() {
+		if n.name == "" {
+			n.entry = nil
+		}
+		return
+	}
+	// A folder renamed keeps its listing until the change that names it.
+	kept := c.dirs[ch.GetId()]
+	if l := c.dirs[n.parent]; l != nil {
+		c.dropFrom(l, ch.GetId())
+	} else {
+		c.forget(ch.GetId())
+	}
+	if kept != nil {
+		c.dirs[ch.GetId()] = kept
+	}
+}
+
+// dropLocked drops what ch changed, for a change that carries no entry: the
+// file's cached entry, and for a change to a name, the listings that held
+// it and hold it now. c.mu is held.
+func (c *Cache) dropLocked(ch *flarefsv1.Change, n *node, nameChanged bool) {
+	if n != nil {
+		n.entry = nil
+	}
+	if !nameChanged {
+		return
+	}
+	if n != nil && n.name != "" {
+		delete(c.dirs, n.parent)
+	}
+	if parent := ch.GetParent(); parent != 0 {
+		delete(c.dirs, parent)
+	}
+	if n != nil {
+		n.name = ""
+		if ch.GetKind() == flarefsv1.ChangeKind_CHANGE_KIND_RENAMED_TO && ch.GetParent() != 0 {
+			n.parent = ch.GetParent()
+		}
+	}
+	if ch.GetKind() == flarefsv1.ChangeKind_CHANGE_KIND_UNLINKED {
+		delete(c.dirs, ch.GetId())
 	}
 }
 

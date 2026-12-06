@@ -1,6 +1,7 @@
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { DurableObject } from "cloudflare:workers";
 import {
+  ChangeKind,
   ClientMessageSchema,
   Code,
   EntrySchema,
@@ -13,7 +14,7 @@ import {
   type Hello,
   type Reply,
 } from "../gen/flarefs/v1/flarefs_pb";
-import { changesSince, lastSeq } from "./changes";
+import { changesSince, lastSeq, type Change } from "./changes";
 import { storeChunk } from "./chunks";
 import {
   MAX_EXTENTS,
@@ -30,6 +31,7 @@ import { Refusal } from "./refusal";
 import { DELETE, READ, WRITE } from "./share";
 import {
   lookup,
+  namedEntry,
   open,
   posixRename,
   readDir,
@@ -207,14 +209,17 @@ export class VolumeObject extends DurableObject<Env> {
 
   /**
    * Sends the changes after `since` to every Session's WebSocket except
-   * `except`'s, in one Changes message. It reaches hibernating
+   * `except`'s, in one Changes message, each with the file's entry as it is
+   * now where {@link pushedEntry} gives one. It reaches hibernating
    * WebSockets too, since getWebSockets() lists them.
    */
   private push(since: number, except: string | null): void {
-    const changes = changesSince(this.ctx.storage.sql, since);
+    const sql = this.ctx.storage.sql;
+    const changes = changesSince(sql, since);
     if (changes.length === 0) {
       return;
     }
+    const entries = new Map<number, Entry | null>();
     const message = toBinary(
       ServerMessageSchema,
       create(ServerMessageSchema, {
@@ -226,6 +231,7 @@ export class VolumeObject extends DurableObject<Env> {
               id: BigInt(c.ino),
               parent: BigInt(c.parent),
               kind: c.kind,
+              entry: pushedEntry(sql, c, entries),
             })),
           },
         },
@@ -686,6 +692,32 @@ function toBits(access: Access | undefined): number {
     (access?.write === true ? WRITE : 0) |
     (access?.delete === true ? DELETE : 0)
   );
+}
+
+/** The kinds of change pushed with the file's entry, when it still has a name. */
+const WITH_ENTRY: ReadonlySet<ChangeKind> = new Set([
+  ChangeKind.CREATED,
+  ChangeKind.INFO,
+  ChangeKind.RENAMED_TO,
+  ChangeKind.CONTENT,
+]);
+
+/**
+ * The entry to push with a change: the file as it is now, so other Sessions
+ * can update their caches rather than ask again. There's none for a removal,
+ * or for a file without a name by now. `read` holds the entries already read
+ * for this push.
+ */
+function pushedEntry(sql: SqlStorage, change: Change, read: Map<number, Entry | null>): EntryMessage | undefined {
+  if (!WITH_ENTRY.has(change.kind)) {
+    return undefined;
+  }
+  let entry = read.get(change.ino);
+  if (entry === undefined) {
+    entry = namedEntry(sql, change.ino);
+    read.set(change.ino, entry);
+  }
+  return entry === null ? undefined : toMessage(entry);
 }
 
 function toMessage(entry: Entry): EntryMessage {

@@ -33,7 +33,8 @@ message ServerMessage {
   oneof kind {
     Reply reply = 1;
     // Pushed to every other Session after a change to the Volume, so its
-    // client can drop what it has cached. Never in reply to a call.
+    // client can bring what it has cached up to date. Never in reply to a
+    // call.
     Changes changes = 2;
   }
 }
@@ -54,10 +55,17 @@ message Change {
   // a file whose name a POSIX delete removed.
   uint64 parent = 3;
   ChangeKind kind = 4;
+  // The file or folder as it is when the push is sent, which may be after
+  // later changes to it, for CREATED, INFO, RENAMED_TO and CONTENT. Unset
+  // for the other kinds, for the root, and for a file without a name by
+  // then: removed, or left without one by a POSIX delete.
+  Entry entry = 5;
 }
 
-// What changed. A client drops its cached entry for the file or folder, and
-// for a change to a name, its cached listing of the folder.
+// What changed. A client with the change's entry updates its cached entry
+// for the file or folder, and its cached listings of the folders it left
+// and is now in. Without one, it drops its cached entry, and for a change
+// to a name, its cached listing of the folder.
 enum ChangeKind {
   CHANGE_KIND_UNSPECIFIED = 0;
   // It was created in the folder.
