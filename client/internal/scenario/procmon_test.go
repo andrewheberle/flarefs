@@ -241,7 +241,7 @@ func TestConvertRows(t *testing.T) {
 				row(6, "CloseFile", `X:\D\1A2B3C4D.tmp`, "SUCCESS", ""),
 			},
 			want: "open h1 1A2B3C4D.tmp overwriteif rwd - file ok\ntruncate h1 1000 ok\n" +
-				"# guessed: capture line 4 set the size of 1A2B3C4D.tmp, and nothing wrote to it before it closed, so Office wrote it through a mapped view, which Process Monitor shows only as the System process's paging writes\n" +
+				"# capture line 4 set the size of 1A2B3C4D.tmp, and the application didn't write to it before closing it: Office writes it through a mapped view, as the System process, which Process Monitor's default filters hide\n" +
 				"write h1 0 1000 ok\nsetbasic h1 ok\nclose h1 ok\n",
 		},
 		{

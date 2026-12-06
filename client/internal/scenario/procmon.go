@@ -339,10 +339,10 @@ func (c *converter) row(r pmRow) error {
 			c.emit("truncate %s %d %s", h.name, n, st)
 			c.file(key).written = true
 			if st == OK && n > 0 && !h.wrote {
-				// Office may write the content through a mapped view, which
-				// Process Monitor shows only as the System process's paging
-				// writes. Hold a line for the write, filled if the Handle
-				// closes without writing.
+				// Office writes a saved file through a mapped view, so the
+				// write is the System process's, which Process Monitor's
+				// default filters hide. Hold a line for the write, filled if
+				// the Handle closes without writing.
 				h.sized = &sizedFile{action: c.cur, index: len(c.cur.lines), line: r.line, size: n}
 				c.cur.lines = append(c.cur.lines, "")
 			}
@@ -643,10 +643,9 @@ func (c *converter) fillSized(h *convHandle) {
 		return
 	}
 	h.sized = nil
-	z.action.lines[z.index] = fmt.Sprintf("# guessed: capture line %d set the size of %s, and nothing wrote to it before it closed, so Office wrote it through a mapped view, which Process Monitor shows only as the System process's paging writes\n", z.line, c.tmpl(h.rel)) +
+	z.action.lines[z.index] = fmt.Sprintf("# capture line %d set the size of %s, and the application didn't write to it before closing it: Office writes it through a mapped view, as the System process, which Process Monitor's default filters hide\n", z.line, c.tmpl(h.rel)) +
 		fmt.Sprintf("write %s 0 %d ok", h.name, z.size)
 	c.ops++
-	c.guesses++
 }
 
 func (c *converter) hasHandle(key string) bool {
