@@ -114,7 +114,7 @@ The README never mentions authentication. Permissions are explicitly out of scop
 **The chunk endpoints, as decided in the milestone 2 grilling (December 2026):**
 - **URL:** `/v1/volumes/<volume ID>/chunks/<sha256>`, alongside the **Session**'s `/v1/volumes/<volume ID>/session`, with the hash as 64 lowercase hex characters. The R2 key is `vol/<volume ID>/c/<sha256>`, in one bucket for every **Volume**, so deduplication stays inside a **Volume**. The bucket is created with the `oc` location hint, near Perth and the **Volume** objects in Melbourne.
 - **`PUT`** needs a `Content-Length` from 1 B to 1 MiB, the largest chunk the client cuts. The Worker buffers the body (spike S4 found streaming it no faster) and checks its SHA-256 against the hash. It then passes the body to the **Volume**'s object, which writes it to R2 with the `sha256` option and `If-None-Match: *` and records the chunk in its `chunks` table (ADR 0020). It returns 201 when it created the chunk and 200 when the chunk already existed, so a retry is harmless. A row there means the chunk is in R2, so a **Commit** naming a hash without one is refused (ADR 0013). *Revised for ADR 0020, December 2026: the Worker used to write to R2 itself, and took up to 4 MiB.*
-- **`GET`** checks the token, then serves the chunk from the edge cache (`caches.default`) or from R2, keyed by the URL alone. The Worker is served from a custom domain. The cache is per data centre, with no tiered caching. Whether it still works behind a hostname-based Access application is one of Phase 3's open questions.
+- **`GET`** checks the token, then serves the chunk from the edge cache (`caches.default`) or from R2, keyed by the URL alone. The cache holds ciphertext, which the Worker decrypts on every download, and R2 names chunks by a keyed hash rather than their SHA-256 (ADR 0023). The Worker is served from a custom domain. The cache is per data centre, with no tiered caching. Whether it still works behind a hostname-based Access application is one of Phase 3's open questions.
 
 #### 3.2.7 The write and commit protocol is undefined
 
@@ -265,7 +265,7 @@ The calls over the **Session**'s WebSocket, as decided in the Phase 2 grilling (
 
 | Call | Round trips (uncached) | What happens in the DO |
 |---|---|---|
-| `Hello` | 1 per **Session** | Checks the protocol version, creates the **Session** and returns its ID |
+| `Hello` | 1 per **Session** | Checks the protocol version, creates the **Session** and returns its ID, with the **Device**'s cache key (ADR 0024) |
 | `Lookup` (by path) | 1 (0 if cached) | Indexed reads along the path. Fills the client's cache, which answers `GetSecurityByName` |
 | `ReadDir` (by folder ID, with attributes) | 1 | One range scan on `dirents` joined to `inodes` |
 | `Open` (by path: file or folder, disposition, access, **Share mode**, classic or POSIX) | 1, or 0 for an open that only reads and shares everything (ADR 0006) | One transaction: resolve the path, create the file or folder or apply an overwrite (which truncates the file to its next **Generation**), check the **Share mode** against other **Sessions**' **Handles**, insert a `handles` row; or refuse with a **Sharing violation** (§4.4) |
@@ -555,7 +555,7 @@ The Worker checks the caller's access to the **Volume** before it looks in the c
 GC sweep, plus per-file version history (**Generation history**) and PITR restore tooling, as ADR 0022 and #178 plan them. With version history in place, revisit ADR 0014: recovered changes could then be committed to the file itself when its **Generation** hasn't changed, rather than saved as a **Recovered copy**. Later, if wanted: quotas, metrics, client auto-update.
 
 ### Phase 5: only if needed
-Volume splitting and junctions, presigned direct-to-R2 transfers, packed small-chunk storage, and client-side encryption (which would also have to protect chunk names and sizes; see ADR 0015). Spike S2 suggests a Volume will need splitting only past ~20–30 M files (the 10 GB storage limit), not for throughput.
+Volume splitting and junctions, presigned direct-to-R2 transfers, packed small-chunk storage, and client-side encryption (which would also have to protect chunk names and sizes; see ADR 0015). Encryption at rest, against a copy of the bucket and against a departed person's **Device**, isn't client-side encryption and comes sooner: ADR 0023 encrypts chunks in the Worker and ADR 0024 seals a **Device**'s caches. Spike S2 suggests a Volume will need splitting only past ~20–30 M files (the 10 GB storage limit), not for throughput.
 
 ---
 
