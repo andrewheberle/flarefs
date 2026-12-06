@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andrewheberle/flarefs/client/internal/buildinfo"
 	"github.com/andrewheberle/flarefs/client/internal/data"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/meta"
@@ -294,7 +295,9 @@ func TestExemplars(t *testing.T) {
 
 func TestStandardCollectors(t *testing.T) {
 	out := scrape(t, New(), "")
-	for _, want := range []string{"flarefs_build_info{", `goversion="go`, "go_goroutines ", "process_start_time_seconds "} {
+	// flarefs_build_info carries the version flarefs version prints.
+	version := `version="` + buildinfo.Get().Version + `"`
+	for _, want := range []string{"flarefs_build_info{", `goversion="go`, version, "go_goroutines ", "process_start_time_seconds "} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the scrape lacks %q", want)
 		}

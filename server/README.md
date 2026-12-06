@@ -16,7 +16,7 @@ npm run dev                # wrangler dev, with SQLite on disk under .wrangler/
 
 ## Deploy
 
-Deploys are made by hand for now; a CI deploy on release tags is #51's. Real account config, meaning the **Volume** list, the domain and the bucket name, stays out of git in `wrangler.production.jsonc`, which is git-ignored. The token is a Worker secret. Run these from `server/`, logged in with `npx wrangler login`:
+Deploys are made by hand for now: deploy each release from its tag (`git switch --detach v<version>`). A CI deploy on release tags is #204. Real account config, meaning the **Volume** list, the domain and the bucket name, stays out of git in `wrangler.production.jsonc`, which is git-ignored. The token is a Worker secret. Run these from `server/`, logged in with `npx wrangler login`:
 
 1. Create the chunk bucket near the **Volumes**' users, with a location hint (`oc` for Oceania): `npx wrangler r2 bucket create <bucket> --location oc`.
 2. Copy `wrangler.production.example.jsonc` to `wrangler.production.jsonc`. Set the bucket name, the custom domain and the **Volumes**. The domain must be in a zone on the same account. The Worker is served only from the custom domain: `*.workers.dev` and preview URLs are turned off.

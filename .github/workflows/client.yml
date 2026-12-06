@@ -1,7 +1,8 @@
 name: Client
 
-# Formats, vets, lints, tests and builds client/ on Linux and Windows, and
-# checks that client/internal/gen matches proto/. It runs on every pull
+# Formats, vets, lints, tests and builds client/ on Linux and Windows,
+# checks that client/internal/gen matches proto/, and makes a GoReleaser
+# snapshot of the release. It runs on every pull
 # request, so client-ok can be a required check: ADR 0008 needs one before
 # the toolchain line in client/go.mod lands.
 on:
@@ -15,6 +16,10 @@ permissions: {}
 env:
   # renovate: datasource=github-releases depName=golangci/golangci-lint
   GOLANGCI_LINT_VERSION: v2.15.0
+  # The same version as release.yml, so a snapshot here builds as the
+  # release will.
+  # renovate: datasource=github-releases depName=goreleaser/goreleaser
+  GORELEASER_VERSION: v2.20.5
 
 jobs:
   lint:
@@ -111,6 +116,33 @@ jobs:
         run: GOOS=linux go build ./...
       - name: Build for Windows
         run: GOOS=windows go build ./...
+
+  # Builds every release asset, with its SBOM, but doesn't sign the
+  # checksums: keyless signing would need an OIDC token and put an entry in
+  # the public transparency log for every run.
+  goreleaser:
+    name: goreleaser snapshot
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: client/go.mod
+          cache-dependency-path: client/go.sum
+      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+      - name: GoReleaser snapshot
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: ${{ env.GORELEASER_VERSION }}
+          workdir: client
+          args: release --snapshot --clean --skip=sign
 
   generated:
     name: generated code
@@ -321,6 +353,7 @@ jobs:
       - lint
       - test
       - build
+      - goreleaser
       - generated
       - integration
       - integration-windows

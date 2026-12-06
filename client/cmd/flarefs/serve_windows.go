@@ -5,6 +5,7 @@ import (
 	"context"
 	"log/slog"
 
+	"github.com/andrewheberle/flarefs/client/internal/buildinfo"
 	"github.com/andrewheberle/flarefs/client/internal/volume"
 	"github.com/andrewheberle/flarefs/client/internal/winfsp"
 )
@@ -25,6 +26,7 @@ func serve(ctx context.Context, cfg mountConfig, fsys *volume.FS, logger *slog.L
 		return err
 	}
 	logger.Info("mounted", slog.String("mountpoint", cfg.mountpoint), slog.String("share", `\\flarefs\`+cfg.uncName),
+		slog.String("version", buildinfo.Get().Version),
 		slog.Duration("file_info_timeout", cmp.Or(cfg.fileInfoTimeout, winfsp.DefaultFileInfoTimeout)))
 	fsys.SetObserver(m.Observer())
 	<-ctx.Done()

@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 
+	"github.com/andrewheberle/flarefs/client/internal/buildinfo"
 	"github.com/andrewheberle/flarefs/client/internal/gofuse"
 	"github.com/andrewheberle/flarefs/client/internal/volume"
 )
@@ -22,7 +23,7 @@ func serve(ctx context.Context, cfg mountConfig, fsys *volume.FS, logger *slog.L
 		return err
 	}
 	fsys.SetInvalidator(m.Invalidator())
-	logger.Info("mounted", slog.String("mountpoint", cfg.mountpoint))
+	logger.Info("mounted", slog.String("mountpoint", cfg.mountpoint), slog.String("version", buildinfo.Get().Version))
 
 	unmounted := make(chan struct{})
 	go func() {
