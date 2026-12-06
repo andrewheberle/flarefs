@@ -403,7 +403,14 @@ func (r *rawFS) status(op string, err error) fuse.Status {
 	return fuse.Status(st.Errno)
 }
 
-// ctxOf turns a request's cancel channel into a context.
-func ctxOf(cancel <-chan struct{}) context.Context {
-	return &fuse.Context{Cancel: cancel}
+// ctxOf returns the context for a request, ignoring its cancel channel:
+// the client doesn't honour FUSE_INTERRUPT, as libfuse doesn't by default.
+// The kernel interrupts a request when the calling thread takes a signal,
+// and Go's runtime signals its own threads to preempt goroutines, so Go
+// programs are interrupted often. Answering EINTR then has the caller
+// retry, repeating the request and its server calls. A fatal signal makes
+// the kernel abandon the request itself, and a call the server never
+// answers still ends with the Session's reply timeout.
+func ctxOf(<-chan struct{}) context.Context {
+	return context.Background()
 }
