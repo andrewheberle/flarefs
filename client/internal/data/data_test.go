@@ -251,6 +251,11 @@ func openStore(t *testing.T, dir string, limit int64, f Fetcher) *Store {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A chunk counts as fetched once the Fetcher returns it, before the
+	// Store writes it to disk, so a test can end while a prefetch is still
+	// writing into dir, which Windows then can't remove. This cleanup runs
+	// before dir's, which was registered first.
+	t.Cleanup(s.background.Wait)
 	return s
 }
 

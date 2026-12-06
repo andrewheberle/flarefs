@@ -1,4 +1,11 @@
 # Codecov's settings (.github/workflows/codecov.yml uploads the reports).
+codecov:
+  notify:
+    # Every run uploads three reports: the client on Linux and on Windows,
+    # and the server. A commit missing one, such as when a job's tests fail,
+    # reports nothing rather than a partial total, which would otherwise
+    # become the base that later pull requests are compared with.
+    after_n_builds: 3
 fixes:
   # The server's report is relative to server/, and the client's names
   # files by Go import path.
