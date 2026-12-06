@@ -18,8 +18,20 @@ export interface ChunkStore {
 /** Tells spike S4, and anyone debugging, whether a download came from the edge cache. */
 export const CACHE_STATUS_HEADER = "X-FlareFS-Cache";
 
-/** Chunks never change, so a cached copy never goes stale. */
-const IMMUTABLE = "public, max-age=31536000, immutable";
+/**
+ * How long the edge cache keeps a chunk. Chunks never change, so a cached
+ * copy never goes stale. It has no `public`: the copy put into the Cache API
+ * is never sent to a client as it is.
+ */
+const CACHED = "max-age=31536000, immutable";
+
+/**
+ * What a client is told about caching a chunk: not to, since the request
+ * carried the token, and a shared cache on the way, such as a TLS-inspecting
+ * proxy, would otherwise keep the Volume's content and serve it to anyone
+ * behind it (#186). The client keeps its own chunk cache.
+ */
+const SENT = "no-store";
 
 /**
  * Answers a `GET` or `PUT` of the chunk `hash` of Volume `volume`, at
@@ -120,7 +132,7 @@ async function download(
     headers: {
       "Content-Type": "application/octet-stream",
       "Content-Length": String(object.size),
-      "Cache-Control": IMMUTABLE,
+      "Cache-Control": CACHED,
       ETag: object.httpEtag,
     },
   });
@@ -128,8 +140,13 @@ async function download(
   return withCacheStatus(response, "miss");
 }
 
+/**
+ * Readies a response for the client: told not to cache it, whatever the
+ * cached copy says, and told whether it came from the edge cache.
+ */
 function withCacheStatus(response: Response, status: "hit" | "miss"): Response {
   const copy = new Response(response.body, response);
+  copy.headers.set("Cache-Control", SENT);
   copy.headers.set(CACHE_STATUS_HEADER, status);
   return copy;
 }

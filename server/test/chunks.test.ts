@@ -80,7 +80,7 @@ describe("the chunk endpoints", () => {
 
     const fetched = await get(hash);
     expect(fetched.status).toBe(200);
-    expect(fetched.headers.get("Cache-Control")).toBe("public, max-age=31536000, immutable");
+    expect(fetched.headers.get("Cache-Control")).toBe("no-store");
     expect(new Uint8Array(await fetched.arrayBuffer())).toEqual(bytes);
   });
 
@@ -173,10 +173,39 @@ describe("the chunk endpoints", () => {
 
     const first = await get(hash);
     expect(first.headers.get(CACHE_STATUS_HEADER)).toBe("miss");
+    expect(first.headers.get("Cache-Control")).toBe("no-store");
     await first.arrayBuffer();
     const second = await get(hash);
     expect(second.headers.get(CACHE_STATUS_HEADER)).toBe("hit");
+    expect(second.headers.get("Cache-Control")).toBe("no-store");
     expect(new Uint8Array(await second.arrayBuffer())).toEqual(bytes);
+  });
+
+  it("keeps a lifetime, without public, on the copy it caches", async () => {
+    const bytes = randomBytes(500);
+    const hash = await sha256(bytes);
+    await put(hash, bytes);
+    await (await get(hash)).arrayBuffer();
+
+    const cached = await caches.default.match(new Request(chunkUrl(hash)));
+    expect(cached?.headers.get("Cache-Control")).toBe("max-age=31536000, immutable");
+    await cached?.arrayBuffer();
+  });
+
+  it("tells the client not to cache a hit cached with public before", async () => {
+    // As the Worker cached chunks before #186.
+    const bytes = randomBytes(500);
+    const hash = await sha256(bytes);
+    await put(hash, bytes);
+    await caches.default.put(
+      new Request(chunkUrl(hash)),
+      new Response(bytes, { headers: { "Cache-Control": "public, max-age=31536000, immutable" } }),
+    );
+
+    const response = await get(hash);
+    expect(response.headers.get(CACHE_STATUS_HEADER)).toBe("hit");
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes);
   });
 
   it("checks the token before the cache", async () => {
