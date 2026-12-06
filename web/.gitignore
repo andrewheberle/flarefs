@@ -1,0 +1,9 @@
+node_modules/
+# Built by `npm run build`. Only .assetsignore is kept, so the Worker's
+# assets directory exists before the app is built.
+/dist/*
+!/dist/.assetsignore
+/playwright-report/
+/test-results/
+# wrangler dev's storage during `npm run e2e`.
+/.e2e-state/

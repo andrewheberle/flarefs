@@ -1,0 +1,155 @@
+import { create, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
+import type { Page } from "@playwright/test";
+import {
+  ClientMessageSchema,
+  Disposition,
+  ServerMessageSchema,
+  Want,
+  type Entry,
+  type Reply,
+} from "../src/gen/flarefs/v1/flarefs_pb";
+
+type Call = MessageInitShape<typeof ClientMessageSchema>["call"];
+
+/** What the writer keeps in its page between calls. */
+interface WriterState {
+  readonly ws: WebSocket;
+  readonly inbox: number[][];
+  readonly waiting: ((bytes: number[]) => void)[];
+}
+
+/**
+ * Another **Session** on the Volume, to make changes the app under test
+ * should see pushed. It's a WebSocket opened from a second page on the web
+ * hostname, so it carries Access's cookie and the app's Origin as a browser
+ * would; the messages are encoded here and sent from the page. Content goes
+ * up through the native hostname's chunk route with the bearer token, as
+ * the web has no uploads yet.
+ */
+export class Writer {
+  private nextId = 1n;
+
+  private constructor(
+    private readonly page: Page,
+    private readonly nativeOrigin: string,
+    private readonly token: string,
+  ) {}
+
+  /** Opens a Session to Volume `volume` from `page`, which must be on the web hostname, and says Hello. */
+  static async open(page: Page, volume: string, nativeOrigin: string, token: string): Promise<Writer> {
+    await page.evaluate(async (volume) => {
+      const ws = new WebSocket(`ws://${location.host}/v1/volumes/${volume}/session`);
+      ws.binaryType = "arraybuffer";
+      const state: WriterState = { ws, inbox: [], waiting: [] };
+      ws.addEventListener("message", (event: MessageEvent<ArrayBuffer>) => {
+        const bytes = Array.from(new Uint8Array(event.data));
+        const waiter = state.waiting.shift();
+        if (waiter === undefined) {
+          state.inbox.push(bytes);
+        } else {
+          waiter(bytes);
+        }
+      });
+      await new Promise((resolve, reject) => {
+        ws.addEventListener("open", resolve);
+        ws.addEventListener("error", reject);
+      });
+      Reflect.set(window, "flarefsWriter", state);
+    }, volume);
+    const writer = new Writer(page, nativeOrigin, token);
+    await writer.call({ case: "hello", value: { protocolVersion: 1, machine: "Playwright writer" } });
+    return writer;
+  }
+
+  /** Makes a call and returns its result, failing on a refusal. */
+  async call(call: Call): Promise<Exclude<Reply["result"], { case: "error" | undefined }>> {
+    const id = this.nextId++;
+    const bytes = Array.from(toBinary(ClientMessageSchema, create(ClientMessageSchema, { id, call })));
+    const answer = await this.page.evaluate(async (bytes) => {
+      const state: unknown = Reflect.get(window, "flarefsWriter");
+      // Set by open() in this page, with this shape.
+      const { ws, inbox, waiting } = state as WriterState;
+      const reply = new Promise<number[]>((resolve) => {
+        const early = inbox.shift();
+        if (early === undefined) {
+          waiting.push(resolve);
+        } else {
+          resolve(early);
+        }
+      });
+      ws.send(new Uint8Array(bytes));
+      return reply;
+    }, bytes);
+    // The writer's Session makes the only changes, so it's pushed none, and
+    // the next message is the reply.
+    const message = fromBinary(ServerMessageSchema, new Uint8Array(answer));
+    if (message.kind.case !== "reply" || message.kind.value.id !== id) {
+      throw new Error(`expected the reply to call ${String(id)}, got ${JSON.stringify(message.kind)}`);
+    }
+    const { result } = message.kind.value;
+    if (result.case === "error" || result.case === undefined) {
+      throw new Error(`call ${String(call?.case)} refused: ${JSON.stringify(result.value)}`);
+    }
+    return result;
+  }
+
+  /** Creates the folder `path`. */
+  async mkdir(path: readonly string[]): Promise<Entry> {
+    const result = await this.call({
+      case: "open",
+      value: { path: [...path], disposition: Disposition.CREATE, want: Want.FOLDER, access: {} },
+    });
+    if (result.case !== "open" || result.value.entry === undefined) {
+      throw new Error("Open answered with something else");
+    }
+    return result.value.entry;
+  }
+
+  /** Creates the file `path` holding `text`, in one chunk. */
+  async writeFile(path: readonly string[], text: string): Promise<Entry> {
+    const content = new TextEncoder().encode(text);
+    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", content));
+    const hex = Array.from(hash, (b) => b.toString(16).padStart(2, "0")).join("");
+    const uploaded = await fetch(`${this.nativeOrigin}/v1/volumes/dev/chunks/${hex}`, {
+      method: "PUT",
+      body: content,
+      headers: { Authorization: `Bearer ${this.token}` },
+    });
+    if (!uploaded.ok) {
+      throw new Error(`uploading a chunk: HTTP ${String(uploaded.status)}`);
+    }
+    const opened = await this.call({
+      case: "open",
+      value: {
+        path: [...path],
+        disposition: Disposition.CREATE,
+        want: Want.FILE,
+        access: { read: true, write: true },
+        share: { read: true, write: true, delete: true },
+      },
+    });
+    if (opened.case !== "open" || opened.value.entry === undefined) {
+      throw new Error("Open answered with something else");
+    }
+    const committed = await this.call({
+      case: "commit",
+      value: {
+        id: opened.value.entry.id,
+        handle: opened.value.handle,
+        baseGeneration: opened.value.entry.generation,
+        size: BigInt(content.byteLength),
+        extents: [{ sha256: hash, length: content.byteLength }],
+      },
+    });
+    await this.call({ case: "release", value: { handle: opened.value.handle } });
+    if (committed.case !== "commit") {
+      throw new Error("Commit answered with something else");
+    }
+    return committed.value;
+  }
+
+  /** Removes `name` from folder `folder`, as a POSIX delete. */
+  async unlink(folder: bigint, name: string): Promise<void> {
+    await this.call({ case: "unlink", value: { folder, name } });
+  }
+}

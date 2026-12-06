@@ -14,6 +14,8 @@ npm run dev                # wrangler dev, with SQLite on disk under .wrangler/
 
 `.dev.vars` is git-ignored; the token must be at least 32 characters. The **Volumes** served are listed in `FLAREFS_VOLUMES` in `wrangler.jsonc`. A client opens a **Session** with a WebSocket upgrade to `/v1/volumes/<volume ID>/session`, sending `Authorization: Bearer <token>`, then exchanges binary `flarefs.v1` messages from `../proto`. File content moves as chunks over plain HTTP, with the same token: `PUT` and `GET` `/v1/volumes/<volume ID>/chunks/<sha256>`, with the hash in lowercase hex and uploads of up to 1 MiB (ADR 0020). The Worker checks each upload, and the **Volume**'s object puts it to R2 and records it. Locally, chunks go to an emulated R2 bucket under `.wrangler/`.
 
+The Worker also serves the web app (`../web`) from `../web/dist` through Workers Static Assets, but only on the web hostname, and the web routes are off until `FLAREFS_WEB` is set (see "Web access" below). `../web/README.md` runs the app locally, with a stand-in for Cloudflare Access.
+
 ## Deploy
 
 Deploys are made by hand for now: deploy each release from its tag (`git switch --detach v<version>`). A CI deploy on release tags is #204. Real account config, meaning the **Volume** list, the domain and the bucket name, stays out of git in `wrangler.production.jsonc`, which is git-ignored. The token is a Worker secret. Run these from `server/`, logged in with `npx wrangler login`:
@@ -26,7 +28,27 @@ Deploys are made by hand for now: deploy each release from its tag (`git switch 
 
 A new custom domain answers within a minute or two. A machine that looked the name up before the deploy may have the miss cached for up to the zone's negative TTL (30 minutes on Cloudflare's default), and until then `curl --resolve <domain>:443:<address>` reaches it.
 
-To deploy a new version, repeat step 3, after updating `wrangler.production.jsonc` with any change to `wrangler.jsonc` besides the account config.
+To deploy a new version, repeat step 3, after updating `wrangler.production.jsonc` with any change to `wrangler.jsonc` besides the account config. Build the web app first (`npm ci && npm run build` in `../web`), from the same tag, as the deploy uploads `../web/dist`; without a build it uploads no app.
+
+## Web access
+
+Browsers use a file manager on a hostname of its own, signed in through Cloudflare Access (ADRs 0025 and 0026). It's read-only for now: a start page of the user's **Volumes**, folders that update as other **Sessions** change them, and downloads. Native clients keep the bearer token on the existing hostname, which stays outside Access.
+
+On the web hostname, the Worker checks the Access JWT on every request: its signature against the team's published keys, its audience, issuer and expiry. It reads it from the `Cf-Access-Jwt-Assertion` header, or else the `CF_Authorization` cookie, which carries the same token, so a request that reaches the Worker without the header, such as a WebSocket upgrade, still works. The JWT's email names the user. Each **Volume** is on the web only for the emails in its `web` list, or for everyone Access lets in if the list holds `"*"`; a **Volume** without a list isn't on the web at all. A WebSocket upgrade, or any request other than `GET` or `HEAD`, must come with the web hostname as its `Origin`. The web hostname serves:
+
+- `GET /api/volumes`: the signed-in email and the **Volumes** it may use;
+- `/v1/volumes/<volume ID>/session`: a **Session**, as for native clients, with the email as its principal;
+- `GET /v1/volumes/<volume ID>/files/<file ID>`: a file's current **Generation**, with `Range` and an `ETag`, never cached, and as an attachment unless it's a PDF, a raster image, audio, video or plain text;
+- everything else: the app.
+
+To turn it on for a deploy:
+
+1. Choose a hostname in a zone on the same account, such as `flarefs-web.example.com`, and add it to `routes` in `wrangler.production.jsonc` as a second custom domain, as the example shows.
+2. In the Zero Trust dashboard, add a self-hosted Access application covering the whole hostname, with a policy for who may sign in and any identity provider, such as Entra ID or a one-time PIN. Copy its Application Audience (AUD) tag. The team domain is `https://<team>.cloudflareaccess.com`, under the Zero Trust settings.
+3. Set `FLAREFS_WEB` in `wrangler.production.jsonc` to `{ "hostname": "<hostname>", "teamDomain": "https://<team>.cloudflareaccess.com", "audience": "<AUD tag>" }`, and give each **Volume** to put on the web a `web` list of emails, or `["*"]`. Add the `assets` block from the example too.
+4. Build the app (`npm ci && npm run build` in `../web`) and deploy as in step 3 above.
+
+The Access application must cover the web hostname before the deploy that sets `FLAREFS_WEB`: until then, the Worker refuses every request there, as none carries a JWT.
 
 ## Scripts
 
@@ -35,5 +57,5 @@ To deploy a new version, repeat step 3, after updating `wrangler.production.json
 | `npm run lint` | `tsc`, ESLint and `buf lint` |
 | `npm test` | vitest on workerd, with real SQLite |
 | `npm run build` | bundles the Worker into `dist/` without deploying |
-| `npm run generate` | regenerates `src/gen`, and the client's `../client/internal/gen`, from `../proto` (needs Go too); commit the result |
+| `npm run generate` | regenerates `src/gen`, the client's `../client/internal/gen` and the web app's `../web/src/gen` from `../proto` (needs Go too); commit the result |
 | `npm run dev` | runs the Worker locally |

@@ -20,10 +20,12 @@ import {
   MAX_EXTENTS,
   checkCommit,
   commit,
+  download,
   getExtents,
   missingChunks,
   unrecordedChunks,
   type CommitRequest,
+  type Download,
 } from "./content";
 import { MIGRATIONS, migrate } from "./schema";
 import { closeSession, closeSessionsExcept, isValidMachine, openSession } from "./sessions";
@@ -178,6 +180,15 @@ export class VolumeObject extends DurableObject<Env> {
     const created = await storeChunk(this.env.CHUNKS, this.ctx.storage.sql, volume, hash, body, nowNs);
     this.recorded(hash);
     return created;
+  }
+
+  /**
+   * Returns file `id`'s name and current content for the web's download
+   * route, or `null` if it isn't a file that can be listed: see
+   * {@link download}. Called over RPC by the Worker.
+   */
+  download(id: number): Download | null {
+    return Number.isSafeInteger(id) && id > 0 ? download(this.ctx.storage.sql, id) : null;
   }
 
   /** Ends the WebSocket's Session, if it had one. */

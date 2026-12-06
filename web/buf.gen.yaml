@@ -1,0 +1,13 @@
+# Generates the web app's TypeScript from proto/, with the server's local
+# protoc-gen-es, so generating needs no network. Run `npm run generate` in
+# server/, which runs this template too; the output is committed, and CI
+# fails if it's stale.
+version: v2
+clean: true
+inputs:
+  - directory: ../proto
+plugins:
+  - local: protoc-gen-es
+    out: ../web/src/gen
+    opt:
+      - target=ts

@@ -39,13 +39,14 @@ The terms in bold are defined in [GLOSSARY.md](GLOSSARY.md).
   - Changes left by a crash are saved at the next mount as a **Recovered copy**.
   - A save interrupted by a network drop retries within `--reconnect-timeout`.
 - **Riding out a blip:** the client notices a silent drop within about 10 s, reconnects, sends read-only calls again, and keeps answering from its cache meanwhile.
+- **Web access, read-only:** a file manager in the browser on a hostname of its own, signed in through Cloudflare Access, with each **Volume** on the web only for the emails it lists. It browses folders, which update as other machines change them, sorts them, and downloads files.
 - **Observability:** OpenTelemetry traces (`--trace`, `--trace-file`) and Prometheus metrics (`--metrics-addr`), which name files only by their extension unless `--trace-names` is given.
 - **Testing:**
   - Integration tests run on Linux and Windows against a local server, behind a proxy that adds latency and drops connections.
   - Share modes are checked against NTFS.
   - A scenario suite replays Office saves and other actions, and fails when the number of server calls an action makes changes.
 
-`client/README.md` and `server/README.md` cover the details and the flags.
+`client/README.md`, `server/README.md` and `web/README.md` cover the details and the flags.
 
 ## Known limitations
 
@@ -79,7 +80,7 @@ The design review's plan is in phases. Phases 0 and 1 (decisions and spikes) are
   - a **Device**'s caches sealed with a key the **Volume** releases at each Hello ([#191](https://github.com/andrewheberle/flarefs/issues/191), [#192](https://github.com/andrewheberle/flarefs/issues/192), [#193](https://github.com/andrewheberle/flarefs/issues/193));
   - logs without file names ([#194](https://github.com/andrewheberle/flarefs/issues/194)).
 - **Releases:** an MSI that handles WinFsp ([#202](https://github.com/andrewheberle/flarefs/issues/202)), Authenticode signing ([#203](https://github.com/andrewheberle/flarefs/issues/203)), and deploying the Worker from CI on a release tag ([#204](https://github.com/andrewheberle/flarefs/issues/204)).
-- **Web access** ([#209](https://github.com/andrewheberle/flarefs/issues/209), ADRs 0025 and 0026): a file manager in the browser, signed in through Cloudflare Access, in three slices: sign in, browse and download ([#210](https://github.com/andrewheberle/flarefs/issues/210)); new folder, rename, move and delete ([#211](https://github.com/andrewheberle/flarefs/issues/211)); and uploads, after encryption and the GC fences ([#212](https://github.com/andrewheberle/flarefs/issues/212)).
+- **Web access** ([#209](https://github.com/andrewheberle/flarefs/issues/209), ADRs 0025 and 0026): a file manager in the browser, signed in through Cloudflare Access, in three slices. Sign in, browse and download ([#210](https://github.com/andrewheberle/flarefs/issues/210)) is done; next come new folder, rename, move and delete ([#211](https://github.com/andrewheberle/flarefs/issues/211)), and uploads, after encryption and the GC fences ([#212](https://github.com/andrewheberle/flarefs/issues/212)).
 - **Multi-user (Phase 3):** Cloudflare Access sign-in, per-**Volume** permissions, a **Session** grace period with catch-up through `ChangesSince`, and handling lost **Handles**. Not yet broken into issues.
 - **Being considered:**
   - backups of a **Volume** ([#177](https://github.com/andrewheberle/flarefs/issues/177));
@@ -137,6 +138,7 @@ docs/
 └── spikes/            what the finished spikes found, with their raw results
 proto/                 the API schema (protobuf)
 server/                the Worker and the Volume Durable Object (TypeScript)
+web/                   the web app: a file manager in the browser (TypeScript, Preact)
 GLOSSARY.md            the project's vocabulary
 AGENTS.md              notes for AI coding agents
 SECURITY.md            supported versions and reporting vulnerabilities

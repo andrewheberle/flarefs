@@ -1,0 +1,3 @@
+# Keeps web/dist in git, so the Worker's assets directory exists before the web
+# app is built (wrangler refuses to start without it). Vite copies this from
+# public/ after emptying dist/, and wrangler never uploads it.
