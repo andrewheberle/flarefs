@@ -8,8 +8,6 @@ ignore:
   # Generated from proto/ by buf.
   - "client/internal/gen/**"
   - "server/src/gen/**"
-  # Throwaway harnesses, each its own module.
-  - "spikes/**"
 coverage:
   status:
     project:

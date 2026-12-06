@@ -1,6 +1,8 @@
 # Spike S3: findings
 
-Results of [#10](https://github.com/andrewheberle/flarefs/issues/10): can a Go client on WinFsp enforce Windows **Share modes** across machines well enough for Microsoft Office? Stage 1 ran in CI and on a VM (#13, #14), stage 2 on two Windows 11 VMs with Microsoft 365 Apps (#16), and stage 3 on one of those VMs (#17), all in December 2026. The raw data is in `results/`, and the method is in `README.md` and `OFFICE-SCENARIOS.md`. Terms in bold are in the repo's `GLOSSARY.md`.
+Results of [#10](https://github.com/andrewheberle/flarefs/issues/10): can a Go client on WinFsp enforce Windows **Share modes** across machines well enough for Microsoft Office? Stage 1 ran in CI and on a VM (#13, #14), stage 2 on two Windows 11 VMs with Microsoft 365 Apps (#16), and stage 3 on one of those VMs (#17), all in December 2026. The raw data is in `results/`, and the method was in the spike's `README.md` and `OFFICE-SCENARIOS.md`. Terms in bold are in the repo's `GLOSSARY.md`.
+
+The spike's code was removed once it had served its purpose; it's in git history up to commit 817fe6e, under `spikes/s3-windows/`.
 
 ## Answer
 

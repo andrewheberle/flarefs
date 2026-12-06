@@ -1,6 +1,8 @@
 # Spike S4: findings
 
-Results of [#75](https://github.com/andrewheberle/flarefs/issues/75): which FastCDC average chunk size makes saving a file quickest, and does the chunk path hold up against a deployed Worker? Everything ran in December 2026 against the Worker deployed by hand on a custom domain, from Perth: from home (about 53 Mbit/s up) and from the office (about 8 Mbit/s up). The raw data is in `results/`, and the method is in `README.md`. Terms in bold are in the repo's `GLOSSARY.md`.
+Results of [#75](https://github.com/andrewheberle/flarefs/issues/75): which FastCDC average chunk size makes saving a file quickest, and does the chunk path hold up against a deployed Worker? Everything ran in December 2026 against the Worker deployed by hand on a custom domain, from Perth: from home (about 53 Mbit/s up) and from the office (about 8 Mbit/s up). The raw data is in `results/`, and the method was in the spike's `README.md`. Terms in bold are in the repo's `GLOSSARY.md`.
+
+The spike's code was removed once it had served its purpose; it's in git history up to commit 817fe6e, under `spikes/s4-chunks/`.
 
 ## Answer
 
