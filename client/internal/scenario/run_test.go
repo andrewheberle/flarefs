@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -135,6 +136,36 @@ func TestRunStopsAtADifferentStatus(t *testing.T) {
 	}
 	if want := "wrong, run 1, look, line 4 (stat): want notfound, got ok"; re.Error() != want {
 		t.Errorf("error = %q, want %q", re.Error(), want)
+	}
+}
+
+func TestRunClosesHandlesWhenItStops(t *testing.T) {
+	// The Handle shares nothing, so on Windows the file can't be deleted
+	// while it's open.
+	sc, err := Parse(strings.NewReader("setup\nseed x 1 ok\naction look\nopen h x open r - ok\nstat x notfound\n"), "stops")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if _, err := Run(context.Background(), sc, Folder(dir), Options{}); err == nil {
+		t.Fatal("Run succeeded, want it to stop at the stat")
+	}
+	path := filepath.Join(dir, "run1", "x")
+	switch runtime.GOOS {
+	case "linux":
+		fds, err := os.ReadDir("/proc/self/fd")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, fd := range fds {
+			if target, _ := os.Readlink(filepath.Join("/proc/self/fd", fd.Name())); target == path {
+				t.Errorf("descriptor %s is still open on %s", fd.Name(), path)
+			}
+		}
+	case "windows":
+		if err := os.Remove(path); err != nil {
+			t.Errorf("removing the file after Run stopped: %v", err)
+		}
 	}
 }
 

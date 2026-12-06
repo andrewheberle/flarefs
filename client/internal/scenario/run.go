@@ -112,8 +112,17 @@ func Run(ctx context.Context, sc *Scenario, tgt Target, opt Options) (*Result, e
 	res := &Result{Scenario: sc.Name, Office: sc.Office, Cache: sc.Cache.String(), Runs: runs - warmup}
 	perRun := make([][]map[string]Counts, len(sc.Actions))
 	times := make([][]time.Duration, len(sc.Actions))
+	// A run that stops early still closes its Handles, so its folder can
+	// be removed: Windows refuses to delete a file open without delete
+	// sharing.
+	var r *run
+	defer func() {
+		if r != nil {
+			r.closeAll()
+		}
+	}()
 	for i := range runs {
-		r := &run{
+		r = &run{
 			sc: sc, n: i + 1, dirs: map[string]string{}, handles: map[string]*handle{},
 			data: mrand.NewChaCha8(seed),
 		}
