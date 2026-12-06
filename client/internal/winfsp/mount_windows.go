@@ -3,6 +3,7 @@
 package winfsp
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -25,7 +26,22 @@ type Options struct {
 	Logger  *slog.Logger
 	// Observer, if set, is told how long each callback took.
 	Observer Observer
+	// FileInfoTimeout is how long WinFsp's kernel driver may cache a
+	// file's or folder's metadata, folder listings and security: 0 for
+	// DefaultFileInfoTimeout, and at most MaxFileInfoTimeout.
+	FileInfoTimeout time.Duration
 }
+
+// DefaultFileInfoTimeout is how long WinFsp may cache metadata by default:
+// the second the Linux client lets the kernel cache names and attributes.
+// The change notifications sent for other Sessions' changes drop what's
+// cached sooner.
+const DefaultFileInfoTimeout = time.Second
+
+// MaxFileInfoTimeout is the longest FileInfoTimeout. The timeout must stay
+// finite, as WinFsp caches file data, which the client doesn't support,
+// when it's infinite.
+const MaxFileInfoTimeout = 24 * time.Hour
 
 // Mount is a mounted Volume.
 type Mount struct {
@@ -43,6 +59,9 @@ func New(ctx context.Context, mountpoint string, fsys vfs.Classic, opts Options)
 	if opts.UNCName == "" {
 		opts.UNCName = opts.Volume
 	}
+	if opts.FileInfoTimeout < 0 || opts.FileInfoTimeout > MaxFileInfoTimeout {
+		return nil, fmt.Errorf("file info timeout %v must be between 0 and %v", opts.FileInfoTimeout, MaxFileInfoTimeout)
+	}
 	sd, err := securityDescriptor()
 	if err != nil {
 		return nil, err
@@ -54,6 +73,7 @@ func New(ctx context.Context, mountpoint string, fsys vfs.Classic, opts Options)
 		winfsp.CasePreserveNames(true),
 		winfsp.FileSystemName("FlareFS"),
 		winfsp.VolumePrefix(`\flarefs\`+opts.UNCName),
+		winfsp.FileInfoTimeout(cmp.Or(opts.FileInfoTimeout, DefaultFileInfoTimeout)),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("mounting with WinFsp at %s: %w", mountpoint, err)

@@ -89,6 +89,7 @@ type mountFlags struct {
 	reconnectTimeout time.Duration
 	cacheSize        iecbyte.Flag
 	uncName          string
+	fileInfoTimeout  time.Duration
 	trace            bool
 	traceFile        string
 	traceNames       bool
@@ -109,6 +110,9 @@ type mountConfig struct {
 	reconnectTimeout time.Duration
 	// uncName is the <name> in \\flarefs\<name>, on Windows.
 	uncName string
+	// fileInfoTimeout is how long WinFsp may cache metadata, on Windows:
+	// 0 for its default.
+	fileInfoTimeout time.Duration
 	// trace is nil unless tracing is on.
 	trace *tracing.Options
 	// metricsAddr is where metrics are served, at metricsPath; "" serves
@@ -142,6 +146,10 @@ func (c *mountCommand) Init(cd *simplecobra.Commandeer) error {
 	flags.StringVar(&c.flags.logLevel, "log-level", "info", "debug, info, warn or error")
 	flags.DurationVar(&c.flags.reconnectTimeout, "reconnect-timeout", defaultReconnectTimeout, "how long calls wait for a dropped connection to come back before failing")
 	flags.StringVar(&c.flags.uncName, "unc-name", "", `on Windows, serve the Volume as \\flarefs\<name> (default: the volume ID); a second mount of a Volume on one machine needs its own`)
+	flags.DurationVar(&c.flags.fileInfoTimeout, "file-info-timeout", 0, "on Windows, how long WinFsp may cache file metadata (default 1s); for tests, which lengthen it to show that change notifications drop what's cached")
+	if err := flags.MarkHidden("file-info-timeout"); err != nil {
+		return fmt.Errorf("hiding --file-info-timeout: %w", err)
+	}
 	flags.BoolVar(&c.flags.trace, "trace", false, "export traces over OTLP/HTTP, configured by the standard OTEL_EXPORTER_OTLP_* environment variables")
 	flags.StringVar(&c.flags.traceFile, "trace-file", "", `write traces to this file as JSON instead, or to standard output if "-"; implies --trace`)
 	flags.BoolVar(&c.flags.traceNames, "trace-names", false, "put file names in traces, not only their extensions")
@@ -406,6 +414,7 @@ func newMountConfig(args []string, flags mountFlags, env environment) (mountConf
 		logLevel:         level,
 		reconnectTimeout: flags.reconnectTimeout,
 		uncName:          unc,
+		fileInfoTimeout:  flags.fileInfoTimeout,
 		trace:            trace,
 		metricsAddr:      flags.metricsAddr,
 		metricsPath:      flags.metricsPath,
