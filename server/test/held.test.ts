@@ -1,8 +1,17 @@
 import { env } from "cloudflare:workers";
 import { createExecutionContext, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ChangeKind, Code, Disposition, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
-import { COMMIT_HOLD_MS, MAX_HELD_EXTENTS, type VolumeObject } from "../src/volume/object";
+import { create as createMessage, fromBinary, toBinary } from "@bufbuild/protobuf";
+import { WireType } from "@bufbuild/protobuf/wire";
+import {
+  ChangeKind,
+  ClientMessageSchema,
+  Code,
+  Disposition,
+  ExtentSchema,
+  type Reply,
+} from "../src/gen/flarefs/v1/flarefs_pb";
+import { COMMIT_HOLD_MS, MAX_HELD_EXTENTS, decodeClientMessage, type VolumeObject } from "../src/volume/object";
 import worker from "../src/worker";
 import { connect, hello, type TestClient } from "./client";
 import { TEST_TOKEN } from "./token";
@@ -142,6 +151,28 @@ describe("a Commit held for its chunks (ADR 0021)", () => {
     b.close();
   });
 
+  it("lands, when one upload readies several, in the order they arrived, and only those waiting for it", async () => {
+    const a = await session("A");
+    const shared = await newChunk();
+    const other = await newChunk();
+    const fileFirst = await create(a);
+    const fileElsewhere = await create(a);
+    const fileSecond = await create(a);
+    const landed: string[] = [];
+    const first = commitOf(a, fileFirst, [shared]).then((r) => landed.push(`first ${String(r.result.case)}`));
+    const elsewhere = commitOf(a, fileElsewhere, [other]).then((r) => landed.push(`elsewhere ${String(r.result.case)}`));
+    const second = commitOf(a, fileSecond, [shared]).then((r) => landed.push(`second ${String(r.result.case)}`));
+    expect(await settled(first, a)).toBe(false);
+
+    await upload(shared);
+    await Promise.all([first, second]);
+    expect(landed).toEqual(["first commit", "second commit"]);
+    await upload(other);
+    await elsewhere;
+    expect(landed).toEqual(["first commit", "second commit", "elsewhere commit"]);
+    a.close();
+  });
+
   it("lands at once when its chunks are already there", async () => {
     const a = await session("A");
     const file = await create(a);
@@ -231,5 +262,25 @@ describe("a Commit held for its chunks (ADR 0021)", () => {
     const over = await commitOf(a, other, [await newChunk()]);
     expect(resultOf(over, "error").value.code).toBe(Code.MISSING_CHUNK);
     a.close();
+  });
+});
+
+describe("decodeClientMessage", () => {
+  it("drops fields this server doesn't know, which a held Commit would keep", () => {
+    const extent = createMessage(ExtentSchema, { sha256: new Uint8Array(32), length: 1 });
+    extent.$unknown = [{ no: 99, wireType: WireType.LengthDelimited, data: new Uint8Array([3, 1, 2, 3]) }];
+    const bytes = toBinary(
+      ClientMessageSchema,
+      createMessage(ClientMessageSchema, { id: 1n, call: { case: "commit", value: { size: 1n, extents: [extent] } } }),
+    );
+    const kept = fromBinary(ClientMessageSchema, bytes);
+    const decoded = decodeClientMessage(bytes);
+    if (kept.call.case !== "commit" || decoded.call.case !== "commit") {
+      throw new Error("not a Commit");
+    }
+    // Without the option, the extent keeps the field.
+    expect(kept.call.value.extents[0]?.$unknown).toHaveLength(1);
+    expect(decoded.call.value.extents[0]?.$unknown).toBeUndefined();
+    expect(decoded.call.value.extents[0]?.length).toBe(1);
   });
 });

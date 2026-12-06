@@ -94,7 +94,16 @@ interface HeldCommit {
  */
 export class VolumeObject extends DurableObject<Env> {
   /** The Commits waiting for their chunks, in the order they arrived. */
-  private readonly held: HeldCommit[] = [];
+  private readonly held = new Set<HeldCommit>();
+
+  /**
+   * The held Commits waiting for each chunk (lowercase hex), in the order
+   * they arrived, so an upload visits only those waiting for it.
+   */
+  private readonly waiters = new Map<string, HeldCommit[]>();
+
+  /** How many extents the held Commits carry between them. */
+  private heldExtents = 0;
 
   /** How long a Commit is held: {@link COMMIT_HOLD_MS}. Tests shorten it. */
   holdMs = COMMIT_HOLD_MS;
@@ -183,7 +192,7 @@ export class VolumeObject extends DurableObject<Env> {
     const session = readAttachment(ws)?.session;
     if (session != null) {
       // Its held Commits never land: the reconnecting client commits again.
-      for (const held of this.held.filter((h) => h.session === session)) {
+      for (const held of [...this.held].filter((h) => h.session === session)) {
         this.unhold(held);
       }
       const { sql } = this.ctx.storage;
@@ -248,8 +257,7 @@ export class VolumeObject extends DurableObject<Env> {
   private hold(ws: WebSocket, id: bigint, request: CommitRequest): Promise<void> | null {
     checkCommit(request);
     const waiting = unrecordedChunks(this.ctx.storage.sql, request.extents);
-    const heldExtents = this.held.reduce((n, h) => n + h.request.extents.length, 0);
-    if (waiting.size === 0 || heldExtents + request.extents.length > this.maxHeldExtents) {
+    if (waiting.size === 0 || this.heldExtents + request.extents.length > this.maxHeldExtents) {
       return null;
     }
     return new Promise((settle) => {
@@ -264,13 +272,30 @@ export class VolumeObject extends DurableObject<Env> {
           this.expire(held);
         }, this.holdMs),
       };
-      this.held.push(held);
+      this.held.add(held);
+      this.heldExtents += request.extents.length;
+      for (const hash of waiting) {
+        const list = this.waiters.get(hash);
+        if (list === undefined) {
+          this.waiters.set(hash, [held]);
+        } else {
+          list.push(held);
+        }
+      }
     });
   }
 
-  /** Lands each held Commit that was waiting only for the chunk `hash`. */
+  /**
+   * Lands each held Commit that was waiting only for the chunk `hash`, in
+   * the order they arrived.
+   */
   private recorded(hash: string): void {
-    for (const held of [...this.held]) {
+    const list = this.waiters.get(hash);
+    if (list === undefined) {
+      return;
+    }
+    this.waiters.delete(hash);
+    for (const held of list) {
       held.waiting.delete(hash);
       if (held.waiting.size === 0) {
         this.land(held);
@@ -320,12 +345,19 @@ export class VolumeObject extends DurableObject<Env> {
 
   /** Stops holding `held`, and settles the call that holds it. */
   private unhold(held: HeldCommit): void {
-    const i = this.held.indexOf(held);
-    if (i < 0) {
+    if (!this.held.delete(held)) {
       return;
     }
     clearTimeout(held.timer);
-    this.held.splice(i, 1);
+    this.heldExtents -= held.request.extents.length;
+    for (const hash of held.waiting) {
+      const list = this.waiters.get(hash)?.filter((h) => h !== held) ?? [];
+      if (list.length === 0) {
+        this.waiters.delete(hash);
+      } else {
+        this.waiters.set(hash, list);
+      }
+    }
     held.settle();
   }
 
@@ -335,7 +367,7 @@ export class VolumeObject extends DurableObject<Env> {
     }
     let call: ClientMessage;
     try {
-      call = fromBinary(ClientMessageSchema, new Uint8Array(message));
+      call = decodeClientMessage(new Uint8Array(message));
     } catch (err) {
       return refusal(0n, Code.BAD_MESSAGE, `undecodable message: ${String(err)}`);
     }
@@ -548,6 +580,18 @@ export class VolumeObject extends DurableObject<Env> {
       result: { case: "hello", value: { session, volumeLabel: attachment.volumeLabel, holdsCommits: true } },
     });
   }
+}
+
+/**
+ * Decodes a {@link ClientMessage}, dropping fields this server doesn't know:
+ * it never sends a client's message on, and a held Commit keeps its extents
+ * for up to {@link COMMIT_HOLD_MS}, so unknown fields on them would cost
+ * memory {@link MAX_HELD_EXTENTS} doesn't count.
+ *
+ * @throws Error if `bytes` isn't a ClientMessage.
+ */
+export function decodeClientMessage(bytes: Uint8Array): ClientMessage {
+  return fromBinary(ClientMessageSchema, bytes, { readUnknownFields: false });
 }
 
 /**
