@@ -1,0 +1,176 @@
+import { describe, expect, it } from "vitest";
+import { Folder, type FolderState } from "../src/folder";
+import { ChangeKind, Code, Kind } from "../src/gen/flarefs/v1/flarefs_pb";
+import { Refused } from "../src/session";
+import { FakeSession, change, entry } from "./fake";
+
+/** Starts a Folder on `path`, recording every state it reports. */
+async function open(session: FakeSession, path: string[]): Promise<{ folder: Folder; states: FolderState[] }> {
+  const states: FolderState[] = [];
+  const folder = new Folder(session, path, (s) => states.push(s));
+  await folder.start();
+  return { folder, states };
+}
+
+/** The names a ready state lists, sorted, or the state's status. */
+function names(state: FolderState): string[] | string {
+  return state.status === "ready" ? state.entries.map((e) => e.name).sort() : state.status;
+}
+
+const tree = (): FakeSession =>
+  new FakeSession([
+    entry(2, 1, "Docs", Kind.FOLDER),
+    entry(3, 2, "a.txt"),
+    entry(4, 2, "b.txt"),
+    entry(5, 1, "readme.txt"),
+    entry(6, 2, "gone.txt", Kind.FILE, { deletePending: true }),
+    entry(7, 1, "Other", Kind.FOLDER),
+  ]);
+
+describe("Folder", () => {
+  it("lists the root", async () => {
+    const { folder } = await open(tree(), []);
+    expect(names(folder.current)).toEqual(["Docs", "Other", "readme.txt"]);
+  });
+
+  it("lists a folder by its path, leaving out Delete pending files", async () => {
+    const session = tree();
+    const { folder } = await open(session, ["docs"]);
+    expect(names(folder.current)).toEqual(["a.txt", "b.txt"]);
+    expect(session.calls).toEqual(["lookup docs", "readDir 2"]);
+  });
+
+  it.each([
+    { name: "a path that names nothing", path: ["Nope"] },
+    { name: "a path through a file", path: ["readme.txt", "x"] },
+    { name: "a file", path: ["readme.txt"] },
+  ])("shows $name as missing", async ({ path }) => {
+    const { folder } = await open(tree(), path);
+    expect(folder.current).toEqual({ status: "missing" });
+  });
+
+  it("shows other failures", async () => {
+    const session = tree();
+    session.lookup = () => Promise.reject(new Refused(Code.ACCESS_DENIED, "no"));
+    const { folder } = await open(session, []);
+    expect(folder.current).toEqual({ status: "failed", error: "no" });
+  });
+
+  it.each([
+    {
+      name: "a file created in it",
+      changes: [change(ChangeKind.CREATED, 10, 2, entry(10, 2, "new.txt"))],
+      want: ["a.txt", "b.txt", "new.txt"],
+    },
+    {
+      name: "a file created elsewhere",
+      changes: [change(ChangeKind.CREATED, 10, 1, entry(10, 1, "new.txt"))],
+      want: ["a.txt", "b.txt"],
+    },
+    {
+      name: "a file renamed within it",
+      changes: [change(ChangeKind.RENAMED_FROM, 3, 2), change(ChangeKind.RENAMED_TO, 3, 2, entry(3, 2, "c.txt"))],
+      want: ["b.txt", "c.txt"],
+    },
+    {
+      name: "a file moved out",
+      changes: [change(ChangeKind.RENAMED_FROM, 3, 2), change(ChangeKind.RENAMED_TO, 3, 7, entry(3, 7, "a.txt"))],
+      want: ["b.txt"],
+    },
+    {
+      name: "a file moved in",
+      changes: [change(ChangeKind.RENAMED_FROM, 5, 1), change(ChangeKind.RENAMED_TO, 5, 2, entry(5, 2, "readme.txt"))],
+      want: ["a.txt", "b.txt", "readme.txt"],
+    },
+    { name: "a file removed", changes: [change(ChangeKind.UNLINKED, 4, 2)], want: ["a.txt"] },
+    {
+      name: "a file marked Delete pending",
+      changes: [change(ChangeKind.INFO, 4, 2, entry(4, 2, "b.txt", Kind.FILE, { deletePending: true }))],
+      want: ["a.txt"],
+    },
+    {
+      name: "a file left without a name by a POSIX delete",
+      changes: [change(ChangeKind.UNLINKED, 4, 0)],
+      want: ["a.txt"],
+    },
+    {
+      name: "a file's new content",
+      changes: [change(ChangeKind.CONTENT, 3, 2, entry(3, 2, "a.txt", Kind.FILE, { size: 42n }))],
+      want: ["a.txt", "b.txt"],
+    },
+    {
+      name: "the folder renamed",
+      changes: [change(ChangeKind.RENAMED_FROM, 2, 1), change(ChangeKind.RENAMED_TO, 2, 1, entry(2, 1, "Papers", Kind.FOLDER))],
+      want: ["a.txt", "b.txt"],
+    },
+    { name: "the folder removed", changes: [change(ChangeKind.UNLINKED, 2, 1)], want: "missing" },
+    {
+      name: "the folder marked Delete pending",
+      changes: [change(ChangeKind.INFO, 2, 1, entry(2, 1, "Docs", Kind.FOLDER, { deletePending: true }))],
+      want: "missing",
+    },
+  ])("follows $name", async ({ changes, want }) => {
+    const session = tree();
+    const { folder } = await open(session, ["Docs"]);
+    session.push(...changes);
+    expect(names(folder.current)).toEqual(want);
+  });
+
+  it("keeps the root listed through a change to the root, which has no entry", async () => {
+    const session = tree();
+    const { folder } = await open(session, []);
+    session.push(change(ChangeKind.INFO, 1, 0));
+    expect(names(folder.current)).toEqual(["Docs", "Other", "readme.txt"]);
+  });
+
+  it("shows a file's new size", async () => {
+    const session = tree();
+    const { folder } = await open(session, ["Docs"]);
+    session.push(change(ChangeKind.CONTENT, 3, 2, entry(3, 2, "a.txt", Kind.FILE, { size: 42n })));
+    const state = folder.current;
+    expect(state.status === "ready" ? state.entries.find((e) => e.id === 3n)?.size : null).toBe(42n);
+  });
+
+  it("applies changes pushed while the listing is read, after it", async () => {
+    const session = tree();
+    const release = session.hold();
+    const states: FolderState[] = [];
+    const folder = new Folder(session, ["Docs"], (s) => states.push(s));
+    const started = folder.start();
+    session.push(change(ChangeKind.CREATED, 10, 2, entry(10, 2, "early.txt")));
+    release();
+    await started;
+    expect(names(folder.current)).toEqual(["a.txt", "b.txt", "early.txt"]);
+  });
+
+  it("reports each change as a new state", async () => {
+    const session = tree();
+    const { states } = await open(session, ["Docs"]);
+    session.push(change(ChangeKind.UNLINKED, 4, 2));
+    expect(states.map(names)).toEqual([
+      ["a.txt", "b.txt"],
+      ["a.txt"],
+    ]);
+  });
+
+  it("stops following changes once stopped", async () => {
+    const session = tree();
+    const { folder, states } = await open(session, ["Docs"]);
+    folder.stop();
+    session.push(change(ChangeKind.UNLINKED, 4, 2));
+    expect(session.subscribers).toBe(0);
+    expect(states).toHaveLength(1);
+  });
+
+  it("reports nothing after being stopped mid-read", async () => {
+    const session = tree();
+    const release = session.hold();
+    const states: FolderState[] = [];
+    const folder = new Folder(session, ["Docs"], (s) => states.push(s));
+    const started = folder.start();
+    folder.stop();
+    release();
+    await started;
+    expect(states).toEqual([]);
+  });
+});

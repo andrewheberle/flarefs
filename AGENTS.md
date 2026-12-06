@@ -8,7 +8,8 @@ FlareFS is a multi-user, distributed file system on Cloudflare. A Go client (Win
 
 - `client/`: the Go module for the client. All packages live under `internal/`, so the module has no importable Go API. A public package becomes part of the semver promise, so add one only when asked.
 - `server/`: the TypeScript Worker and the **Volume** Durable Object, deployed with wrangler.
-- `proto/`: the API schema, generated into Go and TypeScript with buf. Each consumer has its own `buf.gen.yaml` (`server/buf.gen.yaml`, `client/buf.gen.yaml`), `npm run generate` in `server/` runs both, and the generated code is committed.
+- `web/`: the web app (ADR 0025), in TypeScript and Preact, built with Vite into `web/dist/`, which the Worker serves through Workers Static Assets on the web hostname only (ADR 0026).
+- `proto/`: the API schema, generated into Go and TypeScript with buf. Each consumer has its own `buf.gen.yaml` (`server/buf.gen.yaml`, `client/buf.gen.yaml`, `web/buf.gen.yaml`), `npm run generate` in `server/` runs them all, and the generated code is committed.
 - `docs/spikes/`: what each finished spike found, with its raw results. See **Spikes** below.
 
 `client/` so far holds `cmd/flarefs` and the generated code. Its planned internals, and the server's, are in design review §6.
@@ -26,7 +27,8 @@ A change is complete when the checks for every area it touches pass:
   - On Linux, for a change to how the client talks to the server or saves files: `go test -tags integration -count=1 ./internal/integration/`. It needs FUSE and `npm ci` in `server/`, and starts its own `wrangler dev` (`client/README.md`).
   - The same change also runs the scenario suite: `go test -tags integration,bench -count=1 -run TestScenarios ./internal/integration/`. It fails when an action's server calls differ from its committed budget. When the difference is the change's intent, rewrite the budgets with `FLAREFS_BENCH_UPDATE=1` and commit them.
 - `server/`, run from `server/`: `npm run lint`, `npm test` and `npm run build`. Use the `package.json` scripts rather than calling the tools directly.
-- `proto/`: `npm run generate` from `server/` (it needs Go as well as Node, for the client's code), with its output committed, then the `server/` and `client/` checks (`npm run lint` runs `buf lint`). CI also refuses breaking changes against `main`'s schema.
+- `web/`, run from `web/`: `npm run lint`, `npm test` and `npm run build`. For a change to the app, or to the Worker's web routes, also `npm run e2e`, which needs `npm ci` in `server/` and Playwright's Chromium (`web/README.md`).
+- `proto/`: `npm run generate` from `server/` (it needs Go as well as Node, for the client's code), with its output committed, then the `server/`, `client/` and `web/` checks (`npm run lint` runs `buf lint`). CI also refuses breaking changes against `main`'s schema.
 - A spike: the commands in its README, which its CI workflow also runs.
 
 New behaviour needs a test. A bug fix needs a test that fails without the fix.
@@ -50,9 +52,11 @@ Work a performance issue from measurements. Reproduce it on a client mounted wit
 - Tests: table-driven, with `t.Run` subtests. Use fakes that implement the package's interfaces, and keep unit tests off the network and external services.
 - Run `go mod tidy` after any dependency change.
 
-## TypeScript conventions (`server/`)
+## TypeScript conventions (`server/`, `web/`)
 
-- Use npm only, with one `package-lock.json`.
+These apply to both packages, except where they name the Worker or workerd. In `web/`, packages bundled into the app go in `dependencies`, and tools in `devDependencies`. It has no Node types, so its config files use Web APIs only, and the e2e stand-in for Access (`web/e2e/access.mjs`) is plain JavaScript.
+
+- Use npm only, with one `package-lock.json` per package.
 - Node version: 26, for tooling only, as workerd runs the Worker. Change it only when asked.
 - TypeScript: 6.0, because typescript-eslint doesn't support 7 yet. Use only options TypeScript 6 doesn't deprecate, so the move to 7 stays a drop-in; that move is a task of its own.
 - `compatibility_date` in `server/wrangler.jsonc` changes the Worker's runtime behaviour. It moves only when asked, after reading the compatibility flag changes between the old and new dates.
@@ -77,7 +81,7 @@ Work a performance issue from measurements. Reproduce it on a client mounted wit
 
 - PRs are squash merged with the PR title as the commit message and no body. So the PR title must be a conventional commit (`feat:`, `fix(client):`, `feat!:`), and the PR title check enforces it.
   - Types: the standard ones plus `spike`.
-  - Scopes: `client`, `server` or `proto`. Spike PRs are titled `spike(s4): …`.
+  - Scopes: `client`, `server`, `web` or `proto`. Spike PRs are titled `spike(s4): …`.
   - Only `feat`, `fix`, `perf`, `revert` and breaking changes trigger a release.
 - The PR description doesn't reach the commit. Write it as plain prose about what changed and why, without headings or checklists; a short list is fine.
 - A `!` in the PR title marks a breaking change. A PR that needs a footer, such as `BREAKING CHANGE:` or `Release-As:`, ends its description with a commit override block, which release-please reads from the merged PR. The block holds the full commit message, with the footer as its last paragraph:

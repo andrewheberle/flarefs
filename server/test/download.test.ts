@@ -1,0 +1,301 @@
+import { env } from "cloudflare:workers";
+import { beforeAll, describe, expect, it } from "vitest";
+import { disposition, parseRange } from "../src/download";
+import { Disposition, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
+import { chunkKey } from "../src/volume/chunks";
+import { connect, hello, type TestClient } from "./client";
+import { TEST_TOKEN } from "./token";
+import { WEB_ORIGIN, jwt, send, standInForAccess, web, type Access } from "./web";
+
+let access: Access;
+let token: string;
+
+beforeAll(async () => {
+  access = await standInForAccess();
+  token = await jwt(access.key);
+});
+
+function randomBytes(length: number): Uint8Array<ArrayBuffer> {
+  const bytes = new Uint8Array(length);
+  crypto.getRandomValues(bytes);
+  return bytes;
+}
+
+async function sha256(bytes: Uint8Array<ArrayBuffer>): Promise<Uint8Array> {
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+}
+
+function toHex(bytes: Uint8Array): string {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** What a Reply of `kind` carries. */
+type ResultOf<C> = Extract<Reply["result"], { case: C }> extends { value: infer V } ? V : never;
+
+/** The reply's result, which must be a `kind`. */
+function resultOf<C extends NonNullable<Reply["result"]["case"]>>(reply: Reply, kind: C): ResultOf<C> {
+  const { result } = reply;
+  if (result.case !== kind) {
+    throw new Error(`expected ${kind}, got ${JSON.stringify(result)}`);
+  }
+  // Narrowed by the check above; TypeScript can't carry it through the generic.
+  return result.value as ResultOf<C>;
+}
+
+/** A file written through a native Session. */
+interface Written {
+  readonly id: bigint;
+  readonly generation: bigint;
+  readonly content: Uint8Array;
+  /** The chunks' hashes, in order. */
+  readonly hashes: readonly string[];
+}
+
+/**
+ * Writes a file named `name` in the dev Volume's root through a native
+ * Session, as chunks of the given lengths of random bytes, and leaves the
+ * Session open with its Handle released.
+ */
+async function write(client: TestClient, name: string, lengths: readonly number[]): Promise<Written> {
+  const chunks = lengths.map(randomBytes);
+  const hashes = await Promise.all(chunks.map(sha256));
+  for (const [i, chunk] of chunks.entries()) {
+    const response = await send(
+      new Request(`https://flarefs.test/v1/volumes/dev/chunks/${toHex(hashes[i] ?? new Uint8Array())}`, {
+        method: "PUT",
+        body: chunk,
+        headers: { Authorization: `Bearer ${TEST_TOKEN}`, "Content-Length": String(chunk.byteLength) },
+      }),
+    );
+    expect(response.ok).toBe(true);
+  }
+  const opened = resultOf(
+    await client.call({
+      case: "open",
+      value: { path: [name], disposition: Disposition.CREATE, access: { read: true, write: true }, share: { read: true, write: true, delete: true } },
+    }),
+    "open",
+  );
+  const size = lengths.reduce((a, b) => a + b, 0);
+  const committed = resultOf(
+    await client.call({
+      case: "commit",
+      value: {
+        id: opened.entry?.id ?? 0n,
+        handle: opened.handle,
+        baseGeneration: opened.entry?.generation ?? 0n,
+        size: BigInt(size),
+        extents: hashes.map((sha256, i) => ({ sha256, length: lengths[i] ?? 0 })),
+      },
+    }),
+    "commit",
+  );
+  await client.call({ case: "release", value: { handle: opened.handle } });
+  const content = new Uint8Array(size);
+  let at = 0;
+  for (const chunk of chunks) {
+    content.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return { id: committed.id, generation: committed.generation, content, hashes: hashes.map(toHex) };
+}
+
+function fileUrl(id: bigint | string): string {
+  return `/v1/volumes/dev/files/${String(id)}`;
+}
+
+describe("the download route", () => {
+  let client: TestClient;
+  let pdf: Written;
+
+  beforeAll(async () => {
+    client = await connect();
+    await client.call(hello());
+    // Three chunks, so ranges cross extents' edges.
+    pdf = await write(client, `report-${crypto.randomUUID()}.PDF`, [100, 50, 200]);
+  });
+
+  it("sends a whole file, with headers that keep it from being cached, sniffed or run", async () => {
+    const response = await web(fileUrl(pdf.id), token);
+    expect(response.status).toBe(200);
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(pdf.content);
+    expect(Object.fromEntries(response.headers)).toMatchObject({
+      "content-length": "350",
+      "content-type": "application/pdf",
+      etag: `"${String(pdf.id)}.${String(pdf.generation)}"`,
+      "accept-ranges": "bytes",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "sandbox",
+    });
+    expect(response.headers.get("Content-Disposition")).toMatch(/^inline; /);
+  });
+
+  it.each([
+    { name: "a range across extents", range: "bytes=90-160", start: 90, end: 160 },
+    { name: "a range within an extent", range: "bytes=110-119", start: 110, end: 119 },
+    { name: "an open-ended range", range: "bytes=300-", start: 300, end: 349 },
+    { name: "a suffix", range: "bytes=-10", start: 340, end: 349 },
+    { name: "a range past the end", range: "bytes=340-1000", start: 340, end: 349 },
+    { name: "the first byte", range: "bytes=0-0", start: 0, end: 0 },
+  ])("sends $name", async ({ range, start, end }) => {
+    const response = await web(fileUrl(pdf.id), token, { headers: { Range: range } });
+    expect(response.status).toBe(206);
+    expect(response.headers.get("Content-Range")).toBe(`bytes ${String(start)}-${String(end)}/350`);
+    expect(response.headers.get("Content-Length")).toBe(String(end - start + 1));
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(pdf.content.slice(start, end + 1));
+  });
+
+  it("answers 416 to a range starting past the end", async () => {
+    const response = await web(fileUrl(pdf.id), token, { headers: { Range: "bytes=350-" } });
+    expect(response.status).toBe(416);
+    expect(response.headers.get("Content-Range")).toBe("bytes */350");
+  });
+
+  it("sends the whole file for several ranges", async () => {
+    const response = await web(fileUrl(pdf.id), token, { headers: { Range: "bytes=0-1,5-6" } });
+    expect(response.status).toBe(200);
+    expect((await response.arrayBuffer()).byteLength).toBe(350);
+  });
+
+  it("honours a range only for the Generation the client has", async () => {
+    const etag = `"${String(pdf.id)}.${String(pdf.generation)}"`;
+    const same = await web(fileUrl(pdf.id), token, { headers: { Range: "bytes=0-9", "If-Range": etag } });
+    const other = await web(fileUrl(pdf.id), token, { headers: { Range: "bytes=0-9", "If-Range": `"${String(pdf.id)}.0"` } });
+    expect([same.status, other.status]).toEqual([206, 200]);
+    await same.arrayBuffer();
+    expect((await other.arrayBuffer()).byteLength).toBe(350);
+  });
+
+  it("answers 304 when the client has the current Generation", async () => {
+    const etag = `"${String(pdf.id)}.${String(pdf.generation)}"`;
+    const response = await web(fileUrl(pdf.id), token, { headers: { "If-None-Match": etag } });
+    expect(response.status).toBe(304);
+    expect(response.headers.get("ETag")).toBe(etag);
+  });
+
+  it("answers a HEAD without a body", async () => {
+    const response = await web(fileUrl(pdf.id), token, { method: "HEAD" });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Content-Length")).toBe("350");
+    expect(await response.text()).toBe("");
+  });
+
+  it("names a new ETag after a Commit", async () => {
+    const file = await write(client, `etag-${crypto.randomUUID()}.txt`, [10]);
+    const before = (await web(fileUrl(file.id), token)).headers.get("ETag");
+    const opened = resultOf(await client.call({ case: "open", value: { path: [(await nameOf(file.id)) ?? ""], disposition: Disposition.OPEN, access: { write: true }, share: { read: true, write: true, delete: true } } }), "open");
+    resultOf(
+      await client.call({
+        case: "commit",
+        value: { id: file.id, handle: opened.handle, baseGeneration: file.generation, size: 0n, extents: [] },
+      }),
+      "commit",
+    );
+    await client.call({ case: "release", value: { handle: opened.handle } });
+    const after = await web(fileUrl(file.id), token);
+    expect(after.headers.get("ETag")).not.toBe(before);
+    expect(after.headers.get("Content-Length")).toBe("0");
+    expect(await after.text()).toBe("");
+  });
+
+  it.each([
+    { name: "PDF", ext: "pdf", type: "application/pdf", kind: "inline" },
+    { name: "a raster image", ext: "png", type: "image/png", kind: "inline" },
+    { name: "audio", ext: "mp3", type: "audio/mpeg", kind: "inline" },
+    { name: "video", ext: "mp4", type: "video/mp4", kind: "inline" },
+    { name: "plain text", ext: "txt", type: "text/plain; charset=utf-8", kind: "inline" },
+    { name: "HTML", ext: "html", type: "application/octet-stream", kind: "attachment" },
+    { name: "SVG", ext: "svg", type: "application/octet-stream", kind: "attachment" },
+    { name: "a Word document", ext: "docx", type: "application/octet-stream", kind: "attachment" },
+  ])("sends $name as $kind", async ({ ext, type, kind }) => {
+    const file = await write(client, `file-${crypto.randomUUID()}.${ext}`, [5]);
+    const response = await web(fileUrl(file.id), token);
+    await response.arrayBuffer();
+    expect(response.headers.get("Content-Type")).toBe(type);
+    expect(response.headers.get("Content-Disposition")?.split(";")[0]).toBe(kind);
+  });
+
+  it("sends a file without an extension as an attachment", async () => {
+    const file = await write(client, `Makefile-${crypto.randomUUID()}`, [5]);
+    const response = await web(fileUrl(file.id), token);
+    await response.arrayBuffer();
+    expect(response.headers.get("Content-Disposition")?.split(";")[0]).toBe("attachment");
+  });
+
+  it.each([
+    { name: "a file ID that doesn't exist", id: "999999999" },
+    { name: "the root folder", id: "1" },
+    { name: "an ID that isn't a number", id: "abc" },
+    { name: "an ID with a leading zero", id: "01" },
+    { name: "an ID beyond a safe number", id: "9999999999999999" },
+  ])("answers 404 for $name", async ({ id }) => {
+    const response = await web(fileUrl(id), token);
+    expect(response.status).toBe(404);
+  });
+
+  it("answers 404 for a Delete pending file", async () => {
+    const file = await write(client, `doomed-${crypto.randomUUID()}.txt`, [5]);
+    const name = (await nameOf(file.id)) ?? "";
+    const opened = resultOf(
+      await client.call({ case: "open", value: { path: [name], disposition: Disposition.OPEN, access: { delete: true }, share: { read: true, write: true, delete: true } } }),
+      "open",
+    );
+    resultOf(await client.call({ case: "setDelete", value: { id: file.id, handle: opened.handle, deletePending: true } }), "setDelete");
+    const response = await web(fileUrl(file.id), token);
+    await client.call({ case: "release", value: { handle: opened.handle } });
+    expect(response.status).toBe(404);
+  });
+
+  it("refuses methods other than GET and HEAD", async () => {
+    const response = await web(fileUrl(pdf.id), token, { method: "POST", headers: { Origin: WEB_ORIGIN } });
+    expect(response.status).toBe(405);
+    expect(response.headers.get("Allow")).toBe("GET, HEAD");
+  });
+
+  it("cuts a download short when a chunk is missing", async () => {
+    const file = await write(client, `broken-${crypto.randomUUID()}.bin`, [10, 10]);
+    await env.CHUNKS.delete(chunkKey("dev", file.hashes[1] ?? ""));
+    const response = await web(fileUrl(file.id), token);
+    expect(response.status).toBe(200);
+    await expect(response.arrayBuffer()).rejects.toThrow();
+  });
+
+  /** The name of file `id` in the dev Volume's root, from a listing. */
+  async function nameOf(id: bigint): Promise<string | undefined> {
+    const listing = resultOf(await client.call({ case: "readDir", value: { folder: 1n } }), "readDir");
+    return listing.entries.find((e) => e.id === id)?.name;
+  }
+});
+
+describe("parseRange", () => {
+  it.each([
+    { header: "bytes=0-9", size: 100, want: { start: 0, end: 9 } },
+    { header: "bytes=90-", size: 100, want: { start: 90, end: 99 } },
+    { header: "bytes=-10", size: 100, want: { start: 90, end: 99 } },
+    { header: "bytes=-200", size: 100, want: { start: 0, end: 99 } },
+    { header: "bytes=50-500", size: 100, want: { start: 50, end: 99 } },
+    { header: "bytes=100-", size: 100, want: "unsatisfiable" },
+    { header: "bytes=-0", size: 100, want: "unsatisfiable" },
+    { header: "bytes=0-", size: 0, want: "unsatisfiable" },
+    { header: "bytes=-5", size: 0, want: "unsatisfiable" },
+    { header: "bytes=9-0", size: 100, want: null },
+    { header: "bytes=-", size: 100, want: null },
+    { header: "bytes=0-1,4-5", size: 100, want: null },
+    { header: "items=0-1", size: 100, want: null },
+    { header: "bytes=a-b", size: 100, want: null },
+  ])("reads $header of $size bytes", ({ header, size, want }) => {
+    expect(parseRange(header, size)).toEqual(want);
+  });
+});
+
+describe("disposition", () => {
+  it.each([
+    { name: "report.pdf", want: `inline; filename="report.pdf"; filename*=UTF-8''report.pdf` },
+    { name: "Café menu.txt", want: `inline; filename="Caf_ menu.txt"; filename*=UTF-8''Caf%C3%A9%20menu.txt` },
+    { name: 'say "hi" (1).txt', want: `inline; filename="say _hi_ (1).txt"; filename*=UTF-8''say%20%22hi%22%20%281%29.txt` },
+    { name: "back\\slash's.txt", want: `inline; filename="back_slash's.txt"; filename*=UTF-8''back%5Cslash%27s.txt` },
+  ])("names $name", ({ name, want }) => {
+    expect(disposition("inline", name)).toBe(want);
+  });
+});
