@@ -554,52 +554,99 @@ func TestStoreCancelledReaderLeavesFetch(t *testing.T) {
 func TestReadahead(t *testing.T) {
 	tests := []struct {
 		name string
-		// reads are offsets of 1-byte reads, in order.
-		reads []int64
+		// reads are the extents read in order, by a 1-byte read at each's
+		// start.
+		reads []int
 		want  []int // chunks fetched
 	}{
-		{"sequential from the start", []int64{0}, []int{0, 1, 2}},
-		{"sequential carries on", []int64{0, 1, 2, 3, 4, 5, 6, 7}, []int{0, 1, 2, 3}},
-		{"stops at the end", []int64{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19}, []int{0, 1, 2, 3, 4}},
-		{"random reads don't", []int64{17}, []int{4}},
+		{"the first read fetches 2 ahead", []int{0}, []int{0, 1, 2}},
+		{"sequential reads double the window", []int{0, 1}, []int{0, 1, 2, 3, 4, 5}},
+		{"the window stops at 6", []int{0, 1, 2, 3, 4, 5}, []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}},
+		{"a read inside the window is sequential", []int{0, 2}, []int{0, 1, 2, 3, 4, 5, 6}},
+		{"reads out of order are sequential", []int{1, 0, 2}, []int{0, 1, 2, 3, 4, 5, 6, 7, 8}},
+		{"a jump fetches nothing ahead and starts again at 2", []int{0, 15, 16}, []int{0, 1, 2, 15, 16, 17, 18}},
+		{"a first read further in fetches nothing ahead", []int{17}, []int{17}},
+		{"nothing past the end", []int{14, 15, 16, 17, 18, 19}, []int{14, 15, 16, 17, 18, 19}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c, chunks := contentOf(pattern(20), 4, 4, 4, 4, 4)
+			lengths := slices.Repeat([]int{4}, 20)
+			c, chunks := contentOf(pattern(80), lengths...)
 			f := newFakeFetcher(chunks...)
 			file := NewFile(openStore(t, t.TempDir(), 1<<20, f), c)
-			for _, off := range tt.reads {
-				if _, err := file.ReadAt(t.Context(), make([]byte, 1), off); err != nil {
+			for _, i := range tt.reads {
+				if _, err := file.ReadAt(t.Context(), make([]byte, 1), c.Extents[i].Offset); err != nil {
 					t.Fatal(err)
 				}
 			}
-			var want, got []int
-			deadline := time.Now().Add(5 * time.Second)
-			for {
-				got = nil
+			fetched := func() []int {
+				var got []int
 				for i, e := range c.Extents {
 					if f.count(e.Hash) > 0 {
 						got = append(got, i)
 					}
 				}
-				want = tt.want
-				if slices.Equal(got, want) || time.Now().After(deadline) {
-					break
-				}
+				return got
+			}
+			deadline := time.Now().Add(5 * time.Second)
+			for !slices.Equal(fetched(), tt.want) && time.Now().Before(deadline) {
 				time.Sleep(5 * time.Millisecond)
 			}
 			// Let any stray prefetch land before checking there wasn't one.
 			time.Sleep(20 * time.Millisecond)
-			got = got[:0]
-			for i, e := range c.Extents {
-				if f.count(e.Hash) > 0 {
-					got = append(got, i)
-				}
-			}
-			if !slices.Equal(got, want) {
-				t.Errorf("fetched chunks %v, want %v", got, want)
+			if got := fetched(); !slices.Equal(got, tt.want) {
+				t.Errorf("fetched chunks %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestReadaheadLeavesTransfersForReads(t *testing.T) {
+	lengths := slices.Repeat([]int{4}, 21)
+	c, chunks := contentOf(pattern(84), lengths...)
+	f := newFakeFetcher(chunks...)
+	f.gate = make(chan struct{})
+	s := openStore(t, t.TempDir(), 1<<20, f)
+	waitFor := func(what string, cond func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for !cond() {
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for %s", what)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+
+	// Readahead from many files at once asks for 20 chunks.
+	for _, e := range c.Extents[:20] {
+		s.Prefetch(t.Context(), e)
+	}
+	waitFor("readahead to fill its transfers", func() bool { return f.inFlight.Load() == ReadaheadTransfers })
+	time.Sleep(20 * time.Millisecond)
+	if n := f.inFlight.Load(); n != ReadaheadTransfers {
+		t.Fatalf("readahead has %d chunks in flight, want %d", n, ReadaheadTransfers)
+	}
+
+	// A read still gets a transfer at once.
+	read := make(chan error, 1)
+	go func() {
+		_, err := s.ReadAt(t.Context(), c.Extents[20], make([]byte, 4), 0)
+		read <- err
+	}()
+	waitFor("the read's download to start", func() bool { return f.inFlight.Load() == ReadaheadTransfers+1 })
+
+	close(f.gate)
+	if err := <-read; err != nil {
+		t.Fatal(err)
+	}
+	waitFor("readahead to finish", func() bool { return f.total() == 21 })
+	if got := f.maxSeen.Load(); got > ReadaheadTransfers+1 {
+		t.Errorf("%d chunks were in flight at once, want at most %d", got, ReadaheadTransfers+1)
+	}
+	waitFor("the readahead count", func() bool { return s.Stats().Readaheads == 20 })
+	if st := s.Stats(); st.Misses != 1 {
+		t.Errorf("stats %+v: want the read counted as a miss", st)
 	}
 }
 

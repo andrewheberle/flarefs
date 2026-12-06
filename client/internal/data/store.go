@@ -22,8 +22,15 @@ import (
 )
 
 // MaxTransfers is how many chunks download at once (milestone 3 grilling,
-// #64).
+// #64). Spike S4 puts 8 near where more in flight stops helping: an office
+// link was full by 4, and a home link gained about 17% from 8 to 16 (#127).
 const MaxTransfers = 8
+
+// ReadaheadTransfers is how many of the MaxTransfers downloads readahead
+// may use at once, across every file. The rest are kept for reads waiting
+// on a chunk, so opening a document while a large file streams doesn't
+// queue behind the large file's readahead (#127).
+const ReadaheadTransfers = MaxTransfers - 2
 
 // touchEvery is how stale a cached chunk's modification time may get before
 // a read brings it up to date. The times order the LRU when it's rebuilt at
@@ -42,8 +49,11 @@ type Store struct {
 	limit int64
 	log   *slog.Logger
 	slots chan struct{}
+	// ahead holds a place for each chunk readahead is fetching, of
+	// ReadaheadTransfers.
+	ahead chan struct{}
 
-	hits, misses, evictions atomic.Uint64
+	hits, misses, evictions, readaheads atomic.Uint64
 
 	mu      sync.Mutex
 	lru     *list.List // of *chunk, most recently read first
@@ -67,6 +77,8 @@ type flight struct {
 	err  error
 	// downloaded is set if the chunk had to be downloaded.
 	downloaded bool
+	// readahead is set if readahead started it.
+	readahead bool
 }
 
 // StoreStats counts what a Store has done since it was opened.
@@ -76,6 +88,9 @@ type StoreStats struct {
 	Hits, Misses uint64
 	// Evictions counts chunks dropped to stay within the limit.
 	Evictions uint64
+	// Readaheads counts chunks downloaded because readahead asked for
+	// them, before any read did.
+	Readaheads uint64
 	// Used is the bytes of chunks cached, and Limit the most kept.
 	Used, Limit int64
 }
@@ -86,11 +101,12 @@ func (s *Store) Stats() StoreStats {
 	used := s.used
 	s.mu.Unlock()
 	return StoreStats{
-		Hits:      s.hits.Load(),
-		Misses:    s.misses.Load(),
-		Evictions: s.evictions.Load(),
-		Used:      used,
-		Limit:     s.limit,
+		Hits:       s.hits.Load(),
+		Misses:     s.misses.Load(),
+		Evictions:  s.evictions.Load(),
+		Readaheads: s.readaheads.Load(),
+		Used:       used,
+		Limit:      s.limit,
 	}
 }
 
@@ -109,6 +125,7 @@ func OpenStore(dir string, limit int64, f Fetcher, logger *slog.Logger) (*Store,
 		limit:   limit,
 		log:     logger,
 		slots:   make(chan struct{}, MaxTransfers),
+		ahead:   make(chan struct{}, ReadaheadTransfers),
 		lru:     list.New(),
 		byHash:  map[[32]byte]*list.Element{},
 		flights: map[[32]byte]*flight{},
@@ -179,7 +196,7 @@ func (s *Store) index() error {
 func (s *Store) ReadAt(ctx context.Context, e Extent, p []byte, off int64) (int, error) {
 	// A chunk evicted between ensuring it and opening it is fetched again.
 	for try := range 2 {
-		downloaded, err := s.ensure(ctx, e)
+		downloaded, err := s.ensure(ctx, e, false)
 		if try == 0 {
 			if downloaded {
 				s.misses.Add(1)
@@ -241,21 +258,36 @@ func (s *Store) Put(hash [32]byte, b []byte) error {
 	return nil
 }
 
-// Prefetch fetches the extent's chunk in the background, if it isn't cached.
-// The fetch carries on after ctx ends, but is traced as part of its span.
+// Prefetch fetches the extent's chunk in the background, if it isn't cached,
+// once one of the ReadaheadTransfers places is free. The fetch carries on
+// after ctx ends, but is traced as part of its span.
 func (s *Store) Prefetch(ctx context.Context, e Extent) {
 	ctx = context.WithoutCancel(ctx)
 	go func() {
-		if _, err := s.ensure(ctx, e); err != nil {
+		if s.cached(e) {
+			return
+		}
+		s.ahead <- struct{}{}
+		defer func() { <-s.ahead }()
+		if _, err := s.ensure(ctx, e, true); err != nil {
 			s.log.DebugContext(ctx, "prefetching a chunk", slog.String("chunk", hex.EncodeToString(e.Hash[:])), slog.Any("err", err))
 		}
 	}()
 }
 
+// cached says whether the extent's chunk is on disk and checked.
+func (s *Store) cached(e Extent) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	el, ok := s.byHash[e.Hash]
+	return ok && el.Value.(*chunk).verified
+}
+
 // ensure returns once the chunk is on disk and checked, and whether it had
 // to be downloaded, by this call or one it waited for. Readers of the same
-// chunk share one fetch, which carries on if they give up.
-func (s *Store) ensure(ctx context.Context, e Extent) (downloaded bool, err error) {
+// chunk share one fetch, which carries on if they give up. readahead says
+// readahead is asking, which a fetch it starts records.
+func (s *Store) ensure(ctx context.Context, e Extent, readahead bool) (downloaded bool, err error) {
 	s.mu.Lock()
 	if el, ok := s.byHash[e.Hash]; ok {
 		c := el.Value.(*chunk)
@@ -274,7 +306,7 @@ func (s *Store) ensure(ctx context.Context, e Extent) (downloaded bool, err erro
 	}
 	fl, ok := s.flights[e.Hash]
 	if !ok {
-		fl = &flight{done: make(chan struct{})}
+		fl = &flight{done: make(chan struct{}), readahead: readahead}
 		s.flights[e.Hash] = fl
 		go s.run(context.WithoutCancel(ctx), e, fl)
 	}
@@ -294,6 +326,9 @@ func (s *Store) run(ctx context.Context, e Extent, fl *flight) {
 	if err != nil {
 		fl.downloaded = true
 		err = s.download(ctx, e)
+		if err == nil && fl.readahead {
+			s.readaheads.Add(1)
+		}
 	}
 	s.mu.Lock()
 	delete(s.flights, e.Hash)

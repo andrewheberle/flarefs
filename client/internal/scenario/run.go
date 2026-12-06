@@ -108,7 +108,9 @@ func Run(ctx context.Context, sc *Scenario, tgt Target, opt Options) (*Result, e
 		opt.Quiet = DefaultQuiet
 	}
 	var seed [32]byte
-	_, _ = rand.Read(seed[:])
+	if !sc.FixedContent {
+		_, _ = rand.Read(seed[:])
+	}
 	res := &Result{Scenario: sc.Name, Office: sc.Office, Cache: sc.Cache.String(), Runs: runs - warmup}
 	perRun := make([][]map[string]Counts, len(sc.Actions))
 	times := make([][]time.Duration, len(sc.Actions))
@@ -126,7 +128,9 @@ func Run(ctx context.Context, sc *Scenario, tgt Target, opt Options) (*Result, e
 			sc: sc, n: i + 1, dirs: map[string]string{}, handles: map[string]*handle{},
 			data: mrand.NewChaCha8(seed),
 		}
-		seed[0]++
+		if !sc.FixedContent {
+			seed[0]++
+		}
 		name := fmt.Sprintf("run%d", i+1)
 		for _, s := range sc.Sessions {
 			r.dirs[s] = filepath.Join(tgt.Dir(s), name)

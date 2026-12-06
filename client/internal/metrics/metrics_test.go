@@ -242,6 +242,7 @@ func TestWatch(t *testing.T) {
 	wantValue(t, m, "flarefs_chunk_cache_requests_total", map[string]string{"result": "hit"}, 0)
 	wantValue(t, m, "flarefs_chunk_cache_requests_total", map[string]string{"result": "miss"}, 0)
 	wantValue(t, m, "flarefs_chunk_cache_evictions_total", nil, 0)
+	wantValue(t, m, "flarefs_chunk_readahead_downloads_total", nil, 0)
 	wantValue(t, m, "flarefs_working_copies_open", nil, 1)
 	wantValue(t, m, "flarefs_metadata_cache_requests_total", map[string]string{"result": "not_found"}, 0)
 	wantValue(t, m, "flarefs_commit_chunks_total", map[string]string{"result": "reused"}, 0)
