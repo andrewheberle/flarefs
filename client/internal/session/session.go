@@ -30,9 +30,16 @@ const (
 	DefaultPingInterval     = 15 * time.Second
 	DefaultMinBackoff       = 250 * time.Millisecond
 	DefaultMaxBackoff       = 10 * time.Second
+	// DefaultReplyTimeout is longer than any call should take, such as a
+	// Commit the server holds for its chunks (ADR 0021, at most 60 s).
+	DefaultReplyTimeout = 2 * time.Minute
 )
 
 var (
+	// ErrNoReply is returned by a call the server didn't answer within the
+	// reply timeout. It wraps context.DeadlineExceeded.
+	ErrNoReply = errors.New("the server didn't reply")
+
 	// ErrDisconnected is returned by calls made while the Session has been
 	// disconnected for longer than its reconnect timeout.
 	ErrDisconnected = errors.New("disconnected from the server")
@@ -89,6 +96,9 @@ type Config struct {
 	ReconnectTimeout time.Duration
 	// PingInterval is how often an idle connection is checked.
 	PingInterval time.Duration
+	// ReplyTimeout is how long a call waits for its reply once it's
+	// written, whatever its context says, before failing with ErrNoReply.
+	ReplyTimeout time.Duration
 	// MinBackoff and MaxBackoff bound the wait between reconnect attempts.
 	MinBackoff time.Duration
 	MaxBackoff time.Duration
@@ -147,6 +157,9 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 	}
 	if cfg.PingInterval <= 0 {
 		cfg.PingInterval = DefaultPingInterval
+	}
+	if cfg.ReplyTimeout <= 0 {
+		cfg.ReplyTimeout = DefaultReplyTimeout
 	}
 	if cfg.MinBackoff <= 0 {
 		cfg.MinBackoff = DefaultMinBackoff
@@ -374,7 +387,7 @@ func (s *Session) connect(ctx context.Context) (*connection, Info, error) {
 	if err != nil {
 		return nil, Info{}, fmt.Errorf("connecting: %w", err)
 	}
-	conn := newConnection(t, s.cfg.OnChanges, s.markDown, s.log)
+	conn := newConnection(t, s.cfg.OnChanges, s.markDown, s.cfg.ReplyTimeout, s.log)
 	hello := &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Hello{Hello: &flarefsv1.Hello{
 		ProtocolVersion: ProtocolVersion,
 		Machine:         s.cfg.Machine,

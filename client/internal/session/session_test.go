@@ -12,7 +12,6 @@ import (
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 // fakeServer is a Dialer whose connections answer Hello by themselves and
@@ -565,13 +564,18 @@ func TestCloseFailsWaitingCalls(t *testing.T) {
 	}
 }
 
-func TestCallRespectsContext(t *testing.T) {
+// TestCallGivesUpAfterReplyTimeout checks that a call the server never
+// answers fails after the reply timeout, whatever its context says.
+func TestCallGivesUpAfterReplyTimeout(t *testing.T) {
 	f := newFakeServer() // onCall is nil, so calls are never answered
-	s := open(t, testConfig(f))
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	cfg := testConfig(f)
+	cfg.ReplyTimeout = 20 * time.Millisecond
+	s := open(t, cfg)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	if _, err := s.Call(ctx, lookup("x")); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("err = %v", err)
+	_, err := s.Call(ctx, lookup("x"))
+	if !errors.Is(err, ErrNoReply) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want ErrNoReply wrapping context.DeadlineExceeded", err)
 	}
 }
 
@@ -637,11 +641,8 @@ func TestCancelDuringWriteKeepsTheConnection(t *testing.T) {
 			f.writeGate = nil
 			f.mu.Unlock()
 			close(gate)
-			// A Lookup may see its cancellation before its reply; an Unlink
-			// must wait for the reply.
-			err := <-done
-			if err != nil && (CallKind(msg) != "lookup" || !errors.Is(err, context.Canceled)) {
-				t.Errorf("the cancelled call = %v", err)
+			if err := <-done; err != nil {
+				t.Errorf("the cancelled call = %v, want its reply", err)
 			}
 			if _, err := s.Call(t.Context(), lookup("after")); err != nil {
 				t.Errorf("the next call = %v", err)
@@ -657,23 +658,13 @@ func TestCancelDuringWriteKeepsTheConnection(t *testing.T) {
 }
 
 // TestCancelledCallWaitsForItsReply cancels calls once they're written. A
-// call that changes the Volume waits for the server's answer, which it
-// acts on whether the caller waits or not: a create the server made must
-// not be reported as failed, or the caller's retry finds the file there.
-// A call that changes nothing stops waiting.
+// call waits for the server's answer, which the server acts on whether
+// the caller waits or not: a create the server made must not be reported
+// as failed, or the caller's retry finds the file there. And a lookup
+// that gave up would be made again by the caller's retry.
 func TestCancelledCallWaitsForItsReply(t *testing.T) {
-	tests := []struct {
-		msg      *flarefsv1.ClientMessage
-		waits    bool
-		wantKind string
-	}{
-		{lookupCall, false, "lookup"},
-		{openCall, true, "open"},
-		{unlinkCall, true, "unlink"},
-		{commitCall, true, "commit"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.wantKind, func(t *testing.T) {
+	for _, msg := range []*flarefsv1.ClientMessage{lookupCall, openCall, unlinkCall, commitCall} {
+		t.Run(CallKind(msg), func(t *testing.T) {
 			f := newFakeServer()
 			written, release := make(chan struct{}, 1), make(chan struct{})
 			f.onCall = func(c *fakeConn, m *flarefsv1.ClientMessage) {
@@ -685,18 +676,11 @@ func TestCancelledCallWaitsForItsReply(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			done := make(chan error, 1)
 			go func() {
-				_, err := s.Call(ctx, tt.msg)
+				_, err := s.Call(ctx, msg)
 				done <- err
 			}()
 			<-written
 			cancel()
-			if !tt.waits {
-				if err := <-done; !errors.Is(err, context.Canceled) {
-					t.Errorf("err = %v, want context.Canceled", err)
-				}
-				close(release)
-				return
-			}
 			select {
 			case err := <-done:
 				t.Fatalf("the call returned %v before its reply", err)
@@ -734,17 +718,6 @@ func TestCancelledCallEndsWithTheConnection(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the call didn't end when the connection dropped")
-	}
-}
-
-// TestCanStopWaitingNamesCalls checks that every call canStopWaiting names
-// is in the call oneof, so a renamed call can't quietly start waiting.
-func TestCanStopWaitingNamesCalls(t *testing.T) {
-	fields := callOneof.Fields()
-	for kind := range canStopWaiting {
-		if fields.ByName(protoreflect.Name(kind)) == nil {
-			t.Errorf("canStopWaiting names %q, which isn't a call", kind)
-		}
 	}
 }
 
