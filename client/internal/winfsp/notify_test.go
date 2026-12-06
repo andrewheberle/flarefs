@@ -11,10 +11,13 @@ import (
 
 func TestNotifications(t *testing.T) {
 	tests := []struct {
-		name    string
-		add     []vfs.Entry // created in the fake before the changes
-		changes []vfs.Change
-		want    []Notification
+		name string
+		add  []vfs.Entry // created in the fake before the changes
+		// unplaced are IDs Path can't place, as when the cache didn't
+		// keep the listing that named them.
+		unplaced []uint64
+		changes  []vfs.Change
+		want     []Notification
 	}{
 		{
 			name:    "a file created",
@@ -53,6 +56,15 @@ func TestNotifications(t *testing.T) {
 			want: []Notification{{`\Docs\a.txt`, notifyAttributes | notifySize | notifyLastWrite, actionModified}},
 		},
 		{
+			// A push during the listing that named a new file keeps the
+			// cache from storing it.
+			name:     "content of a file Path can't place, found in its folder",
+			add:      []vfs.Entry{{ID: 9, Parent: 2, Name: "New.txt"}},
+			unplaced: []uint64{9},
+			changes:  []vfs.Change{{Kind: vfs.ChangeContent, ID: 9, Parent: 2}},
+			want:     []Notification{{`\Docs\New.txt`, notifyAttributes | notifySize | notifyLastWrite, actionModified}},
+		},
+		{
 			name: "what it can't place is left out",
 			changes: []vfs.Change{
 				{Kind: vfs.ChangeCreated, ID: 77, Parent: 2},       // not in the listing
@@ -69,6 +81,7 @@ func TestNotifications(t *testing.T) {
 			for _, e := range tt.add {
 				fsys.entries[e.ID] = e
 			}
+			fsys.unplaced = tt.unplaced
 			n := &Notifier{ctx: t.Context(), fsys: fsys, paths: fsys}
 			if got := n.notifications(tt.changes); !slices.Equal(got, tt.want) {
 				t.Errorf("notifications = %v, want %v", got, tt.want)

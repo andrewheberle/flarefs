@@ -1,6 +1,7 @@
 package volume
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -408,11 +409,57 @@ func (f *FS) uploadAndCommit(ctx context.Context, id, handle, base uint64, times
 	if err == nil {
 		return e, nil
 	}
+	if upErr == nil && errors.Is(err, session.ErrConnectionLost) {
+		// The uploads outlasted a dropped connection, but the Commit didn't.
+		return f.afterLostReply(ctx, id, handle, base, times, size, pieces)
+	}
 	if upErr != nil && code(err) == flarefsv1.Code_CODE_MISSING_CHUNK {
 		// Refused for the chunk that failed to upload.
 		return vfs.Entry{}, upErr
 	}
 	return vfs.Entry{}, err
+}
+
+// afterLostReply finishes a Commit whose connection dropped while the
+// server held it, once its chunks are uploaded. The server drops a held
+// Commit with its connection, but one that landed just before may have
+// lost only its reply. So if the file has moved on from base to exactly
+// this content, the Commit landed. Otherwise it commits again; after a
+// reconnect, the old Handle is refused with CODE_NO_HANDLE, and Flush
+// commits through the Handle registered in its place.
+func (f *FS) afterLostReply(ctx context.Context, id, handle, base uint64, times work.Times, size int64, pieces []work.Piece) (vfs.Entry, error) {
+	reply, err := f.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_GetExtents{GetExtents: &flarefsv1.GetExtents{Id: id}}})
+	if err != nil {
+		return vfs.Entry{}, fmt.Errorf("checking whether the Commit of %d landed: %w", id, err)
+	}
+	r := reply.GetGetExtents()
+	if r == nil {
+		return vfs.Entry{}, errors.New("the server answered GetExtents with something else")
+	}
+	if r.GetGeneration() <= base || !holds(r, size, pieces) {
+		return f.commitCall(ctx, id, handle, base, times, size, pieces, false)
+	}
+	// It landed. The reply's entry is lost, so drop the cached one.
+	f.Apply([]*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
+	content := data.Content{Generation: r.GetGeneration(), Size: size, Extents: make([]data.Extent, len(pieces))}
+	for i, p := range pieces {
+		content.Extents[i] = data.Extent{Hash: p.Hash, Offset: p.Offset, Length: p.Length}
+	}
+	f.extents.Put(id, content)
+	return vfs.Entry{ID: id, Generation: r.GetGeneration(), Size: uint64(size)}, nil
+}
+
+// holds says whether r's content is pieces, of size bytes.
+func holds(r *flarefsv1.GetExtentsResult, size int64, pieces []work.Piece) bool {
+	if r.GetSize() != uint64(size) || len(r.GetExtents()) != len(pieces) {
+		return false
+	}
+	for i, e := range r.GetExtents() {
+		if e.GetLength() != pieces[i].Length || !bytes.Equal(e.GetSha256(), pieces[i].Hash[:]) {
+			return false
+		}
+	}
+	return true
 }
 
 // commitCall makes the Commit, and records the new content. The server

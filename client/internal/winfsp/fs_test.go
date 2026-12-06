@@ -49,6 +49,8 @@ type fakeFS struct {
 	openErr error
 	infos   []vfs.Info
 	handles []*fakeHandle
+	// unplaced are IDs Path fails to place.
+	unplaced []uint64
 }
 
 func newFakeFS() *fakeFS {
@@ -94,6 +96,9 @@ func (f *fakeFS) find(path []string) (vfs.Entry, error) {
 func (f *fakeFS) Path(_ context.Context, id uint64) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if slices.Contains(f.unplaced, id) {
+		return nil, fs.ErrNotExist
+	}
 	var path []string
 	for cur := id; cur != 1; {
 		e, ok := f.entries[cur]
