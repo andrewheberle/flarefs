@@ -25,8 +25,10 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// What changed. A client drops its cached entry for the file or folder, and
-// for a change to a name, its cached listing of the folder.
+// What changed. A client with the change's entry updates its cached entry
+// for the file or folder, and its cached listings of the folders it left
+// and is now in. Without one, it drops its cached entry, and for a change
+// to a name, its cached listing of the folder.
 type ChangeKind int32
 
 const (
@@ -746,7 +748,8 @@ type ServerMessage_Reply struct {
 
 type ServerMessage_Changes struct {
 	// Pushed to every other Session after a change to the Volume, so its
-	// client can drop what it has cached. Never in reply to a call.
+	// client can bring what it has cached up to date. Never in reply to a
+	// call.
 	Changes *Changes `protobuf:"bytes,2,opt,name=changes,proto3,oneof"`
 }
 
@@ -809,8 +812,13 @@ type Change struct {
 	Id uint64 `protobuf:"varint,2,opt,name=id,proto3" json:"id,omitempty"`
 	// The folder the change is in, as ChangeKind says; 0 for the root, and for
 	// a file whose name a POSIX delete removed.
-	Parent        uint64     `protobuf:"varint,3,opt,name=parent,proto3" json:"parent,omitempty"`
-	Kind          ChangeKind `protobuf:"varint,4,opt,name=kind,proto3,enum=flarefs.v1.ChangeKind" json:"kind,omitempty"`
+	Parent uint64     `protobuf:"varint,3,opt,name=parent,proto3" json:"parent,omitempty"`
+	Kind   ChangeKind `protobuf:"varint,4,opt,name=kind,proto3,enum=flarefs.v1.ChangeKind" json:"kind,omitempty"`
+	// The file or folder as it is when the push is sent, which may be after
+	// later changes to it, for CREATED, INFO, RENAMED_TO and CONTENT. Unset
+	// for the other kinds, for the root, and for a file without a name by
+	// then: removed, or left without one by a POSIX delete.
+	Entry         *Entry `protobuf:"bytes,5,opt,name=entry,proto3" json:"entry,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -871,6 +879,13 @@ func (x *Change) GetKind() ChangeKind {
 		return x.Kind
 	}
 	return ChangeKind_CHANGE_KIND_UNSPECIFIED
+}
+
+func (x *Change) GetEntry() *Entry {
+	if x != nil {
+		return x.Entry
+	}
+	return nil
 }
 
 // The answer to one ClientMessage.
@@ -2778,12 +2793,13 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\achanges\x18\x02 \x01(\v2\x13.flarefs.v1.ChangesH\x00R\achangesB\x06\n" +
 	"\x04kind\"7\n" +
 	"\aChanges\x12,\n" +
-	"\achanges\x18\x01 \x03(\v2\x12.flarefs.v1.ChangeR\achanges\"n\n" +
+	"\achanges\x18\x01 \x03(\v2\x12.flarefs.v1.ChangeR\achanges\"\x97\x01\n" +
 	"\x06Change\x12\x10\n" +
 	"\x03seq\x18\x01 \x01(\x04R\x03seq\x12\x0e\n" +
 	"\x02id\x18\x02 \x01(\x04R\x02id\x12\x16\n" +
 	"\x06parent\x18\x03 \x01(\x04R\x06parent\x12*\n" +
-	"\x04kind\x18\x04 \x01(\x0e2\x16.flarefs.v1.ChangeKindR\x04kind\"\x83\x06\n" +
+	"\x04kind\x18\x04 \x01(\x0e2\x16.flarefs.v1.ChangeKindR\x04kind\x12'\n" +
+	"\x05entry\x18\x05 \x01(\v2\x11.flarefs.v1.EntryR\x05entry\"\x83\x06\n" +
 	"\x05Reply\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12)\n" +
 	"\x05error\x18\x02 \x01(\v2\x11.flarefs.v1.ErrorH\x00R\x05error\x12/\n" +
@@ -3052,36 +3068,37 @@ var file_flarefs_v1_flarefs_proto_depIdxs = []int32{
 	7,  // 14: flarefs.v1.ServerMessage.changes:type_name -> flarefs.v1.Changes
 	8,  // 15: flarefs.v1.Changes.changes:type_name -> flarefs.v1.Change
 	0,  // 16: flarefs.v1.Change.kind:type_name -> flarefs.v1.ChangeKind
-	10, // 17: flarefs.v1.Reply.error:type_name -> flarefs.v1.Error
-	12, // 18: flarefs.v1.Reply.hello:type_name -> flarefs.v1.HelloResult
-	15, // 19: flarefs.v1.Reply.lookup:type_name -> flarefs.v1.LookupResult
-	17, // 20: flarefs.v1.Reply.read_dir:type_name -> flarefs.v1.ReadDirResult
-	20, // 21: flarefs.v1.Reply.open:type_name -> flarefs.v1.OpenResult
-	13, // 22: flarefs.v1.Reply.set_info:type_name -> flarefs.v1.Entry
-	22, // 23: flarefs.v1.Reply.release:type_name -> flarefs.v1.ReleaseResult
-	13, // 24: flarefs.v1.Reply.set_delete:type_name -> flarefs.v1.Entry
-	13, // 25: flarefs.v1.Reply.rename:type_name -> flarefs.v1.Entry
-	13, // 26: flarefs.v1.Reply.posix_rename:type_name -> flarefs.v1.Entry
-	27, // 27: flarefs.v1.Reply.unlink:type_name -> flarefs.v1.UnlinkResult
-	31, // 28: flarefs.v1.Reply.get_extents:type_name -> flarefs.v1.GetExtentsResult
-	33, // 29: flarefs.v1.Reply.missing_chunks:type_name -> flarefs.v1.MissingChunksResult
-	13, // 30: flarefs.v1.Reply.commit:type_name -> flarefs.v1.Entry
-	1,  // 31: flarefs.v1.Error.code:type_name -> flarefs.v1.Code
-	2,  // 32: flarefs.v1.Entry.kind:type_name -> flarefs.v1.Kind
-	13, // 33: flarefs.v1.LookupResult.entry:type_name -> flarefs.v1.Entry
-	13, // 34: flarefs.v1.ReadDirResult.entries:type_name -> flarefs.v1.Entry
-	3,  // 35: flarefs.v1.Open.disposition:type_name -> flarefs.v1.Disposition
-	4,  // 36: flarefs.v1.Open.want:type_name -> flarefs.v1.Want
-	19, // 37: flarefs.v1.Open.access:type_name -> flarefs.v1.Access
-	19, // 38: flarefs.v1.Open.share:type_name -> flarefs.v1.Access
-	13, // 39: flarefs.v1.OpenResult.entry:type_name -> flarefs.v1.Entry
-	29, // 40: flarefs.v1.GetExtentsResult.extents:type_name -> flarefs.v1.Extent
-	29, // 41: flarefs.v1.Commit.extents:type_name -> flarefs.v1.Extent
-	42, // [42:42] is the sub-list for method output_type
-	42, // [42:42] is the sub-list for method input_type
-	42, // [42:42] is the sub-list for extension type_name
-	42, // [42:42] is the sub-list for extension extendee
-	0,  // [0:42] is the sub-list for field type_name
+	13, // 17: flarefs.v1.Change.entry:type_name -> flarefs.v1.Entry
+	10, // 18: flarefs.v1.Reply.error:type_name -> flarefs.v1.Error
+	12, // 19: flarefs.v1.Reply.hello:type_name -> flarefs.v1.HelloResult
+	15, // 20: flarefs.v1.Reply.lookup:type_name -> flarefs.v1.LookupResult
+	17, // 21: flarefs.v1.Reply.read_dir:type_name -> flarefs.v1.ReadDirResult
+	20, // 22: flarefs.v1.Reply.open:type_name -> flarefs.v1.OpenResult
+	13, // 23: flarefs.v1.Reply.set_info:type_name -> flarefs.v1.Entry
+	22, // 24: flarefs.v1.Reply.release:type_name -> flarefs.v1.ReleaseResult
+	13, // 25: flarefs.v1.Reply.set_delete:type_name -> flarefs.v1.Entry
+	13, // 26: flarefs.v1.Reply.rename:type_name -> flarefs.v1.Entry
+	13, // 27: flarefs.v1.Reply.posix_rename:type_name -> flarefs.v1.Entry
+	27, // 28: flarefs.v1.Reply.unlink:type_name -> flarefs.v1.UnlinkResult
+	31, // 29: flarefs.v1.Reply.get_extents:type_name -> flarefs.v1.GetExtentsResult
+	33, // 30: flarefs.v1.Reply.missing_chunks:type_name -> flarefs.v1.MissingChunksResult
+	13, // 31: flarefs.v1.Reply.commit:type_name -> flarefs.v1.Entry
+	1,  // 32: flarefs.v1.Error.code:type_name -> flarefs.v1.Code
+	2,  // 33: flarefs.v1.Entry.kind:type_name -> flarefs.v1.Kind
+	13, // 34: flarefs.v1.LookupResult.entry:type_name -> flarefs.v1.Entry
+	13, // 35: flarefs.v1.ReadDirResult.entries:type_name -> flarefs.v1.Entry
+	3,  // 36: flarefs.v1.Open.disposition:type_name -> flarefs.v1.Disposition
+	4,  // 37: flarefs.v1.Open.want:type_name -> flarefs.v1.Want
+	19, // 38: flarefs.v1.Open.access:type_name -> flarefs.v1.Access
+	19, // 39: flarefs.v1.Open.share:type_name -> flarefs.v1.Access
+	13, // 40: flarefs.v1.OpenResult.entry:type_name -> flarefs.v1.Entry
+	29, // 41: flarefs.v1.GetExtentsResult.extents:type_name -> flarefs.v1.Extent
+	29, // 42: flarefs.v1.Commit.extents:type_name -> flarefs.v1.Extent
+	43, // [43:43] is the sub-list for method output_type
+	43, // [43:43] is the sub-list for method input_type
+	43, // [43:43] is the sub-list for extension type_name
+	43, // [43:43] is the sub-list for extension extendee
+	0,  // [0:43] is the sub-list for field type_name
 }
 
 func init() { file_flarefs_v1_flarefs_proto_init() }

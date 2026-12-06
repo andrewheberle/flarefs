@@ -459,6 +459,15 @@ export function entryById(sql: SqlStorage, id: number): Entry {
   return entry;
 }
 
+/**
+ * Returns the entry with ID `id`, or null if there's none or it has no name:
+ * the root, or a file a POSIX delete left without one.
+ */
+export function namedEntry(sql: SqlStorage, id: number): Entry | null {
+  const entry = findById(sql, id);
+  return entry === null || entry.name === "" ? null : entry;
+}
+
 function findById(sql: SqlStorage, id: number): Entry | null {
   const row = sql
     .exec(`SELECT ${ENTRY_COLUMNS} FROM inodes i LEFT JOIN dirents d ON d.ino = i.ino WHERE i.ino = ?`, id)
