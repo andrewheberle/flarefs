@@ -1,0 +1,38 @@
+# A document in a folder of 1,000 files, saved through one Session while
+# the other has the folder listed: first in place, then as Office saves,
+# writing a temporary file and renaming it over the document. After each
+# save, the other Session looks at the document and lists the folder, as
+# Explorer does. The pushed changes can cost it the whole folder's listing
+# again (#126).
+sessions 2
+cache warm
+repeat 3
+warmup 1
+
+setup
+mkdir docs ok
+seeds docs 1000 1024 ok
+seed docs/report.docx 20480 ok
+@b list docs ok
+@b stat docs/report.docx ok
+
+action save
+open w docs/report.docx overwrite rw rwd file ok
+write w 0 20480 ok
+close w ok
+
+action look
+@b stat docs/report.docx ok
+@b list docs ok
+
+action office-save
+open t docs/report.tmp create rw - file ok
+write t 0 20480 ok
+close t ok
+open r docs/report.tmp open d rwd file ok
+rename r docs/report.docx replace ok
+close r ok
+
+action look-again
+@b stat docs/report.docx ok
+@b list docs ok
