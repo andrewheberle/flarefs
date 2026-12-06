@@ -130,6 +130,19 @@ describe("WebSocketSession", () => {
     expect(closed).toBe(1);
   });
 
+  it.each([
+    { name: "refused", code: Code.UNSUPPORTED_PROTOCOL },
+    { name: "answered with something else", code: null },
+  ])("closes its socket when the Hello is $name", async ({ code }) => {
+    const socket = new FakeSocket((m) =>
+      code === null
+        ? { case: "reply", value: create(ReplySchema, { id: m.id, result: { case: "readDir", value: {} } }) }
+        : { case: "reply", value: create(ReplySchema, { id: m.id, result: { case: "error", value: { code, detail: "" } } }) },
+    );
+    await expect(opened(socket)).rejects.toThrow();
+    expect(socket.closed).toBe(true);
+  });
+
   it("fails to open if the connection closes first", async () => {
     const socket = new FakeSocket(server());
     const session = WebSocketSession.open(socket, "x");

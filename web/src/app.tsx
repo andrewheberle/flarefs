@@ -121,34 +121,47 @@ function VolumePage({
   const [connection, setConnection] = useState<Connection>({ status: "connecting" });
   useEffect(() => {
     let stopped = false;
-    let session: WebSocketSession | null = null;
+    // The current attempt's WebSocket, closed on leaving the page even while
+    // its Hello is pending.
+    let socket: WebSocket | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let attempt = 0;
+    let confirmed = false;
+    const stop = (): void => {
+      stopped = true;
+      clearTimeout(timer);
+      socket?.close();
+    };
     const connect = (): void => {
       setConnection({ status: "connecting" });
       // The WebSocket can't say why it was refused, so check the Volume is
-      // one the user may use first, rather than retry one that never will.
-      if (attempt === 0) {
+      // one the user may use, rather than retry one that never will. The
+      // check is made again with each attempt until it gets an answer.
+      if (!confirmed) {
         fetchAccount().then(
           (account) => {
-            if (!stopped && !account.volumes.some((v) => v.id === volume)) {
-              stopped = true;
-              clearTimeout(timer);
-              session?.close();
+            if (stopped) {
+              return;
+            }
+            if (account.volumes.some((v) => v.id === volume)) {
+              confirmed = true;
+            } else {
+              stop();
               setConnection({ status: "unavailable" });
             }
           },
           () => undefined,
         );
       }
-      WebSocketSession.open(new WebSocket(sessionUrl(location, volume)), machineName(navigator.userAgent)).then(
+      const ws = new WebSocket(sessionUrl(location, volume));
+      socket = ws;
+      WebSocketSession.open(ws, machineName(navigator.userAgent)).then(
         (s) => {
           if (stopped) {
             s.close();
             return;
           }
           attempt = 0;
-          session = s;
           setConnection({ status: "connected", session: s });
           s.onClose(() => {
             if (!stopped) {
@@ -169,11 +182,7 @@ function VolumePage({
       attempt++;
     };
     connect();
-    return () => {
-      stopped = true;
-      clearTimeout(timer);
-      session?.close();
-    };
+    return stop;
   }, [volume]);
 
   const label = connection.status === "connected" ? connection.session.label : volume;

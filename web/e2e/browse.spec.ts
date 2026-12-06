@@ -90,10 +90,16 @@ test("browses a Volume, follows another Session's changes, and downloads a file"
 
 test("a phone shows the date and size under the name", async ({ context, page }) => {
   await signIn(context);
+  const writerPage = await context.newPage();
+  await writerPage.goto("/");
+  const writer = await Writer.open(writerPage, "dev", NATIVE, E2E_TOKEN);
+  await writer.mkdir(["Phone"]);
+  await writer.writeFile(["Phone", "pocket.txt"], "x".repeat(2048));
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/v/dev/");
+  await page.goto("/v/dev/Phone/");
   const row = page.locator("tbody tr").first();
-  await expect(row).toBeVisible();
+  await expect(row).toContainText("pocket.txt");
+  await expect(row.locator(".details")).toContainText("2.0 KB");
   await expect(page.locator("td.date").first()).toBeHidden();
   await expect(row.locator(".details")).toBeVisible();
   await expect(page.getByRole("button", { name: "Size" })).toBeVisible();

@@ -13,11 +13,15 @@ export type FolderState =
  * One folder's listing, kept up to date from the changes pushed to the
  * **Session**. It reads the folder once, then applies each change to it:
  * entries created in it, changed, moved in or out, or removed. A
- * **Delete pending** file shows as gone.
+ * **Delete pending** file shows as gone. A folder that's removed, renamed
+ * or moved, or whose path changes with a folder above it, shows as missing,
+ * as the path the page was opened on no longer leads to it.
  */
 export class Folder {
   private state: FolderState = { status: "loading" };
   private readonly entries = new Map<bigint, Entry>();
+  /** The folders on the path above this one, whose renames change its path. */
+  private ancestors = new Set<bigint>();
   private unsubscribe: (() => void) | null = null;
   private stopped = false;
 
@@ -47,11 +51,12 @@ export class Folder {
       }
     });
     try {
-      const { entry } = await this.session.lookup(this.path);
-      if (entry?.kind !== Kind.FOLDER) {
-        this.set({ status: "missing" });
+      const { entry, folders } = await this.session.lookup(this.path);
+      if (entry?.kind !== Kind.FOLDER || entry.deletePending) {
+        this.end({ status: "missing" });
         return;
       }
+      this.ancestors = new Set(folders);
       for (const e of await this.session.readDir(entry.id)) {
         if (!e.deletePending) {
           this.entries.set(e.id, e);
@@ -62,11 +67,18 @@ export class Folder {
       this.apply(id, pending);
     } catch (err) {
       if (err instanceof Refused && (err.code === Code.PATH_NOT_FOUND || err.code === Code.NOT_FOUND || err.code === Code.NOT_A_FOLDER)) {
-        this.set({ status: "missing" });
+        this.end({ status: "missing" });
         return;
       }
-      this.set({ status: "failed", error: err instanceof Error ? err.message : String(err) });
+      this.end({ status: "failed", error: err instanceof Error ? err.message : String(err) });
     }
+  }
+
+  /** Shows `state` for good, and stops following changes, which can't change it. */
+  private end(state: FolderState): void {
+    this.unsubscribe?.();
+    this.unsubscribe = null;
+    this.set(state);
   }
 
   /** Stops following the folder's changes. */
@@ -81,11 +93,17 @@ export class Folder {
       return;
     }
     for (const change of changes) {
-      if (change.id === folder) {
-        // The folder itself has gone. A rename leaves its listing as it is,
-        // and changes to the root come without an entry.
-        if (change.kind === ChangeKind.UNLINKED || change.entry?.deletePending === true) {
-          this.set({ status: "missing" });
+      if (change.id === folder || this.ancestors.has(change.id)) {
+        // The folder has gone, or its path has changed. Other changes to it
+        // or the folders above it, such as their times, change nothing here;
+        // changes to the root come without an entry.
+        const moved =
+          change.kind === ChangeKind.UNLINKED ||
+          change.kind === ChangeKind.RENAMED_FROM ||
+          change.kind === ChangeKind.RENAMED_TO ||
+          change.entry?.deletePending === true;
+        if (moved) {
+          this.end({ status: "missing" });
           return;
         }
         continue;

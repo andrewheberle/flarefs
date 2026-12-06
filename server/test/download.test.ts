@@ -174,6 +174,26 @@ describe("the download route", () => {
     expect(response.headers.get("ETag")).toBe(etag);
   });
 
+  it("ignores a Range on a HEAD", async () => {
+    const past = await web(fileUrl(pdf.id), token, { method: "HEAD", headers: { Range: "bytes=350-" } });
+    const within = await web(fileUrl(pdf.id), token, { method: "HEAD", headers: { Range: "bytes=0-9" } });
+    expect([past.status, within.status]).toEqual([200, 200]);
+    expect(within.headers.get("Content-Length")).toBe("350");
+    expect(within.headers.get("Content-Range")).toBeNull();
+  });
+
+  it.each([
+    { name: "a list holding the current ETag", header: (etag: string) => `"other", ${etag}`, status: 304 },
+    { name: "a weak form of the current ETag", header: (etag: string) => `W/${etag}`, status: 304 },
+    { name: "a wildcard", header: () => "*", status: 304 },
+    { name: "an ETag holding a comma and a star", header: () => `"unrelated,*,tag"`, status: 200 },
+  ])("answers $status to If-None-Match with $name", async ({ header, status }) => {
+    const etag = `"${String(pdf.id)}.${String(pdf.generation)}"`;
+    const response = await web(fileUrl(pdf.id), token, { headers: { "If-None-Match": header(etag) } });
+    await response.arrayBuffer();
+    expect(response.status).toBe(status);
+  });
+
   it("answers a HEAD without a body", async () => {
     const response = await web(fileUrl(pdf.id), token, { method: "HEAD" });
     expect(response.status).toBe(200);

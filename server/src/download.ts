@@ -93,10 +93,12 @@ export async function serveDownload(
   headers.set("Content-Type", type ?? "application/octet-stream");
   headers.set("Content-Disposition", disposition(type === undefined ? "attachment" : "inline", file.name));
 
-  // A Range is honoured only against the Generation the client already has
-  // part of, so a resumed download never splices two Generations.
+  // A Range is honoured only for a GET (RFC 9110 §14.2), and only against
+  // the Generation the client already has part of, so a resumed download
+  // never splices two Generations.
   const ifRange = request.headers.get("If-Range");
-  const rangeHeader = ifRange === null || ifRange === etag ? request.headers.get("Range") : null;
+  const rangeHeader =
+    request.method === "GET" && (ifRange === null || ifRange === etag) ? request.headers.get("Range") : null;
   const range = rangeHeader === null ? null : parseRange(rangeHeader, file.size);
   if (range === "unsatisfiable") {
     headers.set("Content-Range", `bytes */${String(file.size)}`);
@@ -203,9 +205,12 @@ export function parseRange(header: string, size: number): ByteRange | "unsatisfi
   return { start, end: last === "" ? size - 1 : Math.min(Number(last), size - 1) };
 }
 
-/** Reports whether an `If-None-Match` header names `etag`. */
+/**
+ * Reports whether an `If-None-Match` header names `etag`, or is `*`. Each
+ * entity-tag is read whole, as one may hold a comma.
+ */
 function matches(header: string | null, etag: string): boolean {
-  return header?.split(",").some((tag) => tag.trim() === "*" || tag.trim().replace(/^W\//, "") === etag) === true;
+  return header?.match(/(?:W\/)?"[^"]*"|\*/g)?.some((tag) => tag === "*" || tag.replace(/^W\//, "") === etag) === true;
 }
 
 /** The lower-case extension of `name`, or `""` if it has none. */

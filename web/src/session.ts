@@ -86,7 +86,7 @@ export class WebSocketSession implements VolumeSession {
    * `machine`.
    *
    * @throws {@link Disconnected} if the socket closes first, or
-   * {@link Refused} if the Hello is refused.
+   * {@link Refused} if the Hello is refused, having closed the socket.
    */
   static async open(socket: Socket, machine: string): Promise<WebSocketSession> {
     const session = new WebSocketSession(socket);
@@ -98,12 +98,18 @@ export class WebSocketSession implements VolumeSession {
         reject(new Disconnected("the Session's connection couldn't be opened"));
       });
     });
-    const result = await session.call({ case: "hello", value: { protocolVersion: PROTOCOL_VERSION, machine } });
-    if (result.case !== "hello") {
-      throw new Error(`the server answered Hello with ${String(result.case)}`);
+    try {
+      const result = await session.call({ case: "hello", value: { protocolVersion: PROTOCOL_VERSION, machine } });
+      if (result.case !== "hello") {
+        throw new Error(`the server answered Hello with ${String(result.case)}`);
+      }
+      session.label = result.value.volumeLabel;
+      return session;
+    } catch (err) {
+      // The server keeps the WebSocket open after refusing a Hello.
+      session.close();
+      throw err;
     }
-    session.label = result.value.volumeLabel;
-    return session;
   }
 
   async lookup(path: readonly string[]): Promise<LookupResult> {
