@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -121,6 +122,21 @@ func (h *handle) setDelete(on bool) Status {
 	}
 	h.deleteOnClose = on
 	return OK
+}
+
+// find lists p's folder and looks for p's name in it, as a search for one
+// name does on Windows.
+func find(p string) Status {
+	entries, err := os.ReadDir(filepath.Dir(p))
+	if err != nil {
+		return resultOf(err)
+	}
+	for _, e := range entries {
+		if e.Name() == filepath.Base(p) {
+			return OK
+		}
+	}
+	return NotFound
 }
 
 func platformResult(err error) Status {

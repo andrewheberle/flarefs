@@ -33,7 +33,7 @@ capture (internal/scenario/scenarios/README.md).
 	opt := scenario.ConvertOptions{}
 	var out string
 	fs.StringVar(&opt.Name, "name", "", "the scenario's name (required)")
-	fs.StringVar(&opt.Root, "root", "", `the captured folder as Process Monitor shows it, such as X:\Docs (required)`)
+	fs.StringVar(&opt.Root, "root", "", `the captured folder as Process Monitor shows it, such as \\flarefs\VOLUME\Docs (required)`)
 	fs.StringVar(&opt.Document, "doc", "", "the document's name in the folder, which becomes doc with its extension (required)")
 	fs.StringVar(&opt.Process, "process", "", "keep only this process's rows, such as WINWORD.EXE")
 	fs.StringVar(&opt.Office, "office", "", "the Office version captured, for the scenario's header")

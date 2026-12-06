@@ -139,6 +139,17 @@ func TestRunStopsAtADifferentStatus(t *testing.T) {
 	}
 }
 
+func TestRunFind(t *testing.T) {
+	// A search for one name finds it only where it is, in the case given.
+	sc, err := Parse(strings.NewReader("setup\nmkdir d ok\nseed d/x 1 ok\naction look\nfind d/x ok\nfind d/y notfound\nfind x notfound\nfind e/x notfound\n"), "find")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(context.Background(), sc, Folder(t.TempDir()), Options{}); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestRunClosesHandlesWhenItStops(t *testing.T) {
 	// The Handle shares nothing, so on Windows the file can't be deleted
 	// while it's open.

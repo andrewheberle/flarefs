@@ -20,8 +20,9 @@ type ConvertOptions struct {
 	// Name is the scenario's name, and Office the Office version captured.
 	Name, Office string
 	// Root is the captured folder as Process Monitor shows it, such as
-	// X:\Docs. It becomes the scenario's working folder, and rows outside
-	// it are left out.
+	// \\flarefs\VOLUME\Docs: by its UNC path, not the drive letter. It
+	// becomes the scenario's working folder, and rows outside it are left
+	// out.
 	Root string
 	// Document is the name of the document in Root, which becomes doc
 	// with the same extension.
@@ -174,6 +175,23 @@ type convHandle struct {
 	rel, opened string
 	access      Bits
 	listed      bool
+	// wrote says the application wrote through this Handle.
+	wrote bool
+	// internal marks the open a rename makes of the folder it renames
+	// into, which the replay's rename makes itself.
+	internal bool
+	// sized is a size this Handle set with nothing written after it, the
+	// sign of content written through a mapped view.
+	sized *sizedFile
+}
+
+// sizedFile is where a write goes if a Handle closes without writing
+// after it set the file's size: a placeholder line in an action.
+type sizedFile struct {
+	action *convAction
+	index  int
+	line   int
+	size   int64
 }
 
 func newConverter(opt ConvertOptions) *converter {
@@ -201,10 +219,17 @@ func (c *converter) relative(p string) (string, bool) {
 }
 
 // The results whose rows are left out: the call is made again another
-// way, or it ends a listing.
+// way, it ends a listing, or the file system refused a name the scenario
+// can't give.
 var droppedResults = map[string]bool{
 	"FAST IO DISALLOWED": true, "NO MORE FILES": true, "OPLOCK NOT GRANTED": true,
 	"CANCELLED": true, "REPARSE": true,
+	// Windows asks for POSIX deletes and renames with the Ex classes, and
+	// makes the call again with the older class when a file system refuses.
+	"INVALID PARAMETER": true,
+	// A name the file system refused, which Process Monitor may show
+	// without the part refused, such as a stream.
+	"NAME INVALID": true,
 }
 
 var results = map[string]Status{
@@ -224,8 +249,33 @@ var queries = map[string]bool{
 	"QueryInternalInformationFile": true, "QueryFileInternalInformationFile": true,
 }
 
+// modelled says whether a scenario has an operation for op.
+func modelled(op string) bool {
+	switch op {
+	case "CreateFile", "CloseFile", "ReadFile", "WriteFile", "SetEndOfFileInformationFile",
+		"SetBasicInformationFile", "FlushBuffersFile", "QueryOpen", "QueryDirectory":
+		return true
+	}
+	return queries[op] || strings.HasPrefix(op, "SetRenameInformation") || strings.HasPrefix(op, "SetDispositionInformation")
+}
+
+// searched splits a QueryDirectory row's path into the folder searched
+// and the name searched for. Process Monitor shows a search for one name
+// as the folder's path joined to the name, and the name as the Filter.
+func searched(p, filter string) (folder, name string) {
+	i := strings.LastIndex(p, `\`)
+	if filter == "" || strings.ContainsAny(filter, `*?<>"`) || i < 0 || !strings.EqualFold(p[i+1:], filter) {
+		return p, ""
+	}
+	return p[:i], p[i+1:]
+}
+
 func (c *converter) row(r pmRow) error {
-	rel, ok := c.relative(r.path)
+	p, name := r.path, ""
+	if r.op == "QueryDirectory" {
+		p, name = searched(r.path, r.detail["Filter"])
+	}
+	rel, ok := c.relative(p)
 	if !ok {
 		return nil
 	}
@@ -239,8 +289,24 @@ func (c *converter) row(r pmRow) error {
 		c.dropped["before the first mark"]++
 		return nil
 	}
+	if !modelled(r.op) {
+		c.dropped[r.op]++
+		return nil
+	}
+	if strings.Contains(rel, ":") {
+		// An alternate data stream, which a scenario doesn't model.
+		c.dropped[r.op+", a stream"]++
+		return nil
+	}
 	if droppedResults[r.result] {
 		c.dropped[r.op+" "+strings.ToLower(r.result)]++
+		return nil
+	}
+	if r.op == "CreateFile" && r.result == "ACCESS DENIED" && slices.Contains(items(r.detail["Desired Access"]), "Access System Security") {
+		// Refused for want of the privilege to read the audit settings,
+		// which a scenario's opens don't ask for. Office opens again
+		// without it.
+		c.dropped["CreateFile denied Access System Security"]++
 		return nil
 	}
 	st, ok := results[r.result]
@@ -252,9 +318,15 @@ func (c *converter) row(r pmRow) error {
 	case r.op == "CreateFile":
 		return c.create(r, rel, key, st)
 	case r.op == "CloseFile":
+		if h := c.latest(key); h != nil && h.internal {
+			c.dropped["CloseFile, a rename's folder"]++
+			c.forget(h)
+			return nil
+		}
 		if h := c.handle(r, key, 0); h != nil {
+			c.fillSized(h)
 			c.emit("close %s %s", h.name, st)
-			c.handles = slices.DeleteFunc(c.handles, func(o *convHandle) bool { return o == h })
+			c.forget(h)
 		}
 	case r.op == "ReadFile" || r.op == "WriteFile":
 		return c.readWrite(r, key, st)
@@ -266,6 +338,14 @@ func (c *converter) row(r pmRow) error {
 		if h := c.handle(r, key, Write); h != nil {
 			c.emit("truncate %s %d %s", h.name, n, st)
 			c.file(key).written = true
+			if st == OK && n > 0 && !h.wrote {
+				// Office may write the content through a mapped view, which
+				// Process Monitor shows only as the System process's paging
+				// writes. Hold a line for the write, filled if the Handle
+				// closes without writing.
+				h.sized = &sizedFile{action: c.cur, index: len(c.cur.lines), line: r.line, size: n}
+				c.cur.lines = append(c.cur.lines, "")
+			}
 		}
 	case r.op == "SetBasicInformationFile":
 		if h := c.handle(r, key, WriteAttrs); h != nil {
@@ -280,7 +360,7 @@ func (c *converter) row(r pmRow) error {
 	case r.op == "QueryOpen":
 		c.see(rel, key, st == OK, false)
 		c.emit("stat %s %s", c.tmpl(rel), st)
-		return c.sizeHint(r, key, st)
+		c.sizeHint(r, key, st)
 	case strings.HasPrefix(r.op, "SetRenameInformation"):
 		return c.rename(r, key, st)
 	case strings.HasPrefix(r.op, "SetDispositionInformation"):
@@ -288,6 +368,13 @@ func (c *converter) row(r pmRow) error {
 		if h := c.handle(r, key, Delete); h != nil {
 			c.emit("delete %s %s %s", h.name, onOff(on), st)
 		}
+	case r.op == "QueryDirectory" && name != "":
+		nrel := name
+		if rel != "" {
+			nrel = rel + `\` + name
+		}
+		c.see(nrel, strings.ToLower(nrel), st == OK, false)
+		c.emit("find %s %s", c.tmpl(nrel), st)
 	case r.op == "QueryDirectory":
 		h := c.handle(r, key, 0)
 		switch {
@@ -298,8 +385,6 @@ func (c *converter) row(r pmRow) error {
 			h.listed = true
 			c.emit("list %s %s", c.tmpl(h.rel), OK)
 		}
-	default:
-		c.dropped[r.op]++
 	}
 	return nil
 }
@@ -353,16 +438,24 @@ func (c *converter) create(r pmRow, rel, key string, st Status) error {
 	}
 	var flags []string
 	options := items(r.detail["Options"])
-	dir := slices.Contains(options, "Directory") || slices.Contains(options, "Directory File") || key == ""
+	nonDir := slices.Contains(options, "Non-Directory File")
+	dir := slices.Contains(options, "Directory") || slices.Contains(options, "Directory File") || (key == "" && !nonDir)
 	if dir {
 		flags = append(flags, "dir")
 	}
-	if slices.Contains(options, "Non-Directory File") {
+	if nonDir {
 		flags = append(flags, "file")
 	}
 	if slices.Contains(options, "Delete On Close") {
 		flags = append(flags, "deleteonclose")
 		access |= Delete
+	}
+	if res := r.detail["OpenResult"]; st == OK && (res == "Exists" || res == "DoesNotExist") {
+		// The folder a rename opens to rename into, which says whether
+		// the new name exists. The replay's rename opens it itself.
+		c.handles = append(c.handles, &convHandle{rel: key, opened: key, internal: true})
+		c.dropped["CreateFile, a rename's folder"]++
+		return nil
 	}
 	existed := st == Exists || st == Sharing || st == DeletePending || st == Denied ||
 		(st == OK && r.detail["OpenResult"] != "Created")
@@ -405,6 +498,7 @@ func (c *converter) readWrite(r pmRow, key string, st Status) error {
 		if h := c.handle(r, key, Write); h != nil {
 			c.emit("write %s %d %d %s", h.name, off, n, st)
 			f.written = true
+			h.wrote, h.sized = true, nil
 		}
 		return nil
 	}
@@ -422,11 +516,10 @@ func (c *converter) query(r pmRow, rel, key string, st Status) error {
 		// Asked by name, without a Handle of the application's.
 		c.see(rel, key, st == OK, false)
 		c.emit("stat %s %s", c.tmpl(rel), st)
-		return c.sizeHint(r, key, st)
+		c.sizeHint(r, key, st)
+		return nil
 	}
-	if err := c.sizeHint(r, key, st); err != nil {
-		return err
-	}
+	c.sizeHint(r, key, st)
 	h := c.handle(r, key, 0)
 	line := fmt.Sprintf("query %s %s", h.name, st)
 	if l := c.cur.lines; len(l) > 0 && l[len(l)-1] == line {
@@ -440,17 +533,16 @@ func (c *converter) query(r pmRow, rel, key string, st Status) error {
 
 // sizeHint records the size a query showed for a file the capture hasn't
 // written to, as what the setup seeds.
-func (c *converter) sizeHint(r pmRow, key string, st Status) error {
+func (c *converter) sizeHint(r pmRow, key string, st Status) {
 	s := r.detail["EndOfFile"]
 	if s == "" || st != OK || c.file(key).written {
-		return nil
+		return
 	}
-	n, err := number(s)
-	if err != nil {
-		return err
+	// Process Monitor shows some classes' sizes as dates, which are no
+	// hint.
+	if n, err := number(s); err == nil {
+		c.file(key).size = max(c.file(key).size, n)
 	}
-	c.file(key).size = max(c.file(key).size, n)
-	return nil
 }
 
 func (c *converter) rename(r pmRow, key string, st Status) error {
@@ -488,19 +580,19 @@ func onOff(on bool) string {
 	return "off"
 }
 
-// handle finds the Handle a row on key used: the latest opened with the
-// access it needs, or else the latest. It notes a guess when more than
-// one was open, and a row it can't place.
+// handle finds the Handle a row on key used: the latest opened, or if
+// that lacks the access the row needs, the latest with it, which it notes
+// as a guess. It notes a row it can't place.
 func (c *converter) handle(r pmRow, key string, need Bits) *convHandle {
 	var on []*convHandle
 	for _, h := range c.handles {
-		if h.rel == key {
+		if h.rel == key && !h.internal {
 			on = append(on, h)
 		}
 	}
 	if len(on) == 0 {
 		for _, h := range c.handles {
-			if h.opened == key {
+			if h.opened == key && !h.internal {
 				on = append(on, h)
 			}
 		}
@@ -518,7 +610,7 @@ func (c *converter) handle(r pmRow, key string, need Bits) *convHandle {
 			break
 		}
 	}
-	if len(on) > 1 {
+	if pick != on[len(on)-1] {
 		names := make([]string, len(on))
 		for i, h := range on {
 			names[i] = h.name
@@ -527,6 +619,34 @@ func (c *converter) handle(r pmRow, key string, need Bits) *convHandle {
 		c.guesses++
 	}
 	return pick
+}
+
+// latest returns the Handle opened last on key, or nil.
+func (c *converter) latest(key string) *convHandle {
+	for i := len(c.handles) - 1; i >= 0; i-- {
+		if h := c.handles[i]; h.rel == key || h.opened == key {
+			return h
+		}
+	}
+	return nil
+}
+
+func (c *converter) forget(h *convHandle) {
+	c.handles = slices.DeleteFunc(c.handles, func(o *convHandle) bool { return o == h })
+}
+
+// fillSized writes the content of a file h set the size of without
+// writing to, in the line held for it.
+func (c *converter) fillSized(h *convHandle) {
+	z := h.sized
+	if z == nil {
+		return
+	}
+	h.sized = nil
+	z.action.lines[z.index] = fmt.Sprintf("# guessed: capture line %d set the size of %s, and nothing wrote to it before it closed, so Office wrote it through a mapped view, which Process Monitor shows only as the System process's paging writes\n", z.line, c.tmpl(h.rel)) +
+		fmt.Sprintf("write %s 0 %d ok", h.name, z.size)
+	c.ops++
+	c.guesses++
 }
 
 func (c *converter) hasHandle(key string) bool {
@@ -676,14 +796,16 @@ func (c *converter) write(w io.Writer) error {
 	for _, a := range c.actions {
 		fmt.Fprintf(&b, "action %s\n", a.name)
 		for _, l := range a.lines {
-			b.WriteString(l + "\n")
+			if l != "" {
+				b.WriteString(l + "\n")
+			}
 		}
 	}
 	_, err := io.WriteString(w, b.String())
 	return err
 }
 
-var detailKey = regexp.MustCompile(`^([A-Za-z][A-Za-z/ ]*): (.*)$`)
+var detailKey = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9/ ]*): (.*)$`)
 
 // parseDetail splits a row's Detail, such as "Desired Access: Generic
 // Read, Delete, Disposition: Open", into its fields. Values hold commas

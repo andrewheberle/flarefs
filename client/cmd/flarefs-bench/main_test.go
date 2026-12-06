@@ -227,7 +227,7 @@ func TestMetricsURL(t *testing.T) {
 func TestConvert(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "word.scn")
 	var stdout, stderr bytes.Buffer
-	err := run(t.Context(), []string{"convert", "-name", "word", "-root", `X:\Board Papers`, "-doc", "Quarterly Report.docx",
+	err := run(t.Context(), []string{"convert", "-name", "word", "-root", `\\flarefs\board\Board Papers`, "-doc", "Quarterly Report.docx",
 		"-process", "WINWORD.EXE", "-o", out, filepath.Join("..", "..", "internal", "scenario", "testdata", "procmon-word.csv")}, &stdout, &stderr)
 	if err != nil {
 		t.Fatalf("convert = %v\n%s", err, stderr.String())
@@ -239,7 +239,7 @@ func TestConvert(t *testing.T) {
 	if _, err := scenario.Parse(bytes.NewReader(b), "word"); err != nil {
 		t.Errorf("the scenario written doesn't parse: %v", err)
 	}
-	if want := "flarefs-bench: 31 operations, 4 of them guesses to review."; !strings.Contains(stderr.String(), want) {
+	if want := "flarefs-bench: 31 operations, 0 of them guesses to review."; !strings.Contains(stderr.String(), want) {
 		t.Errorf("stderr = %q, want it to contain %q", stderr.String(), want)
 	}
 }

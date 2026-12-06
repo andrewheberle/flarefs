@@ -266,6 +266,8 @@ func (r *run) exec(op Op) Status {
 	case OpList:
 		_, err := os.ReadDir(p)
 		return resultOf(err)
+	case OpFind:
+		return find(p)
 	case OpMkdir:
 		return resultOf(os.Mkdir(p, 0o755))
 	case OpSeed:

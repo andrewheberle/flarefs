@@ -2,6 +2,7 @@ package scenario
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"reflect"
 	"runtime"
@@ -12,7 +13,7 @@ import (
 // wordOptions convert testdata/procmon-word.csv, a hand-written capture of
 // Word opening, saving and closing a document, with made-up names.
 var wordOptions = ConvertOptions{
-	Name: "word", Office: "Microsoft 365", Root: `X:\Board Papers`,
+	Name: "word", Office: "Microsoft 365", Root: `\\flarefs\board\Board Papers`,
 	Document: "Quarterly Report.docx", Process: "WINWORD.EXE", Repeat: 10, Warmup: 1,
 }
 
@@ -46,17 +47,13 @@ flush h3 ok
 setbasic h3 ok
 close h3 ok
 open h3 doc.docx open d rwd ok
-# guessed: h1 and h3 are open on doc.docx, so capture line 31's SetRenameInformationFile goes to h3, the latest opened with the access it needs
 rename h3 ~WRL0001.tmp keep ok
-# guessed: h1 and h3 are open on ~WRL0001.tmp, so capture line 32's CloseFile goes to h3, the latest opened with the access it needs
 close h3 ok
 open h3 ~WRD0000.tmp open d rwd ok
 rename h3 doc.docx keep ok
 close h3 ok
 open h3 ~WRL0001.tmp open d rwd file ok
-# guessed: h1 and h3 are open on ~WRL0001.tmp, so capture line 37's SetDispositionInformationEx goes to h3, the latest opened with the access it needs
 delete h3 on ok
-# guessed: h1 and h3 are open on ~WRL0001.tmp, so capture line 38's CloseFile goes to h3, the latest opened with the access it needs
 close h3 ok
 close h1 ok
 open h1 doc.docx open r rd file ok
@@ -80,12 +77,12 @@ func TestConvertWordCapture(t *testing.T) {
 	if out.String() != wordScenario {
 		t.Errorf("converted:\n%s\nwant:\n%s", out.String(), wordScenario)
 	}
-	if rep.Ops != 31 || rep.Guesses != 4 || len(rep.Dropped) != 6 {
-		t.Errorf("report = %+v, want 31 operations, 4 guesses and 6 kinds of row left out", rep)
+	if rep.Ops != 31 || rep.Guesses != 0 || len(rep.Dropped) != 6 {
+		t.Errorf("report = %+v, want 31 operations, no guesses and 6 kinds of row left out", rep)
 	}
 	// Nothing of the real names survives: the folder, the document, the
 	// owner file made from its name, or anything outside the folder.
-	for _, real := range []string{"Board", "Papers", "Quarterly", "arterly", "Report", "X:", `\`, "someone", "Normal", "WINWORD", "powershell", "Explorer"} {
+	for _, real := range []string{"Board", "Papers", "Quarterly", "arterly", "Report", "board", `\`, "someone", "Normal", "WINWORD", "powershell", "Explorer"} {
 		if strings.Contains(out.String(), real) {
 			t.Errorf("the scenario still holds %q", real)
 		}
@@ -166,6 +163,130 @@ func TestConvertLeavesOutUnplacedRows(t *testing.T) {
 	}
 }
 
+func TestConvertRows(t *testing.T) {
+	row := func(n int, op, path, result, detail string) string {
+		return fmt.Sprintf(`"%d","w.exe","1","%s","%s","%s","%s"`, n, op, path, result, detail)
+	}
+	const shareAll = "ShareMode: Read, Write, Delete"
+	tests := []struct {
+		name    string
+		rows    []string
+		want    string
+		dropped string
+	}{
+		{
+			name: "an operation not modelled, whatever its result",
+			rows: []string{
+				row(3, "QueryRemoteProtocolInformation", `X:\D\a.docx`, "INVALID PARAMETER", ""),
+				row(4, "FileSystemControl", `X:\D\a.docx`, "INVALID DEVICE REQUEST", "Control: FSCTL_GET_OBJECT_ID"),
+				row(5, "NotifyChangeDirectory", `X:\D`, "", "Filter: FILE_NOTIFY_CHANGE_FILE_NAME"),
+			},
+			dropped: "QueryRemoteProtocolInformation",
+		},
+		{
+			name: "a rename refused in its Ex form and made again, with the folder it renames into",
+			rows: []string{
+				row(3, "CreateFile", `X:\D\a.docx`, "SUCCESS", "Desired Access: Delete, Disposition: Open, Options: , "+shareAll+", OpenResult: Opened"),
+				row(4, "CreateFile", `X:\D`, "SUCCESS", "Desired Access: Write Data/Add File, Synchronize, Disposition: Open, Options: , "+shareAll+", OpenResult: DoesNotExist"),
+				row(5, "SetRenameInformationEx", `X:\D\a.docx`, "INVALID PARAMETER", `Flags: FILE_RENAME_REPLACE_IF_EXISTS, FileName: X:\D\b.tmp`),
+				row(6, "SetRenameInformationFile", `X:\D\a.docx`, "SUCCESS", `ReplaceIfExists: True, FileName: X:\D\b.tmp`),
+				row(7, "CloseFile", `X:\D`, "SUCCESS", ""),
+				row(8, "CloseFile", `X:\D\b.tmp`, "SUCCESS", ""),
+			},
+			want:    "open h1 doc.docx open d rwd ok\nrename h1 file1.tmp replace ok\nclose h1 ok\n",
+			dropped: "CreateFile, a rename's folder",
+		},
+		{
+			name: "searches for one name",
+			rows: []string{
+				// A search of the folder above, for the captured folder's name.
+				row(3, "QueryDirectory", `X:\D`, "SUCCESS", "FileInformationClass: FileIdBothDirectoryInformation, Filter: D, 2: D"),
+				row(4, "CreateFile", `X:\D`, "SUCCESS", "Desired Access: Read Data/List Directory, Synchronize, Disposition: Open, Options: Directory, "+shareAll+", OpenResult: Opened"),
+				row(5, "QueryDirectory", `X:\D\a.docx`, "SUCCESS", "FileInformationClass: FileIdBothDirectoryInformation, Filter: a.docx, 2: a.docx"),
+				row(6, "QueryDirectory", `X:\D\gone.docx`, "NO SUCH FILE", "FileInformationClass: FileIdBothDirectoryInformation, Filter: gone.docx"),
+				row(7, "CloseFile", `X:\D`, "SUCCESS", ""),
+			},
+			want: "open h1 . open r rwd dir ok\nfind doc.docx ok\nfind file1.docx notfound\nclose h1 ok\n",
+		},
+		{
+			name:    "an open of a stream",
+			rows:    []string{row(3, "CreateFile", `X:\D\a.docx:Zone.Identifier`, "NAME INVALID", "Desired Access: Read Attributes, Disposition: Open, Options: , "+shareAll)},
+			dropped: "CreateFile, a stream",
+		},
+		{
+			name:    "a name the file system refused",
+			rows:    []string{row(3, "CreateFile", `X:\D\a.docx`, "NAME INVALID", "Desired Access: Read Attributes, Disposition: Open, Options: , "+shareAll)},
+			dropped: "CreateFile name invalid",
+		},
+		{
+			name:    "an open refused for asking for the audit settings",
+			rows:    []string{row(3, "CreateFile", `X:\D\a.docx`, "ACCESS DENIED", "Desired Access: Write Data/Add File, Delete, Access System Security, Disposition: Open, Options: Non-Directory File, "+shareAll)},
+			dropped: "CreateFile denied Access System Security",
+		},
+		{
+			name: "a size shown as a date",
+			rows: []string{
+				row(3, "CreateFile", `X:\D\a.docx`, "SUCCESS", "Desired Access: Read Attributes, Disposition: Open, Options: , "+shareAll+", OpenResult: Opened"),
+				row(4, "QueryNetworkOpenInformationFile", `X:\D\a.docx`, "SUCCESS", "CreationTime: 1/1/1601 8:00:00 AM, AllocationSize: 1/1/1601 8:00:00 AM, EndOfFile: 1/1/1601 8:00:00 AM, FileAttributes: A"),
+				row(5, "CloseFile", `X:\D\a.docx`, "SUCCESS", ""),
+			},
+			want: "open h1 doc.docx open - rwd ok\nquery h1 ok\nclose h1 ok\n",
+		},
+		{
+			name: "content written through a mapped view",
+			rows: []string{
+				row(3, "CreateFile", `X:\D\1A2B3C4D.tmp`, "SUCCESS", "Desired Access: Generic Read/Write, Delete, Disposition: OverwriteIf, Options: Non-Directory File, ShareMode: None, OpenResult: Created"),
+				row(4, "SetEndOfFileInformationFile", `X:\D\1A2B3C4D.tmp`, "SUCCESS", "EndOfFile: 1,000"),
+				row(5, "SetBasicInformationFile", `X:\D\1A2B3C4D.tmp`, "SUCCESS", "LastWriteTime: 12/6/2026 12:23:55 PM"),
+				row(6, "CloseFile", `X:\D\1A2B3C4D.tmp`, "SUCCESS", ""),
+			},
+			want: "open h1 1A2B3C4D.tmp overwriteif rwd - file ok\ntruncate h1 1000 ok\n" +
+				"# guessed: capture line 4 set the size of 1A2B3C4D.tmp, and nothing wrote to it before it closed, so Office wrote it through a mapped view, which Process Monitor shows only as the System process's paging writes\n" +
+				"write h1 0 1000 ok\nsetbasic h1 ok\nclose h1 ok\n",
+		},
+		{
+			name: "a size set after writing",
+			rows: []string{
+				row(3, "CreateFile", `X:\D\1A2B3C4D.tmp`, "SUCCESS", "Desired Access: Generic Read/Write, Disposition: Create, Options: Non-Directory File, ShareMode: None, OpenResult: Created"),
+				row(4, "WriteFile", `X:\D\1A2B3C4D.tmp`, "SUCCESS", "Offset: 0, Length: 10, Priority: Normal"),
+				row(5, "SetEndOfFileInformationFile", `X:\D\1A2B3C4D.tmp`, "SUCCESS", "EndOfFile: 10"),
+				row(6, "CloseFile", `X:\D\1A2B3C4D.tmp`, "SUCCESS", ""),
+			},
+			want: "open h1 1A2B3C4D.tmp create rw - file ok\nwrite h1 0 10 ok\ntruncate h1 10 ok\nclose h1 ok\n",
+		},
+		{
+			name: "a row the latest Handle lacks the access for",
+			rows: []string{
+				row(3, "CreateFile", `X:\D\a.docx`, "SUCCESS", "Desired Access: Generic Read/Write, Disposition: Open, Options: , "+shareAll+", OpenResult: Opened"),
+				row(4, "CreateFile", `X:\D\a.docx`, "SUCCESS", "Desired Access: Read Attributes, Disposition: Open, Options: , "+shareAll+", OpenResult: Opened"),
+				row(5, "WriteFile", `X:\D\a.docx`, "SUCCESS", "Offset: 0, Length: 10, Priority: Normal"),
+			},
+			want: "open h1 doc.docx open rw rwd ok\nopen h2 doc.docx open - rwd ok\n" +
+				"# guessed: h1 and h2 are open on doc.docx, so capture line 5's WriteFile goes to h1, the latest opened with the access it needs\n" +
+				"write h1 0 10 ok\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var out strings.Builder
+			rep, err := Convert(strings.NewReader(capture(tt.rows...)), &out, ConvertOptions{Name: "x", Root: `X:\D`, Document: "a.docx"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, body, _ := strings.Cut(out.String(), "action act\n")
+			if body != tt.want {
+				t.Errorf("the action is:\n%s\nwant:\n%s", body, tt.want)
+			}
+			if tt.dropped != "" && rep.Dropped[tt.dropped] == 0 {
+				t.Errorf("rows left out: %v, want some for %q", rep.Dropped, tt.dropped)
+			}
+			if _, err := Parse(strings.NewReader(out.String()), "x"); err != nil {
+				t.Errorf("the scenario doesn't parse: %v", err)
+			}
+		})
+	}
+}
+
 func TestParseDetail(t *testing.T) {
 	tests := []struct {
 		in   string
@@ -179,6 +300,10 @@ func TestParseDetail(t *testing.T) {
 		{
 			"Offset: 958,976, Length: 13,824, I/O Flags: Non-cached, Paging I/O, Priority: Normal",
 			map[string]string{"Offset": "958,976", "Length": "13,824", "I/O Flags": "Non-cached, Paging I/O", "Priority": "Normal"},
+		},
+		{
+			"FileInformationClass: FileIdBothDirectoryInformation, Filter: a.docx, 2: a.docx",
+			map[string]string{"FileInformationClass": "FileIdBothDirectoryInformation", "Filter": "a.docx", "2": "a.docx"},
 		},
 		{
 			`ReplaceIfExists: True, FileName: X:\D\new name.docx`,

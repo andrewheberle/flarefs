@@ -38,6 +38,7 @@ An operation line is an optional `@b` (for **Session** b; `@a` is the default), 
 | `delete` | handle `on`\|`off` | `FileDispositionInformation` | Marks the file to be unlinked at close |
 | `stat` | path | `GetFileAttributesEx` | `lstat(2)` |
 | `list` | path | `FindFirstFile` and `FindNextFile` | `getdents64(2)` |
+| `find` | path | `FindFirstFile` on the path, a search of its folder for one name | `getdents64(2)` on its folder, looking for the name |
 | `mkdir` | path | `CreateDirectory` | `mkdir(2)` |
 | `seed` | path size | Writes a file of new content | The same |
 | `seeds` | folder count size | Setup only: writes `count` files named `f001` on, 8 at a time | The same |
@@ -85,7 +86,7 @@ The Office scenarios come from Process Monitor (Sysinternals) captures of Office
 
 1. On Windows, mount a **Volume**, and copy a document of 64 KiB or less into a new folder on it, such as `X:\Capture\Report.docx`. A larger document makes its upload count vary.
 2. In Process Monitor:
-   - add the filter *Path begins with* `X:\Capture`, *Include*, and keep the default filters;
+   - add the filter *Path begins with* `\\flarefs\VOLUME\Capture`, *Include*, where `VOLUME` is the **Volume**'s name (or the mount's `--unc-name`), and keep the default filters. Process Monitor shows files on the mount by their UNC path, not by the drive letter;
    - turn off the registry, network, process and profiling events in the toolbar, leaving file system events;
    - leave *Filter › Enable Advanced Output* off;
    - don't filter by process, as the marks come from PowerShell.
@@ -106,13 +107,13 @@ The Office scenarios come from Process Monitor (Sysinternals) captures of Office
 6. Convert it, from `client/`:
 
    ```sh
-   go run ./cmd/flarefs-bench convert -name word-open-save-close -root 'X:\Capture' -doc Report.docx \
+   go run ./cmd/flarefs-bench convert -name word-open-save-close -root '\\flarefs\VOLUME\Capture' -doc Report.docx \
      -process WINWORD.EXE -office 'Microsoft 365 Apps 2611' \
      -o internal/scenario/scenarios/word-open-save-close.scn ../capture.csv
    ```
 
 7. Review the scenario:
-   - **Guesses.** Process Monitor doesn't say which Handle a row used, so the converter gives each row to the latest Handle opened on its file with the access the row needs, and a `# guessed` comment marks each row it chose for. Check them against the capture.
+   - **Guesses.** Process Monitor doesn't say which Handle a row used, so the converter gives each row to the latest Handle opened on its file. When that Handle lacks the access the row needs, it gives the row to the latest that has it, and marks it with a `# guessed` comment. A `write` it adds for content written through a mapped view (below) is marked the same way. Check each against the capture.
    - **Rows left out,** listed at the top: operations a scenario doesn't model, such as byte-range locks, and the cache manager's own reads and writes.
    - **Against plain folders.** `go test ./internal/scenario/` must pass on Windows and Linux, so the scenario gives the captured statuses on NTFS and ext4. A status only Windows gives (`sharing`, `deletepending`) already makes it `platforms windows`. If Linux differs in another way, add `platforms windows` by hand, with a comment saying why.
 8. Delete the capture. Write the scenario's budget with the suite (`FLAREFS_BENCH_UPDATE=1`).
@@ -131,9 +132,17 @@ What the converter makes of each row:
 | `SetDispositionInformation…` | `delete on` or `off` |
 | `QueryBasicInformationFile` and the other classes `GetFileInformationByHandle` reads | `query`, once for a run of them on one Handle |
 | `QueryOpen`, or a query with no Handle open | `stat` |
-| The first `QueryDirectory` on a Handle | `list` of its folder |
+| `QueryDirectory` with one name as its filter | `find` of that name |
+| The first other `QueryDirectory` on a Handle | `list` of its folder |
 
 - **Names:** the captured folder becomes the working folder, and the document `doc` with its extension. Its owner file (`~$…`) becomes `~$doc` with the same extension. Office's temporary names, such as `~WRD0001.tmp`, are kept. Every other name becomes `file1`, `file2` and so on, with its extension.
 - **The setup** seeds each file the capture found already there, at the largest size it showed before writing to it, and makes each folder.
-- **Rows dropped by their result:** a fast I/O call that Windows makes again as a request (`FAST IO DISALLOWED`), the end of a listing, and a refused oplock.
+- **Rows left out:**
+  - every operation not in the table, whatever its result;
+  - a call that Windows makes again another way: a fast I/O call it makes again as a request (`FAST IO DISALLOWED`), or a POSIX rename or delete (`SetRenameInformationEx`, `SetDispositionInformationEx`) that it makes again with the older class (`INVALID PARAMETER`);
+  - the end of a listing, and a refused oplock;
+  - opens of a stream, such as `Report.docx:Zone.Identifier`, and other names the file system refused (`NAME INVALID`);
+  - opens refused for asking for the audit settings (`Access System Security`), which Office makes again without them;
+  - the open a rename makes of the folder it renames into, shown with the result `Exists` or `DoesNotExist`, and its close, as the replay's rename makes its own.
+- **Content written through a mapped view.** Word may write a saved file through a mapped view, which Process Monitor shows only as the System process's paging writes, hidden by the default filters. So when a Handle sets a file's size and closes without writing to it, the converter writes the file's content after the size is set.
 - **Deletes differ slightly.** The replay marks a file deleted with `FileDispositionInformation`, so its name stays until its last Handle closes. Recent versions of Windows delete with POSIX semantics, which remove the name at once.

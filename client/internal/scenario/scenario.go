@@ -72,6 +72,7 @@ const (
 	OpDelete   Kind = "delete"
 	OpStat     Kind = "stat"
 	OpList     Kind = "list"
+	OpFind     Kind = "find"
 	OpMkdir    Kind = "mkdir"
 	OpSeed     Kind = "seed"
 	OpSeeds    Kind = "seeds"
@@ -327,7 +328,7 @@ func (p *parser) header(f []string) error {
 // its result, not counting open's flags.
 var arity = map[Kind]int{
 	OpOpen: 5, OpClose: 1, OpRead: 3, OpWrite: 3, OpTruncate: 2, OpSetBasic: 1, OpQuery: 1,
-	OpFlush: 1, OpRename: 3, OpDelete: 2, OpStat: 1, OpList: 1, OpMkdir: 1, OpSeed: 2, OpSeeds: 3,
+	OpFlush: 1, OpRename: 3, OpDelete: 2, OpStat: 1, OpList: 1, OpFind: 1, OpMkdir: 1, OpSeed: 2, OpSeeds: 3,
 }
 
 func (p *parser) op(f []string) (Op, error) {
@@ -386,6 +387,10 @@ func (p *parser) op(f []string) (Op, error) {
 		}
 	case OpStat, OpList, OpMkdir:
 		op.Path, err = cleanPath(args[0])
+	case OpFind:
+		if op.Path, err = cleanPath(args[0]); err == nil && op.Path == "." {
+			err = errors.New("find needs a name to search the folder for")
+		}
 	case OpSeed:
 		if op.Path, err = cleanPath(args[0]); err == nil {
 			op.Length, err = size(args[1])
