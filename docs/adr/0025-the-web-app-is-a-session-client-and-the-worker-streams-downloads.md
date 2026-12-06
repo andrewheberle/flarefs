@@ -1,0 +1,23 @@
+# The web app is a client that opens a Session, and the Worker streams its downloads
+
+Web access to a **Volume** (#209) is a file manager in the browser: browsing, downloads, new folders, renames, moves, deletes and uploads, with no editing. The browser could have reached the **Volume** through a separate HTTP API in the Worker. Instead it's a client like the Go one, opening a **Session** over the WebSocket and speaking `flarefs.v1`, and only downloads go through a route of their own.
+
+- **One model for metadata and writes.**
+  - Listings, operations and uploads go through the **Session**, so the browser gets **Share modes**, pushed changes and the **Generation** check as the Go client does, without a second implementation of them on the server.
+  - A web upload over a file open for editing on a **Device** meets the same **Sharing violation** a mounted client would, and shows as **Locked**.
+  - Listings update live from the same pushes that keep the clients' caches current.
+- **Uploads chunk in the browser.**
+  - The browser cuts files with FastCDC (ADR 0016) and hashes them with WebCrypto, then uses `MissingChunks`, the chunk endpoint and `Commit`.
+  - Its chunker is a TypeScript port, tested against files and boundaries shared with the Go chunker's tests, because deduplication against what **Devices** commit needs exactly the same chunks.
+  - Chunking in the Worker instead would cap uploads at the Worker's request size (100 MB on the Free and Pro plans) and spend its CPU and memory on large files.
+- **Downloads are streamed by the Worker.**
+  - A route streams a file's current **Generation** by ID, with `Range` and an `ETag`. A download is then an ordinary link: it goes to the browser's download manager, resumes, and a PDF or video opens in a tab. Reassembling chunks in JavaScript could do none of that well.
+  - Chunks never change, so a **Commit** during a download can't mix two **Generations**.
+  - A user's file shown on the app's own origin could run script with the user's access. So the route serves files as attachments, except PDF, raster images, audio, video and plain text, with `nosniff`, `Content-Security-Policy: sandbox` and `no-store`.
+- **The browser isn't a Device.** It sends no device ID, so it isn't given a cache key (ADR 0024), and it keeps no **Volume** content beyond the page's memory. A browser tab's connection is just a **Session**.
+
+## Considered options
+
+- **An HTTP API in the Worker** for listings, operations, downloads and uploads. It's simpler for the browser, but it's a second protocol whose **Share mode**, **Generation** and push behaviour would have to match the **Session**'s, uploads would be chunked in the Worker within its limits, and listings wouldn't update live without more machinery.
+- **Downloads through the Session as well,** reassembling chunks in the browser. It keeps one path, but loses resumable downloads, the browser's download manager and opening files in a tab, and holds large files in memory.
+- **The Go chunker compiled to WebAssembly.** It can't drift from the Go client, but it adds about 2 MB to the page and a Go step to the web build. Shared test files keep a TypeScript port from drifting just as well.
