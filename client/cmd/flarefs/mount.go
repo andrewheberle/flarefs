@@ -232,6 +232,8 @@ func (c *mountCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args 
 		Machine:  machine,
 		Logger:   logger,
 		Observer: m,
+		// Asked at each Commit, as each connection's Hello says.
+		HoldsCommits: caller.holdsCommits,
 	})
 	m.WatchMetadata(fsys.Cache)
 	m.WatchVolume(fsys)
@@ -294,6 +296,13 @@ func (l *lazyCaller) Call(ctx context.Context, msg *flarefsv1.ClientMessage) (*f
 		return nil, errors.New("no session yet")
 	}
 	return s.Call(ctx, msg)
+}
+
+// holdsCommits reports whether the Session's server holds Commits for
+// their chunks: not before the Session is open.
+func (l *lazyCaller) holdsCommits() bool {
+	s := l.s.Load()
+	return s != nil && s.Info().HoldsCommits
 }
 
 func (l *lazyCaller) Send(ctx context.Context, msg *flarefsv1.ClientMessage) (func(context.Context) (*flarefsv1.Reply, error), error) {

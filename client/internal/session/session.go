@@ -118,6 +118,9 @@ type Info struct {
 	// starts a new one.
 	SessionID   string
 	VolumeLabel string
+	// HoldsCommits says the server holds a Commit marked await_chunks
+	// until its chunks are recorded (ADR 0021).
+	HoldsCommits bool
 }
 
 // Session is a client's Session with a Volume. Its methods are safe for
@@ -403,8 +406,9 @@ func (s *Session) connect(ctx context.Context) (*connection, Info, error) {
 		conn.fail(err)
 		return nil, Info{}, err
 	}
-	info := Info{SessionID: h.GetSession(), VolumeLabel: h.GetVolumeLabel()}
-	s.log.Info("session started", slog.String("session", info.SessionID), slog.String("volume_label", info.VolumeLabel))
+	info := Info{SessionID: h.GetSession(), VolumeLabel: h.GetVolumeLabel(), HoldsCommits: h.GetHoldsCommits()}
+	s.log.Info("session started", slog.String("session", info.SessionID), slog.String("volume_label", info.VolumeLabel),
+		slog.Bool("holds_commits", info.HoldsCommits))
 	go s.ping(conn)
 	return conn, info, nil
 }

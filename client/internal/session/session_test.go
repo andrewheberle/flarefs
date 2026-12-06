@@ -144,7 +144,7 @@ func (c *fakeConn) handle(m *flarefsv1.ClientMessage) {
 			return
 		}
 		c.reply(&flarefsv1.Reply{Id: m.GetId(), Result: &flarefsv1.Reply_Hello{Hello: &flarefsv1.HelloResult{
-			Session: fmt.Sprintf("s%d", c.n), VolumeLabel: "Test",
+			Session: fmt.Sprintf("s%d", c.n), VolumeLabel: "Test", HoldsCommits: true,
 		}}})
 		return
 	}
@@ -230,7 +230,7 @@ func nextConn(t *testing.T, f *fakeServer) *fakeConn {
 func TestOpenSaysHello(t *testing.T) {
 	f := newFakeServer()
 	s := open(t, testConfig(f))
-	if got := s.Info(); got != (Info{SessionID: "s1", VolumeLabel: "Test"}) {
+	if got := s.Info(); got != (Info{SessionID: "s1", VolumeLabel: "Test", HoldsCommits: true}) {
 		t.Errorf("Info() = %+v", got)
 	}
 	h := f.hellos[0]
