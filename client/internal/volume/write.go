@@ -409,9 +409,9 @@ func (f *FS) uploadAndCommit(ctx context.Context, id, handle, base uint64, times
 	if err == nil {
 		return e, nil
 	}
-	if upErr == nil && errors.Is(err, session.ErrConnectionLost) {
-		// The uploads outlasted a dropped connection, but the Commit didn't.
-		return f.afterLostReply(ctx, id, handle, base, times, size, pieces)
+	if errors.Is(err, session.ErrConnectionLost) {
+		// The connection dropped before the Commit's reply arrived.
+		return f.afterLostReply(ctx, id, handle, base, times, size, pieces, upErr)
 	}
 	if upErr != nil && code(err) == flarefsv1.Code_CODE_MISSING_CHUNK {
 		// Refused for the chunk that failed to upload.
@@ -421,13 +421,15 @@ func (f *FS) uploadAndCommit(ctx context.Context, id, handle, base uint64, times
 }
 
 // afterLostReply finishes a Commit whose connection dropped while the
-// server held it, once its chunks are uploaded. The server drops a held
-// Commit with its connection, but one that landed just before may have
-// lost only its reply. So if the file has moved on from base to exactly
-// this content, the Commit landed. Otherwise it commits again; after a
-// reconnect, the old Handle is refused with CODE_NO_HANDLE, and Flush
-// commits through the Handle registered in its place.
-func (f *FS) afterLostReply(ctx context.Context, id, handle, base uint64, times work.Times, size int64, pieces []work.Piece) (vfs.Entry, error) {
+// server held it, once its uploads have finished, upErr being their error.
+// The server drops a held Commit with its connection, but one that landed
+// just before may have lost only its reply, even if an upload reported
+// failure after storing its chunk. So if the file has moved on from base
+// to exactly this content, the Commit landed. Otherwise it returns upErr
+// if an upload failed, or commits again; after a reconnect, the old Handle
+// is refused with CODE_NO_HANDLE, and Flush commits through the Handle
+// registered in its place.
+func (f *FS) afterLostReply(ctx context.Context, id, handle, base uint64, times work.Times, size int64, pieces []work.Piece, upErr error) (vfs.Entry, error) {
 	reply, err := f.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_GetExtents{GetExtents: &flarefsv1.GetExtents{Id: id}}})
 	if err != nil {
 		return vfs.Entry{}, fmt.Errorf("checking whether the Commit of %d landed: %w", id, err)
@@ -437,6 +439,9 @@ func (f *FS) afterLostReply(ctx context.Context, id, handle, base uint64, times 
 		return vfs.Entry{}, errors.New("the server answered GetExtents with something else")
 	}
 	if r.GetGeneration() <= base || !holds(r, size, pieces) {
+		if upErr != nil {
+			return vfs.Entry{}, upErr
+		}
 		return f.commitCall(ctx, id, handle, base, times, size, pieces, false)
 	}
 	// It landed. The reply's entry is lost, so drop the cached one.

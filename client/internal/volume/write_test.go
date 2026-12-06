@@ -1055,22 +1055,38 @@ func TestCommitAlongsideBelievesItsReply(t *testing.T) {
 }
 
 // TestCommitAlongsideOutlivesALostReply checks that a save survives the
-// connection dropping while the server holds its Commit, once the uploads
-// finish: it commits again if the server dropped the Commit, and doesn't
-// if the Commit landed first, so neither makes a Conflicted copy.
+// connection dropping while the server holds its Commit: it commits again
+// if the server dropped the Commit and the uploads finished, and doesn't
+// if the Commit landed first, even when an upload reported failure, so
+// neither makes a Conflicted copy. If the Commit didn't land and an
+// upload failed, the save fails with the upload's error.
 func TestCommitAlongsideOutlivesALostReply(t *testing.T) {
+	lostUpload := errors.New("the upload's response was lost")
+	failed := errors.New("the upload failed")
 	tests := []struct {
-		name       string
-		lose       lostReply
-		wantAwaits []bool
+		name string
+		lose lostReply
+		// fail, if set, sets how the uploads fail.
+		fail        func(s *server)
+		wantErr     error
+		wantAwaits  []bool
+		wantCommits int
 	}{
-		{"the server dropped the Commit", droppedHeld, []bool{true, false}},
-		{"the Commit landed before the drop", landedThenLost, []bool{true}},
+		{"the server dropped the Commit", droppedHeld, nil, nil, []bool{true, false}, 1},
+		{"the Commit landed before the drop", landedThenLost, nil, nil, []bool{true}, 1},
+		{"the Commit landed, and an upload reported failure after storing its chunk", landedThenLost,
+			func(s *server) { s.storeThenFail = lostUpload }, nil, []bool{true}, 1},
+		{"the server dropped the Commit, and an upload failed", droppedHeld,
+			func(s *server) { s.uploadErr = failed }, failed, []bool{true}, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			s := newServer()
+			s.holdFor = 50 * time.Millisecond
 			s.loseHeld = tt.lose
+			if tt.fail != nil {
+				tt.fail(s)
+			}
 			fsys := newWriteFS(t, s, t.TempDir(), holding)
 			e, h, err := fsys.Create(t.Context(), 2, "new.bin", vfs.CreateOptions{})
 			if err != nil {
@@ -1078,8 +1094,8 @@ func TestCommitAlongsideOutlivesALostReply(t *testing.T) {
 			}
 			defer func() { _ = h.Close() }()
 			mustWrite(t, h, "new content", 0)
-			if err := h.Flush(t.Context()); err != nil {
-				t.Fatalf("Flush = %v", err)
+			if err := h.Flush(t.Context()); !errors.Is(err, tt.wantErr) {
+				t.Fatalf("Flush = %v, want %v", err, tt.wantErr)
 			}
 			if got := s.commitAwaits(); !slices.Equal(got, tt.wantAwaits) {
 				t.Errorf("Commits' await_chunks %v, want %v", got, tt.wantAwaits)
@@ -1087,8 +1103,11 @@ func TestCommitAlongsideOutlivesALostReply(t *testing.T) {
 			s.mu.Lock()
 			commits := s.commits
 			s.mu.Unlock()
-			if commits != 1 {
-				t.Errorf("%d Commits landed, want 1 and no Conflicted copy", commits)
+			if commits != tt.wantCommits {
+				t.Errorf("%d Commits landed, want %d and no Conflicted copy", commits, tt.wantCommits)
+			}
+			if tt.wantErr != nil {
+				return
 			}
 			if got, _ := s.content(e.ID); got != "new content" {
 				t.Errorf("the server has %q", got)
