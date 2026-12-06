@@ -13,7 +13,7 @@ CGO_ENABLED=0 go build -o flarefs ./cmd/flarefs
 FLAREFS_TOKEN=<token> ./flarefs mount http://127.0.0.1:8787 <volume-id> <mountpoint>
 ```
 
-On Linux it needs FUSE (`/dev/fuse` and `fusermount3`). It runs until Ctrl-C or `fusermount -u <mountpoint>`; Ctrl-C can't unmount while files on the **Volume** are in use.
+On Linux it needs FUSE (`/dev/fuse` and `fusermount3`). It runs until Ctrl-C or `fusermount -u <mountpoint>`; Ctrl-C can't unmount while files on the **Volume** are in use. To keep a **Volume** mounted as a systemd user service, `contrib/systemd/` has an example unit, one instance per **Volume**, with its settings file; it runs `/usr/bin/flarefs`, where the `.deb` and `.rpm` install it.
 
 On Windows it needs [WinFsp](https://winfsp.dev) installed. The mountpoint is a free drive letter, such as `X:`, and the **Volume** shows there and as `\\flarefs\<volume-id>`. It runs until Ctrl-C, which unmounts it even while files are open. A process mounts one **Volume**; run the client again for another. Each mount on a machine needs its own UNC name, so a second mount of the same **Volume** takes `--unc-name <name>` to show as `\\flarefs\<name>` instead. WinFsp caches each file's and folder's metadata, listings and security for up to a second, but not file content; a change from another machine drops what's cached as its change notification arrives, which also refreshes Explorer.
 
