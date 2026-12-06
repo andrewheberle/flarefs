@@ -1,4 +1,4 @@
-import { MAX_UPLOAD_LENGTH, chunkKey, isChunkHash } from "./volume/chunks";
+import { MAX_UPLOAD_LENGTH, chunkKey, isChunkHash, type Stored } from "./volume/chunks";
 
 /** What {@link serveChunk} needs from the Worker's environment. */
 export interface ChunkStore {
@@ -8,9 +8,9 @@ export interface ChunkStore {
   readonly cache: Cache;
   /**
    * Puts a checked chunk to R2 and records it, through its Volume's object
-   * (ADR 0020). Resolves to whether the chunk was created.
+   * (ADR 0020). Resolves to what it did.
    */
-  readonly store: (hash: string, body: ArrayBuffer) => Promise<boolean>;
+  readonly store: (hash: string, body: ArrayBuffer) => Promise<Stored>;
   /** Keeps the Worker running until `promise` settles, after the response. */
   readonly waitUntil: (promise: Promise<unknown>) => void;
 }
@@ -19,11 +19,13 @@ export interface ChunkStore {
 export const CACHE_STATUS_HEADER = "X-FlareFS-Cache";
 
 /**
- * How long the edge cache keeps a chunk. Chunks never change, so a cached
- * copy never goes stale. It has no `public`: the copy put into the Cache API
- * is never sent to a client as it is.
+ * How long the edge cache keeps a chunk: 30 days. A chunk's content never
+ * changes, but garbage collection deletes a chunk 30 days after its last
+ * reference goes, and a cached copy outlives that by at most this long
+ * after its last fetch (ADR 0022). It has no `public`: the copy put into the
+ * Cache API is never sent to a client as it is.
  */
-const CACHED = "max-age=31536000, immutable";
+const CACHED = "max-age=2592000, immutable";
 
 /**
  * What a client is told about caching a chunk: not to, since the request
@@ -61,7 +63,8 @@ export async function serveChunk(
  * Checks a chunk, then has the Volume's object store it in R2 unless it's
  * already there and record it (ADR 0020). Returns 201 when it created the
  * chunk and 200 when the chunk already existed, so a retry is harmless, and
- * 503 when the object couldn't store it, which the client retries.
+ * 503 when the object couldn't store it or garbage collection is deleting
+ * it, both of which the client retries (ADR 0022).
  */
 async function upload(
   request: Request,
@@ -94,16 +97,28 @@ async function upload(
     return text(400, "The body's SHA-256 doesn't match the chunk's name");
   }
 
-  let created: boolean;
+  let stored: Stored;
   try {
-    created = await store.store(hash, body);
+    stored = await store.store(hash, body);
   } catch (err) {
     // The object reset, was overloaded or mid-deploy, or R2 failed: no row
     // was added without the chunk, and a retry is harmless.
     console.error({ message: "storing a chunk", volume, error: err instanceof Error ? err.message : String(err) });
     return text(503, "Couldn't store the chunk; try again");
   }
-  return new Response(null, { status: created ? 201 : 200 });
+  switch (stored) {
+    case "created":
+      return new Response(null, { status: 201 });
+    case "existed":
+      return new Response(null, { status: 200 });
+    case "deleting":
+      // Once the delete finishes, the retried upload stores it afresh.
+      return text(503, "The chunk is being deleted; try again");
+    default: {
+      const unknown: never = stored;
+      throw new Error(`unknown store result ${JSON.stringify(unknown)}`);
+    }
+  }
 }
 
 /**

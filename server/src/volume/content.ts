@@ -25,6 +25,9 @@ export const MAX_EXTENTS = 400_000;
 /** A SHA-256's length in bytes. */
 const SHA256_LENGTH = 32;
 
+/** The most missing chunks a Commit's refusal names. */
+const LISTED_PROBLEMS = 5;
+
 /** A file's content, as {@link getExtents} returns it. */
 export interface Content {
   readonly generation: number;
@@ -102,6 +105,11 @@ export interface CommitRequest {
   readonly baseGeneration: number;
   readonly size: number;
   readonly extents: readonly Extent[];
+  /**
+   * For a held Commit, the SHA-256 of each chunk the client is uploading
+   * alongside it (ADR 0022). Empty if it didn't say.
+   */
+  readonly uploading?: readonly Uint8Array[];
   /** Set to `now` unless given. */
   readonly writtenNs?: bigint;
   /** Set to `now` unless given. */
@@ -112,16 +120,23 @@ export interface CommitRequest {
 
 /**
  * Checks what a Commit carries, as nothing the Volume does can change: the
- * extents' count, hashes and lengths, and that they add up to the size. A
- * Commit held for its chunks (ADR 0021) is checked this far before it waits.
+ * extents' count, hashes and lengths, that they add up to the size, and the
+ * hashes of the chunks uploaded alongside. A Commit held for its chunks
+ * (ADR 0021) is checked this far before it waits.
  *
- * @throws {@link Refusal} if the extents are malformed or too many, or the
- * size isn't their sum.
+ * @throws {@link Refusal} if the extents or uploads are malformed or too
+ * many, or the size isn't the extents' sum.
  */
 export function checkCommit(request: CommitRequest): void {
-  const { extents } = request;
+  const { extents, uploading = [] } = request;
   if (extents.length > MAX_EXTENTS) {
     throw new Refusal(Code.INVALID_ARGUMENT, `a Commit carries at most ${String(MAX_EXTENTS)} extents`);
+  }
+  if (uploading.length > MAX_EXTENTS) {
+    throw new Refusal(Code.INVALID_ARGUMENT, `a Commit lists at most ${String(MAX_EXTENTS)} chunks uploading`);
+  }
+  for (const hash of uploading) {
+    checkHash(hash);
   }
   let sum = 0;
   for (const extent of extents) {
@@ -143,15 +158,30 @@ export function checkCommit(request: CommitRequest): void {
 }
 
 /**
- * Returns the chunks `extents` name that the Volume has no row for, as
- * lowercase hex: those a held Commit waits for (ADR 0021). A chunk recorded
- * with another length isn't waited for, as its row won't change.
+ * Returns the chunks a held Commit waits for, as lowercase hex: those its
+ * extents name that the Volume lacks, has condemned or is deleting (ADR
+ * 0021, ADR 0022). A chunk recorded with another length isn't waited for,
+ * as its row won't change.
+ *
+ * A Commit that lists the chunks uploaded alongside it waits only for
+ * those. If another chunk it names is missing, this returns an empty set,
+ * so the Commit runs at once and is refused for it.
  */
-export function unrecordedChunks(sql: SqlStorage, extents: readonly Extent[]): Set<string> {
+export function awaitedChunks(sql: SqlStorage, request: CommitRequest): Set<string> {
   const missing = new Set<string>();
-  for (const extent of extents) {
+  for (const extent of request.extents) {
     if (chunkLength(sql, extent.sha256) === null) {
       missing.add(toHex(extent.sha256));
+    }
+  }
+  const { uploading = [] } = request;
+  if (uploading.length === 0 || missing.size === 0) {
+    return missing;
+  }
+  const listed = new Set(uploading.map(toHex));
+  for (const hash of missing) {
+    if (!listed.has(hash)) {
+      return new Set();
     }
   }
   return missing;
@@ -166,8 +196,9 @@ export function unrecordedChunks(sql: SqlStorage, extents: readonly Extent[]): S
  * @throws {@link Refusal} if the extents are malformed or too many, the size
  * isn't their sum, the file is missing or a folder, the Handle isn't the
  * Session's or lacks write, `baseGeneration` isn't current
- * ({@link Code.STALE_GENERATION}), or a chunk is missing or the wrong length
- * ({@link Code.MISSING_CHUNK}).
+ * ({@link Code.STALE_GENERATION}), or a chunk is missing, condemned,
+ * deleting or the wrong length ({@link Code.MISSING_CHUNK}), in which case
+ * the message lists the first few.
  */
 export function commit(sql: SqlStorage, request: CommitRequest, now: bigint): Entry {
   checkCommit(request);
@@ -180,16 +211,23 @@ export function commit(sql: SqlStorage, request: CommitRequest, now: bigint): En
       `the Commit is based on Generation ${String(request.baseGeneration)}, but the file is at ${String(entry.generation)}`,
     );
   }
+  const problems = new Map<string, string>();
   for (const extent of extents) {
     const length = chunkLength(sql, extent.sha256);
     if (length !== extent.length) {
-      throw new Refusal(
-        Code.MISSING_CHUNK,
+      const hash = toHex(extent.sha256);
+      problems.set(
+        hash,
         length === null
-          ? `the Volume has no chunk ${toHex(extent.sha256)}`
-          : `chunk ${toHex(extent.sha256)} is ${String(length)} bytes, not ${String(extent.length)}`,
+          ? `the Volume has no chunk ${hash}`
+          : `chunk ${hash} is ${String(length)} bytes, not ${String(extent.length)}`,
       );
     }
+  }
+  if (problems.size > 0) {
+    const listed = [...problems.values()].slice(0, LISTED_PROBLEMS);
+    const more = problems.size - listed.length;
+    throw new Refusal(Code.MISSING_CHUNK, listed.join("; ") + (more > 0 ? `; and ${String(more)} more` : ""));
   }
 
   const generation = entry.generation + 1;

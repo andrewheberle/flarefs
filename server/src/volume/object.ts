@@ -15,15 +15,15 @@ import {
   type Reply,
 } from "../gen/flarefs/v1/flarefs_pb";
 import { changesSince, lastSeq, type Change } from "./changes";
-import { storeChunk } from "./chunks";
+import { storeChunk, type Stored } from "./chunks";
 import {
   MAX_EXTENTS,
+  awaitedChunks,
   checkCommit,
   commit,
   download,
   getExtents,
   missingChunks,
-  unrecordedChunks,
   type CommitRequest,
   type Download,
 } from "./content";
@@ -172,14 +172,17 @@ export class VolumeObject extends DurableObject<Env> {
    * Puts the chunk `hash` (lowercase hex) of the Volume `volume` to R2 unless
    * it's there, and records it (ADR 0013, ADR 0020). Called over RPC by the
    * Worker, which has checked the body's length and hash. The object takes
-   * other calls while it awaits R2.
+   * other calls while it awaits R2. A chunk recorded, or revived from
+   * condemned, lands the held Commits waiting only for it.
    *
-   * @returns whether this call created the chunk in R2.
+   * @returns what this call did: see {@link Stored}.
    */
-  async storeChunk(volume: string, hash: string, body: ArrayBuffer): Promise<boolean> {
-    const created = await storeChunk(this.env.CHUNKS, this.ctx.storage.sql, volume, hash, body, nowNs);
-    this.recorded(hash);
-    return created;
+  async storeChunk(volume: string, hash: string, body: ArrayBuffer): Promise<Stored> {
+    const stored = await storeChunk(this.env.CHUNKS, this.ctx.storage.sql, volume, hash, body, nowNs);
+    if (stored !== "deleting") {
+      this.recorded(hash);
+    }
+    return stored;
   }
 
   /**
@@ -263,9 +266,10 @@ export class VolumeObject extends DurableObject<Env> {
 
   /**
    * Holds the Commit `request` until its chunks are recorded, unless it
-   * names none the Volume lacks, or holding it would pass
-   * {@link VolumeObject.maxHeldExtents}. Either way it's first checked as
-   * far as nothing the Volume does can change.
+   * names none the Volume lacks, it names one the Volume lacks that isn't
+   * among the chunks uploaded alongside it ({@link awaitedChunks}), or
+   * holding it would pass {@link VolumeObject.maxHeldExtents}. Either way
+   * it's first checked as far as nothing the Volume does can change.
    *
    * @returns a promise that settles once the Commit has been answered or
    * dropped, or `null` if it isn't held, so it's to be answered at once.
@@ -273,7 +277,7 @@ export class VolumeObject extends DurableObject<Env> {
    */
   private hold(ws: WebSocket, id: bigint, request: CommitRequest): Promise<void> | null {
     checkCommit(request);
-    const waiting = unrecordedChunks(this.ctx.storage.sql, request.extents);
+    const waiting = awaitedChunks(this.ctx.storage.sql, request);
     if (waiting.size === 0 || this.heldExtents + request.extents.length > this.maxHeldExtents) {
       return null;
     }
@@ -627,6 +631,8 @@ function commitRequest(call: Commit, session: string): CommitRequest {
     // As decoded: copying them would cost memory a large file can't spare
     // (the Volume object has 128 MB).
     extents: call.extents,
+    // Only a held Commit's are read (ADR 0022).
+    uploading: call.awaitChunks ? call.uploading : [],
     writtenNs,
     changedNs,
     createdNs,

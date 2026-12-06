@@ -378,7 +378,9 @@ func (f *FS) commitPieces(ctx context.Context, id, handle, base uint64, times wo
 	e, err := f.uploadAndCommit(ctx, id, handle, base, times, content, size, pieces, plan)
 	if code(err) == flarefsv1.Code_CODE_MISSING_CHUNK {
 		// A chunk seen in the Volume has gone from it, such as after garbage
-		// collection: ask about every chunk, and upload what's missing.
+		// collection condemned it: ask about every chunk, trusting neither
+		// the chunk cache nor the file's cached extents, and upload what's
+		// missing (ADR 0022).
 		if plan, err = f.planUploads(ctx, id, pieces, true); err != nil {
 			return vfs.Entry{}, err
 		}
@@ -389,19 +391,21 @@ func (f *FS) commitPieces(ctx context.Context, id, handle, base uint64, times wo
 
 // uploadAndCommit uploads plan's chunks and commits pieces. When there are
 // chunks to upload and the server holds Commits, the Commit goes alongside
-// the uploads, marked await_chunks, and the server holds it until they're
-// recorded (ADR 0021). Otherwise it goes after them.
+// the uploads, marked await_chunks and listing them, and the server holds it
+// until they're recorded (ADR 0021). It refuses the Commit at once if
+// another chunk is missing, such as one the chunk cache wrongly said it had
+// (ADR 0022). Otherwise the Commit goes after the uploads.
 func (f *FS) uploadAndCommit(ctx context.Context, id, handle, base uint64, times work.Times, content io.ReaderAt, size int64, pieces []work.Piece, plan uploadPlan) (vfs.Entry, error) {
 	if len(plan.upload) == 0 || f.holdsCommits == nil || !f.holdsCommits() {
 		if err := f.uploadChunks(ctx, content, plan); err != nil {
 			return vfs.Entry{}, err
 		}
-		return f.commitCall(ctx, id, handle, base, times, size, pieces, false)
+		return f.commitCall(ctx, id, handle, base, times, size, pieces, nil)
 	}
 	trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("flarefs.alongside", true))
 	uploaded := make(chan error, 1)
 	go func() { uploaded <- f.uploadChunks(ctx, content, plan) }()
-	e, err := f.commitCall(ctx, id, handle, base, times, size, pieces, true)
+	e, err := f.commitCall(ctx, id, handle, base, times, size, pieces, plan.upload)
 	// Wait for both, and believe the Commit's reply over the uploads': an
 	// upload that reported failure may still have recorded its chunk, for
 	// instance when its response was lost, and the Commit can land on it.
@@ -442,7 +446,7 @@ func (f *FS) afterLostReply(ctx context.Context, id, handle, base uint64, times 
 		if upErr != nil {
 			return vfs.Entry{}, upErr
 		}
-		return f.commitCall(ctx, id, handle, base, times, size, pieces, false)
+		return f.commitCall(ctx, id, handle, base, times, size, pieces, nil)
 	}
 	// It landed. The reply's entry is lost, so drop the cached one.
 	f.Apply([]*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
@@ -468,17 +472,25 @@ func holds(r *flarefsv1.GetExtentsResult, size int64, pieces []work.Piece) bool 
 }
 
 // commitCall makes the Commit, and records the new content. The server
-// sets the written and change times it isn't given to now. With
-// awaitChunks, the server holds the Commit until its chunks are recorded.
-func (f *FS) commitCall(ctx context.Context, id, handle, base uint64, times work.Times, size int64, pieces []work.Piece, awaitChunks bool) (vfs.Entry, error) {
+// sets the written and change times it isn't given to now. With chunks
+// uploading alongside it, the Commit is marked await_chunks and lists them,
+// and the server holds it until they're recorded.
+func (f *FS) commitCall(ctx context.Context, id, handle, base uint64, times work.Times, size int64, pieces, uploading []work.Piece) (vfs.Entry, error) {
 	extents := make([]*flarefsv1.Extent, len(pieces))
 	for i, p := range pieces {
 		extents[i] = &flarefsv1.Extent{Sha256: p.Hash[:], Length: p.Length}
 	}
+	var hashes [][]byte
+	if len(uploading) > 0 {
+		hashes = make([][]byte, len(uploading))
+		for i, p := range uploading {
+			hashes[i] = p.Hash[:]
+		}
+	}
 	reply, err := f.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Commit{Commit: &flarefsv1.Commit{
 		Id: id, Handle: handle, BaseGeneration: base, Size: uint64(size), Extents: extents,
 		CreatedNs: nsOf(times.Created), WrittenNs: nsOf(times.Written), ChangedNs: nsOf(times.Changed),
-		AwaitChunks: awaitChunks,
+		AwaitChunks: len(uploading) > 0, Uploading: hashes,
 	}}})
 	if err != nil {
 		return vfs.Entry{}, fmt.Errorf("committing %d: %w", id, err)

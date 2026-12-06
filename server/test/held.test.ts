@@ -11,6 +11,7 @@ import {
   ExtentSchema,
   type Reply,
 } from "../src/gen/flarefs/v1/flarefs_pb";
+import { ChunkState } from "../src/volume/chunks";
 import { COMMIT_HOLD_MS, MAX_HELD_EXTENTS, decodeClientMessage, type VolumeObject } from "../src/volume/object";
 import worker from "../src/worker";
 import { connect, hello, type TestClient } from "./client";
@@ -92,12 +93,20 @@ async function create(client: TestClient): Promise<{ id: bigint; handle: bigint;
   return { id: opened.entry?.id ?? 0n, handle: opened.handle, name };
 }
 
-/** Sends a Commit of `chunks`, marked await_chunks unless `awaitChunks` is false. */
+/**
+ * Sends a Commit of `chunks`, marked await_chunks unless `awaitChunks` is
+ * false, listing `uploading` as the chunks uploaded alongside it.
+ */
 function commitOf(
   client: TestClient,
   file: { id: bigint; handle: bigint },
   chunks: readonly Chunk[],
-  { awaitChunks = true, baseGeneration = 0n, size = BigInt(chunks.reduce((n, c) => n + c.bytes.byteLength, 0)) } = {},
+  {
+    awaitChunks = true,
+    baseGeneration = 0n,
+    size = BigInt(chunks.reduce((n, c) => n + c.bytes.byteLength, 0)),
+    uploading = [] as readonly Chunk[],
+  } = {},
 ): Promise<Reply> {
   return client.call({
     case: "commit",
@@ -108,8 +117,31 @@ function commitOf(
       size,
       extents: chunks.map((c) => ({ sha256: c.sha256, length: c.bytes.byteLength })),
       awaitChunks,
+      uploading: uploading.map((c) => c.sha256),
     },
   });
+}
+
+/** Sets a recorded chunk's state in the dev Volume, as garbage collection will (ADR 0022). */
+function setState(chunk: Chunk, state: ChunkState): Promise<void> {
+  return runInDurableObject(dev(), (_, ctx) => {
+    ctx.storage.sql.exec(
+      "UPDATE chunks SET state = ?, unreferenced_since = 1 WHERE hash = ?",
+      state,
+      chunk.sha256.slice().buffer,
+    );
+  });
+}
+
+/**
+ * Readies `chunk` in the dev Volume as `state`: never uploaded if it's
+ * "missing", otherwise uploaded and set to that state.
+ */
+async function ready(chunk: Chunk, state: "missing" | ChunkState): Promise<void> {
+  if (state !== "missing") {
+    await upload(chunk);
+    await setState(chunk, state);
+  }
 }
 
 /** Whether `promise` has settled, after the replies already sent have arrived. */
@@ -261,6 +293,97 @@ describe("a Commit held for its chunks (ADR 0021)", () => {
     expect(await settled(held, a)).toBe(false);
     const over = await commitOf(a, other, [await newChunk()]);
     expect(resultOf(over, "error").value.code).toBe(Code.MISSING_CHUNK);
+    a.close();
+  });
+});
+
+describe("a Commit and chunks being garbage collected (ADR 0022)", () => {
+  it.each([
+    { name: "missing", state: "missing" as const },
+    { name: "condemned", state: ChunkState.CONDEMNED },
+    { name: "deleting", state: ChunkState.DELETING },
+  ])("is refused at once, listing uploads, for a chunk outside the list that's $name", async ({ state }) => {
+    const a = await session("A");
+    const file = await create(a);
+    const skipped = await newChunk();
+    await ready(skipped, state);
+    const alongside = await newChunk();
+
+    // Without the refusal, the Commit would be held for COMMIT_HOLD_MS.
+    const reply = await commitOf(a, file, [alongside, skipped], { uploading: [alongside] });
+    const error = resultOf(reply, "error").value;
+    expect(error.code).toBe(Code.MISSING_CHUNK);
+    expect(error.detail).toContain(skipped.hex);
+    a.close();
+  });
+
+  it("is held for a condemned chunk in the list, and lands once the upload revives it", async () => {
+    const a = await session("A");
+    const file = await create(a);
+    const chunk = await newChunk();
+    await ready(chunk, ChunkState.CONDEMNED);
+
+    const committed = commitOf(a, file, [chunk], { uploading: [chunk] });
+    expect(await settled(committed, a)).toBe(false);
+    await upload(chunk);
+    expect(resultOf(await committed, "commit").value.generation).toBe(1n);
+    a.close();
+  });
+
+  it("is held without the list for a condemned chunk, as for one the Volume lacks", async () => {
+    const a = await session("A");
+    const file = await create(a);
+    const condemned = await newChunk();
+    await ready(condemned, ChunkState.CONDEMNED);
+    const absent = await newChunk();
+
+    const committed = commitOf(a, file, [condemned, absent]);
+    expect(await settled(committed, a)).toBe(false);
+    await upload(absent);
+    expect(await settled(committed, a)).toBe(false);
+    await upload(condemned);
+    expect(resultOf(await committed, "commit").value.generation).toBe(1n);
+    a.close();
+  });
+
+  it("is held without the list for a chunk deleting, and refused when the hold ends", async () => {
+    await tune(50);
+    const a = await session("A");
+    const file = await create(a);
+    const chunk = await newChunk();
+    await ready(chunk, ChunkState.DELETING);
+
+    const reply = await commitOf(a, file, [chunk]);
+    expect(resultOf(reply, "error").value.code).toBe(Code.MISSING_CHUNK);
+    a.close();
+  });
+
+  it("is refused at once without await_chunks for a condemned chunk", async () => {
+    const a = await session("A");
+    const file = await create(a);
+    const chunk = await newChunk();
+    await ready(chunk, ChunkState.CONDEMNED);
+    const reply = await commitOf(a, file, [chunk], { awaitChunks: false, uploading: [chunk] });
+    expect(resultOf(reply, "error").value.code).toBe(Code.MISSING_CHUNK);
+    a.close();
+  });
+
+  it("is refused if it lists a malformed hash as uploading", async () => {
+    const a = await session("A");
+    const file = await create(a);
+    const chunk = await newChunk();
+    const reply = await a.call({
+      case: "commit",
+      value: {
+        id: file.id,
+        handle: file.handle,
+        size: 100n,
+        extents: [{ sha256: chunk.sha256, length: 100 }],
+        awaitChunks: true,
+        uploading: [new Uint8Array(31)],
+      },
+    });
+    expect(resultOf(reply, "error").value.code).toBe(Code.INVALID_ARGUMENT);
     a.close();
   });
 });

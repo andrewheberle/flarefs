@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import { ChangeKind, Code, Disposition, Want, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
-import { MAX_CHUNK_LENGTH, recordChunk } from "../src/volume/chunks";
+import { ChunkState, MAX_CHUNK_LENGTH, recordChunk } from "../src/volume/chunks";
 import { MAX_EXTENTS, commit, getExtents, missingChunks, type CommitRequest } from "../src/volume/content";
 import { EXTENTS_PER_PAGE, type Extent } from "../src/volume/extents";
 import { Refusal } from "../src/volume/refusal";
@@ -53,13 +53,26 @@ function hashOf(n: number, salt = 0): Uint8Array {
   return hash;
 }
 
-/** `count` extents of distinct chunks, which the Volume has unless `recorded` is false. */
-function chunks(sql: SqlStorage, count: number, { length = 1000, salt = 0, recorded = true } = {}): Extent[] {
+/**
+ * `count` extents of distinct chunks, which the Volume has unless `recorded`
+ * is false, in the {@link ChunkState} `state`.
+ */
+function chunks(
+  sql: SqlStorage,
+  count: number,
+  {
+    length = 1000,
+    salt = 0,
+    recorded = true,
+    state = ChunkState.LIVE,
+  }: { length?: number; salt?: number; recorded?: boolean; state?: ChunkState } = {},
+): Extent[] {
   const extents: Extent[] = [];
   for (let n = 0; n < count; n++) {
     const sha256 = hashOf(n, salt);
     if (recorded) {
       recordChunk(sql, toHex(sha256), length, NOW);
+      sql.exec("UPDATE chunks SET state = ? WHERE hash = ?", state, sha256.slice().buffer);
     }
     extents.push({ sha256, length });
   }
@@ -169,6 +182,8 @@ describe("commit", () => {
   it.each([
     { name: "a stale base Generation", code: Code.STALE_GENERATION, make: (sql: SqlStorage, f: OpenFile) => commitOf(f, chunks(sql, 1), { baseGeneration: 7 }) },
     { name: "a chunk the Volume doesn't have", code: Code.MISSING_CHUNK, make: (sql: SqlStorage, f: OpenFile) => commitOf(f, chunks(sql, 1, { recorded: false })) },
+    { name: "a condemned chunk", code: Code.MISSING_CHUNK, make: (sql: SqlStorage, f: OpenFile) => commitOf(f, chunks(sql, 1, { state: ChunkState.CONDEMNED })) },
+    { name: "a chunk being deleted", code: Code.MISSING_CHUNK, make: (sql: SqlStorage, f: OpenFile) => commitOf(f, chunks(sql, 1, { state: ChunkState.DELETING })) },
     { name: "a chunk of the wrong length", code: Code.MISSING_CHUNK, make: (sql: SqlStorage, f: OpenFile) => commitOf(f, [{ sha256: chunks(sql, 1)[0]?.sha256 ?? new Uint8Array(), length: 999 }]) },
     { name: "a size that isn't the extents' sum", code: Code.INVALID_ARGUMENT, make: (sql: SqlStorage, f: OpenFile) => commitOf(f, chunks(sql, 2), { size: 1999 }) },
     { name: "an extent over 4 MiB", code: Code.INVALID_ARGUMENT, make: (sql: SqlStorage, f: OpenFile) => commitOf(f, chunks(sql, 1, { length: MAX_CHUNK_LENGTH + 1, recorded: false })) },
@@ -201,6 +216,22 @@ describe("commit", () => {
     expect(result.refused).toBe(code);
     expect(result.after.generation).toBe(result.before.generation);
     expect(plain(result.after.extents)).toEqual(plain(result.before.extents));
+  });
+
+  it("names the first few missing chunks in its refusal, each once", async () => {
+    const detail = await inVolume((sql) => {
+      const file = writable(sql, ["f"]);
+      const missing = chunks(sql, 7, { recorded: false });
+      try {
+        commit(sql, commitOf(file, [...missing, ...missing]), NOW);
+      } catch (err) {
+        return err instanceof Refusal ? err.message : String(err);
+      }
+      return "committed";
+    });
+    expect(detail).toBe(
+      [0, 1, 2, 3, 4].map((n) => `the Volume has no chunk ${toHex(hashOf(n))}`).join("; ") + "; and 2 more",
+    );
   });
 
   it("commits to a file that's Delete pending, or has lost its name, through a Handle still held", async () => {
@@ -240,6 +271,16 @@ describe("missingChunks", () => {
       return missingChunks(sql, [hashOf(5, 1), have?.sha256 ?? new Uint8Array(32), hashOf(3, 1), hashOf(5, 1)]);
     });
     expect(missing.map(toHex)).toEqual([toHex(hashOf(5, 1)), toHex(hashOf(3, 1)), toHex(hashOf(5, 1))]);
+  });
+
+  it("counts condemned and deleting chunks as missing (ADR 0022)", async () => {
+    const missing = await inVolume((sql) => {
+      const [live] = chunks(sql, 1, { salt: 1 });
+      const [condemned] = chunks(sql, 1, { salt: 2, state: ChunkState.CONDEMNED });
+      const [deleting] = chunks(sql, 1, { salt: 3, state: ChunkState.DELETING });
+      return missingChunks(sql, [live, condemned, deleting].map((e) => e?.sha256 ?? new Uint8Array(32)));
+    });
+    expect(missing.map(toHex)).toEqual([toHex(hashOf(0, 2)), toHex(hashOf(0, 3))]);
   });
 
   it.each([
