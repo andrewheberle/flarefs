@@ -1,0 +1,275 @@
+# Word opening a 26 KB document on a mount, saving it after a small
+# change, and closing it. Converted with flarefs-bench convert from a
+# Process Monitor capture of Microsoft 365 Word on Windows, with the System
+# process's writes shown. Windows only, as Word's second open of the
+# document is refused with a sharing violation.
+#
+# Rows left out of the capture: CloseFile, a rename's folder 3, CreateFile
+# denied Access System Security 2, CreateFile name invalid 3, CreateFile,
+# a rename's folder 3, CreateFile, a stream 2, FileSystemControl 18,
+# QueryAttributeInformationVolume 3, QueryBasicInformationFile, repeated
+# 3, QueryDeviceInformationVolume 12, QueryEaInformationFile 1,
+# QueryNameInformationFile 2, QueryRemoteProtocolInformation 16,
+# QuerySecurityFile 8, QueryStandardInformationFile, repeated 1,
+# QueryStreamInformationFile 2, SetDispositionInformationEx invalid
+# parameter 2, SetRenameInformationEx invalid parameter 1, SetSecurityFile
+# 3
+scenario word-open-save-close
+platforms windows
+repeat 10
+warmup 1
+setup
+seed doc.docx 26348 ok
+action open
+open h1 . open r rwd dir ok
+find doc.docx ok
+close h1 ok
+open h1 . open r rwd dir ok
+open h2 doc.docx open - rwd ok
+find doc.docx ok
+close h1 ok
+query h2 ok
+close h2 ok
+open h1 doc.docx open r rwd file ok
+read h1 0 24 ok
+close h1 ok
+open h1 doc.docx open rw r file ok
+open h2 doc.docx open r rd file sharing
+open h2 doc.docx open r rwd file ok
+query h2 ok
+read h2 0 26348 ok
+close h2 ok
+query h1 ok
+open h2 doc.docx open - rwd ok
+query h2 ok
+close h2 ok
+open h2 doc.docx open r rwd file ok
+read h2 0 24 ok
+close h2 ok
+open h2 doc.docx open - rwd ok
+query h2 ok
+close h2 ok
+open h2 doc.docx open - rwd ok
+query h2 ok
+close h2 ok
+open h2 doc.docx open - rwd ok
+query h2 ok
+close h2 ok
+open h2 doc.docx open - rw file ok
+close h2 ok
+open h2 doc.docx open - rw ok
+close h2 ok
+open h2 . open - rw file isdir
+open h2 . open - rw dir ok
+close h2 ok
+open h2 . open - rw dir ok
+close h2 ok
+open h2 . open - rw dir ok
+close h2 ok
+open h2 doc.docx open - rwd ok
+query h2 ok
+close h2 ok
+open h2 doc.docx open - rw file ok
+close h2 ok
+open h2 doc.docx open - rw ok
+close h2 ok
+open h2 . open - rw file isdir
+open h2 . open - rw dir ok
+close h2 ok
+open h2 . open - rw dir ok
+close h2 ok
+open h2 . open - rw dir ok
+close h2 ok
+open h2 doc.docx open - rwd ok
+query h2 ok
+close h2 ok
+open h2 doc.docx open - rwd ok
+query h2 ok
+close h2 ok
+open h2 ~$doc.docx open - rwd notfound
+open h2 ~$doc.docx open - rwd notfound
+open h2 ~$doc.docx overwriteif w - file ok
+write h2 0 54 ok
+write h2 54 108 ok
+close h2 ok
+open h2 doc.docx open - rwd ok
+query h2 ok
+close h2 ok
+open h2 . open - rwd dir ok
+query h2 ok
+close h2 ok
+open h2 doc.docx open - rwd ok
+query h2 ok
+close h2 ok
+open h2 . open r rwd dir ok
+find doc.docx ok
+close h2 ok
+open h2 doc.docx open - rwd ok
+query h2 ok
+close h2 ok
+open h2 doc.docx open - rw file ok
+close h2 ok
+open h2 doc.docx open - rwd ok
+query h2 ok
+close h2 ok
+open h2 doc.docx open - rwd ok
+query h2 ok
+close h2 ok
+open h2 doc.docx open - rw file ok
+close h2 ok
+open h2 doc.docx open - rw ok
+close h2 ok
+open h2 . open - rw file isdir
+open h2 . open - rw dir ok
+close h2 ok
+open h2 . open - rw dir ok
+close h2 ok
+open h2 . open - rw dir ok
+close h2 ok
+open h2 doc.docx open - rwd ok
+query h2 ok
+close h2 ok
+open h2 doc.docx open - rwd ok
+query h2 ok
+close h2 ok
+open h2 . open r rwd dir ok
+find doc.docx ok
+close h2 ok
+open h2 doc.docx open - rwd ok
+query h2 ok
+close h2 ok
+open h2 doc.docx open - rwd ok
+query h2 ok
+close h2 ok
+open h2 . open - rwd dir ok
+query h2 ok
+close h2 ok
+open h2 . open r rwd dir ok
+open h3 doc.docx open - rwd ok
+query h3 ok
+close h3 ok
+find doc.docx ok
+close h2 ok
+open h2 . open - rwd dir ok
+query h2 ok
+close h2 ok
+open h2 . open r rwd dir ok
+find doc.docx ok
+close h2 ok
+open h2 . open r rwd dir ok
+find doc.docx ok
+close h2 ok
+open h2 doc.docx open - rwd ok
+query h2 ok
+close h2 ok
+open h2 . open r rwd dir ok
+find doc.docx ok
+close h2 ok
+open h2 . open r rwd dir ok
+find doc.docx ok
+close h2 ok
+open h2 doc.docx open - rwd ok
+query h2 ok
+close h2 ok
+action save
+open h2 doc.docx open - rwd ok
+query h2 ok
+close h2 ok
+open h2 doc.docx open - rwd ok
+query h2 ok
+close h2 ok
+open h2 file1.wbk open - rwd notfound
+open h2 file1.wbk open - rwd notfound
+open h2 . open - rwd dir ok
+query h2 ok
+close h2 ok
+open h2 B41A8DA8.tmp open - rwd notfound
+open h2 B41A8DA8.tmp overwriteif rwd - file ok
+query h2 ok
+truncate h2 26404 ok
+# capture line 294 set the size of B41A8DA8.tmp, and the application didn't write to it before closing it: Office writes it through a mapped view, as the System process, which Process Monitor's default filters hide
+write h2 0 26404 ok
+setbasic h2 ok
+close h2 ok
+close h1 ok
+open h1 8F322189.tmp open - rwd notfound
+open h1 doc.docx open - rwd ok
+close h1 ok
+open h1 B41A8DA8.tmp open - rwd ok
+close h1 ok
+open h1 doc.docx open wd rwd file ok
+open h2 B41A8DA8.tmp open rwd - file ok
+query h1 ok
+query h2 ok
+setbasic h2 ok
+query h2 ok
+query h1 ok
+rename h1 8F322189.tmp replace ok
+query h2 ok
+rename h2 doc.docx replace ok
+close h1 ok
+close h2 ok
+open h1 doc.docx open - rwd ok
+close h1 ok
+open h1 8F322189.tmp open d rwd file ok
+query h1 ok
+delete h1 on ok
+close h1 ok
+open h1 doc.docx open r rwd file ok
+read h1 0 24 ok
+close h1 ok
+open h1 doc.docx open rw r file ok
+open h2 doc.docx open r rwd file ok
+read h2 0 24 ok
+close h2 ok
+open h2 doc.docx open - rwd ok
+query h2 ok
+close h2 ok
+action close
+close h1 ok
+open h1 doc.docx open - rwd ok
+query h1 ok
+close h1 ok
+open h1 . open - rwd dir ok
+query h1 ok
+close h1 ok
+open h1 doc.docx open - rwd ok
+query h1 ok
+close h1 ok
+open h1 . open r rwd dir ok
+find doc.docx ok
+close h1 ok
+open h1 . open r rwd dir ok
+find doc.docx ok
+close h1 ok
+open h1 doc.docx open - rwd ok
+query h1 ok
+close h1 ok
+open h1 doc.docx open - rwd ok
+query h1 ok
+close h1 ok
+open h1 ~$doc.docx open - rwd ok
+query h1 ok
+close h1 ok
+open h1 ~$doc.docx open - rwd ok
+query h1 ok
+close h1 ok
+open h1 ~$doc.docx open d rwd file ok
+query h1 ok
+delete h1 on ok
+close h1 ok
+open h1 doc.docx open - rwd ok
+query h1 ok
+close h1 ok
+open h1 doc.docx open - rwd ok
+query h1 ok
+close h1 ok
+open h1 . open - rwd dir ok
+query h1 ok
+close h1 ok
+open h1 doc.docx open - rwd ok
+query h1 ok
+close h1 ok
+open h1 . open - rwd dir ok
+query h1 ok
+close h1 ok
