@@ -105,6 +105,7 @@ func TestParseRefuses(t *testing.T) {
 		{"absolute path", "action a\nstat /etc/passwd ok\n", "must be relative"},
 		{"escaping path", "action a\nstat ../x ok\n", "must be relative"},
 		{"backslash", "action a\nstat a\\b ok\n", "with / between names"},
+		{"find without a name", "action a\nfind . ok\n", "find needs a name"},
 		{"second session undeclared", "action a\n@b stat x ok\n", `no Session "b"`},
 		{"bad size", "action a\nopen h x openif rw - ok\nwrite h 0 -1 ok\n", "isn't a size"},
 		{"bad rename mode", "action a\nopen h x open d rwd ok\nrename h y maybe ok\n", "replace or keep"},

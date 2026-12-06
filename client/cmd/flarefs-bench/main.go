@@ -8,6 +8,9 @@
 // It works in a new folder in the root of each mount, which it refuses if
 // it already exists and removes at the end. Each mount must serve metrics
 // (flarefs mount --metrics-addr), which is where the counts come from.
+//
+// flarefs-bench convert turns a Process Monitor capture of Office into a
+// scenario file.
 package main
 
 import (
@@ -68,6 +71,7 @@ func parseFlags(args []string, stderr io.Writer) (*config, error) {
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
 		_, _ = fmt.Fprint(stderr, `Usage: flarefs-bench -a MOUNT -a-metrics ADDR [flags]
+       flarefs-bench convert [flags] CAPTURE.csv
 
 Runs the scenario suite against running mounts of a Volume, in a new folder
 in the root of each mount, and removes the folder at the end. Cold-cache
@@ -146,6 +150,9 @@ func skipReason(sc *scenario.Scenario, cfg *config) string {
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	if len(args) > 0 && args[0] == "convert" {
+		return runConvert(args[1:], stdout, stderr)
+	}
 	cfg, err := parseFlags(args, stderr)
 	if err != nil {
 		return err

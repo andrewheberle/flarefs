@@ -223,3 +223,43 @@ func TestMetricsURL(t *testing.T) {
 		}
 	}
 }
+
+func TestConvert(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "word.scn")
+	var stdout, stderr bytes.Buffer
+	err := run(t.Context(), []string{"convert", "-name", "word", "-root", `\\flarefs\board\Board Papers`, "-doc", "Quarterly Report.docx",
+		"-process", "WINWORD.EXE", "-o", out, filepath.Join("..", "..", "internal", "scenario", "testdata", "procmon-word.csv")}, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("convert = %v\n%s", err, stderr.String())
+	}
+	b, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := scenario.Parse(bytes.NewReader(b), "word"); err != nil {
+		t.Errorf("the scenario written doesn't parse: %v", err)
+	}
+	if want := "flarefs-bench: 31 operations, 0 of them guesses to review."; !strings.Contains(stderr.String(), want) {
+		t.Errorf("stderr = %q, want it to contain %q", stderr.String(), want)
+	}
+}
+
+func TestConvertRefuses(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"no capture", []string{"convert", "-name", "x", "-root", `X:\D`, "-doc", "a.docx"}, "one capture file"},
+		{"a missing capture", []string{"convert", "-name", "x", "-root", `X:\D`, "-doc", "a.docx", filepath.Join(t.TempDir(), "none.csv")}, "opening the capture"},
+		{"no root", []string{"convert", "-name", "x", "-doc", "a.docx", filepath.Join("..", "..", "internal", "scenario", "testdata", "procmon-word.csv")}, "root"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if err := run(t.Context(), tt.args, &stdout, &stderr); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("run = %v, want an error containing %q", err, tt.want)
+			}
+		})
+	}
+}

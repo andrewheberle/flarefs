@@ -119,6 +119,21 @@ func (h *handle) query() Status {
 
 func (h *handle) flush() Status { return resultOf(windows.FlushFileBuffers(h.h)) }
 
+// find searches p's folder for p's name with FindFirstFile, as Office
+// does to look up one name.
+func find(p string) Status {
+	name, err := windows.UTF16PtrFromString(p)
+	if err != nil {
+		return resultOf(err)
+	}
+	var data windows.Win32finddata
+	h, err := windows.FindFirstFile(name, &data)
+	if err != nil {
+		return resultOf(err)
+	}
+	return resultOf(windows.FindClose(h))
+}
+
 // rename does a classic rename (FileRenameInformation), as Office does.
 func (h *handle) rename(to string, replace bool) Status {
 	abs, err := filepath.Abs(to)
