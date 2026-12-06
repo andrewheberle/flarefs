@@ -1,0 +1,52 @@
+# A Device's caches are sealed with a key the Volume releases at each Hello
+
+A **Device** keeps a **Volume**'s content on its disk: up to 10 GiB of cached chunks named by their SHA-256, **Working copies** with their `.json` state holding full paths, and failed **Recovered copies**, which are kept until they succeed. A small document is often a single chunk, so a person who leaves with their laptop leaves with a trove of the **Volume**'s files. Encrypting with a key stored on the laptop doesn't help, and neither do DPAPI, EFS or a TPM: each stops someone who doesn't know the user's password or own the machine, and a departed person does. So the key comes from the **Volume** and stops coming once access is revoked.
+
+- **Each Device has a cache key per Volume.**
+  - The key is random, created at the **Device**'s first `Hello` and stored in the **Volume**'s object, wrapped by the **Volume**'s key (ADR 0023). It's separate from the key that encrypts chunks in R2.
+  - The client keeps a random device ID on disk. The ID isn't secret, because only a client with valid credentials is given the key.
+  - The key is released at every `Hello`, and the client holds it in memory only.
+  - There's no offline lease, as Microsoft's Rights Management offers, because mounting already needs the server.
+- **Revoking access stops the key being released.**
+  - Today every client shares one token, so revoking means rotating it. Every client given the new token keeps its cache.
+  - Once Cloudflare Access gives each person their own credentials (Phase 3), deleting one **Device**'s key makes that **Device**'s caches unreadable on their own.
+- **What the client seals, with only Go's standard library:**
+  - **Cached chunks** are sealed whole with AES-256-GCM, and each file is named by an HMAC of the chunk's hash under a key derived from the cache key.
+  - **Working copies and their snapshots at Commit** are written at any offset, so they're stored in 4 KiB blocks, each sealed with AES-GCM and a fresh nonce on every write. That adds about 0.7% to their size. A write covering only part of a block reads, re-seals and writes back that block. Each file has its own key, derived from the cache key, so GCM's limit on random nonces applies per file rather than per **Device**.
+  - **The `.json` state files** are sealed whole.
+- **A revoked Device loses what it never committed.**
+  - A **Working copy** or **Pending commit** not committed before revocation becomes unreadable for good.
+  - **Recovered copies** are made only after a `Hello` succeeds, so a **Device** without access makes none.
+  - The client never wipes its caches when it's refused. Encryption already makes them unreadable, and a wipe after a server mistake, or after a token rotated before the **Device** was given the new one, would destroy unsaved work.
+- **Logs and traces keep names out by default.**
+  - Logs follow the rule spans already follow (`tracing.SetName`): a name appears only as its extension, unless the mount has `--trace-names`, one flag for both.
+  - Today, warnings about **Conflicted copies**, **Recovered copies** and leftover **Working copies** log full paths, and spans leak names in error text (#185).
+  - Log and trace files themselves stay unencrypted, because they go to tools and system logs FlareFS doesn't control. An admin who turns names on accepts them in plaintext.
+- **Upgrading a Device that holds plaintext:**
+  - The client deletes its plaintext chunk cache at its first start with encryption. Chunks are fetched again as needed.
+  - Once the first `Hello` gives the client its key, each plaintext leftover is sealed in place, then recovered as before.
+- **Clients and servers on different versions:**
+  - `Hello` gains the device ID, and `HelloResult` gains the cache key, which is sent only to a client that sends a device ID.
+  - An older client still mounts, with its caches unencrypted. A server setting to refuse older clients can follow.
+  - A new client refuses to mount when the server sends no key, so it fails closed.
+
+## Considered options
+
+- **One cache key per Volume,** shared by every **Device**. It's simpler, but one leaked key reads every laptop's cache, and no single **Device** can be cut off.
+- **Deriving each Device's key** from the **Volume**'s key and the device ID. Anyone with valid credentials could derive any **Device**'s key, and no one **Device**'s key could be withdrawn.
+- **An offline lease,** with the key stored on disk for a few days. Nothing works offline to need it, and it would delay revocation by the length of the lease.
+- **A key protected by the operating system** (DPAPI, the Keychain or a TPM). The departed person still knows their password and owns the machine.
+- **Wiping the caches when the server refuses the client.** Encryption makes the wipe unnecessary, and a wrong refusal would lose work.
+- **Encrypting log files.** The system's own logs (the systemd journal and the Windows event log) and ordinary tools couldn't read them.
+
+## Consequences
+
+- **Some things remain out of reach:**
+  - a person who copies files while they still have access;
+  - a memory dump, or a hibernation or swap file, taken before revocation, which holds the cache key;
+  - the number and sizes of cached chunks, as in R2;
+  - Cloudflare, and code running in the Worker, since this isn't end-to-end encryption.
+- **A client that can't reach the server can't read its own caches,** which matches today: it can't mount without the server.
+- **Working copies cost a little more to write,** since a small write re-seals a 4 KiB block.
+- **Rotating the shared token cuts off every Device that isn't given the new token,** including any that hold unsaved work.
+- **Built in four steps,** under the encryption-at-rest issue: the device ID and cache key at `Hello`; sealing the chunk cache; sealing **Working copies** and their state; and logs without names.

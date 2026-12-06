@@ -12,6 +12,10 @@ _Avoid_: Share, drive, bucket
 One running client's connection to a **Volume**; it owns that client's **Handles**.
 _Avoid_: Client, mount, connection
 
+**Device**:
+A machine that mounts **Volumes**, known to each **Volume** across its **Sessions**, which keeps that **Volume**'s cached content and **Working copies** on its disk.
+_Avoid_: Machine, client, host
+
 **Handle**:
 One open of a file that the **Volume** knows about, held by a **Session**, carrying the access it was granted and its **Share mode**.
 _Avoid_: Lease, lock
