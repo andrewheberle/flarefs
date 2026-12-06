@@ -1,6 +1,6 @@
 # Word opening a 26 KB document on a mount, saving it after a small
 # change, and closing it. Converted with flarefs-bench convert from a
-# Process Monitor capture of Microsoft 365 Word on Windows, with the System
+# Process Monitor capture of Word on Windows, with the System
 # process's writes shown. Windows only, as Word's second open of the
 # document is refused with a sharing violation.
 #
@@ -15,6 +15,7 @@
 # parameter 2, SetRenameInformationEx invalid parameter 1, SetSecurityFile
 # 3
 scenario word-open-save-close
+office Microsoft 365 Apps for enterprise 2611 (16.0.20625.20142, 64-bit)
 platforms windows
 repeat 10
 warmup 1
