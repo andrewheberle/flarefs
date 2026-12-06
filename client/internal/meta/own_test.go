@@ -32,10 +32,10 @@ func TestPath(t *testing.T) {
 				&flarefsv1.Entry{Id: 3, Parent: 1, Name: "Report.docx", Kind: flarefsv1.Kind_KIND_FILE})
 			c.Apply(change(flarefsv1.ChangeKind_CHANGE_KIND_RENAMED_TO, 2, 1))
 		}, 4, []string{"Papers", "notes.txt"}, nil, 3},
-		{"removed elsewhere", func(c *Cache, v *fakeVolume) {
+		{"removed elsewhere: its folder's listing says so", func(c *Cache, v *fakeVolume) {
 			v.set(2)
 			c.Apply(change(flarefsv1.ChangeKind_CHANGE_KIND_UNLINKED, 4, 2))
-		}, 4, nil, fs.ErrNotExist, 3},
+		}, 4, nil, fs.ErrNotExist, 2},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

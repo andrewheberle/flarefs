@@ -3,6 +3,7 @@ package meta
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"slices"
 	"sync"
@@ -319,20 +320,191 @@ func TestResetFetchesEverythingAgain(t *testing.T) {
 }
 
 func TestListingFetchedDuringAPushIsNotCached(t *testing.T) {
-	v := newFakeVolume()
-	c := New(v)
-	// The push arrives while the ReadDir is in flight, so the reply may
-	// predate the change.
-	v.duringFn = func() { c.Apply(change(flarefsv1.ChangeKind_CHANGE_KIND_CREATED, 9, 1)) }
-	if _, err := c.Lookup(context.Background(), 1, "Report.docx"); err != nil {
-		t.Fatal(err)
+	created := &flarefsv1.Change{Id: 9, Parent: 1, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CREATED}
+	withEntry := &flarefsv1.Change{Id: 9, Parent: 1, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CREATED,
+		Entry: &flarefsv1.Entry{Id: 9, Parent: 1, Name: "new.txt"}}
+	for name, ch := range map[string]*flarefsv1.Change{"without an entry": created, "with an entry": withEntry} {
+		t.Run(name, func(t *testing.T) {
+			v := newFakeVolume()
+			c := New(v)
+			// The push arrives while the ReadDir is in flight, so the reply
+			// may predate the change.
+			v.duringFn = func() { c.Apply([]*flarefsv1.Change{ch}) }
+			if _, err := c.Lookup(context.Background(), 1, "Report.docx"); err != nil {
+				t.Fatal(err)
+			}
+			v.duringFn = nil
+			if _, err := c.Lookup(context.Background(), 1, "Report.docx"); err != nil {
+				t.Fatal(err)
+			}
+			if got := v.callCount(); got != 2 {
+				t.Errorf("%d calls, want 2: the first listing shouldn't have been cached", got)
+			}
+		})
 	}
-	v.duringFn = nil
-	if _, err := c.Lookup(context.Background(), 1, "Report.docx"); err != nil {
-		t.Fatal(err)
+}
+
+// TestApplyWithEntries checks that changes carrying the file's entry update
+// the cached listings and entries, so nothing is fetched again, and that the
+// kernel is told the same as for changes without.
+func TestApplyWithEntries(t *testing.T) {
+	file := func(id, parent uint64, name string, size uint64) *flarefsv1.Entry {
+		return &flarefsv1.Entry{Id: id, Parent: parent, Name: name, Kind: flarefsv1.Kind_KIND_FILE, Size: size}
 	}
-	if got := v.callCount(); got != 2 {
-		t.Errorf("%d calls, want 2: the first listing shouldn't have been cached", got)
+	ch := func(kind flarefsv1.ChangeKind, id, parent uint64, e *flarefsv1.Entry) *flarefsv1.Change {
+		return &flarefsv1.Change{Id: id, Parent: parent, Kind: kind, Entry: e}
+	}
+	const (
+		created = flarefsv1.ChangeKind_CHANGE_KIND_CREATED
+		info    = flarefsv1.ChangeKind_CHANGE_KIND_INFO
+		content = flarefsv1.ChangeKind_CHANGE_KIND_CONTENT
+		from    = flarefsv1.ChangeKind_CHANGE_KIND_RENAMED_FROM
+		to      = flarefsv1.ChangeKind_CHANGE_KIND_RENAMED_TO
+		unlink  = flarefsv1.ChangeKind_CHANGE_KIND_UNLINKED
+	)
+	papers := &flarefsv1.Entry{Id: 2, Parent: 1, Name: "Papers", Kind: flarefsv1.Kind_KIND_FOLDER}
+	tests := []struct {
+		name    string
+		changes []*flarefsv1.Change
+		// root and docs are the listings of the root and of Docs (2)
+		// afterwards, as name and size.
+		root, docs []string
+	}{
+		{"created", []*flarefsv1.Change{ch(created, 9, 1, file(9, 1, "Budget.xlsx", 1))},
+			[]string{"Budget.xlsx 1", "Docs 0", "Report.docx 100"}, []string{"notes.txt 5"}},
+		{"created last", []*flarefsv1.Change{ch(created, 9, 1, file(9, 1, "zz.txt", 1))},
+			[]string{"Docs 0", "Report.docx 100", "zz.txt 1"}, []string{"notes.txt 5"}},
+		{"info", []*flarefsv1.Change{ch(info, 3, 1, file(3, 1, "Report.docx", 100))},
+			[]string{"Docs 0", "Report.docx 100"}, []string{"notes.txt 5"}},
+		{"content", []*flarefsv1.Change{ch(content, 3, 1, file(3, 1, "Report.docx", 300))},
+			[]string{"Docs 0", "Report.docx 300"}, []string{"notes.txt 5"}},
+		{"renamed in place", []*flarefsv1.Change{ch(from, 3, 1, nil), ch(to, 3, 1, file(3, 1, "Answer.docx", 100))},
+			[]string{"Answer.docx 100", "Docs 0"}, []string{"notes.txt 5"}},
+		{"moved to another folder", []*flarefsv1.Change{ch(from, 3, 1, nil), ch(to, 3, 2, file(3, 2, "Report.docx", 100))},
+			[]string{"Docs 0"}, []string{"notes.txt 5", "Report.docx 100"}},
+		{"unlinked", []*flarefsv1.Change{ch(unlink, 3, 1, nil)},
+			[]string{"Docs 0"}, []string{"notes.txt 5"}},
+		{"a folder renamed keeps its listing", []*flarefsv1.Change{ch(from, 2, 1, nil), ch(to, 2, 1, papers)},
+			[]string{"Papers 0", "Report.docx 100"}, []string{"notes.txt 5"}},
+		{
+			// As Office saves, in one push, so the server's entries are all
+			// as the file is at the end.
+			"a temporary file renamed over the document",
+			[]*flarefsv1.Change{
+				ch(created, 9, 1, file(9, 1, "Report.docx", 200)),
+				ch(from, 9, 1, nil),
+				ch(to, 9, 1, file(9, 1, "Report.docx", 200)),
+				ch(unlink, 3, 1, nil),
+			},
+			[]string{"Docs 0", "Report.docx 200"}, []string{"notes.txt 5"},
+		},
+		{
+			"an entry newer than its change",
+			[]*flarefsv1.Change{
+				ch(created, 9, 1, file(9, 2, "x.txt", 1)),
+				ch(from, 9, 1, nil),
+				ch(to, 9, 2, file(9, 2, "x.txt", 1)),
+			},
+			[]string{"Docs 0", "Report.docx 100"}, []string{"notes.txt 5", "x.txt 1"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			listed := func(c *Cache, rec *recorder, changes []*flarefsv1.Change) {
+				ctx := context.Background()
+				c.SetInvalidator(rec)
+				for _, folder := range []uint64{1, 2} {
+					if _, err := c.ReadDir(ctx, folder); err != nil {
+						t.Fatal(err)
+					}
+				}
+				c.Apply(changes)
+			}
+			v := newFakeVolume()
+			c := New(v)
+			rec := &recorder{}
+			listed(c, rec, tt.changes)
+			for folder, want := range map[uint64][]string{1: tt.root, 2: tt.docs} {
+				entries, err := c.ReadDir(context.Background(), folder)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got []string
+				for _, e := range entries {
+					got = append(got, fmt.Sprintf("%s %d", e.Name, e.Size))
+				}
+				if !slices.Equal(got, want) {
+					t.Errorf("listing of %d = %q, want %q", folder, got, want)
+				}
+			}
+			for _, e := range tt.changes {
+				if e.GetEntry() == nil {
+					continue
+				}
+				got, err := c.GetInfo(context.Background(), e.GetId())
+				if err != nil || got.Name != e.GetEntry().GetName() || got.Size != e.GetEntry().GetSize() {
+					t.Errorf("GetInfo(%d) = %+v, %v, want the pushed entry", e.GetId(), got, err)
+				}
+			}
+			if _, err := c.Lookup(context.Background(), 1, "gone.txt"); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("Lookup of a missing name = %v, want not found", err)
+			}
+			if got := v.callCount(); got != 2 {
+				t.Errorf("%d calls, want only the 2 first listings", got)
+			}
+
+			// The kernel is told at least what it's told for the changes
+			// without their entries. It can be told more: the cache still
+			// knows the names that later changes in a push are about.
+			var bare []*flarefsv1.Change
+			for _, e := range tt.changes {
+				bare = append(bare, &flarefsv1.Change{Id: e.GetId(), Parent: e.GetParent(), Kind: e.GetKind()})
+			}
+			want := &recorder{}
+			listed(New(newFakeVolume()), want, bare)
+			for _, name := range want.entries {
+				if !slices.Contains(rec.entries, name) {
+					t.Errorf("entries invalidated = %v, want %q among them", rec.entries, name)
+				}
+			}
+			for _, id := range want.inodes {
+				if !slices.Contains(rec.inodes, id) {
+					t.Errorf("inodes invalidated = %v, want %d among them", rec.inodes, id)
+				}
+			}
+		})
+	}
+}
+
+// TestApplyWithoutAnEntry checks that a change to a name or a file that
+// carries no entry, as from an older server, drops what it changed, so it's
+// fetched again.
+func TestApplyWithoutAnEntry(t *testing.T) {
+	for _, kind := range []flarefsv1.ChangeKind{
+		flarefsv1.ChangeKind_CHANGE_KIND_CREATED,
+		flarefsv1.ChangeKind_CHANGE_KIND_INFO,
+		flarefsv1.ChangeKind_CHANGE_KIND_CONTENT,
+		flarefsv1.ChangeKind_CHANGE_KIND_RENAMED_TO,
+	} {
+		t.Run(kind.String(), func(t *testing.T) {
+			v := newFakeVolume()
+			c := New(v)
+			ctx := context.Background()
+			if _, err := c.ReadDir(ctx, 1); err != nil {
+				t.Fatal(err)
+			}
+			v.set(1,
+				&flarefsv1.Entry{Id: 2, Parent: 1, Name: "Docs", Kind: flarefsv1.Kind_KIND_FOLDER},
+				&flarefsv1.Entry{Id: 3, Parent: 1, Name: "Report.docx", Size: 7})
+			c.Apply(change(kind, 3, 1))
+			e, err := c.GetInfo(ctx, 3)
+			if err != nil || e.Size != 7 {
+				t.Errorf("GetInfo = %+v, %v, want the server's new entry", e, err)
+			}
+			if got := v.callCount(); got != 2 {
+				t.Errorf("%d calls, want the folder listed again", got)
+			}
+		})
 	}
 }
 
