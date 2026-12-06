@@ -1272,7 +1272,10 @@ type HelloResult struct {
 	// Identifies the Session for diagnostics. A reconnect starts a new Session.
 	Session string `protobuf:"bytes,1,opt,name=session,proto3" json:"session,omitempty"`
 	// The Volume's label, for example for the Windows volume label.
-	VolumeLabel   string `protobuf:"bytes,2,opt,name=volume_label,json=volumeLabel,proto3" json:"volume_label,omitempty"`
+	VolumeLabel string `protobuf:"bytes,2,opt,name=volume_label,json=volumeLabel,proto3" json:"volume_label,omitempty"`
+	// The server holds a Commit marked await_chunks until its chunks are
+	// recorded (ADR 0021). A client sets await_chunks only when this is set.
+	HoldsCommits  bool `protobuf:"varint,3,opt,name=holds_commits,json=holdsCommits,proto3" json:"holds_commits,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1319,6 +1322,13 @@ func (x *HelloResult) GetVolumeLabel() string {
 		return x.VolumeLabel
 	}
 	return ""
+}
+
+func (x *HelloResult) GetHoldsCommits() bool {
+	if x != nil {
+		return x.HoldsCommits
+	}
+	return false
 }
 
 // A file or folder, as Lookup, ReadDir and Open return it.
@@ -2633,7 +2643,14 @@ type Commit struct {
 	ChangedNs *int64 `protobuf:"varint,7,opt,name=changed_ns,json=changedNs,proto3,oneof" json:"changed_ns,omitempty"`
 	// Unchanged unless given: a creation time set while the file was open,
 	// held by the client until its Commit.
-	CreatedNs     *int64 `protobuf:"varint,8,opt,name=created_ns,json=createdNs,proto3,oneof" json:"created_ns,omitempty"`
+	CreatedNs *int64 `protobuf:"varint,8,opt,name=created_ns,json=createdNs,proto3,oneof" json:"created_ns,omitempty"`
+	// Sent alongside the uploads of its chunks (ADR 0021): the server holds the
+	// Commit until every chunk it names is recorded, for up to 60 s, then runs
+	// it as usual, refusing it with CODE_MISSING_CHUNK if one never arrives.
+	// The reply can follow replies to calls sent after it. Set only when
+	// HelloResult.holds_commits says the server holds Commits. Without it, a
+	// Commit naming a missing chunk is refused at once.
+	AwaitChunks   bool `protobuf:"varint,9,opt,name=await_chunks,json=awaitChunks,proto3" json:"await_chunks,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2724,6 +2741,13 @@ func (x *Commit) GetCreatedNs() int64 {
 	return 0
 }
 
+func (x *Commit) GetAwaitChunks() bool {
+	if x != nil {
+		return x.AwaitChunks
+	}
+	return false
+}
+
 var File_flarefs_v1_flarefs_proto protoreflect.FileDescriptor
 
 const file_flarefs_v1_flarefs_proto_rawDesc = "" +
@@ -2785,10 +2809,11 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\x06detail\x18\x02 \x01(\tR\x06detail\"L\n" +
 	"\x05Hello\x12)\n" +
 	"\x10protocol_version\x18\x01 \x01(\rR\x0fprotocolVersion\x12\x18\n" +
-	"\amachine\x18\x02 \x01(\tR\amachine\"J\n" +
+	"\amachine\x18\x02 \x01(\tR\amachine\"o\n" +
 	"\vHelloResult\x12\x18\n" +
 	"\asession\x18\x01 \x01(\tR\asession\x12!\n" +
-	"\fvolume_label\x18\x02 \x01(\tR\vvolumeLabel\"\xc1\x02\n" +
+	"\fvolume_label\x18\x02 \x01(\tR\vvolumeLabel\x12#\n" +
+	"\rholds_commits\x18\x03 \x01(\bR\fholdsCommits\"\xc1\x02\n" +
 	"\x05Entry\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x16\n" +
 	"\x06parent\x18\x02 \x01(\x04R\x06parent\x12\x12\n" +
@@ -2889,7 +2914,7 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\rMissingChunks\x12\x16\n" +
 	"\x06hashes\x18\x01 \x03(\fR\x06hashes\"/\n" +
 	"\x13MissingChunksResult\x12\x18\n" +
-	"\amissing\x18\x01 \x03(\fR\amissing\"\xb4\x02\n" +
+	"\amissing\x18\x01 \x03(\fR\amissing\"\xd7\x02\n" +
 	"\x06Commit\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x16\n" +
 	"\x06handle\x18\x02 \x01(\x04R\x06handle\x12'\n" +
@@ -2901,7 +2926,8 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\n" +
 	"changed_ns\x18\a \x01(\x03H\x01R\tchangedNs\x88\x01\x01\x12\"\n" +
 	"\n" +
-	"created_ns\x18\b \x01(\x03H\x02R\tcreatedNs\x88\x01\x01B\r\n" +
+	"created_ns\x18\b \x01(\x03H\x02R\tcreatedNs\x88\x01\x01\x12!\n" +
+	"\fawait_chunks\x18\t \x01(\bR\vawaitChunksB\r\n" +
 	"\v_written_nsB\r\n" +
 	"\v_changed_nsB\r\n" +
 	"\v_created_ns*\xc5\x01\n" +

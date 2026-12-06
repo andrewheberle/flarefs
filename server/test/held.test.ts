@@ -1,0 +1,286 @@
+import { env } from "cloudflare:workers";
+import { createExecutionContext, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { create as createMessage, fromBinary, toBinary } from "@bufbuild/protobuf";
+import { WireType } from "@bufbuild/protobuf/wire";
+import {
+  ChangeKind,
+  ClientMessageSchema,
+  Code,
+  Disposition,
+  ExtentSchema,
+  type Reply,
+} from "../src/gen/flarefs/v1/flarefs_pb";
+import { COMMIT_HOLD_MS, MAX_HELD_EXTENTS, decodeClientMessage, type VolumeObject } from "../src/volume/object";
+import worker from "../src/worker";
+import { connect, hello, type TestClient } from "./client";
+import { TEST_TOKEN } from "./token";
+
+const dev = (): DurableObjectStub<VolumeObject> => env.VOLUMES.get(env.VOLUMES.idFromName("dev"));
+
+/** Sets the dev Volume's hold time and extent cap, which the tests shorten. */
+function tune(holdMs: number, maxHeldExtents = MAX_HELD_EXTENTS): Promise<void> {
+  return runInDurableObject(dev(), (instance) => {
+    instance.holdMs = holdMs;
+    instance.maxHeldExtents = maxHeldExtents;
+  });
+}
+
+afterEach(() => tune(COMMIT_HOLD_MS));
+
+/** A chunk of random bytes, so each test's chunks are its own. */
+interface Chunk {
+  readonly bytes: Uint8Array<ArrayBuffer>;
+  readonly sha256: Uint8Array;
+  readonly hex: string;
+}
+
+async function newChunk(length = 100): Promise<Chunk> {
+  const bytes = new Uint8Array(length);
+  crypto.getRandomValues(bytes);
+  const sha256 = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return { bytes, sha256, hex: Array.from(sha256, (b) => b.toString(16).padStart(2, "0")).join("") };
+}
+
+/** Uploads a chunk through the Worker, as a client does. */
+async function upload(chunk: Chunk): Promise<void> {
+  const ctx = createExecutionContext();
+  const response = await worker.fetch(
+    new Request<unknown, IncomingRequestCfProperties>(`https://flarefs.test/v1/volumes/dev/chunks/${chunk.hex}`, {
+      method: "PUT",
+      body: chunk.bytes,
+      headers: { Authorization: `Bearer ${TEST_TOKEN}`, "Content-Length": String(chunk.bytes.byteLength) },
+    }),
+    env,
+    ctx,
+  );
+  await waitOnExecutionContext(ctx);
+  expect(response.ok).toBe(true);
+}
+
+async function session(machine: string): Promise<TestClient> {
+  const client = await connect();
+  await client.call(hello(machine));
+  return client;
+}
+
+/** The reply's result, which must be a `kind`. */
+function resultOf<C extends NonNullable<Reply["result"]["case"]>>(reply: Reply, kind: C): Extract<Reply["result"], { case: C }> {
+  const { result } = reply;
+  if (result.case !== kind) {
+    throw new Error(`expected ${kind}, got ${JSON.stringify(result)}`);
+  }
+  // Narrowed by the check above; TypeScript can't carry it through the generic.
+  return result as Extract<Reply["result"], { case: C }>;
+}
+
+/** Creates a file in Session `client`, open for writing. */
+async function create(client: TestClient): Promise<{ id: bigint; handle: bigint; name: string }> {
+  const name = `t-${crypto.randomUUID()}`;
+  const opened = resultOf(
+    await client.call({
+      case: "open",
+      value: {
+        path: [name],
+        disposition: Disposition.CREATE,
+        access: { read: true, write: true },
+        share: { read: true, write: true, delete: true },
+      },
+    }),
+    "open",
+  ).value;
+  return { id: opened.entry?.id ?? 0n, handle: opened.handle, name };
+}
+
+/** Sends a Commit of `chunks`, marked await_chunks unless `awaitChunks` is false. */
+function commitOf(
+  client: TestClient,
+  file: { id: bigint; handle: bigint },
+  chunks: readonly Chunk[],
+  { awaitChunks = true, baseGeneration = 0n, size = BigInt(chunks.reduce((n, c) => n + c.bytes.byteLength, 0)) } = {},
+): Promise<Reply> {
+  return client.call({
+    case: "commit",
+    value: {
+      id: file.id,
+      handle: file.handle,
+      baseGeneration,
+      size,
+      extents: chunks.map((c) => ({ sha256: c.sha256, length: c.bytes.byteLength })),
+      awaitChunks,
+    },
+  });
+}
+
+/** Whether `promise` has settled, after the replies already sent have arrived. */
+async function settled(promise: Promise<unknown>, client: TestClient): Promise<boolean> {
+  let done = false;
+  void promise.then(() => (done = true));
+  // A call's reply comes after every reply the object sent before it.
+  await client.call({ case: "readDir", value: { folder: 1n } });
+  return done;
+}
+
+describe("a Commit held for its chunks (ADR 0021)", () => {
+  it("is offered in Hello's reply", async () => {
+    const client = await connect();
+    expect(resultOf(await client.call(hello()), "hello").value.holdsCommits).toBe(true);
+    client.close();
+  });
+
+  it("waits for its chunks while the Session's other calls are answered, then lands and pushes its change", async () => {
+    const a = await session("A");
+    const b = await session("B");
+    const file = await create(a);
+    const first = await newChunk();
+    const second = await newChunk();
+
+    const committed = commitOf(a, file, [first, second]);
+    expect(await settled(committed, a)).toBe(false);
+    await upload(first);
+    expect(await settled(committed, a)).toBe(false);
+    await upload(second);
+
+    expect(resultOf(await committed, "commit").value).toMatchObject({ id: file.id, size: 200n, generation: 1n });
+    const content = resultOf(await b.call({ case: "getExtents", value: { id: file.id } }), "getExtents").value;
+    expect(content.extents.map((e) => e.length)).toEqual([100, 100]);
+    await vi.waitFor(() => {
+      expect(b.pushed.filter((c) => c.id === file.id).map((c) => c.kind)).toEqual([ChangeKind.CREATED, ChangeKind.CONTENT]);
+    });
+    a.close();
+    b.close();
+  });
+
+  it("lands, when one upload readies several, in the order they arrived, and only those waiting for it", async () => {
+    const a = await session("A");
+    const shared = await newChunk();
+    const other = await newChunk();
+    const fileFirst = await create(a);
+    const fileElsewhere = await create(a);
+    const fileSecond = await create(a);
+    const landed: string[] = [];
+    const first = commitOf(a, fileFirst, [shared]).then((r) => landed.push(`first ${String(r.result.case)}`));
+    const elsewhere = commitOf(a, fileElsewhere, [other]).then((r) => landed.push(`elsewhere ${String(r.result.case)}`));
+    const second = commitOf(a, fileSecond, [shared]).then((r) => landed.push(`second ${String(r.result.case)}`));
+    expect(await settled(first, a)).toBe(false);
+
+    await upload(shared);
+    await Promise.all([first, second]);
+    expect(landed).toEqual(["first commit", "second commit"]);
+    await upload(other);
+    await elsewhere;
+    expect(landed).toEqual(["first commit", "second commit", "elsewhere commit"]);
+    a.close();
+  });
+
+  it("lands at once when its chunks are already there", async () => {
+    const a = await session("A");
+    const file = await create(a);
+    const chunk = await newChunk();
+    await upload(chunk);
+    expect(resultOf(await commitOf(a, file, [chunk]), "commit").value.generation).toBe(1n);
+    a.close();
+  });
+
+  it("is refused at once without await_chunks, as before", async () => {
+    const a = await session("A");
+    const file = await create(a);
+    const reply = await commitOf(a, file, [await newChunk()], { awaitChunks: false });
+    expect(resultOf(reply, "error").value.code).toBe(Code.MISSING_CHUNK);
+    a.close();
+  });
+
+  it("is refused at once if it's malformed", async () => {
+    const a = await session("A");
+    const file = await create(a);
+    const reply = await commitOf(a, file, [await newChunk()], { size: 1n });
+    expect(resultOf(reply, "error").value.code).toBe(Code.INVALID_ARGUMENT);
+    a.close();
+  });
+
+  it("is checked when it lands, not before it waits", async () => {
+    const a = await session("A");
+    const file = await create(a);
+    const late = await newChunk();
+    const held = commitOf(a, file, [late]);
+    // Another Commit lands while the first is held, so its base goes stale.
+    const present = await newChunk();
+    await upload(present);
+    expect(resultOf(await commitOf(a, file, [present]), "commit").value.generation).toBe(1n);
+    await upload(late);
+    expect(resultOf(await held, "error").value.code).toBe(Code.STALE_GENERATION);
+    a.close();
+  });
+
+  it("is refused with MISSING_CHUNK if a chunk doesn't arrive in time", async () => {
+    await tune(50);
+    const a = await session("A");
+    const file = await create(a);
+    const reply = await commitOf(a, file, [await newChunk()]);
+    const error = resultOf(reply, "error").value;
+    expect(error.code).toBe(Code.MISSING_CHUNK);
+    expect(error.detail).toContain("after holding the Commit");
+    a.close();
+  });
+
+  it("is dropped when its Session's WebSocket closes, freeing its room under the cap", async () => {
+    // Room for one held extent, which A's Commit takes until it's dropped.
+    await tune(COMMIT_HOLD_MS, 1);
+    const a = await session("A");
+    const b = await session("B");
+    const chunk = await newChunk();
+    const fileA = await create(a);
+    const fileB = await create(b);
+    const droppedA = commitOf(a, fileA, [chunk]);
+    expect(await settled(droppedA, a)).toBe(false);
+    a.close();
+    // The close has reached the object once A's Handle is gone, so B can
+    // open the file sharing nothing.
+    await vi.waitFor(async () => {
+      const reopened = await b.call({
+        case: "open",
+        value: { path: [fileA.name], disposition: Disposition.OPEN, access: { read: true, write: true }, share: {} },
+      });
+      expect(reopened.result.case).toBe("open");
+    });
+    const heldB = commitOf(b, fileB, [chunk]);
+    expect(await settled(heldB, b)).toBe(false);
+    await upload(chunk);
+    expect(resultOf(await heldB, "commit").value.generation).toBe(1n);
+    const content = resultOf(await b.call({ case: "getExtents", value: { id: fileA.id } }), "getExtents").value;
+    expect(content.generation).toBe(0n);
+    b.close();
+  });
+
+  it("isn't held past the extent cap, so it's answered at once", async () => {
+    await tune(COMMIT_HOLD_MS, 2);
+    const a = await session("A");
+    const file = await create(a);
+    const other = await create(a);
+    const held = commitOf(a, file, [await newChunk(), await newChunk()]);
+    expect(await settled(held, a)).toBe(false);
+    const over = await commitOf(a, other, [await newChunk()]);
+    expect(resultOf(over, "error").value.code).toBe(Code.MISSING_CHUNK);
+    a.close();
+  });
+});
+
+describe("decodeClientMessage", () => {
+  it("drops fields this server doesn't know, which a held Commit would keep", () => {
+    const extent = createMessage(ExtentSchema, { sha256: new Uint8Array(32), length: 1 });
+    extent.$unknown = [{ no: 99, wireType: WireType.LengthDelimited, data: new Uint8Array([3, 1, 2, 3]) }];
+    const bytes = toBinary(
+      ClientMessageSchema,
+      createMessage(ClientMessageSchema, { id: 1n, call: { case: "commit", value: { size: 1n, extents: [extent] } } }),
+    );
+    const kept = fromBinary(ClientMessageSchema, bytes);
+    const decoded = decodeClientMessage(bytes);
+    if (kept.call.case !== "commit" || decoded.call.case !== "commit") {
+      throw new Error("not a Commit");
+    }
+    // Without the option, the extent keeps the field.
+    expect(kept.call.value.extents[0]?.$unknown).toHaveLength(1);
+    expect(decoded.call.value.extents[0]?.$unknown).toBeUndefined();
+    expect(decoded.call.value.extents[0]?.length).toBe(1);
+  });
+});

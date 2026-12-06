@@ -8,13 +8,22 @@ import {
   ReplySchema,
   ServerMessageSchema,
   type ClientMessage,
+  type Commit,
   type Entry as EntryMessage,
   type Hello,
   type Reply,
 } from "../gen/flarefs/v1/flarefs_pb";
 import { changesSince, lastSeq } from "./changes";
 import { storeChunk } from "./chunks";
-import { commit, getExtents, missingChunks } from "./content";
+import {
+  MAX_EXTENTS,
+  checkCommit,
+  commit,
+  getExtents,
+  missingChunks,
+  unrecordedChunks,
+  type CommitRequest,
+} from "./content";
 import { MIGRATIONS, migrate } from "./schema";
 import { closeSession, closeSessionsExcept, isValidMachine, openSession } from "./sessions";
 import { Refusal } from "./refusal";
@@ -35,6 +44,19 @@ import {
 /** The only protocol version this server speaks. */
 export const PROTOCOL_VERSION = 1;
 
+/**
+ * How long the object holds a Commit for its chunks before refusing it
+ * (ADR 0021): longer than the client's 30 s of retrying a chunk's upload.
+ */
+export const COMMIT_HOLD_MS = 60_000;
+
+/**
+ * The most extents the object holds across all its held Commits: one
+ * Commit's most. Each costs about 150 bytes while held, and the object has
+ * 128 MB. A Commit that would hold more is answered at once instead.
+ */
+export const MAX_HELD_EXTENTS = MAX_EXTENTS;
+
 /** Headers the Worker sets on the upgrade request it forwards. Clients can't set them. */
 export const PRINCIPAL_HEADER = "X-FlareFS-Principal";
 export const VOLUME_LABEL_HEADER = "X-FlareFS-Volume-Label";
@@ -50,6 +72,20 @@ interface Attachment {
   readonly session: string | null;
 }
 
+/** A Commit held until the chunks it names are recorded (ADR 0021). */
+interface HeldCommit {
+  readonly ws: WebSocket;
+  /** The call's ID, for its Reply. */
+  readonly id: bigint;
+  readonly session: string;
+  readonly request: CommitRequest;
+  /** The chunks it still waits for, as lowercase hex. */
+  readonly waiting: Set<string>;
+  readonly timer: ReturnType<typeof setTimeout>;
+  /** Settles the webSocketMessage call that holds it. */
+  readonly settle: () => void;
+}
+
 /**
  * The Durable Object holding one Volume (ADR 0001). It accepts each Session's
  * WebSocket, answers the calls on it, and pushes each change to the other
@@ -57,6 +93,24 @@ interface Attachment {
  * take its SQLite storage.
  */
 export class VolumeObject extends DurableObject<Env> {
+  /** The Commits waiting for their chunks, in the order they arrived. */
+  private readonly held = new Set<HeldCommit>();
+
+  /**
+   * The held Commits waiting for each chunk (lowercase hex), in the order
+   * they arrived, so an upload visits only those waiting for it.
+   */
+  private readonly waiters = new Map<string, HeldCommit[]>();
+
+  /** How many extents the held Commits carry between them. */
+  private heldExtents = 0;
+
+  /** How long a Commit is held: {@link COMMIT_HOLD_MS}. Tests shorten it. */
+  holdMs = COMMIT_HOLD_MS;
+
+  /** The most extents held at once: {@link MAX_HELD_EXTENTS}. Tests lower it. */
+  maxHeldExtents = MAX_HELD_EXTENTS;
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     migrate(ctx.storage, MIGRATIONS);
@@ -94,16 +148,19 @@ export class VolumeObject extends DurableObject<Env> {
 
   /**
    * Answers one call, then pushes the changes it made to the other Sessions.
-   * Every WebSocket message is one binary {@link ClientMessage}.
+   * Every WebSocket message is one binary {@link ClientMessage}. A Commit
+   * held for its chunks is answered when it lands or is refused, and until
+   * then this call stays in progress, so the object can't hibernate and lose
+   * it. The object answers the Session's other calls meanwhile.
    */
-  override webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): void {
+  override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     const since = lastSeq(this.ctx.storage.sql);
-    ws.send(
-      toBinary(
-        ServerMessageSchema,
-        create(ServerMessageSchema, { kind: { case: "reply", value: this.answer(ws, message) } }),
-      ),
-    );
+    const answer = this.answer(ws, message);
+    if (answer instanceof Promise) {
+      await answer;
+      return;
+    }
+    ws.send(toBinary(ServerMessageSchema, create(ServerMessageSchema, { kind: { case: "reply", value: answer } })));
     this.push(since, readAttachment(ws)?.session ?? null);
   }
 
@@ -116,7 +173,9 @@ export class VolumeObject extends DurableObject<Env> {
    * @returns whether this call created the chunk in R2.
    */
   async storeChunk(volume: string, hash: string, body: ArrayBuffer): Promise<boolean> {
-    return storeChunk(this.env.CHUNKS, this.ctx.storage.sql, volume, hash, body, nowNs);
+    const created = await storeChunk(this.env.CHUNKS, this.ctx.storage.sql, volume, hash, body, nowNs);
+    this.recorded(hash);
+    return created;
   }
 
   /** Ends the WebSocket's Session, if it had one. */
@@ -132,6 +191,10 @@ export class VolumeObject extends DurableObject<Env> {
   private end(ws: WebSocket): void {
     const session = readAttachment(ws)?.session;
     if (session != null) {
+      // Its held Commits never land: the reconnecting client commits again.
+      for (const held of [...this.held].filter((h) => h.session === session)) {
+        this.unhold(held);
+      }
       const { sql } = this.ctx.storage;
       const since = lastSeq(sql);
       this.ctx.storage.transactionSync(() => {
@@ -181,13 +244,130 @@ export class VolumeObject extends DurableObject<Env> {
     }
   }
 
-  private answer(ws: WebSocket, message: string | ArrayBuffer): Reply {
+  /**
+   * Holds the Commit `request` until its chunks are recorded, unless it
+   * names none the Volume lacks, or holding it would pass
+   * {@link VolumeObject.maxHeldExtents}. Either way it's first checked as
+   * far as nothing the Volume does can change.
+   *
+   * @returns a promise that settles once the Commit has been answered or
+   * dropped, or `null` if it isn't held, so it's to be answered at once.
+   * @throws {@link Refusal} if the Commit is malformed.
+   */
+  private hold(ws: WebSocket, id: bigint, request: CommitRequest): Promise<void> | null {
+    checkCommit(request);
+    const waiting = unrecordedChunks(this.ctx.storage.sql, request.extents);
+    if (waiting.size === 0 || this.heldExtents + request.extents.length > this.maxHeldExtents) {
+      return null;
+    }
+    return new Promise((settle) => {
+      const held: HeldCommit = {
+        ws,
+        id,
+        session: request.session,
+        request,
+        waiting,
+        settle,
+        timer: setTimeout(() => {
+          this.expire(held);
+        }, this.holdMs),
+      };
+      this.held.add(held);
+      this.heldExtents += request.extents.length;
+      for (const hash of waiting) {
+        const list = this.waiters.get(hash);
+        if (list === undefined) {
+          this.waiters.set(hash, [held]);
+        } else {
+          list.push(held);
+        }
+      }
+    });
+  }
+
+  /**
+   * Lands each held Commit that was waiting only for the chunk `hash`, in
+   * the order they arrived.
+   */
+  private recorded(hash: string): void {
+    const list = this.waiters.get(hash);
+    if (list === undefined) {
+      return;
+    }
+    this.waiters.delete(hash);
+    for (const held of list) {
+      held.waiting.delete(hash);
+      if (held.waiting.size === 0) {
+        this.land(held);
+      }
+    }
+  }
+
+  /**
+   * Runs a held Commit whose chunks are all recorded, exactly as an unheld
+   * one, answers it, and pushes its change to the other Sessions.
+   */
+  private land(held: HeldCommit): void {
+    this.unhold(held);
+    const { sql } = this.ctx.storage;
+    const since = lastSeq(sql);
+    let reply: Reply;
+    try {
+      const entry = this.ctx.storage.transactionSync(() => commit(sql, held.request, nowNs()));
+      reply = create(ReplySchema, { id: held.id, result: { case: "commit", value: toMessage(entry) } });
+    } catch (err) {
+      if (!(err instanceof Refusal)) {
+        // There's no code for the object's own failure. Closing the
+        // WebSocket ends the Session, and the client commits again.
+        console.error({ message: "landing a held Commit", error: err instanceof Error ? err.message : String(err) });
+        held.ws.close(1011, "the Commit failed");
+        return;
+      }
+      reply = refusal(held.id, err.code, err.message);
+    }
+    sendReply(held.ws, reply);
+    this.push(since, held.session);
+  }
+
+  /** Refuses a held Commit whose chunks haven't all arrived in time. */
+  private expire(held: HeldCommit): void {
+    this.unhold(held);
+    const [hash = ""] = held.waiting;
+    sendReply(
+      held.ws,
+      refusal(
+        held.id,
+        Code.MISSING_CHUNK,
+        `the Volume has no chunk ${hash} after holding the Commit ${String(this.holdMs / 1000)} s for it`,
+      ),
+    );
+  }
+
+  /** Stops holding `held`, and settles the call that holds it. */
+  private unhold(held: HeldCommit): void {
+    if (!this.held.delete(held)) {
+      return;
+    }
+    clearTimeout(held.timer);
+    this.heldExtents -= held.request.extents.length;
+    for (const hash of held.waiting) {
+      const list = this.waiters.get(hash)?.filter((h) => h !== held) ?? [];
+      if (list.length === 0) {
+        this.waiters.delete(hash);
+      } else {
+        this.waiters.set(hash, list);
+      }
+    }
+    held.settle();
+  }
+
+  private answer(ws: WebSocket, message: string | ArrayBuffer): Reply | Promise<void> {
     if (typeof message === "string") {
       return refusal(0n, Code.BAD_MESSAGE, "messages must be binary");
     }
     let call: ClientMessage;
     try {
-      call = fromBinary(ClientMessageSchema, new Uint8Array(message));
+      call = decodeClientMessage(new Uint8Array(message));
     } catch (err) {
       return refusal(0n, Code.BAD_MESSAGE, `undecodable message: ${String(err)}`);
     }
@@ -211,6 +391,12 @@ export class VolumeObject extends DurableObject<Env> {
     const { sql } = this.ctx.storage;
     const now = nowNs();
     try {
+      if (c.case === "commit" && c.value.awaitChunks) {
+        const held = this.hold(ws, id, commitRequest(c.value, session));
+        if (held !== null) {
+          return held;
+        }
+      }
       // Each call is one transaction, so a refusal part-way leaves nothing behind.
       return this.ctx.storage.transactionSync((): Reply => {
         switch (c.case) {
@@ -352,24 +538,7 @@ export class VolumeObject extends DurableObject<Env> {
             return create(ReplySchema, { id, result: { case: "missingChunks", value: { missing } } });
           }
           case "commit": {
-            const { writtenNs, changedNs, createdNs } = c.value;
-            const entry = commit(
-              sql,
-              {
-                session,
-                id: toId(c.value.id),
-                handle: toHandle(c.value.handle),
-                baseGeneration: toCount(c.value.baseGeneration, "base Generation"),
-                size: toCount(c.value.size, "size"),
-                // As decoded: copying them would cost memory a large file
-                // can't spare (the Volume object has 128 MB).
-                extents: c.value.extents,
-                writtenNs,
-                changedNs,
-                createdNs,
-              },
-              now,
-            );
+            const entry = commit(sql, commitRequest(c.value, session), now);
             return create(ReplySchema, { id, result: { case: "commit", value: toMessage(entry) } });
           }
           default: {
@@ -408,8 +577,51 @@ export class VolumeObject extends DurableObject<Env> {
     ws.serializeAttachment(updated);
     return create(ReplySchema, {
       id,
-      result: { case: "hello", value: { session, volumeLabel: attachment.volumeLabel } },
+      result: { case: "hello", value: { session, volumeLabel: attachment.volumeLabel, holdsCommits: true } },
     });
+  }
+}
+
+/**
+ * Decodes a {@link ClientMessage}, dropping fields this server doesn't know:
+ * it never sends a client's message on, and a held Commit keeps its extents
+ * for up to {@link COMMIT_HOLD_MS}, so unknown fields on them would cost
+ * memory {@link MAX_HELD_EXTENTS} doesn't count.
+ *
+ * @throws Error if `bytes` isn't a ClientMessage.
+ */
+export function decodeClientMessage(bytes: Uint8Array): ClientMessage {
+  return fromBinary(ClientMessageSchema, bytes, { readUnknownFields: false });
+}
+
+/**
+ * Converts a Commit from the wire into what {@link commit} takes.
+ *
+ * @throws {@link Refusal} if an ID or count is out of range.
+ */
+function commitRequest(call: Commit, session: string): CommitRequest {
+  const { writtenNs, changedNs, createdNs } = call;
+  return {
+    session,
+    id: toId(call.id),
+    handle: toHandle(call.handle),
+    baseGeneration: toCount(call.baseGeneration, "base Generation"),
+    size: toCount(call.size, "size"),
+    // As decoded: copying them would cost memory a large file can't spare
+    // (the Volume object has 128 MB).
+    extents: call.extents,
+    writtenNs,
+    changedNs,
+    createdNs,
+  };
+}
+
+/** Sends `reply` on `ws`, unless the WebSocket is closing. */
+function sendReply(ws: WebSocket, reply: Reply): void {
+  try {
+    ws.send(toBinary(ServerMessageSchema, create(ServerMessageSchema, { kind: { case: "reply", value: reply } })));
+  } catch {
+    // The WebSocket is closing; its close handler ends its Session.
   }
 }
 
