@@ -27,9 +27,16 @@ const ProtocolVersion = 1
 // Defaults for the zero values in Config.
 const (
 	DefaultReconnectTimeout = 30 * time.Second
-	DefaultPingInterval     = 15 * time.Second
-	DefaultMinBackoff       = 250 * time.Millisecond
-	DefaultMaxBackoff       = 10 * time.Second
+	// DefaultPingInterval is also each ping's timeout, so a connection that
+	// has silently died is noticed within about twice this. Cloudflare
+	// answers protocol pings without waking the Volume's Durable Object, so
+	// they cost the server nothing.
+	DefaultPingInterval = 5 * time.Second
+	// DefaultSlowReply is how long a call waits for its reply before its
+	// connection is pinged at once.
+	DefaultSlowReply  = 2 * time.Second
+	DefaultMinBackoff = 250 * time.Millisecond
+	DefaultMaxBackoff = 10 * time.Second
 	// DefaultReplyTimeout is longer than any call should take, such as a
 	// Commit the server holds for its chunks (ADR 0021, at most 60 s).
 	DefaultReplyTimeout = 2 * time.Minute
@@ -99,8 +106,12 @@ type Config struct {
 	// ReconnectTimeout is how long calls wait for a dropped connection to
 	// come back before failing with ErrDisconnected.
 	ReconnectTimeout time.Duration
-	// PingInterval is how often an idle connection is checked.
+	// PingInterval is how often a connection is pinged, and how long each
+	// ping may take before the connection is dropped.
 	PingInterval time.Duration
+	// SlowReply is how long a call waits for its reply before its
+	// connection is pinged at once, rather than at the next interval.
+	SlowReply time.Duration
 	// ReplyTimeout is how long a call waits for its reply once it's
 	// written, whatever its context says, before failing with ErrNoReply.
 	ReplyTimeout time.Duration
@@ -168,6 +179,9 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 	}
 	if cfg.ReplyTimeout <= 0 {
 		cfg.ReplyTimeout = DefaultReplyTimeout
+	}
+	if cfg.SlowReply <= 0 {
+		cfg.SlowReply = DefaultSlowReply
 	}
 	if cfg.MinBackoff <= 0 {
 		cfg.MinBackoff = DefaultMinBackoff
@@ -273,6 +287,11 @@ func CallKind(msg *flarefsv1.ClientMessage) string {
 // A refusal is returned as a *RefusalError. While the connection is down,
 // Call waits for it to come back, for up to the reconnect timeout counted
 // from the drop.
+//
+// A call that only reads (see resent) whose connection drops before
+// its reply arrives is sent again on the next connection. Any other call
+// then fails with ErrConnectionLost, since whether the server applied it is
+// unknown.
 func (s *Session) Call(ctx context.Context, msg *flarefsv1.ClientMessage) (reply *flarefsv1.Reply, err error) {
 	ctx, span := tracing.Start(ctx, spanName(msg))
 	defer endCall(span, &err)
@@ -288,6 +307,10 @@ func (s *Session) Call(ctx context.Context, msg *flarefsv1.ClientMessage) (reply
 			reply, err := s.callOn(ctx, conn, msg)
 			if errors.Is(err, errNotSent) {
 				continue // the connection had already gone: wait for the next
+			}
+			if errors.Is(err, ErrConnectionLost) && resent[CallKind(msg)] {
+				s.log.DebugContext(ctx, "sending a call again after the connection dropped", slog.String("call", CallKind(msg)))
+				continue
 			}
 			return reply, err
 		}
@@ -306,6 +329,16 @@ func (s *Session) Call(ctx context.Context, msg *flarefsv1.ClientMessage) (reply
 		}
 		timer.Stop()
 	}
+}
+
+// resent holds the kinds of call that Call sends again when their
+// connection drops before the reply: those that change nothing on the
+// server, so sending one twice does no harm.
+var resent = map[string]bool{
+	"lookup":         true,
+	"read_dir":       true,
+	"get_extents":    true,
+	"missing_chunks": true,
 }
 
 // callOn sends msg on conn and maps a refusal to a *RefusalError.
@@ -395,7 +428,7 @@ func (s *Session) connect(ctx context.Context) (*connection, Info, error) {
 	if err != nil {
 		return nil, Info{}, fmt.Errorf("connecting: %w", err)
 	}
-	conn := newConnection(t, s.cfg.OnChanges, s.markDown, s.cfg.ReplyTimeout, s.log)
+	conn := newConnection(t, s.cfg.OnChanges, s.markDown, s.cfg.ReplyTimeout, s.cfg.SlowReply, s.log)
 	hello := &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Hello{Hello: &flarefsv1.Hello{
 		ProtocolVersion: ProtocolVersion,
 		Machine:         s.cfg.Machine,
@@ -517,8 +550,10 @@ func permanent(err error) bool {
 	return errors.As(err, &r) && r.Code == flarefsv1.Code_CODE_UNSUPPORTED_PROTOCOL
 }
 
-// ping checks conn every PingInterval, and drops it if a ping fails, so a
-// dead connection is noticed even while no calls are made.
+// ping checks conn every PingInterval, and at once when a call has waited
+// SlowReply for its reply. It drops conn if a ping fails or takes longer
+// than PingInterval, so a dead connection is noticed even while no calls
+// are made.
 func (s *Session) ping(conn *connection) {
 	ticker := time.NewTicker(s.cfg.PingInterval)
 	defer ticker.Stop()
@@ -527,13 +562,14 @@ func (s *Session) ping(conn *connection) {
 		case <-conn.done:
 			return
 		case <-ticker.C:
-			ctx, cancel := context.WithTimeout(context.Background(), s.cfg.PingInterval)
-			err := conn.t.Ping(ctx)
-			cancel()
-			if err != nil {
-				conn.fail(fmt.Errorf("ping: %w", err))
-				return
-			}
+		case <-conn.slow:
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), s.cfg.PingInterval)
+		err := conn.t.Ping(ctx)
+		cancel()
+		if err != nil {
+			conn.fail(fmt.Errorf("ping: %w", err))
+			return
 		}
 	}
 }
