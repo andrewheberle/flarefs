@@ -8,6 +8,7 @@
     "generate": "buf generate && buf generate --template ../client/buf.gen.yaml",
     "lint": "tsc && eslint --flag unstable_native_nodejs_ts_config . && buf lint ../proto",
     "test": "vitest run",
+    "coverage": "vitest run --coverage",
     "build": "wrangler deploy --dry-run --outdir dist"
   },
   "dependencies": {
@@ -17,6 +18,7 @@
     "@bufbuild/buf": "1.76.0",
     "@bufbuild/protoc-gen-es": "2.17.0",
     "@cloudflare/vitest-plugin": "1.10.3",
+    "@vitest/coverage-istanbul": "5.1.2",
     "eslint": "10.16.0",
     "typescript": "6.0.3",
     "typescript-eslint": "8.74.0",

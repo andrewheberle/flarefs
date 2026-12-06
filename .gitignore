@@ -1,2 +1,5 @@
 # Build output
 *.exe
+
+# Coverage profiles (codecov.yml)
+coverage.txt

@@ -1,0 +1,12 @@
+# Codecov's settings (.github/workflows/codecov.yml uploads the reports).
+fixes:
+  # The server's report is relative to server/, and the client's names
+  # files by Go import path.
+  - "src/::server/src/"
+  - "github.com/andrewheberle/flarefs/::"
+ignore:
+  # Generated from proto/ by buf.
+  - "client/internal/gen/**"
+  - "server/src/gen/**"
+  # Throwaway harnesses, each its own module.
+  - "spikes/**"

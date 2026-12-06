@@ -2,6 +2,7 @@
 
 [![S1/S2 spike](https://github.com/andrewheberle/flarefs/actions/workflows/s1s2-spike.yml/badge.svg)](https://github.com/andrewheberle/flarefs/actions/workflows/s1s2-spike.yml)
 [![S3 spike](https://github.com/andrewheberle/flarefs/actions/workflows/s3-spike.yml/badge.svg)](https://github.com/andrewheberle/flarefs/actions/workflows/s3-spike.yml)
+[![codecov](https://codecov.io/gh/andrewheberle/flarefs/graph/badge.svg?token=GH2YQ34EFV)](https://codecov.io/gh/andrewheberle/flarefs)
 
 A multi-user, distributed file system built on Cloudflare's developer platform, aimed at knowledge workers who live in Microsoft Office. Several machines mount the same **Volume**, and a document open for editing on one machine shows as *locked for editing* on the others, as it would on a Windows file server.
 
