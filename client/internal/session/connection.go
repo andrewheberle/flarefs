@@ -57,18 +57,24 @@ func (c *connection) call(ctx context.Context, msg *flarefsv1.ClientMessage) (*f
 // its reply. Whatever is written after send returns reaches the server
 // after msg.
 //
-// Once msg is being written, the server may act on it, so ctx no longer
-// stops it. The write itself ignores ctx: coder/websocket closes the
-// connection when a write's context is cancelled, which would fail every
-// call on it. And a call that changes the Volume waits for its reply
-// whatever ctx says, so its caller learns what the server did: a file
-// system call interrupted by a signal mustn't report a create the server
-// made as failed, or the caller's retry finds the file there. Calls that
-// change nothing stop waiting when ctx is done.
+// A call whose ctx is already done isn't sent. Once msg is being written,
+// the server may act on it, so ctx no longer stops it. The write itself
+// ignores ctx: coder/websocket closes the connection when a write's
+// context is cancelled, which would fail every call on it. Hello is the
+// exception: the Session's pings, which end a write the server never
+// reads, start only after it, so its write ends with ctx, failing a
+// connection that's failing anyway. And a call that changes the Volume
+// waits for its reply whatever ctx says, so its caller learns what the
+// server did: a file system call interrupted by a signal mustn't report a
+// create the server made as failed, or the caller's retry finds the file
+// there. Calls that change nothing stop waiting when ctx is done.
 func (c *connection) send(ctx context.Context, msg *flarefsv1.ClientMessage) (func(context.Context) (*flarefsv1.Reply, error), error) {
 	b, err := proto.Marshal(msg)
 	if err != nil {
 		return nil, fmt.Errorf("encoding the call: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	id := msg.GetId()
 	ch := make(chan *flarefsv1.Reply, 1)
@@ -85,15 +91,23 @@ func (c *connection) send(ctx context.Context, msg *flarefsv1.ClientMessage) (fu
 		c.mu.Unlock()
 	}
 
-	if err := c.t.Write(context.WithoutCancel(ctx), b); err != nil {
+	kind := CallKind(msg)
+	wctx := context.WithoutCancel(ctx)
+	if kind == "hello" {
+		wctx = ctx
+	}
+	if err := c.t.Write(wctx, b); err != nil {
 		forget()
 		c.fail(fmt.Errorf("writing: %w", err))
+		if kind == "hello" && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		// A WebSocket message whose write failed never arrives whole, and
 		// the server acts only on whole messages, so the call can go on the
 		// next connection.
 		return nil, errNotSent
 	}
-	waitsOut := !canStopWaiting[CallKind(msg)]
+	waitsOut := !canStopWaiting[kind]
 	return func(ctx context.Context) (*flarefsv1.Reply, error) {
 		defer forget()
 		if waitsOut {
