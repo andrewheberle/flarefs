@@ -27,6 +27,15 @@ type fakeServer struct {
 	// written holds the path of each Lookup, in the order they were
 	// written.
 	written []string
+	// writeGate, if set, holds each write of a call other than Hello until
+	// it's closed, after a send to writing. Like coder/websocket, a write
+	// whose context is cancelled while it's held closes the connection.
+	writeGate, writing chan struct{}
+	// holdHello holds every Hello's write until its context is done, which
+	// then closes the connection, as coder/websocket does.
+	holdHello bool
+	// calls counts the calls other than Hello that were written.
+	calls int
 }
 
 func (f *fakeServer) writtenLookups() []string {
@@ -84,7 +93,7 @@ func (c *fakeConn) Read(ctx context.Context) ([]byte, error) {
 	}
 }
 
-func (c *fakeConn) Write(_ context.Context, b []byte) error {
+func (c *fakeConn) Write(ctx context.Context, b []byte) error {
 	select {
 	case <-c.closed:
 		return errors.New("closed")
@@ -93,6 +102,26 @@ func (c *fakeConn) Write(_ context.Context, b []byte) error {
 	var m flarefsv1.ClientMessage
 	if err := proto.Unmarshal(b, &m); err != nil {
 		return err
+	}
+	c.server.mu.Lock()
+	gate, writing, holdHello := c.server.writeGate, c.server.writing, c.server.holdHello
+	if m.GetHello() == nil {
+		c.server.calls++
+	}
+	c.server.mu.Unlock()
+	if holdHello && m.GetHello() != nil {
+		<-ctx.Done()
+		_ = c.Close()
+		return errors.New("the write's context was cancelled, which closes the connection")
+	}
+	if gate != nil && m.GetHello() == nil {
+		writing <- struct{}{}
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			_ = c.Close()
+			return errors.New("the write's context was cancelled, which closes the connection")
+		}
 	}
 	if l := m.GetLookup(); l != nil {
 		c.server.mu.Lock()
@@ -535,13 +564,18 @@ func TestCloseFailsWaitingCalls(t *testing.T) {
 	}
 }
 
-func TestCallRespectsContext(t *testing.T) {
+// TestCallGivesUpAfterReplyTimeout checks that a call the server never
+// answers fails after the reply timeout, whatever its context says.
+func TestCallGivesUpAfterReplyTimeout(t *testing.T) {
 	f := newFakeServer() // onCall is nil, so calls are never answered
-	s := open(t, testConfig(f))
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	cfg := testConfig(f)
+	cfg.ReplyTimeout = 20 * time.Millisecond
+	s := open(t, cfg)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	if _, err := s.Call(ctx, lookup("x")); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("err = %v", err)
+	_, err := s.Call(ctx, lookup("x"))
+	if !errors.Is(err, ErrNoReply) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want ErrNoReply wrapping context.DeadlineExceeded", err)
 	}
 }
 
@@ -558,5 +592,184 @@ func TestFailedPingReconnects(t *testing.T) {
 	case <-reconnected:
 	case <-time.After(5 * time.Second):
 		t.Fatal("a failed ping didn't lead to a reconnect")
+	}
+}
+
+// answerAll replies to every call with an empty Reply.
+func answerAll(c *fakeConn, m *flarefsv1.ClientMessage) {
+	c.reply(&flarefsv1.Reply{Id: m.GetId()})
+}
+
+// The calls the tests below cancel: one that changes nothing, and some that
+// change the Volume.
+var (
+	lookupCall = lookup("x")
+	openCall   = &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Open{Open: &flarefsv1.Open{}}}
+	unlinkCall = &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Unlink{Unlink: &flarefsv1.Unlink{}}}
+	commitCall = &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Commit{Commit: &flarefsv1.Commit{}}}
+)
+
+// TestCancelDuringWriteKeepsTheConnection cancels a call while it's being
+// written, as an interrupted file system call does. The connection stays
+// up, and the call is answered.
+func TestCancelDuringWriteKeepsTheConnection(t *testing.T) {
+	for _, msg := range []*flarefsv1.ClientMessage{lookupCall, unlinkCall} {
+		t.Run(CallKind(msg), func(t *testing.T) {
+			f := newFakeServer()
+			f.onCall = answerAll
+			s := open(t, testConfig(f))
+			conn := nextConn(t, f)
+			gate, writing := make(chan struct{}), make(chan struct{}, 1)
+			f.mu.Lock()
+			f.writeGate, f.writing = gate, writing
+			f.mu.Unlock()
+
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan error, 1)
+			go func() {
+				_, err := s.Call(ctx, msg)
+				done <- err
+			}()
+			<-writing
+			cancel()
+			select {
+			case <-conn.closed:
+				t.Fatal("cancelling the call closed the connection")
+			case <-time.After(50 * time.Millisecond):
+			}
+			f.mu.Lock()
+			f.writeGate = nil
+			f.mu.Unlock()
+			close(gate)
+			if err := <-done; err != nil {
+				t.Errorf("the cancelled call = %v, want its reply", err)
+			}
+			if _, err := s.Call(t.Context(), lookup("after")); err != nil {
+				t.Errorf("the next call = %v", err)
+			}
+			f.mu.Lock()
+			dials := f.dials
+			f.mu.Unlock()
+			if dials != 1 {
+				t.Errorf("%d connections, want 1", dials)
+			}
+		})
+	}
+}
+
+// TestCancelledCallWaitsForItsReply cancels calls once they're written. A
+// call waits for the server's answer, which the server acts on whether
+// the caller waits or not: a create the server made must not be reported
+// as failed, or the caller's retry finds the file there. And a lookup
+// that gave up would be made again by the caller's retry.
+func TestCancelledCallWaitsForItsReply(t *testing.T) {
+	for _, msg := range []*flarefsv1.ClientMessage{lookupCall, openCall, unlinkCall, commitCall} {
+		t.Run(CallKind(msg), func(t *testing.T) {
+			f := newFakeServer()
+			written, release := make(chan struct{}, 1), make(chan struct{})
+			f.onCall = func(c *fakeConn, m *flarefsv1.ClientMessage) {
+				written <- struct{}{}
+				<-release
+				answerAll(c, m)
+			}
+			s := open(t, testConfig(f))
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan error, 1)
+			go func() {
+				_, err := s.Call(ctx, msg)
+				done <- err
+			}()
+			<-written
+			cancel()
+			select {
+			case err := <-done:
+				t.Fatalf("the call returned %v before its reply", err)
+			case <-time.After(50 * time.Millisecond):
+			}
+			close(release)
+			if err := <-done; err != nil {
+				t.Errorf("err = %v, want the server's reply", err)
+			}
+		})
+	}
+}
+
+// TestCancelledCallEndsWithTheConnection checks that a call waiting for
+// its reply despite its context still ends when the connection drops.
+func TestCancelledCallEndsWithTheConnection(t *testing.T) {
+	f := newFakeServer()
+	written := make(chan struct{}, 1)
+	f.onCall = func(*fakeConn, *flarefsv1.ClientMessage) { written <- struct{}{} }
+	s := open(t, testConfig(f))
+	conn := nextConn(t, f)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.Call(ctx, unlinkCall)
+		done <- err
+	}()
+	<-written
+	cancel()
+	conn.drop()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrConnectionLost) {
+			t.Errorf("err = %v, want ErrConnectionLost", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the call didn't end when the connection dropped")
+	}
+}
+
+// TestCallCancelledBeforeSendingIsntSent checks that a call whose context
+// is already done isn't written: only a call already being written goes
+// on regardless.
+func TestCallCancelledBeforeSendingIsntSent(t *testing.T) {
+	for _, msg := range []*flarefsv1.ClientMessage{lookupCall, unlinkCall} {
+		t.Run(CallKind(msg), func(t *testing.T) {
+			f := newFakeServer()
+			f.onCall = answerAll
+			s := open(t, testConfig(f))
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			if _, err := s.Call(ctx, msg); !errors.Is(err, context.Canceled) {
+				t.Errorf("Call = %v, want context.Canceled", err)
+			}
+			if _, err := s.Send(ctx, msg); !errors.Is(err, context.Canceled) {
+				t.Errorf("Send = %v, want context.Canceled", err)
+			}
+			f.mu.Lock()
+			calls := f.calls
+			f.mu.Unlock()
+			if calls != 0 {
+				t.Errorf("%d calls written, want none", calls)
+			}
+		})
+	}
+}
+
+// TestStalledHelloEndsWithItsContext checks that Open returns once its
+// context is done, even when the server never reads the Hello: the
+// Session's pings, which end other stalled writes, start only after it.
+func TestStalledHelloEndsWithItsContext(t *testing.T) {
+	f := newFakeServer()
+	f.holdHello = true
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		s, err := Open(ctx, testConfig(f))
+		if err == nil {
+			_ = s.Close()
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("Open succeeded without a Hello")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Open didn't return after its context was done")
 	}
 }

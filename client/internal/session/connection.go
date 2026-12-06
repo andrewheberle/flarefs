@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"time"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"google.golang.org/protobuf/proto"
@@ -22,7 +23,9 @@ type connection struct {
 	// onFail is called once, as the connection fails, before any call can
 	// see that it has.
 	onFail func(*connection)
-	log    *slog.Logger
+	// replyTimeout bounds the wait for a reply once a call is written.
+	replyTimeout time.Duration
+	log          *slog.Logger
 
 	mu      sync.Mutex
 	pending map[uint64]chan *flarefsv1.Reply
@@ -31,14 +34,15 @@ type connection struct {
 	done chan struct{}
 }
 
-func newConnection(t Transport, onChanges func([]*flarefsv1.Change), onFail func(*connection), log *slog.Logger) *connection {
+func newConnection(t Transport, onChanges func([]*flarefsv1.Change), onFail func(*connection), replyTimeout time.Duration, log *slog.Logger) *connection {
 	c := &connection{
-		t:         t,
-		onChanges: onChanges,
-		onFail:    onFail,
-		log:       log,
-		pending:   make(map[uint64]chan *flarefsv1.Reply),
-		done:      make(chan struct{}),
+		t:            t,
+		onChanges:    onChanges,
+		onFail:       onFail,
+		replyTimeout: replyTimeout,
+		log:          log,
+		pending:      make(map[uint64]chan *flarefsv1.Reply),
+		done:         make(chan struct{}),
 	}
 	go c.read()
 	return c
@@ -56,10 +60,27 @@ func (c *connection) call(ctx context.Context, msg *flarefsv1.ClientMessage) (*f
 // send writes msg, whose id is set, and returns a function that waits for
 // its reply. Whatever is written after send returns reaches the server
 // after msg.
+//
+// A call whose ctx is already done isn't sent. Once msg is being written,
+// the server may act on it, so ctx no longer stops it:
+//   - The write ignores ctx. coder/websocket closes the connection when a
+//     write's context is cancelled, which would fail every call on it.
+//   - The wait for the reply ignores ctx too. It ends with the reply, the
+//     connection failing, or the reply timeout. A file system call that a
+//     signal interrupts then returns what the server did: a create the
+//     server made isn't reported as failed, which the caller's retry
+//     would find, and a lookup isn't thrown away, to be made again.
+//
+// Hello is the exception, ending with ctx: the Session's pings, which end
+// a write the server never reads, start only after it, and its connection
+// is failed if it isn't answered.
 func (c *connection) send(ctx context.Context, msg *flarefsv1.ClientMessage) (func(context.Context) (*flarefsv1.Reply, error), error) {
 	b, err := proto.Marshal(msg)
 	if err != nil {
 		return nil, fmt.Errorf("encoding the call: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	id := msg.GetId()
 	ch := make(chan *flarefsv1.Reply, 1)
@@ -76,12 +97,17 @@ func (c *connection) send(ctx context.Context, msg *flarefsv1.ClientMessage) (fu
 		c.mu.Unlock()
 	}
 
-	if err := c.t.Write(ctx, b); err != nil {
+	kind := CallKind(msg)
+	wctx := context.WithoutCancel(ctx)
+	if kind == "hello" {
+		wctx = ctx
+	}
+	if err := c.t.Write(wctx, b); err != nil {
 		forget()
-		if ctx.Err() != nil {
+		c.fail(fmt.Errorf("writing: %w", err))
+		if kind == "hello" && ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		c.fail(fmt.Errorf("writing: %w", err))
 		// A WebSocket message whose write failed never arrives whole, and
 		// the server acts only on whole messages, so the call can go on the
 		// next connection.
@@ -89,7 +115,16 @@ func (c *connection) send(ctx context.Context, msg *flarefsv1.ClientMessage) (fu
 	}
 	return func(ctx context.Context) (*flarefsv1.Reply, error) {
 		defer forget()
-		return c.await(ctx, ch)
+		if kind == "hello" {
+			return c.await(ctx, ch)
+		}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.replyTimeout)
+		defer cancel()
+		reply, err := c.await(ctx, ch)
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, fmt.Errorf("%w within %s: %w", ErrNoReply, c.replyTimeout, err)
+		}
+		return reply, err
 	}, nil
 }
 
