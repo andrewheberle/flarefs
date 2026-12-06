@@ -25,8 +25,8 @@ type Caller interface {
 // Cache implements vfs.FileSystem's reads over a Session. A folder's listing
 // is fetched whole by ReadDir on the first lookup in it, so every name in it,
 // present or not, is answered locally after that. Entries stay valid while
-// the Session is up: a push from another Session invalidates what it
-// changed, and a reconnect invalidates everything.
+// the Session is up: a push from another Session updates or invalidates
+// what it changed, and a reconnect invalidates everything.
 type Cache struct {
 	call Caller
 

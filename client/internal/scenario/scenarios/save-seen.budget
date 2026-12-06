@@ -9,4 +9,3 @@ save linux a upload 1
 save linux b changes 1
 reread linux b download 1
 reread linux b get_extents 1
-reread linux b read_dir 1

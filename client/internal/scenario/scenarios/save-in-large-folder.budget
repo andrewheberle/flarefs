@@ -7,11 +7,9 @@ save linux a open 1
 save linux a release 1
 save linux a upload 1
 save linux b changes 1
-look linux b read_dir 1
 office-save linux a commit 1
 office-save linux a open 1
 office-save linux a posix_rename 1
 office-save linux a release 1
 office-save linux a upload 1
 office-save linux b changes 5
-look-again linux b read_dir 1
