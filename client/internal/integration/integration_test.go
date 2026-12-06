@@ -203,6 +203,82 @@ func TestLostConnectionIsSeen(t *testing.T) {
 	}
 }
 
+// TestRideOutAStall holds all traffic, as a silent network drop does, and
+// checks that the mount rides it out (#144): cached answers come at once,
+// the drop is noticed within about 10 s, and a lookup that needs the
+// server waits, then is answered once the traffic flows again.
+func TestRideOutAStall(t *testing.T) {
+	a := startMount(t, "")
+	b := startMount(t, "")
+	if err := os.Mkdir(a.path("stall-cached"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cached := a.path("stall-cached/file.txt")
+	if err := writeFile(cached, []byte("cached")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadDir(a.path("stall-cached")); err != nil {
+		t.Fatal(err)
+	}
+	// A file this mount hasn't looked up, in a folder it hasn't listed.
+	if err := os.Mkdir(b.path("stall-new"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFile(b.path("stall-new/file.txt"), []byte("new")); err != nil {
+		t.Fatal(err)
+	}
+
+	env.proxy.stall(true)
+	stalled := time.Now()
+	lifted := false
+	defer func() {
+		if !lifted {
+			env.proxy.stall(false)
+		}
+	}()
+
+	start := time.Now()
+	if _, err := os.Stat(cached); err != nil {
+		t.Errorf("stat of a cached file while stalled: %v", err)
+	}
+	if entries, err := os.ReadDir(a.path("stall-cached")); err != nil || len(entries) != 1 {
+		t.Errorf("listing a cached folder while stalled: %d entries, %v", len(entries), err)
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("cached answers took %v while stalled", d)
+	}
+
+	looked := make(chan error, 1)
+	go func() {
+		_, err := os.Stat(a.path("stall-new/file.txt"))
+		looked <- err
+	}()
+	noticed := eventually(t, 20*time.Second, "the drop is logged", func() bool {
+		return strings.Contains(a.logText(), `msg="connection lost"`)
+	})
+	if d := time.Since(stalled); d > 12*time.Second {
+		t.Errorf("the drop was logged %v into the stall, want within about 10 s", d.Round(100*time.Millisecond))
+	}
+	t.Logf("the drop was logged after %s", noticed.Round(100*time.Millisecond))
+	select {
+	case err := <-looked:
+		t.Fatalf("the uncached lookup returned during the stall: %v", err)
+	default:
+	}
+
+	env.proxy.stall(false)
+	lifted = true
+	select {
+	case err := <-looked:
+		if err != nil {
+			t.Errorf("the uncached lookup, once the stall lifted: %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the uncached lookup didn't return within 30 s of the stall lifting")
+	}
+	t.Logf("the lookup returned %s after the stall began", time.Since(stalled).Round(100*time.Millisecond))
+}
+
 // TestSaveIsTraced checks that --trace-file writes a save's spans: the
 // Commit and the chunk upload, each under the file system callback that
 // made it.

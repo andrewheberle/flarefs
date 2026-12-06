@@ -25,7 +25,11 @@ type connection struct {
 	onFail func(*connection)
 	// replyTimeout bounds the wait for a reply once a call is written.
 	replyTimeout time.Duration
-	log          *slog.Logger
+	// slowReply is how long a call waits for its reply before it asks for
+	// a ping at once, on slow.
+	slowReply time.Duration
+	slow      chan struct{}
+	log       *slog.Logger
 
 	mu      sync.Mutex
 	pending map[uint64]chan *flarefsv1.Reply
@@ -34,12 +38,14 @@ type connection struct {
 	done chan struct{}
 }
 
-func newConnection(t Transport, onChanges func([]*flarefsv1.Change), onFail func(*connection), replyTimeout time.Duration, log *slog.Logger) *connection {
+func newConnection(t Transport, onChanges func([]*flarefsv1.Change), onFail func(*connection), replyTimeout, slowReply time.Duration, log *slog.Logger) *connection {
 	c := &connection{
 		t:            t,
 		onChanges:    onChanges,
 		onFail:       onFail,
 		replyTimeout: replyTimeout,
+		slowReply:    slowReply,
+		slow:         make(chan struct{}, 1),
 		log:          log,
 		pending:      make(map[uint64]chan *flarefsv1.Reply),
 		done:         make(chan struct{}),
@@ -120,12 +126,24 @@ func (c *connection) send(ctx context.Context, msg *flarefsv1.ClientMessage) (fu
 		}
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.replyTimeout)
 		defer cancel()
+		slow := time.AfterFunc(c.slowReply, c.pingSoon)
+		defer slow.Stop()
 		reply, err := c.await(ctx, ch)
 		if errors.Is(err, context.DeadlineExceeded) {
 			return nil, fmt.Errorf("%w within %s: %w", ErrNoReply, c.replyTimeout, err)
 		}
 		return reply, err
 	}, nil
+}
+
+// pingSoon asks for a ping at once, because a call has waited slowReply
+// for its reply: a connection that has silently died is then noticed within
+// the ping timeout, rather than at the next ping.
+func (c *connection) pingSoon() {
+	select {
+	case c.slow <- struct{}{}:
+	default: // a ping is asked for already
+	}
 }
 
 // await waits for the reply sent to ch.

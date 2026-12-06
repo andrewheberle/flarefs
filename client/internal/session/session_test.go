@@ -81,6 +81,10 @@ type fakeConn struct {
 	closed   chan struct{}
 	once     sync.Once
 	pingErr  atomic.Pointer[error]
+	// stallPing makes each ping wait until its context is done, as a ping
+	// on a connection that has silently died does.
+	stallPing atomic.Bool
+	pings     atomic.Int32
 }
 
 func (c *fakeConn) Read(ctx context.Context) ([]byte, error) {
@@ -154,7 +158,12 @@ func (c *fakeConn) handle(m *flarefsv1.ClientMessage) {
 	}
 }
 
-func (c *fakeConn) Ping(context.Context) error {
+func (c *fakeConn) Ping(ctx context.Context) error {
+	c.pings.Add(1)
+	if c.stallPing.Load() {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	if p := c.pingErr.Load(); p != nil {
 		return *p
 	}
@@ -509,20 +518,83 @@ func TestCallFailsAfterReconnectTimeout(t *testing.T) {
 	}
 }
 
-func TestInFlightCallFailsWhenConnectionDrops(t *testing.T) {
-	f := newFakeServer()
-	received := make(chan *fakeConn, 1)
-	f.onCall = func(c *fakeConn, _ *flarefsv1.ClientMessage) { received <- c } // never answers
-	s := open(t, testConfig(f))
+// TestCallsWhoseConnectionDrops drops the connection as each kind of call
+// reaches the server. Calls that only read are sent again on the next
+// connection; the others fail with ErrConnectionLost, since the server may
+// have applied them.
+func TestCallsWhoseConnectionDrops(t *testing.T) {
+	tests := []struct {
+		name   string
+		msg    *flarefsv1.ClientMessage
+		resent bool
+	}{
+		{"lookup", lookup("x"), true},
+		{"read_dir", &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_ReadDir{ReadDir: &flarefsv1.ReadDir{}}}, true},
+		{"get_extents", &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_GetExtents{GetExtents: &flarefsv1.GetExtents{}}}, true},
+		{"missing_chunks", &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_MissingChunks{MissingChunks: &flarefsv1.MissingChunks{}}}, true},
+		{"open", openCall, false},
+		{"set_info", &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_SetInfo{SetInfo: &flarefsv1.SetInfo{}}}, false},
+		{"release", &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Release{Release: &flarefsv1.Release{}}}, false},
+		{"set_delete", &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_SetDelete{SetDelete: &flarefsv1.SetDelete{}}}, false},
+		{"rename", &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Rename{Rename: &flarefsv1.Rename{}}}, false},
+		{"posix_rename", &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_PosixRename{PosixRename: &flarefsv1.PosixRename{}}}, false},
+		{"unlink", unlinkCall, false},
+		{"commit", commitCall, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := CallKind(tt.msg); got != tt.name {
+				t.Fatalf("CallKind = %q, want %q", got, tt.name)
+			}
+			f := newFakeServer()
+			// The first connection drops each call as it arrives; the next
+			// ones answer.
+			f.onCall = func(c *fakeConn, m *flarefsv1.ClientMessage) {
+				if c.n == 1 {
+					c.drop()
+					return
+				}
+				answerAll(c, m)
+			}
+			s := open(t, testConfig(f))
+			_, err := s.Call(t.Context(), tt.msg)
+			f.mu.Lock()
+			calls := f.calls
+			f.mu.Unlock()
+			switch {
+			case tt.resent && err != nil:
+				t.Fatalf("err = %v, want the call sent again and answered", err)
+			case tt.resent && calls != 2:
+				t.Errorf("the server got %d calls, want 2", calls)
+			case !tt.resent && !errors.Is(err, ErrConnectionLost):
+				t.Fatalf("err = %v, want ErrConnectionLost", err)
+			case !tt.resent && calls != 1:
+				t.Errorf("the server got %d calls, want 1: the call was sent again", calls)
+			}
+		})
+	}
+}
 
-	errs := make(chan error, 1)
-	go func() {
-		_, err := s.Call(context.Background(), lookup("x"))
-		errs <- err
-	}()
-	(<-received).drop()
-	if err := <-errs; !errors.Is(err, ErrConnectionLost) {
-		t.Fatalf("err = %v, want ErrConnectionLost", err)
+// TestResentCallWaitsForTheReconnect checks that a call that only reads,
+// whose connection drops, waits for the reconnect as a call made while the
+// connection is down does, and fails with ErrDisconnected once the
+// reconnect timeout has passed.
+func TestResentCallWaitsForTheReconnect(t *testing.T) {
+	f := newFakeServer()
+	f.onCall = func(c *fakeConn, _ *flarefsv1.ClientMessage) {
+		f.setDialErr(errors.New("connection refused"))
+		c.drop()
+	}
+	cfg := testConfig(f)
+	cfg.ReconnectTimeout = 50 * time.Millisecond
+	s := open(t, cfg)
+	start := time.Now()
+	_, err := s.Call(t.Context(), lookup("x"))
+	if !errors.Is(err, ErrDisconnected) {
+		t.Fatalf("err = %v, want ErrDisconnected", err)
+	}
+	if d := time.Since(start); d < 50*time.Millisecond || d > 2*time.Second {
+		t.Errorf("the call failed after %v, want about the reconnect timeout", d)
 	}
 }
 
@@ -593,6 +665,78 @@ func TestFailedPingReconnects(t *testing.T) {
 	case <-reconnected:
 	case <-time.After(5 * time.Second):
 		t.Fatal("a failed ping didn't lead to a reconnect")
+	}
+}
+
+// TestStalledPingDropsTheConnection checks that a connection whose pings
+// go unanswered, as on one that has silently died, is dropped within the
+// ping timeout, and the Session reconnects.
+func TestStalledPingDropsTheConnection(t *testing.T) {
+	f := newFakeServer()
+	reconnected := make(chan struct{}, 1)
+	cfg := testConfig(f)
+	cfg.PingInterval = 20 * time.Millisecond
+	cfg.OnReconnect = func() { reconnected <- struct{}{} }
+	open(t, cfg)
+	start := time.Now()
+	nextConn(t, f).stallPing.Store(true)
+	select {
+	case <-reconnected:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a stalled ping didn't lead to a reconnect")
+	}
+	// One interval to the next ping, one for its timeout, and slack.
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("the stall was noticed after %v", d)
+	}
+}
+
+// TestSlowReplyPingsAtOnce checks that a call still waiting for its reply
+// after SlowReply has its connection pinged at once, not at the next
+// interval: here the ping fails, and the call, a lookup, is answered on the
+// next connection.
+func TestSlowReplyPingsAtOnce(t *testing.T) {
+	f := newFakeServer()
+	f.onCall = func(c *fakeConn, m *flarefsv1.ClientMessage) {
+		if c.n > 1 {
+			answerLookups(c, m)
+		} // the first connection never answers
+	}
+	cfg := testConfig(f) // pings every hour
+	cfg.SlowReply = 20 * time.Millisecond
+	s := open(t, cfg)
+	first := nextConn(t, f)
+	pingErr := errors.New("no pong")
+	first.pingErr.Store(&pingErr)
+	reply, err := s.Call(t.Context(), lookup("x"))
+	if err != nil {
+		t.Fatalf("Call: %v", err)
+	}
+	if got := reply.GetLookup().GetEntry().GetName(); got != "x" {
+		t.Errorf("reply for %q, want x", got)
+	}
+	if n := first.pings.Load(); n != 1 {
+		t.Errorf("the first connection was pinged %d times, want 1", n)
+	}
+}
+
+// TestPromptReplyDoesntPing checks that a call answered within SlowReply
+// doesn't ping its connection.
+func TestPromptReplyDoesntPing(t *testing.T) {
+	f := newFakeServer()
+	f.onCall = answerLookups
+	cfg := testConfig(f) // pings every hour
+	cfg.SlowReply = 50 * time.Millisecond
+	s := open(t, cfg)
+	c := nextConn(t, f)
+	for range 5 {
+		if _, err := s.Call(t.Context(), lookup("x")); err != nil {
+			t.Fatalf("Call: %v", err)
+		}
+	}
+	time.Sleep(100 * time.Millisecond) // past SlowReply after the last call
+	if n := c.pings.Load(); n != 0 {
+		t.Errorf("pinged %d times, want 0", n)
 	}
 }
 
