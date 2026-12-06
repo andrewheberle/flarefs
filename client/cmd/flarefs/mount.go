@@ -115,6 +115,9 @@ type mountConfig struct {
 	fileInfoTimeout time.Duration
 	// trace is nil unless tracing is on.
 	trace *tracing.Options
+	// names lets file names appear in spans, logs and error text, not only
+	// their extensions.
+	names bool
 	// metricsAddr is where metrics are served, at metricsPath; "" serves
 	// none.
 	metricsAddr string
@@ -152,7 +155,7 @@ func (c *mountCommand) Init(cd *simplecobra.Commandeer) error {
 	}
 	flags.BoolVar(&c.flags.trace, "trace", false, "export traces over OTLP/HTTP, configured by the standard OTEL_EXPORTER_OTLP_* environment variables")
 	flags.StringVar(&c.flags.traceFile, "trace-file", "", `write traces to this file as JSON instead, or to standard output if "-"; implies --trace`)
-	flags.BoolVar(&c.flags.traceNames, "trace-names", false, "put file names in traces, not only their extensions")
+	flags.BoolVar(&c.flags.traceNames, "trace-names", false, "put file names in traces, logs and error messages, not only their extensions")
 	flags.DurationVar(&c.flags.traceMinDuration, "trace-min-duration", tracing.DefaultMinDuration, "drop traces of file system calls that took less than this and made no server call or transfer; 0 keeps them all")
 	flags.StringVar(&c.flags.metricsAddr, "metrics-addr", "", "serve Prometheus metrics at this host:port, such as 127.0.0.1:9464, without authentication; a bare :port listens on every interface")
 	flags.StringVar(&c.flags.metricsPath, "metrics-path", defaultMetricsPath, "the path --metrics-addr serves metrics at")
@@ -166,6 +169,7 @@ func (c *mountCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args 
 	if err != nil {
 		return err
 	}
+	tracing.SetNames(cfg.names)
 	var handler slog.Handler = slog.NewTextHandler(c.env.stderr, &slog.HandlerOptions{Level: cfg.logLevel})
 	if cfg.trace != nil {
 		handler = tracing.LogHandler(handler)
@@ -178,6 +182,7 @@ func (c *mountCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args 
 		slog.String("cache_dir", cfg.cacheDir),
 		slog.Int64("cache_size", cfg.cacheSize),
 		slog.Duration("reconnect_timeout", cfg.reconnectTimeout),
+		slog.Bool("names", cfg.names),
 	)
 	if cfg.trace != nil {
 		opts := *cfg.trace
@@ -197,7 +202,6 @@ func (c *mountCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args 
 		}()
 		logger.Info("tracing",
 			slog.String("file", opts.File),
-			slog.Bool("names", opts.Names),
 			slog.Duration("min_duration", opts.MinDuration),
 		)
 	}
@@ -416,6 +420,7 @@ func newMountConfig(args []string, flags mountFlags, env environment) (mountConf
 		uncName:          unc,
 		fileInfoTimeout:  flags.fileInfoTimeout,
 		trace:            trace,
+		names:            flags.traceNames,
 		metricsAddr:      flags.metricsAddr,
 		metricsPath:      flags.metricsPath,
 	}, nil
@@ -427,14 +432,10 @@ func newTraceOptions(flags mountFlags) (*tracing.Options, error) {
 		return nil, fmt.Errorf("trace minimum duration %v must not be negative", flags.traceMinDuration)
 	}
 	if !flags.trace && flags.traceFile == "" {
-		if flags.traceNames {
-			return nil, errors.New("--trace-names needs --trace or --trace-file")
-		}
 		return nil, nil
 	}
 	return &tracing.Options{
 		File:        flags.traceFile,
-		Names:       flags.traceNames,
 		MinDuration: flags.traceMinDuration,
 	}, nil
 }

@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -43,9 +44,6 @@ type Options struct {
 	File string
 	// Stdout is where File "-" writes.
 	Stdout io.Writer
-	// Names puts file names in spans. Without it, they carry only
-	// extensions, since traces leave the machine.
-	Names bool
 	// MinDuration is how long a root span that started no child span must
 	// last to be kept; zero keeps every span.
 	MinDuration time.Duration
@@ -56,11 +54,23 @@ type Options struct {
 // state is tracing's state while it's on.
 type state struct {
 	tracer trace.Tracer
-	names  bool
 }
 
 // current is nil while tracing is off.
 var current atomic.Pointer[state]
+
+// names is whether spans, logs and error text may carry file names. It's
+// set apart from tracing, since logs and errors exist without it.
+var names atomic.Bool
+
+// SetNames says whether file names may appear in spans, logs and error
+// text. Without it, which is the default, they carry only extensions,
+// since traces and logs leave the machine or outlive a person's access
+// (ADR 0024).
+func SetNames(on bool) { names.Store(on) }
+
+// Names says whether file names may appear in spans, logs and error text.
+func Names() bool { return names.Load() }
 
 // noSpan records nothing.
 var noSpan = trace.SpanFromContext(context.Background())
@@ -88,7 +98,7 @@ func start(exporter sdktrace.SpanExporter, closeFile func() error, opts Options)
 		sdktrace.WithResource(resource.NewSchemaless(attribute.String("service.name", "flarefs"))),
 		sdktrace.WithSpanProcessor(newDropProcessor(sdktrace.NewBatchSpanProcessor(exporter), opts.MinDuration)),
 	)
-	current.Store(&state{tracer: provider.Tracer(instrumentation), names: opts.Names})
+	current.Store(&state{tracer: provider.Tracer(instrumentation)})
 	return func(ctx context.Context) error {
 		current.Store(nil)
 		err := provider.Shutdown(ctx)
@@ -171,7 +181,7 @@ func Record(span trace.Span, err error) {
 }
 
 // SetName describes the file or folder a span is about: its extension,
-// and its name only if Options.Names was set. name may be a path, with /
+// and its name only if SetNames allowed names. name may be a path, with /
 // or \ between its names.
 func SetName(span trace.Span, name string) {
 	setName(span, "flarefs.name", "flarefs.ext", name)
@@ -188,9 +198,20 @@ func setName(span trace.Span, nameKey, extKey, name string) {
 		return
 	}
 	span.SetAttributes(attribute.String(extKey, ext(name)))
-	if s := current.Load(); s != nil && s.names {
+	if names.Load() {
 		span.SetAttributes(attribute.String(nameKey, name))
 	}
+}
+
+// Quote formats a file's name or path for error text: quoted, as %q
+// would, if SetNames allowed names, and otherwise only its extension, as
+// "*.docx", or "*" for a name without one. name may be a path, with / or \
+// between its names.
+func Quote(name string) string {
+	if names.Load() {
+		return strconv.Quote(name)
+	}
+	return strconv.Quote("*" + ext(name))
 }
 
 // ext returns the extension of the last name in path, in lower case, with

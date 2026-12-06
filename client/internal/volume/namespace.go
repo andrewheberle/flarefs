@@ -10,6 +10,7 @@ import (
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/meta"
+	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
 	"github.com/andrewheberle/flarefs/client/internal/work"
 )
@@ -62,7 +63,7 @@ func (f *FS) Create(ctx context.Context, parent uint64, name string, opts vfs.Cr
 	}
 	r, err := f.open(ctx, o)
 	if err != nil {
-		return vfs.Entry{}, nil, fmt.Errorf("creating %q: %w", name, err)
+		return vfs.Entry{}, nil, fmt.Errorf("creating %s: %w", tracing.Quote(name), err)
 	}
 	e := meta.EntryOf(r.GetEntry())
 	f.Created(e)
@@ -83,7 +84,7 @@ func (f *FS) Mkdir(ctx context.Context, parent uint64, name string) (vfs.Entry, 
 		Posix:       true,
 	})
 	if err != nil {
-		return vfs.Entry{}, fmt.Errorf("creating folder %q: %w", name, err)
+		return vfs.Entry{}, fmt.Errorf("creating folder %s: %w", tracing.Quote(name), err)
 	}
 	e := meta.EntryOf(r.GetEntry())
 	f.Created(e)
@@ -101,7 +102,7 @@ func (f *FS) Unlink(ctx context.Context, parent uint64, name string, folder bool
 		Folder: parent, Name: name, IsFolder: folder,
 	}}})
 	if err != nil {
-		return fmt.Errorf("removing %q: %w", name, err)
+		return fmt.Errorf("removing %s: %w", tracing.Quote(name), err)
 	}
 	f.Removed(parent, name)
 	return nil
@@ -113,7 +114,7 @@ func (f *FS) Rename(ctx context.Context, parent uint64, name string, newParent u
 		Folder: parent, Name: name, ToFolder: newParent, ToName: newName,
 	}}})
 	if err != nil {
-		return vfs.Entry{}, fmt.Errorf("renaming %q to %q: %w", name, newName, err)
+		return vfs.Entry{}, fmt.Errorf("renaming %s to %s: %w", tracing.Quote(name), tracing.Quote(newName), err)
 	}
 	r := reply.GetPosixRename()
 	if r == nil {
