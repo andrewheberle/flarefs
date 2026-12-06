@@ -11,6 +11,7 @@ import (
 	"time"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -771,5 +772,33 @@ func TestStalledHelloEndsWithItsContext(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Open didn't return after its context was done")
+	}
+}
+
+// TestRefusalErrorText checks that a refusal's text includes the server's
+// description, which often quotes a file's name, only when names are
+// allowed (#185).
+func TestRefusalErrorText(t *testing.T) {
+	tests := []struct {
+		name  string
+		err   RefusalError
+		names bool
+		want  string
+	}{
+		{"without names", RefusalError{Code: flarefsv1.Code_CODE_EXISTS, Detail: `"Q3 report.docx" already exists`}, false,
+			"refused with CODE_EXISTS"},
+		{"with names", RefusalError{Code: flarefsv1.Code_CODE_EXISTS, Detail: `"Q3 report.docx" already exists`}, true,
+			`refused with CODE_EXISTS: "Q3 report.docx" already exists`},
+		{"with names, no description", RefusalError{Code: flarefsv1.Code_CODE_NOT_FOUND}, true, "refused with CODE_NOT_FOUND"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			was := tracing.Names()
+			tracing.SetNames(tt.names)
+			t.Cleanup(func() { tracing.SetNames(was) })
+			if got := tt.err.Error(); got != tt.want {
+				t.Errorf("Error() = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }

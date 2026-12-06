@@ -41,7 +41,7 @@ Work a performance issue from measurements. Reproduce it on a client mounted wit
 - Go toolchain: the `toolchain` line pins the Go that CI and releases use (ADR 0008). Renovate updates it; change it by hand only when asked.
 - Build with `CGO_ENABLED=0`. The Windows client reaches WinFsp through go-winfsp without cgo (ADR 0005).
 - Logging: log through `log/slog`, with structured key/value attributes.
-- Tracing: give work that waits on the server, the network or the disk a span through `internal/tracing`. A file's name reaches a span only through `tracing.SetName` or `tracing.SetTarget`, which keep it to the extension unless the mount has `--trace-names`.
+- Tracing: give work that waits on the server, the network or the disk a span through `internal/tracing`. A file's name reaches a span only through `tracing.SetName` or `tracing.SetTarget`, and error text only through `tracing.Quote`, which keep it to the extension unless the mount has `--trace-names`.
 - Metrics: series are defined in `internal/metrics`, the one package that imports Prometheus. Other packages keep counts as atomics behind a `Stats` method, and take durations through a small `Observer` interface of their own. Label values come from small fixed sets: never a file name, ID, Handle or chunk hash. Dashboards query series by name and labels, so rename or relabel a series only when the task asks for it, as a breaking change (`feat(client)!:`).
 - Errors: wrap them with `fmt.Errorf("doing x: %w", err)` and return them. Log an error and carry on only at the top level, or where the parent holds a `*slog.Logger`.
 - Context: pass `context.Context` as the first parameter of anything doing I/O, and respect cancellation.

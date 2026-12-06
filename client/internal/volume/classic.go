@@ -10,6 +10,7 @@ import (
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/meta"
 	"github.com/andrewheberle/flarefs/client/internal/session"
+	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
 	"google.golang.org/protobuf/proto"
 )
@@ -50,11 +51,11 @@ func (f *FS) Resolve(ctx context.Context, path []string) (vfs.Entry, error) {
 func (f *FS) Open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Handle, error) {
 	d, ok := dispositions[req.Disposition]
 	if !ok {
-		return vfs.Entry{}, nil, fmt.Errorf("opening %q: disposition %d", strings.Join(req.Path, `\`), req.Disposition)
+		return vfs.Entry{}, nil, fmt.Errorf("opening %s: disposition %d", tracing.Quote(strings.Join(req.Path, `\`)), req.Disposition)
 	}
 	want, ok := wants[req.Want]
 	if !ok {
-		return vfs.Entry{}, nil, fmt.Errorf("opening %q: want %d", strings.Join(req.Path, `\`), req.Want)
+		return vfs.Entry{}, nil, fmt.Errorf("opening %s: want %d", tracing.Quote(strings.Join(req.Path, `\`)), req.Want)
 	}
 	o := &flarefsv1.Open{
 		Path:        req.Path,
@@ -70,13 +71,13 @@ func (f *FS) Open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Hand
 		switch {
 		case err == nil:
 			if err := check(e, req.Want); err != nil {
-				return vfs.Entry{}, nil, fmt.Errorf("opening %q: %w", strings.Join(req.Path, `\`), err)
+				return vfs.Entry{}, nil, fmt.Errorf("opening %s: %w", tracing.Quote(strings.Join(req.Path, `\`)), err)
 			}
 			return e, f.newHandle(e, 0, false, o), nil
 		case missing && req.Disposition == vfs.DispositionOpenIf:
 			// The server creates it.
 		default:
-			return vfs.Entry{}, nil, fmt.Errorf("opening %q: %w", strings.Join(req.Path, `\`), err)
+			return vfs.Entry{}, nil, fmt.Errorf("opening %s: %w", tracing.Quote(strings.Join(req.Path, `\`)), err)
 		}
 	}
 	r, err := f.open(ctx, o)
@@ -84,7 +85,7 @@ func (f *FS) Open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Hand
 		if code(err) == flarefsv1.Code_CODE_SHARING_VIOLATION && len(req.Path) > 0 {
 			f.StaleFolder(req.Path[:len(req.Path)-1])
 		}
-		return vfs.Entry{}, nil, fmt.Errorf("opening %q: %w", strings.Join(req.Path, `\`), err)
+		return vfs.Entry{}, nil, fmt.Errorf("opening %s: %w", tracing.Quote(strings.Join(req.Path, `\`)), err)
 	}
 	e := meta.EntryOf(r.GetEntry())
 	f.Created(e)
@@ -168,7 +169,7 @@ func (h *handle) Rename(ctx context.Context, to []string, replace bool) (vfs.Ent
 		Id: h.id, Handle: handle, To: to, Replace: replace,
 	}}})
 	if err != nil {
-		return vfs.Entry{}, fmt.Errorf("renaming %d to %q: %w", h.id, strings.Join(to, `\`), err)
+		return vfs.Entry{}, fmt.Errorf("renaming %d to %s: %w", h.id, tracing.Quote(strings.Join(to, `\`)), err)
 	}
 	r := reply.GetRename()
 	if r == nil {
@@ -206,12 +207,12 @@ func (h *handle) Overwrite(ctx context.Context, supersede bool, attributes uint3
 	}
 	r, err := h.fs.open(ctx, o)
 	if err != nil {
-		return vfs.Entry{}, fmt.Errorf("overwriting %q: %w", strings.Join(path, `\`), err)
+		return vfs.Entry{}, fmt.Errorf("overwriting %s: %w", tracing.Quote(strings.Join(path, `\`)), err)
 	}
 	e := meta.EntryOf(r.GetEntry())
 	if e.ID != h.id {
 		h.fs.releaseQuietly(ctx, r.GetHandle())
-		return vfs.Entry{}, fmt.Errorf("overwriting %q: another file has its name: %w", strings.Join(path, `\`), fs.ErrNotExist)
+		return vfs.Entry{}, fmt.Errorf("overwriting %s: another file has its name: %w", tracing.Quote(strings.Join(path, `\`)), fs.ErrNotExist)
 	}
 	h.fs.Updated(e)
 	h.fs.extents.Apply([]*flarefsv1.Change{{Id: e.ID, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})

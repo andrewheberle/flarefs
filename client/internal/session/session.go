@@ -59,11 +59,16 @@ var (
 
 // RefusalError is a call the server refused, with the refusal's code.
 type RefusalError struct {
-	Code   flarefsv1.Code
+	Code flarefsv1.Code
+	// Detail is the server's description, which often quotes a file's
+	// name, so Error includes it only if tracing.SetNames allowed names.
 	Detail string
 }
 
 func (e *RefusalError) Error() string {
+	if !tracing.Names() || e.Detail == "" {
+		return fmt.Sprintf("refused with %s", e.Code)
+	}
 	return fmt.Sprintf("refused with %s: %s", e.Code, e.Detail)
 }
 

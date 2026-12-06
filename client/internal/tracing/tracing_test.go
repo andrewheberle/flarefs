@@ -38,6 +38,14 @@ func traced(t *testing.T, opts Options, do func()) tracetest.SpanStubs {
 	return exp.GetSpans()
 }
 
+// withNames sets SetNames to on for the rest of the test.
+func withNames(t *testing.T, on bool) {
+	t.Helper()
+	was := Names()
+	SetNames(on)
+	t.Cleanup(func() { SetNames(was) })
+}
+
 // attr returns the value of the attribute key, and whether it's there.
 func attr(attrs []attribute.KeyValue, key attribute.Key) (attribute.Value, bool) {
 	for _, a := range attrs {
@@ -81,6 +89,32 @@ func TestOffDoesNothingAndAllocatesNothing(t *testing.T) {
 	}
 }
 
+func TestQuote(t *testing.T) {
+	tests := []struct {
+		name  string
+		in    string
+		names bool
+		want  string
+	}{
+		{name: "a name, without names", in: "Report.DOCX", want: `"*.docx"`},
+		{name: "a Windows path, without names", in: `docs\Q3\Report.docx`, want: `"*.docx"`},
+		{name: "a POSIX path, without names", in: "docs/notes.txt", want: `"*.txt"`},
+		{name: "no extension, without names", in: `docs\Makefile`, want: `"*"`},
+		{name: "a dot name, without names", in: ".profile", want: `"*"`},
+		{name: "a dot in a folder only, without names", in: `v1.2\README`, want: `"*"`},
+		{name: "a name, with names", in: "Report.DOCX", names: true, want: `"Report.DOCX"`},
+		{name: "a path with a quote, with names", in: `docs\"x".txt`, names: true, want: `"docs\\\"x\".txt"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			withNames(t, tt.names)
+			if got := Quote(tt.in); got != tt.want {
+				t.Errorf("Quote(%q) = %s, want %s", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestSpans(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -94,7 +128,8 @@ func TestSpans(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			commitErr := errors.New("server unreachable")
-			spans := traced(t, Options{Names: tt.names}, func() {
+			withNames(t, tt.names)
+			spans := traced(t, Options{}, func() {
 				ctx, root := Start(context.Background(), "Rename")
 				SetName(root, `docs\Report.DOCX`)
 				SetTarget(root, "docs/ab12.tmp")

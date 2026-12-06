@@ -14,6 +14,7 @@ import (
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/names"
+	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
 )
 
@@ -141,7 +142,7 @@ func (c *Cache) Resolve(ctx context.Context, path []string) (vfs.Entry, error) {
 	}
 	for i, name := range path {
 		if !e.Folder {
-			return vfs.Entry{}, fmt.Errorf("%w: %q is a file", vfs.ErrPathNotFound, e.Name)
+			return vfs.Entry{}, fmt.Errorf("%w: %s is a file", vfs.ErrPathNotFound, tracing.Quote(e.Name))
 		}
 		e, err = c.Lookup(ctx, e.ID, name)
 		if err != nil && i < len(path)-1 && errors.Is(err, fs.ErrNotExist) {
@@ -485,7 +486,7 @@ func (c *Cache) Reset() {
 }
 
 func notExist(name string) error {
-	return fmt.Errorf("%s: %w", name, fs.ErrNotExist)
+	return fmt.Errorf("%s: %w", tracing.Quote(name), fs.ErrNotExist)
 }
 
 func toEntry(e *flarefsv1.Entry) vfs.Entry {

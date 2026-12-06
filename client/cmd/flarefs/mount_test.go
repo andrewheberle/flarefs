@@ -367,9 +367,12 @@ func TestNewMountConfig(t *testing.T) {
 			},
 			check: func(t *testing.T, c mountConfig) {
 				t.Helper()
-				want := tracing.Options{File: "-", Names: true}
+				want := tracing.Options{File: "-"}
 				if c.trace == nil || *c.trace != want {
 					t.Errorf("trace = %+v, want %+v", c.trace, want)
+				}
+				if !c.names {
+					t.Error("names = false, want true")
 				}
 			},
 		},
@@ -410,11 +413,16 @@ func TestNewMountConfig(t *testing.T) {
 			wantErr:  "no spaces or braces",
 		},
 		{
-			name:     "trace names without tracing",
+			name:     "names without tracing",
 			args:     validArgs,
 			envToken: envToken,
 			flags:    func(f *mountFlags) { f.traceNames = true },
-			wantErr:  "--trace-names needs",
+			check: func(t *testing.T, c mountConfig) {
+				t.Helper()
+				if c.trace != nil || !c.names {
+					t.Errorf("trace = %+v, names = %v; want no tracing, with names", c.trace, c.names)
+				}
+			},
 		},
 		{
 			name:     "negative trace minimum duration",

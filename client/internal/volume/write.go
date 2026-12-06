@@ -660,14 +660,14 @@ func (f *FS) saveBeside(ctx context.Context, st work.State, naming func(name, ma
 		})
 	}
 	if err != nil {
-		return nil, fmt.Errorf("creating %q: %w", cname, err)
+		return nil, fmt.Errorf("creating %s: %w", tracing.Quote(cname), err)
 	}
 	e := meta.EntryOf(r.GetEntry())
 	f.Created(e)
 	_, err = f.commitPieces(ctx, e.ID, r.GetHandle(), e.Generation, st.Times, content, size, pieces)
 	err = errors.Join(err, f.release(ctx, r.GetHandle()))
 	if err != nil {
-		return nil, fmt.Errorf("committing %q: %w", cname, err)
+		return nil, fmt.Errorf("committing %s: %w", tracing.Quote(cname), err)
 	}
 	return where, nil
 }
