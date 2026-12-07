@@ -27,8 +27,7 @@ func TestID(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			settle = 50 * time.Millisecond
-			t.Cleanup(func() { settle = time.Second })
+			setSettle(t, 50*time.Millisecond)
 			dir := filepath.Join(t.TempDir(), "cache")
 			if tt.existing != "" {
 				if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -90,6 +89,10 @@ func TestIDWhileAnotherMountWrites(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, FileName)
 	const id = "0123456789abcdef0123456789abcdef"
+	// The other mount's write can take over a second on a busy Windows
+	// runner. read returns once the write lands, so a long settle costs
+	// nothing when it's quick.
+	setSettle(t, 10*time.Second)
 	// Another mount has made the file but not written its newline, so a
 	// different ID that looks whole isn't one yet.
 	if err := os.WriteFile(path, []byte("fedcba9876543210fedcba9876543210"), 0o600); err != nil {
@@ -185,4 +188,12 @@ func TestIDCancelledOnceWritten(t *testing.T) {
 	if err != nil || later != taken {
 		t.Errorf("a later mount's ID() = %q, %v; want the %q the other mount took", later, err, taken)
 	}
+}
+
+// setSettle sets how long read waits for the length of t.
+func setSettle(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := settle
+	settle = d
+	t.Cleanup(func() { settle = old })
 }
