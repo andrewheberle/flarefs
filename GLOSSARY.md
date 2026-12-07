@@ -48,6 +48,18 @@ _Avoid_: Conflict file, duplicate
 A new file holding changes a **Session** never committed because its client stopped, saved beside the file at the client's next start, so that the file keeps its last complete save.
 _Avoid_: Backup, autosave, Conflicted copy (nothing conflicted)
 
+**Rollback**:
+A whole **Volume** returned to an earlier moment in the last 30 days, through its object's point-in-time recovery, undoing everyone's work since.
+_Avoid_: Restore (a **Generation** or a **Backup** is restored), revert
+
+**Incarnation**:
+A value a **Volume** changes when it's rolled back, so that a client knows the IDs it has cached may now name other files.
+_Avoid_: Epoch, version
+
+**Backup**:
+A copy of a **Volume** kept outside the Cloudflare account, from which it can be restored as a new **Volume**.
+_Avoid_: Snapshot, Recovered copy
+
 **Share mode**:
 What a **Handle** allows other **Handles** on the same file to do: read, write and/or delete.
 _Avoid_: Share access, deny mode

@@ -116,6 +116,12 @@ The design review's plan is in phases. Phases 0 and 1 (decisions and spikes) are
   3. capture **Generation** history ([#181](https://github.com/andrewheberle/flarefs/issues/181));
   4. delete chunks 30 days after their last reference ([#182](https://github.com/andrewheberle/flarefs/issues/182));
   5. expire, list and restore earlier **Generations** ([#183](https://github.com/andrewheberle/flarefs/issues/183)).
+- **Rollback and Backups** ([#177](https://github.com/andrewheberle/flarefs/issues/177), ADRs 0027 and 0028), in order:
+  1. a **Volume**'s **Incarnation** in Hello, and clients reacting when it changes ([#220](https://github.com/andrewheberle/flarefs/issues/220));
+  2. the operator's **Rollback** through point-in-time recovery ([#221](https://github.com/andrewheberle/flarefs/issues/221));
+  3. an incremental export for **Backups** ([#222](https://github.com/andrewheberle/flarefs/issues/222));
+  4. `flarefs backup` to a local folder ([#223](https://github.com/andrewheberle/flarefs/issues/223)), then to S3-compatible stores ([#224](https://github.com/andrewheberle/flarefs/issues/224));
+  5. restoring a **Backup** into a new **Volume** ([#225](https://github.com/andrewheberle/flarefs/issues/225)), and pruning its destination ([#226](https://github.com/andrewheberle/flarefs/issues/226)).
 - **Encryption at rest** ([#187](https://github.com/andrewheberle/flarefs/issues/187), ADRs 0023 and 0024):
   - chunks encrypted in the Worker with a key per **Volume** ([#188](https://github.com/andrewheberle/flarefs/issues/188)), with master-key rotation ([#189](https://github.com/andrewheberle/flarefs/issues/189)) and migration of existing chunks ([#190](https://github.com/andrewheberle/flarefs/issues/190));
   - a **Device**'s caches sealed with a key the **Volume** releases at each Hello ([#191](https://github.com/andrewheberle/flarefs/issues/191), [#192](https://github.com/andrewheberle/flarefs/issues/192), [#193](https://github.com/andrewheberle/flarefs/issues/193));
@@ -124,7 +130,6 @@ The design review's plan is in phases. Phases 0 and 1 (decisions and spikes) are
 - **Web access** ([#209](https://github.com/andrewheberle/flarefs/issues/209), ADRs 0025 and 0026): a file manager in the browser, signed in through Cloudflare Access, in three slices. Sign in, browse and download ([#210](https://github.com/andrewheberle/flarefs/issues/210)) is done; next come new folder, rename, move and delete ([#211](https://github.com/andrewheberle/flarefs/issues/211)), and uploads, after encryption and the GC fences ([#212](https://github.com/andrewheberle/flarefs/issues/212)).
 - **Multi-user (Phase 3):** Cloudflare Access sign-in, per-**Volume** permissions, a **Session** grace period with catch-up through `ChangesSince`, and handling lost **Handles**. Not yet broken into issues.
 - **Being considered:**
-  - backups of a **Volume** ([#177](https://github.com/andrewheberle/flarefs/issues/177));
   - asynchronous commits ([#129](https://github.com/andrewheberle/flarefs/issues/129), [#138](https://github.com/andrewheberle/flarefs/issues/138));
   - a shared chunk cache for an office ([#152](https://github.com/andrewheberle/flarefs/issues/152));
   - letting Windows cache file data ([#172](https://github.com/andrewheberle/flarefs/issues/172));
