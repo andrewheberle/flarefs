@@ -37,6 +37,15 @@ New behaviour needs a test. A bug fix needs a test that fails without the fix.
 
 Work a performance issue from measurements. Reproduce it on a client mounted with `--trace-file` and `--metrics-addr` (`client/README.md`): the trace shows where one slow call spends its time, and the metrics show how often and how slow across many. Measure again after the change, the same way, and put the before and after in the PR, with the scenario suite's counts and times from before and after.
 
+## Weighing cost
+
+Weigh every change on its running cost, as well as its technical merit and need. The single cost model is the README's **Estimated running cost** table. It lists each billable meter, where FlareFS incurs it, and the usage against the included amount, for an office with 1 TiB of files. Count usage within an included amount as cost too: the amounts are per account and shared, and a single change can use one up.
+
+- In a design session (grilling, an ADR, a plan), make cost its own question whenever a change touches a meter: requests, alarms, duration, rows read or written, stored data, or R2 operations. Estimate the change against the README's office, and put the numbers beside each option.
+- Give every PR description a cost paragraph. It either says billable usage doesn't change, or names the meters that move, with their before and after.
+- In a PR that moves a meter, update the README's table and its assumptions too.
+- Scale writes with what changed, not with the size of a **Volume**. In a Durable Object, a row written costs a thousand times a row read, so a design that rewrites every row on a schedule is the one that blows the bill.
+
 ## Go conventions (`client/`)
 
 - Go version: `go 1.26.0` in `client/go.mod`. It is the minimum Go that builds the client, and moving it changes `GODEBUG` defaults. So it moves only when asked, after reviewing that Go version's `GODEBUG` changes.

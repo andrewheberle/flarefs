@@ -395,6 +395,8 @@ So a 25–50 person office, generating tens of uncached metadata operations per 
 
 ### 5.3 Running cost (example)
 
+> The README's **Estimated running cost** section now keeps the cost model, with every meter and the current design. This section is the original example.
+
 Example: a 25-user office, 1 TB live plus about 20% retained old versions, 2 M files, 100 GB written and 500 GB read from R2 per month (after the client cache), about 8 M metadata requests per month. Prices from Cloudflare's published rates, in USD.
 
 | Item | Calculation | ≈ $/month |
