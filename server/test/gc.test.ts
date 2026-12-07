@@ -27,7 +27,7 @@ import {
   type Mark,
   type Report,
 } from "../src/volume/gc";
-import { GC_START_MS, type VolumeObject } from "../src/volume/object";
+import { GC_RETRY_MS, GC_START_MS, type VolumeObject } from "../src/volume/object";
 import { ALL, DELETE, READ, WRITE } from "../src/volume/share";
 import { open } from "../src/volume/volume";
 import worker from "../src/worker";
@@ -121,6 +121,11 @@ class Run {
   note(extents: readonly Extent[]): void {
     this.mark?.note(extents);
   }
+
+  /** Whether the run's set has overflowed, so the next batch starts its slice again. */
+  get overflowed(): boolean {
+    return this.mark?.overflowed ?? false;
+  }
 }
 
 /** Runs a whole run at `now`. */
@@ -186,6 +191,25 @@ describe("a mark run", () => {
     expect(result.report).toMatchObject({ run: 3, referenced: 1, unreferenced: 0, written: 1 });
   });
 
+  it("stamps an unreferenced chunk with when the run found it, not when the run started", async () => {
+    const since = await runInDurableObject(fresh(), (_, state) => {
+      const { sql } = state.storage;
+      chunks(sql, 0, 1);
+      startRun(sql, NOW);
+      // A run that took a day and a half to reach its sweep, as one retrying a failed batch might.
+      const later = NOW + (3n * NS_PER_DAY) / 2n;
+      let mark: Mark | null = null;
+      for (;;) {
+        const next = runBatch(sql, mark, later);
+        if (next.batch.report !== undefined) {
+          return unreferencedSince(sql, 0);
+        }
+        mark = next.mark;
+      }
+    });
+    expect(since).toBe((NOW + (3n * NS_PER_DAY) / 2n).toString());
+  });
+
   it("counts as expired the chunks unreferenced longer than the grace period and margin, and changes no state", async () => {
     const result = await runInDurableObject(fresh(), (_, state) => {
       const { sql } = state.storage;
@@ -242,6 +266,30 @@ describe("a mark run", () => {
     // The replaced chunks were in the set from the run's start, so the next run finds them unreferenced.
     expect(result.replaced).toBeNull();
     expect(result.report).toMatchObject({ referenced: 3, unreferenced: 1 });
+  });
+
+  it("starts the slice again when Commits overflow its set during the sweep", async () => {
+    const result = await runInDurableObject(fresh(), (_, state) => {
+      const { sql } = state.storage;
+      writeExtents(sql, 10, 1, chunks(sql, 0, 2));
+      const run = new Run(sql, NOW, { ...LIMITS, sweepChunks: 1, slicePrefixes: 4 });
+      run.readAll();
+      run.step();
+      // A Commit of ten more chunks lands mid-sweep: more than the set holds.
+      const committed = chunks(sql, 2, 12);
+      writeExtents(sql, 11, 1, committed);
+      run.note(committed);
+      const overflowed = run.overflowed;
+      const restarted = run.step();
+      const report = run.finish();
+      const unreferenced = sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM chunks WHERE unreferenced_since IS NOT NULL").one().n;
+      return { overflowed, restarted, report, unreferenced };
+    });
+    expect(result.overflowed).toBe(true);
+    // The next batch reads extent pages again, rather than sweeping.
+    expect(result.restarted.pages).toBeGreaterThan(0);
+    expect(result.report).toMatchObject({ referenced: 12, unreferenced: 0 });
+    expect(result.unreferenced).toBe(0);
   });
 
   it("clears the time of a chunk a Commit references, and writes nothing for a chunk without one", async () => {
@@ -405,6 +453,40 @@ describe("garbage collection in a Volume's object", () => {
       // Each runs a batch.
     }
     expect(await running(stub)).toBe(false);
+  });
+
+  it("tries a failed batch again a minute later, starting its slice again", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const stub = fresh();
+    await runInDurableObject(stub, (instance, state) => {
+      const { sql } = state.storage;
+      writeExtents(sql, 10, 1, chunks(sql, 0, 3));
+      chunks(sql, 3, 5);
+      // A malformed page after the good one, so the second batch fails partway through the read.
+      sql.exec("INSERT INTO extent_pages (ino, generation, page, extents) VALUES (11, 1, 0, ?)", new ArrayBuffer(7));
+      instance.gcLimits = { ...LIMITS, markPages: 1 };
+    });
+    await lastRunAgo(stub, RUN_INTERVAL_NS + 1n);
+    await stub.download(1);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    const before = Date.now();
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(error).toHaveBeenCalledWith(expect.objectContaining({ message: "garbage collection batch" }));
+    expect(await alarm(stub) ?? 0).toBeGreaterThanOrEqual(before + GC_RETRY_MS);
+    expect(await running(stub)).toBe(true);
+
+    await runInDurableObject(stub, (_, state) => {
+      state.storage.sql.exec("DELETE FROM extent_pages WHERE ino = 11");
+    });
+    while (await runDurableObjectAlarm(stub)) {
+      // Each runs a batch.
+    }
+    expect(await running(stub)).toBe(false);
+    // The set the failed batch had begun is set aside: the slice reads its page again, seals and sweeps.
+    expect(log).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "garbage collection mark", referenced: 3, unreferenced: 2, batches: 3 }),
+    );
   });
 
   it("starts its slice again after the object restarts, and counts each chunk once", async () => {

@@ -104,7 +104,11 @@ export interface Report {
    */
   readonly expired: number;
   readonly expiredBytes: number;
-  /** Chunk rows the run wrote: those it found newly unreferenced or referenced again. */
+  /**
+   * Chunk rows the run wrote: those it found newly unreferenced or
+   * referenced again. A slice started again after a restart counts only
+   * the rows its last attempt wrote.
+   */
   readonly written: number;
   readonly durationMs: number;
   /** Batches of the slices that finished: a slice started again after a restart counts once. */
@@ -133,8 +137,9 @@ interface PageKey {
  * whose first 4 bytes are from `start` up to a bound. It's a hash table with
  * linear probing, which grows to twice its capacity in slots. Full, it
  * halves its range: the bound comes down to the middle, and the prefixes
- * above it go. Once sealed it no longer does, so a sweep's range holds, and
- * it grows past its capacity instead, for the few chunks Commits add then.
+ * above it go. Once sealed it no longer does, so a sweep's range holds.
+ * A prefix a Commit adds then that it has no room for marks it overflowed
+ * instead, and its {@link Mark} is set aside.
  */
 class Prefixes {
   private highs: Uint32Array;
@@ -145,6 +150,9 @@ class Prefixes {
 
   /** One past the largest first 4 bytes it may hold. */
   end = TOP;
+
+  /** Whether a prefix was added after sealing with no room left for it, so it can no longer be trusted. */
+  overflowed = false;
 
   constructor(
     private readonly start: number,
@@ -164,8 +172,11 @@ class Prefixes {
       return;
     }
     if (2 * (this.size + 1) > this.used.length) {
-      if (this.used.length < 2 * this.capacity || this.sealed) {
+      if (this.used.length < 2 * this.capacity) {
         this.rebuild(this.used.length * 2);
+      } else if (this.sealed) {
+        this.overflowed = true;
+        return;
       } else {
         this.halve();
         if (high >= this.end) {
@@ -276,6 +287,15 @@ export class Mark {
   }
 
   /**
+   * Whether a Commit added more chunks than the set holds, during the sweep.
+   * The next batch sets this aside and starts the slice again, from extent
+   * pages that by then hold the Commit's chunks.
+   */
+  get overflowed(): boolean {
+    return this.prefixes.overflowed;
+  }
+
+  /**
    * Adds the chunks a Commit has just written to the set, as the run may
    * have read the file's pages already.
    */
@@ -337,9 +357,10 @@ export class Mark {
   /**
    * Sweeps the slice's chunks after the last swept, in hash order: counts
    * them, gives each live chunk outside the set an `unreferenced_since` of
-   * the run's start if it has none, and clears it from each chunk in the
-   * set. Once past the slice's last chunk, adds its counts to the `gc` row
-   * and returns the next slice's {@link Mark}, or finishes the run.
+   * `now`, when it found the chunk, if it has none, and clears it from each
+   * chunk in the set. Once past the slice's last chunk, adds its counts to
+   * the `gc` row and returns the next slice's {@link Mark}, or finishes the
+   * run.
    */
   private sweep(sql: SqlStorage, now: bigint, limits: Limits): { batch: Batch; next: Mark | null } {
     const { end } = this.prefixes;
@@ -379,7 +400,7 @@ export class Mark {
         this.unreferenced++;
         this.unreferencedBytes += len;
         if (since === null) {
-          sql.exec("UPDATE chunks SET unreferenced_since = CAST(? AS INTEGER) WHERE hash = ?", started, hash);
+          sql.exec("UPDATE chunks SET unreferenced_since = CAST(? AS INTEGER) WHERE hash = ?", now.toString(), hash);
           this.written++;
         } else if (BigInt(since) < expiredBefore) {
           this.expired++;
@@ -465,7 +486,8 @@ export function clearUnreferenced(sql: SqlStorage, extents: readonly Extent[]): 
  * Does one bounded batch of the run in progress, and returns it with the
  * {@link Mark} for the next. `mark` is what the last batch returned, or
  * `null` if the object has none. A `mark` for another run or slice than
- * the `gc` row's is set aside, and the slice starts again.
+ * the `gc` row's, or one that has {@link Mark.overflowed}, is set aside, and
+ * the slice starts again.
  *
  * A batch reads the extents of up to `limits.markPages` pages into the set,
  * and up to `limits.markExtents` of them unless one page holds more, or
@@ -490,7 +512,7 @@ export function runBatch(
     throw new Error("no garbage collection run is in progress");
   }
   const current =
-    mark !== null && mark.run === row.run && mark.start === row.slice
+    mark !== null && mark.run === row.run && mark.start === row.slice && !mark.overflowed
       ? mark
       : new Mark(row.run, row.slice, limits.slicePrefixes);
   const { batch, next } = current.batch(sql, now, limits);
