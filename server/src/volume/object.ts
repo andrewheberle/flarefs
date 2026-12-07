@@ -37,6 +37,7 @@ import {
   wrappingMasterId,
   type KeyStatus,
 } from "./keys";
+import { MIGRATION_LIMITS, endPass, migrateBatch, needsPass, passInProgress, startPass, type MigrationLimits } from "./migrate";
 import { MIGRATIONS, migrate } from "./schema";
 import { closeSession, closeSessionsExcept, isValidMachine, openSession } from "./sessions";
 import { Refusal } from "./refusal";
@@ -158,6 +159,9 @@ export class VolumeObject extends DurableObject<Env> {
   /** How much a garbage collection batch may do: {@link LIMITS}. Tests lower them. */
   gcLimits: Limits = LIMITS;
 
+  /** How much a migration pass may do: {@link MIGRATION_LIMITS}. Tests lower them. */
+  migrationLimits: MigrationLimits = MIGRATION_LIMITS;
+
   /**
    * The garbage collection run's set of referenced chunks for its current
    * slice, which only memory holds (gc.ts). `null` between runs, and after a
@@ -168,9 +172,9 @@ export class VolumeObject extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     migrate(ctx.storage, MIGRATIONS);
-    if (nextRunAt(ctx.storage.sql) === null) {
-      // A run in progress has an alarm pending, unless the object stopped
-      // between a batch and scheduling the next.
+    if (nextRunAt(ctx.storage.sql) === null || passInProgress(ctx.storage.sql)) {
+      // A run or migration pass in progress has an alarm pending, unless
+      // the object stopped between a batch and scheduling the next.
       void ctx.blockConcurrencyWhile(async () => {
         if ((await ctx.storage.getAlarm()) === null) {
           await ctx.storage.setAlarm(Date.now() + GC_START_MS);
@@ -330,16 +334,21 @@ export class VolumeObject extends DurableObject<Env> {
   /**
    * Runs the next batch of the garbage collection run in progress (ADR
    * 0022), then schedules the batch after it, or logs what the run found
-   * once it's finished, leaving no alarm pending. It catches its own errors
-   * and tries again a minute later, rather than relying on the alarm's
-   * limited retries.
+   * once it's finished. A finished run is followed by a pass migrating
+   * chunks stored in plaintext, if the Volume has any (migrate.ts), and
+   * the last batch leaves no alarm pending. It catches its own errors
+   * and tries a failed batch of the run again a minute later, rather than
+   * relying on the alarm's limited retries.
    */
   override async alarm(): Promise<void> {
     const { sql } = this.ctx.storage;
     let batch: Batch;
     try {
       if (nextRunAt(sql) !== null) {
-        return; // No run in progress: an alarm left over from before.
+        if (passInProgress(sql)) {
+          await this.migrationBatch();
+        }
+        return; // Otherwise no run in progress: an alarm left over from before.
       }
       const result = this.ctx.storage.transactionSync(() => runBatch(sql, this.gcMark, nowNs(), this.gcLimits));
       batch = result.batch;
@@ -355,6 +364,45 @@ export class VolumeObject extends DurableObject<Env> {
       return;
     }
     console.log({ message: "garbage collection mark", volume: this.ctx.id.name ?? this.ctx.id.toString(), ...batch.report });
+    const { run } = batch.report;
+    const migrating = this.ctx.storage.transactionSync(() => {
+      if (!needsPass(sql)) {
+        return false;
+      }
+      startPass(sql, run, nowNs());
+      return true;
+    });
+    if (migrating) {
+      await this.ctx.storage.setAlarm(Date.now() + GC_BATCH_GAP_MS);
+    }
+  }
+
+  /**
+   * Runs the next batch of the migration pass in progress, then schedules
+   * the batch after it, or logs what the pass did and what's left once
+   * it's finished. A batch that fails ends the pass, which the next run's
+   * pass takes up again, rather than keep the object awake retrying.
+   */
+  private async migrationBatch(): Promise<void> {
+    const { sql } = this.ctx.storage;
+    const volume = this.ctx.id.name;
+    try {
+      if (volume === undefined) {
+        throw new Error("the object wasn't given its Volume's ID as its name");
+      }
+      const { cipher } = await this.volumeKeys();
+      const report = await migrateBatch({ bucket: this.env.CHUNKS, cipher, volume }, this.ctx.storage, nowNs, this.migrationLimits);
+      if (report === null) {
+        await this.ctx.storage.setAlarm(Date.now() + GC_BATCH_GAP_MS);
+        return;
+      }
+      console.log({ message: "chunk migration", volume, ...report });
+    } catch (err) {
+      this.ctx.storage.transactionSync(() => {
+        endPass(sql);
+      });
+      console.error({ message: "chunk migration batch", volume, error: err instanceof Error ? err.message : String(err) });
+    }
   }
 
   /**

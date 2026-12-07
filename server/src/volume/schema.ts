@@ -151,6 +151,30 @@ export const MIGRATIONS: readonly Migration[] = [
     )`);
     sql.exec("ALTER TABLE chunks ADD COLUMN encrypted INTEGER NOT NULL DEFAULT 0 CHECK (encrypted IN (0, 1))");
   },
+
+  // 10: Migrating chunks stored in plaintext (ADR 0023, migrate.ts).
+  // `migrated_ns` is nanoseconds on the object's clock: when migration
+  // sealed the chunk, while its plaintext object awaits deletion, or NULL.
+  // The one `migration` row keeps the pass in progress: the garbage
+  // collection run it follows, or NULL between passes, the last chunk it
+  // handled, and its counts so far. `done` is 1 once nothing is left to
+  // migrate or delete, after which no pass reads the chunks again.
+  (sql: SqlStorage): void => {
+    sql.exec("ALTER TABLE chunks ADD COLUMN migrated_ns INTEGER");
+    sql.exec(`CREATE TABLE migration (
+      only           INTEGER PRIMARY KEY CHECK (only = 1),
+      run            INTEGER,                    -- the run the pass follows; NULL between passes
+      started_ns     INTEGER,
+      after          BLOB,                       -- the last chunk handled; NULL before the first
+      batches        INTEGER NOT NULL DEFAULT 0,
+      migrated       INTEGER NOT NULL DEFAULT 0,
+      migrated_bytes INTEGER NOT NULL DEFAULT 0,
+      failed         INTEGER NOT NULL DEFAULT 0,
+      deleted        INTEGER NOT NULL DEFAULT 0,
+      done           INTEGER NOT NULL DEFAULT 0 CHECK (done IN (0, 1))
+    )`);
+    sql.exec("INSERT INTO migration (only) VALUES (1)");
+  },
 ];
 
 /**
