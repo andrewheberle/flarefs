@@ -403,6 +403,26 @@ describe("sealed chunks (ADR 0023)", () => {
     expect(await caches.default.match(new Request(chunkUrl(hash)))).toBeUndefined();
   });
 
+  it("doesn't serve a plaintext copy in the edge cache that doesn't hash to its name", async () => {
+    // As a chunk altered in R2 and cached before ADR 0023 would be.
+    const bytes = randomBytes(300);
+    const hash = await sha256(bytes);
+    await env.CHUNKS.put(chunkKey("dev", hash), bytes);
+    await setRow(hash, 300, ChunkState.LIVE, false);
+    await caches.default.put(
+      new Request(chunkUrl(hash)),
+      new Response(randomBytes(300), { headers: { "Cache-Control": "max-age=2592000, immutable" } }),
+    );
+
+    const response = await get(hash);
+    expect(response.status).toBe(200);
+    expect(response.headers.get(CACHE_STATUS_HEADER)).toBe("miss");
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes);
+    // The bad copy is replaced by the checked one.
+    const cached = await caches.default.match(new Request(chunkUrl(hash)));
+    expect(new Uint8Array(await (cached?.arrayBuffer() ?? Promise.resolve(new ArrayBuffer(0))))).toEqual(bytes);
+  });
+
   it("revives a condemned plaintext chunk without sealing it", async () => {
     const bytes = randomBytes(64);
     const hash = await sha256(bytes);

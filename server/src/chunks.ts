@@ -208,8 +208,8 @@ export class CorruptChunkError extends Error {
  * R2 read. What it reads from R2 goes into the cache as R2 holds it: sealed,
  * or in plaintext for a chunk not yet migrated (#190).
  *
- * A plaintext chunk from R2 is checked against its SHA-256 before it's
- * served or cached, so bytes put under its plaintext name, such as in place
+ * A plaintext chunk, from R2 or the edge cache, is checked against its
+ * SHA-256 before it's served or cached, so bytes put under its plaintext name, such as in place
  * of a sealed chunk that's gone, are refused rather than served.
  *
  * A chunk found or opened under neither name, under the isolate's key, has
@@ -275,7 +275,14 @@ async function readUnder(
   if (plaintext && cache !== undefined) {
     const hit = await cache.cache.match(cache.plainKey);
     if (hit !== undefined) {
-      return { bytes: new Uint8Array(await hit.arrayBuffer()), from: "hit" };
+      // Checked like a plaintext chunk from R2, as copies cached before ADR
+      // 0023 weren't.
+      const bytes = new Uint8Array(await hit.arrayBuffer());
+      if (await hashesTo(bytes, hash)) {
+        return { bytes, from: "hit" };
+      }
+      // Awaited, so it can't remove the checked copy put below.
+      await cache.cache.delete(cache.plainKey);
     }
   }
 
@@ -297,7 +304,7 @@ async function readUnder(
     return "missing";
   }
   const bytes = new Uint8Array(await plain.arrayBuffer());
-  if (toHex(await crypto.subtle.digest("SHA-256", bytes)) !== hash) {
+  if (!(await hashesTo(bytes, hash))) {
     return "corrupt";
   }
   cache?.waitUntil(cache.cache.put(cache.plainKey, cacheable(bytes.slice().buffer)));
@@ -317,6 +324,11 @@ function cacheable(body: ArrayBuffer): Response {
 
 function text(status: number, message: string): Response {
   return new Response(message, { status });
+}
+
+/** Reports whether `bytes` are the plaintext of the chunk `hash`. */
+async function hashesTo(bytes: Uint8Array<ArrayBuffer>, hash: string): Promise<boolean> {
+  return toHex(await crypto.subtle.digest("SHA-256", bytes)) === hash;
 }
 
 function toHex(digest: ArrayBuffer): string {
