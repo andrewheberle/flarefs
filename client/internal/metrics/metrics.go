@@ -37,6 +37,10 @@ import (
 // namespace prefixes every metric of the client's own.
 const namespace = "flarefs"
 
+// DefaultExemplarLabel is the label that carries an exemplar's trace ID,
+// unless [WithExemplarLabel] names another.
+const DefaultExemplarLabel = "trace_id"
+
 // Buckets are the upper bounds of every duration histogram, in seconds:
 // fine below 5 ms, where cached calls fall, with the 60–75 ms round trip
 // between buckets and room for a slow upload.
@@ -69,17 +73,32 @@ type Metrics struct {
 	transferRetries *prometheus.CounterVec
 	commits         *prometheus.HistogramVec
 
+	// exemplarLabel is the label exemplars carry their trace ID in.
+	exemplarLabel string
+
 	// opNames caches each operation name's lower-case form, so observing
 	// one doesn't allocate.
 	opNames sync.Map // of string to string
 }
 
+// Option configures [New].
+type Option func(*Metrics)
+
+// WithExemplarLabel names the label exemplars carry their trace ID in, in
+// place of [DefaultExemplarLabel], to match what a trace back end's
+// exemplar links look for, such as Grafana Cloud's traceID. The caller
+// checks it's a valid label name.
+func WithExemplarLabel(name string) Option {
+	return func(m *Metrics) { m.exemplarLabel = name }
+}
+
 // New returns the client's metrics, with the Go runtime's, the process's
 // and the build's.
-func New() *Metrics {
+func New(opts ...Option) *Metrics {
 	setVersion()
 	m := &Metrics{
-		reg: prometheus.NewRegistry(),
+		reg:           prometheus.NewRegistry(),
+		exemplarLabel: DefaultExemplarLabel,
 		fsOps: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Namespace: namespace, Name: "fs_operation_duration_seconds",
 			Help:    "How long the file system took to answer an operation, by the operation's name on this platform and its outcome.",
@@ -112,6 +131,9 @@ func New() *Metrics {
 			Help:    "How long Commits took, from chunking to the server's answer, by outcome.",
 			Buckets: Buckets,
 		}, []string{"outcome"}),
+	}
+	for _, opt := range opts {
+		opt(m)
 	}
 	m.reg.MustRegister(
 		collectors.NewGoCollector(),
@@ -227,7 +249,7 @@ func gaugeFunc(name, help string, f func() float64) prometheus.Collector {
 // ObserveOp records a file system operation. It implements the adapters'
 // Observer interfaces.
 func (m *Metrics) ObserveOp(ctx context.Context, op string, d time.Duration, err error) {
-	observe(ctx, m.fsOps.WithLabelValues(m.opName(op), fsOutcome(err)), d)
+	m.observe(ctx, m.fsOps.WithLabelValues(m.opName(op), fsOutcome(err)), d)
 }
 
 // ObserveCommit records a Commit. It implements volume.Observer.
@@ -239,7 +261,7 @@ func (m *Metrics) ObserveCommit(ctx context.Context, d time.Duration, err error)
 	case err != nil:
 		outcome = outcomeError
 	}
-	observe(ctx, m.commits.WithLabelValues(outcome), d)
+	m.observe(ctx, m.commits.WithLabelValues(outcome), d)
 }
 
 // RetryHook returns a function that counts a chunk request tried again,
@@ -281,10 +303,10 @@ func fsOutcome(err error) string {
 
 // observe records d, with the trace it was part of as an exemplar if
 // tracing is on.
-func observe(ctx context.Context, o prometheus.Observer, d time.Duration) {
+func (m *Metrics) observe(ctx context.Context, o prometheus.Observer, d time.Duration) {
 	if sc := trace.SpanContextFromContext(ctx); sc.IsSampled() {
 		if eo, ok := o.(prometheus.ExemplarObserver); ok {
-			eo.ObserveWithExemplar(d.Seconds(), prometheus.Labels{"trace_id": sc.TraceID().String()})
+			eo.ObserveWithExemplar(d.Seconds(), prometheus.Labels{m.exemplarLabel: sc.TraceID().String()})
 			return
 		}
 	}

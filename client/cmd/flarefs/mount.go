@@ -70,6 +70,10 @@ var volumeID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 // a dot.
 var uncName = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]{0,79}$`)
 
+// exemplarLabel is a Prometheus label name that isn't reserved, as
+// --metrics-exemplar-label takes. Names starting with __ are Prometheus's.
+var exemplarLabel = regexp.MustCompile(`^(?:[A-Za-z]|_[A-Za-z0-9])[A-Za-z0-9_]{0,62}$`)
+
 // errNotImplemented is returned where the client can't mount a Volume yet.
 var errNotImplemented = errors.New("mounting isn't implemented on this platform yet")
 
@@ -96,6 +100,7 @@ type mountFlags struct {
 	traceMinDuration time.Duration
 	metricsAddr      string
 	metricsPath      string
+	exemplarLabel    string
 }
 
 // mountConfig is a validated mount request.
@@ -122,6 +127,8 @@ type mountConfig struct {
 	// none.
 	metricsAddr string
 	metricsPath string
+	// exemplarLabel is the label exemplars carry their trace ID in.
+	exemplarLabel string
 }
 
 func newMountCommand(env environment) *mountCommand {
@@ -159,6 +166,7 @@ func (c *mountCommand) Init(cd *simplecobra.Commandeer) error {
 	flags.DurationVar(&c.flags.traceMinDuration, "trace-min-duration", tracing.DefaultMinDuration, "drop traces of file system calls that took less than this and made no server call or transfer; 0 keeps them all")
 	flags.StringVar(&c.flags.metricsAddr, "metrics-addr", "", "serve Prometheus metrics at this host:port, such as 127.0.0.1:9464, without authentication; a bare :port listens on every interface")
 	flags.StringVar(&c.flags.metricsPath, "metrics-path", defaultMetricsPath, "the path --metrics-addr serves metrics at")
+	flags.StringVar(&c.flags.exemplarLabel, "metrics-exemplar-label", metrics.DefaultExemplarLabel, "the label exemplars carry their trace ID in, such as traceID for Grafana Cloud's Prometheus data source")
 	return nil
 }
 
@@ -205,7 +213,7 @@ func (c *mountCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args 
 			slog.Duration("min_duration", opts.MinDuration),
 		)
 	}
-	m := metrics.New()
+	m := metrics.New(metrics.WithExemplarLabel(cfg.exemplarLabel))
 	m.Mount(cfg.volume)
 	if cfg.metricsAddr != "" {
 		stop, err := serveMetrics(cfg, m, logger)
@@ -408,6 +416,9 @@ func newMountConfig(args []string, flags mountFlags, env environment) (mountConf
 	if !strings.HasPrefix(flags.metricsPath, "/") || strings.ContainsAny(flags.metricsPath, " {}") {
 		return mountConfig{}, fmt.Errorf("metrics path %q must start with / and have no spaces or braces", flags.metricsPath)
 	}
+	if !exemplarLabel.MatchString(flags.exemplarLabel) {
+		return mountConfig{}, fmt.Errorf("exemplar label %q must be a Prometheus label name: up to 64 letters, digits or underscores, not starting with a digit or __", flags.exemplarLabel)
+	}
 	return mountConfig{
 		server:           server,
 		volume:           args[1],
@@ -423,6 +434,7 @@ func newMountConfig(args []string, flags mountFlags, env environment) (mountConf
 		names:            flags.traceNames,
 		metricsAddr:      flags.metricsAddr,
 		metricsPath:      flags.metricsPath,
+		exemplarLabel:    flags.exemplarLabel,
 	}, nil
 }
 

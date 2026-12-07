@@ -61,7 +61,7 @@ func (c calls) record(ctx context.Context, msg *flarefsv1.ClientMessage, start t
 	case err != nil:
 		outcome = outcomeError
 	}
-	observe(ctx, c.m.calls.WithLabelValues(kind, outcome), time.Since(start))
+	c.m.observe(ctx, c.m.calls.WithLabelValues(kind, outcome), time.Since(start))
 }
 
 // Transferer downloads and uploads chunks.
@@ -74,6 +74,7 @@ type Transferer interface {
 // each that succeeded, recorded.
 func (m *Metrics) Transfers(next Transferer) Transferer {
 	return transfers{
+		m:         m,
 		next:      next,
 		downTime:  m.transfers.WithLabelValues(download),
 		upTime:    m.transfers.WithLabelValues(upload),
@@ -83,6 +84,7 @@ func (m *Metrics) Transfers(next Transferer) Transferer {
 }
 
 type transfers struct {
+	m                  *Metrics
 	next               Transferer
 	downTime, upTime   prometheus.Observer
 	downBytes, upBytes prometheus.Counter
@@ -91,7 +93,7 @@ type transfers struct {
 func (t transfers) Fetch(ctx context.Context, hash [32]byte) ([]byte, error) {
 	start := time.Now()
 	b, err := t.next.Fetch(ctx, hash)
-	observe(ctx, t.downTime, time.Since(start))
+	t.m.observe(ctx, t.downTime, time.Since(start))
 	if err == nil {
 		t.downBytes.Add(float64(len(b)))
 	}
@@ -101,7 +103,7 @@ func (t transfers) Fetch(ctx context.Context, hash [32]byte) ([]byte, error) {
 func (t transfers) Upload(ctx context.Context, hash [32]byte, chunk []byte) error {
 	start := time.Now()
 	err := t.next.Upload(ctx, hash, chunk)
-	observe(ctx, t.upTime, time.Since(start))
+	t.m.observe(ctx, t.upTime, time.Since(start))
 	if err == nil {
 		t.upBytes.Add(float64(len(chunk)))
 	}
