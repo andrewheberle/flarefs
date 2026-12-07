@@ -13,6 +13,12 @@
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["VolumeObject"] }],
   // Your bucket, created near the Volumes' users (README.md).
   "r2_buckets": [{ "binding": "CHUNKS", "bucket_name": "flarefs-chunks" }],
+  // The master key that wraps each Volume's key (ADR 0023): your Secrets
+  // Store's ID, and the secret's name (README.md). Keep a copy of the key
+  // outside Cloudflare: losing it loses every Volume's content.
+  "secrets_store_secrets": [
+    { "binding": "FLAREFS_MASTER_KEY", "store_id": "your store's ID", "secret_name": "flarefs-master-key-1" }
+  ],
   // Custom domains, the Worker's only addresses: *.workers.dev and preview
   // URLs are turned off. The second is for the web app, and is optional: it
   // needs an Access application covering it, and FLAREFS_WEB below.

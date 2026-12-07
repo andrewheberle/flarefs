@@ -1,5 +1,5 @@
 import { ACCESS_JWT_HEADER, authenticate, authenticateAccess, type Principal } from "./auth";
-import { serveChunk } from "./chunks";
+import { readChunk, serveChunk } from "./chunks";
 import {
   ConfigError,
   allowedOnWeb,
@@ -10,6 +10,7 @@ import {
   type WebConfig,
 } from "./config";
 import { serveDownload } from "./download";
+import { keyring, type Keyring } from "./keyring";
 
 import { PRINCIPAL_HEADER, VOLUME_LABEL_HEADER, type VolumeObject } from "./volume/object";
 
@@ -87,6 +88,7 @@ async function serveNative(request: Request, env: Env, ctx: ExecutionContext, co
         {
           bucket: env.CHUNKS,
           cache: caches.default,
+          keys: volumeKeys(env, volume),
           store: (hash, body) => volumeObject(env, volume).storeChunk(volume.id, hash, body),
           waitUntil: (promise) => {
             ctx.waitUntil(promise);
@@ -156,7 +158,11 @@ async function serveWeb(request: Request, env: Env, config: Config, web: WebConf
     case "file":
       return serveDownload(
         request,
-        { bucket: env.CHUNKS, lookup: (id) => volumeObject(env, volume).download(id) },
+        {
+          read: async (hash) =>
+            (await readChunk({ bucket: env.CHUNKS, keys: volumeKeys(env, volume) }, volume.id, hash))?.bytes ?? null,
+          lookup: (id) => volumeObject(env, volume).download(id),
+        },
         volume.id,
         route.file,
       );
@@ -226,6 +232,11 @@ function volumeObject(env: Env, volume: VolumeConfig): DurableObjectStub<VolumeO
   return volume.locationHint === undefined
     ? env.VOLUMES.get(id)
     : env.VOLUMES.get(id, { locationHint: volume.locationHint });
+}
+
+/** `volume`'s keys, which the isolate gets from the Volume's object once (ADR 0023). */
+function volumeKeys(env: Env, volume: VolumeConfig): Keyring {
+  return keyring(volume.id, () => volumeObject(env, volume).chunkKey());
 }
 
 /** Reads the Worker's settings, logging and returning `null` if they're invalid. */

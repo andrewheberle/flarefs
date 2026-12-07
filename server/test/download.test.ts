@@ -2,8 +2,8 @@ import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import { disposition, parseRange } from "../src/download";
 import { Disposition, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
-import { chunkKey } from "../src/volume/chunks";
 import { connect, hello, type TestClient } from "./client";
+import { sealedKeyOf } from "./sealed";
 import { TEST_TOKEN } from "./token";
 import { WEB_ORIGIN, jwt, send, standInForAccess, web, type Access } from "./web";
 
@@ -275,7 +275,7 @@ describe("the download route", () => {
 
   it("cuts a download short when a chunk is missing", async () => {
     const file = await write(client, `broken-${crypto.randomUUID()}.bin`, [10, 10]);
-    await env.CHUNKS.delete(chunkKey("dev", file.hashes[1] ?? ""));
+    await env.CHUNKS.delete(await sealedKeyOf(file.hashes[1] ?? ""));
     const response = await web(fileUrl(file.id), token);
     expect(response.status).toBe(200);
     await expect(response.arrayBuffer()).rejects.toThrow();

@@ -9,6 +9,12 @@ export const E2E_TOKEN = "e2e-token-0123456789abcdef0123456789";
 /** The Worker's web settings, with the stand-in for Access (e2e/access.ts) as the team. */
 const WEB = { hostname: "localhost", teamDomain: "http://127.0.0.1:8790", audience: "flarefs-e2e" };
 
+/**
+ * The master key that wraps each Volume's key (ADR 0023): 32 bytes in
+ * base64. Not a secret: it's for this run's empty Volumes only.
+ */
+const E2E_MASTER_KEY = "ZTJlLW1hc3Rlci1rZXktMDEyMzQ1Njc4OWFiY2RlZjA=";
+
 /** One Volume on the web for everyone, and one off it. */
 const VOLUMES = [
   { id: "dev", label: "FlareFS dev", web: ["*"] },
@@ -40,6 +46,10 @@ export default defineConfig({
       // Serves dist/, so `npm run e2e` builds first.
       command: [
         "rm -rf ../web/.e2e-state &&",
+        // The master key, in the Secrets Store wrangler dev emulates, under
+        // the names wrangler.jsonc binds.
+        "node_modules/.bin/wrangler secrets-store secret create flarefs-dev --name flarefs-master-key",
+        `--value ${arg(E2E_MASTER_KEY)} --scopes workers --persist-to ../web/.e2e-state &&`,
         "node_modules/.bin/wrangler dev",
         `--port ${String(PORT)} --ip 127.0.0.1`,
         "--persist-to ../web/.e2e-state",
