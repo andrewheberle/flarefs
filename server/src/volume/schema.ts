@@ -109,6 +109,32 @@ export const MIGRATIONS: readonly Migration[] = [
     sql.exec("ALTER TABLE chunks ADD COLUMN state INTEGER NOT NULL DEFAULT 0 CHECK (state IN (0, 1, 2))");
     sql.exec("ALTER TABLE chunks ADD COLUMN unreferenced_since INTEGER");
   },
+
+  // 8: Garbage collection's mark (ADR 0022). The one `gc` row keeps the run
+  // in progress, where its current slice of the hash space starts, what its
+  // finished slices counted, and when the last run finished (gc.ts). Now
+  // counts as a finished run, so a Volume is first collected a day after
+  // this step.
+  (sql: SqlStorage): void => {
+    sql.exec(`CREATE TABLE gc (
+      only               INTEGER PRIMARY KEY CHECK (only = 1),
+      run                INTEGER NOT NULL,           -- the current or last run's number
+      finished_ns        INTEGER NOT NULL,           -- when the last run finished
+      started_ns         INTEGER,                    -- the current run's start; NULL between runs
+      slice              INTEGER NOT NULL DEFAULT 0, -- the first 4 bytes of the current slice's lowest hash
+      slices             INTEGER NOT NULL DEFAULT 0, -- the rest count the finished slices
+      batches            INTEGER NOT NULL DEFAULT 0,
+      referenced         INTEGER NOT NULL DEFAULT 0,
+      referenced_bytes   INTEGER NOT NULL DEFAULT 0,
+      unreferenced       INTEGER NOT NULL DEFAULT 0,
+      unreferenced_bytes INTEGER NOT NULL DEFAULT 0,
+      expired            INTEGER NOT NULL DEFAULT 0,
+      expired_bytes      INTEGER NOT NULL DEFAULT 0,
+      written            INTEGER NOT NULL DEFAULT 0
+    )`);
+    const now = (BigInt(Date.now()) * 1_000_000n).toString();
+    sql.exec("INSERT INTO gc (only, run, finished_ns) VALUES (1, 0, CAST(? AS INTEGER))", now);
+  },
 ];
 
 /**

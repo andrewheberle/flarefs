@@ -65,6 +65,47 @@ The terms in bold are defined in [GLOSSARY.md](GLOSSARY.md).
   Databases and disk images used from one machine at a time work, though not fast.
 - **Windows packaging:** the client is a zip, WinFsp is installed separately ([#202](https://github.com/andrewheberle/flarefs/issues/202)), and `flarefs.exe` isn't Authenticode-signed yet ([#203](https://github.com/andrewheberle/flarefs/issues/203)).
 
+## Estimated running cost
+
+This is a model of what FlareFS costs to run on Cloudflare's Workers Paid plan, for one office with 1 TiB of files. It lists every meter FlareFS uses, including those inside the included amounts. Included amounts are per account and shared with anything else on it, and a change can use one up quickly: an early design of garbage collection's mark would have added about 150M rows written a month, three times the included 50M. A change that moves one of these meters updates this table in the same PR (see `AGENTS.md`).
+
+Nothing is deleted from R2 yet, so storage grows with everything written. The table gives two columns: **today**, after a year of use, and **once ADR 0022 is complete**, when chunks are deleted 30 days after their last reference and history is kept on its schedule.
+
+**Assumptions:**
+
+- One **Volume** of 1 TiB (about 1,100 GB) of files, used by 25 people.
+- About 2M files, about 550 KB each on average. Most fit in one extent page, so there are about 2M pages.
+- About 5M distinct chunks: 1 TiB at a 256 KiB average is 4.2M, plus a partly filled chunk at the end of each file.
+- 8M metadata calls a month, each about 7.5 rows read and 0.8 written, as spike S2 measured (design review §5.3).
+- 100 GB of new chunks uploaded a month after deduplication, which is 0.38M uploads. About as much content is replaced, so 0.38M chunks a month lose their last reference.
+- 500 GB read from R2 a month after the client's and the edge's caches, which is 1.9M downloads.
+- Once ADR 0022 is complete, R2 holds the live 1,100 GB, about 100 GB of replaced content within its 30 days, and about 20% more for history ([#181](https://github.com/andrewheberle/flarefs/issues/181)), which is 1,420 GB.
+- The **Volume**'s object is awake around the clock, the worst case. It hibernates when its WebSockets are idle.
+- Garbage collection runs daily. Each run reads every extent page once per slice of about 0.75M referenced chunks, which is 7 slices for 5M chunks.
+- Workers CPU at about 2 ms per chunk request. This is a guess, not measured.
+
+Prices are Cloudflare's published rates in USD, as of December 2026: [Workers](https://developers.cloudflare.com/workers/platform/pricing/), [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/) and [R2](https://developers.cloudflare.com/r2/pricing/).
+
+| Meter | Where FlareFS incurs it | Included a month | Today | Once ADR 0022 is complete |
+|---|---|---|---|---|
+| Workers Paid plan | The account | — | $5.00 | $5.00 |
+| Worker requests | Chunk uploads (0.38M) and downloads from R2 (1.9M), WebSocket upgrades, web API calls. Downloads the edge cache serves are requests too, and aren't counted here. | 10M, then $0.30/M | 2.3M (23%), $0 | 2.3M (23%), $0 |
+| Worker CPU time | Mostly hashing uploaded chunks | 30M ms, then $0.02/M ms | ~4.6M ms (15%), $0 | ~4.6M ms (15%), $0 |
+| Static assets | The web app's files | Unlimited | $0 | $0 |
+| DO requests | Incoming WebSocket messages at 20:1 (8M is 0.4M), a chunk upload's call to the object (0.38M), garbage collection's alarms (~50k) | 1M, then $0.15/M | 0.83M (83%), $0 | 0.83M (83%), $0 |
+| DO duration | The object awake, billed at 128 MB | 400k GB-s, then $12.50/M GB-s | 329k GB-s (82%), $0 | 329k GB-s (82%), $0 |
+| DO rows read | Metadata calls (60M), garbage collection's reads of extent pages (14M a run) and chunks (9.6M today, 6.4M after), uploads (0.8M) | 25B, then $0.001/M | 0.77B (3%), $0 | 0.67B (3%), $0 |
+| DO rows written | Metadata calls (6.4M), chunk rows (0.38M), garbage collection's changed chunks and alarms (0.43M), and once complete, condemning and deleting chunks (1.1M) and history (not yet estimated) | 50M, then $1.00/M | 7.2M (14%), $0 | 8.4M (17%), $0 |
+| DO stored data | The namespace, extent pages and chunk rows | 5 GB-month, then $0.20/GB-month | ~1.3 GB (26%), $0 | ~1.1 GB (22%), $0 |
+| R2 storage | Chunks | 10 GB-month, then $0.015/GB-month | 2,300 GB, $34.35 | 1,420 GB, $21.15 |
+| R2 Class A | Chunk uploads (PutObject), and once complete, listing the chunk prefix for objects without a row | 1M, then $4.50/M | 0.38M (38%), $0 | 0.39M (39%), $0 |
+| R2 Class B | Chunk downloads not served from the edge cache (GetObject), and an upload of a chunk R2 already has (HeadObject) | 10M, then $0.36/M | 1.9M (19%), $0 | 1.9M (19%), $0 |
+| R2 egress and deletes | Downloads, and deleting chunks | Free | $0 | $0 |
+| Cloudflare Access | Signing in to the web app | Free up to 50 users | $0 | $0 |
+| **Total** | | | **≈ $39, rising $1.50 a month** | **≈ $26** |
+
+The meters closest to their included amounts are DO requests and DO duration. A second **Volume** awake around the clock doubles the duration, to about 658k GB-s, and costs about $3.20 a month more. Chunks dominate the cost, and deleting them is what keeps it from growing. The design review's §5.3 has the original example, which this table supersedes.
+
 ## Roadmap
 
 The design review's plan is in phases. Phases 0 and 1 (decisions and spikes) are done, and so are the three milestones of Phase 2, the single-user prototype. What comes next is below. The issues marked ready are specified and can be built in order; the rest are still being decided.
