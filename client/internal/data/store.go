@@ -291,6 +291,7 @@ func (s *Store) ReadAt(ctx context.Context, e Extent, p []byte, off int64) (int,
 	name := k.name(e.Hash)
 	// A chunk evicted between ensuring it and opening it, or whose file no
 	// longer opens, is fetched again.
+	var unsealed bool
 	for try := range 2 {
 		downloaded, err := s.ensure(ctx, k, name, e, false)
 		if try == 0 {
@@ -303,13 +304,14 @@ func (s *Store) ReadAt(ctx context.Context, e Extent, p []byte, off int64) (int,
 		if err != nil {
 			return 0, err
 		}
-		b, err := s.load(k, name)
+		b, el, err := s.load(k, name)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if errors.Is(err, errUnsealed) {
-			s.log.Warn("dropping a damaged cached chunk", slog.String("chunk", hex.EncodeToString(e.Hash[:])))
-			s.drop(name)
+			s.log.Warn("dropping a damaged cached chunk", slog.String("cache_entry", hex.EncodeToString(name[:])))
+			s.drop(el)
+			unsealed = true
 			continue
 		}
 		if err != nil {
@@ -320,27 +322,32 @@ func (s *Store) ReadAt(ctx context.Context, e Extent, p []byte, off int64) (int,
 		}
 		return copy(p, b[off:]), nil
 	}
+	if unsealed {
+		return 0, fmt.Errorf("cached chunk %x: %w", e.Hash, errUnsealed)
+	}
 	return 0, fmt.Errorf("cached chunk %x keeps being evicted", e.Hash)
 }
 
 // load returns the chunk cached in the file named name, opening it unless
-// it was opened lately. The slice it returns is never changed.
-func (s *Store) load(k *sealer, name [32]byte) ([]byte, error) {
+// it was opened lately, and the chunk's entry in the index as it was when
+// load read the file. The slice it returns is never changed.
+func (s *Store) load(k *sealer, name [32]byte) ([]byte, *list.Element, error) {
 	s.mu.Lock()
+	entry := s.byName[name]
 	if el, ok := s.openedByName[name]; ok {
 		s.opened.MoveToFront(el)
 		b := el.Value.(*openedChunk).b
 		s.mu.Unlock()
-		return b, nil
+		return b, entry, nil
 	}
 	s.mu.Unlock()
 	sealed, err := os.ReadFile(s.path(name))
 	if err != nil {
-		return nil, err
+		return nil, entry, err
 	}
 	b, err := k.open(name, sealed)
 	if err != nil {
-		return nil, err
+		return nil, entry, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -349,7 +356,7 @@ func (s *Store) load(k *sealer, name [32]byte) ([]byte, error) {
 	if _, ok := s.byName[name]; ok {
 		s.keepOpened(name, b)
 	}
-	return b, nil
+	return b, entry, nil
 }
 
 // keepOpened keeps an opened chunk in memory, dropping the least recently
@@ -377,11 +384,15 @@ func (s *Store) forgetOpened(name [32]byte) {
 	s.openedUsed -= len(el.Value.(*openedChunk).b)
 }
 
-// drop removes a cached chunk whose file doesn't open.
-func (s *Store) drop(name [32]byte) {
+// drop removes a cached chunk whose file didn't open, if el is still its
+// entry: another reader may have dropped it and fetched it again since.
+func (s *Store) drop(el *list.Element) {
+	if el == nil {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if el, ok := s.byName[name]; ok {
+	if s.byName[el.Value.(*chunk).name] == el {
 		s.remove(el)
 	}
 }

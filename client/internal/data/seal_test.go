@@ -181,3 +181,83 @@ func TestStoreWithoutKey(t *testing.T) {
 		t.Error("SetKey took a short key")
 	}
 }
+
+// TestStoreRefetchesChunkAlteredWhileRunning checks that a chunk already
+// checked in this run, whose file is altered, is fetched again when it's
+// next opened. Another chunk's file, sealed under the same key, doesn't
+// open in its place.
+func TestStoreRefetchesChunkAlteredWhileRunning(t *testing.T) {
+	data := pattern(80)
+	c, chunks := contentOf(data, 40, 40)
+	f := newFakeFetcher(chunks...)
+	s := openStore(t, t.TempDir(), 1<<20, f)
+	for _, e := range c.Extents {
+		if _, err := s.ReadAt(t.Context(), e, make([]byte, 1), 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other, err := os.ReadFile(s.fileOf(c.Extents[1].Hash))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.fileOf(c.Extents[0].Hash), other, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Not read lately, so opened from its file.
+	s.mu.Lock()
+	s.forgetOpened(s.keys.Load().name(c.Extents[0].Hash))
+	s.mu.Unlock()
+	p := make([]byte, 40)
+	if _, err := s.ReadAt(t.Context(), c.Extents[0], p, 0); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(p, chunks[0]) {
+		t.Error("read the other chunk's file")
+	}
+	if n := f.count(c.Extents[0].Hash); n != 2 {
+		t.Errorf("fetched %d times, want 2", n)
+	}
+}
+
+// TestSealer checks that a sealed chunk opens only with its own key and
+// under its own name.
+func TestSealer(t *testing.T) {
+	k, err := newSealer(testKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := newSealer(bytes.Repeat([]byte{8}, KeyLength))
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunk := pattern(100)
+	name := k.name(sha256.Sum256(chunk))
+	sealed := k.seal(name, chunk)
+	if got, err := k.open(name, sealed); err != nil || !bytes.Equal(got, chunk) {
+		t.Fatalf("open = %v, %v; want the chunk", got, err)
+	}
+	if len(sealed) != len(chunk)+sealOverhead {
+		t.Errorf("sealed is %d bytes, want %d", len(sealed), len(chunk)+sealOverhead)
+	}
+	if again := k.seal(name, chunk); bytes.Equal(again, sealed) {
+		t.Error("two seals of one chunk are the same: the nonce isn't fresh")
+	}
+	tests := []struct {
+		name string
+		k    *sealer
+		file [32]byte
+	}{
+		{"another key", other, name},
+		{"another name", k, k.name([32]byte{1})},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := tt.k.open(tt.file, sealed); !errors.Is(err, errUnsealed) {
+				t.Errorf("open error = %v, want errUnsealed", err)
+			}
+		})
+	}
+	if k.name([32]byte{1}) == other.name([32]byte{1}) {
+		t.Error("two keys name a chunk's file the same")
+	}
+}
