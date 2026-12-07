@@ -176,6 +176,10 @@ message Hello {
   uint32 protocol_version = 1;
   // The client's machine name, for display: 1 to 255 characters.
   string machine = 2;
+  // Identifies the Device, for its cache key (ADR 0024): 32 lowercase hex
+  // characters, random, kept by the client beside its caches. Not secret.
+  // A client that sends none gets no cache key.
+  string device_id = 3;
 }
 
 // The answer to Hello.
@@ -187,6 +191,10 @@ message HelloResult {
   // The server holds a Commit marked await_chunks until its chunks are
   // recorded (ADR 0021). A client sets await_chunks only when this is set.
   bool holds_commits = 3;
+  // The Device's cache key for this Volume (ADR 0024): 32 random bytes,
+  // the same at every Hello from the same device_id. Sent only when the
+  // Hello carried a device_id. The client keeps it in memory only.
+  bytes cache_key = 4;
 }
 
 // A file or folder, as Lookup, ReadDir and Open return it.

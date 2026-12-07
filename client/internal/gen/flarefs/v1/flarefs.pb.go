@@ -1232,7 +1232,11 @@ type Hello struct {
 	// The protocol version the client speaks. The server speaks only version 1.
 	ProtocolVersion uint32 `protobuf:"varint,1,opt,name=protocol_version,json=protocolVersion,proto3" json:"protocol_version,omitempty"`
 	// The client's machine name, for display: 1 to 255 characters.
-	Machine       string `protobuf:"bytes,2,opt,name=machine,proto3" json:"machine,omitempty"`
+	Machine string `protobuf:"bytes,2,opt,name=machine,proto3" json:"machine,omitempty"`
+	// Identifies the Device, for its cache key (ADR 0024): 32 lowercase hex
+	// characters, random, kept by the client beside its caches. Not secret.
+	// A client that sends none gets no cache key.
+	DeviceId      string `protobuf:"bytes,3,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1281,6 +1285,13 @@ func (x *Hello) GetMachine() string {
 	return ""
 }
 
+func (x *Hello) GetDeviceId() string {
+	if x != nil {
+		return x.DeviceId
+	}
+	return ""
+}
+
 // The answer to Hello.
 type HelloResult struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -1290,7 +1301,11 @@ type HelloResult struct {
 	VolumeLabel string `protobuf:"bytes,2,opt,name=volume_label,json=volumeLabel,proto3" json:"volume_label,omitempty"`
 	// The server holds a Commit marked await_chunks until its chunks are
 	// recorded (ADR 0021). A client sets await_chunks only when this is set.
-	HoldsCommits  bool `protobuf:"varint,3,opt,name=holds_commits,json=holdsCommits,proto3" json:"holds_commits,omitempty"`
+	HoldsCommits bool `protobuf:"varint,3,opt,name=holds_commits,json=holdsCommits,proto3" json:"holds_commits,omitempty"`
+	// The Device's cache key for this Volume (ADR 0024): 32 random bytes,
+	// the same at every Hello from the same device_id. Sent only when the
+	// Hello carried a device_id. The client keeps it in memory only.
+	CacheKey      []byte `protobuf:"bytes,4,opt,name=cache_key,json=cacheKey,proto3" json:"cache_key,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1344,6 +1359,13 @@ func (x *HelloResult) GetHoldsCommits() bool {
 		return x.HoldsCommits
 	}
 	return false
+}
+
+func (x *HelloResult) GetCacheKey() []byte {
+	if x != nil {
+		return x.CacheKey
+	}
+	return nil
 }
 
 // A file or folder, as Lookup, ReadDir and Open return it.
@@ -2838,14 +2860,16 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\x06result\"E\n" +
 	"\x05Error\x12$\n" +
 	"\x04code\x18\x01 \x01(\x0e2\x10.flarefs.v1.CodeR\x04code\x12\x16\n" +
-	"\x06detail\x18\x02 \x01(\tR\x06detail\"L\n" +
+	"\x06detail\x18\x02 \x01(\tR\x06detail\"i\n" +
 	"\x05Hello\x12)\n" +
 	"\x10protocol_version\x18\x01 \x01(\rR\x0fprotocolVersion\x12\x18\n" +
-	"\amachine\x18\x02 \x01(\tR\amachine\"o\n" +
+	"\amachine\x18\x02 \x01(\tR\amachine\x12\x1b\n" +
+	"\tdevice_id\x18\x03 \x01(\tR\bdeviceId\"\x8c\x01\n" +
 	"\vHelloResult\x12\x18\n" +
 	"\asession\x18\x01 \x01(\tR\asession\x12!\n" +
 	"\fvolume_label\x18\x02 \x01(\tR\vvolumeLabel\x12#\n" +
-	"\rholds_commits\x18\x03 \x01(\bR\fholdsCommits\"\xc1\x02\n" +
+	"\rholds_commits\x18\x03 \x01(\bR\fholdsCommits\x12\x1b\n" +
+	"\tcache_key\x18\x04 \x01(\fR\bcacheKey\"\xc1\x02\n" +
 	"\x05Entry\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x16\n" +
 	"\x06parent\x18\x02 \x01(\x04R\x06parent\x12\x12\n" +

@@ -60,6 +60,11 @@ var (
 	// for a wrong token or an unknown Volume. The Session stops trying.
 	ErrRejected = errors.New("the server rejected the connection")
 
+	// ErrNoCacheKey is a server that answered a Hello carrying a device ID
+	// with no cache key: one from before ADR 0024. The Session stops
+	// trying, so the client fails closed rather than mount without one.
+	ErrNoCacheKey = errors.New("the server sent no cache key for this Device: it needs upgrading")
+
 	// ErrClosed is returned by calls made after Close.
 	ErrClosed = errors.New("the session is closed")
 )
@@ -103,6 +108,9 @@ type Config struct {
 	Dialer Dialer
 	// Machine is sent in Hello, for display: 1 to 255 characters.
 	Machine string
+	// DeviceID is sent in Hello, for the Device's cache key (ADR 0024).
+	// With one, a server that sends no key fails with ErrNoCacheKey.
+	DeviceID string
 	// ReconnectTimeout is how long calls wait for a dropped connection to
 	// come back before failing with ErrDisconnected.
 	ReconnectTimeout time.Duration
@@ -137,7 +145,13 @@ type Info struct {
 	// HoldsCommits says the server holds a Commit marked await_chunks
 	// until its chunks are recorded (ADR 0021).
 	HoldsCommits bool
+	// CacheKey is the Device's cache key for the Volume (ADR 0024), when
+	// Config.DeviceID is set: 32 bytes, held only in memory.
+	CacheKey []byte
 }
+
+// CacheKeyLength is the length of a Device's cache key, in bytes.
+const CacheKeyLength = 32
 
 // Session is a client's Session with a Volume. Its methods are safe for
 // concurrent use.
@@ -432,6 +446,7 @@ func (s *Session) connect(ctx context.Context) (*connection, Info, error) {
 	hello := &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Hello{Hello: &flarefsv1.Hello{
 		ProtocolVersion: ProtocolVersion,
 		Machine:         s.cfg.Machine,
+		DeviceId:        s.cfg.DeviceID,
 	}}}
 	reply, err := s.callOn(ctx, conn, hello)
 	if err != nil {
@@ -445,6 +460,13 @@ func (s *Session) connect(ctx context.Context) (*connection, Info, error) {
 		return nil, Info{}, err
 	}
 	info := Info{SessionID: h.GetSession(), VolumeLabel: h.GetVolumeLabel(), HoldsCommits: h.GetHoldsCommits()}
+	if s.cfg.DeviceID != "" {
+		if len(h.GetCacheKey()) != CacheKeyLength {
+			conn.fail(ErrNoCacheKey)
+			return nil, Info{}, ErrNoCacheKey
+		}
+		info.CacheKey = h.GetCacheKey()
+	}
 	s.log.Info("session started", slog.String("session", info.SessionID), slog.String("volume_label", info.VolumeLabel),
 		slog.Bool("holds_commits", info.HoldsCommits))
 	go s.ping(conn)
@@ -543,7 +565,7 @@ func (s *Session) reconnect() (*connection, Info, error) {
 
 // permanent reports whether retrying err can't help.
 func permanent(err error) bool {
-	if errors.Is(err, ErrRejected) {
+	if errors.Is(err, ErrRejected) || errors.Is(err, ErrNoCacheKey) {
 		return true
 	}
 	var r *RefusalError

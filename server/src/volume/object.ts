@@ -28,6 +28,7 @@ import {
   type CommitRequest,
   type Download,
 } from "./content";
+import { deviceKey, isDeviceId } from "./devices";
 import { LIMITS, nextRunAt, runBatch, startRun, type Batch, type Limits, type Mark } from "./gc";
 import {
   PREVIOUS_MASTER_KEY_BINDING,
@@ -809,7 +810,14 @@ export class VolumeObject extends DurableObject<Env> {
     }
   }
 
-  private hello(ws: WebSocket, id: bigint, hello: Hello, attachment: Attachment): Reply {
+  /**
+   * Starts the WebSocket's Session. A Hello that carries a device ID is
+   * answered with the Device's cache key (ADR 0024), which needs the
+   * Volume's key, so it's answered once that's to hand, and this returns
+   * the promise of sending it. If the key can't be had, the WebSocket is
+   * closed, so the client tries again rather than mount without one.
+   */
+  private hello(ws: WebSocket, id: bigint, hello: Hello, attachment: Attachment): Reply | Promise<void> {
     if (attachment.session !== null) {
       return refusal(id, Code.SESSION_EXISTS, "this WebSocket already has a Session");
     }
@@ -823,6 +831,35 @@ export class VolumeObject extends DurableObject<Env> {
     if (!isValidMachine(hello.machine)) {
       return refusal(id, Code.INVALID_ARGUMENT, "the machine name must be 1–255 characters, with no control characters");
     }
+    const { deviceId } = hello;
+    if (deviceId === "") {
+      return this.startSession(ws, id, hello, attachment, new Uint8Array(0));
+    }
+    if (!isDeviceId(deviceId)) {
+      return refusal(id, Code.INVALID_ARGUMENT, "the device ID must be 32 lowercase hex characters");
+    }
+    return (async (): Promise<void> => {
+      let cacheKey: Uint8Array;
+      try {
+        const { key } = await this.volumeKeys();
+        cacheKey = await deviceKey(this.ctx.storage.sql, key, deviceId, nowNs());
+      } catch (err) {
+        console.error({ message: "a Device's cache key", error: err instanceof Error ? err.message : String(err) });
+        ws.close(1011, "the server couldn't give the Device its cache key; try again");
+        return;
+      }
+      // Another Hello on this WebSocket may have started a Session while this one awaited.
+      const current = readAttachment(ws) ?? attachment;
+      const reply = this.startSession(ws, id, hello, current, cacheKey);
+      ws.send(toBinary(ServerMessageSchema, create(ServerMessageSchema, { kind: { case: "reply", value: reply } })));
+    })();
+  }
+
+  /** Records the Session, attaches it to the WebSocket, and answers the Hello. */
+  private startSession(ws: WebSocket, id: bigint, hello: Hello, attachment: Attachment, cacheKey: Uint8Array): Reply {
+    if (attachment.session !== null) {
+      return refusal(id, Code.SESSION_EXISTS, "this WebSocket already has a Session");
+    }
     const session = openSession(this.ctx.storage.sql, {
       principal: attachment.principal,
       machine: hello.machine,
@@ -831,7 +868,7 @@ export class VolumeObject extends DurableObject<Env> {
     ws.serializeAttachment(updated);
     return create(ReplySchema, {
       id,
-      result: { case: "hello", value: { session, volumeLabel: attachment.volumeLabel, holdsCommits: true } },
+      result: { case: "hello", value: { session, volumeLabel: attachment.volumeLabel, holdsCommits: true, cacheKey } },
     });
   }
 }

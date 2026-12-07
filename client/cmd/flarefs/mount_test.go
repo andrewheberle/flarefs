@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/data"
+	"github.com/andrewheberle/flarefs/client/internal/device"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/metrics"
 	"github.com/andrewheberle/flarefs/client/internal/session"
@@ -69,10 +70,14 @@ func (noFetcher) Fetch(context.Context, [32]byte) ([]byte, error) { return nil, 
 
 func (noFetcher) Upload(context.Context, [32]byte, []byte) error { return errors.New("no uploads") }
 
-// helloDialer's connections answer Hello, and record the machine name.
+// helloDialer's connections answer Hello, and record the machine name and
+// device ID. They answer with a cache key, as a server since ADR 0024
+// does, unless noCacheKey is set.
 type helloDialer struct {
-	err     error
-	machine atomic.Value
+	err        error
+	noCacheKey bool
+	machine    atomic.Value
+	device     atomic.Value
 }
 
 func (d *helloDialer) Dial(context.Context) (session.Transport, error) {
@@ -106,9 +111,14 @@ func (t *helloTransport) Write(_ context.Context, b []byte) error {
 		return err
 	}
 	t.d.machine.Store(m.GetHello().GetMachine())
+	t.d.device.Store(m.GetHello().GetDeviceId())
+	result := &flarefsv1.HelloResult{Session: "s1", VolumeLabel: "Home"}
+	if !t.d.noCacheKey {
+		result.CacheKey = bytes.Repeat([]byte{7}, session.CacheKeyLength)
+	}
 	reply, err := proto.Marshal(&flarefsv1.ServerMessage{Kind: &flarefsv1.ServerMessage_Reply{Reply: &flarefsv1.Reply{
 		Id:     m.GetId(),
-		Result: &flarefsv1.Reply_Hello{Hello: &flarefsv1.HelloResult{Session: "s1", VolumeLabel: "Home"}},
+		Result: &flarefsv1.Reply_Hello{Hello: result},
 	}}})
 	if err != nil {
 		return err
@@ -596,11 +606,12 @@ func TestRunMountFileInfoTimeout(t *testing.T) {
 
 func TestRunMountOpensSession(t *testing.T) {
 	tests := []struct {
-		name     string
-		dialErr  error
-		hostname func() (string, error)
-		wantErr  error
-		wantName string
+		name       string
+		dialErr    error
+		noCacheKey bool
+		hostname   func() (string, error)
+		wantErr    error
+		wantName   string
 	}{
 		{
 			name:     "says hello, then stops",
@@ -626,12 +637,20 @@ func TestRunMountOpensSession(t *testing.T) {
 			dialErr:  session.ErrRejected,
 			wantErr:  session.ErrRejected,
 		},
+		{
+			name:       "a server that sends no cache key",
+			hostname:   func() (string, error) { return "test-host", nil },
+			noCacheKey: true,
+			wantErr:    session.ErrNoCacheKey,
+			wantName:   "test-host",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			d := &helloDialer{err: tt.dialErr}
+			d := &helloDialer{err: tt.dialErr, noCacheKey: tt.noCacheKey}
 			env := fakeEnv(envToken, "", &bytes.Buffer{})
-			env.userCacheDir = func() (string, error) { return t.TempDir(), nil }
+			cacheRoot := t.TempDir()
+			env.userCacheDir = func() (string, error) { return cacheRoot, nil }
 			env.hostname = tt.hostname
 			env.newDialer = func(mountConfig) session.Dialer { return d }
 			err := run(context.Background(), []string{"mount", "https://flarefs.example.com", "home", "/mnt"}, env)
@@ -641,6 +660,18 @@ func TestRunMountOpensSession(t *testing.T) {
 			if tt.wantName != "" {
 				if got, _ := d.machine.Load().(string); got != tt.wantName {
 					t.Errorf("Hello's machine = %q, want %q", got, tt.wantName)
+				}
+				// The device ID kept beside the caches.
+				dir, err := resolveCacheDir("", env)
+				if err != nil {
+					t.Fatal(err)
+				}
+				kept, err := device.ID(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got, _ := d.device.Load().(string); got != kept {
+					t.Errorf("Hello's device ID = %q, want %q", got, kept)
 				}
 			}
 		})
