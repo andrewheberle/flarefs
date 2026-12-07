@@ -222,7 +222,7 @@ func TestCopies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	left, _, err := again.Leftovers()
+	left, _, err := again.Leftovers(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +254,7 @@ func TestCopies(t *testing.T) {
 	if _, err := os.Stat(d.contentPath(7)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a clean copy survived its last close: %v", err)
 	}
-	if left, _, err := again.Leftovers(); err != nil || len(left) != 0 {
+	if left, _, err := again.Leftovers(t.Context()); err != nil || len(left) != 0 {
 		t.Errorf("leftovers %+v, %v", left, err)
 	}
 }
@@ -309,7 +309,7 @@ func TestCloseKeepsDirtyCopiesForRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	left, _, err := again.Leftovers()
+	left, _, err := again.Leftovers(t.Context())
 	if err != nil || len(left) != 1 || !left[0].Dirty {
 		t.Fatalf("leftovers %+v, %v", left, err)
 	}

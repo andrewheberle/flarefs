@@ -2,6 +2,7 @@ package work
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -137,11 +138,11 @@ func TestLegacyLeftoverSealed(t *testing.T) {
 			}
 			t.Cleanup(d.Close)
 			if tt.sealedContent {
-				if err := d.sealContent(d.keys.Load(), st.ID); err != nil {
+				if err := d.sealContent(t.Context(), d.keys.Load(), st.ID, nil); err != nil {
 					t.Fatal(err)
 				}
 			}
-			left, unreadable, err := d.Leftovers()
+			left, unreadable, err := d.Leftovers(t.Context())
 			if err != nil || unreadable != 0 || len(left) != 1 {
 				t.Fatalf("Leftovers() = %+v, %d, %v", left, unreadable, err)
 			}
@@ -157,7 +158,7 @@ func TestLegacyLeftoverSealed(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if left, _, err := again.Leftovers(); err != nil || len(left) != 1 {
+			if left, _, err := again.Leftovers(t.Context()); err != nil || len(left) != 1 {
 				t.Fatalf("Leftovers() again = %+v, %v", left, err)
 			}
 			if got := readLeftover(t, again, st.ID); got != content {
@@ -177,7 +178,7 @@ func TestNoKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(d.Close)
-	if _, _, err := d.Leftovers(); !errors.Is(err, ErrNoKey) {
+	if _, _, err := d.Leftovers(t.Context()); !errors.Is(err, ErrNoKey) {
 		t.Errorf("Leftovers() error = %v, want ErrNoKey", err)
 	}
 	if _, err := d.OpenLeftover(4); !errors.Is(err, ErrNoKey) {
@@ -220,7 +221,7 @@ func TestLeftoverUnderAnotherKey(t *testing.T) {
 	if err := other.SetKey(bytes.Repeat([]byte{8}, KeyLength)); err != nil {
 		t.Fatal(err)
 	}
-	left, unreadable, err := other.Leftovers()
+	left, unreadable, err := other.Leftovers(t.Context())
 	if err != nil || len(left) != 0 || unreadable != 1 {
 		t.Errorf("Leftovers() = %+v, %d, %v; want none, 1 unreadable", left, unreadable, err)
 	}
@@ -234,7 +235,7 @@ func TestLeftoverUnderAnotherKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if left, _, err := again.Leftovers(); err != nil || len(left) != 1 {
+	if left, _, err := again.Leftovers(t.Context()); err != nil || len(left) != 1 {
 		t.Errorf("Leftovers() with the key = %+v, %v", left, err)
 	}
 	if got := readLeftover(t, again, 2); got != secretContent {
@@ -354,7 +355,7 @@ func TestTornLeftover(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if left, unreadable, err := d.Leftovers(); err != nil || len(left) != 1 || unreadable != 0 {
+			if left, unreadable, err := d.Leftovers(t.Context()); err != nil || len(left) != 1 || unreadable != 0 {
 				t.Fatalf("Leftovers() = %+v, %d, %v", left, unreadable, err)
 			}
 			l, err := d.OpenLeftover(6)
@@ -400,7 +401,7 @@ func TestLeftoversKeptUnread(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	left, unreadable, err := d.Leftovers()
+	left, unreadable, err := d.Leftovers(t.Context())
 	if err != nil || len(left) != 1 || left[0].ID != 1 || unreadable != 2 {
 		t.Fatalf("Leftovers() = %+v, %d, %v; want copy 1, and 2 unreadable", left, unreadable, err)
 	}
@@ -448,7 +449,7 @@ func TestLegacyStateSealedContentKept(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := d.Leftovers(); err != nil {
+	if _, _, err := d.Leftovers(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	after, err := os.ReadFile(filepath.Join(root, "4"))
@@ -458,4 +459,172 @@ func TestLegacyStateSealedContentKept(t *testing.T) {
 	if !bytes.Equal(before, after) {
 		t.Error("the sealed content was sealed again")
 	}
+	// Nor is it taken for this key's, to be read as zeros: it's kept.
+	left, unreadable, err := d.Leftovers(t.Context())
+	if err != nil || len(left) != 0 || unreadable != 1 {
+		t.Errorf("Leftovers() = %+v, %d, %v; want none, 1 unreadable", left, unreadable, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(root, "4.json")); err != nil || !bytes.Equal(got, b) {
+		t.Errorf("the plaintext State was changed: %q, %v", got, err)
+	}
+}
+
+// TestUnreadableStatesKept checks that a State that can't be read, or is
+// damaged, is counted and kept with its content, and doesn't stop the
+// others being listed.
+func TestUnreadableStatesKept(t *testing.T) {
+	tests := []struct {
+		name  string
+		plant func(t *testing.T, root string)
+	}{
+		{"can't be read", func(t *testing.T, root string) {
+			if err := os.Mkdir(filepath.Join(root, "2.json"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"sealed, with its magic damaged", func(t *testing.T, root string) {
+			leaveCopy(t, root, 2, []byte(secretContent))
+			path := filepath.Join(root, "2.json")
+			b, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b[0] ^= 1
+			if err := os.WriteFile(path, b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"plaintext, damaged", func(t *testing.T, root string) {
+			plantLegacy(t, root, State{ID: 2, Dirty: true}, secretContent)
+			if err := os.WriteFile(filepath.Join(root, "2.json"), []byte("{"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			// Listed before and after the one that can't be.
+			leaveCopy(t, root, 1, []byte("fine"))
+			leaveCopy(t, root, 3, []byte("fine"))
+			tt.plant(t, root)
+			d, err := openKeyed(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			left, unreadable, err := d.Leftovers(t.Context())
+			if err != nil || len(left) != 2 || unreadable != 1 {
+				t.Fatalf("Leftovers() = %+v, %d, %v; want copies 1 and 3, and 1 unreadable", left, unreadable, err)
+			}
+			if _, err := os.Stat(filepath.Join(root, "2.json")); err != nil {
+				t.Errorf("2.json went: %v", err)
+			}
+		})
+	}
+}
+
+// TestKeptLeftoverOutlivesItsFile checks that a leftover kept unread isn't
+// deleted when its file is opened and closed, nor overwritten when it's
+// written: it's set aside, as it was.
+func TestKeptLeftoverOutlivesItsFile(t *testing.T) {
+	root := t.TempDir()
+	other, err := OpenDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := other.SetKey(bytes.Repeat([]byte{8}, KeyLength)); err != nil {
+		t.Fatal(err)
+	}
+	c := other.Acquire(2)
+	if err := c.Fill(State{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.WriteAt([]byte(secretContent), 0); err != nil {
+		t.Fatal(err)
+	}
+	other.Close()
+	var want [2][]byte
+	for i, name := range []string{"2", "2.json"} {
+		if want[i], err = os.ReadFile(filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	d, err := openKeyed(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(d.Close)
+	if _, unreadable, err := d.Leftovers(t.Context()); err != nil || unreadable != 1 {
+		t.Fatalf("Leftovers() = %d unreadable, %v; want 1", unreadable, err)
+	}
+	// Opened only to read, then closed.
+	d.Release(d.Acquire(2))
+	for i, name := range []string{"2", "2.json"} {
+		if got, err := os.ReadFile(filepath.Join(root, name)); err != nil || !bytes.Equal(got, want[i]) {
+			t.Fatalf("%s after an open and close: changed or gone: %v", name, err)
+		}
+	}
+	// Written, then closed.
+	c = d.Acquire(2)
+	if err := c.Fill(State{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.WriteAt([]byte("new"), 0); err != nil {
+		t.Fatal(err)
+	}
+	kept, err := filepath.Glob(filepath.Join(root, keptPrefix+"2-*"))
+	if err != nil || len(kept) != 2 {
+		t.Fatalf("set aside: %v, %v; want the content and its State", kept, err)
+	}
+	for _, path := range kept {
+		i := 0
+		if filepath.Ext(path) == ".json" {
+			i = 1
+		}
+		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, want[i]) {
+			t.Errorf("%s differs from what was kept: %v", path, err)
+		}
+	}
+}
+
+// TestLeftoversCancelled checks that sealing plaintext leftovers stops
+// when the context is done, and leaves the plaintext as it was.
+func TestLeftoversCancelled(t *testing.T) {
+	root := t.TempDir()
+	plantLegacy(t, root, State{ID: 5, Dirty: true}, secretContent)
+	d, err := openKeyed(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, _, err := d.Leftovers(ctx); !errors.Is(err, context.Canceled) {
+		t.Errorf("Leftovers() error = %v, want context.Canceled", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(root, "5")); err != nil || string(b) != secretContent {
+		t.Errorf("the plaintext was changed: %q, %v", b, err)
+	}
+}
+
+// TestSealedStatePlaintextContent checks that a leftover whose State is
+// sealed but whose content isn't, as a crash may leave one being sealed,
+// has its content sealed too, and reads as it was.
+func TestSealedStatePlaintextContent(t *testing.T) {
+	root := t.TempDir()
+	leaveCopy(t, root, 6, []byte("old"))
+	if err := os.WriteFile(filepath.Join(root, "6"), []byte(secretContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d, err := openKeyed(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if left, unreadable, err := d.Leftovers(t.Context()); err != nil || len(left) != 1 || unreadable != 0 {
+		t.Fatalf("Leftovers() = %+v, %d, %v; want copy 6", left, unreadable, err)
+	}
+	if got := readLeftover(t, d, 6); got != secretContent {
+		t.Errorf("leftover content %q, want %q", got, secretContent)
+	}
+	checkNoPlaintext(t, root)
 }

@@ -106,7 +106,10 @@ func checkContent(t *testing.T, k *keys, s *sealedFile, want []byte) {
 				p := make([]byte, piece)
 				n, err := f.ReadAt(p, int64(off))
 				wantN := min(piece, len(want)-off)
-				if n != wantN || (err != nil && (!errors.Is(err, io.EOF) || n >= piece)) {
+				// A short read must say EOF. A whole one may, if it ends
+				// at the end.
+				short := wantN < piece
+				if n != wantN || (short && !errors.Is(err, io.EOF)) || (!short && err != nil && !errors.Is(err, io.EOF)) {
 					t.Fatalf("ReadAt(%d bytes at %d) = %d, %v; want %d", piece, off, n, err, wantN)
 				}
 				if !bytes.Equal(p[:n], want[off:off+n]) {

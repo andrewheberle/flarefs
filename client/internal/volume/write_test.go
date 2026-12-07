@@ -1589,7 +1589,7 @@ func TestRecoverLeftovers(t *testing.T) {
 			if err := check.SetKey(make([]byte, work.KeyLength)); err != nil {
 				t.Fatal(err)
 			}
-			if left, _, err := check.Leftovers(); err != nil || len(left) != 0 {
+			if left, _, err := check.Leftovers(t.Context()); err != nil || len(left) != 0 {
 				t.Errorf("leftovers after recovery: %+v, %v", left, err)
 			}
 			if files, err := os.ReadDir(root); err != nil || len(files) != 0 {

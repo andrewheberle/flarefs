@@ -376,11 +376,23 @@ func (s *sealedFile) WriteAt(p []byte, off int64) (int, error) {
 		out = s.sealBlock(out, i, b)
 	}
 	if _, err := s.f.WriteAt(out, int64(headerSize)+first*slotSize); err != nil {
-		s.resync()
+		s.undoGrowth()
 		return 0, fmt.Errorf("writing blocks %d to %d: %w", first, last, err)
 	}
 	s.size = size
 	return len(p), nil
+}
+
+// undoGrowth cuts the file back to its size before a write that failed
+// partway, such as on a full disk: blocks it added past the old end, whole
+// or torn, would otherwise stay in the file, and a torn one would fail
+// every later read of it, or every snapshot of the file. A block inside
+// the old end the failure tore still doesn't open. If the file can't be
+// cut, the size is taken from it instead.
+func (s *sealedFile) undoGrowth() {
+	if err := s.f.Truncate(storedSize(s.size)); err != nil {
+		s.resync()
+	}
 }
 
 // resync sets the size from the file's, after a write or truncation that
@@ -429,21 +441,27 @@ func (s *sealedFile) Truncate(size int64) error {
 	case size == s.size:
 		return nil
 	}
-	if last := size % blockSize; last > 0 {
-		i := size / blockSize
-		b, done := buffer(blockSize)
-		defer done()
+	// The file is cut to the whole blocks first, so that if it can't be,
+	// nothing has changed. The block cut short is then written again,
+	// shorter, from what it held.
+	i, last := size/blockSize, size%blockSize
+	b, done := buffer(blockSize)
+	defer done()
+	if last > 0 {
 		if err := s.readInto(i, b); err != nil {
 			return err
 		}
-		if _, err := s.f.WriteAt(s.sealBlock(nil, i, b[:last]), int64(headerSize)+i*slotSize); err != nil {
-			s.resync()
-			return fmt.Errorf("writing block %d: %w", i, err)
-		}
 	}
-	if err := s.f.Truncate(storedSize(size)); err != nil {
+	if err := s.f.Truncate(storedSize(i * blockSize)); err != nil {
 		s.resync()
 		return fmt.Errorf("truncating: %w", err)
+	}
+	s.size = i * blockSize
+	if last > 0 {
+		if _, err := s.f.WriteAt(s.sealBlock(nil, i, b[:last]), int64(headerSize)+i*slotSize); err != nil {
+			s.undoGrowth()
+			return fmt.Errorf("writing block %d: %w", i, err)
+		}
 	}
 	s.size = size
 	return nil

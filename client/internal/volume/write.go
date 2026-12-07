@@ -693,7 +693,7 @@ func (f *FS) saveBeside(ctx context.Context, st work.State, naming func(name, ma
 // Device's are kept as they are, unread (ADR 0024). Call it once the
 // Working copies have the key.
 func (f *FS) Recover(ctx context.Context) error {
-	leftovers, unreadable, err := f.work.Leftovers()
+	leftovers, unreadable, err := f.work.Leftovers(ctx)
 	if err != nil {
 		return err
 	}
@@ -739,7 +739,7 @@ func (f *FS) recover(ctx context.Context, st work.State) error {
 	f.log.Warn("the client stopped before these changes were saved: kept them as a Recovered copy beside the file",
 		tracing.LogPath("file", st.Path), tracing.LogPath("recovered_copy", where))
 	if lost := content.Lost(); lost > 0 {
-		f.log.Warn("the crash tore part of these changes: the Recovered copy has zeros in their place",
+		f.log.Warn("the crash tore part of these changes: the Recovered copy has zeros in their place, or ends early where the last was torn",
 			tracing.LogPath("recovered_copy", where), slog.Int("blocks_lost", lost), slog.Int("block_size", 4096))
 	}
 	return nil
