@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -116,5 +117,43 @@ func TestIDCancelled(t *testing.T) {
 	}
 	if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("a cancelled ID() touched the disk: %v", err)
+	}
+}
+
+// cancelAfter is a context that is cancelled from its n+1th Err check on,
+// so a test can cancel ID between any two of its disk operations.
+type cancelAfter struct {
+	context.Context
+	n     int
+	calls atomic.Int32
+}
+
+func (c *cancelAfter) Err() error {
+	if int(c.calls.Add(1)) > c.n {
+		return context.Canceled
+	}
+	return nil
+}
+
+func TestIDCancelledPartway(t *testing.T) {
+	// Cancel at each check in turn, until ID gets through them all.
+	for n := 0; ; n++ {
+		dir := filepath.Join(t.TempDir(), "cache")
+		id, err := ID(&cancelAfter{Context: t.Context(), n: n}, dir)
+		if err == nil {
+			if n < 2 {
+				t.Fatalf("ID() made %q with only %d checks passed", id, n)
+			}
+			return
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled after %d checks: ID() error = %v, want context.Canceled", n, err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, FileName)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("cancelled after %d checks: ID() left %s behind: %v", n, FileName, err)
+		}
+		if n > 10 {
+			t.Fatal("ID() never succeeded")
+		}
 	}
 }

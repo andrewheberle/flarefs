@@ -41,12 +41,15 @@ func ID(ctx context.Context, dir string) (string, error) {
 	if !errors.Is(err, fs.ErrNotExist) {
 		return id, err
 	}
+	if err := ctx.Err(); err != nil {
+		return "", fmt.Errorf("making the device ID: %w", err)
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("making the cache directory for the device ID: %w", err)
 	}
 	b := make([]byte, 16)
 	_, _ = rand.Read(b) // never fails
-	if err := create(path, hex.EncodeToString(b)); err != nil {
+	if err := create(ctx, path, hex.EncodeToString(b)); err != nil {
 		return "", err
 	}
 	// Whatever is there now: this ID, or one another mount made first.
@@ -81,7 +84,12 @@ func read(ctx context.Context, path string) (string, error) {
 // create writes id to path, which must not exist yet: it fails rather than
 // replace a file already there, and succeeds when another mount made the
 // file first. It uses no hard link, which file systems such as exFAT lack.
-func create(path, id string) error {
+// Cancelled once the file is made, it removes the file, so no mount waits
+// for an ID that will never be complete.
+func create(ctx context.Context, path, id string) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("making the device ID: %w", err)
+	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if errors.Is(err, fs.ErrExist) {
 		return nil
@@ -90,6 +98,9 @@ func create(path, id string) error {
 		return fmt.Errorf("making the device ID: %w", err)
 	}
 	_, err = f.WriteString(id + "\n")
+	if err == nil {
+		err = ctx.Err()
+	}
 	if err == nil {
 		err = f.Sync()
 	}
