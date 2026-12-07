@@ -1,0 +1,41 @@
+# Backups are pulled outside the account as ciphertext
+
+A **Backup** is a copy of a **Volume** outside the Cloudflare account, for the threats nothing inside it survives: losing the account or the bucket, or an admin deleting the **Volume**. A **Rollback** (ADR 0027) and **Generation history** (ADR 0022) cover the rest. `flarefs backup` takes it, run on a schedule from a machine outside Cloudflare.
+
+- **Pulled from outside, not pushed from the account.**
+  - `flarefs backup` signs in with a read-only backup token, a Worker secret of its own set with `wrangler secret put`. It can read the export and chunks, and change nothing. Once identity exists (design review §3.2.5), it becomes a role.
+  - The destination is a local folder, or later any S3-compatible store. Its credentials never enter the account, so whoever takes over the account can't delete the **Backups**.
+- **What a Backup holds:**
+  - chunks exactly as R2 stores them: ciphertext, under their keyed names (ADR 0023);
+  - the **Volume**'s key, wrapped by the master key;
+  - a metadata snapshot encrypted with the **Volume**'s key: the namespace, the extent pages and **Generation history**.
+
+  Nothing in a **Backup** is readable without the master key, which ADR 0023 already has the admin keep outside Cloudflare. That keeps file names and content out of the clear in a copy that leaves the account.
+- **A consistent snapshot, taken while calls go on, and incremental.** A **Volume** can be too large to export in one transaction.
+  - The export notes the `changes` sequence number, pages through the tables, then fetches again what the `changes` log says changed since, until a pass finds nothing new. The snapshot is consistent as of the last sequence number.
+  - The next run starts from that number, so a daily run reads what changed rather than the whole **Volume**. If the log has been trimmed past it (ADR 0022 keeps 30 days), the run exports in full.
+  - **Generation history** records its changes in the `changes` log, so its entries are caught up too.
+- **Garbage collection is unchanged.** A snapshot taken at time T names chunks that are referenced at T. ADR 0022 keeps each of them for 30 days after its last reference, which ends at T or later. So a run that copies its snapshot's chunks within 30 days of starting finds every one.
+  - A run older than 30 days starts over.
+  - A chunk missing during a run is a bug, reported loudly.
+- **The destination prunes itself.** `flarefs backup` keeps a schedule of snapshots, by default one a day for 30 days and one a month for 12 months, set by flags. It then deletes the chunks no kept snapshot names. It honours object locks at the destination, which are the defence against ransomware or a stolen credential there. Garbage collection in the account never touches a destination.
+- **A Backup is restored only into a new Volume,** with a new object and new IDs, by an operator command. It needs the old master key, to unwrap the **Volume**'s key and wrap it again under the master key of the account restored into. An admin then moves clients to the new **Volume**, so a restore can never damage a live one by mistake.
+- **Cost,** for the README's office of 1 TiB with a daily run, against the included amounts:
+  - Worker requests rise from 23% to about 27%, and R2 Class B reads from 19% to about 23%: about 0.38M chunk reads a month, plus a few thousand export pages.
+  - DO requests barely move. DO rows read add about 10M a month, plus about 6M for a full export, of 25 billion. There are no rows written.
+  - The destination's storage, about 1.4 TB, is outside Cloudflare: free on a local disk, roughly $8–32 a month on B2 or S3.
+
+## Considered options
+
+- **A Worker on a cron pushing to S3.** Nothing outside Cloudflare is needed, but the destination's credentials would live in the account. It's safe only with write-only credentials and object locks at the destination. It may come later, as an option.
+- **Plaintext copies,** readable without the master key. Anyone who got the copy could read every file, which ADR 0023 exists to prevent.
+- **Snapshots kept in the account,** referenced by GC. They don't survive losing the account, which is this ADR's whole purpose (#177 keeps them for later).
+- **A full export every run.** Simpler, but it reads the whole **Volume** daily, and makes a large one slower to back up.
+- **Restoring over the existing Volume.** One wrong command could replace live work with old.
+
+## Consequences
+
+- **The master key is required to restore,** so losing it loses every **Backup** as well as every **Volume**.
+- **A machine must run `flarefs backup` on a schedule,** outside Cloudflare.
+- **Backups wait for deletion and encryption.** Until deletion (#182), R2 keeps every chunk anyway, and until encryption (#188), a copy would hold plaintext.
+- **Built in #177,** after the **Rollback** steps: the export API, `flarefs backup` to a local folder, S3-compatible destinations, restoring into a new **Volume**, and pruning the destination.
