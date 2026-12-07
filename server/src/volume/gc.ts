@@ -4,14 +4,24 @@ import type { Extent } from "./extents";
 /**
  * Garbage collection's mark (ADR 0022), reporting only for now: a run finds
  * which chunks nothing references, and since when, without condemning or
- * deleting any. Like volume.ts, these run inside the caller's transaction.
+ * deleting any. Like volume.ts, the SQL here runs inside the caller's
+ * transaction.
  *
- * A run has two phases. It marks every chunk the extent pages name, a few
- * pages at a time, then sweeps the `chunks` table in hash order, giving each
- * live chunk it didn't mark an `unreferenced_since` and counting what it
- * finds. Its progress is kept in the `gc` row, so it survives the object
- * restarting, and it never holds the set of chunks in memory: a Volume can
- * have millions, and the object has 128 MB.
+ * Rows written are billed and rows read almost free, so a run builds the
+ * set of referenced chunks in memory from reads, and writes a chunk's row
+ * only when it changes: when it's first found unreferenced, or referenced
+ * again. Marking each referenced chunk's row would write a row per chunk per
+ * run, about 150 million a month for a Volume of 5 million chunks.
+ *
+ * The set holds each chunk's first 8 bytes, in a {@link Mark}. Two chunks
+ * sharing them only keeps an unreferenced one longer. A Volume can have
+ * more chunks than fit, so a run works through the hash space in slices,
+ * by the hashes' first 4 bytes, each holding at most
+ * {@link Limits.slicePrefixes} referenced chunks. For
+ * each slice it reads every extent page, then sweeps the slice's chunks
+ * against the set. The `gc` row keeps where the current slice starts and
+ * what the finished slices counted. The {@link Mark} is the object's memory,
+ * and when the object restarts it's lost, so the run starts its slice again.
  */
 
 const NS_PER_MS = 1_000_000n;
@@ -33,40 +43,50 @@ export const GRACE_NS = 30n * NS_PER_DAY;
 export const MARGIN_NS = NS_PER_DAY;
 
 /**
- * The most extents one batch marks. Each is an indexed UPDATE of its
- * chunk's row: 4,096 took about 15 ms in SQLite with a million chunks.
+ * The most extents one batch reads into the set. Each is 8 bytes read from
+ * a page already in memory.
  */
-export const MARK_BATCH_EXTENTS = 4096;
-
-/** The most extent pages one batch reads, for Volumes of many small files. */
-export const MARK_BATCH_PAGES = 256;
+export const MARK_BATCH_EXTENTS = 32_768;
 
 /**
- * The most chunks one batch sweeps. A sweep reads and updates a range of
- * rows in hash order, which is far cheaper than marking: 4,096 took about
- * 1.5 ms.
+ * The most extent pages one batch reads, for Volumes of many small files.
+ * Each batch is an alarm, and alarms are billed as requests, so batches of
+ * small pages go up to the extent limit too.
  */
+export const MARK_BATCH_PAGES = 16_384;
+
+/** The most chunks one batch sweeps. */
 export const SWEEP_BATCH_CHUNKS = 16_384;
 
-/** How much one batch may do. Tests lower the limits to make runs of many batches. */
+/**
+ * The most referenced chunks one slice holds in memory: 18 MB, of the
+ * object's 128 MB, in a table of twice as many slots of 9 bytes each.
+ */
+export const SLICE_PREFIXES = 1_048_576;
+
+/** How much one batch, and one slice, may do. Tests lower the limits to make runs of many batches and slices. */
 export interface Limits {
   readonly markExtents: number;
   readonly markPages: number;
   readonly sweepChunks: number;
+  /** A power of 2, at least 2. */
+  readonly slicePrefixes: number;
 }
 
-/** The limits a batch runs with: {@link MARK_BATCH_EXTENTS}, {@link MARK_BATCH_PAGES} and {@link SWEEP_BATCH_CHUNKS}. */
+/** The limits a run works with: {@link MARK_BATCH_EXTENTS}, {@link MARK_BATCH_PAGES}, {@link SWEEP_BATCH_CHUNKS} and {@link SLICE_PREFIXES}. */
 export const LIMITS: Limits = {
   markExtents: MARK_BATCH_EXTENTS,
   markPages: MARK_BATCH_PAGES,
   sweepChunks: SWEEP_BATCH_CHUNKS,
+  slicePrefixes: SLICE_PREFIXES,
 };
 
-/** A packed extent's length in a page: see extents.ts (ADR 0012). */
+/** A packed extent's length in a page, and where its SHA-256 starts: see extents.ts (ADR 0012). */
 const PACKED_LENGTH = 8 + 4 + 32;
+const PACKED_HASH = 8 + 4;
 
-/** The phase of a run in progress, as `gc.phase` stores it. */
-const Phase = { MARK: 1, SWEEP: 2 } as const;
+/** One past the largest first 4 bytes of a hash: a slice that ends here runs to the end of the hash space. */
+const TOP = 2 ** 32;
 
 /** What a finished run found, which the object logs. */
 export interface Report {
@@ -84,8 +104,12 @@ export interface Report {
    */
   readonly expired: number;
   readonly expiredBytes: number;
+  /** Chunk rows the run wrote: those it found newly unreferenced or referenced again. */
+  readonly written: number;
   readonly durationMs: number;
+  /** Batches of the slices that finished: a slice started again after a restart counts once. */
   readonly batches: number;
+  readonly slices: number;
 }
 
 /** What one batch did: how much work, and the report if it finished the run. */
@@ -95,6 +119,308 @@ export interface Batch {
   readonly chunks: number;
   /** Set when this batch finished the run. */
   readonly report?: Report;
+}
+
+/** An extent page's key. */
+interface PageKey {
+  readonly ino: number;
+  readonly generation: number;
+  readonly page: number;
+}
+
+/**
+ * A set of 8-byte hash prefixes, as their high and low 32 bits, for hashes
+ * whose first 4 bytes are from `start` up to a bound. It's a hash table with
+ * linear probing, which grows to twice its capacity in slots. Full, it
+ * halves its range: the bound comes down to the middle, and the prefixes
+ * above it go. Once sealed it no longer does, so a sweep's range holds, and
+ * it grows past its capacity instead, for the few chunks Commits add then.
+ */
+class Prefixes {
+  private highs: Uint32Array;
+  private lows: Uint32Array;
+  private used: Uint8Array;
+  private size = 0;
+  private sealed = false;
+
+  /** One past the largest first 4 bytes it may hold. */
+  end = TOP;
+
+  constructor(
+    private readonly start: number,
+    private readonly capacity: number,
+  ) {
+    const slots = Math.min(4096, 2 * capacity);
+    this.highs = new Uint32Array(slots);
+    this.lows = new Uint32Array(slots);
+    this.used = new Uint8Array(slots);
+  }
+
+  add(high: number, low: number): void {
+    if (high < this.start || high >= this.end) {
+      return;
+    }
+    if (this.slot(high, low) >= 0) {
+      return;
+    }
+    if (2 * (this.size + 1) > this.used.length) {
+      if (this.used.length < 2 * this.capacity || this.sealed) {
+        this.rebuild(this.used.length * 2);
+      } else {
+        this.halve();
+        if (high >= this.end) {
+          return;
+        }
+        if (2 * (this.size + 1) > this.used.length) {
+          // Never in practice: the slice's chunks all share their first 4 bytes.
+          this.rebuild(this.used.length * 2);
+        }
+      }
+    }
+    this.insert(high, low);
+  }
+
+  has(high: number, low: number): boolean {
+    return this.slot(high, low) >= 0;
+  }
+
+  /** Stops it halving its range, for the sweep. */
+  seal(): void {
+    this.sealed = true;
+  }
+
+  /** The prefix's slot, or -1 if it isn't held. */
+  private slot(high: number, low: number): number {
+    const mask = this.used.length - 1;
+    for (let i = indexOf(high, low, mask); this.used[i] === 1; i = (i + 1) & mask) {
+      if (this.highs[i] === high && this.lows[i] === low) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  private insert(high: number, low: number): void {
+    const mask = this.used.length - 1;
+    let i = indexOf(high, low, mask);
+    while (this.used[i] === 1) {
+      i = (i + 1) & mask;
+    }
+    this.used[i] = 1;
+    this.highs[i] = high;
+    this.lows[i] = low;
+    this.size++;
+  }
+
+  /** Brings the bound down to the middle of the range, until it frees some room. */
+  private halve(): void {
+    const before = this.size;
+    while (this.size === before && this.end - this.start > 1) {
+      this.end = this.start + Math.floor((this.end - this.start) / 2);
+      this.rebuild(this.used.length);
+    }
+  }
+
+  /** Puts the prefixes below the bound in a table of `slots` slots. */
+  private rebuild(slots: number): void {
+    const { highs, lows, used } = this;
+    this.highs = new Uint32Array(slots);
+    this.lows = new Uint32Array(slots);
+    this.used = new Uint8Array(slots);
+    this.size = 0;
+    for (let i = 0; i < used.length; i++) {
+      const high = highs[i] ?? 0;
+      if (used[i] === 1 && high < this.end) {
+        this.insert(high, lows[i] ?? 0);
+      }
+    }
+  }
+}
+
+/** The table slot a prefix's probe starts from: a mix of both halves, as test hashes may differ in either alone. */
+function indexOf(high: number, low: number, mask: number): number {
+  return Math.imul(high ^ Math.imul(low, 0x85ebca6b), 0x9e3779b1) & mask;
+}
+
+/**
+ * The part of a run that lives in the object's memory: the referenced
+ * chunks of one slice, and how far the run has read and swept it. The
+ * object keeps it between batches, and a Commit adds its chunks to it.
+ */
+export class Mark {
+  private readonly prefixes: Prefixes;
+
+  /** The last extent page read into the set, or `null` once every page has been and the slice is being swept. */
+  private page: PageKey | null = { ino: 0, generation: 0, page: 0 };
+
+  /** The last chunk swept, or `null` before the first. */
+  private swept: ArrayBuffer | null = null;
+
+  private referenced = 0;
+  private referencedBytes = 0;
+  private unreferenced = 0;
+  private unreferencedBytes = 0;
+  private expired = 0;
+  private expiredBytes = 0;
+  private written = 0;
+  private batches = 0;
+
+  constructor(
+    /** The run's number. */
+    readonly run: number,
+    /** The first 4 bytes of the slice's lowest hash. */
+    readonly start: number,
+    capacity: number,
+  ) {
+    this.prefixes = new Prefixes(start, capacity);
+  }
+
+  /**
+   * Adds the chunks a Commit has just written to the set, as the run may
+   * have read the file's pages already.
+   */
+  note(extents: readonly Extent[]): void {
+    for (const { sha256 } of extents) {
+      const view = new DataView(sha256.buffer, sha256.byteOffset, 8);
+      this.prefixes.add(view.getUint32(0), view.getUint32(4));
+    }
+  }
+
+  /** Does one batch: reads pages into the set, or sweeps chunks. */
+  batch(sql: SqlStorage, now: bigint, limits: Limits): { batch: Batch; next: Mark | null } {
+    this.batches++;
+    if (this.page !== null) {
+      return { batch: this.read(sql, this.page, limits), next: this };
+    }
+    return this.sweep(sql, now, limits);
+  }
+
+  /** Reads the extents of the pages after `after` into the set. */
+  private read(sql: SqlStorage, after: PageKey, limits: Limits): Batch {
+    const rows = sql.exec<{ ino: number; generation: number; page: number; extents: ArrayBuffer }>(
+      `SELECT ino, generation, page, extents FROM extent_pages
+       WHERE (ino, generation, page) > (?, ?, ?)
+       ORDER BY ino, generation, page LIMIT ?`,
+      after.ino,
+      after.generation,
+      after.page,
+      limits.markPages,
+    );
+    let pages = 0;
+    let extents = 0;
+    let last: PageKey | null = null;
+    for (const row of rows) {
+      const { extents: blob } = row;
+      if (!(blob instanceof ArrayBuffer) || blob.byteLength % PACKED_LENGTH !== 0) {
+        throw new Error(`malformed extent page of ${String(row.ino)}`);
+      }
+      const count = blob.byteLength / PACKED_LENGTH;
+      // The first page is always read, however many extents it holds.
+      if (pages > 0 && extents + count > limits.markExtents) {
+        break;
+      }
+      const view = new DataView(blob);
+      for (let at = PACKED_HASH; at < blob.byteLength; at += PACKED_LENGTH) {
+        this.prefixes.add(view.getUint32(at), view.getUint32(at + 4));
+      }
+      pages++;
+      extents += count;
+      last = { ino: row.ino, generation: row.generation, page: row.page };
+    }
+    if (last === null) {
+      this.prefixes.seal();
+    }
+    this.page = last;
+    return { pages, extents, chunks: 0 };
+  }
+
+  /**
+   * Sweeps the slice's chunks after the last swept, in hash order: counts
+   * them, gives each live chunk outside the set an `unreferenced_since` of
+   * the run's start if it has none, and clears it from each chunk in the
+   * set. Once past the slice's last chunk, adds its counts to the `gc` row
+   * and returns the next slice's {@link Mark}, or finishes the run.
+   */
+  private sweep(sql: SqlStorage, now: bigint, limits: Limits): { batch: Batch; next: Mark | null } {
+    const { end } = this.prefixes;
+    const started = sql.exec<{ started: string }>("SELECT CAST(started_ns AS TEXT) AS started FROM gc").one().started;
+    const expiredBefore = BigInt(started) - GRACE_NS - MARGIN_NS;
+
+    // A 4-byte key sorts before every hash it starts, so the slice is the
+    // hashes >= start's key and < end's.
+    const bounds = ["hash >= ?"];
+    const params: ArrayBuffer[] = [sliceKey(this.start)];
+    if (this.swept !== null) {
+      bounds.push("hash > ?");
+      params.push(this.swept);
+    }
+    if (end < TOP) {
+      bounds.push("hash < ?");
+      params.push(sliceKey(end));
+    }
+    const rows = sql
+      .exec<{ hash: ArrayBuffer; len: number; state: number; since: string | null }>(
+        `SELECT hash, len, state, CAST(unreferenced_since AS TEXT) AS since FROM chunks
+         WHERE ${bounds.join(" AND ")} ORDER BY hash LIMIT ?`,
+        ...params,
+        limits.sweepChunks,
+      )
+      .toArray();
+    for (const { hash, len, state, since } of rows) {
+      const view = new DataView(hash);
+      if (this.prefixes.has(view.getUint32(0), view.getUint32(4))) {
+        this.referenced++;
+        this.referencedBytes += len;
+        if (since !== null) {
+          sql.exec("UPDATE chunks SET unreferenced_since = NULL WHERE hash = ?", hash);
+          this.written++;
+        }
+      } else if (state === ChunkState.LIVE) {
+        this.unreferenced++;
+        this.unreferencedBytes += len;
+        if (since === null) {
+          sql.exec("UPDATE chunks SET unreferenced_since = CAST(? AS INTEGER) WHERE hash = ?", started, hash);
+          this.written++;
+        } else if (BigInt(since) < expiredBefore) {
+          this.expired++;
+          this.expiredBytes += len;
+        }
+      }
+    }
+    this.swept = rows.at(-1)?.hash ?? this.swept;
+    const batch = { pages: 0, extents: 0, chunks: rows.length };
+    if (rows.length === limits.sweepChunks) {
+      return { batch, next: this };
+    }
+
+    // The slice is swept: its counts join the run's, and the next slice starts where it ended.
+    sql.exec(
+      `UPDATE gc SET slice = ?, slices = slices + 1, batches = batches + ?,
+         referenced = referenced + ?, referenced_bytes = referenced_bytes + ?,
+         unreferenced = unreferenced + ?, unreferenced_bytes = unreferenced_bytes + ?,
+         expired = expired + ?, expired_bytes = expired_bytes + ?, written = written + ?`,
+      end,
+      this.batches,
+      this.referenced,
+      this.referencedBytes,
+      this.unreferenced,
+      this.unreferencedBytes,
+      this.expired,
+      this.expiredBytes,
+      this.written,
+    );
+    if (end < TOP) {
+      return { batch, next: new Mark(this.run, end, limits.slicePrefixes) };
+    }
+    return { batch: { ...batch, report: finish(sql, now) }, next: null };
+  }
+}
+
+/** The first 4 bytes of a hash, as the 4-byte big-endian key that sorts before every hash it starts. */
+function sliceKey(start: number): ArrayBuffer {
+  const key = new ArrayBuffer(4);
+  new DataView(key).setUint32(0, start);
+  return key;
 }
 
 /**
@@ -110,193 +436,65 @@ export function nextRunAt(sql: SqlStorage): bigint | null {
   return row.running ? null : BigInt(row.finished) + RUN_INTERVAL_NS;
 }
 
-/** Starts a run at `now`, from its first extent page. */
+/** Starts a run at `now`, from its first slice. */
 export function startRun(sql: SqlStorage, now: bigint): void {
   sql.exec(
-    `UPDATE gc SET run = run + 1, started_ns = CAST(? AS INTEGER), phase = ?,
-       page_ino = 0, page_generation = 0, page = 0, chunk = x'', batches = 0,
+    `UPDATE gc SET run = run + 1, started_ns = CAST(? AS INTEGER), slice = 0, slices = 0, batches = 0,
        referenced = 0, referenced_bytes = 0, unreferenced = 0, unreferenced_bytes = 0,
-       expired = 0, expired_bytes = 0`,
+       expired = 0, expired_bytes = 0, written = 0`,
     now.toString(),
-    Phase.MARK,
   );
 }
 
 /**
- * Marks the chunks `extents` name as referenced, if a run is in progress:
- * a Commit calls it as it lands, so a run can't miss chunks written to
- * pages it has already passed. A marked chunk's `unreferenced_since` is
- * cleared.
+ * Clears `unreferenced_since` from the chunks `extents` name, as a Commit
+ * lands: a chunk referenced again is no longer on its way to deletion,
+ * whether or not a run has swept it. Only chunks that have the time are
+ * written.
  */
-export function markExtents(sql: SqlStorage, extents: readonly Extent[]): void {
-  const run = runInProgress(sql);
-  if (run === null) {
-    return;
-  }
+export function clearUnreferenced(sql: SqlStorage, extents: readonly Extent[]): void {
   for (const extent of extents) {
-    mark(sql, run, extent.sha256.slice().buffer);
+    sql.exec(
+      "UPDATE chunks SET unreferenced_since = NULL WHERE hash = ? AND unreferenced_since IS NOT NULL",
+      extent.sha256.slice().buffer,
+    );
   }
 }
 
 /**
- * Does one bounded batch of the run in progress: marks the extents of up to
- * `limits.markPages` pages, and up to `limits.markExtents` of them unless one
- * page holds more, or sweeps up to `limits.sweepChunks` chunks. It finishes
- * the run once the sweep passes the last chunk.
+ * Does one bounded batch of the run in progress, and returns it with the
+ * {@link Mark} for the next. `mark` is what the last batch returned, or
+ * `null` if the object has none. A `mark` for another run or slice than
+ * the `gc` row's is set aside, and the slice starts again.
+ *
+ * A batch reads the extents of up to `limits.markPages` pages into the set,
+ * and up to `limits.markExtents` of them unless one page holds more, or
+ * sweeps up to `limits.sweepChunks` chunks. The run finishes once the last
+ * slice is swept, and that batch returns the report and no {@link Mark}.
+ *
+ * If the batch throws, the caller's transaction rolls back, and `mark`
+ * must be set aside: it may have moved on.
  *
  * @throws Error if no run is in progress.
  */
-export function runBatch(sql: SqlStorage, now: bigint, limits: Limits = LIMITS): Batch {
-  const state = sql
-    .exec<{ run: number; phase: number | null; ino: number; generation: number; page: number; chunk: ArrayBuffer }>(
-      "SELECT run, phase, page_ino AS ino, page_generation AS generation, page, chunk FROM gc",
-    )
-    .one();
-  sql.exec("UPDATE gc SET batches = batches + 1");
-  switch (state.phase) {
-    case Phase.MARK:
-      return markBatch(sql, state.run, state, limits);
-    case Phase.SWEEP:
-      return sweepBatch(sql, state.run, state.chunk, now, limits);
-    case null:
-      throw new Error("no garbage collection run is in progress");
-    default:
-      throw new Error(`a garbage collection run in an unknown phase ${String(state.phase)}`);
-  }
-}
-
-/** The run in progress's number, or `null` if there's none. */
-function runInProgress(sql: SqlStorage): number | null {
-  const row = sql.exec<{ run: number; running: number }>("SELECT run, started_ns IS NOT NULL AS running FROM gc").one();
-  return row.running ? row.run : null;
-}
-
-/** Marks the chunk whose SHA-256 is `key` as referenced by run `run`. */
-function mark(sql: SqlStorage, run: number, key: ArrayBuffer): void {
-  // Skips a chunk this run has marked already, so repeats write nothing.
-  sql.exec(
-    "UPDATE chunks SET marked = ?, unreferenced_since = NULL WHERE hash = ? AND marked IS NOT ?",
-    run,
-    key,
-    run,
-  );
-}
-
-/** Marks the extents of the pages after the cursor, then moves it on. */
-function markBatch(
+export function runBatch(
   sql: SqlStorage,
-  run: number,
-  cursor: { readonly ino: number; readonly generation: number; readonly page: number },
-  limits: Limits,
-): Batch {
-  const rows = sql.exec<{ ino: number; generation: number; page: number; extents: ArrayBuffer }>(
-    `SELECT ino, generation, page, extents FROM extent_pages
-     WHERE (ino, generation, page) > (?, ?, ?)
-     ORDER BY ino, generation, page LIMIT ?`,
-    cursor.ino,
-    cursor.generation,
-    cursor.page,
-    limits.markPages,
-  );
-  let pages = 0;
-  let extents = 0;
-  let last: { ino: number; generation: number; page: number } | null = null;
-  for (const row of rows) {
-    const { extents: blob } = row;
-    if (!(blob instanceof ArrayBuffer) || blob.byteLength % PACKED_LENGTH !== 0) {
-      throw new Error(`malformed extent page of ${String(row.ino)}`);
-    }
-    const count = blob.byteLength / PACKED_LENGTH;
-    // The first page is always marked, however many extents it holds.
-    if (pages > 0 && extents + count > limits.markExtents) {
-      break;
-    }
-    for (let at = 0; at < blob.byteLength; at += PACKED_LENGTH) {
-      mark(sql, run, blob.slice(at + 12, at + 12 + 32));
-    }
-    pages++;
-    extents += count;
-    last = { ino: row.ino, generation: row.generation, page: row.page };
-  }
-  if (last === null) {
-    sql.exec("UPDATE gc SET phase = ?", Phase.SWEEP);
-  } else {
-    sql.exec("UPDATE gc SET page_ino = ?, page_generation = ?, page = ?", last.ino, last.generation, last.page);
-  }
-  return { pages, extents, chunks: 0 };
-}
-
-/**
- * Sweeps the chunks after `after` in hash order: counts them, and gives
- * each live chunk this run didn't mark an `unreferenced_since` of the run's
- * start, if it has none. Finishes the run after the last chunk.
- */
-function sweepBatch(sql: SqlStorage, run: number, after: ArrayBuffer, now: bigint, limits: Limits): Batch {
-  const bound = sql
-    .exec<{ hash: ArrayBuffer }>(
-      "SELECT hash FROM chunks WHERE hash > ? ORDER BY hash LIMIT 1 OFFSET ?",
-      after,
-      limits.sweepChunks - 1,
-    )
-    .toArray()[0]?.hash;
-  // The range is (after, bound], or everything after `after` in the run's last batch.
-  const range = bound === undefined ? [after] : [after, bound];
-  const started = sql.exec<{ started: string }>("SELECT CAST(started_ns AS TEXT) AS started FROM gc").one().started;
-  const expiredBefore = (BigInt(started) - GRACE_NS - MARGIN_NS).toString();
-
-  // ?1 is the run, ?2 the live state, ?3 the expiry time, and ?4 and ?5 the range.
-  const inRange = bound === undefined ? "hash > ?4" : "hash > ?4 AND hash <= ?5";
-  const unmarkedLive = "marked IS NOT ?1 AND state = ?2";
-  const expired = `${unmarkedLive} AND unreferenced_since < CAST(?3 AS INTEGER)`;
-  const counts = sql
-    .exec<{
-      chunks: number;
-      referenced: number;
-      referenced_bytes: number;
-      unreferenced: number;
-      unreferenced_bytes: number;
-      expired: number;
-      expired_bytes: number;
-    }>(
-      `SELECT
-         COUNT(*) AS chunks,
-         COALESCE(SUM(marked IS ?1), 0) AS referenced,
-         COALESCE(SUM(CASE WHEN marked IS ?1 THEN len END), 0) AS referenced_bytes,
-         COALESCE(SUM(${unmarkedLive}), 0) AS unreferenced,
-         COALESCE(SUM(CASE WHEN ${unmarkedLive} THEN len END), 0) AS unreferenced_bytes,
-         COALESCE(SUM(${expired}), 0) AS expired,
-         COALESCE(SUM(CASE WHEN ${expired} THEN len END), 0) AS expired_bytes
-       FROM chunks WHERE ${inRange}`,
-      run,
-      ChunkState.LIVE,
-      expiredBefore,
-      ...range,
-    )
+  mark: Mark | null,
+  now: bigint,
+  limits: Limits = LIMITS,
+): { batch: Batch; mark: Mark | null } {
+  const row = sql
+    .exec<{ run: number; running: number; slice: number }>("SELECT run, started_ns IS NOT NULL AS running, slice FROM gc")
     .one();
-  sql.exec(
-    `UPDATE chunks SET unreferenced_since = CAST(?3 AS INTEGER)
-     WHERE ${inRange} AND ${unmarkedLive} AND unreferenced_since IS NULL`,
-    run,
-    ChunkState.LIVE,
-    started,
-    ...range,
-  );
-  sql.exec(
-    `UPDATE gc SET referenced = referenced + ?, referenced_bytes = referenced_bytes + ?,
-       unreferenced = unreferenced + ?, unreferenced_bytes = unreferenced_bytes + ?,
-       expired = expired + ?, expired_bytes = expired_bytes + ?`,
-    counts.referenced,
-    counts.referenced_bytes,
-    counts.unreferenced,
-    counts.unreferenced_bytes,
-    counts.expired,
-    counts.expired_bytes,
-  );
-  if (bound !== undefined) {
-    sql.exec("UPDATE gc SET chunk = ?", bound);
-    return { pages: 0, extents: 0, chunks: counts.chunks };
+  if (!row.running) {
+    throw new Error("no garbage collection run is in progress");
   }
-  return { pages: 0, extents: 0, chunks: counts.chunks, report: finish(sql, now) };
+  const current =
+    mark !== null && mark.run === row.run && mark.start === row.slice
+      ? mark
+      : new Mark(row.run, row.slice, limits.slicePrefixes);
+  const { batch, next } = current.batch(sql, now, limits);
+  return { batch, mark: next };
 }
 
 /** Ends the run in progress at `now`, and returns what it found. */
@@ -306,18 +504,20 @@ function finish(sql: SqlStorage, now: bigint): Report {
       run: number;
       started: string;
       batches: number;
+      slices: number;
       referenced: number;
       referenced_bytes: number;
       unreferenced: number;
       unreferenced_bytes: number;
       expired: number;
       expired_bytes: number;
+      written: number;
     }>(
-      `SELECT run, CAST(started_ns AS TEXT) AS started, batches, referenced, referenced_bytes,
-         unreferenced, unreferenced_bytes, expired, expired_bytes FROM gc`,
+      `SELECT run, CAST(started_ns AS TEXT) AS started, batches, slices, referenced, referenced_bytes,
+         unreferenced, unreferenced_bytes, expired, expired_bytes, written FROM gc`,
     )
     .one();
-  sql.exec("UPDATE gc SET finished_ns = CAST(? AS INTEGER), started_ns = NULL, phase = NULL", now.toString());
+  sql.exec("UPDATE gc SET finished_ns = CAST(? AS INTEGER), started_ns = NULL", now.toString());
   return {
     run: row.run,
     referenced: row.referenced,
@@ -326,7 +526,9 @@ function finish(sql: SqlStorage, now: bigint): Report {
     unreferencedBytes: row.unreferenced_bytes,
     expired: row.expired,
     expiredBytes: row.expired_bytes,
+    written: row.written,
     durationMs: Number((now - BigInt(row.started)) / NS_PER_MS),
     batches: row.batches,
+    slices: row.slices,
   };
 }

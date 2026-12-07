@@ -27,7 +27,7 @@ import {
   type CommitRequest,
   type Download,
 } from "./content";
-import { LIMITS, nextRunAt, runBatch, startRun, type Batch, type Limits } from "./gc";
+import { LIMITS, nextRunAt, runBatch, startRun, type Batch, type Limits, type Mark } from "./gc";
 import { MIGRATIONS, migrate } from "./schema";
 import { closeSession, closeSessionsExcept, isValidMachine, openSession } from "./sessions";
 import { Refusal } from "./refusal";
@@ -130,6 +130,13 @@ export class VolumeObject extends DurableObject<Env> {
 
   /** How much a garbage collection batch may do: {@link LIMITS}. Tests lower them. */
   gcLimits: Limits = LIMITS;
+
+  /**
+   * The garbage collection run's set of referenced chunks for its current
+   * slice, which only memory holds (gc.ts). `null` between runs, and after a
+   * restart or a failed batch, when the run starts its slice again.
+   */
+  private gcMark: Mark | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -237,8 +244,11 @@ export class VolumeObject extends DurableObject<Env> {
       if (nextRunAt(sql) !== null) {
         return; // No run in progress: an alarm left over from before.
       }
-      batch = this.ctx.storage.transactionSync(() => runBatch(sql, nowNs(), this.gcLimits));
+      const result = this.ctx.storage.transactionSync(() => runBatch(sql, this.gcMark, nowNs(), this.gcLimits));
+      batch = result.batch;
+      this.gcMark = result.mark;
     } catch (err) {
+      this.gcMark = null;
       console.error({ message: "garbage collection batch", error: err instanceof Error ? err.message : String(err) });
       await this.ctx.storage.setAlarm(Date.now() + GC_RETRY_MS);
       return;
@@ -410,6 +420,7 @@ export class VolumeObject extends DurableObject<Env> {
     let reply: Reply;
     try {
       const entry = this.ctx.storage.transactionSync(() => commit(sql, held.request, nowNs()));
+      this.gcMark?.note(held.request.extents);
       reply = create(ReplySchema, { id: held.id, result: { case: "commit", value: toMessage(entry) } });
     } catch (err) {
       if (!(err instanceof Refusal)) {
@@ -634,7 +645,9 @@ export class VolumeObject extends DurableObject<Env> {
             return create(ReplySchema, { id, result: { case: "missingChunks", value: { missing } } });
           }
           case "commit": {
-            const entry = commit(sql, commitRequest(c.value, session), now);
+            const request = commitRequest(c.value, session);
+            const entry = commit(sql, request, now);
+            this.gcMark?.note(request.extents);
             return create(ReplySchema, { id, result: { case: "commit", value: toMessage(entry) } });
           }
           default: {

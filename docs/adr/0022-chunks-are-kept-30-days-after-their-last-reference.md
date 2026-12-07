@@ -4,10 +4,12 @@ A chunk is live while anything in the **Volume** references it: a current **Gene
 
 The **Volume**'s object decides everything, because it sees every **Commit**. A client's belief that the **Volume** has a chunk is a hint, never proof: deleting is a state the object records before it touches R2, and a **Commit** is checked against that state.
 
-- **Finding unreferenced chunks: a periodic mark.**
-  - A run marks every chunk the extent pages reference, in SQL batches.
-  - A **Commit** marks its own chunks as it lands, so a run in progress can't miss them.
-  - A chunk a run finds unmarked gets `unreferenced_since`, the object's time when the run found it. A chunk that's marked again has the time cleared.
+- **Finding unreferenced chunks: a periodic mark, held in memory.**
+  - A run reads the extent pages in batches and builds the set of referenced chunks in the object's memory, by the first 8 bytes of each hash. Two chunks sharing those only keeps an unreferenced one longer.
+  - The set is bounded, at about a million chunks (18 MB). A **Volume** with more is marked in slices of the hash space, reading every extent page once per slice. When the object restarts mid-run, the set is lost and the run starts its slice again.
+  - A **Commit** adds its own chunks to the set as it lands, so a run in progress can't miss them.
+  - A chunk a run finds unmarked gets `unreferenced_since`, the object's time when the run found it. A chunk that's marked again, or that a **Commit** references, has the time cleared.
+  - Only those changes write a chunk's row. Rows written are billed and rows read nearly free, so a run costs reads in proportion to the **Volume**, and writes in proportion to what changed since the last run.
   - The time lags the moment its last reference went by up to one run, which keeps chunks a little longer, never shorter. Times from clients, such as a file's written time, are never used.
 - **A chunk's row is live, condemned or deleting.**
   - **Condemned:** unreferenced, still in R2, and counted as missing for any new reference. MissingChunks lists it, and a **Commit** naming it is refused unless the chunk is being uploaded with it. An upload of it makes it live again, so a client acting on a stale cache can't bring back a chunk that's on its way out.
@@ -38,6 +40,7 @@ The **Volume**'s object decides everything, because it sees every **Commit**. A 
 ## Considered options
 
 - **Grace measured from `first_seen`,** as the `chunks` table and design review §3.2.8 first had it. A chunk stored 60 days ago and dropped yesterday would be past its grace while a reader of yesterday's **Generation**, or a restore to yesterday, still needs it.
+- **Marking each referenced chunk's row,** with the number of the run that found it. It needs no memory, but writes a row for every chunk on every run: about 150 million rows a month for a **Volume** of 5 million chunks, three times the included rows written, against under a million for the mark held in memory.
 - **Reference counts updated by each Commit,** as JuiceFS keeps them. They're exact, but a **Commit** of a large file would update a row for each of up to 400,000 distinct chunks in its transaction. Borg dropped client-side counts after they drifted; a mark needs no reconciliation.
 - **Renaming chunks to fossils,** as Duplicacy does. R2 has no rename, and the object, which sees every **Commit**, can record the state itself, as Kopia's tombstones do.
 - **Registering every reader with the server,** so chunks are kept for as long as they're read. It would bring back a call on every read-only open, which ADR 0006 removed.
