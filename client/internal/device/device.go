@@ -5,6 +5,7 @@
 package device
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // FileName is the file in the cache directory that holds the ID.
@@ -23,12 +25,19 @@ const FileName = "device-id"
 // 32 lowercase hex characters.
 var valid = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
+// settle is how long read waits for an ID that another mount is still
+// writing, before calling the file damaged.
+var settle = time.Second
+
 // ID returns the Device's ID from dir, making it the first time. Making it
 // never replaces an ID already there, so mounts starting at once over the
 // same dir agree on one.
-func ID(dir string) (string, error) {
+func ID(ctx context.Context, dir string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", fmt.Errorf("reading the device ID: %w", err)
+	}
 	path := filepath.Join(dir, FileName)
-	id, err := read(path)
+	id, err := read(ctx, path)
 	if !errors.Is(err, fs.ErrNotExist) {
 		return id, err
 	}
@@ -37,48 +46,59 @@ func ID(dir string) (string, error) {
 	}
 	b := make([]byte, 16)
 	_, _ = rand.Read(b) // never fails
-	if err := create(dir, path, hex.EncodeToString(b)); err != nil {
+	if err := create(path, hex.EncodeToString(b)); err != nil {
 		return "", err
 	}
 	// Whatever is there now: this ID, or one another mount made first.
-	return read(path)
+	return read(ctx, path)
 }
 
-// read reads and checks the ID at path.
-func read(path string) (string, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return "", fmt.Errorf("reading the device ID: %w", err)
+// read reads and checks the ID at path. A file that isn't an ID yet may be
+// one another mount is still writing, so read tries again until settle has
+// passed.
+func read(ctx context.Context, path string) (string, error) {
+	deadline := time.Now().Add(settle)
+	for {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return "", fmt.Errorf("reading the device ID: %w", err)
+		}
+		id := strings.TrimSpace(string(b))
+		if valid.MatchString(id) {
+			return id, nil
+		}
+		if time.Now().After(deadline) {
+			return "", fmt.Errorf("the device ID in %s isn't 32 lowercase hex characters: restore it, or remove it to make a new one, which a later version won't be able to read the old caches with", path)
+		}
+		select {
+		case <-ctx.Done():
+			return "", fmt.Errorf("reading the device ID: %w", ctx.Err())
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
-	id := strings.TrimSpace(string(b))
-	if !valid.MatchString(id) {
-		return "", fmt.Errorf("the device ID in %s isn't 32 lowercase hex characters: restore it, or remove it to make a new one, which a later version won't be able to read the old caches with", path)
-	}
-	return id, nil
 }
 
-// create writes id to a temporary file in dir and links it to path, which
-// fails rather than replace a file already there.
-func create(dir, path, id string) error {
-	tmp, err := os.CreateTemp(dir, FileName+".*")
+// create writes id to path, which must not exist yet: it fails rather than
+// replace a file already there, and succeeds when another mount made the
+// file first. It uses no hard link, which file systems such as exFAT lack.
+func create(path, id string) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("making the device ID: %w", err)
 	}
-	defer func() { _ = os.Remove(tmp.Name()) }()
-	_, err = tmp.WriteString(id + "\n")
+	_, err = f.WriteString(id + "\n")
 	if err == nil {
-		err = tmp.Sync()
+		err = f.Sync()
 	}
-	if closeErr := tmp.Close(); err == nil {
+	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}
-	if err == nil {
-		err = os.Chmod(tmp.Name(), 0o600)
-	}
 	if err != nil {
-		return fmt.Errorf("making the device ID: %w", err)
-	}
-	if err := os.Link(tmp.Name(), path); err != nil && !errors.Is(err, fs.ErrExist) {
+		// The file is this mount's own, and holds no complete ID.
+		_ = os.Remove(path)
 		return fmt.Errorf("saving the device ID: %w", err)
 	}
 	return nil

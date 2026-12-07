@@ -848,6 +848,11 @@ export class VolumeObject extends DurableObject<Env> {
         ws.close(1011, "the server couldn't give the Device its cache key; try again");
         return;
       }
+      // The Device may have gone while this awaited: a Session for a closed
+      // WebSocket would never be ended by webSocketClose.
+      if (ws.readyState !== WebSocket.READY_STATE_OPEN) {
+        return;
+      }
       // Another Hello on this WebSocket may have started a Session while this one awaited.
       const current = readAttachment(ws) ?? attachment;
       const reply = this.startSession(ws, id, hello, current, cacheKey);

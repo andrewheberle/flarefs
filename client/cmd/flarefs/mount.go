@@ -260,7 +260,7 @@ func (c *mountCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args 
 	m.WatchVolume(fsys)
 	// The Device's ID, kept beside its caches, for the cache key each Hello
 	// is answered with (ADR 0024).
-	deviceID, err := device.ID(cfg.cacheDir)
+	deviceID, err := device.ID(ctx, cfg.cacheDir)
 	if err != nil {
 		return err
 	}

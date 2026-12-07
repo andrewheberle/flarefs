@@ -666,7 +666,7 @@ func TestRunMountOpensSession(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				kept, err := device.ID(dir)
+				kept, err := device.ID(t.Context(), dir)
 				if err != nil {
 					t.Fatal(err)
 				}

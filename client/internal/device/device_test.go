@@ -1,10 +1,14 @@
 package device
 
 import (
+	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestID(t *testing.T) {
@@ -22,6 +26,8 @@ func TestID(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			settle = 50 * time.Millisecond
+			t.Cleanup(func() { settle = time.Second })
 			dir := filepath.Join(t.TempDir(), "cache")
 			if tt.existing != "" {
 				if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -31,7 +37,7 @@ func TestID(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			got, err := ID(dir)
+			got, err := ID(t.Context(), dir)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("ID() = %q, %v; want an error: %v", got, err, tt.wantErr)
 			}
@@ -45,7 +51,7 @@ func TestID(t *testing.T) {
 			} else if got != tt.want {
 				t.Errorf("ID() = %q, want %q", got, tt.want)
 			}
-			again, err := ID(dir)
+			again, err := ID(t.Context(), dir)
 			if err != nil || again != got {
 				t.Errorf("a second ID() = %q, %v; want %q", again, err, got)
 			}
@@ -64,7 +70,7 @@ func TestIDAtOnce(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range n {
 		wg.Go(func() {
-			id, err := ID(dir)
+			id, err := ID(t.Context(), dir)
 			if err != nil {
 				t.Error(err)
 			}
@@ -76,5 +82,39 @@ func TestIDAtOnce(t *testing.T) {
 		if id != ids[0] {
 			t.Fatalf("mounts starting at once got different IDs: %v", ids)
 		}
+	}
+}
+
+func TestIDWhileAnotherMountWrites(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, FileName)
+	const id = "0123456789abcdef0123456789abcdef"
+	// Another mount has made the file but not finished writing it.
+	if err := os.WriteFile(path, []byte(id[:10]), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		done <- os.WriteFile(path, []byte(id+"\n"), 0o600)
+	}()
+	got, err := ID(t.Context(), dir)
+	if werr := <-done; werr != nil {
+		t.Fatal(werr)
+	}
+	if err != nil || got != id {
+		t.Errorf("ID() = %q, %v; want %q", got, err, id)
+	}
+}
+
+func TestIDCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	dir := filepath.Join(t.TempDir(), "cache")
+	if _, err := ID(ctx, dir); !errors.Is(err, context.Canceled) {
+		t.Errorf("ID() error = %v, want context.Canceled", err)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a cancelled ID() touched the disk: %v", err)
 	}
 }

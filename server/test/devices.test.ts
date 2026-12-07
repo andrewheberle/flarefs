@@ -82,6 +82,22 @@ describe("a Device's cache key", () => {
     expect(reply.result.case === "error" ? reply.result.value.code : undefined).toBe(Code.INVALID_ARGUMENT);
   });
 
+  it("starts no Session for a WebSocket that closed while its Hello waited for the key", async () => {
+    // A fresh start, so the Hello waits for the Volume's key.
+    await runInDurableObject(dev(), () => undefined);
+    await evictDurableObject(dev());
+    const machine = `closed-${crypto.randomUUID()}`;
+    const client = await connect();
+    void client.call({ case: "hello", value: { protocolVersion: 1, machine, deviceId: newDevice() } });
+    client.close();
+    // Long enough for the key to load and the Hello to finish.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const sessions = await runInDurableObject(dev(), (_, state) =>
+      state.storage.sql.exec("SELECT session FROM sessions WHERE machine = ?", machine).toArray().length,
+    );
+    expect(sessions).toBe(0);
+  });
+
   it("closes the WebSocket when the Volume's key can't be had, rather than answer without one", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const stub: DurableObjectStub<VolumeObject> = env.VOLUMES.get(env.VOLUMES.idFromName("dev"));
