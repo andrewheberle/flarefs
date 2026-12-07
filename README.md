@@ -139,7 +139,7 @@ The design review's plan is in phases. Phases 0 and 1 (decisions and spikes) are
 - **Protecting chunks** (ADR 0030): detection, and repair from copies held elsewhere, rather than parity:
   - a read of a damaged chunk failing at once rather than retrying ([#248](https://github.com/andrewheberle/flarefs/issues/248));
   - garbage collection's listing reporting missing objects and objects of the wrong size, with deletion ([#182](https://github.com/andrewheberle/flarefs/issues/182));
-  - lost chunks healed from clients that still hold them ([#249](https://github.com/andrewheberle/flarefs/issues/249)), after #182;
+  - lost chunks healed from clients that still hold them ([#249](https://github.com/andrewheberle/flarefs/issues/249)), once the listing above is built;
   - lost chunks repaired from a **Backup** into the same **Volume**, with Backups ([#177](https://github.com/andrewheberle/flarefs/issues/177)).
 - **Telemetry:**
   - pushing the client's metrics over OTLP with `--metrics`, alongside the Prometheus endpoint ([#232](https://github.com/andrewheberle/flarefs/issues/232)), and its logs with `--logs`, alongside stderr ([#233](https://github.com/andrewheberle/flarefs/issues/233));
