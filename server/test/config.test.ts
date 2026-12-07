@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ConfigError, allowedOnWeb, parseToken, parseVolumes, parseWeb } from "../src/config";
+import { ConfigError, allowedOnWeb, parseAdminToken, parseToken, parseVolumes, parseWeb } from "../src/config";
 
 describe("parseVolumes", () => {
   it.each([
@@ -86,6 +86,26 @@ describe("parseToken", () => {
     { name: "a 31-character token", value: "t".repeat(31) },
   ])("refuses $name", ({ value }) => {
     expect(() => parseToken(value)).toThrow(ConfigError);
+  });
+});
+
+describe("parseAdminToken", () => {
+  const client = "c".repeat(32);
+
+  it("turns the admin routes off when it isn't set", () => {
+    expect(parseAdminToken(undefined, client)).toBeNull();
+  });
+
+  it("accepts a token of 32 characters or more that differs from clients'", () => {
+    expect(parseAdminToken("a".repeat(32), client)).toBe("a".repeat(32));
+  });
+
+  it.each([
+    { name: "a number", value: 42 },
+    { name: "a 31-character token", value: "a".repeat(31) },
+    { name: "clients' token", value: client },
+  ])("refuses $name", ({ value }) => {
+    expect(() => parseAdminToken(value, client)).toThrow(ConfigError);
   });
 });
 

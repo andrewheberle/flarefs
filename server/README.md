@@ -63,9 +63,9 @@ Rotating the master key re-wraps each **Volume**'s key with a new master key. It
    It wakes each **Volume** the Worker serves, which re-wraps its key if it needs to, and answers with each one's state:
    - `current`: wrapped by the current master key. `rewrappedFrom` names the old key if this call re-wrapped it.
    - `none`: the **Volume** has no key yet. Its first chunk will make one, under the current master key.
-   - `error`: neither bound master key wraps it, or its object couldn't be reached. `master` is the ID of the master key that wraps it, and `error` says what went wrong. Nothing about it is changed.
+   - `error`: neither bound master key wraps it, or its object couldn't be reached. `master` is the ID of the master key that wraps it, or empty if the object couldn't be reached, and `error` says what went wrong. Nothing about it is changed.
 
-   `remaining` counts the errors. Run it again until it's 0. A master key's ID is the first 8 bytes of an HMAC under it, in hex, so an ID that matches neither bound key means a **Volume** was wrapped by an older key still. Bind that one as `FLAREFS_MASTER_KEY_PREVIOUS` and run the report again.
+   `remaining` counts the errors. Run it again until it's 0. A master key's ID is the first 8 bytes of an HMAC under it, in hex, so a `master` that matches neither bound key means a **Volume** was wrapped by an older key still. Bind that one as `FLAREFS_MASTER_KEY_PREVIOUS` and run the report again. An empty `master` says nothing about keys: run the report again once the object can be reached.
 5. Once `remaining` is 0, remove the `FLAREFS_MASTER_KEY_PREVIOUS` binding and deploy. Then delete the old secret: find its ID with `npx wrangler secrets-store secret list <store ID> --remote`, and run `npx wrangler secrets-store secret delete <store ID> --secret-id <ID> --remote`. Keep its copy outside Cloudflare as long as any **Backup** taken before the rotation (ADR 0028) is kept, as those need it.
 
 FlareFS uses one of the account's 100 secrets, or two during a rotation.
