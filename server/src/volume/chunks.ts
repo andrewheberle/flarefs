@@ -159,7 +159,7 @@ export function chunkLength(sql: SqlStorage, sha256: Uint8Array): number | null 
  * in one place (ADR 0020).
  *
  * A chunk whose row says it's stored in plaintext, from before ADR 0023,
- * keeps that object, which migration will seal (#190): this only records it
+ * keeps that object, which migration seals (migrate.ts): this only records it
  * again, as if R2 had answered that it exists. The row is checked again once
  * the awaits on R2 return, as garbage collection may have moved it on
  * meanwhile: a condemned chunk is made live, and a deleting one gets no row,
@@ -193,9 +193,31 @@ export async function storeChunk(
     return recordChunk(sql, hash, row.len, now(), false) ? "existed" : "deleting";
   }
 
-  const sealer = await cipher();
-  const key = sealedChunkKey(volume, await sealer.name(hash));
-  const sealed = await sealer.seal(hash, body);
+  const created = await putSealed(bucket, await cipher(), volume, hash, body);
+  if (!recordChunk(sql, hash, body.byteLength, now(), true)) {
+    return "deleting";
+  }
+  return created ? "created" : "existed";
+}
+
+/**
+ * Seals the chunk `hash` of `volume`, whose plaintext is `body`, with
+ * `cipher`, and puts it to R2 under its keyed name unless R2 already has
+ * it there (ADR 0023). It records nothing: the caller does.
+ *
+ * @returns `true` if this call created the object, `false` if R2 had it.
+ * @throws Error if R2 fails, or holds an object there that isn't the size
+ * of this chunk's seal.
+ */
+export async function putSealed(
+  bucket: R2Bucket,
+  cipher: ChunkCipher,
+  volume: string,
+  hash: string,
+  body: ArrayBuffer,
+): Promise<boolean> {
+  const key = sealedChunkKey(volume, await cipher.name(hash));
+  const sealed = await cipher.seal(hash, body);
   // R2 checks the sealed bytes' hash too, and If-None-Match: * never
   // overwrites a chunk, though two seals of one chunk differ.
   const created = await bucket.put(key, sealed, {
@@ -210,8 +232,5 @@ export async function storeChunk(
   if (stored.size !== body.byteLength + SEAL_OVERHEAD) {
     throw new Error(`R2 holds ${String(stored.size)} bytes at ${key}, not a seal of ${String(body.byteLength)}`);
   }
-  if (!recordChunk(sql, hash, body.byteLength, now(), true)) {
-    return "deleting";
-  }
-  return created === null ? "existed" : "created";
+  return created !== null;
 }

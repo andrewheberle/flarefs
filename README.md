@@ -83,7 +83,13 @@ Nothing is deleted from R2 yet, so storage grows with everything written. The ta
 - The **Volume**'s object is awake around the clock, the worst case. It hibernates when its WebSockets are idle.
 - Garbage collection runs daily. Each run reads every extent page once per slice of about 0.75M referenced chunks, which is 7 slices for 5M chunks.
 - Workers CPU at about 2 ms per chunk request, and about 0.3 ms more to open each sealed chunk a download serves (ADR 0023), for 1.9M downloads from R2 and as many again from the edge cache. These are guesses, not measured.
-- Chunks stored before ADR 0023 stay in plaintext until migration seals them ([#190](https://github.com/andrewheberle/flarefs/issues/190)). Until then, a download of one from R2 first looks for its sealed name, so in the worst case, with every download still of an old chunk, each costs two reads.
+- Chunks stored before ADR 0023 are sealed by a migration pass after each garbage collection run, 100,000 chunks a run ([#190](https://github.com/andrewheberle/flarefs/issues/190)). The table leaves this one-off cost out. For an office whose 2,300 GB were all stored in plaintext, about 5M chunks, it takes about 50 days. While it runs, each month adds:
+  - about 3M PUTs, so Class A comes to about 3.4M, about $11 beyond the included 1M, or about $20 over the whole migration;
+  - about 3M GETs, inside the included Class B;
+  - up to 6M rows written, one when a chunk is sealed and one when its plaintext object is deleted 31 days later;
+  - about 47k alarms (DO requests), and a read of every chunk row on each pass, 150M rows read.
+
+  Each plaintext object is kept 31 days after its chunk migrates, for a point-in-time restore to before the migration, so storage holds about 2,400 GB-month more over the whole migration, about $36. Until a chunk migrates, a download of it from R2 first looks for its sealed name, so in the worst case, with every download still of an old chunk, each costs two reads.
 
 Prices are Cloudflare's published rates in USD, as of December 2026: [Workers](https://developers.cloudflare.com/workers/platform/pricing/), [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/) and [R2](https://developers.cloudflare.com/r2/pricing/).
 
@@ -100,7 +106,7 @@ Prices are Cloudflare's published rates in USD, as of December 2026: [Workers](h
 | DO stored data | The namespace, extent pages and chunk rows | 5 GB-month, then $0.20/GB-month | ~1.3 GB (26%), $0 | ~1.1 GB (22%), $0 |
 | R2 storage | Chunks, each 29 bytes longer sealed (0.15 GB for 5M) | 10 GB-month, then $0.015/GB-month | 2,300 GB, $34.35 | 1,420 GB, $21.15 |
 | R2 Class A | Chunk uploads (PutObject), and once complete, listing the chunk prefix for objects without a row | 1M, then $4.50/M | 0.38M (38%), $0 | 0.39M (39%), $0 |
-| R2 Class B | Chunk downloads not served from the edge cache (GetObject), and an upload of a chunk R2 already has (HeadObject). Until #190, a download of a plaintext chunk also looks for its sealed name. | 10M, then $0.36/M | up to 3.8M (38%), $0 | 1.9M (19%), $0 |
+| R2 Class B | Chunk downloads not served from the edge cache (GetObject), and an upload of a chunk R2 already has (HeadObject). Until migration seals it (#190), a download of a plaintext chunk also looks for its sealed name. | 10M, then $0.36/M | up to 3.8M (38%), $0 | 1.9M (19%), $0 |
 | R2 egress and deletes | Downloads, and deleting chunks | Free | $0 | $0 |
 | Cloudflare Access | Signing in to the web app | Free up to 50 users | $0 | $0 |
 | **Total** | | | **≈ $39, rising $1.50 a month** | **≈ $26** |
