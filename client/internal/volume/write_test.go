@@ -588,6 +588,9 @@ func newWriteFS(t *testing.T, s *server, workRoot string, opts ...func(*Options)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := store.SetKey(make([]byte, data.KeyLength)); err != nil {
+		t.Fatal(err)
+	}
 	wd, err := work.OpenDir(workRoot)
 	if err != nil {
 		t.Fatal(err)
@@ -845,6 +848,9 @@ func TestSeenChunksAreSkipped(t *testing.T) {
 			s := newServer()
 			store, err := data.OpenStore(t.TempDir(), tt.cache, s, nil)
 			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.SetKey(make([]byte, data.KeyLength)); err != nil {
 				t.Fatal(err)
 			}
 			fsys := newWriteFS(t, s, t.TempDir(), func(o *Options) { o.Chunks = store })

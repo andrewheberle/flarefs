@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -32,19 +31,32 @@ const MaxTransfers = 8
 // queue behind the large file's readahead (#127).
 const ReadaheadTransfers = MaxTransfers - 2
 
+// openedLimit is the most bytes of opened chunks a Store keeps in memory,
+// so reads that walk a chunk in small pieces open it once rather than once
+// a piece. It holds a chunk for each of the MaxTransfers at the largest
+// chunk size.
+const openedLimit = MaxTransfers << 20
+
 // touchEvery is how stale a cached chunk's modification time may get before
 // a read brings it up to date. The times order the LRU when it's rebuilt at
 // startup, so they need only be roughly right.
 const touchEvery = time.Hour
 
-// Store keeps chunks on disk, under dir/chunks/<first two hex digits>/<hex>,
+// Store keeps chunks on disk, under dir/sealed/<first two hex digits>/<hex>,
 // and fetches the ones it doesn't have. It holds at most its limit in bytes,
-// dropping the least recently read chunks to stay under it. Chunks are named
-// by their SHA-256, so a chunk never changes and the cache survives restarts.
-// A Store holds one Volume's chunks: R2 keeps chunks per Volume (ADR 0018),
-// so a chunk from one Volume says nothing about another.
+// dropping the least recently read chunks to stay under it.
+//
+// Each chunk is sealed with a key derived from the Device's cache key, and
+// its file is named by an HMAC of its SHA-256 (ADR 0024), so a Device
+// whose Volume no longer releases the key can't read its cache. A chunk
+// never changes, so the cache survives restarts. A Store holds one
+// Volume's chunks: R2 keeps chunks per Volume (ADR 0018), so a chunk from
+// one Volume says nothing about another.
+//
+// A Store reads and writes chunks only once SetKey has given it the key.
 type Store struct {
 	fetch Fetcher
+	keys  atomic.Pointer[sealer]
 	dir   string
 	limit int64
 	log   *slog.Logger
@@ -59,20 +71,34 @@ type Store struct {
 
 	hits, misses, evictions, readaheads atomic.Uint64
 
+	// mu guards the fields below. The maps are keyed by each chunk's file
+	// name.
 	mu      sync.Mutex
 	lru     *list.List // of *chunk, most recently read first
-	byHash  map[[32]byte]*list.Element
+	byName  map[[32]byte]*list.Element
 	used    int64
 	flights map[[32]byte]*flight
+	// opened holds chunks opened lately, most recently read first, up to
+	// openedLimit bytes.
+	opened       *list.List // of *openedChunk
+	openedByName map[[32]byte]*list.Element
+	openedUsed   int
 }
 
 // chunk is a chunk on disk.
 type chunk struct {
-	hash    [32]byte
+	name [32]byte
+	// size is the size of its file, sealed.
 	size    int64
 	touched time.Time
 	// verified is set once the file has been hashed since startup.
 	verified bool
+}
+
+// openedChunk is a chunk opened from its file and kept in memory.
+type openedChunk struct {
+	name [32]byte
+	b    []byte
 }
 
 // flight is one fetch or check of a chunk, which concurrent readers share.
@@ -95,7 +121,7 @@ type StoreStats struct {
 	// Readaheads counts chunks downloaded because readahead asked for
 	// them, before any read did.
 	Readaheads uint64
-	// Used is the bytes of chunks cached, and Limit the most kept.
+	// Used is the bytes of chunks cached, sealed, and Limit the most kept.
 	Used, Limit int64
 }
 
@@ -115,7 +141,8 @@ func (s *Store) Stats() StoreStats {
 }
 
 // OpenStore opens the chunk cache in dir, creating it if needed, and
-// rebuilds its index from the files there.
+// rebuilds its index from the files there. It removes the chunks cached in
+// plaintext before ADR 0024, which are fetched again as they're needed.
 func OpenStore(dir string, limit int64, f Fetcher, logger *slog.Logger) (*Store, error) {
 	if limit <= 0 {
 		return nil, fmt.Errorf("the cache size %d must be positive", limit)
@@ -124,15 +151,22 @@ func OpenStore(dir string, limit int64, f Fetcher, logger *slog.Logger) (*Store,
 		logger = slog.New(slog.DiscardHandler)
 	}
 	s := &Store{
-		fetch:   f,
-		dir:     filepath.Join(dir, "chunks"),
-		limit:   limit,
-		log:     logger,
-		slots:   make(chan struct{}, MaxTransfers),
-		ahead:   make(chan struct{}, ReadaheadTransfers),
-		lru:     list.New(),
-		byHash:  map[[32]byte]*list.Element{},
-		flights: map[[32]byte]*flight{},
+		fetch:        f,
+		dir:          filepath.Join(dir, "sealed"),
+		limit:        limit,
+		log:          logger,
+		slots:        make(chan struct{}, MaxTransfers),
+		ahead:        make(chan struct{}, ReadaheadTransfers),
+		lru:          list.New(),
+		byName:       map[[32]byte]*list.Element{},
+		flights:      map[[32]byte]*flight{},
+		opened:       list.New(),
+		openedByName: map[[32]byte]*list.Element{},
+	}
+	if n, err := removeDir(filepath.Join(dir, "chunks")); err != nil {
+		return nil, fmt.Errorf("removing the chunks cached in plaintext: %w", err)
+	} else if n >= 0 {
+		logger.Info("removed the chunks cached in plaintext, as the cache is now sealed", slog.Int64("bytes", n))
 	}
 	// Downloads interrupted by a crash leave files in tmp.
 	if err := os.RemoveAll(s.tmpDir()); err != nil {
@@ -150,10 +184,62 @@ func OpenStore(dir string, limit int64, f Fetcher, logger *slog.Logger) (*Store,
 	return s, nil
 }
 
+// removeDir removes dir and returns the bytes of the files it held, or -1
+// if there was no dir.
+func removeDir(dir string) (int64, error) {
+	var n int64
+	err := filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Type().IsRegular() {
+			if info, err := d.Info(); err == nil {
+				n += info.Size()
+			}
+		}
+		return nil
+	})
+	if errors.Is(err, fs.ErrNotExist) {
+		return -1, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("measuring %s: %w", dir, err)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		return 0, fmt.Errorf("removing %s: %w", dir, err)
+	}
+	return n, nil
+}
+
+// ErrNoKey is a read or write of a Store that SetKey hasn't been given its
+// key.
+var ErrNoKey = errors.New("the chunk cache has no key yet")
+
+// SetKey gives the Store the Device's cache key for the Volume, which the
+// Volume releases at each Hello (ADR 0024). The key is held only in memory.
+func (s *Store) SetKey(cacheKey []byte) error {
+	k, err := newSealer(cacheKey)
+	if err != nil {
+		return err
+	}
+	s.keys.Store(k)
+	return nil
+}
+
+// key returns the Store's sealer, or ErrNoKey.
+func (s *Store) key() (*sealer, error) {
+	k := s.keys.Load()
+	if k == nil {
+		return nil, ErrNoKey
+	}
+	return k, nil
+}
+
 func (s *Store) tmpDir() string { return filepath.Join(s.dir, "tmp") }
 
-func (s *Store) path(hash [32]byte) string {
-	h := hex.EncodeToString(hash[:])
+// path is the file a chunk named name is cached in.
+func (s *Store) path(name [32]byte) string {
+	h := hex.EncodeToString(name[:])
 	return filepath.Join(s.dir, h[:2], h)
 }
 
@@ -179,7 +265,7 @@ func (s *Store) index() error {
 			return nil // removed meanwhile
 		}
 		c := &chunk{size: info.Size(), touched: info.ModTime()}
-		copy(c.hash[:], b)
+		copy(c.name[:], b)
 		found = append(found, c)
 		return nil
 	})
@@ -188,7 +274,7 @@ func (s *Store) index() error {
 	}
 	slices.SortFunc(found, func(a, b *chunk) int { return b.touched.Compare(a.touched) })
 	for _, c := range found {
-		s.byHash[c.hash] = s.lru.PushBack(c)
+		s.byName[c.name] = s.lru.PushBack(c)
 		s.used += c.size
 	}
 	return nil
@@ -198,9 +284,15 @@ func (s *Store) index() error {
 // the chunk first if it isn't cached. It reads len(p) bytes unless the chunk
 // ends first.
 func (s *Store) ReadAt(ctx context.Context, e Extent, p []byte, off int64) (int, error) {
-	// A chunk evicted between ensuring it and opening it is fetched again.
+	k, err := s.key()
+	if err != nil {
+		return 0, err
+	}
+	name := k.name(e.Hash)
+	// A chunk evicted between ensuring it and opening it, or whose file no
+	// longer opens, is fetched again.
 	for try := range 2 {
-		downloaded, err := s.ensure(ctx, e, false)
+		downloaded, err := s.ensure(ctx, k, name, e, false)
 		if try == 0 {
 			if downloaded {
 				s.misses.Add(1)
@@ -211,52 +303,129 @@ func (s *Store) ReadAt(ctx context.Context, e Extent, p []byte, off int64) (int,
 		if err != nil {
 			return 0, err
 		}
-		f, err := os.Open(s.path(e.Hash))
+		b, err := s.load(k, name)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
+		if errors.Is(err, errUnsealed) {
+			s.log.Warn("dropping a damaged cached chunk", slog.String("chunk", hex.EncodeToString(e.Hash[:])))
+			s.drop(name)
+			continue
+		}
 		if err != nil {
-			return 0, fmt.Errorf("opening cached chunk %x: %w", e.Hash, err)
+			return 0, fmt.Errorf("reading cached chunk %x: %w", e.Hash, err)
 		}
-		n, err := f.ReadAt(p, off)
-		_ = f.Close()
-		if err != nil && !errors.Is(err, io.EOF) {
-			return n, fmt.Errorf("reading cached chunk %x: %w", e.Hash, err)
+		if off >= int64(len(b)) {
+			return 0, nil
 		}
-		return n, nil
+		return copy(p, b[off:]), nil
 	}
 	return 0, fmt.Errorf("cached chunk %x keeps being evicted", e.Hash)
+}
+
+// load returns the chunk cached in the file named name, opening it unless
+// it was opened lately. The slice it returns is never changed.
+func (s *Store) load(k *sealer, name [32]byte) ([]byte, error) {
+	s.mu.Lock()
+	if el, ok := s.openedByName[name]; ok {
+		s.opened.MoveToFront(el)
+		b := el.Value.(*openedChunk).b
+		s.mu.Unlock()
+		return b, nil
+	}
+	s.mu.Unlock()
+	sealed, err := os.ReadFile(s.path(name))
+	if err != nil {
+		return nil, err
+	}
+	b, err := k.open(name, sealed)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// Keep it only while its file is in the cache, so a chunk dropped
+	// meanwhile isn't kept in memory past its file.
+	if _, ok := s.byName[name]; ok {
+		s.keepOpened(name, b)
+	}
+	return b, nil
+}
+
+// keepOpened keeps an opened chunk in memory, dropping the least recently
+// read ones beyond openedLimit. The caller holds s.mu.
+func (s *Store) keepOpened(name [32]byte, b []byte) {
+	if _, ok := s.openedByName[name]; ok || len(b) > openedLimit {
+		return
+	}
+	s.openedByName[name] = s.opened.PushFront(&openedChunk{name: name, b: b})
+	s.openedUsed += len(b)
+	for s.openedUsed > openedLimit {
+		s.forgetOpened(s.opened.Back().Value.(*openedChunk).name)
+	}
+}
+
+// forgetOpened drops a chunk from memory, if it's there. The caller holds
+// s.mu.
+func (s *Store) forgetOpened(name [32]byte) {
+	el, ok := s.openedByName[name]
+	if !ok {
+		return
+	}
+	s.opened.Remove(el)
+	delete(s.openedByName, name)
+	s.openedUsed -= len(el.Value.(*openedChunk).b)
+}
+
+// drop removes a cached chunk whose file doesn't open.
+func (s *Store) drop(name [32]byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if el, ok := s.byName[name]; ok {
+		s.remove(el)
+	}
 }
 
 // Has reports whether the chunk is cached. A Store holds the chunks of one
 // Volume, downloaded from it or uploaded to it, so a cached chunk has been
 // seen in the Volume (#136). It doesn't count as a read.
 func (s *Store) Has(hash [32]byte) bool {
+	k, err := s.key()
+	if err != nil {
+		return false
+	}
+	name := k.name(hash)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, ok := s.byHash[hash]
+	_, ok := s.byName[name]
 	return ok
 }
 
 // Put adds a chunk this client already has, such as one it uploaded, so it
 // needn't be downloaded to be read. The caller vouches for its hash.
 func (s *Store) Put(hash [32]byte, b []byte) error {
+	k, err := s.key()
+	if err != nil {
+		return err
+	}
+	name := k.name(hash)
 	s.mu.Lock()
-	_, ok := s.byHash[hash]
+	_, ok := s.byName[name]
 	s.mu.Unlock()
 	if ok {
 		return nil
 	}
-	if err := s.write(hash, b); err != nil {
+	size, err := s.write(k, name, hash, b)
+	if err != nil {
 		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.byHash[hash]; ok {
+	if _, ok := s.byName[name]; ok {
 		return nil // put meanwhile, by a fetch
 	}
-	c := &chunk{hash: hash, size: int64(len(b)), touched: time.Now(), verified: true}
-	s.byHash[hash] = s.lru.PushFront(c)
+	c := &chunk{name: name, size: size, touched: time.Now(), verified: true}
+	s.byName[name] = s.lru.PushFront(c)
 	s.used += c.size
 	s.evict()
 	return nil
@@ -266,34 +435,39 @@ func (s *Store) Put(hash [32]byte, b []byte) error {
 // once one of the ReadaheadTransfers places is free. The fetch carries on
 // after ctx ends, but is traced as part of its span.
 func (s *Store) Prefetch(ctx context.Context, e Extent) {
+	k, err := s.key()
+	if err != nil {
+		return
+	}
+	name := k.name(e.Hash)
 	ctx = context.WithoutCancel(ctx)
 	s.background.Go(func() {
-		if s.cached(e) {
+		if s.cached(name) {
 			return
 		}
 		s.ahead <- struct{}{}
 		defer func() { <-s.ahead }()
-		if _, err := s.ensure(ctx, e, true); err != nil {
+		if _, err := s.ensure(ctx, k, name, e, true); err != nil {
 			s.log.DebugContext(ctx, "prefetching a chunk", slog.String("chunk", hex.EncodeToString(e.Hash[:])), slog.Any("err", err))
 		}
 	})
 }
 
-// cached says whether the extent's chunk is on disk and checked.
-func (s *Store) cached(e Extent) bool {
+// cached says whether the chunk named name is on disk and checked.
+func (s *Store) cached(name [32]byte) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	el, ok := s.byHash[e.Hash]
+	el, ok := s.byName[name]
 	return ok && el.Value.(*chunk).verified
 }
 
-// ensure returns once the chunk is on disk and checked, and whether it had
+// ensure returns once the chunk, named name, is on disk and checked, and whether it had
 // to be downloaded, by this call or one it waited for. Readers of the same
 // chunk share one fetch, which carries on if they give up. readahead says
 // readahead is asking, which a fetch it starts records.
-func (s *Store) ensure(ctx context.Context, e Extent, readahead bool) (downloaded bool, err error) {
+func (s *Store) ensure(ctx context.Context, k *sealer, name [32]byte, e Extent, readahead bool) (downloaded bool, err error) {
 	s.mu.Lock()
-	if el, ok := s.byHash[e.Hash]; ok {
+	if el, ok := s.byName[name]; ok {
 		c := el.Value.(*chunk)
 		if c.verified {
 			s.lru.MoveToFront(el)
@@ -303,17 +477,17 @@ func (s *Store) ensure(ctx context.Context, e Extent, readahead bool) (downloade
 			}
 			s.mu.Unlock()
 			if stale {
-				_ = os.Chtimes(s.path(e.Hash), time.Time{}, c.touched)
+				_ = os.Chtimes(s.path(name), time.Time{}, c.touched)
 			}
 			return false, nil
 		}
 	}
-	fl, ok := s.flights[e.Hash]
+	fl, ok := s.flights[name]
 	if !ok {
 		fl = &flight{done: make(chan struct{}), readahead: readahead}
-		s.flights[e.Hash] = fl
+		s.flights[name] = fl
 		runCtx := context.WithoutCancel(ctx)
-		s.background.Go(func() { s.run(runCtx, e, fl) })
+		s.background.Go(func() { s.run(runCtx, k, name, e, fl) })
 	}
 	s.mu.Unlock()
 	select {
@@ -326,34 +500,38 @@ func (s *Store) ensure(ctx context.Context, e Extent, readahead bool) (downloade
 }
 
 // run checks the cached copy of a chunk, or fetches it.
-func (s *Store) run(ctx context.Context, e Extent, fl *flight) {
-	err := s.check(e)
+func (s *Store) run(ctx context.Context, k *sealer, name [32]byte, e Extent, fl *flight) {
+	err := s.check(k, name, e)
 	if err != nil {
 		fl.downloaded = true
-		err = s.download(ctx, e)
+		err = s.download(ctx, k, name, e)
 		if err == nil && fl.readahead {
 			s.readaheads.Add(1)
 		}
 	}
 	s.mu.Lock()
-	delete(s.flights, e.Hash)
+	delete(s.flights, name)
 	s.mu.Unlock()
 	fl.err = err
 	close(fl.done)
 }
 
-// check hashes a chunk cached before this run, and drops it if it's wrong.
-func (s *Store) check(e Extent) error {
+// check opens and hashes a chunk cached before this run, and drops it if
+// it doesn't open or it's wrong. One sealed under another key doesn't open.
+func (s *Store) check(k *sealer, name [32]byte, e Extent) error {
 	s.mu.Lock()
-	el, ok := s.byHash[e.Hash]
+	el, ok := s.byName[name]
 	s.mu.Unlock()
 	if !ok {
 		return fs.ErrNotExist
 	}
-	b, err := os.ReadFile(s.path(e.Hash))
+	b, err := os.ReadFile(s.path(name))
+	if err == nil {
+		b, err = k.open(name, b)
+	}
 	if err == nil && sha256.Sum256(b) == e.Hash {
 		s.mu.Lock()
-		if s.byHash[e.Hash] == el {
+		if s.byName[name] == el {
 			el.Value.(*chunk).verified = true
 			s.lru.MoveToFront(el)
 		}
@@ -362,7 +540,7 @@ func (s *Store) check(e Extent) error {
 	}
 	s.log.Warn("dropping a damaged cached chunk", slog.String("chunk", hex.EncodeToString(e.Hash[:])), slog.Any("err", err))
 	s.mu.Lock()
-	if s.byHash[e.Hash] == el {
+	if s.byName[name] == el {
 		s.remove(el)
 	}
 	s.mu.Unlock()
@@ -370,7 +548,7 @@ func (s *Store) check(e Extent) error {
 }
 
 // download fetches a chunk, checks it and adds it to the cache.
-func (s *Store) download(ctx context.Context, e Extent) (err error) {
+func (s *Store) download(ctx context.Context, k *sealer, name [32]byte, e Extent) (err error) {
 	// Covers the wait for a transfer slot, which the fetch's own span
 	// doesn't.
 	ctx, span := tracing.Start(ctx, "chunk download")
@@ -388,43 +566,46 @@ func (s *Store) download(ctx context.Context, e Extent) (err error) {
 	if int64(len(b)) != int64(e.Length) || sha256.Sum256(b) != e.Hash {
 		return fmt.Errorf("chunk %x came back as %d bytes that don't match it", e.Hash, len(b))
 	}
-	if err := s.write(e.Hash, b); err != nil {
+	size, err := s.write(k, name, e.Hash, b)
+	if err != nil {
 		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if el, ok := s.byHash[e.Hash]; ok {
+	if el, ok := s.byName[name]; ok {
 		// An entry whose file was replaced from outside: forget it, but
 		// keep the file just written.
 		s.used -= el.Value.(*chunk).size
 		s.lru.Remove(el)
 	}
-	c := &chunk{hash: e.Hash, size: int64(len(b)), touched: time.Now(), verified: true}
-	s.byHash[e.Hash] = s.lru.PushFront(c)
+	c := &chunk{name: name, size: size, touched: time.Now(), verified: true}
+	s.byName[name] = s.lru.PushFront(c)
 	s.used += c.size
 	s.evict()
 	return nil
 }
 
-// write puts a chunk in place through a temporary file, so a crash never
-// leaves a partial chunk under its final name.
-func (s *Store) write(hash [32]byte, b []byte) error {
-	final := s.path(hash)
+// write seals a chunk, whose hash is hash, into the file named name, and
+// returns the file's size. It writes through a temporary file, so a crash
+// never leaves a partial chunk under its final name.
+func (s *Store) write(k *sealer, name, hash [32]byte, b []byte) (int64, error) {
+	final := s.path(name)
 	if err := os.MkdirAll(filepath.Dir(final), 0o700); err != nil {
-		return fmt.Errorf("creating the chunk's folder: %w", err)
+		return 0, fmt.Errorf("creating the chunk's folder: %w", err)
 	}
+	sealed := k.seal(name, b)
 	var r [8]byte
 	_, _ = rand.Read(r[:])
 	tmp := filepath.Join(s.tmpDir(), hex.EncodeToString(r[:]))
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	if err := os.WriteFile(tmp, sealed, 0o600); err != nil {
 		_ = os.Remove(tmp)
-		return fmt.Errorf("caching chunk %x: %w", hash, err)
+		return 0, fmt.Errorf("caching chunk %x: %w", hash, err)
 	}
 	if err := os.Rename(tmp, final); err != nil {
 		_ = os.Remove(tmp)
-		return fmt.Errorf("caching chunk %x: %w", hash, err)
+		return 0, fmt.Errorf("caching chunk %x: %w", hash, err)
 	}
-	return nil
+	return int64(len(sealed)), nil
 }
 
 // evict drops the least recently read chunks until the cache fits its
@@ -444,9 +625,10 @@ func (s *Store) evict() {
 func (s *Store) remove(el *list.Element) {
 	c := el.Value.(*chunk)
 	s.lru.Remove(el)
-	delete(s.byHash, c.hash)
+	delete(s.byName, c.name)
+	s.forgetOpened(c.name)
 	s.used -= c.size
-	if err := os.Remove(s.path(c.hash)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		s.log.Warn("removing a cached chunk", slog.String("chunk", hex.EncodeToString(c.hash[:])), slog.Any("err", err))
+	if err := os.Remove(s.path(c.name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		s.log.Warn("removing a cached chunk", slog.String("cache_entry", hex.EncodeToString(c.name[:])), slog.Any("err", err))
 	}
 }

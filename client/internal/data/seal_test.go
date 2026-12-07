@@ -1,0 +1,183 @@
+package data
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// TestStoreSealsChunks checks that no cached file holds a chunk in the
+// clear or is named by its hash, and that reads through the cache still
+// return the chunk.
+func TestStoreSealsChunks(t *testing.T) {
+	data := pattern(300)
+	c, chunks := contentOf(data, 100, 100, 100)
+	dir := t.TempDir()
+	s := openStore(t, dir, 1<<20, newFakeFetcher(chunks[:2]...))
+	// Two read, one put after an upload.
+	if got := readAll(t, NewFile(s, Content{Size: 200, Extents: c.Extents[:2]})); !bytes.Equal(got, data[:200]) {
+		t.Fatal("a read through the cache differs")
+	}
+	if err := s.Put(c.Extents[2].Hash, chunks[2]); err != nil {
+		t.Fatal(err)
+	}
+	s.background.Wait()
+	files := 0
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		files++
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		for i, ch := range chunks {
+			if bytes.Contains(b, ch[:32]) {
+				t.Errorf("%s holds chunk %d in the clear", path, i)
+			}
+			if h := sha256.Sum256(ch); d.Name() == hex.EncodeToString(h[:]) {
+				t.Errorf("%s is named by chunk %d's hash", path, i)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if files != 3 {
+		t.Errorf("%d files cached, want 3", files)
+	}
+	// From disk, not memory.
+	again := openStore(t, dir, 1<<20, nil)
+	if got := readAll(t, NewFile(again, Content{Size: 300, Extents: c.Extents})); !bytes.Equal(got, data) {
+		t.Error("a read after a restart differs")
+	}
+}
+
+// TestStoreRefetchesAlteredChunks checks that a cached file that doesn't
+// open is treated as missing and fetched again.
+func TestStoreRefetchesAlteredChunks(t *testing.T) {
+	tests := []struct {
+		name  string
+		alter func(t *testing.T, b, other []byte) []byte
+	}{
+		{"one bit flipped", func(_ *testing.T, b, _ []byte) []byte { b[len(b)/2] ^= 1; return b }},
+		{"truncated", func(_ *testing.T, b, _ []byte) []byte { return b[:len(b)-1] }},
+		{"too short to hold a seal", func(_ *testing.T, b, _ []byte) []byte { return b[:sealOverhead-1] }},
+		{"another chunk's file", func(_ *testing.T, _, other []byte) []byte { return other }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			data := pattern(80)
+			c, chunks := contentOf(data, 40, 40)
+			dir := t.TempDir()
+			f := newFakeFetcher(chunks...)
+			readAll(t, NewFile(openStore(t, dir, 1<<20, f), c))
+
+			s := openStore(t, dir, 1<<20, f)
+			target, other := s.fileOf(c.Extents[0].Hash), s.fileOf(c.Extents[1].Hash)
+			b, err := os.ReadFile(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			o, err := os.ReadFile(other)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(target, tt.alter(t, b, o), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if got := readAll(t, NewFile(s, c)); !bytes.Equal(got, data) {
+				t.Error("read the altered copy")
+			}
+			if n := f.count(c.Extents[0].Hash); n != 2 {
+				t.Errorf("fetched %d times, want 2", n)
+			}
+		})
+	}
+}
+
+// TestStoreOtherKey checks that a cache opened with another key reads
+// nothing it holds: a Device given a new key fetches its chunks again.
+func TestStoreOtherKey(t *testing.T) {
+	data := pattern(40)
+	c, chunks := contentOf(data, 40)
+	dir := t.TempDir()
+	f := newFakeFetcher(chunks...)
+	readAll(t, NewFile(openStore(t, dir, 1<<20, f), c))
+
+	other := openStoreWithKey(t, dir, 1<<20, f, bytes.Repeat([]byte{8}, KeyLength))
+	if other.Has(c.Extents[0].Hash) {
+		t.Error("Has the chunk under another key")
+	}
+	if got := readAll(t, NewFile(other, c)); !bytes.Equal(got, data) {
+		t.Error("a read under another key differs")
+	}
+	if n := f.count(c.Extents[0].Hash); n != 2 {
+		t.Errorf("fetched %d times, want 2", n)
+	}
+}
+
+// TestStoreRemovesPlaintextChunks checks that the chunks cached in the
+// clear before ADR 0024 are removed when the Store opens.
+func TestStoreRemovesPlaintextChunks(t *testing.T) {
+	dir := t.TempDir()
+	chunk := pattern(40)
+	h := sha256.Sum256(chunk)
+	name := hex.EncodeToString(h[:])
+	old := filepath.Join(dir, "chunks", name[:2], name)
+	if err := os.MkdirAll(filepath.Dir(old), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(old, chunk, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := newFakeFetcher(chunk)
+	s := openStore(t, dir, 1<<20, f)
+	if _, err := os.Stat(filepath.Join(dir, "chunks")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the plaintext cache is still there: %v", err)
+	}
+	if s.Has(h) || s.Stats().Used != 0 {
+		t.Error("the plaintext chunk is counted in the cache")
+	}
+	if _, err := s.ReadAt(t.Context(), Extent{Hash: h, Length: 40}, make([]byte, 40), 0); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.count(h); n != 1 {
+		t.Errorf("fetched %d times, want 1", n)
+	}
+}
+
+// TestStoreWithoutKey checks that a Store reads and writes nothing before
+// SetKey.
+func TestStoreWithoutKey(t *testing.T) {
+	chunk := pattern(40)
+	h := sha256.Sum256(chunk)
+	f := newFakeFetcher(chunk)
+	s, err := OpenStore(t.TempDir(), 1<<20, f, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.background.Wait)
+	if _, err := s.ReadAt(t.Context(), Extent{Hash: h, Length: 40}, make([]byte, 40), 0); !errors.Is(err, ErrNoKey) {
+		t.Errorf("ReadAt error = %v, want ErrNoKey", err)
+	}
+	if err := s.Put(h, chunk); !errors.Is(err, ErrNoKey) {
+		t.Errorf("Put error = %v, want ErrNoKey", err)
+	}
+	if s.Has(h) {
+		t.Error("Has a chunk without a key")
+	}
+	if f.total() != 0 {
+		t.Errorf("%d fetches without a key", f.total())
+	}
+	if err := s.SetKey(make([]byte, KeyLength-1)); err == nil {
+		t.Error("SetKey took a short key")
+	}
+}

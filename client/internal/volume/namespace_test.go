@@ -98,6 +98,9 @@ func newNamespaceFS(t *testing.T, s *recordingSession) *FS {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := store.SetKey(make([]byte, data.KeyLength)); err != nil {
+		t.Fatal(err)
+	}
 	wd, err := work.OpenDir(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

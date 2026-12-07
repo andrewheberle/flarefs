@@ -277,6 +277,11 @@ func (c *mountCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args 
 		return fmt.Errorf("opening a session: %w", err)
 	}
 	defer func() { _ = s.Close() }()
+	// The chunk cache is sealed with the Device's cache key, which only
+	// the Hello gives (ADR 0024).
+	if err := chunks.SetKey(s.Info().CacheKey); err != nil {
+		return fmt.Errorf("unlocking the chunk cache: %w", err)
+	}
 	caller.s.Store(s)
 	m.WatchSession(s)
 	if err := fsys.Recover(ctx); err != nil {

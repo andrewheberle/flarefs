@@ -225,6 +225,9 @@ func TestWatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := store.SetKey(make([]byte, data.KeyLength)); err != nil {
+		t.Fatal(err)
+	}
 	m.WatchChunks(store)
 	wd, err := work.OpenDir(t.TempDir())
 	if err != nil {

@@ -245,10 +245,21 @@ func TestExtentCache(t *testing.T) {
 	}
 }
 
+// testKey is the cache key the tests' Stores are given.
+var testKey = bytes.Repeat([]byte{7}, KeyLength)
+
 func openStore(t *testing.T, dir string, limit int64, f Fetcher) *Store {
+	t.Helper()
+	return openStoreWithKey(t, dir, limit, f, testKey)
+}
+
+func openStoreWithKey(t *testing.T, dir string, limit int64, f Fetcher, key []byte) *Store {
 	t.Helper()
 	s, err := OpenStore(dir, limit, f, nil)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetKey(key); err != nil {
 		t.Fatal(err)
 	}
 	// A chunk counts as fetched once the Fetcher returns it, before the
@@ -334,7 +345,7 @@ func TestStoreSurvivesRestart(t *testing.T) {
 	}
 	before := f.total()
 	// A download a crash interrupted leaves a temporary file.
-	if err := os.WriteFile(filepath.Join(dir, "chunks", "tmp", "partial"), []byte("x"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "sealed", "tmp", "partial"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -345,7 +356,7 @@ func TestStoreSurvivesRestart(t *testing.T) {
 	if f.total() != before {
 		t.Errorf("%d more fetches after the restart, want none", f.total()-before)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "chunks", "tmp", "partial")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(dir, "sealed", "tmp", "partial")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the temporary file is still there: %v", err)
 	}
 }
@@ -394,7 +405,7 @@ func TestStoreDropsDamagedChunk(t *testing.T) {
 	readAll(t, NewFile(openStore(t, dir, 1<<20, f), c))
 
 	s := openStore(t, dir, 1<<20, f)
-	if err := os.WriteFile(s.path(c.Extents[0].Hash), bytes.Repeat([]byte{0}, 40), 0o600); err != nil {
+	if err := os.WriteFile(s.fileOf(c.Extents[0].Hash), bytes.Repeat([]byte{0}, 40), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if got := readAll(t, NewFile(s, c)); !bytes.Equal(got, data) {
@@ -428,7 +439,9 @@ func TestStoreEvicts(t *testing.T) {
 	c, chunks := contentOf(data, 25, 25, 25, 25)
 	dir := t.TempDir()
 	f := newFakeFetcher(chunks...)
-	s := openStore(t, dir, 60, f)
+	// Room for two sealed chunks, not three.
+	limit := int64(2*(25+sealOverhead) + 10)
+	s := openStore(t, dir, limit, f)
 	for _, e := range c.Extents {
 		// Through the store, not a File, so no readahead runs behind the
 		// test: a prefetch landing late fetched an evicted chunk again.
@@ -439,11 +452,18 @@ func TestStoreEvicts(t *testing.T) {
 	s.mu.Lock()
 	used, count := s.used, s.lru.Len()
 	s.mu.Unlock()
-	if used > 60 || count != 2 {
-		t.Errorf("%d bytes in %d chunks, want at most 60 in 2", used, count)
+	if used > limit || count != 2 {
+		t.Errorf("%d bytes in %d chunks, want at most %d in 2", used, count, limit)
 	}
+	s.mu.Lock()
+	for name := range s.openedByName {
+		if _, ok := s.byName[name]; !ok {
+			t.Error("an evicted chunk is still held in memory")
+		}
+	}
+	s.mu.Unlock()
 	for i, e := range c.Extents {
-		_, err := os.Stat(s.path(e.Hash))
+		_, err := os.Stat(s.fileOf(e.Hash))
 		if kept := err == nil; kept != (i >= 2) {
 			t.Errorf("chunk %d kept %v", i, kept)
 		}
@@ -455,15 +475,15 @@ func TestStoreEvicts(t *testing.T) {
 	base := time.Now().Add(-time.Hour)
 	for i, e := range c.Extents[2:] {
 		at := base.Add(time.Duration(i) * time.Minute)
-		if err := os.Chtimes(s.path(e.Hash), at, at); err != nil {
+		if err := os.Chtimes(s.fileOf(e.Hash), at, at); err != nil {
 			t.Fatal(err)
 		}
 	}
-	small := openStore(t, dir, 30, f)
-	if small.lru.Len() != 1 || small.used != 25 {
+	small := openStore(t, dir, 25+sealOverhead+5, f)
+	if small.lru.Len() != 1 || small.used != 25+sealOverhead {
 		t.Errorf("after restart %d chunks, %d bytes", small.lru.Len(), small.used)
 	}
-	if _, ok := small.byHash[c.Extents[3].Hash]; !ok {
+	if _, ok := small.byName[small.keys.Load().name(c.Extents[3].Hash)]; !ok {
 		t.Error("kept the wrong chunk: want the most recently read")
 	}
 }
@@ -471,7 +491,7 @@ func TestStoreEvicts(t *testing.T) {
 func TestStoreStats(t *testing.T) {
 	_, chunks := contentOf(pattern(100), 25, 25, 25, 25)
 	f := newFakeFetcher(chunks...)
-	s := openStore(t, t.TempDir(), 60, f)
+	s := openStore(t, t.TempDir(), 2*(25+sealOverhead)+10, f)
 	read := func(i int) {
 		t.Helper()
 		e := Extent{Hash: sha256.Sum256(chunks[i]), Length: 25}
@@ -485,7 +505,7 @@ func TestStoreStats(t *testing.T) {
 	read(3) // a hit
 	read(0) // evicted, so a miss, and evicts chunk 2
 	got := s.Stats()
-	want := StoreStats{Hits: 1, Misses: 5, Evictions: 3, Used: 50, Limit: 60}
+	want := StoreStats{Hits: 1, Misses: 5, Evictions: 3, Used: 2 * (25 + sealOverhead), Limit: 2*(25+sealOverhead) + 10}
 	if got != want {
 		t.Errorf("Stats() = %+v, want %+v", got, want)
 	}
@@ -815,4 +835,9 @@ func TestHTTPFetcherRetries(t *testing.T) {
 			}
 		})
 	}
+}
+
+// fileOf is the file the chunk hash is cached in.
+func (s *Store) fileOf(hash [32]byte) string {
+	return s.path(s.keys.Load().name(hash))
 }
