@@ -56,9 +56,10 @@ func ID(ctx context.Context, dir string) (string, error) {
 	return read(ctx, path)
 }
 
-// read reads and checks the ID at path. A file that isn't an ID yet may be
-// one another mount is still writing, so read tries again until settle has
-// passed.
+// read reads and checks the ID at path. The ID is complete only once its
+// newline, which create writes last, is there. A file that isn't a
+// complete ID yet may be one another mount is still writing, so read tries
+// again until settle has passed.
 func read(ctx context.Context, path string) (string, error) {
 	deadline := time.Now().Add(settle)
 	for {
@@ -66,8 +67,8 @@ func read(ctx context.Context, path string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("reading the device ID: %w", err)
 		}
-		id := strings.TrimSpace(string(b))
-		if valid.MatchString(id) {
+		id, complete := strings.CutSuffix(string(b), "\n")
+		if complete && valid.MatchString(id) {
 			return id, nil
 		}
 		if time.Now().After(deadline) {
@@ -84,8 +85,8 @@ func read(ctx context.Context, path string) (string, error) {
 // create writes id to path, which must not exist yet: it fails rather than
 // replace a file already there, and succeeds when another mount made the
 // file first. It uses no hard link, which file systems such as exFAT lack.
-// Cancelled once the file is made, it removes the file, so no mount waits
-// for an ID that will never be complete.
+// It heeds ctx only until it makes the file: once the file holds the whole
+// ID, another mount may already use it, so it must stay.
 func create(ctx context.Context, path, id string) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("making the device ID: %w", err)
@@ -97,20 +98,23 @@ func create(ctx context.Context, path, id string) error {
 	if err != nil {
 		return fmt.Errorf("making the device ID: %w", err)
 	}
-	_, err = f.WriteString(id + "\n")
-	if err == nil {
-		err = ctx.Err()
+	if _, err := f.WriteString(id + "\n"); err != nil {
+		// A short write leaves out the newline, so no mount has taken the
+		// ID: the file can go.
+		_ = f.Close()
+		_ = os.Remove(path)
+		return fmt.Errorf("saving the device ID: %w", err)
 	}
-	if err == nil {
-		err = f.Sync()
-	}
+	written()
+	err = f.Sync()
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}
 	if err != nil {
-		// The file is this mount's own, and holds no complete ID.
-		_ = os.Remove(path)
 		return fmt.Errorf("saving the device ID: %w", err)
 	}
 	return nil
 }
+
+// written is called once create has written the whole ID, for tests.
+var written = func() {}

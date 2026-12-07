@@ -90,8 +90,9 @@ func TestIDWhileAnotherMountWrites(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, FileName)
 	const id = "0123456789abcdef0123456789abcdef"
-	// Another mount has made the file but not finished writing it.
-	if err := os.WriteFile(path, []byte(id[:10]), 0o600); err != nil {
+	// Another mount has made the file but not written its newline, so a
+	// different ID that looks whole isn't one yet.
+	if err := os.WriteFile(path, []byte("fedcba9876543210fedcba9876543210"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
@@ -141,7 +142,7 @@ func TestIDCancelledPartway(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "cache")
 		id, err := ID(&cancelAfter{Context: t.Context(), n: n}, dir)
 		if err == nil {
-			if n < 2 {
+			if n < 3 {
 				t.Fatalf("ID() made %q with only %d checks passed", id, n)
 			}
 			return
@@ -155,5 +156,33 @@ func TestIDCancelledPartway(t *testing.T) {
 		if n > 10 {
 			t.Fatal("ID() never succeeded")
 		}
+	}
+}
+
+func TestIDCancelledOnceWritten(t *testing.T) {
+	dir := t.TempDir()
+	ctx, cancel := context.WithCancel(t.Context())
+	// Once the ID is written, the mount is cancelled and another mount
+	// reads the ID and takes it.
+	var taken string
+	written = func() {
+		cancel()
+		id, err := ID(t.Context(), dir)
+		if err != nil {
+			t.Errorf("the other mount's ID() error = %v", err)
+		}
+		taken = id
+	}
+	t.Cleanup(func() { written = func() {} })
+	id, err := ID(ctx, dir)
+	if err != nil {
+		t.Fatalf("ID() error = %v; the ID was written, so it's made", err)
+	}
+	if id != taken {
+		t.Errorf("ID() = %q, but the other mount took %q", id, taken)
+	}
+	later, err := ID(t.Context(), dir)
+	if err != nil || later != taken {
+		t.Errorf("a later mount's ID() = %q, %v; want the %q the other mount took", later, err, taken)
 	}
 }
