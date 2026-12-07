@@ -136,6 +136,11 @@ The design review's plan is in phases. Phases 0 and 1 (decisions and spikes) are
   3. an incremental export for **Backups** ([#222](https://github.com/andrewheberle/flarefs/issues/222));
   4. `flarefs backup` to a local folder ([#223](https://github.com/andrewheberle/flarefs/issues/223)), then to S3-compatible stores ([#224](https://github.com/andrewheberle/flarefs/issues/224));
   5. restoring a **Backup** into a new **Volume** ([#225](https://github.com/andrewheberle/flarefs/issues/225)), and pruning its destination ([#226](https://github.com/andrewheberle/flarefs/issues/226)).
+- **Protecting chunks** (ADR 0030): detection, and repair from copies held elsewhere, rather than parity:
+  - a read of a damaged chunk failing at once rather than retrying ([#248](https://github.com/andrewheberle/flarefs/issues/248));
+  - garbage collection's listing reporting missing objects and objects of the wrong size, with deletion ([#182](https://github.com/andrewheberle/flarefs/issues/182));
+  - lost chunks healed from clients that still hold them ([#249](https://github.com/andrewheberle/flarefs/issues/249)), once the listing above is built;
+  - lost chunks repaired from a **Backup** into the same **Volume**, with Backups ([#177](https://github.com/andrewheberle/flarefs/issues/177)).
 - **Telemetry:**
   - pushing the client's metrics over OTLP with `--metrics`, alongside the Prometheus endpoint ([#232](https://github.com/andrewheberle/flarefs/issues/232)), and its logs with `--logs`, alongside stderr ([#233](https://github.com/andrewheberle/flarefs/issues/233));
   - **Volumes** giving their **Devices** telemetry settings ([#241](https://github.com/andrewheberle/flarefs/issues/241), ADR 0029), in order: settings in `HelloResult` ([#242](https://github.com/andrewheberle/flarefs/issues/242)), admin routes to set them ([#243](https://github.com/andrewheberle/flarefs/issues/243)), and the client applying them from the first `Hello` ([#244](https://github.com/andrewheberle/flarefs/issues/244)).
