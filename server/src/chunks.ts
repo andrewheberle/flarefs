@@ -188,15 +188,15 @@ export interface ChunkRead {
 }
 
 /**
- * A sealed chunk that its key couldn't open: altered or truncated in R2, or
- * in the edge cache and again in R2.
+ * A chunk that failed its integrity check in R2: a sealed chunk its key
+ * couldn't open, or a plaintext one that doesn't hash to its name.
  */
 export class CorruptChunkError extends Error {
   override readonly name = "CorruptChunkError";
 
-  /** @param keyId the ID of the Volume key that couldn't open it. */
+  /** @param keyId the ID of the Volume key it was read under. */
   constructor(readonly keyId: string) {
-    super(`a chunk sealed under Volume key ${keyId} failed its integrity check`);
+    super(`a chunk read under Volume key ${keyId} failed its integrity check`);
   }
 }
 
@@ -208,11 +208,15 @@ export class CorruptChunkError extends Error {
  * R2 read. What it reads from R2 goes into the cache as R2 holds it: sealed,
  * or in plaintext for a chunk not yet migrated (#190).
  *
+ * A plaintext chunk from R2 is checked against its SHA-256 before it's
+ * served or cached, so bytes put under its plaintext name, such as in place
+ * of a sealed chunk that's gone, are refused rather than served.
+ *
  * A chunk found or opened under neither name, under the isolate's key, has
  * the Volume's object asked for the key again, as a point-in-time restore
  * may have given the Volume a new one.
  *
- * @throws CorruptChunkError if the sealed chunk in R2 doesn't open.
+ * @throws CorruptChunkError if the chunk in R2 fails its integrity check.
  * @throws Error if the key can't be had from the object, or R2 fails.
  */
 export async function readChunk(source: ChunkSource, volume: string, hash: string): Promise<ChunkRead | null> {
@@ -223,14 +227,13 @@ export async function readChunk(source: ChunkSource, volume: string, hash: strin
   }
   const fresh = await source.keys.refresh(cipher);
   const retried = fresh.id === cipher.id ? read : await readUnder(source, fresh, volume, hash, false);
-  switch (retried) {
-    case "missing":
-      return null;
-    case "corrupt":
-      throw new CorruptChunkError(fresh.id);
-    default:
-      return retried;
+  if (retried !== "missing" && retried !== "corrupt") {
+    return retried;
   }
+  if (read === "corrupt" || retried === "corrupt") {
+    throw new CorruptChunkError(fresh.id);
+  }
+  return null;
 }
 
 /**
@@ -294,6 +297,9 @@ async function readUnder(
     return "missing";
   }
   const bytes = new Uint8Array(await plain.arrayBuffer());
+  if (toHex(await crypto.subtle.digest("SHA-256", bytes)) !== hash) {
+    return "corrupt";
+  }
   cache?.waitUntil(cache.cache.put(cache.plainKey, cacheable(bytes.slice().buffer)));
   return { bytes, from: "miss" };
 }

@@ -45,6 +45,12 @@ export function keyring(volume: string, fetchKey: () => Promise<VolumeKey>): Key
       if (cached !== undefined && (await cached.catch(() => null)) !== stale) {
         return cached;
       }
+      // Another download's refresh may have started a fetch while this one
+      // awaited: share it.
+      const latest = ciphers.get(volume);
+      if (latest !== undefined && latest !== cached) {
+        return latest;
+      }
       return load();
     },
   };

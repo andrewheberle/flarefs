@@ -380,6 +380,29 @@ describe("sealed chunks (ADR 0023)", () => {
     expect(await chunkRow(hash)).toMatchObject({ len: 500, encrypted: 0 });
   });
 
+  it("refuses plaintext put in place of a sealed chunk that's gone", async () => {
+    const bytes = randomBytes(300);
+    const hash = await sha256(bytes);
+    await put(hash, bytes);
+    await env.CHUNKS.delete(await sealedKeyOf(hash));
+    await env.CHUNKS.put(chunkKey("dev", hash), randomBytes(300));
+
+    expect((await get(hash)).status).toBe(500);
+  });
+
+  it("refuses a plaintext chunk altered in R2", async () => {
+    const bytes = randomBytes(300);
+    const hash = await sha256(bytes);
+    const altered = bytes.slice();
+    altered[0] = (altered[0] ?? 0) ^ 1;
+    await env.CHUNKS.put(chunkKey("dev", hash), altered);
+    await setRow(hash, 300, ChunkState.LIVE, false);
+
+    expect((await get(hash)).status).toBe(500);
+    // Nor caches it.
+    expect(await caches.default.match(new Request(chunkUrl(hash)))).toBeUndefined();
+  });
+
   it("revives a condemned plaintext chunk without sealing it", async () => {
     const bytes = randomBytes(64);
     const hash = await sha256(bytes);
@@ -474,12 +497,22 @@ describe("storeChunk", () => {
     { name: "a body over 1 MiB", hash: "ef".repeat(32), length: MAX_UPLOAD_LENGTH + 1 },
   ])("throws on $name, putting nothing in R2", async ({ hash, length }) => {
     const cipher = await cipherOf();
+    let puts = 0;
+    // A stand-in for the bucket that counts puts; the cast is because
+    // R2Bucket has no smaller interface to implement.
+    const counting = {
+      put: (...args: Parameters<R2Bucket["put"]>) => {
+        puts++;
+        return env.CHUNKS.put(...args);
+      },
+      head: (key: string) => env.CHUNKS.head(key),
+    } as unknown as R2Bucket;
     await runInDurableObject(dev(), async (_, state) => {
       await expect(
-        storeChunk(env.CHUNKS, state.storage.sql, () => Promise.resolve(cipher), "dev", hash, new ArrayBuffer(length), clock),
+        storeChunk(counting, state.storage.sql, () => Promise.resolve(cipher), "dev", hash, new ArrayBuffer(length), clock),
       ).rejects.toThrow();
     });
-    expect(await env.CHUNKS.head(chunkKey("dev", hash))).toBeNull();
+    expect(puts).toBe(0);
   });
 
   it("adds no row when R2 fails", async () => {

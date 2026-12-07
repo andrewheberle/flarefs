@@ -9,12 +9,13 @@ Needs Node 26 (`.node-version`).
 ```sh
 npm ci                     # also runs `wrangler types`
 echo "FLAREFS_TOKEN=$(openssl rand -hex 32)" > .dev.vars
-npx wrangler secrets-store secret create flarefs-dev --name flarefs-master-key \
-  --value "$(openssl rand -base64 32)" --scopes workers
+npx wrangler secrets-store secret list flarefs-dev | grep -q flarefs-master-key ||
+  npx wrangler secrets-store secret create flarefs-dev --name flarefs-master-key \
+    --value "$(openssl rand -base64 32)" --scopes workers
 npm run dev                # wrangler dev, with SQLite on disk under .wrangler/
 ```
 
-`.dev.vars` is git-ignored; the token must be at least 32 characters. The third command makes the master key that wraps each **Volume**'s key (ADR 0023) in the Secrets Store that wrangler emulates under `.wrangler/`, under the store and name `wrangler.jsonc` binds. Without `--remote` it stays local. Without it, uploads and downloads fail with 503. The tests seed their own key (`test/secrets.ts`), as do the client's integration tests and the web app's end-to-end tests, each in the state of the `wrangler dev` it starts. The **Volumes** served are listed in `FLAREFS_VOLUMES` in `wrangler.jsonc`. A client opens a **Session** with a WebSocket upgrade to `/v1/volumes/<volume ID>/session`, sending `Authorization: Bearer <token>`, then exchanges binary `flarefs.v1` messages from `../proto`. File content moves as chunks over plain HTTP, with the same token: `PUT` and `GET` `/v1/volumes/<volume ID>/chunks/<sha256>`, with the hash in lowercase hex and uploads of up to 1 MiB (ADR 0020). The Worker checks each upload, and the **Volume**'s object puts it to R2 and records it. Locally, chunks go to an emulated R2 bucket under `.wrangler/`.
+`.dev.vars` is git-ignored; the token must be at least 32 characters. The third command makes the master key that wraps each **Volume**'s key (ADR 0023) in the Secrets Store that wrangler emulates under `.wrangler/`, under the store and name `wrangler.jsonc` binds, unless there's one already. Without `--remote` it stays local. Creating it again would replace it, and the local **Volumes**' keys, wrapped by the old one, would no longer open: to start over with a new key, delete `.wrangler/state` too. Without it, uploads and downloads fail with 503. The tests seed their own key (`test/secrets.ts`), as do the client's integration tests and the web app's end-to-end tests, each in the state of the `wrangler dev` it starts. The **Volumes** served are listed in `FLAREFS_VOLUMES` in `wrangler.jsonc`. A client opens a **Session** with a WebSocket upgrade to `/v1/volumes/<volume ID>/session`, sending `Authorization: Bearer <token>`, then exchanges binary `flarefs.v1` messages from `../proto`. File content moves as chunks over plain HTTP, with the same token: `PUT` and `GET` `/v1/volumes/<volume ID>/chunks/<sha256>`, with the hash in lowercase hex and uploads of up to 1 MiB (ADR 0020). The Worker checks each upload, and the **Volume**'s object puts it to R2 and records it. Locally, chunks go to an emulated R2 bucket under `.wrangler/`.
 
 Chunks are encrypted at rest (ADR 0023). The **Volume**'s object seals each chunk with AES-256-GCM before it puts it to R2, under a key derived from the **Volume**'s key, and names it `vol/<volume ID>/c/<HMAC of its SHA-256>`. The Worker opens chunks as it serves them, with the **Volume**'s key, which it asks the object for once an isolate. The edge cache holds them sealed. Chunks stored before ADR 0023 stay in plaintext under `vol/<volume ID>/c/<sha256>`, and still download, until migration seals them (#190).
 
@@ -56,7 +57,7 @@ To turn it on for a deploy:
 1. Choose a hostname in a zone on the same account, such as `flarefs-web.example.com`, and add it to `routes` in `wrangler.production.jsonc` as a second custom domain, as the example shows.
 2. In the Zero Trust dashboard, add a self-hosted Access application covering the whole hostname, with a policy for who may sign in and any identity provider, such as Entra ID or a one-time PIN. Copy its Application Audience (AUD) tag. The team domain is `https://<team>.cloudflareaccess.com`, under the Zero Trust settings.
 3. Set `FLAREFS_WEB` in `wrangler.production.jsonc` to `{ "hostname": "<hostname>", "teamDomain": "https://<team>.cloudflareaccess.com", "audience": "<AUD tag>" }`, and give each **Volume** to put on the web a `web` list of emails, or `["*"]`. Add the `assets` block from the example too.
-4. Build the app (`npm ci && npm run build` in `../web`) and deploy as in step 3 above.
+4. Build the app (`npm ci && npm run build` in `../web`) and deploy as in step 4 above.
 
 The Access application must cover the web hostname before the deploy that sets `FLAREFS_WEB`: until then, the Worker refuses every request there, as none carries a JWT.
 
