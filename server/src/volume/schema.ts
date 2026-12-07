@@ -175,6 +175,18 @@ export const MIGRATIONS: readonly Migration[] = [
     )`);
     sql.exec("INSERT INTO migration (only) VALUES (1)");
   },
+
+  // 11: Each Device's cache key (ADR 0024, devices.ts), by the device ID
+  // it sends at Hello, wrapped by a key derived from the Volume's key,
+  // whose ID `volume_key_id` records.
+  (sql: SqlStorage): void => {
+    sql.exec(`CREATE TABLE device_keys (
+      device        TEXT    PRIMARY KEY,
+      volume_key_id TEXT    NOT NULL,
+      wrapped       BLOB    NOT NULL,
+      created_ns    INTEGER NOT NULL
+    ) WITHOUT ROWID`);
+  },
 ];
 
 /**

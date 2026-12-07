@@ -22,6 +22,8 @@ export interface TestClient {
    * before a Reply are here by the time the Reply's promise settles.
    */
   readonly pushed: Change[];
+  /** Settles with the close code once the server closes the WebSocket. */
+  readonly closed: Promise<number>;
   close(): void;
 }
 
@@ -40,6 +42,11 @@ export async function connect(headers: Record<string, string> = {}): Promise<Tes
     throw new Error(`no WebSocket: HTTP ${String(response.status)}`);
   }
   ws.accept();
+  const closed = new Promise<number>((resolve) => {
+    ws.addEventListener("close", (event) => {
+      resolve(event.code);
+    });
+  });
 
   const waiting = new Map<bigint, (reply: Reply) => void>();
   const pushed: Change[] = [];
@@ -82,6 +89,7 @@ export async function connect(headers: Record<string, string> = {}): Promise<Tes
       return reply;
     },
     pushed,
+    closed,
     close(): void {
       ws.close();
     },

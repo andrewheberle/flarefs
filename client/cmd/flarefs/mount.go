@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/data"
+	"github.com/andrewheberle/flarefs/client/internal/device"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/metrics"
 	"github.com/andrewheberle/flarefs/client/internal/session"
@@ -257,9 +258,16 @@ func (c *mountCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args 
 	})
 	m.WatchMetadata(fsys.Cache)
 	m.WatchVolume(fsys)
+	// The Device's ID, kept beside its caches, for the cache key each Hello
+	// is answered with (ADR 0024).
+	deviceID, err := device.ID(ctx, cfg.cacheDir)
+	if err != nil {
+		return err
+	}
 	s, err := session.Open(ctx, session.Config{
 		Dialer:           c.env.newDialer(cfg),
 		Machine:          machine,
+		DeviceID:         deviceID,
 		ReconnectTimeout: cfg.reconnectTimeout,
 		Logger:           logger,
 		OnChanges:        fsys.Apply,

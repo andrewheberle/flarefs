@@ -1,7 +1,9 @@
 package session
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"slices"
@@ -37,6 +39,15 @@ type fakeServer struct {
 	holdHello bool
 	// calls counts the calls other than Hello that were written.
 	calls int
+	// sendsCacheKey answers a Hello carrying a device ID with a cache key
+	// made from it, as a server since ADR 0024 does.
+	sendsCacheKey bool
+}
+
+// cacheKeyFor is the cache key the fake server gives the Device id.
+func cacheKeyFor(id string) []byte {
+	key := sha256.Sum256([]byte(id))
+	return key[:]
 }
 
 func (f *fakeServer) writtenLookups() []string {
@@ -142,15 +153,17 @@ func (c *fakeConn) handle(m *flarefsv1.ClientMessage) {
 	if h := m.GetHello(); h != nil {
 		f.mu.Lock()
 		f.hellos = append(f.hellos, h)
-		code := f.helloCode
+		code, sendsKey := f.helloCode, f.sendsCacheKey
 		f.mu.Unlock()
 		if code != flarefsv1.Code_CODE_UNSPECIFIED {
 			c.reply(&flarefsv1.Reply{Id: m.GetId(), Result: &flarefsv1.Reply_Error{Error: &flarefsv1.Error{Code: code, Detail: "no"}}})
 			return
 		}
-		c.reply(&flarefsv1.Reply{Id: m.GetId(), Result: &flarefsv1.Reply_Hello{Hello: &flarefsv1.HelloResult{
-			Session: fmt.Sprintf("s%d", c.n), VolumeLabel: "Test", HoldsCommits: true,
-		}}})
+		result := &flarefsv1.HelloResult{Session: fmt.Sprintf("s%d", c.n), VolumeLabel: "Test", HoldsCommits: true}
+		if sendsKey && h.GetDeviceId() != "" {
+			result.CacheKey = cacheKeyFor(h.GetDeviceId())
+		}
+		c.reply(&flarefsv1.Reply{Id: m.GetId(), Result: &flarefsv1.Reply_Hello{Hello: result}})
 		return
 	}
 	if f.onCall != nil {
@@ -240,7 +253,7 @@ func nextConn(t *testing.T, f *fakeServer) *fakeConn {
 func TestOpenSaysHello(t *testing.T) {
 	f := newFakeServer()
 	s := open(t, testConfig(f))
-	if got := s.Info(); got != (Info{SessionID: "s1", VolumeLabel: "Test", HoldsCommits: true}) {
+	if got := s.Info(); got.SessionID != "s1" || got.VolumeLabel != "Test" || !got.HoldsCommits || got.CacheKey != nil {
 		t.Errorf("Info() = %+v", got)
 	}
 	h := f.hellos[0]
@@ -606,6 +619,62 @@ func TestRejectedReconnectEndsSession(t *testing.T) {
 	_, err := s.Call(context.Background(), lookup("x"))
 	if !errors.Is(err, ErrRejected) {
 		t.Fatalf("err = %v, want ErrRejected", err)
+	}
+}
+
+func TestCacheKey(t *testing.T) {
+	const device = "0123456789abcdef0123456789abcdef"
+	tests := []struct {
+		name          string
+		deviceID      string
+		sendsCacheKey bool
+		wantKey       []byte
+		wantErr       error
+	}{
+		{name: "given at Hello for a device ID", deviceID: device, sendsCacheKey: true, wantKey: cacheKeyFor(device)},
+		{name: "refused from a server that sends none", deviceID: device, wantErr: ErrNoCacheKey},
+		{name: "not asked for without a device ID", sendsCacheKey: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFakeServer()
+			f.sendsCacheKey = tt.sendsCacheKey
+			cfg := testConfig(f)
+			cfg.DeviceID = tt.deviceID
+			s, err := Open(context.Background(), cfg)
+			if s != nil {
+				t.Cleanup(func() { _ = s.Close() })
+			}
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("Open: err = %v, want %v", err, tt.wantErr)
+			}
+			if got := f.hellos[0].GetDeviceId(); got != tt.deviceID {
+				t.Errorf("Hello carried device ID %q, want %q", got, tt.deviceID)
+			}
+			if err != nil {
+				return
+			}
+			if got := s.Info().CacheKey; !bytes.Equal(got, tt.wantKey) {
+				t.Errorf("CacheKey = %x, want %x", got, tt.wantKey)
+			}
+		})
+	}
+}
+
+func TestReconnectWithoutCacheKeyEndsSession(t *testing.T) {
+	f := newFakeServer()
+	f.sendsCacheKey = true
+	cfg := testConfig(f)
+	cfg.DeviceID = "0123456789abcdef0123456789abcdef"
+	s := open(t, cfg)
+	// The server is replaced by one from before ADR 0024.
+	f.mu.Lock()
+	f.sendsCacheKey = false
+	f.mu.Unlock()
+	nextConn(t, f).drop()
+	_, err := s.Call(context.Background(), lookup("x"))
+	if !errors.Is(err, ErrNoCacheKey) {
+		t.Fatalf("err = %v, want ErrNoCacheKey", err)
 	}
 }
 
