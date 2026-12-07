@@ -225,3 +225,24 @@ export function parseToken(value: unknown): string {
   }
   return value;
 }
+
+/**
+ * Validates the optional `FLAREFS_ADMIN_TOKEN` secret: the bearer token the
+ * operator's routes take (ADR 0027), which clients' token can't stand in for.
+ *
+ * @returns the token, or `null` if it isn't set, which turns those routes off.
+ * @throws {@link ConfigError} if it's shorter than 32 characters, or the same
+ * as clients' token.
+ */
+export function parseAdminToken(value: unknown, clientToken: string): string | null {
+  if (value === undefined) {
+    return null;
+  }
+  if (typeof value !== "string" || value.length < MIN_TOKEN_LENGTH) {
+    throw new ConfigError(`FLAREFS_ADMIN_TOKEN must be at least ${String(MIN_TOKEN_LENGTH)} characters, if set`);
+  }
+  if (value === clientToken) {
+    throw new ConfigError("FLAREFS_ADMIN_TOKEN must differ from FLAREFS_TOKEN");
+  }
+  return value;
+}

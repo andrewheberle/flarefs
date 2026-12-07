@@ -19,8 +19,11 @@
   // The master key that wraps each Volume's key (ADR 0023): 32 random bytes
   // in base64, in the Secrets Store. Locally and in tests the store is
   // emulated, and the secret is created as the server's README describes.
+  // The previous master key is read only for a Volume whose key it still
+  // wraps, during a rotation (#189), so locally it needn't exist.
   "secrets_store_secrets": [
-    { "binding": "FLAREFS_MASTER_KEY", "store_id": "flarefs-dev", "secret_name": "flarefs-master-key" }
+    { "binding": "FLAREFS_MASTER_KEY", "store_id": "flarefs-dev", "secret_name": "flarefs-master-key" },
+    { "binding": "FLAREFS_MASTER_KEY_PREVIOUS", "store_id": "flarefs-dev", "secret_name": "flarefs-master-key-previous" }
   ],
   "vars": {
     // The Volumes this Worker serves. A Volume's object is created where its

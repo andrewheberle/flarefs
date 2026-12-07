@@ -29,7 +29,14 @@ import {
   type Download,
 } from "./content";
 import { LIMITS, nextRunAt, runBatch, startRun, type Batch, type Limits, type Mark } from "./gc";
-import { readMasterKey, volumeKey } from "./keys";
+import {
+  PREVIOUS_MASTER_KEY_BINDING,
+  readMasterKey,
+  readPreviousMasterKey,
+  volumeKey,
+  wrappingMasterId,
+  type KeyStatus,
+} from "./keys";
 import { MIGRATIONS, migrate } from "./schema";
 import { closeSession, closeSessionsExcept, isValidMachine, openSession } from "./sessions";
 import { Refusal } from "./refusal";
@@ -105,6 +112,16 @@ interface HeldCommit {
   readonly settle: () => void;
 }
 
+/** The Volume's key as the object holds it once it has read it (ADR 0023). */
+interface VolumeKeys {
+  readonly key: VolumeKey;
+  readonly cipher: ChunkCipher;
+  /** The ID of the master key that wraps it. */
+  readonly master: string;
+  /** The ID of the master key it was re-wrapped from as it was read, or `null`. */
+  readonly rewrappedFrom: string | null;
+}
+
 /**
  * The Durable Object holding one Volume (ADR 0001). It accepts each Session's
  * WebSocket, answers the calls on it, and pushes each change to the other
@@ -130,7 +147,7 @@ export class VolumeObject extends DurableObject<Env> {
    * 0023). `null` until then, and again after a failure, so the next call
    * tries afresh.
    */
-  private keys: Promise<{ readonly key: VolumeKey; readonly cipher: ChunkCipher }> | null = null;
+  private keys: Promise<VolumeKeys> | null = null;
 
   /** How long a Commit is held: {@link COMMIT_HOLD_MS}. Tests shorten it. */
   holdMs = COMMIT_HOLD_MS;
@@ -250,14 +267,46 @@ export class VolumeObject extends DurableObject<Env> {
   }
 
   /**
-   * The Volume's key and its cipher, read or created the first time a call
-   * needs them since the object woke.
+   * Reports which master key wraps the Volume's key, re-wrapping it first if
+   * the previous master key does (#189), so the operator's rotation report
+   * finishes a rotation for a Volume nobody is using. A Volume with no key
+   * yet is left without one. Called over RPC by the Worker's admin route.
    */
-  private volumeKeys(): Promise<{ readonly key: VolumeKey; readonly cipher: ChunkCipher }> {
+  async keyStatus(): Promise<KeyStatus> {
+    this.collect();
+    const wrapping = wrappingMasterId(this.ctx.storage.sql);
+    if (wrapping === null) {
+      return { state: "none" };
+    }
+    // A re-wrap is reported by the call that read the keys, so a second
+    // report says there was nothing left to do. The object logs each one.
+    const loaded = this.keys !== null;
+    try {
+      const { master, rewrappedFrom } = await this.volumeKeys();
+      return { state: "current", master, rewrappedFrom: loaded ? null : rewrappedFrom };
+    } catch (err) {
+      return { state: "error", master: wrapping, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  /**
+   * The Volume's key and its cipher, read or created the first time a call
+   * needs them since the object woke. A key the previous master key wraps is
+   * re-wrapped with the current one on the way (#189). The previous master
+   * key is read only then.
+   */
+  private volumeKeys(): Promise<VolumeKeys> {
     this.keys ??= (async () => {
-      const master = await readMasterKey(this.env.FLAREFS_MASTER_KEY);
-      const key = await volumeKey(this.ctx.storage.sql, master, nowNs());
-      return { key, cipher: await chunkCipher(key) };
+      const current = await readMasterKey(this.env.FLAREFS_MASTER_KEY);
+      const { key, rewrappedFrom } = await volumeKey(
+        this.ctx.storage.sql,
+        { current, previous: () => readPreviousMasterKey(Reflect.get(this.env, PREVIOUS_MASTER_KEY_BINDING)) },
+        nowNs(),
+      );
+      if (rewrappedFrom !== null) {
+        console.log({ message: "re-wrapped the Volume's key", from: rewrappedFrom, to: current.id });
+      }
+      return { key, cipher: await chunkCipher(key), master: current.id, rewrappedFrom };
     })();
     const keys = this.keys;
     keys.catch(() => {

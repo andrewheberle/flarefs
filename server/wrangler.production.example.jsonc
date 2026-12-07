@@ -15,7 +15,9 @@
   "r2_buckets": [{ "binding": "CHUNKS", "bucket_name": "flarefs-chunks" }],
   // The master key that wraps each Volume's key (ADR 0023): your Secrets
   // Store's ID, and the secret's name (README.md). Keep a copy of the key
-  // outside Cloudflare: losing it loses every Volume's content.
+  // outside Cloudflare: losing it loses every Volume's content. While a
+  // rotation runs, also bind the master key before it as
+  // FLAREFS_MASTER_KEY_PREVIOUS (README.md).
   "secrets_store_secrets": [
     { "binding": "FLAREFS_MASTER_KEY", "store_id": "your store's ID", "secret_name": "flarefs-master-key-1" }
   ],

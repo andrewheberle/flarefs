@@ -32,14 +32,43 @@ Deploys are made by hand for now: deploy each release from its tag (`git switch 
    - Find the account's store with `npx wrangler secrets-store store list --remote`. An account has at most one, so create it only if there's none: `npx wrangler secrets-store store create <name> --remote`.
    - Create the secret: `npx wrangler secrets-store secret create <store ID> --name flarefs-master-key-1 --scopes workers --remote`, and paste the file's line at its prompt. `--value` would leave the key in the shell's history.
    - Set the store's ID and the secret's name in `secrets_store_secrets` in `wrangler.production.jsonc`.
-   - Never edit the secret's value: **Volume** keys wrapped by the old value would no longer open. Rotating the master key adds a new secret instead (#189).
+   - Never edit the secret's value: **Volume** keys wrapped by the old value would no longer open. Rotating the master key adds a new secret instead (see "Rotating the master key" below).
 4. Deploy: `npx wrangler deploy --config wrangler.production.jsonc`. Check the bindings it lists, or run it with `--dry-run` first.
 5. Set the token, at least 32 characters, from a file kept outside the repository: `openssl rand -hex 32 | tr -d '\n' > <token file>`, then `cat <token file> | npx wrangler secret put FLAREFS_TOKEN --config wrangler.production.jsonc`. Wrangler fails to read the secret from a `<` redirect, so pipe it in. Clients take the same file with `--token-file`.
-6. Make each new **Volume**'s first request from near its users. Its object is created where that request comes from (ADR 0003): a mount, or a chunk `PUT`, which records the chunk in the **Volume**'s object.
+6. Set the admin token, for the operator's routes (ADR 0027), the same way: `openssl rand -hex 32 | tr -d '\n' > <admin token file>`, then `cat <admin token file> | npx wrangler secret put FLAREFS_ADMIN_TOKEN --config wrangler.production.jsonc`. It must differ from the clients' token, which can't reach those routes. Without it, they answer 404. Keep the file only where the operator works.
+7. Make each new **Volume**'s first request from near its users. Its object is created where that request comes from (ADR 0003): a mount, or a chunk `PUT`, which records the chunk in the **Volume**'s object.
 
 A new custom domain answers within a minute or two. A machine that looked the name up before the deploy may have the miss cached for up to the zone's negative TTL (30 minutes on Cloudflare's default), and until then `curl --resolve <domain>:443:<address>` reaches it.
 
 To deploy a new version, repeat step 4, after updating `wrangler.production.jsonc` with any change to `wrangler.jsonc` besides the account config. Build the web app first (`npm ci && npm run build` in `../web`), from the same tag, as the deploy uploads `../web/dist`; without a build it uploads no app. A deployment from before chunks were encrypted needs step 3 done before it deploys a version that encrypts them: without the master key bound, every chunk upload and download fails with 503.
+
+## Rotating the master key
+
+Rotating the master key re-wraps each **Volume**'s key with a new master key. It never re-encrypts a chunk, so it takes one call per **Volume** however much they hold (ADR 0023). Each master key is a new secret: editing a secret's value would change it in every Worker at once, and strand the **Volume** keys the old value wraps. Run these from `server/`:
+
+1. Make the new key, and keep a copy outside Cloudflare, as for the first: `openssl rand -base64 32 | tr -d '\n' > <new master key file>`.
+2. Create it as a new secret, with the next number in its name, and paste the file's line at the prompt: `npx wrangler secrets-store secret create <store ID> --name flarefs-master-key-2 --scopes workers --remote`.
+3. In `wrangler.production.jsonc`, bind the new secret as `FLAREFS_MASTER_KEY`, and the old one as `FLAREFS_MASTER_KEY_PREVIOUS`:
+   ```jsonc
+   "secrets_store_secrets": [
+     { "binding": "FLAREFS_MASTER_KEY", "store_id": "<store ID>", "secret_name": "flarefs-master-key-2" },
+     { "binding": "FLAREFS_MASTER_KEY_PREVIOUS", "store_id": "<store ID>", "secret_name": "flarefs-master-key-1" }
+   ],
+   ```
+   Then deploy. A **Volume**'s object that finds its key wrapped by the previous master key re-wraps it with the current one the first time it needs it, and logs a line saying so. Clients notice nothing.
+4. Finish the rotation for every **Volume**, including those nobody is using, with the master key report:
+   ```sh
+   curl -X POST -H "Authorization: Bearer $(cat <admin token file>)" https://<domain>/v1/admin/master-keys
+   ```
+   It wakes each **Volume** the Worker serves, which re-wraps its key if it needs to, and answers with each one's state:
+   - `current`: wrapped by the current master key. `rewrappedFrom` names the old key if this call re-wrapped it.
+   - `none`: the **Volume** has no key yet. Its first chunk will make one, under the current master key.
+   - `error`: neither bound master key wraps it, or its object couldn't be reached. `master` is the ID of the master key that wraps it, or empty if the object couldn't be reached, and `error` says what went wrong. Nothing about it is changed.
+
+   `remaining` counts the errors. Run it again until it's 0. A master key's ID is the first 8 bytes of an HMAC under it, in hex, so a `master` that matches neither bound key means a **Volume** was wrapped by an older key still. Bind that one as `FLAREFS_MASTER_KEY_PREVIOUS` and run the report again. An empty `master` says nothing about keys: run the report again once the object can be reached.
+5. Once `remaining` is 0, remove the `FLAREFS_MASTER_KEY_PREVIOUS` binding and deploy. Then delete the old secret: find its ID with `npx wrangler secrets-store secret list <store ID> --remote`, and run `npx wrangler secrets-store secret delete <store ID> --secret-id <ID> --remote`. Keep its copy outside Cloudflare as long as any **Backup** taken before the rotation (ADR 0028) is kept, as those need it.
+
+FlareFS uses one of the account's 100 secrets, or two during a rotation.
 
 ## Web access
 
