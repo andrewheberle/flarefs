@@ -171,6 +171,9 @@ func TestLogsNameFilesOnlyWithNames(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if err := wd.SetKey(make([]byte, work.KeyLength)); err != nil {
+				t.Fatal(err)
+			}
 			c := wd.Acquire(3)
 			if err := c.Fill(work.State{Generation: 1, Path: []string{"Docs", "Q3 report.docx"}}, nil); err != nil {
 				t.Fatal(err)

@@ -689,11 +689,16 @@ func (f *FS) saveBeside(ctx context.Context, st work.State, naming func(name, ma
 // no application saw them saved, so they may be torn, and the file keeps
 // its last complete save. It removes them locally once that's done, and
 // removes those with nothing to commit. A failure is logged, and the copy
-// kept for the next start.
+// kept for the next start. Leftovers sealed under another key than this
+// Device's are kept as they are, unread (ADR 0024). Call it once the
+// Working copies have the key.
 func (f *FS) Recover(ctx context.Context) error {
-	leftovers, err := f.work.Leftovers()
+	leftovers, unreadable, err := f.work.Leftovers(ctx)
 	if err != nil {
 		return err
+	}
+	if unreadable > 0 {
+		f.log.Warn("kept Working copies left by a crash that can't be read: sealed with another key than this Device's, or damaged", slog.Int("count", unreadable))
 	}
 	for _, st := range leftovers {
 		if !st.Dirty {
@@ -722,21 +727,21 @@ func (f *FS) recover(ctx context.Context, st work.State) error {
 		return err
 	}
 	defer func() { _ = content.Close() }()
-	fi, err := content.Stat()
-	if err != nil {
-		return fmt.Errorf("checking a leftover Working copy: %w", err)
-	}
-	pieces, err := chunk(ctx, content, fi.Size())
+	pieces, err := chunk(ctx, content, content.Size())
 	if err != nil {
 		return err
 	}
-	where, err := f.saveBeside(ctx, st, work.RecoveredName, content, fi.Size(), pieces)
+	where, err := f.saveBeside(ctx, st, work.RecoveredName, content, content.Size(), pieces)
 	if err != nil {
 		return err
 	}
 	f.recovered.Add(1)
 	f.log.Warn("the client stopped before these changes were saved: kept them as a Recovered copy beside the file",
 		tracing.LogPath("file", st.Path), tracing.LogPath("recovered_copy", where))
+	if lost := content.Lost(); lost > 0 {
+		f.log.Warn("the crash tore part of these changes: the Recovered copy has zeros in their place, or ends early where the last was torn",
+			tracing.LogPath("recovered_copy", where), slog.Int("blocks_lost", lost), slog.Int("block_size", 4096))
+	}
 	return nil
 }
 

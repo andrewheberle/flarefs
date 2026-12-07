@@ -4,6 +4,8 @@
 package work
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,7 +15,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/andrewheberle/flarefs/client/internal/tracing"
 )
 
 // State is what's known of a Working copy, kept beside its content so a
@@ -59,12 +64,38 @@ func (t Times) over(newer Times) Times {
 	return t
 }
 
-// Dir holds a Volume's Working copies, in a folder of their own.
+// Dir holds a Volume's Working copies, in a folder of their own. Their
+// content and State are sealed with keys derived from the Device's cache
+// key (ADR 0024), so a Dir reads and writes them only once SetKey has
+// given it the key.
 type Dir struct {
 	root string
+	keys atomic.Pointer[keys]
 
 	mu     sync.Mutex
 	copies map[uint64]*Copy
+}
+
+// ErrNoKey is a Working copy filled, or leftovers listed, before SetKey.
+var ErrNoKey = errors.New("the Working copies have no key yet")
+
+// SetKey gives the Dir the Device's cache key for the Volume, which the
+// Volume releases at each Hello (ADR 0024). The key is held only in memory.
+func (d *Dir) SetKey(cacheKey []byte) error {
+	k, err := newKeys(cacheKey)
+	if err != nil {
+		return err
+	}
+	d.keys.Store(k)
+	return nil
+}
+
+func (d *Dir) key() (*keys, error) {
+	k := d.keys.Load()
+	if k == nil {
+		return nil, ErrNoKey
+	}
+	return k, nil
 }
 
 // OpenDir opens the folder of Working copies, creating it if needed.
@@ -73,30 +104,49 @@ func OpenDir(root string) (*Dir, error) {
 		return nil, fmt.Errorf("creating the Working copies' folder: %w", err)
 	}
 	// Snapshots left by a crash: each Working copy's own content is newer.
-	stale, err := filepath.Glob(filepath.Join(root, snapshotPrefix+"*"))
-	if err != nil {
-		return nil, fmt.Errorf("listing old snapshots: %w", err)
-	}
-	for _, name := range stale {
-		if err := os.Remove(name); err != nil {
-			return nil, fmt.Errorf("removing an old snapshot: %w", err)
+	// Temporary files left by a crash: each was being written to replace a
+	// file that's still there.
+	for _, pattern := range []string{snapshotPrefix + "*", "*" + tmpSuffix} {
+		stale, err := filepath.Glob(filepath.Join(root, pattern))
+		if err != nil {
+			return nil, fmt.Errorf("listing files a crash left: %w", err)
+		}
+		for _, name := range stale {
+			if err := os.Remove(name); err != nil {
+				return nil, fmt.Errorf("removing a file a crash left: %w", err)
+			}
 		}
 	}
 	return &Dir{root: root, copies: map[uint64]*Copy{}}, nil
 }
 
 // snapshotPrefix starts the name of a snapshot of a Working copy that a
-// Commit is reading.
-const snapshotPrefix = "snapshot-"
+// Commit is reading, and tmpSuffix ends that of a file being written to
+// replace another.
+const (
+	snapshotPrefix = "snapshot-"
+	tmpSuffix      = ".tmp"
+	// keptPrefix starts the name of a leftover set aside: see setAside.
+	keptPrefix = "kept-"
+)
 
 // Leftovers lists the Working copies on disk that no Copy has open: those a
-// crash left behind. Call it before opening any.
-func (d *Dir) Leftovers() ([]State, error) {
+// crash left behind. Call it before opening any, and once SetKey has given
+// the key: it fails with ErrNoKey before. A leftover from before ADR 0024,
+// in plaintext, is sealed in place first. It also counts the leftovers it
+// can't read, which it keeps as they are: those whose State can't be read,
+// doesn't open under the key, which may come back, is empty, as a crash
+// can leave it, or is damaged, and those whose content can't be sealed or
+// was sealed under another key.
+func (d *Dir) Leftovers(ctx context.Context) (states []State, unreadable int, err error) {
+	k, err := d.key()
+	if err != nil {
+		return nil, 0, err
+	}
 	entries, err := os.ReadDir(d.root)
 	if err != nil {
-		return nil, fmt.Errorf("listing the Working copies: %w", err)
+		return nil, 0, fmt.Errorf("listing the Working copies: %w", err)
 	}
-	var out []State
 	for _, e := range entries {
 		idText, ok := strings.CutSuffix(e.Name(), ".json")
 		if !ok {
@@ -113,27 +163,218 @@ func (d *Dir) Leftovers() ([]State, error) {
 			continue
 		}
 		b, err := os.ReadFile(filepath.Join(d.root, e.Name()))
-		if err != nil {
-			return nil, fmt.Errorf("reading Working copy %d: %w", id, err)
+		if err != nil || len(b) == 0 {
+			unreadable++
+			continue
+		}
+		plain := !bytes.HasPrefix(b, stateMagic)
+		if !plain {
+			if b, err = k.openState(id, b); err != nil {
+				unreadable++
+				continue
+			}
 		}
 		var st State
 		if err := json.Unmarshal(b, &st); err != nil || st.ID != id {
-			// Damaged: its content can't be placed, so it goes.
-			d.remove(id)
+			unreadable++
 			continue
 		}
-		out = append(out, st)
+		if err := d.sealLeftover(ctx, k, st, plain); err != nil {
+			if ctx.Err() != nil {
+				return nil, 0, fmt.Errorf("sealing the Working copies: %w", ctx.Err())
+			}
+			unreadable++
+			continue
+		}
+		states = append(states, st)
 	}
-	return out, nil
+	return states, unreadable, nil
 }
 
-// OpenLeftover reads the content of a leftover Working copy.
-func (d *Dir) OpenLeftover(id uint64) (*os.File, error) {
+// sealLeftover seals a leftover from before ADR 0024 in place: its content,
+// then, if plainState, its State. A crash between leaves sealed content
+// with a plaintext State, so content that's sealed already is left as it
+// is, if it's sealed under k. A State sealed under k says its content is
+// too, but the content is still sealed if it's plaintext, in case a crash
+// kept the State's renaming but not the content's.
+func (d *Dir) sealLeftover(ctx context.Context, k *keys, st State, plainState bool) error {
+	check := checkKey
+	if !plainState {
+		check = nil
+	}
+	if err := d.sealContent(ctx, k, st.ID, check); err != nil {
+		return fmt.Errorf("sealing Working copy %d: %w", st.ID, err)
+	}
+	if plainState {
+		if err := d.saveState(k, st); err != nil {
+			return fmt.Errorf("sealing Working copy %d: %w", st.ID, err)
+		}
+	}
+	return nil
+}
+
+// errOtherKey is sealed content that no block of opens under the key.
+var errOtherKey = errors.New("sealed under another key")
+
+// sealContent seals Working copy id's plaintext content, through a
+// temporary file, unless there is none, or it's sealed already, in which
+// case check, if not nil, checks it's sealed under k.
+func (d *Dir) sealContent(ctx context.Context, k *keys, id uint64, check func(*os.File, *keys) error) error {
+	plain, err := os.Open(d.contentPath(id))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = plain.Close() }()
+	if sealed, err := isSealed(plain); err != nil {
+		return err
+	} else if sealed {
+		if check == nil {
+			return nil
+		}
+		return check(plain, k)
+	}
+	ctx, span := tracing.Start(ctx, "working copy seal")
+	defer span.End()
+	tmp := d.contentPath(id) + tmpSuffix
+	f, err := os.OpenFile(tmp, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	err = func() error {
+		s, err := createSealed(f, k)
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(&writer{s: s}, ctxReader{ctx, plain}); err != nil {
+			return err
+		}
+		return f.Sync()
+	}()
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		// Windows can't replace a file that's open.
+		_ = plain.Close()
+		err = os.Rename(tmp, d.contentPath(id))
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// ctxReader reads from r until ctx is done.
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c ctxReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
+}
+
+// checkKey returns errOtherKey if f, sealed content, has blocks and none
+// opens under k. One is enough: a crash tears at most the blocks being
+// written, and the rest still open, as Leftover reads them.
+func checkKey(f *os.File, k *keys) error {
+	s, _, err := openTorn(f, k)
+	if err != nil {
+		return err
+	}
+	b, done := buffer(blockSize)
+	defer done()
+	blocks := (s.size + blockSize - 1) / blockSize
+	for i := range blocks {
+		err := s.readInto(i, b[:min(blockSize, s.size-i*blockSize)])
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, errUnsealed) {
+			return err
+		}
+	}
+	if blocks > 0 {
+		return errOtherKey
+	}
+	return nil
+}
+
+// isSealed says whether f is sealed content: it has a sealed file's header.
+// That's so even if its blocks are torn, or sealed under another key, so
+// sealed content is never sealed again as if it were plaintext.
+func isSealed(f *os.File) (bool, error) {
+	_, err := readHeader(f)
+	if errors.Is(err, errUnsealed) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// Leftover is the content of a Working copy a crash left. A crash can tear
+// the block a write was sealing, which then doesn't open, so a Leftover
+// reads each block that doesn't open as zeros, and counts it as lost
+// (ADR 0014 accepts that a Recovered copy may be torn).
+type Leftover struct {
+	s *sealedFile
+
+	mu sync.Mutex
+	// lost holds the blocks that didn't open, and torn is set if the last
+	// was torn short.
+	lost map[int64]bool
+	torn bool
+}
+
+// ReadAt reads as io.ReaderAt does.
+func (l *Leftover) ReadAt(p []byte, off int64) (int, error) {
+	return l.s.readAt(p, off, func(i int64) {
+		l.mu.Lock()
+		l.lost[i] = true
+		l.mu.Unlock()
+	})
+}
+
+// Lost is how many blocks of 4 KiB were lost, of those read so far.
+func (l *Leftover) Lost() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := len(l.lost)
+	if l.torn {
+		n++
+	}
+	return n
+}
+
+// Size is the content's size.
+func (l *Leftover) Size() int64 { return l.s.Size() }
+
+// Close closes the content.
+func (l *Leftover) Close() error { return l.s.Close() }
+
+// OpenLeftover opens the content of a leftover Working copy, which
+// Leftovers has listed.
+func (d *Dir) OpenLeftover(id uint64) (*Leftover, error) {
+	k, err := d.key()
+	if err != nil {
+		return nil, err
+	}
 	f, err := os.Open(d.contentPath(id))
 	if err != nil {
 		return nil, fmt.Errorf("opening Working copy %d: %w", id, err)
 	}
-	return f, nil
+	s, torn, err := openTorn(f, k)
+	if err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("opening Working copy %d: %w", id, err)
+	}
+	return &Leftover{s: s, lost: map[int64]bool{}, torn: torn}, nil
 }
 
 // RemoveLeftover deletes a leftover Working copy. It deletes the state
@@ -169,6 +410,20 @@ func (d *Dir) contentPath(id uint64) string {
 
 func (d *Dir) statePath(id uint64) string {
 	return filepath.Join(d.root, strconv.FormatUint(id, 10)+".json")
+}
+
+// setAside renames a leftover's files out of the way of a new Working copy
+// of the same file, to keptPrefix, the ID and the time: one that can't be
+// read, or whose recovery failed. They're kept for someone to look at, as
+// the README says; nothing reads them again.
+func (d *Dir) setAside(id uint64) error {
+	kept := filepath.Join(d.root, fmt.Sprintf("%s%d-%d", keptPrefix, id, time.Now().UnixNano()))
+	for _, p := range [][2]string{{d.contentPath(id), kept}, {d.statePath(id), kept + ".json"}} {
+		if err := os.Rename(p[0], p[1]); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("setting aside the leftover of Working copy %d: %w", id, err)
+		}
+	}
+	return nil
 }
 
 func (d *Dir) remove(id uint64) {
@@ -226,8 +481,12 @@ func (d *Dir) Release(c *Copy) {
 	if c.state.Dirty {
 		return
 	}
+	// A Copy never filled made no files: any there are a leftover's, kept.
+	made := c.content != nil
 	c.closeLocked()
-	d.remove(c.id)
+	if made {
+		d.remove(c.id)
+	}
 	delete(d.copies, c.id)
 }
 
@@ -241,9 +500,9 @@ type Copy struct {
 	// Commit waits, then commits what changed meanwhile.
 	committing sync.Mutex
 
-	mu    sync.RWMutex
-	f     *os.File
-	state State
+	mu      sync.RWMutex
+	content *sealedFile
+	state   State
 	// writes counts writes and truncations, replaced counts the times the
 	// content was replaced, and holds counts calls to HoldTimes, so that a
 	// Commit, which doesn't hold mu while it runs, can tell what happened
@@ -262,7 +521,7 @@ var ErrNoContent = errors.New("the Working copy has no content")
 func (c *Copy) hasContent() bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return c.f != nil
+	return c.content != nil
 }
 
 // HasContent says whether the Copy has been filled.
@@ -274,23 +533,32 @@ func (c *Copy) HasContent() bool { return c.hasContent() }
 func (c *Copy) Fill(st State, fill func(w io.Writer) error) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.f != nil {
+	if c.content != nil {
 		return nil
+	}
+	k, err := c.dir.key()
+	if err != nil {
+		return err
+	}
+	if err := c.dir.setAside(c.id); err != nil {
+		return err
 	}
 	f, err := os.OpenFile(c.dir.contentPath(c.id), os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return fmt.Errorf("creating Working copy %d: %w", c.id, err)
 	}
-	if fill != nil {
-		if err := fill(f); err != nil {
-			_ = f.Close()
-			c.dir.remove(c.id)
-			return fmt.Errorf("filling Working copy %d: %w", c.id, err)
-		}
+	s, err := createSealed(f, k)
+	if err == nil && fill != nil {
+		err = fill(&writer{s: s})
+	}
+	if err != nil {
+		_ = f.Close()
+		c.dir.remove(c.id)
+		return fmt.Errorf("filling Working copy %d: %w", c.id, err)
 	}
 	st.ID = c.id
 	st.Dirty = false
-	c.f = f
+	c.content = s
 	c.state = st
 	c.replaced++
 	if err := c.saveLocked(); err != nil {
@@ -305,14 +573,14 @@ func (c *Copy) Fill(st State, fill func(w io.Writer) error) error {
 func (c *Copy) WriteAt(p []byte, off int64) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.f == nil {
+	if c.content == nil {
 		return 0, ErrNoContent
 	}
 	if err := c.dirtyLocked(); err != nil {
 		return 0, err
 	}
 	c.writes++
-	n, err := c.f.WriteAt(p, off)
+	n, err := c.content.WriteAt(p, off)
 	if err != nil {
 		return n, fmt.Errorf("writing Working copy %d: %w", c.id, err)
 	}
@@ -323,14 +591,14 @@ func (c *Copy) WriteAt(p []byte, off int64) (int, error) {
 func (c *Copy) Truncate(size int64) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.f == nil {
+	if c.content == nil {
 		return ErrNoContent
 	}
 	if err := c.dirtyLocked(); err != nil {
 		return err
 	}
 	c.writes++
-	if err := c.f.Truncate(size); err != nil {
+	if err := c.content.Truncate(size); err != nil {
 		return fmt.Errorf("truncating Working copy %d: %w", c.id, err)
 	}
 	return nil
@@ -340,10 +608,10 @@ func (c *Copy) Truncate(size int64) error {
 func (c *Copy) ReadAt(p []byte, off int64) (int, error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	if c.f == nil {
+	if c.content == nil {
 		return 0, ErrNoContent
 	}
-	n, err := c.f.ReadAt(p, off)
+	n, err := c.content.ReadAt(p, off)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return n, fmt.Errorf("reading Working copy %d: %w", c.id, err)
 	}
@@ -354,14 +622,14 @@ func (c *Copy) ReadAt(p []byte, off int64) (int, error) {
 func (c *Copy) Stat() (int64, time.Time, error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	if c.f == nil {
+	if c.content == nil {
 		return 0, time.Time{}, ErrNoContent
 	}
-	fi, err := c.f.Stat()
+	fi, err := c.content.f.Stat()
 	if err != nil {
 		return 0, time.Time{}, fmt.Errorf("checking Working copy %d: %w", c.id, err)
 	}
-	return fi.Size(), fi.ModTime(), nil
+	return c.content.Size(), fi.ModTime(), nil
 }
 
 // State returns what's known of the Copy.
@@ -377,7 +645,7 @@ func (c *Copy) State() State {
 func (c *Copy) HoldTimes(t Times) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.f == nil || !c.state.Dirty {
+	if c.content == nil || !c.state.Dirty {
 		return false
 	}
 	c.state.Times = c.state.Times.over(t)
@@ -418,7 +686,7 @@ func (c *Copy) Commit(commit func(content io.ReaderAt, size int64, st State) (ui
 	}
 	defer func() {
 		_ = snap.Close()
-		_ = os.Remove(snap.Name())
+		_ = os.Remove(snap.f.Name())
 	}()
 	gen, err := commit(snap, size, st)
 
@@ -448,29 +716,37 @@ func (c *Copy) Commit(commit func(content io.ReaderAt, size int64, st State) (ui
 // snapshot copies dirty content to a file of its own, for a Commit to read
 // while writes go on, and returns it with its size, and the State and
 // counts it was taken at. It returns no file if there's nothing to commit.
-// Writes wait for the copy, but reads go on.
-func (c *Copy) snapshot() (snap *os.File, size int64, st State, writes, replaced, holds uint64, err error) {
+// Writes wait for the copy, but reads go on. The snapshot is the sealed
+// file copied as it is, so it opens under the same key.
+func (c *Copy) snapshot() (snap *sealedFile, size int64, st State, writes, replaced, holds uint64, err error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	if c.f == nil || !c.state.Dirty {
+	if c.content == nil || !c.state.Dirty {
 		return nil, 0, State{}, 0, 0, 0, nil
 	}
-	snap, err = os.CreateTemp(c.dir.root, snapshotPrefix+"*")
+	k, err := c.dir.key()
+	if err != nil {
+		return nil, 0, State{}, 0, 0, 0, err
+	}
+	f, err := os.CreateTemp(c.dir.root, snapshotPrefix+"*")
 	if err != nil {
 		return nil, 0, State{}, 0, 0, 0, fmt.Errorf("creating a snapshot of Working copy %d: %w", c.id, err)
 	}
 	// Copying file to file lets Linux use copy_file_range, which is from
 	// the file's offset. Every other read and write gives its own offset,
 	// and Commits are one at a time, so moving it races with nothing.
-	if _, err = c.f.Seek(0, io.SeekStart); err == nil {
-		size, err = io.Copy(snap, c.f)
+	if _, err = c.content.f.Seek(0, io.SeekStart); err == nil {
+		_, err = io.Copy(f, c.content.f)
+	}
+	if err == nil {
+		snap, err = openSealed(f, k)
 	}
 	if err != nil {
-		_ = snap.Close()
-		_ = os.Remove(snap.Name())
+		_ = f.Close()
+		_ = os.Remove(f.Name())
 		return nil, 0, State{}, 0, 0, 0, fmt.Errorf("taking a snapshot of Working copy %d: %w", c.id, err)
 	}
-	return snap, size, c.state, c.writes, c.replaced, c.holds, nil
+	return snap, snap.Size(), c.state, c.writes, c.replaced, c.holds, nil
 }
 
 // Discard drops the content, as after an overwrite: the next write fills
@@ -494,7 +770,7 @@ func (c *Copy) SetPath(path []string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.state.Path = path
-	if c.f == nil {
+	if c.content == nil {
 		return nil
 	}
 	return c.saveLocked()
@@ -514,27 +790,40 @@ func (c *Copy) dirtyLocked() error {
 	return nil
 }
 
-// saveLocked writes the State through a temporary file. c.mu is held.
+// saveLocked saves the State. c.mu is held.
 func (c *Copy) saveLocked() error {
-	b, err := json.Marshal(c.state)
+	k, err := c.dir.key()
 	if err != nil {
-		return fmt.Errorf("encoding Working copy %d's state: %w", c.id, err)
+		return err
 	}
-	tmp := c.dir.statePath(c.id) + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	if err := c.dir.saveState(k, c.state); err != nil {
 		return fmt.Errorf("saving Working copy %d's state: %w", c.id, err)
 	}
-	if err := os.Rename(tmp, c.dir.statePath(c.id)); err != nil {
+	return nil
+}
+
+// saveState writes a Working copy's State, sealed, through a temporary
+// file.
+func (d *Dir) saveState(k *keys, st State) error {
+	b, err := json.Marshal(st)
+	if err != nil {
+		return fmt.Errorf("encoding the state: %w", err)
+	}
+	tmp := d.statePath(st.ID) + tmpSuffix
+	if err := os.WriteFile(tmp, k.sealState(st.ID, b), 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, d.statePath(st.ID)); err != nil {
 		_ = os.Remove(tmp)
-		return fmt.Errorf("saving Working copy %d's state: %w", c.id, err)
+		return err
 	}
 	return nil
 }
 
 // closeLocked closes the content file. c.mu is held.
 func (c *Copy) closeLocked() {
-	if c.f != nil {
-		_ = c.f.Close()
-		c.f = nil
+	if c.content != nil {
+		_ = c.content.Close()
+		c.content = nil
 	}
 }

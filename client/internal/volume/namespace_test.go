@@ -105,6 +105,9 @@ func newNamespaceFS(t *testing.T, s *recordingSession) *FS {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := wd.SetKey(make([]byte, work.KeyLength)); err != nil {
+		t.Fatal(err)
+	}
 	fsys := New(s, Options{Chunks: store, Work: wd})
 	// The kernel looks up each level before it uses a name.
 	if _, err := fsys.Lookup(t.Context(), 1, "Docs"); err != nil {
