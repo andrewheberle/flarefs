@@ -157,7 +157,8 @@ export const MIGRATIONS: readonly Migration[] = [
   // sealed the chunk, while its plaintext object awaits deletion, or NULL.
   // The one `migration` row keeps the pass in progress: the garbage
   // collection run it follows, or NULL between passes, the last chunk it
-  // handled, and its counts so far.
+  // handled, and its counts so far. `done` is 1 once nothing is left to
+  // migrate or delete, after which no pass reads the chunks again.
   (sql: SqlStorage): void => {
     sql.exec("ALTER TABLE chunks ADD COLUMN migrated_ns INTEGER");
     sql.exec(`CREATE TABLE migration (
@@ -169,7 +170,8 @@ export const MIGRATIONS: readonly Migration[] = [
       migrated       INTEGER NOT NULL DEFAULT 0,
       migrated_bytes INTEGER NOT NULL DEFAULT 0,
       failed         INTEGER NOT NULL DEFAULT 0,
-      deleted        INTEGER NOT NULL DEFAULT 0
+      deleted        INTEGER NOT NULL DEFAULT 0,
+      done           INTEGER NOT NULL DEFAULT 0 CHECK (done IN (0, 1))
     )`);
     sql.exec("INSERT INTO migration (only) VALUES (1)");
   },

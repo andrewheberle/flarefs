@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { chunkCipher } from "../src/volume/cipher";
 import { ChunkState, chunkKey, recordChunk, sealedChunkKey } from "../src/volume/chunks";
 import { GRACE_NS, MARGIN_NS, RUN_INTERVAL_NS } from "../src/volume/gc";
-import { MIGRATION_LIMITS, passInProgress, startPass, type MigrationLimits } from "../src/volume/migrate";
+import { MIGRATION_LIMITS, needsPass, passInProgress, startPass, type MigrationLimits } from "../src/volume/migrate";
 import type { VolumeObject } from "../src/volume/object";
 import worker from "../src/worker";
 import { TEST_TOKEN } from "./token";
@@ -113,6 +113,11 @@ function migratedAgo(stub: DurableObjectStub<VolumeObject>, hash: string, ns: bi
   });
 }
 
+/** The migration row's `done`. */
+function doneOf(stub: DurableObjectStub<VolumeObject>): Promise<number> {
+  return runInDurableObject(stub, (_, state) => state.storage.sql.exec<{ done: number }>("SELECT done FROM migration").one().done);
+}
+
 /** Downloads chunk `hash` of the dev Volume through the Worker. */
 async function download(hash: string): Promise<Response> {
   const ctx = createExecutionContext();
@@ -182,6 +187,34 @@ describe("chunk migration", () => {
     await stub.chunkKey();
     await drain(stub);
     expect(log).not.toHaveBeenCalledWith(expect.objectContaining({ message: "chunk migration" }));
+    expect(await doneOf(stub)).toBe(1);
+  });
+
+  it("records that it's done once nothing is left to migrate or delete, and then reads no chunks", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { name, stub } = fresh();
+    const [chunk] = await plaintext(stub, name, 1);
+    if (chunk === undefined) {
+      throw new Error("expected a chunk");
+    }
+    await startPassWith(stub);
+    await drain(stub);
+    // Its plaintext object still awaits deletion.
+    expect(await doneOf(stub)).toBe(0);
+
+    await migratedAgo(stub, chunk.hash, GRACE_NS + MARGIN_NS + 1n);
+    await startPassWith(stub);
+    await drain(stub);
+    expect(await doneOf(stub)).toBe(1);
+
+    // A plaintext row can't come back, so one put there by hand shows the
+    // check no longer looks at the chunks.
+    const found = await runInDurableObject(stub, (_, state) => {
+      const { sql } = state.storage;
+      sql.exec("UPDATE chunks SET encrypted = 0 WHERE hash = ?", hashBytes(chunk.hash));
+      return needsPass(sql);
+    });
+    expect(found).toBe(false);
   });
 
   it("migrates at most a run's budget, and the next pass goes on from there", async () => {

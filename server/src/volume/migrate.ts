@@ -76,17 +76,28 @@ const BEFORE_ALL = new ArrayBuffer(0);
 
 /**
  * Reports whether a pass has anything to do or to report: a chunk still in
- * plaintext, or a plaintext object awaiting deletion.
+ * plaintext, or a plaintext object awaiting deletion. Once neither is
+ * left, it records that the migration is done, and from then on answers
+ * without reading the chunks, which no index would spare it reading in
+ * full. Nothing makes a chunk plaintext again: every new chunk is sealed,
+ * and a point-in-time restore brings back the `migration` row with the
+ * chunks.
  */
 export function needsPass(sql: SqlStorage): boolean {
-  return (
+  if (sql.exec<{ done: number }>("SELECT done FROM migration").one().done === 1) {
+    return false;
+  }
+  const left =
     sql
       .exec(
         `SELECT 1 FROM chunks WHERE (encrypted = 0 AND state != ?) OR migrated_ns IS NOT NULL LIMIT 1`,
         ChunkState.DELETING,
       )
-      .toArray().length > 0
-  );
+      .toArray().length > 0;
+  if (!left) {
+    sql.exec("UPDATE migration SET done = 1");
+  }
+  return left;
 }
 
 /** Reports whether a pass is in progress, which its alarms drive. */
@@ -286,6 +297,9 @@ function finishPass(sql: SqlStorage, now: bigint): MigrationReport {
     )
     .one();
   endPass(sql);
+  if (left.remaining === 0 && left.awaiting === 0) {
+    sql.exec("UPDATE migration SET done = 1");
+  }
   return {
     run: pass.run,
     migrated: pass.migrated,

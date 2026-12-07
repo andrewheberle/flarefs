@@ -87,9 +87,9 @@ Nothing is deleted from R2 yet, so storage grows with everything written. The ta
   - about 3M PUTs, so Class A comes to about 3.4M, about $11 beyond the included 1M, or about $20 over the whole migration;
   - about 3M GETs, inside the included Class B;
   - up to 6M rows written, one when a chunk is sealed and one when its plaintext object is deleted 31 days later;
-  - about 47k alarms (DO requests), and a read of every chunk row on each pass, 150M rows read.
+  - about 47k alarms (DO requests), and two reads of every chunk row on each pass, one to find the chunks and one to count what's left, 300M rows read.
 
-  Each plaintext object is kept 31 days after its chunk migrates, for a point-in-time restore to before the migration, so storage holds about 2,400 GB-month more over the whole migration, about $36. Until a chunk migrates, a download of it from R2 first looks for its sealed name, so in the worst case, with every download still of an old chunk, each costs two reads.
+  Each plaintext object is kept 31 days after its chunk migrates, for a point-in-time restore to before the migration, so storage holds about 2,400 GB-month more over the whole migration, about $36. Until a chunk migrates, a download of it from R2 first looks for its sealed name, so in the worst case, with every download still of an old chunk, each costs two reads. Once nothing is left to migrate or delete, the **Volume** records it, and later runs read no chunk rows for migration.
 
 Prices are Cloudflare's published rates in USD, as of December 2026: [Workers](https://developers.cloudflare.com/workers/platform/pricing/), [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/) and [R2](https://developers.cloudflare.com/r2/pricing/).
 
