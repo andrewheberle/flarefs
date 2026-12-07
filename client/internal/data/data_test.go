@@ -429,10 +429,10 @@ func TestStoreEvicts(t *testing.T) {
 	dir := t.TempDir()
 	f := newFakeFetcher(chunks...)
 	s := openStore(t, dir, 60, f)
-	file := NewFile(s, c)
-	for i := range 4 {
-		// Out of order, so there's no readahead.
-		if _, err := file.ReadAt(t.Context(), make([]byte, 1), int64(i*25+1)); err != nil {
+	for _, e := range c.Extents {
+		// Through the store, not a File, so no readahead runs behind the
+		// test: a prefetch landing late fetched an evicted chunk again.
+		if _, err := s.ReadAt(t.Context(), e, make([]byte, 1), 1); err != nil {
 			t.Fatal(err)
 		}
 	}
