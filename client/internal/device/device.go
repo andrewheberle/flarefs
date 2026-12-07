@@ -26,8 +26,10 @@ const FileName = "device-id"
 var valid = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 // settle is how long read waits for an ID that another mount is still
-// writing, before calling the file damaged.
-var settle = time.Second
+// writing, before calling the file damaged. A write to a small file can
+// take over a second on Windows, where antivirus may hold it, so it's 3s:
+// longer would only delay the error for a file that is damaged.
+var settle = 3 * time.Second
 
 // ID returns the Device's ID from dir, making it the first time. Making it
 // never replaces an ID already there, so mounts starting at once over the
