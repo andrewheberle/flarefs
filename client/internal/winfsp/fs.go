@@ -273,7 +273,7 @@ func (f *FS) Cleanup(fc uintptr, name string, flags uint32) {
 	fl.unsaved = err != nil && !del
 	fl.mu.Unlock()
 	if err != nil {
-		f.log.WarnContext(ctx, "closing a file", slog.String("file", name), slog.Bool("delete", del), slog.Any("err", err))
+		f.log.WarnContext(ctx, "closing a file", tracing.LogName("file", name), slog.Bool("delete", del), slog.Any("err", err))
 	}
 }
 

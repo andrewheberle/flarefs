@@ -3,6 +3,7 @@ package volume
 import (
 	"bytes"
 	"context"
+	"log/slog"
 	"strings"
 	"testing"
 
@@ -155,4 +156,50 @@ func traced(t *testing.T, do func(ctx context.Context) error) string {
 		t.Fatal(err)
 	}
 	return out.String()
+}
+
+// TestLogsNameFilesOnlyWithNames checks that a warning naming a file, here
+// the one a Recovered copy logs, gives only the file's extension unless
+// names are allowed (ADR 0024).
+func TestLogsNameFilesOnlyWithNames(t *testing.T) {
+	for _, names := range []bool{false, true} {
+		t.Run(map[bool]string{false: "without names", true: "with names"}[names], func(t *testing.T) {
+			withNames(t, names)
+			root := t.TempDir()
+			// A Working copy left by a crash: written, never committed.
+			wd, err := work.OpenDir(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := wd.Acquire(3)
+			if err := c.Fill(work.State{Generation: 1, Path: []string{"Docs", "Q3 report.docx"}}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.WriteAt([]byte("unsaved"), 0); err != nil {
+				t.Fatal(err)
+			}
+			wd.Close()
+
+			var out bytes.Buffer
+			fsys := newWriteFS(t, newServer(), root, func(o *Options) {
+				o.Logger = slog.New(slog.NewTextHandler(&out, nil))
+			})
+			if err := fsys.Recover(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			logged := out.String()
+			if !strings.Contains(logged, "Recovered copy") {
+				t.Fatalf("no Recovered copy warning: %s", logged)
+			}
+			if got := strings.Contains(logged, "Q3 report"); got != names {
+				t.Errorf("the log has the name %v, want %v: %s", got, names, logged)
+			}
+			if !names && !strings.Contains(logged, "file=*.docx recovered_copy=*.docx") {
+				t.Errorf("the log doesn't give the extensions: %s", logged)
+			}
+			if names && !strings.Contains(logged, `file="Docs/Q3 report.docx"`) {
+				t.Errorf("the log doesn't give the path: %s", logged)
+			}
+		})
+	}
 }

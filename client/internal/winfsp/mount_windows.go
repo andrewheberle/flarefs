@@ -13,6 +13,7 @@ import (
 	"github.com/winfsp/go-winfsp"
 	"golang.org/x/sys/windows"
 
+	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
 )
 
@@ -106,7 +107,7 @@ func (m *Mount) notify(ns []Notification) error {
 		return fmt.Errorf("sending change notifications: %w", err)
 	}
 	for _, n := range ns {
-		m.b.log.Debug("sent a change notification", slog.String("path", n.Path),
+		m.b.log.Debug("sent a change notification", tracing.LogName("path", n.Path),
 			slog.Uint64("action", uint64(n.Action)), slog.Uint64("filter", uint64(n.Filter)))
 	}
 	return nil
@@ -207,7 +208,7 @@ func (b *binding) normalize(fc uintptr, name string, info *winfsp.FSP_FSCTL_FILE
 		return
 	}
 	if !winfsp.GetOpenFileInfo(info).SetNormalizedName(stored) {
-		b.log.Debug("the normalized name doesn't fit WinFsp's buffer", slog.String("name", stored))
+		b.log.Debug("the normalized name doesn't fit WinFsp's buffer", tracing.LogName("name", stored))
 	}
 }
 

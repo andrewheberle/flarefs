@@ -214,6 +214,33 @@ func Quote(name string) string {
 	return strconv.Quote("*" + ext(name))
 }
 
+// LogName is a log attribute for a file's name or path, under key: the
+// name if SetNames allowed names, and otherwise only its extension, as
+// "*.docx", or "*" for a name without one, as Quote writes them but
+// without the quotes. name may be a path, with / or \ between its names.
+// The value is worked out only when the line is written, so a line below
+// the logger's level costs nothing. Log attributes that are names or
+// paths go through LogName or LogPath, which a test of this module checks.
+func LogName(key, name string) slog.Attr {
+	return slog.Any(key, logName(name))
+}
+
+// LogPath is LogName for a path given as its names, from the root.
+func LogPath(key string, path []string) slog.Attr {
+	return slog.Any(key, logName(strings.Join(path, "/")))
+}
+
+// logName is a name or path for a log line, as LogName describes.
+type logName string
+
+// LogValue implements [slog.LogValuer].
+func (n logName) LogValue() slog.Value {
+	if names.Load() {
+		return slog.StringValue(string(n))
+	}
+	return slog.StringValue("*" + ext(string(n)))
+}
+
 // ext returns the extension of the last name in path, in lower case, with
 // its dot, or "" if it has none.
 func ext(path string) string {

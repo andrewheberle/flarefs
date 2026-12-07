@@ -209,7 +209,7 @@ func (c *mountCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args 
 			}
 		}()
 		logger.Info("tracing",
-			slog.String("file", opts.File),
+			slog.String("trace_file", opts.File),
 			slog.Duration("min_duration", opts.MinDuration),
 		)
 	}
@@ -296,7 +296,7 @@ func serveMetrics(cfg mountConfig, m *metrics.Metrics, logger *slog.Logger) (sto
 			logger.Error("serving metrics", slog.Any("err", err))
 		}
 	}()
-	logger.Info("serving metrics", slog.String("addr", ln.Addr().String()), slog.String("path", cfg.metricsPath))
+	logger.Info("serving metrics", slog.String("addr", ln.Addr().String()), slog.String("metrics_path", cfg.metricsPath))
 	return func() {
 		ctx, cancel := context.WithTimeout(context.Background(), metricsShutdownTimeout)
 		defer cancel()
