@@ -489,6 +489,40 @@ describe("garbage collection in a Volume's object", () => {
     );
   });
 
+  it("rolls back a batch that fails after writing to a chunk, and tries it again", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const stub = fresh();
+    await runInDurableObject(stub, (instance, state) => {
+      const { sql } = state.storage;
+      chunks(sql, 0, 2);
+      // Chunk 1's time isn't a number, so the sweep fails on it, after stamping chunk 0.
+      sql.exec("UPDATE chunks SET unreferenced_since = 'x' WHERE hash = ?", hashOf(1).slice().buffer);
+      instance.gcLimits = { ...LIMITS, sweepChunks: 2 };
+    });
+    await lastRunAgo(stub, RUN_INTERVAL_NS + 1n);
+    await stub.download(1);
+    // Reads the pages, which there are none of, and seals the set.
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    const before = Date.now();
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(error).toHaveBeenCalledWith(expect.objectContaining({ message: "garbage collection batch" }));
+    expect(await alarm(stub) ?? 0).toBeGreaterThanOrEqual(before + GC_RETRY_MS);
+    // The batch's stamp of chunk 0 rolled back with it.
+    expect(await runInDurableObject(stub, (_, state) => unreferencedSince(state.storage.sql, 0))).toBeNull();
+
+    await runInDurableObject(stub, (_, state) => {
+      state.storage.sql.exec("UPDATE chunks SET unreferenced_since = NULL WHERE hash = ?", hashOf(1).slice().buffer);
+    });
+    while (await runDurableObjectAlarm(stub)) {
+      // Each runs a batch.
+    }
+    expect(await running(stub)).toBe(false);
+    expect(log).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "garbage collection mark", unreferenced: 2, written: 2 }),
+    );
+  });
+
   it("starts its slice again after the object restarts, and counts each chunk once", async () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
     const stub = fresh();
