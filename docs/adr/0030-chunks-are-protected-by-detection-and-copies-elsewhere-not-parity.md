@@ -36,4 +36,4 @@ The first two delete or damage the parity along with the chunk. So FlareFS detec
 - **Billable usage doesn't change in normal running.** The listing is the sweep's, the bucket lock is free, and the **Volume** sends a list only when chunks are lost. Outgoing WebSocket messages aren't billed. Each chunk found lost costs a row write, and each healed chunk an upload.
 - **The sweep of objects without a row waits past the lock.** ADR 0022 deletes them once they're 24 hours old. Under a 7-day lock, that delete would be refused, so the sweep takes objects more than 8 days old instead. Each holds about 256 KiB for a week longer.
 - **A damaged object under 7 days old can't be overwritten** until its lock expires, so it heals on a later run.
-- **Built across three places:** the listing's checks with deletion (#182), the repair from a **Backup** with #177, and the client's part of healing, with the fail-fast answer, as issues of their own.
+- **Built across three places:** the listing's checks with deletion (#182), the repair from a **Backup** with #177, healing (#249) and the fail-fast answer (#248).
