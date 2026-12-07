@@ -10,6 +10,7 @@ import (
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/meta"
 	"github.com/andrewheberle/flarefs/client/internal/session"
+	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -178,7 +179,7 @@ func (f *FS) registerOne(ctx context.Context, round uint64, h *handle) error {
 		}
 	case err != nil:
 		f.log.Warn("can't register a file's Handle again after a reconnect: its next save goes to a Conflicted copy",
-			slog.Any("file", path), slog.Any("err", err))
+			tracing.LogPath("file", path), slog.Any("err", err))
 	case closed:
 		f.releaseQuietly(ctx, r.GetHandle())
 	}

@@ -339,7 +339,7 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 			if lost {
 				msg = "the file's Handle couldn't be registered again after a reconnect: saved this machine's changes as a Conflicted copy"
 			}
-			f.log.WarnContext(ctx, msg, slog.Any("file", st.Path), slog.Any("conflicted_copy", where))
+			f.log.WarnContext(ctx, msg, tracing.LogPath("file", st.Path), tracing.LogPath("conflicted_copy", where))
 			return 0, errConflicted
 		}
 		if err != nil {
@@ -702,7 +702,7 @@ func (f *FS) Recover(ctx context.Context) error {
 		}
 		if err := f.recover(ctx, st); err != nil {
 			f.log.Error("can't recover changes left by a crash; will try again at the next start",
-				slog.Any("file", st.Path), slog.Any("err", err))
+				tracing.LogPath("file", st.Path), slog.Any("err", err))
 			continue
 		}
 		f.removeLeftover(st)
@@ -712,7 +712,7 @@ func (f *FS) Recover(ctx context.Context) error {
 
 func (f *FS) removeLeftover(st work.State) {
 	if err := f.work.RemoveLeftover(st.ID); err != nil {
-		f.log.Warn("can't remove a leftover Working copy", slog.Any("file", st.Path), slog.Any("err", err))
+		f.log.Warn("can't remove a leftover Working copy", tracing.LogPath("file", st.Path), slog.Any("err", err))
 	}
 }
 
@@ -736,7 +736,7 @@ func (f *FS) recover(ctx context.Context, st work.State) error {
 	}
 	f.recovered.Add(1)
 	f.log.Warn("the client stopped before these changes were saved: kept them as a Recovered copy beside the file",
-		slog.Any("file", st.Path), slog.Any("recovered_copy", where))
+		tracing.LogPath("file", st.Path), tracing.LogPath("recovered_copy", where))
 	return nil
 }
 
