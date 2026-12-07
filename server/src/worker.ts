@@ -1,8 +1,10 @@
+import { ADMIN_PREFIX, serveAdmin } from "./admin";
 import { ACCESS_JWT_HEADER, authenticate, authenticateAccess, type Principal } from "./auth";
 import { readChunk, serveChunk } from "./chunks";
 import {
   ConfigError,
   allowedOnWeb,
+  parseAdminToken,
   parseToken,
   parseVolumes,
   parseWeb,
@@ -37,6 +39,8 @@ type Route =
 /** The Worker's settings, from its environment. */
 interface Config {
   readonly token: string;
+  /** The operator's token (ADR 0027), or `null` to turn the admin routes off. */
+  readonly adminToken: string | null;
   readonly volumes: readonly VolumeConfig[];
   readonly web: WebConfig | null;
 }
@@ -64,6 +68,14 @@ export default {
  * Session's WebSocket to its Volume's object, or serves a chunk.
  */
 async function serveNative(request: Request, env: Env, ctx: ExecutionContext, config: Config): Promise<Response> {
+  // The operator's routes take the admin token, never clients' (ADR 0027).
+  if (new URL(request.url).pathname.startsWith(ADMIN_PREFIX)) {
+    return serveAdmin(
+      request,
+      config.adminToken,
+      config.volumes.map((v) => ({ id: v.id, keyStatus: () => volumeObject(env, v).keyStatus() })),
+    );
+  }
   // Authenticate before anything else, so the responses reveal nothing
   // about which Volumes exist.
   const principal = await authenticate(request, config.token);
@@ -242,10 +254,12 @@ function volumeKeys(env: Env, volume: VolumeConfig): Keyring {
 /** Reads the Worker's settings, logging and returning `null` if they're invalid. */
 function loadConfig(env: Env): Config | null {
   try {
-    // FLAREFS_TOKEN is a secret, and FLAREFS_WEB is optional, so neither is
-    // in the generated Env type.
+    // FLAREFS_TOKEN and FLAREFS_ADMIN_TOKEN are secrets, and FLAREFS_WEB is
+    // optional, so none is in the generated Env type.
+    const token = parseToken(Reflect.get(env, "FLAREFS_TOKEN"));
     return {
-      token: parseToken(Reflect.get(env, "FLAREFS_TOKEN")),
+      token,
+      adminToken: parseAdminToken(Reflect.get(env, "FLAREFS_ADMIN_TOKEN"), token),
       volumes: parseVolumes(env.FLAREFS_VOLUMES),
       web: parseWeb(Reflect.get(env, "FLAREFS_WEB")),
     };

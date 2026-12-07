@@ -2,7 +2,14 @@ import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { chunkCipher } from "../src/volume/cipher";
-import { MasterKeyError, readMasterKey, volumeKey } from "../src/volume/keys";
+import {
+  MasterKeyError,
+  readMasterKey,
+  readPreviousMasterKey,
+  volumeKey,
+  type MasterKey,
+  type MasterKeys,
+} from "../src/volume/keys";
 import { TEST_MASTER_KEY } from "./secrets";
 
 /** A stand-in for a Secrets Store binding holding `value`. */
@@ -36,44 +43,131 @@ describe("readMasterKey", () => {
 });
 
 describe("volumeKey", () => {
+  /** The master keys with `current` alone bound. */
+  const only = (current: MasterKey): MasterKeys => ({ current, previous: () => Promise.resolve(null) });
+
+  /** The master keys with `current` and `previous` bound, as during a rotation. */
+  const rotating = (current: MasterKey, previous: MasterKey): MasterKeys => ({ current, previous: () => Promise.resolve(previous) });
+
+  /** A master key no binding holds. */
+  const stray = async (): Promise<MasterKey> =>
+    readMasterKey(secret(btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))));
+
+  /** The Volume's key row. */
+  const keyRow = (sql: SqlStorage): { key_id: string; master_id: string; wrapped: number[] } => {
+    const row = sql.exec<{ key_id: string; master_id: string; wrapped: ArrayBuffer }>("SELECT key_id, master_id, wrapped FROM volume_key").one();
+    return { key_id: row.key_id, master_id: row.master_id, wrapped: Array.from(new Uint8Array(row.wrapped)) };
+  };
+
   it("wraps the key it creates, so storage alone doesn't hold it", async () => {
     const master = await readMasterKey(env.FLAREFS_MASTER_KEY);
-    const { key, wrapped } = await runInDurableObject(fresh(), async (_, state) => {
-      const made = await volumeKey(state.storage.sql, master, 1n);
+    const { made, wrapped } = await runInDurableObject(fresh(), async (_, state) => {
+      const made = await volumeKey(state.storage.sql, only(master), 1n);
       const row = state.storage.sql.exec<{ wrapped: ArrayBuffer }>("SELECT wrapped FROM volume_key").one();
-      return { key: made, wrapped: new Uint8Array(row.wrapped) };
+      return { made, wrapped: new Uint8Array(row.wrapped) };
     });
-    expect(key.key.byteLength).toBe(32);
-    expect(Buffer.from(wrapped).includes(Buffer.from(key.key))).toBe(false);
-    await expect(chunkCipher(key)).resolves.toBeDefined();
+    expect(made.rewrappedFrom).toBeNull();
+    expect(made.key.key.byteLength).toBe(32);
+    expect(Buffer.from(wrapped).includes(Buffer.from(made.key.key))).toBe(false);
+    await expect(chunkCipher(made.key)).resolves.toBeDefined();
   });
 
   it("creates one key when two calls race", async () => {
     const master = await readMasterKey(env.FLAREFS_MASTER_KEY);
     const [a, b, rows] = await runInDurableObject(fresh(), async (_, state) => {
-      const [x, y] = await Promise.all([volumeKey(state.storage.sql, master, 1n), volumeKey(state.storage.sql, master, 2n)]);
+      const [x, y] = await Promise.all([
+        volumeKey(state.storage.sql, only(master), 1n),
+        volumeKey(state.storage.sql, only(master), 2n),
+      ]);
       return [x, y, state.storage.sql.exec("SELECT * FROM volume_key").toArray().length] as const;
     });
-    expect(a).toEqual(b);
+    expect(a.key).toEqual(b.key);
     expect(rows).toBe(1);
   });
 
-  it("refuses a key wrapped by another master key", async () => {
-    const master = await readMasterKey(env.FLAREFS_MASTER_KEY);
-    const other = await readMasterKey(secret(btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))));
+  it("re-wraps a key the previous master key wraps, keeping the key itself", async () => {
+    const current = await readMasterKey(env.FLAREFS_MASTER_KEY);
+    const previous = await readMasterKey(env.FLAREFS_MASTER_KEY_PREVIOUS, "FLAREFS_MASTER_KEY_PREVIOUS");
     await runInDurableObject(fresh(), async (_, state) => {
-      await volumeKey(state.storage.sql, master, 1n);
-      await expect(volumeKey(state.storage.sql, other, 2n)).rejects.toThrow(MasterKeyError);
+      const before = await volumeKey(state.storage.sql, only(previous), 1n);
+      const after = await volumeKey(state.storage.sql, rotating(current, previous), 2n);
+      expect(after.key).toEqual(before.key);
+      expect(after.rewrappedFrom).toBe(previous.id);
+      expect(keyRow(state.storage.sql)).toMatchObject({ key_id: before.key.id, master_id: current.id });
+
+      // Now the current key alone opens it.
+      const again = await volumeKey(state.storage.sql, only(current), 3n);
+      expect(again).toEqual({ key: before.key, rewrappedFrom: null });
+    });
+  });
+
+  it("re-wraps once when two calls race", async () => {
+    const current = await readMasterKey(env.FLAREFS_MASTER_KEY);
+    const previous = await readMasterKey(env.FLAREFS_MASTER_KEY_PREVIOUS, "FLAREFS_MASTER_KEY_PREVIOUS");
+    await runInDurableObject(fresh(), async (_, state) => {
+      const before = await volumeKey(state.storage.sql, only(previous), 1n);
+      const [a, b] = await Promise.all([
+        volumeKey(state.storage.sql, rotating(current, previous), 2n),
+        volumeKey(state.storage.sql, rotating(current, previous), 2n),
+      ]);
+      expect(a.key).toEqual(before.key);
+      expect(b.key).toEqual(before.key);
+      expect(await volumeKey(state.storage.sql, only(current), 3n)).toEqual({ key: before.key, rewrappedFrom: null });
+    });
+  });
+
+  it("reads the previous master key only for a key it wraps", async () => {
+    const current = await readMasterKey(env.FLAREFS_MASTER_KEY);
+    let reads = 0;
+    const masters: MasterKeys = {
+      current,
+      previous: () => {
+        reads++;
+        return Promise.resolve(null);
+      },
+    };
+    await runInDurableObject(fresh(), async (_, state) => {
+      await volumeKey(state.storage.sql, masters, 1n);
+      await volumeKey(state.storage.sql, masters, 2n);
+    });
+    expect(reads).toBe(0);
+  });
+
+  it.each([
+    { name: "no previous master key is bound", previousBound: false },
+    { name: "the previous master key is another", previousBound: true },
+  ])("refuses a key neither bound master key wraps when $name, changing nothing", async ({ previousBound }) => {
+    const current = await readMasterKey(env.FLAREFS_MASTER_KEY);
+    const previous = await readMasterKey(env.FLAREFS_MASTER_KEY_PREVIOUS, "FLAREFS_MASTER_KEY_PREVIOUS");
+    const other = await stray();
+    await runInDurableObject(fresh(), async (_, state) => {
+      await volumeKey(state.storage.sql, only(other), 1n);
+      const row = keyRow(state.storage.sql);
+      await expect(
+        volumeKey(state.storage.sql, previousBound ? rotating(current, previous) : only(current), 2n),
+      ).rejects.toThrow(MasterKeyError);
+      expect(keyRow(state.storage.sql)).toEqual(row);
     });
   });
 
   it("refuses a wrapped key that's been altered", async () => {
     const master = await readMasterKey(env.FLAREFS_MASTER_KEY);
     await runInDurableObject(fresh(), async (_, state) => {
-      await volumeKey(state.storage.sql, master, 1n);
+      await volumeKey(state.storage.sql, only(master), 1n);
       state.storage.sql.exec("UPDATE volume_key SET key_id = ?", "0".repeat(32));
-      await expect(volumeKey(state.storage.sql, master, 2n)).rejects.toThrow();
+      await expect(volumeKey(state.storage.sql, only(master), 2n)).rejects.toThrow();
     });
+  });
+});
+
+describe("readPreviousMasterKey", () => {
+  it("returns null when nothing is bound", async () => {
+    expect(await readPreviousMasterKey(undefined)).toBeNull();
+  });
+
+  it("reads a bound secret, naming its binding when it can't", async () => {
+    expect(await readPreviousMasterKey(env.FLAREFS_MASTER_KEY_PREVIOUS)).not.toBeNull();
+    await expect(readPreviousMasterKey(secret("nope"))).rejects.toThrow("FLAREFS_MASTER_KEY_PREVIOUS");
   });
 });
 
