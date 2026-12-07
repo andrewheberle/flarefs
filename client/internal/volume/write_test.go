@@ -584,7 +584,7 @@ var testTime = time.Date(2026, 12, 3, 9, 5, 7, 0, time.Local)
 
 func newWriteFS(t *testing.T, s *server, workRoot string, opts ...func(*Options)) *FS {
 	t.Helper()
-	store, err := data.OpenStore(t.TempDir(), 64<<20, s, nil)
+	store, err := data.OpenStore(t.Context(), t.TempDir(), 64<<20, s, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -846,7 +846,7 @@ func TestSeenChunksAreSkipped(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			s := newServer()
-			store, err := data.OpenStore(t.TempDir(), tt.cache, s, nil)
+			store, err := data.OpenStore(t.Context(), t.TempDir(), tt.cache, s, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -221,7 +221,7 @@ func TestObserveCommit(t *testing.T) {
 func TestWatch(t *testing.T) {
 	m := New()
 	m.Mount("home")
-	store, err := data.OpenStore(t.TempDir(), 1<<20, nil, nil)
+	store, err := data.OpenStore(t.Context(), t.TempDir(), 1<<20, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

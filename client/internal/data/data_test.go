@@ -255,7 +255,7 @@ func openStore(t *testing.T, dir string, limit int64, f Fetcher) *Store {
 
 func openStoreWithKey(t *testing.T, dir string, limit int64, f Fetcher, key []byte) *Store {
 	t.Helper()
-	s, err := OpenStore(dir, limit, f, nil)
+	s, err := OpenStore(t.Context(), dir, limit, f, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

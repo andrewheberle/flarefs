@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -143,7 +144,10 @@ func (s *Store) Stats() StoreStats {
 // OpenStore opens the chunk cache in dir, creating it if needed, and
 // rebuilds its index from the files there. It removes the chunks cached in
 // plaintext before ADR 0024, which are fetched again as they're needed.
-func OpenStore(dir string, limit int64, f Fetcher, logger *slog.Logger) (*Store, error) {
+func OpenStore(ctx context.Context, dir string, limit int64, f Fetcher, logger *slog.Logger) (*Store, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("opening the chunk cache: %w", err)
+	}
 	if limit <= 0 {
 		return nil, fmt.Errorf("the cache size %d must be positive", limit)
 	}
@@ -163,7 +167,7 @@ func OpenStore(dir string, limit int64, f Fetcher, logger *slog.Logger) (*Store,
 		opened:       list.New(),
 		openedByName: map[[32]byte]*list.Element{},
 	}
-	if n, err := removeDir(filepath.Join(dir, "chunks")); err != nil {
+	if n, err := removeDir(ctx, filepath.Join(dir, "chunks")); err != nil {
 		return nil, fmt.Errorf("removing the chunks cached in plaintext: %w", err)
 	} else if n >= 0 {
 		logger.Info("removed the chunks cached in plaintext, as the cache is now sealed", slog.Int64("bytes", n))
@@ -175,7 +179,7 @@ func OpenStore(dir string, limit int64, f Fetcher, logger *slog.Logger) (*Store,
 	if err := os.MkdirAll(s.tmpDir(), 0o700); err != nil {
 		return nil, fmt.Errorf("creating the chunk cache: %w", err)
 	}
-	if err := s.index(); err != nil {
+	if err := s.index(ctx); err != nil {
 		return nil, err
 	}
 	s.mu.Lock()
@@ -186,10 +190,13 @@ func OpenStore(dir string, limit int64, f Fetcher, logger *slog.Logger) (*Store,
 
 // removeDir removes dir and returns the bytes of the files it held, or -1
 // if there was no dir.
-func removeDir(dir string) (int64, error) {
+func removeDir(ctx context.Context, dir string) (int64, error) {
 	var n int64
 	err := filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
 		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if d.Type().IsRegular() {
@@ -205,6 +212,9 @@ func removeDir(dir string) (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("measuring %s: %w", dir, err)
 	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	if err := os.RemoveAll(dir); err != nil {
 		return 0, fmt.Errorf("removing %s: %w", dir, err)
 	}
@@ -212,7 +222,52 @@ func removeDir(dir string) (int64, error) {
 }
 
 // readFile reads a cached chunk's file; tests count its calls.
-var readFile = os.ReadFile
+var readFile = readSealed
+
+// maxSealed is the largest file that can hold a sealed chunk.
+const maxSealed = MaxChunkLength + sealOverhead
+
+// readSealed reads a cached chunk's file. A file too big to hold a sealed
+// chunk can only be damaged, so it's refused as one that doesn't open,
+// before any of it is read; so is one that changes size as it's read.
+func readSealed(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() > maxSealed {
+		return nil, errUnsealed
+	}
+	// One byte more than the file holds, to see it hasn't grown.
+	b := make([]byte, info.Size()+1)
+	n, err := io.ReadFull(f, b)
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	if int64(n) != info.Size() {
+		return nil, errUnsealed
+	}
+	return b[:n], nil
+}
+
+// openFile reads and opens the chunk cached in the file named name.
+func (s *Store) openFile(ctx context.Context, k *sealer, name [32]byte) (b []byte, err error) {
+	_, span := tracing.Start(ctx, "chunk open")
+	defer tracing.End(span, &err)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	sealed, err := readFile(s.path(name))
+	if err != nil {
+		return nil, err
+	}
+	return k.open(name, sealed)
+}
 
 // ErrNoKey is a read or write of a Store that SetKey hasn't been given its
 // key.
@@ -247,10 +302,13 @@ func (s *Store) path(name [32]byte) string {
 }
 
 // index lists the cached chunks, oldest first at the back of the LRU.
-func (s *Store) index() error {
+func (s *Store) index(ctx context.Context) error {
 	var found []*chunk
 	err := filepath.WalkDir(s.dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if d.IsDir() {
@@ -307,7 +365,7 @@ func (s *Store) ReadAt(ctx context.Context, e Extent, p []byte, off int64) (int,
 		if err != nil {
 			return 0, err
 		}
-		b, el, err := s.load(k, name)
+		b, el, err := s.load(ctx, k, name)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -334,7 +392,7 @@ func (s *Store) ReadAt(ctx context.Context, e Extent, p []byte, off int64) (int,
 // load returns the chunk cached in the file named name, opening it unless
 // it was opened lately, and the chunk's entry in the index as it was when
 // load read the file. The slice it returns is never changed.
-func (s *Store) load(k *sealer, name [32]byte) ([]byte, *list.Element, error) {
+func (s *Store) load(ctx context.Context, k *sealer, name [32]byte) ([]byte, *list.Element, error) {
 	s.mu.Lock()
 	entry := s.byName[name]
 	if el, ok := s.openedByName[name]; ok {
@@ -344,11 +402,7 @@ func (s *Store) load(k *sealer, name [32]byte) ([]byte, *list.Element, error) {
 		return b, entry, nil
 	}
 	s.mu.Unlock()
-	sealed, err := readFile(s.path(name))
-	if err != nil {
-		return nil, entry, err
-	}
-	b, err := k.open(name, sealed)
+	b, err := s.openFile(ctx, k, name)
 	if err != nil {
 		return nil, entry, err
 	}
@@ -518,7 +572,7 @@ func (s *Store) ensure(ctx context.Context, k *sealer, name [32]byte, e Extent, 
 
 // run checks the cached copy of a chunk, or fetches it.
 func (s *Store) run(ctx context.Context, k *sealer, name [32]byte, e Extent, fl *flight) {
-	err := s.check(k, name, e)
+	err := s.check(ctx, k, name, e)
 	if err != nil {
 		fl.downloaded = true
 		err = s.download(ctx, k, name, e)
@@ -535,17 +589,14 @@ func (s *Store) run(ctx context.Context, k *sealer, name [32]byte, e Extent, fl 
 
 // check opens and hashes a chunk cached before this run, and drops it if
 // it doesn't open or it's wrong. One sealed under another key doesn't open.
-func (s *Store) check(k *sealer, name [32]byte, e Extent) error {
+func (s *Store) check(ctx context.Context, k *sealer, name [32]byte, e Extent) error {
 	s.mu.Lock()
 	el, ok := s.byName[name]
 	s.mu.Unlock()
 	if !ok {
 		return fs.ErrNotExist
 	}
-	b, err := readFile(s.path(name))
-	if err == nil {
-		b, err = k.open(name, b)
-	}
+	b, err := s.openFile(ctx, k, name)
 	if err == nil && sha256.Sum256(b) == e.Hash {
 		s.mu.Lock()
 		if s.byName[name] == el {

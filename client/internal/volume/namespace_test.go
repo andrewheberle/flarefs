@@ -94,7 +94,7 @@ type isCall interface{ proto.Message }
 
 func newNamespaceFS(t *testing.T, s *recordingSession) *FS {
 	t.Helper()
-	store, err := data.OpenStore(t.TempDir(), 1<<20, nil, nil)
+	store, err := data.OpenStore(t.Context(), t.TempDir(), 1<<20, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

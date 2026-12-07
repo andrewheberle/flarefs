@@ -231,7 +231,7 @@ func (c *mountCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args 
 	}
 	// A chunk cache per Volume: a chunk from one Volume says nothing about
 	// another, as R2 keeps chunks per Volume (ADR 0018).
-	chunks, err := data.OpenStore(filepath.Join(cfg.cacheDir, "volumes", cfg.volume), cfg.cacheSize, transfer, logger)
+	chunks, err := data.OpenStore(ctx, filepath.Join(cfg.cacheDir, "volumes", cfg.volume), cfg.cacheSize, transfer, logger)
 	if err != nil {
 		return fmt.Errorf("opening the chunk cache: %w", err)
 	}

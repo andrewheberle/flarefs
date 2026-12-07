@@ -56,7 +56,7 @@ func BenchmarkStoreReadAt(b *testing.B) {
 
 func benchStore(b *testing.B, f Fetcher) *Store {
 	b.Helper()
-	s, err := OpenStore(b.TempDir(), 64<<20, f, nil)
+	s, err := OpenStore(b.Context(), b.TempDir(), 64<<20, f, nil)
 	if err != nil {
 		b.Fatal(err)
 	}

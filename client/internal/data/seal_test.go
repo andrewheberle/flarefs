@@ -2,6 +2,7 @@ package data
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -161,7 +162,7 @@ func TestStoreWithoutKey(t *testing.T) {
 	chunk := pattern(40)
 	h := sha256.Sum256(chunk)
 	f := newFakeFetcher(chunk)
-	s, err := OpenStore(t.TempDir(), 1<<20, f, nil)
+	s, err := OpenStore(t.Context(), t.TempDir(), 1<<20, f, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,9 +276,9 @@ func TestStoreKeepsWhatItOpened(t *testing.T) {
 	var reads atomic.Int32
 	readFile = func(name string) ([]byte, error) {
 		reads.Add(1)
-		return os.ReadFile(name)
+		return readSealed(name)
 	}
-	t.Cleanup(func() { readFile = os.ReadFile })
+	t.Cleanup(func() { readFile = readSealed })
 	tests := []struct {
 		name string
 		// want is how many times the chunk's file is read.
@@ -300,5 +301,79 @@ func TestStoreKeepsWhatItOpened(t *testing.T) {
 	}
 	if n := f.count(e.Hash); n != 1 {
 		t.Errorf("fetched %d times, want 1", n)
+	}
+}
+
+// TestReadSealedBounded checks that a cached file too big to hold a sealed
+// chunk is refused as one that doesn't open, without reading all of it.
+func TestReadSealedBounded(t *testing.T) {
+	tests := []struct {
+		name    string
+		size    int
+		wantErr error
+	}{
+		{"the largest sealed chunk", MaxChunkLength + sealOverhead, nil},
+		{"one byte more", MaxChunkLength + sealOverhead + 1, errUnsealed},
+		{"far bigger", 4 * MaxChunkLength, errUnsealed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "f")
+			if err := os.WriteFile(path, make([]byte, tt.size), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			b, err := readSealed(path)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("readSealed error = %v, want %v", err, tt.wantErr)
+			}
+			if tt.wantErr == nil && len(b) != tt.size {
+				t.Errorf("read %d bytes, want %d", len(b), tt.size)
+			}
+			if tt.wantErr != nil && cap(b) > MaxChunkLength+sealOverhead+1 {
+				t.Errorf("held %d bytes of an oversized file", cap(b))
+			}
+		})
+	}
+}
+
+// TestStoreRefetchesOversizedChunk checks that a cached file too big to be
+// a sealed chunk is dropped and the chunk fetched again.
+func TestStoreRefetchesOversizedChunk(t *testing.T) {
+	data := pattern(40)
+	c, chunks := contentOf(data, 40)
+	dir := t.TempDir()
+	f := newFakeFetcher(chunks...)
+	readAll(t, NewFile(openStore(t, dir, 64<<20, f), c))
+
+	s := openStore(t, dir, 64<<20, f)
+	if err := os.WriteFile(s.fileOf(c.Extents[0].Hash), make([]byte, MaxChunkLength+sealOverhead+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := readAll(t, NewFile(s, c)); !bytes.Equal(got, data) {
+		t.Error("read the oversized file")
+	}
+	if n := f.count(c.Extents[0].Hash); n != 2 {
+		t.Errorf("fetched %d times, want 2", n)
+	}
+}
+
+// TestOpenStoreCancelled checks that a cancelled OpenStore stops before it
+// touches the cache.
+func TestOpenStoreCancelled(t *testing.T) {
+	dir := t.TempDir()
+	plain := filepath.Join(dir, "chunks", "ab", "ab01")
+	if err := os.MkdirAll(filepath.Dir(plain), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(plain, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := OpenStore(ctx, dir, 1<<20, nil, nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("OpenStore error = %v, want context.Canceled", err)
+	}
+	if _, err := os.Stat(plain); err != nil {
+		t.Errorf("a cancelled OpenStore removed the plaintext cache: %v", err)
 	}
 }
