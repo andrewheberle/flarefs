@@ -4,6 +4,7 @@ package integration
 
 import (
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -105,9 +106,21 @@ func setUp(tmp string) error {
 	if err != nil {
 		return err
 	}
+	state := filepath.Join(tmp, "state")
+	// A master key of its own (ADR 0023), in the Secrets Store wrangler dev
+	// emulates in that state, under the names server/wrangler.jsonc binds.
+	key := make([]byte, 32)
+	_, _ = rand.Read(key)
+	seed := wranglerCommand(server, "secrets-store", "secret", "create", "flarefs-dev",
+		"--name", "flarefs-master-key", "--value", base64.StdEncoding.EncodeToString(key),
+		"--scopes", "workers", "--persist-to", state)
+	seed.Dir = server
+	if out, err := seed.CombinedOutput(); err != nil {
+		return fmt.Errorf("creating the master key: %w\n%s", err, out)
+	}
 	w := wranglerCommand(server, "dev",
 		"--ip", "127.0.0.1", "--port", fmt.Sprint(port),
-		"--persist-to", filepath.Join(tmp, "state"),
+		"--persist-to", state,
 		"--var", "FLAREFS_TOKEN:"+env.token)
 	w.Dir = server
 	w.Stdout, w.Stderr = log, log

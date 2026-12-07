@@ -71,7 +71,7 @@ function chunks(
   for (let n = 0; n < count; n++) {
     const sha256 = hashOf(n, salt);
     if (recorded) {
-      recordChunk(sql, toHex(sha256), length, NOW);
+      recordChunk(sql, toHex(sha256), length, NOW, true);
       sql.exec("UPDATE chunks SET state = ? WHERE hash = ?", state, sha256.slice().buffer);
     }
     extents.push({ sha256, length });
@@ -401,7 +401,7 @@ describe("content over the WebSocket", () => {
     expect(missing.missing.map(toHex)).toEqual(extents.map((e) => toHex(e.sha256)));
     await runInDurableObject(env.VOLUMES.get(env.VOLUMES.idFromName("dev")), (_, state) => {
       for (const e of extents) {
-        recordChunk(state.storage.sql, toHex(e.sha256), e.length, NOW);
+        recordChunk(state.storage.sql, toHex(e.sha256), e.length, NOW, true);
       }
     });
 

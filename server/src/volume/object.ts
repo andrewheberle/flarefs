@@ -15,6 +15,7 @@ import {
   type Reply,
 } from "../gen/flarefs/v1/flarefs_pb";
 import { changesSince, lastSeq, type Change } from "./changes";
+import { chunkCipher, type ChunkCipher, type VolumeKey } from "./cipher";
 import { storeChunk, type Stored } from "./chunks";
 import {
   MAX_EXTENTS,
@@ -28,6 +29,7 @@ import {
   type Download,
 } from "./content";
 import { LIMITS, nextRunAt, runBatch, startRun, type Batch, type Limits, type Mark } from "./gc";
+import { readMasterKey, volumeKey } from "./keys";
 import { MIGRATIONS, migrate } from "./schema";
 import { closeSession, closeSessionsExcept, isValidMachine, openSession } from "./sessions";
 import { Refusal } from "./refusal";
@@ -122,6 +124,14 @@ export class VolumeObject extends DurableObject<Env> {
   /** How many extents the held Commits carry between them. */
   private heldExtents = 0;
 
+  /**
+   * The Volume's key and its cipher, from the first call that needed them
+   * since the object woke, so the master key is read once a wake (ADR
+   * 0023). `null` until then, and again after a failure, so the next call
+   * tries afresh.
+   */
+  private keys: Promise<{ readonly key: VolumeKey; readonly cipher: ChunkCipher }> | null = null;
+
   /** How long a Commit is held: {@link COMMIT_HOLD_MS}. Tests shorten it. */
   holdMs = COMMIT_HOLD_MS;
 
@@ -213,11 +223,49 @@ export class VolumeObject extends DurableObject<Env> {
    */
   async storeChunk(volume: string, hash: string, body: ArrayBuffer): Promise<Stored> {
     this.collect();
-    const stored = await storeChunk(this.env.CHUNKS, this.ctx.storage.sql, volume, hash, body, nowNs);
+    const stored = await storeChunk(
+      this.env.CHUNKS,
+      this.ctx.storage.sql,
+      async () => (await this.volumeKeys()).cipher,
+      volume,
+      hash,
+      body,
+      nowNs,
+    );
     if (stored !== "deleting") {
       this.recorded(hash);
     }
     return stored;
+  }
+
+  /**
+   * Returns the Volume's key, creating it if the Volume has none, for the
+   * Worker to open the chunks it downloads (ADR 0023). Called over RPC by
+   * the Worker, once an isolate, and again when a chunk can't be found or
+   * opened under the key it has. The key stays within Cloudflare.
+   */
+  async chunkKey(): Promise<VolumeKey> {
+    this.collect();
+    return (await this.volumeKeys()).key;
+  }
+
+  /**
+   * The Volume's key and its cipher, read or created the first time a call
+   * needs them since the object woke.
+   */
+  private volumeKeys(): Promise<{ readonly key: VolumeKey; readonly cipher: ChunkCipher }> {
+    this.keys ??= (async () => {
+      const master = await readMasterKey(this.env.FLAREFS_MASTER_KEY);
+      const key = await volumeKey(this.ctx.storage.sql, master, nowNs());
+      return { key, cipher: await chunkCipher(key) };
+    })();
+    const keys = this.keys;
+    keys.catch(() => {
+      if (this.keys === keys) {
+        this.keys = null;
+      }
+    });
+    return keys;
   }
 
   /**

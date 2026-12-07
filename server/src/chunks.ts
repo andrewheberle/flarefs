@@ -1,4 +1,6 @@
-import { MAX_UPLOAD_LENGTH, chunkKey, isChunkHash, type Stored } from "./volume/chunks";
+import type { Keyring } from "./keyring";
+import type { ChunkCipher } from "./volume/cipher";
+import { MAX_UPLOAD_LENGTH, chunkKey, isChunkHash, sealedChunkKey, type Stored } from "./volume/chunks";
 
 /** What {@link serveChunk} needs from the Worker's environment. */
 export interface ChunkStore {
@@ -6,6 +8,8 @@ export interface ChunkStore {
   readonly bucket: R2Bucket;
   /** The edge cache for downloads (design review §3.2.6). */
   readonly cache: Cache;
+  /** The Volume's keys, for opening the chunks it downloads (ADR 0023). */
+  readonly keys: Keyring;
   /**
    * Puts a checked chunk to R2 and records it, through its Volume's object
    * (ADR 0020). Resolves to what it did.
@@ -122,9 +126,9 @@ async function upload(
 }
 
 /**
- * Sends a chunk from the edge cache, or from R2 and then into the cache. The
- * cache key is the URL alone: the token was checked before this runs, and
- * never becomes part of the key.
+ * Sends a chunk from the edge cache or R2, opened with the Volume's key
+ * (ADR 0023). The token was checked before this runs, and never becomes
+ * part of a cache key.
  */
 async function download(
   request: Request,
@@ -132,42 +136,199 @@ async function download(
   volume: string,
   hash: string,
 ): Promise<Response> {
-  const url = new URL(request.url);
-  const cacheKey = new Request(`${url.origin}${url.pathname}`);
-  const cached = await store.cache.match(cacheKey);
-  if (cached !== undefined) {
-    return withCacheStatus(cached, "hit");
+  let read: ChunkRead | null;
+  try {
+    read = await readChunk(
+      { bucket: store.bucket, keys: store.keys, cache: { cache: store.cache, origin: new URL(request.url).origin, waitUntil: store.waitUntil } },
+      volume,
+      hash,
+    );
+  } catch (err) {
+    if (err instanceof CorruptChunkError) {
+      // The chunk's hash stays out of the log, as it would confirm a known file.
+      console.error({ message: "a chunk failed its integrity check", volume, key: err.keyId });
+      return text(500, "The chunk failed its integrity check");
+    }
+    console.error({ message: "reading a chunk", volume, error: err instanceof Error ? err.message : String(err) });
+    return text(503, "Couldn't read the chunk; try again");
   }
-
-  const object = await store.bucket.get(chunkKey(volume, hash));
-  if (object === null) {
+  if (read === null) {
     return text(404, "No such chunk");
   }
-  const response = new Response(object.body, {
+  return new Response(read.bytes, {
     headers: {
       "Content-Type": "application/octet-stream",
-      "Content-Length": String(object.size),
-      "Cache-Control": CACHED,
-      ETag: object.httpEtag,
+      "Content-Length": String(read.bytes.byteLength),
+      "Cache-Control": SENT,
+      [CACHE_STATUS_HEADER]: read.from,
     },
   });
-  store.waitUntil(store.cache.put(cacheKey, response.clone()));
-  return withCacheStatus(response, "miss");
+}
+
+/** Where {@link readChunk} reads chunks. */
+export interface ChunkSource {
+  /** The bucket holding every Volume's chunks. */
+  readonly bucket: R2Bucket;
+  /** The Volume's keys. */
+  readonly keys: Keyring;
+  /** The edge cache, and what it needs, or none to read R2 alone. */
+  readonly cache?: {
+    readonly cache: Cache;
+    /** The origin cache keys are made under: the request's. */
+    readonly origin: string;
+    /** Keeps the Worker running until `promise` settles, after the response. */
+    readonly waitUntil: (promise: Promise<unknown>) => void;
+  };
+}
+
+/** A chunk's plaintext, and whether it came from the edge cache. */
+export interface ChunkRead {
+  readonly bytes: Uint8Array<ArrayBuffer>;
+  readonly from: "hit" | "miss";
 }
 
 /**
- * Readies a response for the client: told not to cache it, whatever the
- * cached copy says, and told whether it came from the edge cache.
+ * A chunk that failed its integrity check in R2: a sealed chunk its key
+ * couldn't open, or a plaintext one that doesn't hash to its name.
  */
-function withCacheStatus(response: Response, status: "hit" | "miss"): Response {
-  const copy = new Response(response.body, response);
-  copy.headers.set("Cache-Control", SENT);
-  copy.headers.set(CACHE_STATUS_HEADER, status);
-  return copy;
+export class CorruptChunkError extends Error {
+  override readonly name = "CorruptChunkError";
+
+  /** @param keyId the ID of the Volume key it was read under. */
+  constructor(readonly keyId: string) {
+    super(`a chunk read under Volume key ${keyId} failed its integrity check`);
+  }
+}
+
+/**
+ * Reads the chunk `hash` of `volume` and returns its plaintext, or `null`
+ * if there's no such chunk (ADR 0023). It looks in the edge cache before
+ * R2, and in each for the sealed chunk under its keyed name before the
+ * plaintext one stored before ADR 0023, so a chunk already cached costs no
+ * R2 read. What it reads from R2 goes into the cache as R2 holds it: sealed,
+ * or in plaintext for a chunk not yet migrated (#190).
+ *
+ * A plaintext chunk, from R2 or the edge cache, is checked against its
+ * SHA-256 before it's served or cached, so bytes put under its plaintext name, such as in place
+ * of a sealed chunk that's gone, are refused rather than served.
+ *
+ * A chunk found or opened under neither name, under the isolate's key, has
+ * the Volume's object asked for the key again, as a point-in-time restore
+ * may have given the Volume a new one.
+ *
+ * @throws CorruptChunkError if the chunk in R2 fails its integrity check.
+ * @throws Error if the key can't be had from the object, or R2 fails.
+ */
+export async function readChunk(source: ChunkSource, volume: string, hash: string): Promise<ChunkRead | null> {
+  const cipher = await source.keys.current();
+  const read = await readUnder(source, cipher, volume, hash, true);
+  if (read !== "missing" && read !== "corrupt") {
+    return read;
+  }
+  const fresh = await source.keys.refresh(cipher);
+  const retried = fresh.id === cipher.id ? read : await readUnder(source, fresh, volume, hash, false);
+  if (retried !== "missing" && retried !== "corrupt") {
+    return retried;
+  }
+  if (read === "corrupt" || retried === "corrupt") {
+    throw new CorruptChunkError(fresh.id);
+  }
+  return null;
+}
+
+/**
+ * One pass of {@link readChunk} under `cipher`: the edge cache, then R2,
+ * each for the sealed chunk and, if `plaintext`, for the plaintext one.
+ */
+async function readUnder(
+  source: ChunkSource,
+  cipher: ChunkCipher,
+  volume: string,
+  hash: string,
+  plaintext: boolean,
+): Promise<ChunkRead | "missing" | "corrupt"> {
+  const { bucket } = source;
+  const name = await cipher.name(hash);
+  const cache =
+    source.cache === undefined
+      ? undefined
+      : {
+          ...source.cache,
+          // The sealed chunk's key isn't a route the Worker serves: it only
+          // keys the cache. The plaintext one is the download's URL, as
+          // chunks were cached before ADR 0023.
+          sealedKey: new Request(`${source.cache.origin}/v1/volumes/${volume}/sealed/${name}`),
+          plainKey: new Request(`${source.cache.origin}/v1/volumes/${volume}/chunks/${hash}`),
+        };
+
+  if (cache !== undefined) {
+    const hit = await cache.cache.match(cache.sealedKey);
+    if (hit !== undefined) {
+      const bytes = await cipher.open(hash, await hit.arrayBuffer());
+      if (bytes !== null) {
+        return { bytes, from: "hit" };
+      }
+      // Fetched again from R2 below.
+      cache.waitUntil(cache.cache.delete(cache.sealedKey));
+    }
+  }
+  if (plaintext && cache !== undefined) {
+    const hit = await cache.cache.match(cache.plainKey);
+    if (hit !== undefined) {
+      // Checked like a plaintext chunk from R2, as copies cached before ADR
+      // 0023 weren't.
+      const bytes = new Uint8Array(await hit.arrayBuffer());
+      if (await hashesTo(bytes, hash)) {
+        return { bytes, from: "hit" };
+      }
+      // Awaited, so it can't remove the checked copy put below.
+      await cache.cache.delete(cache.plainKey);
+    }
+  }
+
+  const sealed = await bucket.get(sealedChunkKey(volume, name));
+  if (sealed !== null) {
+    const body = await sealed.arrayBuffer();
+    const bytes = await cipher.open(hash, body);
+    if (bytes === null) {
+      return "corrupt";
+    }
+    cache?.waitUntil(cache.cache.put(cache.sealedKey, cacheable(body)));
+    return { bytes, from: "miss" };
+  }
+  if (!plaintext) {
+    return "missing";
+  }
+  const plain = await bucket.get(chunkKey(volume, hash));
+  if (plain === null) {
+    return "missing";
+  }
+  const bytes = new Uint8Array(await plain.arrayBuffer());
+  if (!(await hashesTo(bytes, hash))) {
+    return "corrupt";
+  }
+  cache?.waitUntil(cache.cache.put(cache.plainKey, cacheable(bytes.slice().buffer)));
+  return { bytes, from: "miss" };
+}
+
+/** A copy of a chunk for the edge cache, as R2 holds it. */
+function cacheable(body: ArrayBuffer): Response {
+  return new Response(body, {
+    headers: {
+      "Content-Type": "application/octet-stream",
+      "Content-Length": String(body.byteLength),
+      "Cache-Control": CACHED,
+    },
+  });
 }
 
 function text(status: number, message: string): Response {
   return new Response(message, { status });
+}
+
+/** Reports whether `bytes` are the plaintext of the chunk `hash`. */
+async function hashesTo(bytes: Uint8Array<ArrayBuffer>, hash: string): Promise<boolean> {
+  return toHex(await crypto.subtle.digest("SHA-256", bytes)) === hash;
 }
 
 function toHex(digest: ArrayBuffer): string {

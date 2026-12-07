@@ -1,3 +1,5 @@
+import { SEAL_OVERHEAD, type ChunkCipher } from "./cipher";
+
 /**
  * The chunks a Volume knows: those in R2 (ADR 0013). A row is added only once
  * R2 has the chunk's object, so a Commit can trust any hash with a live row.
@@ -48,14 +50,27 @@ export function isChunkHash(hash: string): boolean {
   return CHUNK_HASH.test(hash);
 }
 
-/** The R2 key of a chunk of `volume`: `vol/<volume ID>/c/<sha256>`. */
+/**
+ * The R2 key of a chunk of `volume` stored before ADR 0023, in plaintext:
+ * `vol/<volume ID>/c/<sha256>`. Downloads fall back to it.
+ */
 export function chunkKey(volume: string, hash: string): string {
   return `vol/${volume}/c/${hash}`;
 }
 
 /**
- * Records that R2 has the chunk `hash` (lowercase hex), `length` bytes long.
- * A chunk already recorded keeps its row, and with it when it was first seen.
+ * The R2 key of a sealed chunk of `volume`, given its keyed name ({@link
+ * ChunkCipher.name}): `vol/<volume ID>/c/<HMAC>` (ADR 0023).
+ */
+export function sealedChunkKey(volume: string, name: string): string {
+  return `vol/${volume}/c/${name}`;
+}
+
+/**
+ * Records that R2 has the chunk `hash` (lowercase hex), `length` bytes long,
+ * sealed if `encrypted` (ADR 0023) or in plaintext if not. A chunk already
+ * recorded keeps its row, and with it when it was first seen and how it's
+ * stored.
  * A condemned chunk is made live again, with `unreferenced_since` cleared,
  * since R2 still has it (ADR 0022). A chunk that's deleting is left alone:
  * its object may already have gone.
@@ -64,7 +79,7 @@ export function chunkKey(volume: string, hash: string): string {
  * @throws Error if `hash` isn't a chunk's name or `length` is out of range:
  * the Worker checks both, so either is a bug.
  */
-export function recordChunk(sql: SqlStorage, hash: string, length: number, now: bigint): boolean {
+export function recordChunk(sql: SqlStorage, hash: string, length: number, now: bigint, encrypted: boolean): boolean {
   if (!isChunkHash(hash)) {
     throw new Error(`not a chunk hash: ${JSON.stringify(hash)}`);
   }
@@ -76,11 +91,12 @@ export function recordChunk(sql: SqlStorage, hash: string, length: number, now: 
     return false;
   }
   sql.exec(
-    `INSERT INTO chunks (hash, len, first_seen) VALUES (?, ?, CAST(? AS INTEGER))
+    `INSERT INTO chunks (hash, len, first_seen, encrypted) VALUES (?, ?, CAST(? AS INTEGER), ?)
      ON CONFLICT (hash) DO UPDATE SET state = ?, unreferenced_since = NULL WHERE state = ?`,
     key,
     length,
     now.toString(),
+    encrypted ? 1 : 0,
     ChunkState.LIVE,
     ChunkState.CONDEMNED,
   );
@@ -89,15 +105,24 @@ export function recordChunk(sql: SqlStorage, hash: string, length: number, now: 
 
 /** The state of the chunk whose SHA-256 is `key`, or `null` if it has no row. */
 function chunkState(sql: SqlStorage, key: ArrayBuffer): ChunkState | null {
-  const row = sql.exec("SELECT state FROM chunks WHERE hash = ?", key).toArray()[0];
+  return chunkRow(sql, key)?.state ?? null;
+}
+
+/** How the chunk whose SHA-256 is `key` is held, or `null` if it has no row. */
+function chunkRow(sql: SqlStorage, key: ArrayBuffer): { state: ChunkState; len: number; encrypted: boolean } | null {
+  const row = sql.exec("SELECT state, len, encrypted FROM chunks WHERE hash = ?", key).toArray()[0];
   if (row === undefined) {
     return null;
   }
-  const { state } = row;
-  if (state !== ChunkState.LIVE && state !== ChunkState.CONDEMNED && state !== ChunkState.DELETING) {
+  const { state, len, encrypted } = row;
+  if (
+    (state !== ChunkState.LIVE && state !== ChunkState.CONDEMNED && state !== ChunkState.DELETING) ||
+    typeof len !== "number" ||
+    (encrypted !== 0 && encrypted !== 1)
+  ) {
     throw new Error(`malformed chunks row: ${JSON.stringify(row)}`);
   }
-  return state;
+  return { state, len, encrypted: encrypted === 1 };
 }
 
 /** Decodes lowercase hex, which {@link isChunkHash} has already checked. */
@@ -128,12 +153,17 @@ export function chunkLength(sql: SqlStorage, sha256: Uint8Array): number | null 
 }
 
 /**
- * Puts the chunk `hash` of `volume` to R2 unless R2 already has it, then
- * records it with the length R2 holds (ADR 0013). The Volume's object calls
- * this, so the put and the row happen in one place (ADR 0020). The row is
- * checked only once the awaits on R2 return, as garbage collection may have
- * moved it on meanwhile: a condemned chunk is made live, and a deleting one
- * gets no row, so the client retries (ADR 0022).
+ * Seals the chunk `hash` of `volume` with `cipher` and puts it to R2 under
+ * its keyed name unless R2 already has it there, then records it (ADR 0013,
+ * ADR 0023). The Volume's object calls this, so the put and the row happen
+ * in one place (ADR 0020).
+ *
+ * A chunk whose row says it's stored in plaintext, from before ADR 0023,
+ * keeps that object, which migration will seal (#190): this only records it
+ * again, as if R2 had answered that it exists. The row is checked again once
+ * the awaits on R2 return, as garbage collection may have moved it on
+ * meanwhile: a condemned chunk is made live, and a deleting one gets no row,
+ * so the client retries (ADR 0022).
  *
  * @returns what this call did: see {@link Stored}.
  * @throws Error if `hash` isn't a chunk's name or `body` is empty or over
@@ -143,6 +173,7 @@ export function chunkLength(sql: SqlStorage, sha256: Uint8Array): number | null 
 export async function storeChunk(
   bucket: R2Bucket,
   sql: SqlStorage,
+  cipher: () => Promise<ChunkCipher>,
   volume: string,
   hash: string,
   body: ArrayBuffer,
@@ -154,19 +185,32 @@ export async function storeChunk(
   if (body.byteLength < 1 || body.byteLength > MAX_UPLOAD_LENGTH) {
     throw new Error(`upload length out of range: ${String(body.byteLength)}`);
   }
-  const key = chunkKey(volume, hash);
-  // R2 checks the hash too, and If-None-Match: * never overwrites a chunk.
-  const created = await bucket.put(key, body, {
-    sha256: hash,
+  const row = chunkRow(sql, hexToBytes(hash).buffer);
+  if (row?.state === ChunkState.DELETING) {
+    return "deleting";
+  }
+  if (row !== null && !row.encrypted) {
+    return recordChunk(sql, hash, row.len, now(), false) ? "existed" : "deleting";
+  }
+
+  const sealer = await cipher();
+  const key = sealedChunkKey(volume, await sealer.name(hash));
+  const sealed = await sealer.seal(hash, body);
+  // R2 checks the sealed bytes' hash too, and If-None-Match: * never
+  // overwrites a chunk, though two seals of one chunk differ.
+  const created = await bucket.put(key, sealed, {
+    sha256: await crypto.subtle.digest("SHA-256", sealed),
     onlyIf: new Headers({ "If-None-Match": "*" }),
   });
-  // A put that finds the chunk there returns null. Record the length R2 has,
-  // whether or not this call stored it.
+  // A put that finds the chunk there returns null.
   const stored = created ?? (await bucket.head(key));
   if (stored === null) {
     throw new Error(`R2 refused to create ${key}, but has no object there`);
   }
-  if (!recordChunk(sql, hash, stored.size, now())) {
+  if (stored.size !== body.byteLength + SEAL_OVERHEAD) {
+    throw new Error(`R2 holds ${String(stored.size)} bytes at ${key}, not a seal of ${String(body.byteLength)}`);
+  }
+  if (!recordChunk(sql, hash, body.byteLength, now(), true)) {
     return "deleting";
   }
   return created === null ? "existed" : "created";

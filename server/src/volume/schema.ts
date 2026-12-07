@@ -135,6 +135,22 @@ export const MIGRATIONS: readonly Migration[] = [
     const now = (BigInt(Date.now()) * 1_000_000n).toString();
     sql.exec("INSERT INTO gc (only, run, finished_ns) VALUES (1, 0, CAST(? AS INTEGER))", now);
   },
+
+  // 9: Encrypted chunks (ADR 0023). The one `volume_key` row holds the
+  // Volume's key, wrapped by the master key whose ID `master_id` records
+  // (keys.ts); the Volume has none until it first needs one. `encrypted` is
+  // 1 for a chunk sealed under its keyed name, and 0 for one stored before,
+  // in plaintext under its SHA-256.
+  (sql: SqlStorage): void => {
+    sql.exec(`CREATE TABLE volume_key (
+      only       INTEGER PRIMARY KEY CHECK (only = 1),
+      key_id     TEXT    NOT NULL,
+      wrapped    BLOB    NOT NULL,
+      master_id  TEXT    NOT NULL,
+      created_ns INTEGER NOT NULL
+    )`);
+    sql.exec("ALTER TABLE chunks ADD COLUMN encrypted INTEGER NOT NULL DEFAULT 0 CHECK (encrypted IN (0, 1))");
+  },
 ];
 
 /**

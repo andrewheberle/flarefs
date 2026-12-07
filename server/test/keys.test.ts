@@ -1,0 +1,110 @@
+import { env } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
+import { describe, expect, it } from "vitest";
+import { chunkCipher } from "../src/volume/cipher";
+import { MasterKeyError, readMasterKey, volumeKey } from "../src/volume/keys";
+import { TEST_MASTER_KEY } from "./secrets";
+
+/** A stand-in for a Secrets Store binding holding `value`. */
+const secret = (value: string): { get: () => Promise<string> } => ({ get: () => Promise.resolve(value) });
+
+const fresh = (): DurableObjectStub => env.VOLUMES.get(env.VOLUMES.newUniqueId());
+
+describe("readMasterKey", () => {
+  it("reads the bound secret, and gives it an ID that doesn't reveal it", async () => {
+    const master = await readMasterKey(env.FLAREFS_MASTER_KEY);
+    expect(master.id).toMatch(/^[0-9a-f]{16}$/);
+    expect(TEST_MASTER_KEY).not.toContain(master.id);
+    expect((await readMasterKey(secret(TEST_MASTER_KEY))).id).toBe(master.id);
+    expect(master.key.extractable).toBe(false);
+  });
+
+  it("ignores whitespace around the secret", async () => {
+    expect((await readMasterKey(secret(`${TEST_MASTER_KEY}\n`))).id).toBe((await readMasterKey(secret(TEST_MASTER_KEY))).id);
+  });
+
+  it.each([
+    { name: "no binding", binding: undefined },
+    { name: "a plain string", binding: TEST_MASTER_KEY },
+    { name: "a secret that isn't base64", binding: secret("not base64!") },
+    { name: "a secret of 16 bytes", binding: secret(btoa("0123456789abcdef")) },
+    { name: "an empty secret", binding: secret("") },
+    { name: "a secret that can't be read", binding: { get: () => Promise.reject(new Error("not found")) } },
+  ])("refuses $name", async ({ binding }) => {
+    await expect(readMasterKey(binding)).rejects.toThrow(MasterKeyError);
+  });
+});
+
+describe("volumeKey", () => {
+  it("wraps the key it creates, so storage alone doesn't hold it", async () => {
+    const master = await readMasterKey(env.FLAREFS_MASTER_KEY);
+    const { key, wrapped } = await runInDurableObject(fresh(), async (_, state) => {
+      const made = await volumeKey(state.storage.sql, master, 1n);
+      const row = state.storage.sql.exec<{ wrapped: ArrayBuffer }>("SELECT wrapped FROM volume_key").one();
+      return { key: made, wrapped: new Uint8Array(row.wrapped) };
+    });
+    expect(key.key.byteLength).toBe(32);
+    expect(Buffer.from(wrapped).includes(Buffer.from(key.key))).toBe(false);
+    await expect(chunkCipher(key)).resolves.toBeDefined();
+  });
+
+  it("creates one key when two calls race", async () => {
+    const master = await readMasterKey(env.FLAREFS_MASTER_KEY);
+    const [a, b, rows] = await runInDurableObject(fresh(), async (_, state) => {
+      const [x, y] = await Promise.all([volumeKey(state.storage.sql, master, 1n), volumeKey(state.storage.sql, master, 2n)]);
+      return [x, y, state.storage.sql.exec("SELECT * FROM volume_key").toArray().length] as const;
+    });
+    expect(a).toEqual(b);
+    expect(rows).toBe(1);
+  });
+
+  it("refuses a key wrapped by another master key", async () => {
+    const master = await readMasterKey(env.FLAREFS_MASTER_KEY);
+    const other = await readMasterKey(secret(btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))));
+    await runInDurableObject(fresh(), async (_, state) => {
+      await volumeKey(state.storage.sql, master, 1n);
+      await expect(volumeKey(state.storage.sql, other, 2n)).rejects.toThrow(MasterKeyError);
+    });
+  });
+
+  it("refuses a wrapped key that's been altered", async () => {
+    const master = await readMasterKey(env.FLAREFS_MASTER_KEY);
+    await runInDurableObject(fresh(), async (_, state) => {
+      await volumeKey(state.storage.sql, master, 1n);
+      state.storage.sql.exec("UPDATE volume_key SET key_id = ?", "0".repeat(32));
+      await expect(volumeKey(state.storage.sql, master, 2n)).rejects.toThrow();
+    });
+  });
+});
+
+describe("chunkCipher", () => {
+  const key = { id: "1".repeat(32), key: crypto.getRandomValues(new Uint8Array(32)).buffer };
+  const hash = "cd".repeat(32);
+
+  it("opens what it seals, only for the chunk it was sealed for", async () => {
+    const cipher = await chunkCipher(key);
+    const plaintext = crypto.getRandomValues(new Uint8Array(100));
+    const sealed = await cipher.seal(hash, plaintext.buffer);
+    expect(await cipher.open(hash, sealed.buffer)).toEqual(plaintext);
+    expect(await cipher.open("ef".repeat(32), sealed.buffer)).toBeNull();
+  });
+
+  it("seals one chunk differently each time", async () => {
+    const cipher = await chunkCipher(key);
+    const plaintext = new Uint8Array(100).buffer;
+    expect(await cipher.seal(hash, plaintext)).not.toEqual(await cipher.seal(hash, plaintext));
+  });
+
+  it("refuses to open under another key", async () => {
+    const sealed = await (await chunkCipher(key)).seal(hash, new Uint8Array(10).buffer);
+    const other = await chunkCipher({ id: "2".repeat(32), key: crypto.getRandomValues(new Uint8Array(32)).buffer });
+    expect(await other.open(hash, sealed.buffer)).toBeNull();
+  });
+
+  it.each([
+    { name: "a key of 16 bytes", volumeKey: { id: "1".repeat(32), key: new ArrayBuffer(16) } },
+    { name: "a malformed ID", volumeKey: { id: "nope", key: new ArrayBuffer(32) } },
+  ])("refuses $name", async ({ volumeKey: bad }) => {
+    await expect(chunkCipher(bad)).rejects.toThrow();
+  });
+});

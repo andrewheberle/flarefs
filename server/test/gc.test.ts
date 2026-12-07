@@ -58,7 +58,7 @@ function chunks(sql: SqlStorage, from: number, to: number, length = 100): Extent
   const extents: Extent[] = [];
   for (let n = from; n < to; n++) {
     const sha256 = hashOf(n);
-    recordChunk(sql, toHex(sha256), length, 1n);
+    recordChunk(sql, toHex(sha256), length, 1n, true);
     extents.push({ sha256, length });
   }
   return extents;

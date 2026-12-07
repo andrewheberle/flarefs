@@ -16,6 +16,12 @@
   // §3.2.6). Locally and in tests this is an emulated bucket; a deploy names
   // its own bucket in its untracked config.
   "r2_buckets": [{ "binding": "CHUNKS", "bucket_name": "flarefs-chunks-dev" }],
+  // The master key that wraps each Volume's key (ADR 0023): 32 random bytes
+  // in base64, in the Secrets Store. Locally and in tests the store is
+  // emulated, and the secret is created as the server's README describes.
+  "secrets_store_secrets": [
+    { "binding": "FLAREFS_MASTER_KEY", "store_id": "flarefs-dev", "secret_name": "flarefs-master-key" }
+  ],
   "vars": {
     // The Volumes this Worker serves. A Volume's object is created where its
     // first request comes from (ADR 0003), so make the first mount from near

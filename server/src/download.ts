@@ -1,10 +1,12 @@
 import type { Download } from "./volume/content";
-import { chunkKey } from "./volume/chunks";
 
 /** What {@link serveDownload} needs from the Worker's environment. */
 export interface DownloadSource {
-  /** The bucket holding every Volume's chunks. */
-  readonly bucket: R2Bucket;
+  /**
+   * Reads a chunk of the Volume whole, opened if it's sealed (ADR 0023),
+   * or returns `null` if it's missing.
+   */
+  readonly read: (hash: string) => Promise<Uint8Array | null>;
   /** Looks a file up by ID in the Volume's object, through {@link Download}'s rules. */
   readonly lookup: (id: number) => Promise<Download | null>;
 }
@@ -118,7 +120,7 @@ export async function serveDownload(
   // A fixed-length stream sends the Content-Length, so a download cut short
   // by a missing chunk shows as incomplete rather than ending early.
   const { readable, writable } = new FixedLengthStream(length);
-  streamRange(source.bucket, volume, file, start, end)
+  streamRange(source.read, file, start, end)
     .pipeTo(writable)
     .catch((err: unknown) => {
       console.error({ message: "streaming a download", volume, error: err instanceof Error ? err.message : String(err) });
@@ -127,12 +129,12 @@ export async function serveDownload(
 }
 
 /**
- * Streams bytes `start` to `end` of `file`, reading each extent's part from
- * R2 as the reader asks for it.
+ * Streams bytes `start` to `end` of `file`, reading each extent's chunk as
+ * the reader asks for it. A sealed chunk is opened whole, so each chunk is
+ * read whole and the part the range needs is sent.
  */
 function streamRange(
-  bucket: R2Bucket,
-  volume: string,
+  read: (hash: string) => Promise<Uint8Array | null>,
   file: Download,
   start: number,
   end: number,
@@ -153,18 +155,14 @@ function streamRange(
       }
       const from = at - offset;
       const to = Math.min(extent.length, end - offset + 1);
-      const whole = from === 0 && to === extent.length;
-      const object = await bucket.get(
-        chunkKey(volume, extent.hash),
-        whole ? {} : { range: { offset: from, length: to - from } },
-      );
-      if (object === null) {
+      const chunk = await read(extent.hash);
+      if (chunk === null) {
         throw new Error(`chunk ${extent.hash} is missing`);
       }
-      const bytes = new Uint8Array(await object.arrayBuffer());
-      if (bytes.byteLength !== to - from) {
-        throw new Error(`chunk ${extent.hash} is ${String(bytes.byteLength)} bytes, not ${String(to - from)}`);
+      if (chunk.byteLength !== extent.length) {
+        throw new Error(`chunk ${extent.hash} is ${String(chunk.byteLength)} bytes, not ${String(extent.length)}`);
       }
+      const bytes = chunk.subarray(from, to);
       controller.enqueue(bytes);
       at += bytes.byteLength;
       offset += extent.length;
