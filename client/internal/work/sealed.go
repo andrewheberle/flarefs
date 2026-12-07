@@ -150,10 +150,44 @@ func createSealed(f *os.File, k *keys) (*sealedFile, error) {
 // openSealed opens f as a sealed file, failing with errUnsealed if it isn't
 // one: no header, or a size no sealed file has.
 func openSealed(f *os.File, k *keys) (*sealedFile, error) {
+	s, torn, err := openTorn(f, k)
+	if err != nil {
+		return nil, err
+	}
+	if torn {
+		return nil, errUnsealed
+	}
+	return s, nil
+}
+
+// openTorn opens f as openSealed does, but takes a size no sealed file has
+// as one whose last block was torn, as a crash can leave it: that block is
+// left out, and torn says so.
+func openTorn(f *os.File, k *keys) (s *sealedFile, torn bool, err error) {
 	fi, err := f.Stat()
 	if err != nil {
-		return nil, fmt.Errorf("checking a Working copy: %w", err)
+		return nil, false, fmt.Errorf("checking a Working copy: %w", err)
 	}
+	salt, err := readHeader(f)
+	if err != nil {
+		return nil, false, err
+	}
+	size, ok := contentSize(fi.Size())
+	if !ok {
+		// Only whole blocks, up to the torn one.
+		torn = true
+		size = (fi.Size() - headerSize) / slotSize * blockSize
+	}
+	aead, err := k.fileAEAD(salt)
+	if err != nil {
+		return nil, false, err
+	}
+	return &sealedFile{f: f, aead: aead, size: size}, torn, nil
+}
+
+// readHeader returns the salt from f's header, or errUnsealed if f has
+// none.
+func readHeader(f *os.File) ([]byte, error) {
 	header := make([]byte, headerSize)
 	if _, err := f.ReadAt(header, 0); err != nil {
 		if errors.Is(err, io.EOF) {
@@ -165,15 +199,7 @@ func openSealed(f *os.File, k *keys) (*sealedFile, error) {
 	if !ok {
 		return nil, errUnsealed
 	}
-	size, ok := contentSize(fi.Size())
-	if !ok {
-		return nil, errUnsealed
-	}
-	aead, err := k.fileAEAD(salt)
-	if err != nil {
-		return nil, err
-	}
-	return &sealedFile{f: f, aead: aead, size: size}, nil
+	return salt, nil
 }
 
 // contentSize is the size of the content a sealed file of stored bytes
@@ -235,26 +261,36 @@ func slotLen(i, size int64) int {
 	return int(min(blockSize, size-i*blockSize)) + sealOverhead
 }
 
+// zeros is read only: blocks that don't open read as it when reading
+// leniently, and growing writes it.
+var zeros = make([]byte, 1<<20)
+
 // readBlocks reads and opens blocks first to last, which must be within
-// the content, and calls each with the block's index and content.
-func (s *sealedFile) readBlocks(first, last int64, each func(i int64, b []byte)) error {
+// the content, and calls each with the block's index and content, which is
+// valid only during the call. A block that doesn't open fails the read,
+// unless lost isn't nil: then it reads as zeros, and lost is told.
+func (s *sealedFile) readBlocks(first, last int64, each func(i int64, b []byte), lost func(i int64)) error {
 	raw, done := buffer(int((last-first)*slotSize) + slotLen(last, s.size))
 	defer done()
 	if _, err := s.f.ReadAt(raw, int64(headerSize)+first*slotSize); err != nil {
 		if errors.Is(err, io.EOF) {
 			return fmt.Errorf("block %d: %w", last, errUnsealed)
 		}
-		return err
+		return fmt.Errorf("reading blocks %d to %d: %w", first, last, err)
 	}
 	n := s.aead.NonceSize()
-	var buf [blockSize]byte
 	for i := first; i <= last; i++ {
 		slot := raw[(i-first)*slotSize:]
 		slot = slot[:min(len(slot), slotSize)]
 		aad := blockAAD(i)
-		b, err := s.aead.Open(buf[:0], slot[:n], slot[n:], aad[:])
+		// Opened in place, over the slot's ciphertext.
+		b, err := s.aead.Open(slot[n:n], slot[:n], slot[n:], aad[:])
 		if err != nil {
-			return fmt.Errorf("block %d: %w", i, errUnsealed)
+			if lost == nil {
+				return fmt.Errorf("block %d: %w", i, errUnsealed)
+			}
+			lost(i)
+			b = zeros[:len(slot)-sealOverhead]
 		}
 		each(i, b)
 	}
@@ -263,6 +299,12 @@ func (s *sealedFile) readBlocks(first, last int64, each func(i int64, b []byte))
 
 // ReadAt reads as io.ReaderAt does.
 func (s *sealedFile) ReadAt(p []byte, off int64) (int, error) {
+	return s.readAt(p, off, nil)
+}
+
+// readAt reads as ReadAt does, but blocks that don't open read as zeros,
+// and lost is told of each, if lost isn't nil.
+func (s *sealedFile) readAt(p []byte, off int64, lost func(i int64)) (int, error) {
 	if off < 0 {
 		return 0, fmt.Errorf("reading at %d: negative offset", off)
 	}
@@ -278,7 +320,7 @@ func (s *sealedFile) ReadAt(p []byte, off int64) (int, error) {
 		start := max(off-i*blockSize, 0)
 		stop := min(end-i*blockSize, int64(len(b)))
 		n += copy(p[n:], b[start:stop])
-	})
+	}, lost)
 	if err != nil {
 		return 0, err
 	}
@@ -293,7 +335,7 @@ func (s *sealedFile) readInto(i int64, b []byte) error {
 	if i*blockSize >= s.size {
 		return nil
 	}
-	return s.readBlocks(i, i, func(_ int64, old []byte) { copy(b, old) })
+	return s.readBlocks(i, i, func(_ int64, old []byte) { copy(b, old) }, nil)
 }
 
 // WriteAt writes p at off, as io.WriterAt does. Writing past the end fills
@@ -317,7 +359,8 @@ func (s *sealedFile) WriteAt(p []byte, off int64) (int, error) {
 	out, done := buffer(int((last - first + 1) * slotSize))
 	defer done()
 	out = out[:0]
-	var block [blockSize]byte
+	block, doneBlock := buffer(blockSize)
+	defer doneBlock()
 	for i := first; i <= last; i++ {
 		start := i * blockSize
 		b := block[:min(blockSize, size-start)]
@@ -333,10 +376,24 @@ func (s *sealedFile) WriteAt(p []byte, off int64) (int, error) {
 		out = s.sealBlock(out, i, b)
 	}
 	if _, err := s.f.WriteAt(out, int64(headerSize)+first*slotSize); err != nil {
-		return 0, err
+		s.resync()
+		return 0, fmt.Errorf("writing blocks %d to %d: %w", first, last, err)
 	}
 	s.size = size
 	return len(p), nil
+}
+
+// resync sets the size from the file's, after a write or truncation that
+// failed partway, so the two agree. A block the failure tore no longer
+// opens.
+func (s *sealedFile) resync() {
+	if fi, err := s.f.Stat(); err == nil {
+		if size, ok := contentSize(fi.Size()); ok {
+			s.size = size
+		} else {
+			s.size = (fi.Size() - headerSize) / slotSize * blockSize
+		}
+	}
 }
 
 // sealBlock appends block i, holding b, sealed, to out.
@@ -350,8 +407,9 @@ func (s *sealedFile) sealBlock(out []byte, i int64, b []byte) []byte {
 }
 
 // grow fills the content with zeros up to size, a megabyte at a time.
+// Unlike a plaintext file's, the gap isn't sparse: each block of it is
+// written, sealed.
 func (s *sealedFile) grow(size int64) error {
-	zeros := make([]byte, 1<<20)
 	for s.size < size {
 		if _, err := s.WriteAt(zeros[:min(int64(len(zeros)), size-s.size)], s.size); err != nil {
 			return err
@@ -373,16 +431,19 @@ func (s *sealedFile) Truncate(size int64) error {
 	}
 	if last := size % blockSize; last > 0 {
 		i := size / blockSize
-		var b [blockSize]byte
-		if err := s.readInto(i, b[:]); err != nil {
+		b, done := buffer(blockSize)
+		defer done()
+		if err := s.readInto(i, b); err != nil {
 			return err
 		}
 		if _, err := s.f.WriteAt(s.sealBlock(nil, i, b[:last]), int64(headerSize)+i*slotSize); err != nil {
-			return err
+			s.resync()
+			return fmt.Errorf("writing block %d: %w", i, err)
 		}
 	}
 	if err := s.f.Truncate(storedSize(size)); err != nil {
-		return err
+		s.resync()
+		return fmt.Errorf("truncating: %w", err)
 	}
 	s.size = size
 	return nil

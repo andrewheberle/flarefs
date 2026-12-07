@@ -106,11 +106,11 @@ func OpenDir(root string) (*Dir, error) {
 	for _, pattern := range []string{snapshotPrefix + "*", "*" + tmpSuffix} {
 		stale, err := filepath.Glob(filepath.Join(root, pattern))
 		if err != nil {
-			return nil, fmt.Errorf("listing old snapshots: %w", err)
+			return nil, fmt.Errorf("listing files a crash left: %w", err)
 		}
 		for _, name := range stale {
 			if err := os.Remove(name); err != nil {
-				return nil, fmt.Errorf("removing an old snapshot: %w", err)
+				return nil, fmt.Errorf("removing a file a crash left: %w", err)
 			}
 		}
 	}
@@ -128,9 +128,10 @@ const (
 // Leftovers lists the Working copies on disk that no Copy has open: those a
 // crash left behind. Call it before opening any, and once SetKey has given
 // the key: it fails with ErrNoKey before. A leftover from before ADR 0024,
-// in plaintext, is sealed in place first. It also counts the leftovers
-// whose State doesn't open under the key, which it leaves as they are:
-// the key may come back.
+// in plaintext, is sealed in place first. It also counts the leftovers it
+// can't read, which it keeps as they are: those whose State doesn't open
+// under the key, which may come back, is empty, as a crash can leave it,
+// or can't be sealed.
 func (d *Dir) Leftovers() (states []State, unreadable int, err error) {
 	k, err := d.key()
 	if err != nil {
@@ -159,6 +160,10 @@ func (d *Dir) Leftovers() (states []State, unreadable int, err error) {
 		if err != nil {
 			return nil, 0, fmt.Errorf("reading Working copy %d: %w", id, err)
 		}
+		if len(b) == 0 {
+			unreadable++
+			continue
+		}
 		plain := !bytes.HasPrefix(b, stateMagic)
 		if !plain {
 			if b, err = k.openState(id, b); err != nil {
@@ -174,7 +179,8 @@ func (d *Dir) Leftovers() (states []State, unreadable int, err error) {
 		}
 		if plain {
 			if err := d.sealLeftover(k, st); err != nil {
-				return nil, 0, err
+				unreadable++
+				continue
 			}
 		}
 		states = append(states, st)
@@ -206,8 +212,8 @@ func (d *Dir) sealContent(k *keys, id uint64) error {
 		return err
 	}
 	defer func() { _ = plain.Close() }()
-	if isSealed(plain, k) {
-		return nil
+	if sealed, err := isSealed(plain); err != nil || sealed {
+		return err
 	}
 	tmp := d.contentPath(id) + tmpSuffix
 	f, err := os.OpenFile(tmp, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
@@ -239,26 +245,50 @@ func (d *Dir) sealContent(k *keys, id uint64) error {
 	return nil
 }
 
-// isSealed says whether f is sealed content that opens under k: plaintext
-// fails, even one that starts as a sealed file does, since its first block
-// doesn't open.
-func isSealed(f *os.File, k *keys) bool {
-	s, err := openSealed(f, k)
-	if err != nil {
-		return false
+// isSealed says whether f is sealed content: it has a sealed file's header.
+// That's so even if its blocks are torn, or sealed under another key, so
+// sealed content is never sealed again as if it were plaintext.
+func isSealed(f *os.File) (bool, error) {
+	_, err := readHeader(f)
+	if errors.Is(err, errUnsealed) {
+		return false, nil
 	}
-	if s.Size() == 0 {
-		return true
-	}
-	_, err = s.ReadAt(make([]byte, 1), 0)
-	return err == nil
+	return err == nil, err
 }
 
-// Leftover is the content of a Working copy a crash left.
-type Leftover struct{ s *sealedFile }
+// Leftover is the content of a Working copy a crash left. A crash can tear
+// the block a write was sealing, which then doesn't open, so a Leftover
+// reads each block that doesn't open as zeros, and counts it as lost
+// (ADR 0014 accepts that a Recovered copy may be torn).
+type Leftover struct {
+	s *sealedFile
+
+	mu sync.Mutex
+	// lost holds the blocks that didn't open, and torn is set if the last
+	// was torn short.
+	lost map[int64]bool
+	torn bool
+}
 
 // ReadAt reads as io.ReaderAt does.
-func (l *Leftover) ReadAt(p []byte, off int64) (int, error) { return l.s.ReadAt(p, off) }
+func (l *Leftover) ReadAt(p []byte, off int64) (int, error) {
+	return l.s.readAt(p, off, func(i int64) {
+		l.mu.Lock()
+		l.lost[i] = true
+		l.mu.Unlock()
+	})
+}
+
+// Lost is how many blocks of 4 KiB were lost, of those read so far.
+func (l *Leftover) Lost() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := len(l.lost)
+	if l.torn {
+		n++
+	}
+	return n
+}
 
 // Size is the content's size.
 func (l *Leftover) Size() int64 { return l.s.Size() }
@@ -277,12 +307,12 @@ func (d *Dir) OpenLeftover(id uint64) (*Leftover, error) {
 	if err != nil {
 		return nil, fmt.Errorf("opening Working copy %d: %w", id, err)
 	}
-	s, err := openSealed(f, k)
+	s, torn, err := openTorn(f, k)
 	if err != nil {
 		_ = f.Close()
 		return nil, fmt.Errorf("opening Working copy %d: %w", id, err)
 	}
-	return &Leftover{s: s}, nil
+	return &Leftover{s: s, lost: map[int64]bool{}, torn: torn}, nil
 }
 
 // RemoveLeftover deletes a leftover Working copy. It deletes the state

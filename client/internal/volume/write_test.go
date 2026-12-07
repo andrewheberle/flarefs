@@ -1499,12 +1499,17 @@ func TestRecoverLeftovers(t *testing.T) {
 		// plaintext is a leftover from a client before ADR 0024, which
 		// left its content and State unsealed.
 		plaintext bool
+		// torn is a leftover whose block the crash tore, so it doesn't
+		// open, and wantContent what its Recovered copy holds.
+		torn        bool
+		wantContent string
 	}{
-		{"beside its file", []string{"Docs", "a.txt"}, true, 2, "a (test-host's unsaved changes 2026-12-03 090507).txt", false},
-		{"at the root when its folder has gone", []string{"Gone", "b.txt"}, true, 1, "b (test-host's unsaved changes 2026-12-03 090507).txt", false},
-		{"nothing to commit", []string{"Docs", "a.txt"}, false, 0, "", false},
-		{"in plaintext, from before sealing", []string{"Docs", "a.txt"}, true, 2, "a (test-host's unsaved changes 2026-12-03 090507).txt", true},
-		{"in plaintext, with nothing to commit", []string{"Docs", "a.txt"}, false, 0, "", true},
+		{"beside its file", []string{"Docs", "a.txt"}, true, 2, "a (test-host's unsaved changes 2026-12-03 090507).txt", false, false, ""},
+		{"at the root when its folder has gone", []string{"Gone", "b.txt"}, true, 1, "b (test-host's unsaved changes 2026-12-03 090507).txt", false, false, ""},
+		{"nothing to commit", []string{"Docs", "a.txt"}, false, 0, "", false, false, ""},
+		{"in plaintext, from before sealing", []string{"Docs", "a.txt"}, true, 2, "a (test-host's unsaved changes 2026-12-03 090507).txt", true, false, ""},
+		{"in plaintext, with nothing to commit", []string{"Docs", "a.txt"}, false, 0, "", true, false, ""},
+		{"torn by the crash", []string{"Docs", "a.txt"}, true, 2, "a (test-host's unsaved changes 2026-12-03 090507).txt", false, true, "\x00\x00\x00\x00\x00\x00\x00"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1542,6 +1547,16 @@ func TestRecoverLeftovers(t *testing.T) {
 				// The crashed client's files are closed, as its exit does:
 				// Windows can't remove them otherwise.
 				wd.Close()
+				if tt.torn {
+					raw, err := os.ReadFile(filepath.Join(root, "3"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					raw[len(raw)-1] ^= 1 // in the only block's tag
+					if err := os.WriteFile(filepath.Join(root, "3"), raw, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
 			}
 
 			s := newServer()
@@ -1550,7 +1565,11 @@ func TestRecoverLeftovers(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tt.wantName != "" {
-				if got, ok := s.named(tt.wantFolder, tt.wantName); !ok || got != "unsaved" {
+				want := "unsaved"
+				if tt.torn {
+					want = tt.wantContent
+				}
+				if got, ok := s.named(tt.wantFolder, tt.wantName); !ok || got != want {
 					t.Errorf("Recovered copy %q has %q, %v", tt.wantName, got, ok)
 				}
 			}

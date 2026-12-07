@@ -295,3 +295,167 @@ func TestCopyStat(t *testing.T) {
 		}
 	}
 }
+
+// leaveCopy writes content to Working copy id in root, through a Dir that
+// then closes, as a crash leaves it.
+func leaveCopy(t *testing.T, root string, id uint64, content []byte) {
+	t.Helper()
+	d, err := openKeyed(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := d.Acquire(id)
+	if err := c.Fill(State{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.WriteAt(content, 0); err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+}
+
+// TestTornLeftover checks that a leftover a crash tore reads with zeros in
+// place of what was torn, and counts it lost, rather than failing whole.
+func TestTornLeftover(t *testing.T) {
+	content := append(append(fill(1, blockSize), fill(2, blockSize)...), fill(3, 100)...)
+	tests := []struct {
+		name     string
+		tear     func(raw []byte) []byte
+		want     []byte
+		wantLost int
+	}{
+		{"a block that doesn't open", func(raw []byte) []byte {
+			raw[headerSize+slotSize+100] ^= 1
+			return raw
+		}, append(append(fill(1, blockSize), make([]byte, blockSize)...), fill(3, 100)...), 1},
+		{"the last block cut short", func(raw []byte) []byte {
+			return raw[:headerSize+2*slotSize+10]
+		}, append(fill(1, blockSize), fill(2, blockSize)...), 1},
+		{"every block", func(raw []byte) []byte {
+			for i := range 3 {
+				raw[headerSize+i*slotSize+20] ^= 1
+			}
+			return raw
+		}, make([]byte, len(content)), 3},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			leaveCopy(t, root, 6, content)
+			path := filepath.Join(root, "6")
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, tt.tear(raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			d, err := openKeyed(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if left, unreadable, err := d.Leftovers(); err != nil || len(left) != 1 || unreadable != 0 {
+				t.Fatalf("Leftovers() = %+v, %d, %v", left, unreadable, err)
+			}
+			l, err := d.OpenLeftover(6)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = l.Close() }()
+			got, err := io.ReadAll(io.NewSectionReader(l, 0, l.Size()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, tt.want) {
+				t.Errorf("read %d bytes that differ from the %d wanted", len(got), len(tt.want))
+			}
+			if l.Lost() != tt.wantLost {
+				t.Errorf("Lost() = %d, want %d", l.Lost(), tt.wantLost)
+			}
+		})
+	}
+}
+
+// TestLeftoversKeptUnread checks that leftovers that can't be read are
+// counted and kept, and don't stop the others being listed.
+func TestLeftoversKeptUnread(t *testing.T) {
+	root := t.TempDir()
+	leaveCopy(t, root, 1, []byte("fine"))
+	// A State a crash left empty.
+	if err := os.WriteFile(filepath.Join(root, "2.json"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "2"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A plaintext leftover whose content can't be sealed: here, a folder.
+	plantLegacy(t, root, State{ID: 3, Dirty: true}, "")
+	if err := os.Remove(filepath.Join(root, "3")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "3"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	d, err := openKeyed(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	left, unreadable, err := d.Leftovers()
+	if err != nil || len(left) != 1 || left[0].ID != 1 || unreadable != 2 {
+		t.Fatalf("Leftovers() = %+v, %d, %v; want copy 1, and 2 unreadable", left, unreadable, err)
+	}
+	for _, name := range []string{"2", "2.json", "3", "3.json"} {
+		if _, err := os.Stat(filepath.Join(root, name)); err != nil {
+			t.Errorf("%s went: %v", name, err)
+		}
+	}
+}
+
+// TestLegacyStateSealedContentKept checks that content sealed already, as
+// under another key, isn't sealed again as if it were plaintext when its
+// State is plaintext.
+func TestLegacyStateSealedContentKept(t *testing.T) {
+	root := t.TempDir()
+	// Content sealed under another key.
+	other, err := OpenDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := other.SetKey(bytes.Repeat([]byte{8}, KeyLength)); err != nil {
+		t.Fatal(err)
+	}
+	c := other.Acquire(4)
+	if err := c.Fill(State{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.WriteAt([]byte(secretContent), 0); err != nil {
+		t.Fatal(err)
+	}
+	other.Close()
+	before, err := os.ReadFile(filepath.Join(root, "4"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// And a plaintext State, as a crash while sealing leaves.
+	b, err := json.Marshal(State{ID: 4, Dirty: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "4.json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d, err := openKeyed(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.Leftovers(); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(filepath.Join(root, "4"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Error("the sealed content was sealed again")
+	}
+}

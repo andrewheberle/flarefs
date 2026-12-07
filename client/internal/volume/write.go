@@ -698,7 +698,7 @@ func (f *FS) Recover(ctx context.Context) error {
 		return err
 	}
 	if unreadable > 0 {
-		f.log.Warn("kept Working copies left by a crash that don't open with this Device's cache key", slog.Int("count", unreadable))
+		f.log.Warn("kept Working copies left by a crash that can't be read: sealed with another key than this Device's, or damaged", slog.Int("count", unreadable))
 	}
 	for _, st := range leftovers {
 		if !st.Dirty {
@@ -738,6 +738,10 @@ func (f *FS) recover(ctx context.Context, st work.State) error {
 	f.recovered.Add(1)
 	f.log.Warn("the client stopped before these changes were saved: kept them as a Recovered copy beside the file",
 		tracing.LogPath("file", st.Path), tracing.LogPath("recovered_copy", where))
+	if lost := content.Lost(); lost > 0 {
+		f.log.Warn("the crash tore part of these changes: the Recovered copy has zeros in their place",
+			tracing.LogPath("recovered_copy", where), slog.Int("blocks_lost", lost), slog.Int("block_size", 4096))
+	}
 	return nil
 }
 
