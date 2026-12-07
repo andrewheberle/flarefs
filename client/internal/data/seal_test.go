@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 )
 
@@ -259,5 +260,45 @@ func TestSealer(t *testing.T) {
 	}
 	if k.name([32]byte{1}) == other.name([32]byte{1}) {
 		t.Error("two keys name a chunk's file the same")
+	}
+}
+
+// TestStoreKeepsWhatItOpened checks that a chunk just fetched, or just
+// checked after a restart, is kept in memory, so the read that asked for
+// it doesn't read its file again.
+func TestStoreKeepsWhatItOpened(t *testing.T) {
+	data := pattern(40)
+	c, chunks := contentOf(data, 40)
+	e := c.Extents[0]
+	dir := t.TempDir()
+	f := newFakeFetcher(chunks...)
+	var reads atomic.Int32
+	readFile = func(name string) ([]byte, error) {
+		reads.Add(1)
+		return os.ReadFile(name)
+	}
+	t.Cleanup(func() { readFile = os.ReadFile })
+	tests := []struct {
+		name string
+		// want is how many times the chunk's file is read.
+		want int32
+	}{
+		{"fetched", 0},
+		{"checked after a restart", 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := openStore(t, dir, 1<<20, f)
+			reads.Store(0)
+			if _, err := s.ReadAt(t.Context(), e, make([]byte, 40), 0); err != nil {
+				t.Fatal(err)
+			}
+			if got := reads.Load(); got != tt.want {
+				t.Errorf("the chunk's file was read %d times, want %d", got, tt.want)
+			}
+		})
+	}
+	if n := f.count(e.Hash); n != 1 {
+		t.Errorf("fetched %d times, want 1", n)
 	}
 }

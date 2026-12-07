@@ -7,28 +7,41 @@ import (
 )
 
 // BenchmarkStoreReadAt reads a cached chunk from start to end, in the
-// sizes the file system adapters ask for. Cold reads open the chunk from
-// its file first, as a chunk not read lately would be.
+// sizes the file system adapters ask for, starting from each state a chunk
+// can be in.
 func BenchmarkStoreReadAt(b *testing.B) {
+	// from says where each pass finds the chunk.
+	froms := []string{
+		"memory",    // opened lately
+		"file",      // checked this run, but not read lately
+		"unchecked", // cached before a restart
+		"fetch",     // not cached
+	}
 	for _, size := range []int{256 << 10, 1 << 20} {
 		for _, read := range []int{4 << 10, 128 << 10} {
-			for _, cold := range []bool{false, true} {
-				b.Run(fmt.Sprintf("chunk=%dKiB/read=%dKiB/cold=%v", size>>10, read>>10, cold), func(b *testing.B) {
-					chunk := pattern(size)
-					s := benchStore(b, newFakeFetcher(chunk))
-					e := Extent{Hash: sha256.Sum256(chunk), Length: uint32(size)}
+			for _, from := range froms {
+				b.Run(fmt.Sprintf("chunk=%dKiB/read=%dKiB/from=%s", size>>10, read>>10, from), func(b *testing.B) {
+					data := pattern(size)
+					s := benchStore(b, newFakeFetcher(data))
+					e := Extent{Hash: sha256.Sum256(data), Length: uint32(size)}
+					name := s.keys.Load().name(e.Hash)
 					p := make([]byte, read)
 					if _, err := s.ReadAt(b.Context(), e, p, 0); err != nil {
 						b.Fatal(err)
 					}
 					b.SetBytes(int64(size))
 					for b.Loop() {
-						if cold {
-							// As a chunk not read lately: from its file.
-							s.mu.Lock()
-							s.forgetOpened(s.keys.Load().name(e.Hash))
-							s.mu.Unlock()
+						s.mu.Lock()
+						switch from {
+						case "file":
+							s.forgetOpened(name)
+						case "unchecked":
+							s.forgetOpened(name)
+							s.byName[name].Value.(*chunk).verified = false
+						case "fetch":
+							s.remove(s.byName[name])
 						}
+						s.mu.Unlock()
 						for off := 0; off < size; off += read {
 							if _, err := s.ReadAt(b.Context(), e, p, int64(off)); err != nil {
 								b.Fatal(err)

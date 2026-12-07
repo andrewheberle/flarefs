@@ -211,6 +211,9 @@ func removeDir(dir string) (int64, error) {
 	return n, nil
 }
 
+// readFile reads a cached chunk's file; tests count its calls.
+var readFile = os.ReadFile
+
 // ErrNoKey is a read or write of a Store that SetKey hasn't been given its
 // key.
 var ErrNoKey = errors.New("the chunk cache has no key yet")
@@ -341,7 +344,7 @@ func (s *Store) load(k *sealer, name [32]byte) ([]byte, *list.Element, error) {
 		return b, entry, nil
 	}
 	s.mu.Unlock()
-	sealed, err := os.ReadFile(s.path(name))
+	sealed, err := readFile(s.path(name))
 	if err != nil {
 		return nil, entry, err
 	}
@@ -359,14 +362,17 @@ func (s *Store) load(k *sealer, name [32]byte) ([]byte, *list.Element, error) {
 	return b, entry, nil
 }
 
-// keepOpened keeps an opened chunk in memory, dropping the least recently
+// keepOpened keeps an opened chunk in memory, which nothing may change
+// afterwards, dropping the least recently
 // read ones beyond openedLimit. The caller holds s.mu.
 func (s *Store) keepOpened(name [32]byte, b []byte) {
-	if _, ok := s.openedByName[name]; ok || len(b) > openedLimit {
+	// A fetched chunk's slice may have room beyond its length, which it
+	// holds too.
+	if _, ok := s.openedByName[name]; ok || cap(b) > openedLimit {
 		return
 	}
 	s.openedByName[name] = s.opened.PushFront(&openedChunk{name: name, b: b})
-	s.openedUsed += len(b)
+	s.openedUsed += cap(b)
 	for s.openedUsed > openedLimit {
 		s.forgetOpened(s.opened.Back().Value.(*openedChunk).name)
 	}
@@ -381,7 +387,7 @@ func (s *Store) forgetOpened(name [32]byte) {
 	}
 	s.opened.Remove(el)
 	delete(s.openedByName, name)
-	s.openedUsed -= len(el.Value.(*openedChunk).b)
+	s.openedUsed -= cap(el.Value.(*openedChunk).b)
 }
 
 // drop removes a cached chunk whose file didn't open, if el is still its
@@ -536,7 +542,7 @@ func (s *Store) check(k *sealer, name [32]byte, e Extent) error {
 	if !ok {
 		return fs.ErrNotExist
 	}
-	b, err := os.ReadFile(s.path(name))
+	b, err := readFile(s.path(name))
 	if err == nil {
 		b, err = k.open(name, b)
 	}
@@ -545,6 +551,8 @@ func (s *Store) check(k *sealer, name [32]byte, e Extent) error {
 		if s.byName[name] == el {
 			el.Value.(*chunk).verified = true
 			s.lru.MoveToFront(el)
+			// The read that asked for the check needn't open it again.
+			s.keepOpened(name, b)
 		}
 		s.mu.Unlock()
 		return nil
@@ -593,6 +601,10 @@ func (s *Store) download(ctx context.Context, k *sealer, name [32]byte, e Extent
 	s.byName[name] = s.lru.PushFront(c)
 	s.used += c.size
 	s.evict()
+	// The read that asked for it needn't open the file just written.
+	if _, ok := s.byName[name]; ok {
+		s.keepOpened(name, b)
+	}
 	return nil
 }
 
