@@ -1,4 +1,9 @@
-# FlareFS
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/lockups/flarefs-horizontal-reversed-transparent.svg">
+    <img src="docs/brand/lockups/flarefs-horizontal.svg" alt="FlareFS" height="64">
+  </picture>
+</h1>
 
 [![Client](https://github.com/andrewheberle/flarefs/actions/workflows/client.yml/badge.svg)](https://github.com/andrewheberle/flarefs/actions/workflows/client.yml)
 [![Server](https://github.com/andrewheberle/flarefs/actions/workflows/server.yml/badge.svg)](https://github.com/andrewheberle/flarefs/actions/workflows/server.yml)

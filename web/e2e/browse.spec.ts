@@ -21,6 +21,23 @@ test("without signing in, the Worker sends the browser to Access", async ({ page
   await expect(page.getByText("Sign in through Cloudflare Access")).toBeVisible();
 });
 
+test("the app links its icons, and the Worker serves them", async ({ context, page }) => {
+  await signIn(context);
+  await page.goto("/");
+  const icons: [string, string][] = [
+    ['link[rel="icon"][href="/favicon.ico"]', "image/"],
+    ['link[rel="icon"][href="/favicon.svg"]', "image/svg+xml"],
+    ['link[rel="apple-touch-icon"][href="/apple-touch-icon.png"]', "image/png"],
+  ];
+  for (const [selector, type] of icons) {
+    await expect(page.locator(selector)).toHaveCount(1);
+    const href = await page.locator(selector).getAttribute("href");
+    const response = await page.request.get(href ?? "");
+    expect(response.status(), href ?? "").toBe(200);
+    expect(response.headers()["content-type"], href ?? "").toContain(type);
+  }
+});
+
 test("browses a Volume, follows another Session's changes, and downloads a file", async ({ context, page }) => {
   await signIn(context);
   const writerPage = await context.newPage();
