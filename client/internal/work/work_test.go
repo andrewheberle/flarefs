@@ -172,7 +172,7 @@ func TestRecoveredName(t *testing.T) {
 
 func TestCopies(t *testing.T) {
 	root := t.TempDir()
-	d, err := OpenDir(root)
+	d, err := openKeyed(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,11 +218,11 @@ func TestCopies(t *testing.T) {
 	}
 
 	// After a crash, a new Dir finds it.
-	again, err := OpenDir(root)
+	again, err := openKeyed(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	left, err := again.Leftovers()
+	left, _, err := again.Leftovers()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,13 +254,13 @@ func TestCopies(t *testing.T) {
 	if _, err := os.Stat(d.contentPath(7)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a clean copy survived its last close: %v", err)
 	}
-	if left, err := again.Leftovers(); err != nil || len(left) != 0 {
+	if left, _, err := again.Leftovers(); err != nil || len(left) != 0 {
 		t.Errorf("leftovers %+v, %v", left, err)
 	}
 }
 
 func TestFailedCommitStaysDirty(t *testing.T) {
-	d, err := OpenDir(t.TempDir())
+	d, err := openKeyed(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +289,7 @@ func TestFailedCommitStaysDirty(t *testing.T) {
 
 func TestCloseKeepsDirtyCopiesForRecovery(t *testing.T) {
 	root := t.TempDir()
-	d, err := OpenDir(root)
+	d, err := openKeyed(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,11 +305,11 @@ func TestCloseKeepsDirtyCopiesForRecovery(t *testing.T) {
 		t.Errorf("write after Close: %v", err)
 	}
 
-	again, err := OpenDir(root)
+	again, err := openKeyed(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	left, err := again.Leftovers()
+	left, _, err := again.Leftovers()
 	if err != nil || len(left) != 1 || !left[0].Dirty {
 		t.Fatalf("leftovers %+v, %v", left, err)
 	}
@@ -317,7 +317,7 @@ func TestCloseKeepsDirtyCopiesForRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := io.ReadAll(f)
+	b, err := io.ReadAll(io.NewSectionReader(f, 0, f.Size()))
 	_ = f.Close()
 	if err != nil || string(b) != "unsaved" {
 		t.Errorf("leftover content %q, %v", b, err)
@@ -351,7 +351,7 @@ func within(t *testing.T, what string, f func()) {
 // and dirty.
 func filledCopy(t *testing.T, content string) (*Dir, *Copy) {
 	t.Helper()
-	d, err := OpenDir(t.TempDir())
+	d, err := openKeyed(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -548,7 +548,7 @@ func TestCommitAfterTheContentWasReplaced(t *testing.T) {
 
 func TestSnapshotsAreRemoved(t *testing.T) {
 	root := t.TempDir()
-	d, err := OpenDir(root)
+	d, err := openKeyed(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -583,7 +583,7 @@ func TestSnapshotsAreRemoved(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, snapshotPrefix+"123"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := OpenDir(root); err != nil {
+	if _, err := openKeyed(root); err != nil {
 		t.Fatal(err)
 	}
 	if names := snapshots(); len(names) != 0 {
@@ -592,7 +592,7 @@ func TestSnapshotsAreRemoved(t *testing.T) {
 }
 
 func TestLen(t *testing.T) {
-	d, err := OpenDir(t.TempDir())
+	d, err := openKeyed(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -703,4 +703,16 @@ func TestCleanCopyHoldsNoTimes(t *testing.T) {
 	if !c.State().Times.IsZero() {
 		t.Errorf("held %+v", c.State().Times)
 	}
+}
+
+// openKeyed opens a Dir and gives it the tests' key.
+func openKeyed(root string) (*Dir, error) {
+	d, err := OpenDir(root)
+	if err != nil {
+		return nil, err
+	}
+	if err := d.SetKey(testKey); err != nil {
+		return nil, err
+	}
+	return d, nil
 }

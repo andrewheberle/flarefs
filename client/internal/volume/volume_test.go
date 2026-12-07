@@ -105,6 +105,9 @@ func newFS(t *testing.T, s *fakeServer) *FS {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := wd.SetKey(make([]byte, work.KeyLength)); err != nil {
+		t.Fatal(err)
+	}
 	fsys := New(s, Options{Chunks: store, Work: wd})
 	// The kernel looks names up before it opens them.
 	if _, err := fsys.Lookup(t.Context(), vfs.RootID, "a.txt"); err != nil {

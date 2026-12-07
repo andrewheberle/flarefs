@@ -233,6 +233,9 @@ func TestWatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := wd.SetKey(make([]byte, work.KeyLength)); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(wd.Close)
 	c := wd.Acquire(1)
 	defer wd.Release(c)
