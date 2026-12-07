@@ -94,8 +94,11 @@ func (s *fakeServer) extentCalls() int {
 
 func newFS(t *testing.T, s *fakeServer) *FS {
 	t.Helper()
-	store, err := data.OpenStore(t.TempDir(), 1<<20, s, nil)
+	store, err := data.OpenStore(t.Context(), t.TempDir(), 1<<20, s, nil)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetKey(make([]byte, data.KeyLength)); err != nil {
 		t.Fatal(err)
 	}
 	wd, err := work.OpenDir(t.TempDir())

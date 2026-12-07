@@ -231,7 +231,7 @@ func (c *mountCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args 
 	}
 	// A chunk cache per Volume: a chunk from one Volume says nothing about
 	// another, as R2 keeps chunks per Volume (ADR 0018).
-	chunks, err := data.OpenStore(filepath.Join(cfg.cacheDir, "volumes", cfg.volume), cfg.cacheSize, transfer, logger)
+	chunks, err := data.OpenStore(ctx, filepath.Join(cfg.cacheDir, "volumes", cfg.volume), cfg.cacheSize, transfer, logger)
 	if err != nil {
 		return fmt.Errorf("opening the chunk cache: %w", err)
 	}
@@ -277,6 +277,11 @@ func (c *mountCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args 
 		return fmt.Errorf("opening a session: %w", err)
 	}
 	defer func() { _ = s.Close() }()
+	// The chunk cache is sealed with the Device's cache key, which only
+	// the Hello gives (ADR 0024).
+	if err := chunks.SetKey(s.Info().CacheKey); err != nil {
+		return fmt.Errorf("unlocking the chunk cache: %w", err)
+	}
 	caller.s.Store(s)
 	m.WatchSession(s)
 	if err := fsys.Recover(ctx); err != nil {
