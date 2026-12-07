@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.2.0](https://github.com/andrewheberle/flarefs/compare/v0.1.0...v0.2.0) (2026-12-07)
+
+
+### ⚠ BREAKING CHANGES
+
+* a client from this release refuses to mount against an older server, which sends no cache key. Upgrade the server first.
+* **server:** bind a master key from the Secrets Store as FLAREFS_MASTER_KEY before deploying, as server/README.md describes, and keep a copy outside Cloudflare. Without it, chunk uploads and downloads fail with 503.
+
+### Features
+
+* browse and download a Volume from the web ([#214](https://github.com/andrewheberle/flarefs/issues/214)) ([d800ab8](https://github.com/andrewheberle/flarefs/commit/d800ab8419e26437780be21f63ef378282f22860))
+* **client:** keep file names out of logs unless --trace-names is given ([#234](https://github.com/andrewheberle/flarefs/issues/234)) ([ada48d3](https://github.com/andrewheberle/flarefs/commit/ada48d3439c37ee8729991d97006040d859bacc4))
+* **client:** name the label exemplars carry their trace ID in ([#229](https://github.com/andrewheberle/flarefs/issues/229)) ([169e8b5](https://github.com/andrewheberle/flarefs/commit/169e8b5e7f2e7a712e3e9c6a8f10b93139b57970))
+* **client:** seal the chunk cache with the Device's cache key ([#236](https://github.com/andrewheberle/flarefs/issues/236)) ([ab5f6dc](https://github.com/andrewheberle/flarefs/commit/ab5f6dc92ba27587b8cb2c3bc320925fc993a9e3))
+* **client:** seal Working copies and their state with the Device's cache key ([#238](https://github.com/andrewheberle/flarefs/issues/238)) ([eba806c](https://github.com/andrewheberle/flarefs/commit/eba806c895f4b0d6f4985356a51cab804981087e))
+* fence uploads, MissingChunks and Commit against chunks being garbage collected ([#216](https://github.com/andrewheberle/flarefs/issues/216)) ([52d2525](https://github.com/andrewheberle/flarefs/commit/52d2525456834b545870e9c1a491ee7887d14fb1))
+* give each Device a cache key at Hello ([754e3a8](https://github.com/andrewheberle/flarefs/commit/754e3a85d8400dbd2157a5c3bb317c25210fd677))
+* **server:** encrypt new chunks in R2 under keyed names ([baf9284](https://github.com/andrewheberle/flarefs/commit/baf92842a726af602e7d6c49ae891b3d93ec5d75))
+* **server:** mark which chunks nothing references, reporting only ([#218](https://github.com/andrewheberle/flarefs/issues/218)) ([89cf510](https://github.com/andrewheberle/flarefs/commit/89cf510ed8ea80cff8ed0c7aa6f254cdbf0bbb27))
+* **server:** migrate plaintext chunks to sealed objects after each garbage collection run ([#231](https://github.com/andrewheberle/flarefs/issues/231)) ([122afbb](https://github.com/andrewheberle/flarefs/commit/122afbb3c26029c7667ed8baaa90fd2419436c72))
+* **server:** rotate the master key by re-wrapping Volume keys ([#230](https://github.com/andrewheberle/flarefs/issues/230)) ([e5537b2](https://github.com/andrewheberle/flarefs/commit/e5537b29e53091d6e8db6220fc2d32e42173c4ac))
+* **web:** add the FlareFS logo and favicons ([#237](https://github.com/andrewheberle/flarefs/issues/237)) ([516ec25](https://github.com/andrewheberle/flarefs/commit/516ec25939e300b1a6c86f520497ea9799e5f694))
+
+
+### Bug Fixes
+
+* **client:** wait up to 3s for a device ID another mount is writing ([#239](https://github.com/andrewheberle/flarefs/issues/239)) ([de2078d](https://github.com/andrewheberle/flarefs/commit/de2078d8ab807820d65266df2ed6aa42a6da7efd))
+
 ## 0.1.0 (2026-12-06)
 
 
