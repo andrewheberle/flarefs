@@ -44,6 +44,11 @@ The terms in bold are defined in [GLOSSARY.md](GLOSSARY.md).
   - Changes left by a crash are saved at the next mount as a **Recovered copy**.
   - A save interrupted by a network drop retries within `--reconnect-timeout`.
 - **Riding out a blip:** the client notices a silent drop within about 10 s, reconnects, sends read-only calls again, and keeps answering from its cache meanwhile.
+- **Encryption at rest:**
+  - Chunks are sealed in R2 with a key per **Volume**, wrapped by a master key in the Secrets Store, which can be rotated without re-encrypting anything. Chunks stored before then are sealed by a migration pass.
+  - A **Device**'s chunk cache and **Working copies** are sealed with a cache key the **Volume** gives it at each `Hello`, held only in memory.
+  - Logs, like traces and metrics, name files only by their extension unless `--trace-names` is given.
+- **Garbage collection's mark, reporting only:** once a day, each **Volume** finds which chunks nothing references and logs how many there are and how much they hold, without deleting any. Uploads and **Commits** are already fenced against the deletions to come.
 - **Web access, read-only:** a file manager in the browser on a hostname of its own, signed in through Cloudflare Access, with each **Volume** on the web only for the emails it lists. It browses folders, which update as other machines change them, sorts them, and downloads files.
 - **Observability:** OpenTelemetry traces (`--trace`, `--trace-file`) and Prometheus metrics (`--metrics-addr`), which name files only by their extension unless `--trace-names` is given.
 - **Testing:**
@@ -57,8 +62,7 @@ The terms in bold are defined in [GLOSSARY.md](GLOSSARY.md).
 
 - **Authentication** is one shared bearer token for every client, and every client can reach every **Volume** the Worker lists. Cloudflare Access and per-**Volume** permissions are Phase 3.
 - **A dropped connection releases its Session's Handles** at once, so another machine can open a document mid-edit. The client registers them again when it reconnects, and a save that can't becomes a **Conflicted copy**. A grace period that keeps them through a blip is Phase 3.
-- **Nothing is deleted from R2 yet,** and earlier versions of files can't be listed or restored ([#178](https://github.com/andrewheberle/flarefs/issues/178)).
-- **Content isn't encrypted at rest** beyond what R2 provides, and a **Device**'s caches are plain files ([#187](https://github.com/andrewheberle/flarefs/issues/187)).
+- **Nothing is deleted from R2 yet,** and earlier versions of files can't be listed or restored ([#178](https://github.com/andrewheberle/flarefs/issues/178)). Garbage collection reports unreferenced chunks but doesn't delete them.
 - **Not supported, by design** (ADR 0009 and design review §5.5):
   - the same file open for writing on two machines at once with byte-range locks, which fails safe as a **Conflicted copy**;
   - hard links, symlinks and reparse points;
@@ -120,26 +124,23 @@ The meters closest to their included amounts are DO requests and DO duration. A 
 
 ## Roadmap
 
-The design review's plan is in phases. Phases 0 and 1 (decisions and spikes) are done, and so are the three milestones of Phase 2, the single-user prototype. What comes next is below. The issues marked ready are specified and can be built in order; the rest are still being decided.
+The design review's plan is in phases. Phases 0 and 1 (decisions and spikes) are done, and so are the three milestones of Phase 2, the single-user prototype. Encryption at rest ([#187](https://github.com/andrewheberle/flarefs/issues/187), ADRs 0023 and 0024) shipped in v0.2.0. What comes next is below. The issues marked ready are specified and can be built in order; the rest are still being decided.
 
-- **Garbage collection and version history** ([#178](https://github.com/andrewheberle/flarefs/issues/178), Phase 4, ADR 0022), in order:
-  1. fence uploads and Commits against collection ([#179](https://github.com/andrewheberle/flarefs/issues/179));
-  2. mark unreferenced chunks ([#180](https://github.com/andrewheberle/flarefs/issues/180));
-  3. capture **Generation** history ([#181](https://github.com/andrewheberle/flarefs/issues/181));
-  4. delete chunks 30 days after their last reference ([#182](https://github.com/andrewheberle/flarefs/issues/182));
-  5. expire, list and restore earlier **Generations** ([#183](https://github.com/andrewheberle/flarefs/issues/183)).
+- **Garbage collection and version history** ([#178](https://github.com/andrewheberle/flarefs/issues/178), Phase 4, ADR 0022). Fencing uploads and **Commits** against collection ([#179](https://github.com/andrewheberle/flarefs/issues/179)) and marking unreferenced chunks ([#180](https://github.com/andrewheberle/flarefs/issues/180)) are done. Next, in order:
+  1. capture **Generation** history ([#181](https://github.com/andrewheberle/flarefs/issues/181));
+  2. delete chunks 30 days after their last reference ([#182](https://github.com/andrewheberle/flarefs/issues/182));
+  3. expire, list and restore earlier **Generations** ([#183](https://github.com/andrewheberle/flarefs/issues/183)).
 - **Rollback and Backups** ([#177](https://github.com/andrewheberle/flarefs/issues/177), ADRs 0027 and 0028), in order:
   1. a **Volume**'s **Incarnation** in Hello, and clients reacting when it changes ([#220](https://github.com/andrewheberle/flarefs/issues/220));
   2. the operator's **Rollback** through point-in-time recovery ([#221](https://github.com/andrewheberle/flarefs/issues/221));
   3. an incremental export for **Backups** ([#222](https://github.com/andrewheberle/flarefs/issues/222));
   4. `flarefs backup` to a local folder ([#223](https://github.com/andrewheberle/flarefs/issues/223)), then to S3-compatible stores ([#224](https://github.com/andrewheberle/flarefs/issues/224));
   5. restoring a **Backup** into a new **Volume** ([#225](https://github.com/andrewheberle/flarefs/issues/225)), and pruning its destination ([#226](https://github.com/andrewheberle/flarefs/issues/226)).
-- **Encryption at rest** ([#187](https://github.com/andrewheberle/flarefs/issues/187), ADRs 0023 and 0024):
-  - chunks encrypted in the Worker with a key per **Volume** ([#188](https://github.com/andrewheberle/flarefs/issues/188)), with master-key rotation ([#189](https://github.com/andrewheberle/flarefs/issues/189)) and migration of existing chunks ([#190](https://github.com/andrewheberle/flarefs/issues/190));
-  - a **Device**'s caches sealed with a key the **Volume** releases at each Hello ([#191](https://github.com/andrewheberle/flarefs/issues/191), [#192](https://github.com/andrewheberle/flarefs/issues/192), [#193](https://github.com/andrewheberle/flarefs/issues/193));
-  - logs without file names ([#194](https://github.com/andrewheberle/flarefs/issues/194)).
+- **Telemetry:**
+  - pushing the client's metrics over OTLP with `--metrics`, alongside the Prometheus endpoint ([#232](https://github.com/andrewheberle/flarefs/issues/232)), and its logs with `--logs`, alongside stderr ([#233](https://github.com/andrewheberle/flarefs/issues/233));
+  - **Volumes** giving their **Devices** telemetry settings ([#241](https://github.com/andrewheberle/flarefs/issues/241), ADR 0029), in order: settings in `HelloResult` ([#242](https://github.com/andrewheberle/flarefs/issues/242)), admin routes to set them ([#243](https://github.com/andrewheberle/flarefs/issues/243)), and the client applying them from the first `Hello` ([#244](https://github.com/andrewheberle/flarefs/issues/244)).
 - **Releases:** an MSI that handles WinFsp ([#202](https://github.com/andrewheberle/flarefs/issues/202)), Authenticode signing ([#203](https://github.com/andrewheberle/flarefs/issues/203)), and deploying the Worker from CI on a release tag ([#204](https://github.com/andrewheberle/flarefs/issues/204)).
-- **Web access** ([#209](https://github.com/andrewheberle/flarefs/issues/209), ADRs 0025 and 0026): a file manager in the browser, signed in through Cloudflare Access, in three slices. Sign in, browse and download ([#210](https://github.com/andrewheberle/flarefs/issues/210)) is done; next come new folder, rename, move and delete ([#211](https://github.com/andrewheberle/flarefs/issues/211)), and uploads, after encryption and the GC fences ([#212](https://github.com/andrewheberle/flarefs/issues/212)).
+- **Web access** ([#209](https://github.com/andrewheberle/flarefs/issues/209), ADRs 0025 and 0026): a file manager in the browser, signed in through Cloudflare Access, in three slices. Sign in, browse and download ([#210](https://github.com/andrewheberle/flarefs/issues/210)) is done; next come new folder, rename, move and delete ([#211](https://github.com/andrewheberle/flarefs/issues/211)), and uploads, which encryption and the GC fences no longer block ([#212](https://github.com/andrewheberle/flarefs/issues/212)).
 - **Multi-user (Phase 3):** Cloudflare Access sign-in, per-**Volume** permissions, a **Session** grace period with catch-up through `ChangesSince`, and handling lost **Handles**. Not yet broken into issues.
 - **Being considered:**
   - asynchronous commits ([#129](https://github.com/andrewheberle/flarefs/issues/129), [#138](https://github.com/andrewheberle/flarefs/issues/138));

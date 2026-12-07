@@ -19,6 +19,8 @@ npm run dev                # wrangler dev, with SQLite on disk under .wrangler/
 
 Chunks are encrypted at rest (ADR 0023). The **Volume**'s object seals each chunk with AES-256-GCM before it puts it to R2, under a key derived from the **Volume**'s key, and names it `vol/<volume ID>/c/<HMAC of its SHA-256>`. The Worker opens chunks as it serves them, with the **Volume**'s key, which it asks the object for once an isolate. The edge cache holds them sealed. Chunks stored before ADR 0023 are in plaintext under `vol/<volume ID>/c/<sha256>`, and still download. A migration pass after each garbage collection run seals up to 100,000 of them under their keyed names, and logs a `chunk migration` line with how many it sealed and how many remain. Each plaintext object is kept 31 days after its chunk is sealed, for a point-in-time restore to before then, and a later pass deletes it.
 
+Garbage collection's mark runs once a day in each **Volume**'s object, in batches of alarms (ADR 0022). It only reports for now: it finds which chunks nothing references, and since when, but condemns and deletes none of them; deleting them is #182. Each run logs a `garbage collection mark` line with its number, the chunks referenced and unreferenced and their bytes, those unreferenced for longer than the 30 days and a day's margin, which deletion would remove, and the chunk rows it wrote. Uploads, `MissingChunks` and **Commits** are already fenced against chunks being collected.
+
 The Worker also serves the web app (`../web`) from `../web/dist` through Workers Static Assets, but only on the web hostname, and the web routes are off until `FLAREFS_WEB` is set (see "Web access" below). `../web/README.md` runs the app locally, with a stand-in for Cloudflare Access.
 
 ## Deploy
