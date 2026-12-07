@@ -267,27 +267,27 @@ func scrape(t *testing.T, m *Metrics, accept string) string {
 
 func TestExemplars(t *testing.T) {
 	traceID := trace.TraceID{0xab, 1, 2, 3}
+	sampled := trace.ContextWithSpanContext(context.Background(), trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID: traceID, SpanID: trace.SpanID{1}, TraceFlags: trace.FlagsSampled,
+	}))
 	tests := []struct {
-		name string
-		ctx  context.Context
-		want bool
+		name  string
+		ctx   context.Context
+		opts  []Option
+		label string
+		want  bool
 	}{
-		{
-			name: "in a sampled trace",
-			ctx: trace.ContextWithSpanContext(context.Background(), trace.NewSpanContext(trace.SpanContextConfig{
-				TraceID: traceID, SpanID: trace.SpanID{1}, TraceFlags: trace.FlagsSampled,
-			})),
-			want: true,
-		},
-		{name: "without tracing", ctx: context.Background()},
+		{name: "in a sampled trace", ctx: sampled, label: "trace_id", want: true},
+		{name: "without tracing", ctx: context.Background(), label: "trace_id"},
+		{name: "under another label", ctx: sampled, opts: []Option{WithExemplarLabel("traceID")}, label: "traceID", want: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			m := New()
+			m := New(tt.opts...)
 			m.ObserveCommit(tt.ctx, 30*time.Millisecond, nil)
 			out := scrape(t, m, "application/openmetrics-text; version=1.0.0")
-			if got := strings.Contains(out, `trace_id="`+traceID.String()+`"`); got != tt.want {
-				t.Errorf("exemplar present %v, want %v:\n%s", got, tt.want, out)
+			if got := strings.Contains(out, "# {"+tt.label+`="`+traceID.String()+`"}`); got != tt.want {
+				t.Errorf("exemplar under %s present %v, want %v:\n%s", tt.label, got, tt.want, out)
 			}
 		})
 	}

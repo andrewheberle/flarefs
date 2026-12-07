@@ -22,6 +22,7 @@ import (
 
 	"github.com/andrewheberle/flarefs/client/internal/data"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/metrics"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"github.com/andrewheberle/flarefs/client/internal/volume"
@@ -124,7 +125,7 @@ func (t *helloTransport) Close() error {
 }
 
 func defaultFlags() mountFlags {
-	return mountFlags{logLevel: "info", reconnectTimeout: defaultReconnectTimeout, cacheSize: iecbyte.NewFlag(defaultCacheSize), metricsPath: defaultMetricsPath}
+	return mountFlags{logLevel: "info", reconnectTimeout: defaultReconnectTimeout, cacheSize: iecbyte.NewFlag(defaultCacheSize), metricsPath: defaultMetricsPath, exemplarLabel: metrics.DefaultExemplarLabel}
 }
 
 func TestNewMountConfig(t *testing.T) {
@@ -171,6 +172,9 @@ func TestNewMountConfig(t *testing.T) {
 				}
 				if c.metricsAddr != "" || c.metricsPath != "/metrics" {
 					t.Errorf("metrics at %q%q, want none, at /metrics", c.metricsAddr, c.metricsPath)
+				}
+				if c.exemplarLabel != "trace_id" {
+					t.Errorf("exemplarLabel = %q, want trace_id", c.exemplarLabel)
 				}
 			},
 		},
@@ -390,6 +394,46 @@ func TestNewMountConfig(t *testing.T) {
 					t.Errorf("metrics at %q%q", c.metricsAddr, c.metricsPath)
 				}
 			},
+		},
+		{
+			name:     "exemplar label",
+			args:     validArgs,
+			envToken: envToken,
+			flags:    func(f *mountFlags) { f.exemplarLabel = "traceID" },
+			check: func(t *testing.T, c mountConfig) {
+				t.Helper()
+				if c.exemplarLabel != "traceID" {
+					t.Errorf("exemplarLabel = %q, want traceID", c.exemplarLabel)
+				}
+			},
+		},
+		{
+			name:     "exemplar label starting with a digit",
+			args:     validArgs,
+			envToken: envToken,
+			flags:    func(f *mountFlags) { f.exemplarLabel = "1trace" },
+			wantErr:  "must be a Prometheus label name",
+		},
+		{
+			name:     "exemplar label reserved by Prometheus",
+			args:     validArgs,
+			envToken: envToken,
+			flags:    func(f *mountFlags) { f.exemplarLabel = "__trace" },
+			wantErr:  "must be a Prometheus label name",
+		},
+		{
+			name:     "exemplar label with a dot",
+			args:     validArgs,
+			envToken: envToken,
+			flags:    func(f *mountFlags) { f.exemplarLabel = "trace.id" },
+			wantErr:  "must be a Prometheus label name",
+		},
+		{
+			name:     "empty exemplar label",
+			args:     validArgs,
+			envToken: envToken,
+			flags:    func(f *mountFlags) { f.exemplarLabel = "" },
+			wantErr:  "must be a Prometheus label name",
 		},
 		{
 			name:     "metrics address without a port",
