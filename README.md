@@ -24,6 +24,7 @@ A multi-user, distributed file system built on Cloudflare's developer platform, 
 | Linux client | ✅ | Through FUSE 3 |
 | Read-only web access in the browser | ✅ | Browse and download, signed in through Cloudflare Access |
 | Uploads, renames, moves and deletes on the web | 🚧 | [#211](https://github.com/andrewheberle/flarefs/issues/211), [#212](https://github.com/andrewheberle/flarefs/issues/212) |
+| Agents (MCP Access) | 🚧 | [#275](https://github.com/andrewheberle/flarefs/issues/275) |
 | Windows mount at sign-in, with "Map network drive" | 🚧 | [#252](https://github.com/andrewheberle/flarefs/issues/252) |
 | Windows installer (MSI) and code signing | 🚧 | [#202](https://github.com/andrewheberle/flarefs/issues/202), [#203](https://github.com/andrewheberle/flarefs/issues/203) |
 | macOS | ➖ | Out of scope |
