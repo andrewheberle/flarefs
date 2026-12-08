@@ -79,7 +79,7 @@ A budget line is the action, the platform, the **Session**, the counter, and its
 
 The file system operations the mount answered are reported but not budgeted, as they depend on the kernel's caching.
 
-On Linux, CI requires an exact match, so a change that adds or removes calls updates the budget in the same PR. On Windows, differences are reported but don't fail until the counts are shown stable. To write the budgets from a run, set `FLAREFS_BENCH_UPDATE=1`, then review the diff.
+CI requires an exact match on Linux and Windows, so a change that adds or removes calls updates both platforms' budgets in the same PR. To write the budgets from a run, set `FLAREFS_BENCH_UPDATE=1`, then review the diff. CI's Windows scenario job uploads its results as the `scenarios-windows` artifact, which holds the counts for the Windows lines when there's no Windows machine to run the suite on.
 
 ## Capturing an Office action
 

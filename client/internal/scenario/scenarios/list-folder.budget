@@ -3,3 +3,8 @@
 # zero. Update it with the suite, rather than by hand (scenarios/README.md).
 # action platform session counter count
 list linux a read_dir 3
+list windows a open 1
+list windows a read_dir 3
+list windows a release 1
+again windows a open 1
+again windows a release 1

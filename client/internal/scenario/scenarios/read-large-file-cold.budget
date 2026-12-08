@@ -5,3 +5,6 @@
 read linux a download 119
 read linux a get_extents 1
 read linux a read_dir 3
+read windows a download 119
+read windows a get_extents 1
+read windows a read_dir 3
