@@ -187,6 +187,42 @@ export const MIGRATIONS: readonly Migration[] = [
       created_ns    INTEGER NOT NULL
     ) WITHOUT ROWID`);
   },
+
+  // 12: Generation history (ADR 0022, history.ts). A file's history is its
+  // lineage's: the ID of the file that started it, which `inodes.lineage`
+  // holds once a file inherits another's, NULL meaning its own ID. The
+  // partial index costs a write only for files that inherit. `machine` is
+  // the machine that committed the current Generation, or NULL where that
+  // isn't known. A `history` row is a superseded Generation, whose extent
+  // pages stay in `extent_pages`; `parent` and `name` are where the file was
+  // when it was superseded, NULL if it had lost its name. A `tunnels` row is
+  // a file that left a name in the last 15 seconds, as NTFS tunnels.
+  (sql: SqlStorage): void => {
+    sql.exec("ALTER TABLE inodes ADD COLUMN lineage INTEGER");
+    sql.exec("ALTER TABLE inodes ADD COLUMN machine TEXT");
+    sql.exec("CREATE INDEX inodes_by_lineage ON inodes (lineage) WHERE lineage IS NOT NULL");
+    sql.exec(`CREATE TABLE history (
+      lineage       INTEGER NOT NULL,
+      ino           INTEGER NOT NULL,
+      generation    INTEGER NOT NULL,
+      size          INTEGER NOT NULL,
+      btime_ns      INTEGER NOT NULL,
+      mtime_ns      INTEGER NOT NULL,
+      ctime_ns      INTEGER NOT NULL,
+      superseded_ns INTEGER NOT NULL,             -- on the object's clock
+      machine       TEXT,
+      parent        INTEGER,
+      name          TEXT,
+      PRIMARY KEY (lineage, ino, generation)
+    ) WITHOUT ROWID`);
+    sql.exec(`CREATE TABLE tunnels (
+      parent   INTEGER NOT NULL,
+      name_key TEXT    NOT NULL,
+      lineage  INTEGER NOT NULL,
+      left_ns  INTEGER NOT NULL,                  -- on the object's clock
+      PRIMARY KEY (parent, name_key)
+    ) WITHOUT ROWID`);
+  },
 ];
 
 /**

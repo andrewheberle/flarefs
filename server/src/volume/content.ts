@@ -1,8 +1,9 @@
 import { ChangeKind, Code, Kind } from "../gen/flarefs/v1/flarefs_pb";
 import { MAX_CHUNK_LENGTH, chunkLength } from "./chunks";
-import { dropExtents, readExtents, writeExtents, type Extent } from "./extents";
+import { readExtents, writeExtents, type Extent } from "./extents";
 import { clearUnreferenced } from "./gc";
 import { requireHandle } from "./handles";
+import { capture } from "./history";
 import { Refusal } from "./refusal";
 import { WRITE } from "./share";
 import { ARCHIVE, entryById, namedEntry, recordChange, type Entry } from "./volume";
@@ -189,9 +190,10 @@ export function awaitedChunks(sql: SqlStorage, request: CommitRequest): Set<stri
 }
 
 /**
- * Makes `extents` file `id`'s content, as its next Generation: the old pages
- * go, the new ones are written, and the file's size, times and archive
- * attribute follow. Allowed on a file that's Delete pending or has lost its
+ * Makes `extents` file `id`'s content, as its next Generation: the one it
+ * supersedes joins the file's history, keeping its pages, the new pages are
+ * written, and the file's size, times, archive attribute and the Session's
+ * machine follow. Allowed on a file that's Delete pending or has lost its
  * name, as long as the Handle is still held.
  *
  * @throws {@link Refusal} if the extents are malformed or too many, the size
@@ -232,18 +234,20 @@ export function commit(sql: SqlStorage, request: CommitRequest, now: bigint): En
   }
 
   const generation = entry.generation + 1;
-  dropExtents(sql, entry.id);
+  capture(sql, entry.id, now);
   writeExtents(sql, entry.id, generation, extents);
   // A chunk found unreferenced is no longer. A garbage collection run in
   // progress learns of them from the object (gc.ts's Mark.note).
   clearUnreferenced(sql, extents);
   sql.exec(
     `UPDATE inodes SET size = ?, generation = ?, win_attrs = win_attrs | ?,
+       machine = (SELECT machine FROM sessions WHERE session = ?),
        btime_ns = CAST(? AS INTEGER), mtime_ns = CAST(? AS INTEGER), ctime_ns = CAST(? AS INTEGER)
      WHERE ino = ?`,
     request.size,
     generation,
     ARCHIVE,
+    request.session,
     (request.createdNs ?? entry.createdNs).toString(),
     (request.writtenNs ?? now).toString(),
     (request.changedNs ?? now).toString(),

@@ -142,6 +142,7 @@ Nothing is deleted from R2 yet, so storage grows with everything written. The ta
 - 500 GB read from R2 a month after the client's and the edge's caches, which is 1.9M downloads.
 - Once ADR 0022 is complete, R2 holds the live 1,100 GB, about 100 GB of replaced content within its 30 days, and about 20% more for history ([#181](https://github.com/andrewheberle/flarefs/issues/181)), which is 1,420 GB.
 - The **Volume**'s object is awake around the clock, the worst case. It hibernates when its WebSockets are idle.
+- About 55k saves a month, 100 a day for each of 25 people over 22 working days, each replacing a **Generation** that history captures, and as many renames and deletes again of files outside saves.
 - Garbage collection runs daily. Each run reads every extent page once per slice of about 0.75M referenced chunks, which is 7 slices for 5M chunks.
 - Workers CPU at about 2 ms per chunk request, and about 0.3 ms more to open each sealed chunk a download serves (ADR 0023), for 1.9M downloads from R2 and as many again from the edge cache. These are guesses, not measured.
 - Chunks stored before ADR 0023 are sealed by a migration pass after each garbage collection run, 100,000 chunks a run ([#190](https://github.com/andrewheberle/flarefs/issues/190)). The table leaves this one-off cost out. For an office whose 2,300 GB were all stored in plaintext, about 5M chunks, it takes about 50 days. While it runs, each month adds:
@@ -163,8 +164,8 @@ Prices are Cloudflare's published rates in USD, as of December 2026: [Workers](h
 | DO requests | Incoming WebSocket messages at 20:1 (8M is 0.4M), a chunk upload's call to the object (0.38M), garbage collection's alarms (~50k), the Worker asking for a **Volume**'s key once an isolate (a few thousand) | 1M, then $0.15/M | 0.83M (83%), $0 | 0.83M (83%), $0 |
 | DO duration | The object awake, billed at 128 MB | 400k GB-s, then $12.50/M GB-s | 329k GB-s (82%), $0 | 329k GB-s (82%), $0 |
 | DO rows read | Metadata calls (60M), garbage collection's reads of extent pages (14M a run) and chunks (9.6M today, 6.4M after), uploads (0.8M) | 25B, then $0.001/M | 0.77B (3%), $0 | 0.67B (3%), $0 |
-| DO rows written | Metadata calls (6.4M), chunk rows (0.38M), garbage collection's changed chunks and alarms (0.43M), and once complete, condemning and deleting chunks (1.1M) and history (not yet estimated). The **Volume**'s key is one row, written once, and each **Device**'s cache key one row, written at its first `Hello` (ADR 0024). | 50M, then $1.00/M | 7.2M (14%), $0 | 8.4M (17%), $0 |
-| DO stored data | The namespace, extent pages and chunk rows | 5 GB-month, then $0.20/GB-month | ~1.3 GB (26%), $0 | ~1.1 GB (22%), $0 |
+| DO rows written | Metadata calls (6.4M), chunk rows (0.38M), garbage collection's changed chunks and alarms (0.43M), history (about 1M: a row for each captured **Generation**, and a row written and later removed for each name a file leaves, which a file taking it within 15 seconds inherits the history of), and once complete, condemning and deleting chunks (1.1M). The **Volume**'s key is one row, written once, and each **Device**'s cache key one row, written at its first `Hello` (ADR 0024). | 50M, then $1.00/M | 8.2M (16%), $0 | 9.4M (19%), $0 |
+| DO stored data | The namespace, extent pages and chunk rows, and history's rows and the extent pages of its **Generations**, about 20 MB more a month until history expires (#183) | 5 GB-month, then $0.20/GB-month | ~1.3 GB (26%), $0 | ~1.1 GB (22%), $0 |
 | R2 storage | Chunks, each 29 bytes longer sealed (0.15 GB for 5M) | 10 GB-month, then $0.015/GB-month | 2,300 GB, $34.35 | 1,420 GB, $21.15 |
 | R2 Class A | Chunk uploads (PutObject), and once complete, listing the chunk prefix for objects without a row | 1M, then $4.50/M | 0.38M (38%), $0 | 0.39M (39%), $0 |
 | R2 Class B | Chunk downloads not served from the edge cache (GetObject), and an upload of a chunk R2 already has (HeadObject). Until migration seals it (#190), a download of a plaintext chunk also looks for its sealed name. | 10M, then $0.36/M | up to 3.8M (38%), $0 | 1.9M (19%), $0 |
@@ -178,10 +179,9 @@ The meters closest to their included amounts are DO requests and DO duration. A 
 
 The design review's plan is in phases. Phases 0 and 1 (decisions and spikes) are done, and so are the three milestones of Phase 2, the single-user prototype. Encryption at rest ([#187](https://github.com/andrewheberle/flarefs/issues/187), ADRs 0023 and 0024) shipped in v0.2.0. What comes next is below. The issues marked ready are specified and can be built in order; the rest are still being decided.
 
-- **Garbage collection and version history** ([#178](https://github.com/andrewheberle/flarefs/issues/178), Phase 4, ADR 0022). Fencing uploads and **Commits** against collection ([#179](https://github.com/andrewheberle/flarefs/issues/179)) and marking unreferenced chunks ([#180](https://github.com/andrewheberle/flarefs/issues/180)) are done. Next, in order:
-  1. capture **Generation** history ([#181](https://github.com/andrewheberle/flarefs/issues/181));
-  2. delete chunks 30 days after their last reference ([#182](https://github.com/andrewheberle/flarefs/issues/182));
-  3. expire, list and restore earlier **Generations** ([#183](https://github.com/andrewheberle/flarefs/issues/183)).
+- **Garbage collection and version history** ([#178](https://github.com/andrewheberle/flarefs/issues/178), Phase 4, ADR 0022). Fencing uploads and **Commits** against collection ([#179](https://github.com/andrewheberle/flarefs/issues/179)), marking unreferenced chunks ([#180](https://github.com/andrewheberle/flarefs/issues/180)) and capturing **Generation** history ([#181](https://github.com/andrewheberle/flarefs/issues/181)) are done. Next, in order:
+  1. delete chunks 30 days after their last reference ([#182](https://github.com/andrewheberle/flarefs/issues/182));
+  2. expire, list and restore earlier **Generations** ([#183](https://github.com/andrewheberle/flarefs/issues/183)).
 - **Rollback and Backups** ([#177](https://github.com/andrewheberle/flarefs/issues/177), ADRs 0027 and 0028), in order:
   1. a **Volume**'s **Incarnation** in Hello, and clients reacting when it changes ([#220](https://github.com/andrewheberle/flarefs/issues/220));
   2. the operator's **Rollback** through point-in-time recovery ([#221](https://github.com/andrewheberle/flarefs/issues/221));

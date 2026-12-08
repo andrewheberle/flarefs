@@ -1,5 +1,5 @@
 import { ChangeKind, Code, Disposition, Kind, Want } from "../gen/flarefs/v1/flarefs_pb";
-import { dropExtents } from "./extents";
+import { arrive, capture, leave, tunneled } from "./history";
 import { MAX_PATH_LENGTH, nameKey, nameProblem } from "./names";
 import {
   addHandle,
@@ -591,6 +591,13 @@ function ancestors(sql: SqlStorage, folder: number): Set<number> {
 
 /** Gives `source` its new name, in the same transaction as the checks before it. */
 function move(sql: SqlStorage, source: Entry, folder: number, name: string, now: bigint): Entry {
+  // A file keeps its history as it moves, and takes over the history of a
+  // file that left its new name moments ago (history.ts). A change of case
+  // leaves the name as it was.
+  const newName = source.kind === Kind.FILE && (source.parent !== folder || nameKey(source.name) !== nameKey(name));
+  if (newName) {
+    leave(sql, source.id, source.parent, source.name, now);
+  }
   sql.exec("DELETE FROM dirents WHERE ino = ?", source.id);
   sql.exec(
     "INSERT INTO dirents (parent, name_key, name, ino) VALUES (?, ?, ?, ?)",
@@ -599,6 +606,9 @@ function move(sql: SqlStorage, source: Entry, folder: number, name: string, now:
     name,
     source.id,
   );
+  if (newName) {
+    arrive(sql, source.id, folder, name, now);
+  }
   sql.exec("UPDATE inodes SET ctime_ns = CAST(? AS INTEGER) WHERE ino = ?", now.toString(), source.id);
   touchFolder(sql, source.parent, now);
   touchFolder(sql, folder, now);
@@ -609,9 +619,15 @@ function move(sql: SqlStorage, source: Entry, folder: number, name: string, now:
 
 /**
  * Removes an entry's name. The file stays, by its ID, while any Handle refers
- * to it, and goes with the last one; see {@link collect}.
+ * to it, and goes with the last one; see {@link collect}. A file's current
+ * Generation joins its history, and a file taking the name moments later
+ * inherits that history (history.ts).
  */
 function removeName(sql: SqlStorage, entry: Entry, now: bigint): void {
+  if (entry.kind === Kind.FILE) {
+    capture(sql, entry.id, now);
+    leave(sql, entry.id, entry.parent, entry.name, now);
+  }
   sql.exec("DELETE FROM dirents WHERE ino = ?", entry.id);
   touchFolder(sql, entry.parent, now);
   recordChange(sql, entry.id, entry.parent, ChangeKind.UNLINKED, now);
@@ -632,14 +648,19 @@ function collect(sql: SqlStorage, ino: number, now: bigint): void {
   if (entry?.deletePending === true) {
     removeName(sql, entry, now);
   } else if (entry !== null && entry.id !== ROOT && entry.parent === 0) {
+    // A Commit since the file lost its name may have left a Generation its
+    // history doesn't have yet.
+    capture(sql, entry.id, now);
     removeInode(sql, entry.id);
   }
 }
 
-/** Removes a file or folder with its extent pages. Its chunks are left for garbage collection. */
+/**
+ * Removes a file or folder. A file's extent pages stay, for the
+ * Generations its history holds, which outlive it.
+ */
 function removeInode(sql: SqlStorage, ino: number): void {
   sql.exec("DELETE FROM inodes WHERE ino = ?", ino);
-  dropExtents(sql, ino);
 }
 
 /** Moves a folder's write and change times, as on NTFS when its entries change. */
@@ -672,16 +693,19 @@ function create(
 ): Entry {
   const time = now.toString();
   const attrs = (attributes & SETTABLE_ATTRIBUTES) | (kind === Kind.FILE ? ARCHIVE : 0);
+  // A file taking a name another left moments ago inherits its history (history.ts).
+  const lineage = kind === Kind.FILE ? tunneled(sql, parent, name, now) : null;
   const row = sql
     .exec<{ ino: number }>(
-      `INSERT INTO inodes (type, win_attrs, btime_ns, mtime_ns, ctime_ns)
-       VALUES (?, ?, CAST(? AS INTEGER), CAST(? AS INTEGER), CAST(? AS INTEGER))
+      `INSERT INTO inodes (type, win_attrs, btime_ns, mtime_ns, ctime_ns, lineage)
+       VALUES (?, ?, CAST(? AS INTEGER), CAST(? AS INTEGER), CAST(? AS INTEGER), ?)
        RETURNING ino`,
       kind === Kind.FOLDER ? FOLDER : FILE,
       attrs,
       time,
       time,
       time,
+      lineage,
     )
     .one();
   sql.exec(
@@ -699,12 +723,13 @@ function create(
 /**
  * Applies an overwrite's or supersede's attributes, and truncates the file:
  * its size becomes 0 and it moves to its next Generation, the base for the
- * client's next Commit.
+ * client's next Commit. The content it had joins its history.
  */
 function overwrite(sql: SqlStorage, entry: Entry, attributes: number, now: bigint): Entry {
   const time = now.toString();
+  capture(sql, entry.id, now);
   sql.exec(
-    `UPDATE inodes SET win_attrs = ?, size = 0, generation = generation + 1,
+    `UPDATE inodes SET win_attrs = ?, size = 0, generation = generation + 1, machine = NULL,
        mtime_ns = CAST(? AS INTEGER), ctime_ns = CAST(? AS INTEGER)
      WHERE ino = ?`,
     (attributes & SETTABLE_ATTRIBUTES) | ARCHIVE,
@@ -712,7 +737,6 @@ function overwrite(sql: SqlStorage, entry: Entry, attributes: number, now: bigin
     time,
     entry.id,
   );
-  dropExtents(sql, entry.id);
   recordChange(sql, entry.id, entry.parent, ChangeKind.CONTENT, now);
   return entryById(sql, entry.id);
 }
