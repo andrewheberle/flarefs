@@ -250,6 +250,29 @@ describe("deleting unreferenced chunks", () => {
     });
   });
 
+  it("counts from the time a run held up by retries condemns a chunk, not from the run's start", async () => {
+    const { volume, stub } = fresh();
+    await inVolume(stub, volume, async (v) => {
+      const chunk = await newChunk();
+      await v.put(chunk);
+      const t0 = nowNs();
+      startRun(v.sql, t0);
+      mark(v, t0);
+      // The deletion pass runs 3 days after the run started, as after days of failed alarms.
+      const condemnedAt = t0 + days(3);
+      expect(await finishRun(v, condemnedAt)).toMatchObject({ condemned: 1 });
+      const stamped = v.sql
+        .exec<{ at: string }>("SELECT CAST(condemned_ns AS TEXT) AS at FROM chunks WHERE hash = ?", hashBytes(chunk.hash))
+        .one().at;
+      expect(stamped).toBe(condemnedAt.toString());
+      // A restore to day 2 finds the row live, so the object stays until 31 days from day 3.
+      expect(await wholeRun(v, t0 + GRACE_NS + MARGIN_NS + 1n)).toMatchObject({ deleted: 0 });
+      expect(await v.inR2(chunk)).toBe(true);
+      expect(await wholeRun(v, condemnedAt + GRACE_NS + MARGIN_NS + 1n)).toMatchObject({ deleted: 1 });
+      expect(v.row(chunk)).toBeUndefined();
+    });
+  });
+
   it("gives a condemned chunk without a time one, and counts from it", async () => {
     const { volume, stub } = fresh();
     await inVolume(stub, volume, async (v) => {

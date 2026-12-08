@@ -207,7 +207,7 @@ export async function sweepBatch(
   const state = readState(sql);
   switch (state.phase) {
     case Phase.DELETE:
-      await deleteBatch(store, storage, state, limits);
+      await deleteBatch(store, storage, state, now(), limits);
       return { listing: null };
     case Phase.LIST: {
       const current = listingFor(sql, listing);
@@ -241,13 +241,22 @@ interface Doomed {
  * without a row whose fences a run left behind, as when the object stopped
  * between a delete and removing its fence.
  */
-async function deleteBatch(store: SweepStore, storage: DurableObjectStorage, state: State, limits: SweepLimits): Promise<void> {
+async function deleteBatch(
+  store: SweepStore,
+  storage: DurableObjectStorage,
+  state: State,
+  now: bigint,
+  limits: SweepLimits,
+): Promise<void> {
   const { sql } = storage;
   if (state.after === null) {
     await clearFences(store, storage, limits);
   }
   const due = (state.started - GRACE_NS - MARGIN_NS).toString();
-  const started = state.started.toString();
+  // The time of the condemnation itself, not the run's start: a run held up
+  // by retries condemns rows days after it starts, and a restore to any time
+  // before then finds them live.
+  const condemnedAt = now.toString();
   const { doomed, done, last } = storage.transactionSync(() => {
     const rows = sql
       .exec<{ hash: ArrayBuffer; len: number; state: number; unreferenced: number; due: number | null }>(
@@ -273,13 +282,13 @@ async function deleteBatch(store: SweepStore, storage: DurableObjectStorage, sta
         sql.exec(
           "UPDATE chunks SET state = ?, condemned_ns = CAST(? AS INTEGER) WHERE hash = ?",
           ChunkState.CONDEMNED,
-          started,
+          condemnedAt,
           row.hash,
         );
         condemned++;
       } else if (row.state === ChunkState.CONDEMNED && row.due === null) {
         // Condemned with no time, as nothing here leaves one: counted from now.
-        sql.exec("UPDATE chunks SET condemned_ns = CAST(? AS INTEGER) WHERE hash = ?", started, row.hash);
+        sql.exec("UPDATE chunks SET condemned_ns = CAST(? AS INTEGER) WHERE hash = ?", condemnedAt, row.hash);
       } else if (row.state === ChunkState.CONDEMNED && row.due === 1) {
         sql.exec("UPDATE chunks SET state = ? WHERE hash = ?", ChunkState.DELETING, row.hash);
         doomed.push({ hash: row.hash, len: row.len });
