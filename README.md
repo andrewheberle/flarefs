@@ -13,15 +13,67 @@ A multi-user, distributed file system built on Cloudflare's developer platform, 
 
 > **Status: an experimental prototype.** The server and the clients for Linux and Windows work, and 0.x releases are published as pre-releases. Clients share one bearer token, and a dropped connection releases its locks at once, so treat it as a single-user or trusted-group drive for now, and keep copies of anything that matters. This is a personal project.
 
+## Features
+
+✅ works  ·  🚧 planned  ·  ➖ not planned  ·  ❌ not supported, by design
+
+| Feature | Status | Notes |
+|---|:---:|---|
+| **Platforms** | | |
+| Windows client, at a drive letter or UNC name | ✅ | Through WinFsp, installed separately |
+| Linux client | ✅ | Through FUSE 3 |
+| Read-only web access in the browser | ✅ | Browse and download, signed in through Cloudflare Access |
+| Uploads, renames, moves and deletes on the web | 🚧 | [#211](https://github.com/andrewheberle/flarefs/issues/211), [#212](https://github.com/andrewheberle/flarefs/issues/212) |
+| Windows mount at sign-in, with "Map network drive" | 🚧 | [#252](https://github.com/andrewheberle/flarefs/issues/252) |
+| Windows installer (MSI) and code signing | 🚧 | [#202](https://github.com/andrewheberle/flarefs/issues/202), [#203](https://github.com/andrewheberle/flarefs/issues/203) |
+| macOS | ➖ | Out of scope |
+| Offline use | ➖ | Out of scope |
+| **Sharing and Office** | | |
+| Office's "locked for editing" across machines | ✅ | **Share modes** checked against other machines |
+| Changes from other machines appear promptly | ✅ | Pushed to every machine, refreshing Explorer |
+| Two saves of the same file keep both versions | ✅ | The second becomes a **Conflicted copy** |
+| Locks kept through a brief network drop | 🚧 | Phase 3; today a drop releases them at once |
+| Databases and disk images from one machine | ✅ | Correct, though not fast |
+| The same database written from two machines at once | ❌ | Fails safe as a **Conflicted copy** (ADR 0009) |
+| Hard links, symlinks and reparse points | ❌ | |
+| Alternate data streams | ❌ | |
+| **Safety** | | |
+| Changes left by a crash recovered at the next mount | ✅ | As a **Recovered copy** |
+| Rides out network drops and retries saves | ✅ | |
+| Encryption at rest, in R2 and on each machine | ✅ | Keys per **Volume**, rotatable master key |
+| Space reclaimed from deleted files | 🚧 | [#182](https://github.com/andrewheberle/flarefs/issues/182); unused chunks are only counted today |
+| Earlier versions of files, listed and restored | 🚧 | [#181](https://github.com/andrewheberle/flarefs/issues/181), [#183](https://github.com/andrewheberle/flarefs/issues/183) |
+| Backups outside Cloudflare, and rollback | 🚧 | [#177](https://github.com/andrewheberle/flarefs/issues/177) |
+| **Access** | | |
+| One shared token for every client | ✅ | Every client reaches every **Volume** |
+| Per-user sign-in and per-**Volume** permissions | 🚧 | Phase 3 |
+| Permissions finer than per **Volume** | ❌ | |
+| **Operations** | | |
+| Traces and Prometheus metrics from the client | ✅ | File names kept out unless asked for |
+| Metrics and logs pushed over OTLP | 🚧 | [#232](https://github.com/andrewheberle/flarefs/issues/232), [#233](https://github.com/andrewheberle/flarefs/issues/233) |
+| Telemetry settings managed per **Volume** | 🚧 | [#241](https://github.com/andrewheberle/flarefs/issues/241) |
+
+[What works](#what-works) and [Known limitations](#known-limitations) give the detail, and the [Roadmap](#roadmap) gives the order of what's planned.
+
 ## How it works
 
-```
-  Client (Go)                     Cloudflare
- ┌──────────────────┐   HTTPS   ┌──────────────────┐        ┌──────────────────────────┐
- │ WinFsp / FUSE    │──────────►│ Worker           │  RPC / │ Durable Object per Volume│
- │ Working copies   │◄── WS ───►│ auth, routing,   │◄──WS──►│ SQLite: files, folders,  │
- │ chunking (CDC)   │──chunks──►│ chunk proxy      │        │ Handles and Sessions     │
- └──────────────────┘           └──────────────────┘──────► R2: content-addressed chunks
+```mermaid
+flowchart LR
+  subgraph machine["Each machine"]
+    client["<b>FlareFS client</b> (Go)<br/>WinFsp or FUSE<br/>Working copies, chunk cache"]
+  end
+  browser["<b>Browser</b><br/>web app"]
+  subgraph cloudflare["Cloudflare"]
+    worker["<b>Worker</b><br/>sign-in, routing,<br/>chunk checks"]
+    volume[("<b>Volume</b> Durable Object<br/>SQLite: files, folders,<br/>Handles, Sessions")]
+    r2[("<b>R2</b><br/>encrypted chunks")]
+  end
+  client <-- "Session (WebSocket)" --> worker
+  client -- "chunks (HTTPS)" --> worker
+  browser <-- "Session and downloads" --> worker
+  worker <-- RPC --> volume
+  volume -- "writes chunks" --> r2
+  r2 -- "serves downloads" --> worker
 ```
 
 - **One Durable Object per Volume** holds the whole namespace in SQLite, so creating, renaming and deleting are single transactions, with no distributed locking between objects.
