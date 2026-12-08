@@ -9,12 +9,16 @@ import { GRACE_NS, MARGIN_NS, Phase, type Report } from "./gc";
  * got to.
  *
  * - **Deleting.** A pass over the chunks in hash order condemns each live
- *   chunk the mark found unreferenced, and moves each chunk condemned before
- *   the pass, and unreferenced for longer than {@link GRACE_NS} plus
- *   {@link MARGIN_NS}, to deleting. Only then does it delete their objects,
- *   and it removes their rows once R2 has. A chunk is condemned for at least
- *   a run before it's deleted. A delete that fails leaves its rows deleting,
- *   and the next run's pass tries again.
+ *   chunk the mark found unreferenced, and moves each chunk condemned for
+ *   longer than {@link GRACE_NS} plus {@link MARGIN_NS} to deleting. Only
+ *   then does it delete their objects, and it removes their rows once R2 has.
+ *   Counting from the condemnation rather than from `unreferenced_since`
+ *   means a point-in-time restore to any moment in its 30 days finds a
+ *   deleted chunk's row condemned, never live, so a client uploads it again
+ *   rather than trusting it. That holds for a **Volume** left idle, whose
+ *   chunks are condemned long after they lost their last reference. A
+ *   delete that fails leaves its rows deleting, and the next run's pass tries
+ *   again.
  * - **Listing.** At most once every {@link LIST_INTERVAL_NS}, a run lists the
  *   Volume's chunk prefix in R2, and matches each object against the chunk
  *   rows. Objects are listed in the order of their names, which are keyed
@@ -243,10 +247,12 @@ async function deleteBatch(store: SweepStore, storage: DurableObjectStorage, sta
     await clearFences(store, storage, limits);
   }
   const due = (state.started - GRACE_NS - MARGIN_NS).toString();
+  const started = state.started.toString();
   const { doomed, done } = storage.transactionSync(() => {
     const rows = sql
-      .exec<{ hash: ArrayBuffer; len: number; state: number; due: number | null }>(
-        `SELECT hash, len, state, unreferenced_since < CAST(? AS INTEGER) AS due FROM chunks
+      .exec<{ hash: ArrayBuffer; len: number; state: number; unreferenced: number; due: number | null }>(
+        `SELECT hash, len, state, unreferenced_since IS NOT NULL AS unreferenced,
+           condemned_ns < CAST(? AS INTEGER) AS due FROM chunks
          WHERE hash > ? ORDER BY hash LIMIT ?`,
         due,
         state.after ?? BEFORE_ALL,
@@ -261,11 +267,19 @@ async function deleteBatch(store: SweepStore, storage: DurableObjectStorage, sta
         break;
       }
       last = row.hash;
-      if (row.state === ChunkState.LIVE && row.due !== null) {
+      if (row.state === ChunkState.LIVE && row.unreferenced === 1) {
         // Unreferenced, as the mark found or an earlier run did: the time
         // is set. A Commit since would have cleared it.
-        sql.exec("UPDATE chunks SET state = ? WHERE hash = ?", ChunkState.CONDEMNED, row.hash);
+        sql.exec(
+          "UPDATE chunks SET state = ?, condemned_ns = CAST(? AS INTEGER) WHERE hash = ?",
+          ChunkState.CONDEMNED,
+          started,
+          row.hash,
+        );
         condemned++;
+      } else if (row.state === ChunkState.CONDEMNED && row.due === null) {
+        // Condemned with no time, as nothing here leaves one: counted from now.
+        sql.exec("UPDATE chunks SET condemned_ns = CAST(? AS INTEGER) WHERE hash = ?", started, row.hash);
       } else if (row.state === ChunkState.CONDEMNED && row.due === 1) {
         sql.exec("UPDATE chunks SET state = ? WHERE hash = ?", ChunkState.DELETING, row.hash);
         doomed.push({ hash: row.hash, len: row.len });
@@ -292,26 +306,11 @@ async function deleteBatch(store: SweepStore, storage: DurableObjectStorage, sta
         }),
       )
     ).flat();
-    let deletedInR2 = true;
-    try {
-      await store.bucket.delete(keys);
-    } catch (err) {
-      deletedInR2 = false;
-      console.error({
-        message: "garbage collection delete",
-        volume: store.volume,
-        chunks: doomed.length,
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
+    const gone = await deleteChunks(store, doomed, keys);
     storage.transactionSync(() => {
-      if (!deletedInR2) {
-        sql.exec("UPDATE gc SET failed = failed + ?", doomed.length);
-        return;
-      }
       let deleted = 0;
       let bytes = 0;
-      for (const { hash, len } of doomed) {
+      for (const { hash, len } of gone) {
         // Only a row still deleting: nothing else moves one on, but the check is cheap.
         const gone = sql
           .exec("DELETE FROM chunks WHERE hash = ? AND state = ? RETURNING hash", hash, ChunkState.DELETING)
@@ -319,7 +318,12 @@ async function deleteBatch(store: SweepStore, storage: DurableObjectStorage, sta
         deleted += gone;
         bytes += gone * len;
       }
-      sql.exec("UPDATE gc SET deleted = deleted + ?, deleted_bytes = deleted_bytes + ?", deleted, bytes);
+      sql.exec(
+        "UPDATE gc SET deleted = deleted + ?, deleted_bytes = deleted_bytes + ?, failed = failed + ?",
+        deleted,
+        bytes,
+        doomed.length - gone.length,
+      );
     });
   }
 
@@ -336,35 +340,75 @@ async function deleteBatch(store: SweepStore, storage: DurableObjectStorage, sta
 }
 
 /**
- * Deletes the objects whose `sweeping` rows a run left behind, up to a
- * batch of them, and removes the rows of those R2 deleted or still locks.
- * A fence is written only for an object without a row that was old enough
- * to delete, and an upload of its name has been refused since, so it's
- * still one.
+ * Deletes the chunks `doomed`, whose objects are named `keys`, two to a
+ * chunk, in one call to R2, and returns those it deleted. If R2 refuses the
+ * call, as one locked object makes it do, it tries each chunk on its own, so
+ * one refusal leaves only its own chunk deleting.
+ */
+async function deleteChunks(store: SweepStore, doomed: readonly Doomed[], keys: readonly string[]): Promise<readonly Doomed[]> {
+  try {
+    await store.bucket.delete([...keys]);
+    return doomed;
+  } catch (err) {
+    logDeleteError(store, doomed.length, err);
+  }
+  const gone: Doomed[] = [];
+  for (const [i, chunk] of doomed.entries()) {
+    try {
+      await store.bucket.delete(keys.slice(2 * i, 2 * i + 2));
+      gone.push(chunk);
+    } catch (err) {
+      logDeleteError(store, 1, err);
+    }
+  }
+  return gone;
+}
+
+function logDeleteError(store: SweepStore, chunks: number, err: unknown): void {
+  console.error({
+    message: "garbage collection delete",
+    volume: store.volume,
+    chunks,
+    error: err instanceof Error ? err.message : String(err),
+  });
+}
+
+/**
+ * Deletes the objects whose `sweeping` rows a run left behind, a batch at a
+ * time in the order of their names, and removes the rows of those R2
+ * deleted or still locks. A fence whose delete failed stays, for the next
+ * run, and doesn't stop the rest. A fence is written only for an object
+ * without a row that was old enough to delete, and an upload of its name
+ * has been refused since, so it's still one.
  */
 async function clearFences(store: SweepStore, storage: DurableObjectStorage, limits: SweepLimits): Promise<void> {
   const { sql } = storage;
-  const names = sql
-    .exec<{ name: string }>("SELECT name FROM sweeping LIMIT ?", limits.deleteChunks)
-    .toArray()
-    .map((row) => row.name);
-  if (names.length === 0) {
-    return;
-  }
-  const outcomes = await deleteOrphans(store, names, limits);
-  storage.transactionSync(() => {
-    for (const [name, outcome] of outcomes) {
-      if (outcome !== "failed") {
-        sql.exec("DELETE FROM sweeping WHERE name = ?", name);
-      }
+  let after = "";
+  for (;;) {
+    const names = sql
+      .exec<{ name: string }>("SELECT name FROM sweeping WHERE name > ? ORDER BY name LIMIT ?", after, limits.deleteChunks)
+      .toArray()
+      .map((row) => row.name);
+    const last = names.at(-1);
+    if (last === undefined) {
+      return;
     }
-    sql.exec(
-      "UPDATE gc SET orphans_deleted = orphans_deleted + ?, orphans_kept = orphans_kept + ?, failed = failed + ?",
-      count(outcomes, "deleted"),
-      count(outcomes, "locked"),
-      count(outcomes, "failed"),
-    );
-  });
+    after = last;
+    const outcomes = await deleteOrphans(store, names, limits);
+    storage.transactionSync(() => {
+      for (const [name, outcome] of outcomes) {
+        if (outcome !== "failed") {
+          sql.exec("DELETE FROM sweeping WHERE name = ?", name);
+        }
+      }
+      sql.exec(
+        "UPDATE gc SET orphans_deleted = orphans_deleted + ?, orphans_kept = orphans_kept + ?, failed = failed + ?",
+        count(outcomes, "deleted"),
+        count(outcomes, "locked"),
+        count(outcomes, "failed"),
+      );
+    });
+  }
 }
 
 /** What became of one object without a row the sweep tried to delete. */

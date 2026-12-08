@@ -234,7 +234,9 @@ export const MIGRATIONS: readonly Migration[] = [
   // finished. A `sweeping` row fences an object without a row while it's
   // deleted: its name in R2, which an upload checks before recording a
   // chunk under it. `fences` counts the batches that have written any, so an
-  // upload can tell one came and went while it awaited R2.
+  // upload can tell one came and went while it awaited R2. A chunk's
+  // `condemned_ns` is when a run condemned it, on the object's clock, which
+  // deletion counts from, or NULL while it isn't condemned.
   (sql: SqlStorage): void => {
     for (const column of [
       "phase INTEGER NOT NULL DEFAULT 0 CHECK (phase IN (0, 1, 2, 3))",
@@ -257,6 +259,7 @@ export const MIGRATIONS: readonly Migration[] = [
     ]) {
       sql.exec(`ALTER TABLE gc ADD COLUMN ${column}`);
     }
+    sql.exec("ALTER TABLE chunks ADD COLUMN condemned_ns INTEGER");
     sql.exec(`CREATE TABLE sweeping (
       name TEXT PRIMARY KEY
     ) WITHOUT ROWID`);

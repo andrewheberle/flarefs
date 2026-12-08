@@ -116,8 +116,8 @@ export interface Report {
   readonly unreferencedBytes: number;
   /**
    * Of those, the chunks unreferenced for longer than {@link GRACE_NS}
-   * plus {@link MARGIN_NS} when the run started. Deletion removes those
-   * already condemned.
+   * plus {@link MARGIN_NS} when the run started. Deletion counts from when a
+   * chunk was condemned instead, which is no earlier.
    */
   readonly expired: number;
   readonly expiredBytes: number;

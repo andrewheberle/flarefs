@@ -41,7 +41,7 @@ A multi-user, distributed file system built on Cloudflare's developer platform, 
 | Changes left by a crash recovered at the next mount | ✅ | As a **Recovered copy** |
 | Rides out network drops and retries saves | ✅ | |
 | Encryption at rest, in R2 and on each machine | ✅ | Keys per **Volume**, rotatable master key |
-| Space reclaimed from deleted files | 🚧 | Chunks are deleted 30 days after their last reference, but history keeps every earlier **Generation** until [#183](https://github.com/andrewheberle/flarefs/issues/183) expires them |
+| Space reclaimed from deleted files | 🚧 | Chunks are deleted at least 31 days after their last reference, but history keeps every earlier **Generation** until [#183](https://github.com/andrewheberle/flarefs/issues/183) expires them |
 | Earlier versions of files, listed and restored | 🚧 | [#181](https://github.com/andrewheberle/flarefs/issues/181), [#183](https://github.com/andrewheberle/flarefs/issues/183) |
 | Backups outside Cloudflare, and rollback | 🚧 | [#177](https://github.com/andrewheberle/flarefs/issues/177) |
 | **Access** | | |
@@ -100,7 +100,7 @@ The terms in bold are defined in [GLOSSARY.md](GLOSSARY.md).
   - Chunks are sealed in R2 with a key per **Volume**, wrapped by a master key in the Secrets Store, which can be rotated without re-encrypting anything. Chunks stored before then are sealed by a migration pass.
   - A **Device**'s chunk cache and **Working copies** are sealed with a cache key the **Volume** gives it at each `Hello`, held only in memory.
   - Logs, like traces and metrics, name files only by their extension unless `--trace-names` is given.
-- **Garbage collection:** once a day, each **Volume** finds which chunks nothing references, condemns them, and deletes them from R2 once they've been unreferenced for 31 days. Once a week it lists R2, deletes objects an abandoned upload left without a row, and reports chunks whose object is missing or the wrong size. Uploads and **Commits** are fenced against each step.
+- **Garbage collection:** once a day, each **Volume** finds which chunks nothing references, condemns them, and deletes them from R2 once they've been condemned for 31 days. Once a week it lists R2, deletes objects an abandoned upload left without a row, and reports chunks whose object is missing or the wrong size. Uploads and **Commits** are fenced against each step.
 - **Web access, read-only:** a file manager in the browser on a hostname of its own, signed in through Cloudflare Access, with each **Volume** on the web only for the emails it lists. It browses folders, which update as other machines change them, sorts them, and downloads files.
 - **Observability:** OpenTelemetry traces (`--trace`, `--trace-file`) and Prometheus metrics (`--metrics-addr`), which name files only by their extension unless `--trace-names` is given.
 - **Testing:**
@@ -130,7 +130,7 @@ The terms in bold are defined in [GLOSSARY.md](GLOSSARY.md).
 
 This is a model of what FlareFS costs to run on Cloudflare's Workers Paid plan, for one office with 1 TiB of files. It lists every meter FlareFS uses, including those inside the included amounts. Included amounts are per account and shared with anything else on it, and a change can use one up quickly: an early design of garbage collection's mark would have added about 150M rows written a month, three times the included 50M. A change that moves one of these meters updates this table in the same PR (see `AGENTS.md`).
 
-Chunks are deleted 30 days after their last reference, but history keeps every earlier **Generation** until #183 expires them, so storage still grows with everything written. The table gives two columns: **today**, after a year of use, and **once ADR 0022 is complete**, when history is kept on its schedule too.
+Chunks are deleted at least 31 days after their last reference, but history keeps every earlier **Generation** until #183 expires them, so storage still grows with everything written. The table gives two columns: **today**, after a year of use, and **once ADR 0022 is complete**, when history is kept on its schedule too.
 
 **Assumptions:**
 
