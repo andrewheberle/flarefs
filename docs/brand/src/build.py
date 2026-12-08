@@ -28,3 +28,34 @@ for k,v in out.items():
 import re as _re
 for n in ("flarefs-horizontal-reversed","flarefs-stacked-reversed"):
     open(f"../lockups/{n}-transparent.svg","w").write(_re.sub(r'<rect [^>]*/>','',out[n+".svg"],count=1))
+
+# Social preview card: the reversed horizontal lockup and the tagline on Deep Ink.
+# The master is 1280x640 (GitHub's social preview); the 1200x630 Open Graph card
+# is a centred crop of it. The lockup's ink is x 24-754, y 48-208, so X (half the
+# folder height) is 80. The lockup is centred across, the block sits a little
+# above the middle, and the tagline's cap height starts X below the folder.
+# To change the tagline, edit tagline.svg and run this again: with Inkscape on
+# the PATH it outlines the tagline and exports the PNGs.
+import os, shutil, subprocess
+inkscape = shutil.which("inkscape")
+here = os.path.dirname(os.path.abspath(__file__))
+def run(*args):
+    subprocess.run([inkscape, *args], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+if inkscape:
+    run(f"{here}/tagline.svg", "--export-text-to-path", "--export-plain-svg", f"--export-filename={here}/tagline-outlined.svg")
+TAG = "#C5CBD6"  # Deep Ink lifted towards white: quieter than the name, 9.6:1 on ink
+tag = re.search(r'\sd="([^"]+)"', open("tagline-outlined.svg").read()).group(1)
+logo = f'<g transform="translate(251 132)">{S(GOLD)}{W(WHITE,h_t)}</g>'
+tagline = f'<path fill="{TAG}" transform="translate(640 383)" d="{tag}"/>'
+os.makedirs("../social", exist_ok=True)
+social = {
+ "flarefs-social.svg": svg("0 0 1280 640", logo+tagline, INK),
+ "flarefs-social-og.svg": svg("40 5 1200 630", logo+tagline, INK),
+}
+for k,v in social.items():
+    open("../social/"+k,"w").write(v)
+if inkscape:
+    for k,(w,h) in {"flarefs-social": (1280,640), "flarefs-social-og": (1200,630)}.items():
+        run(f"{here}/../social/{k}.svg", "--export-type=png", f"--export-width={w}", f"--export-height={h}", f"--export-filename={here}/../social/{k}.png")
+else:
+    print("Inkscape isn't on the PATH: tagline-outlined.svg and the social PNGs were not rebuilt")
