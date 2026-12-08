@@ -1,0 +1,65 @@
+name: Changes
+
+# Decides whether a pull request touches anything that the Client, Server
+# and Web workflows check. A pull request that changes only the files below
+# skips their jobs, and client-ok, server-ok and web-ok pass on the skips,
+# so the required checks still report. Every push to main runs in full.
+#
+# Docs-only files:
+#   README.md, GLOSSARY.md, AGENTS.md
+#   client/README.md, server/README.md, web/README.md
+#   docs/**
+#
+# client/README.md goes into the release archives, but its content can't
+# break the GoReleaser snapshot.
+on:
+  workflow_call:
+    outputs:
+      code:
+        description: "'true' unless every changed file is docs-only."
+        value: ${{ jobs.changes.outputs.code }}
+
+permissions: {}
+
+jobs:
+  changes:
+    name: docs-only?
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      code: ${{ steps.files.outputs.code }}
+    steps:
+      - name: List the changed files
+        id: files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          CHANGED: ${{ github.event.pull_request.changed_files }}
+        run: |
+          set -euo pipefail
+          code=true
+          # The files API lists at most 3,000 files, so a larger pull
+          # request runs everything.
+          if [ "$EVENT" = pull_request ] && [ "$CHANGED" -gt 0 ] && [ "$CHANGED" -le 3000 ]; then
+            # A rename counts both its names, so moving a file out of
+            # client/ into docs/ still runs the client's checks.
+            files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" \
+              --jq '.[] | .filename, (.previous_filename // empty)')
+            code=false
+            while IFS= read -r file; do
+              case "$file" in
+                README.md | GLOSSARY.md | AGENTS.md | client/README.md | server/README.md | web/README.md | docs/*) ;;
+                *)
+                  echo "Not docs-only: $file"
+                  code=true
+                  break
+                  ;;
+              esac
+            done <<< "$files"
+            [ -n "$files" ] || code=true
+          fi
+          echo "code=$code" | tee -a "$GITHUB_OUTPUT"

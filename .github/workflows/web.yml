@@ -4,6 +4,9 @@ name: Web
 # proto/, and runs the end-to-end tests: Playwright drives the built app
 # against wrangler dev, with a stand-in for Cloudflare Access. It runs on
 # every pull request, so web-ok can be a required check.
+#
+# A pull request that changes only docs skips every job but web-ok, which
+# passes on the skips (changes.yml).
 on:
   pull_request:
   push:
@@ -13,8 +16,16 @@ on:
 permissions: {}
 
 jobs:
+  changes:
+    name: changes
+    uses: ./.github/workflows/changes.yml
+    permissions:
+      pull-requests: read
+
   web:
     name: Lint, test and build
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -43,6 +54,8 @@ jobs:
 
   generated:
     name: generated code
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -77,6 +90,8 @@ jobs:
 
   e2e:
     name: end to end
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -111,17 +126,25 @@ jobs:
     name: web-ok
     if: always()
     needs:
+      - changes
       - web
       - generated
       - e2e
     runs-on: ubuntu-latest
     permissions: {}
     steps:
-      - name: Every web job passed
+      - name: Every web job passed, or the pull request is docs-only
         env:
+          CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
           echo "Results: $RESULTS"
+          [ "$CHANGES" = success ] || exit 1
+          if [ "$CODE" = false ]; then
+            echo "Docs-only: the web checks were skipped."
+            exit 0
+          fi
           for result in $RESULTS; do
             [ "$result" = success ] || exit 1
           done
