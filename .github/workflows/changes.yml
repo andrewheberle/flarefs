@@ -6,7 +6,7 @@ name: Changes
 # so the required checks still report. Every push to main runs in full.
 #
 # Docs-only files:
-#   README.md
+#   README.md, GLOSSARY.md, AGENTS.md
 #   client/README.md, server/README.md, web/README.md
 #   docs/**
 #
@@ -52,7 +52,7 @@ jobs:
             code=false
             while IFS= read -r file; do
               case "$file" in
-                README.md | client/README.md | server/README.md | web/README.md | docs/*) ;;
+                README.md | GLOSSARY.md | AGENTS.md | client/README.md | server/README.md | web/README.md | docs/*) ;;
                 *)
                   echo "Not docs-only: $file"
                   code=true

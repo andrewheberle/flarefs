@@ -9,6 +9,8 @@ on:
   pull_request:
     paths-ignore:
       - README.md
+      - GLOSSARY.md
+      - AGENTS.md
       - client/README.md
       - server/README.md
       - web/README.md
