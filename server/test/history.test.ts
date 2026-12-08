@@ -346,6 +346,59 @@ describe("history following the name", () => {
     // The deleted file's history stays, under its name.
     expect(result.deleted.map((h) => [h.first, h.name])).toEqual([[1, "doc"]]);
   });
+
+  it("keeps a file's own Generations, and leaves the rest, when it replaces another while sharing a history", async () => {
+    const result = await inVolume((sql) => {
+      const a = openAt(sql, ["doc"]);
+      save(sql, a, [1], NOW);
+      save(sql, a, [2], NOW + seconds(1));
+      rename(sql, { session: "a", id: a.entry.id, handle: a.handle, to: ["x"], replace: false }, NOW + seconds(2));
+      // B takes doc moments after A left it, so shares A's history while A lives on at x.
+      const b = openAt(sql, ["doc"], NOW + seconds(3), Disposition.CREATE);
+      save(sql, b, [3], NOW + seconds(3));
+      save(sql, b, [4], NOW + seconds(4));
+      write(sql, ["c"], [5], NOW + seconds(5));
+      rename(sql, { session: "a", id: b.entry.id, handle: b.handle, to: ["c"], replace: true }, NOW + seconds(6));
+      return { b: historyAt(sql, "c"), a: historyAt(sql, "x") };
+    });
+    expect(firsts(result.b)).toEqual([3, 5]);
+    expect(firsts(result.a)).toEqual([1]);
+  });
+
+  it("gives a file created at a name another left, moments after that file replaced a third, the history it moved to", async () => {
+    const history = await inVolume((sql) => {
+      const b = openAt(sql, ["doc"]);
+      save(sql, b, [1], NOW);
+      save(sql, b, [2], NOW + seconds(1));
+      write(sql, ["c"], [3], NOW + seconds(2));
+      rename(sql, { session: "a", id: b.entry.id, handle: b.handle, to: ["c"], replace: true }, NOW + seconds(3));
+      const file = openAt(sql, ["doc"], NOW + seconds(4), Disposition.CREATE);
+      save(sql, file, [4], NOW + seconds(4));
+      save(sql, file, [5], NOW + seconds(5));
+      return historyAt(sql, "doc");
+    });
+    expect(firsts(history)).toEqual([1, 3, 4]);
+  });
+
+  it("records a nameless file's Generations under its own last name, not that of a file sharing its history", async () => {
+    const result = await inVolume((sql) => {
+      const a = openAt(sql, ["doc"]);
+      save(sql, a, [1], NOW);
+      save(sql, a, [2], NOW + seconds(1));
+      rename(sql, { session: "a", id: a.entry.id, handle: a.handle, to: ["x"], replace: false }, NOW + seconds(2));
+      const b = openAt(sql, ["doc"], NOW + seconds(3), Disposition.CREATE);
+      save(sql, b, [3], NOW + seconds(3));
+      unlink(sql, { session: "a", folder: ROOT, name: "doc", isFolder: false }, NOW + seconds(4));
+      save(sql, a, [4], NOW + seconds(5));
+      save(sql, b, [5], NOW + seconds(6));
+      release(sql, "a", b.handle, NOW + seconds(7));
+      return { b: b.entry.id, history: historyOf(sql, a.entry.id) };
+    });
+    expect(result.history.filter((h) => h.ino === result.b).map((h) => [h.first, h.name])).toEqual([
+      [3, "doc"],
+      [5, "doc"],
+    ]);
+  });
 });
 
 describe("garbage collection's mark", () => {

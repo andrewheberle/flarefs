@@ -27,15 +27,16 @@ export const TUNNEL_NS = 15n * 1_000_000_000n;
  */
 export function capture(sql: SqlStorage, ino: number, now: bigint): void {
   // A file with no name, which a POSIX delete or a replacing rename left
-  // open, is recorded under the name its last entry had.
+  // open, is recorded under the name its own last entry had, not that of
+  // another file sharing its lineage.
   sql.exec(
     `INSERT OR IGNORE INTO history
        (lineage, ino, generation, size, btime_ns, mtime_ns, ctime_ns, superseded_ns, machine, parent, name)
      SELECT l.lineage, i.ino, i.generation, i.size, i.btime_ns, i.mtime_ns, i.ctime_ns, CAST(? AS INTEGER),
        i.machine,
-       COALESCE(d.parent, (SELECT h.parent FROM history h WHERE h.lineage = l.lineage
+       COALESCE(d.parent, (SELECT h.parent FROM history h WHERE h.lineage = l.lineage AND h.ino = i.ino
                            ORDER BY h.superseded_ns DESC LIMIT 1)),
-       COALESCE(d.name, (SELECT h.name FROM history h WHERE h.lineage = l.lineage
+       COALESCE(d.name, (SELECT h.name FROM history h WHERE h.lineage = l.lineage AND h.ino = i.ino
                          ORDER BY h.superseded_ns DESC LIMIT 1))
      FROM inodes i
      CROSS JOIN (SELECT COALESCE(lineage, ino) AS lineage FROM inodes WHERE ino = ?) l
@@ -84,7 +85,9 @@ export function tunneled(sql: SqlStorage, parent: number, name: string, now: big
 /**
  * Gives file `ino`, which has just taken `name` in folder `parent`, the
  * history of a file that left the name within {@link TUNNEL_NS}, if one did.
- * The file's own history joins it, unless another file shares that history.
+ * The file's own history joins it, and so do the records of departures that
+ * still point at that history. If another file shares the history, only the
+ * Generations `ino` itself made go, and the rest stay with that file.
  */
 export function arrive(sql: SqlStorage, ino: number, parent: number, name: string, now: bigint): void {
   const inherited = tunneled(sql, parent, name, now);
@@ -99,9 +102,13 @@ export function arrive(sql: SqlStorage, ino: number, parent: number, name: strin
   const shared = sql
     .exec("SELECT 1 FROM inodes WHERE (ino = ? OR lineage = ?) AND ino <> ? LIMIT 1", own, own, ino)
     .toArray().length > 0;
-  if (!shared) {
-    sql.exec("UPDATE history SET lineage = ? WHERE lineage = ?", inherited, own);
+  if (shared) {
+    sql.exec("UPDATE history SET lineage = ? WHERE lineage = ? AND ino = ?", inherited, own, ino);
+    return;
   }
+  sql.exec("UPDATE history SET lineage = ? WHERE lineage = ?", inherited, own);
+  // A name this file left moments ago, as it did this one, keeps leading to its history.
+  sql.exec("UPDATE tunnels SET lineage = ? WHERE lineage = ?", inherited, own);
 }
 
 /** Returns file `ino`'s lineage: the ID of the file whose history it has. */
