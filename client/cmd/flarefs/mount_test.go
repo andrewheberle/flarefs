@@ -766,6 +766,62 @@ func TestRunMountFailsIfMetricsCantListen(t *testing.T) {
 	}
 }
 
+// TestRunMountLogFile checks that --log-file takes the log off standard
+// error, and that a file it can't open fails the mount before it starts.
+func TestRunMountLogFile(t *testing.T) {
+	tests := []struct {
+		name    string
+		path    func(dir string) string
+		wantErr string
+	}{
+		{
+			name: "writes the log",
+			path: func(dir string) string { return filepath.Join(dir, "home.log") },
+		},
+		{
+			name:    "fails the mount if it can't open the file",
+			path:    func(dir string) string { return filepath.Join(dir, "missing", "home.log") },
+			wantErr: "opening the log file",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stderr bytes.Buffer
+			env := fakeEnv(envToken, "", &stderr)
+			env.userCacheDir = func() (string, error) { return t.TempDir(), nil }
+			served := false
+			env.serve = func(context.Context, mountConfig, *volume.FS, *slog.Logger, opObserver) error {
+				served = true
+				return errNotImplemented
+			}
+			path := tt.path(t.TempDir())
+			err := run(t.Context(), []string{"mount", "https://flarefs.example.com", "home", "/mnt/flarefs", "--log-file", path}, env)
+			if stderr.Len() > 0 {
+				t.Errorf("the log went to standard error: %s", stderr.String())
+			}
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want one containing %q", err, tt.wantErr)
+				}
+				if served {
+					t.Error("the mount started")
+				}
+				return
+			}
+			if !errors.Is(err, errNotImplemented) {
+				t.Fatalf("err = %v, want the mount reached", err)
+			}
+			b, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(b), `msg="mount requested"`) || !strings.Contains(string(b), "level=INFO") {
+				t.Errorf("the log file doesn't hold the text log:\n%s", b)
+			}
+		})
+	}
+}
+
 func TestRemoveSharedChunks(t *testing.T) {
 	tests := []struct {
 		name  string

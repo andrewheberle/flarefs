@@ -20,6 +20,7 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/data"
 	"github.com/andrewheberle/flarefs/client/internal/device"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/logfile"
 	"github.com/andrewheberle/flarefs/client/internal/metrics"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
@@ -91,6 +92,7 @@ type mountFlags struct {
 	tokenFile        string
 	cacheDir         string
 	logLevel         string
+	logFile          string
 	reconnectTimeout time.Duration
 	cacheSize        iecbyte.Flag
 	uncName          string
@@ -106,13 +108,16 @@ type mountFlags struct {
 
 // mountConfig is a validated mount request.
 type mountConfig struct {
-	server           *url.URL
-	volume           string
-	mountpoint       string
-	token            string
-	cacheDir         string
-	cacheSize        int64
-	logLevel         slog.Level
+	server     *url.URL
+	volume     string
+	mountpoint string
+	token      string
+	cacheDir   string
+	cacheSize  int64
+	logLevel   slog.Level
+	// logFile is where the log goes, rotated by size; "" for standard
+	// error.
+	logFile          string
 	reconnectTimeout time.Duration
 	// uncName is the <name> in \\flarefs\<name>, on Windows.
 	uncName string
@@ -155,6 +160,7 @@ func (c *mountCommand) Init(cd *simplecobra.Commandeer) error {
 	c.flags.cacheSize = iecbyte.NewFlag(defaultCacheSize)
 	flags.Var(&c.flags.cacheSize, "cache-size", "the most cached file content to keep on disk for each Volume, in bytes or with a Ki, Mi, Gi or Ti suffix")
 	flags.StringVar(&c.flags.logLevel, "log-level", "info", "debug, info, warn or error")
+	flags.StringVar(&c.flags.logFile, "log-file", "", "append the log to this file instead of standard error, moving it to <file>.1 at 10Mi")
 	flags.DurationVar(&c.flags.reconnectTimeout, "reconnect-timeout", defaultReconnectTimeout, "how long calls wait for a dropped connection to come back before failing")
 	flags.StringVar(&c.flags.uncName, "unc-name", "", `on Windows, serve the Volume as \\flarefs\<name> (default: the volume ID); a second mount of a Volume on one machine needs its own`)
 	flags.DurationVar(&c.flags.fileInfoTimeout, "file-info-timeout", 0, "on Windows, how long WinFsp may cache file metadata (default 1s); for tests, which lengthen it to show that change notifications drop what's cached")
@@ -179,7 +185,16 @@ func (c *mountCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args 
 		return err
 	}
 	tracing.SetNames(cfg.names)
-	var handler slog.Handler = slog.NewTextHandler(c.env.stderr, &slog.HandlerOptions{Level: cfg.logLevel})
+	logOut := c.env.stderr
+	if cfg.logFile != "" {
+		f, err := logfile.Open(cfg.logFile, logfile.DefaultMaxSize)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = f.Close() }()
+		logOut = f
+	}
+	var handler slog.Handler = slog.NewTextHandler(logOut, &slog.HandlerOptions{Level: cfg.logLevel})
 	if cfg.trace != nil {
 		handler = tracing.LogHandler(handler)
 	}
@@ -444,6 +459,7 @@ func newMountConfig(args []string, flags mountFlags, env environment) (mountConf
 		cacheDir:         cacheDir,
 		cacheSize:        int64(cacheSize),
 		logLevel:         level,
+		logFile:          flags.logFile,
 		reconnectTimeout: flags.reconnectTimeout,
 		uncName:          unc,
 		fileInfoTimeout:  flags.fileInfoTimeout,
