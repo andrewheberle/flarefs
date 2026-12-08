@@ -354,6 +354,30 @@ describe("deleting unreferenced chunks", () => {
     });
   });
 
+  it("deletes again the chunks of a batch cut short before R2 answered", async () => {
+    const { volume, stub } = fresh();
+    await inVolume(stub, volume, async (v) => {
+      const chunk = await newChunk();
+      const later = await newChunk();
+      await v.put(chunk);
+      await v.put(later);
+      const t0 = nowNs();
+      await wholeRun(v, t0);
+      const due = t0 + GRACE_NS + MARGIN_NS + 1n;
+      startRun(v.sql, due);
+      mark(v, due);
+      // The Volume's key can't be read this time, as when the master key is unavailable.
+      const failing: SweepStore = { ...v.store(), cipher: () => Promise.reject(new Error("no master key")) };
+      await expect(sweepBatch(failing, v.storage, null, () => due)).rejects.toThrow("no master key");
+      expect(v.row(chunk)?.state).toBe(ChunkState.DELETING);
+      // The alarm tries again, and the batch reads the same chunks.
+      expect(await finishRun(v, due)).toMatchObject({ deleted: 2, failed: 0 });
+      expect(v.row(chunk)).toBeUndefined();
+      expect(v.row(later)).toBeUndefined();
+      expect(await v.inR2(chunk)).toBe(false);
+    });
+  });
+
   it("makes live again a condemned chunk an upload revives, and counts it in the next report", async () => {
     const { volume, stub } = fresh();
     await inVolume(stub, volume, async (v) => {
@@ -801,6 +825,51 @@ describe("trimming the changes log", () => {
         .toArray()
         .map((r) => r.at);
       expect(left).toEqual([at[2]?.toString(), at[3]?.toString()]);
+    });
+  });
+});
+
+describe("trimming a long changes log", () => {
+  it("reads only its own batch of rows when none is old enough", async () => {
+    const { volume, stub } = fresh();
+    await runInDurableObject(stub, async (instance, state) => {
+      const cipher = await chunkCipher(await instance.chunkKey());
+      const now = nowNs();
+      for (let i = 0; i < 200; i++) {
+        state.storage.sql.exec("INSERT INTO changes (ino, parent, kind, at_ns) VALUES (1, 0, 1, CAST(? AS INTEGER))", now.toString());
+      }
+      // The storage, counting the rows read by statements on `changes`.
+      const cursors: SqlStorageCursor<Record<string, SqlStorageValue>>[] = [];
+      const sql = new Proxy(state.storage.sql, {
+        get(target, key, receiver): unknown {
+          if (key !== "exec") {
+            return Reflect.get(target, key, receiver) as unknown;
+          }
+          return (query: string, ...bindings: unknown[]) => {
+            const cursor = target.exec(query, ...bindings);
+            if (query.includes("FROM changes")) {
+              cursors.push(cursor);
+            }
+            return cursor;
+          };
+        },
+      });
+      const storage = new Proxy(state.storage, {
+        get(target, key): unknown {
+          if (key === "sql") {
+            return sql;
+          }
+          const value: unknown = Reflect.get(target, key);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+      startRun(state.storage.sql, now);
+      state.storage.sql.exec("UPDATE gc SET phase = 3");
+      const store: SweepStore = { bucket: env.CHUNKS, cipher: () => Promise.resolve(cipher), volume };
+      const result = await sweepBatch(store, storage, null, () => now, { ...SWEEP_LIMITS, trimRows: 10 });
+      expect(result.report).toMatchObject({ trimmed: 0 });
+      // A few reads for each row of the batch, finding and removing it, and none of the other 190.
+      expect(cursors.reduce((n, c) => n + c.rowsRead, 0)).toBeLessThan(4 * 10);
     });
   });
 });

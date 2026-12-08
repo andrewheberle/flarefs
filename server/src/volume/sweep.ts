@@ -248,7 +248,7 @@ async function deleteBatch(store: SweepStore, storage: DurableObjectStorage, sta
   }
   const due = (state.started - GRACE_NS - MARGIN_NS).toString();
   const started = state.started.toString();
-  const { doomed, done } = storage.transactionSync(() => {
+  const { doomed, done, last } = storage.transactionSync(() => {
     const rows = sql
       .exec<{ hash: ArrayBuffer; len: number; state: number; unreferenced: number; due: number | null }>(
         `SELECT hash, len, state, unreferenced_since IS NOT NULL AS unreferenced,
@@ -289,8 +289,14 @@ async function deleteBatch(store: SweepStore, storage: DurableObjectStorage, sta
       }
     }
     const done = last === null || (rows.length < limits.deleteRows && last === rows.at(-1)?.hash);
-    sql.exec("UPDATE gc SET after = ?, condemned = condemned + ?, batches = batches + 1", last ?? state.after, condemned);
-    return { doomed, done };
+    // The cursor moves past chunks this batch is deleting only once their
+    // delete has an outcome, below: a batch cut short by a restart or a
+    // failure before then reads them again, and deletes them again.
+    if (doomed.length === 0) {
+      sql.exec("UPDATE gc SET after = ?", last ?? state.after);
+    }
+    sql.exec("UPDATE gc SET condemned = condemned + ?, batches = batches + 1", condemned);
+    return { doomed, done, last };
   });
 
   if (doomed.length > 0) {
@@ -319,7 +325,8 @@ async function deleteBatch(store: SweepStore, storage: DurableObjectStorage, sta
         bytes += gone * len;
       }
       sql.exec(
-        "UPDATE gc SET deleted = deleted + ?, deleted_bytes = deleted_bytes + ?, failed = failed + ?",
+        "UPDATE gc SET after = ?, deleted = deleted + ?, deleted_bytes = deleted_bytes + ?, failed = failed + ?",
+        last,
         deleted,
         bytes,
         doomed.length - gone.length,
@@ -812,15 +819,21 @@ async function listBatch(
   return finished ? null : listing;
 }
 
-/** Removes a batch of `changes` rows more than {@link CHANGES_KEPT_NS} older than the run's start, and finishes the run after the last. */
+/**
+ * Removes the `changes` rows more than {@link CHANGES_KEPT_NS} older than
+ * the run's start from the oldest batch of rows, and finishes the run once
+ * a batch finds a row new enough. Rows are written in the order of their
+ * times, so each batch reads only its own rows, rather than the rest of the
+ * log, which has no index on time. A row whose time went backwards is only
+ * kept until a later run.
+ */
 function trimBatch(sql: SqlStorage, state: State, now: bigint, limits: SweepLimits): RunReport | null {
   const trimmed = sql
     .exec(
-      `DELETE FROM changes WHERE seq IN (
-         SELECT seq FROM changes WHERE at_ns < CAST(? AS INTEGER) ORDER BY seq LIMIT ?
-       ) RETURNING seq`,
-      (state.started - CHANGES_KEPT_NS).toString(),
+      `DELETE FROM changes WHERE seq IN (SELECT seq FROM changes ORDER BY seq LIMIT ?)
+         AND at_ns < CAST(? AS INTEGER) RETURNING seq`,
       limits.trimRows,
+      (state.started - CHANGES_KEPT_NS).toString(),
     )
     .toArray().length;
   sql.exec("UPDATE gc SET trimmed = trimmed + ?, batches = batches + 1", trimmed);
