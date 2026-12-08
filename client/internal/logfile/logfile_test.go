@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -120,6 +121,40 @@ func TestFile(t *testing.T) {
 	}
 }
 
+// TestRotateFails checks that the log carries on in the same file while it
+// can't be moved to <path>.1, and rotates once it can.
+func TestRotateFails(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "home.log")
+	// A folder that isn't empty can't be replaced by a rename, on Linux or
+	// on Windows.
+	blocker := filepath.Join(path+".1", "in-the-way")
+	if err := os.MkdirAll(blocker, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	l, err := Open(path, 11)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	write(t, l, "aaaa\n")
+	write(t, l, "bbbb\n")
+	write(t, l, "cccc\n")
+	if got, want := read(t, path), "aaaa\nbbbb\ncccc\n"; got != want {
+		t.Fatalf("while blocked the log holds %q, want %q", got, want)
+	}
+
+	if err := os.RemoveAll(path + ".1"); err != nil {
+		t.Fatal(err)
+	}
+	write(t, l, "dd\n")
+	if got, want := read(t, path), "dd\n"; got != want {
+		t.Errorf("after the block the log holds %q, want %q", got, want)
+	}
+	if got, want := read(t, path+".1"), "aaaa\nbbbb\ncccc\n"; got != want {
+		t.Errorf("after the block the rotated log holds %q, want %q", got, want)
+	}
+}
+
 func TestOpenFails(t *testing.T) {
 	dir := t.TempDir()
 	tests := []struct {
@@ -151,5 +186,36 @@ func TestWriteAfterClose(t *testing.T) {
 	}
 	if _, err := l.Write([]byte("late\n")); !errors.Is(err, os.ErrClosed) {
 		t.Fatalf("Write after Close = %v, want %v", err, os.ErrClosed)
+	}
+	if err := l.Close(); err != nil {
+		t.Fatalf("a second Close = %v, want nil", err)
+	}
+}
+
+// TestRotateCantReopen checks that a write fails, and later ones too, if
+// the log file can't be opened again after it's moved.
+func TestRotateCantReopen(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows won't remove a folder holding an open file")
+	}
+	dir := filepath.Join(t.TempDir(), "logs")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	l, err := Open(filepath.Join(dir, "home.log"), 11)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	write(t, l, "aaaa\n")
+	write(t, l, "bbbb\n")
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Write([]byte("cccc\n")); err == nil || !strings.Contains(err.Error(), "opening the log file") {
+		t.Fatalf("Write after the folder went = %v, want an error opening the log file", err)
+	}
+	if _, err := l.Write([]byte("d\n")); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("the next Write = %v, want %v", err, os.ErrClosed)
 	}
 }
