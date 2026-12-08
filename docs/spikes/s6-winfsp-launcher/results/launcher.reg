@@ -1,0 +1,11 @@
+Windows Registry Editor Version 5.00
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\WinFsp\Services\flarefs]
+"Executable"="C:\\Users\\testuser\\bin\\flarefs.exe"
+"CommandLine"="mount --token-file C:\\Users\\testuser\\flarefs.token --log-file C:\\Users\\testuser\\AppData\\Local\\flarefs\\logs\\ah.log https://flarefs.example.com ah %2"
+"Security"="D:P(A;;RPWPLC;;;WD)"
+"JobControl"=dword:00000001
+"RunAs"="."
+"StdErr"="C:\\Users\\testuser\\AppData\\Local\\flarefs\\logs\\error.log"
+"Recovery"=dword:00000001
+

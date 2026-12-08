@@ -144,7 +144,7 @@ The design review's plan is in phases. Phases 0 and 1 (decisions and spikes) are
 - **Telemetry:**
   - pushing the client's metrics over OTLP with `--metrics`, alongside the Prometheus endpoint ([#232](https://github.com/andrewheberle/flarefs/issues/232)), and its logs with `--logs`, alongside stderr ([#233](https://github.com/andrewheberle/flarefs/issues/233));
   - **Volumes** giving their **Devices** telemetry settings ([#241](https://github.com/andrewheberle/flarefs/issues/241), ADR 0029), in order: settings in `HelloResult` ([#242](https://github.com/andrewheberle/flarefs/issues/242)), admin routes to set them ([#243](https://github.com/andrewheberle/flarefs/issues/243)), and the client applying them from the first `Hello` ([#244](https://github.com/andrewheberle/flarefs/issues/244)).
-- **Windows mounts from sign-in** ([#252](https://github.com/andrewheberle/flarefs/issues/252), ADRs 0031 and 0032): mapping a **Volume** with Windows' "Map network drive" through the WinFsp Launcher, and `flarefs login`, which stores a credential so that mounts never prompt. Spike S6 ([#253](https://github.com/andrewheberle/flarefs/issues/253)) checks the route on a real sign-in first.
+- **Windows mounts from sign-in** ([#252](https://github.com/andrewheberle/flarefs/issues/252), ADRs 0031 and 0032): mapping a **Volume** with Windows' "Map network drive" through the WinFsp Launcher, and `flarefs login`, which stores a credential so that mounts never prompt. Spike S6 ([#253](https://github.com/andrewheberle/flarefs/issues/253)) checked the route on a real sign-in.
 - **Releases:** an MSI that handles WinFsp ([#202](https://github.com/andrewheberle/flarefs/issues/202)), Authenticode signing ([#203](https://github.com/andrewheberle/flarefs/issues/203)), and deploying the Worker from CI on a release tag ([#204](https://github.com/andrewheberle/flarefs/issues/204)).
 - **Web access** ([#209](https://github.com/andrewheberle/flarefs/issues/209), ADRs 0025 and 0026): a file manager in the browser, signed in through Cloudflare Access, in three slices. Sign in, browse and download ([#210](https://github.com/andrewheberle/flarefs/issues/210)) is done; next come new folder, rename, move and delete ([#211](https://github.com/andrewheberle/flarefs/issues/211)), and uploads, which encryption and the GC fences no longer block ([#212](https://github.com/andrewheberle/flarefs/issues/212)).
 - **Multi-user (Phase 3):** Cloudflare Access sign-in, per-**Volume** permissions, a **Session** grace period with catch-up through `ChangesSince`, and handling lost **Handles**. Not yet broken into issues.
@@ -181,7 +181,7 @@ Each archive has an SBOM beside it, as `<archive>.sbom.json`. To report a vulner
 
 [docs/design-review.md](docs/design-review.md) has the full design: a review of the original design, the revised architecture, a feasibility and cost assessment, and the plan. The decisions made since are recorded in [docs/adr/](docs/adr/), and where an ADR and the review disagree, the ADR wins.
 
-Four spikes tested the riskiest parts of the design before and during the prototype, all in December 2026:
+Five spikes tested the riskiest parts of the design before and during the prototype, all in December 2026:
 
 | Spike | Question | Answer |
 |---|---|---|
@@ -189,6 +189,7 @@ Four spikes tested the riskiest parts of the design before and during the protot
 | **S2** ([#30](https://github.com/andrewheberle/flarefs/issues/30)) | Can one Durable Object hold a whole **Volume**? | Yes: at least 1,200 operations a second at 5M inodes. At about 300 bytes a file, a **Volume** holds roughly 20–30M files. |
 | **S3** ([#10](https://github.com/andrewheberle/flarefs/issues/10)) | Can a Windows client enforce Office's **Share modes** across machines? | Yes: no mismatches against NTFS in 12,288 pairs of opens, and Word, Excel and PowerPoint showed "locked for editing" on a second machine. |
 | **S4** ([#75](https://github.com/andrewheberle/flarefs/issues/75)) | Which chunk size makes saving quickest, through the deployed Worker? | A 256 KiB average: a Word save uploads in 0.3–1.1 s from an office uplink of about 1 MiB/s, against 1.7–3.3 s at 1 MiB. |
+| **S6** ([#253](https://github.com/andrewheberle/flarefs/issues/253)) | Does the WinFsp Launcher keep a **Volume** mounted from sign-in, as the signed-in user? | Yes: it mounted again after a sign-out and a reboot, stopped cleanly on a disconnect, sign-out and shutdown, restarted after a crash, and used the user's folders. Reading Credential Manager waits for `flarefs login`. |
 
 Their write-ups and raw results are in [docs/spikes/](docs/spikes/).
 
