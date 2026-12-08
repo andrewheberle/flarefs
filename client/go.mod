@@ -2,7 +2,7 @@ module github.com/andrewheberle/flarefs/client
 
 go 1.26.0
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 tool google.golang.org/protobuf/cmd/protoc-gen-go
 
