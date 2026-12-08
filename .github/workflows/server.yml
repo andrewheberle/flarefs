@@ -3,6 +3,9 @@ name: Server
 # Lints, type-checks, tests and builds server/, and checks proto/: buf lint,
 # no breaking changes against main, and server/src/gen matching the schema.
 # It runs on every pull request, so server-ok can be a required check.
+#
+# A pull request that changes only docs skips every job but server-ok, which
+# passes on the skips (changes.yml).
 on:
   pull_request:
   push:
@@ -12,8 +15,16 @@ on:
 permissions: {}
 
 jobs:
+  changes:
+    name: changes
+    uses: ./.github/workflows/changes.yml
+    permissions:
+      pull-requests: read
+
   server:
     name: Lint, test and build
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -68,11 +79,23 @@ jobs:
     name: server-ok
     if: always()
     needs:
+      - changes
       - server
     runs-on: ubuntu-latest
     permissions: {}
     steps:
-      - name: Every server job passed
+      - name: Every server job passed, or the pull request is docs-only
         env:
-          RESULT: ${{ needs.server.result }}
-        run: test "$RESULT" = success
+          CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Results: $RESULTS"
+          [ "$CHANGES" = success ] || exit 1
+          if [ "$CODE" = false ]; then
+            echo "Docs-only: the server checks were skipped."
+            exit 0
+          fi
+          for result in $RESULTS; do
+            [ "$result" = success ] || exit 1
+          done

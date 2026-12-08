@@ -5,6 +5,9 @@ name: Client
 # snapshot of the release. It runs on every pull
 # request, so client-ok can be a required check: ADR 0008 needs one before
 # the toolchain line in client/go.mod lands.
+#
+# A pull request that changes only docs skips every job but client-ok, which
+# passes on the skips (changes.yml).
 on:
   pull_request:
   push:
@@ -22,8 +25,16 @@ env:
   GORELEASER_VERSION: v2.20.5
 
 jobs:
+  changes:
+    name: changes
+    uses: ./.github/workflows/changes.yml
+    permissions:
+      pull-requests: read
+
   lint:
     name: lint (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -63,6 +74,8 @@ jobs:
 
   test:
     name: test (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -92,6 +105,8 @@ jobs:
 
   build:
     name: build
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -122,6 +137,8 @@ jobs:
   # the public transparency log for every run.
   goreleaser:
     name: goreleaser snapshot
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -146,6 +163,8 @@ jobs:
 
   generated:
     name: generated code
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -178,6 +197,8 @@ jobs:
 
   integration:
     name: integration
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # Mounts a Volume from wrangler dev through a fault-injecting proxy
     # (client/internal/integration). integration-windows runs the same
     # tests on Windows, with the share checks. Then it runs the scenario
@@ -228,6 +249,8 @@ jobs:
 
   integration-windows:
     name: integration (windows, ${{ matrix.tests }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # Mounts a Volume from wrangler dev with WinFsp (client/internal/
     # integration), in three parallel jobs: the tests the Linux job runs
     # (#118); the share checks, which compare Share modes, renames and
@@ -350,6 +373,7 @@ jobs:
     name: client-ok
     if: always()
     needs:
+      - changes
       - lint
       - test
       - build
@@ -360,11 +384,18 @@ jobs:
     runs-on: ubuntu-latest
     permissions: {}
     steps:
-      - name: Every client job passed
+      - name: Every client job passed, or the pull request is docs-only
         env:
+          CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
           echo "Results: $RESULTS"
+          [ "$CHANGES" = success ] || exit 1
+          if [ "$CODE" = false ]; then
+            echo "Docs-only: the client checks were skipped."
+            exit 0
+          fi
           for result in $RESULTS; do
             [ "$result" = success ] || exit 1
           done
