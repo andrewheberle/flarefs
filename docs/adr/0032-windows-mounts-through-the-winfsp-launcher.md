@@ -21,6 +21,8 @@ On Linux, a systemd user unit keeps a **Volume** mounted (`contrib/systemd/`). W
   3. whether the drive comes back after signing out and in, when the old sign-in's client may still be running in session 0. If not, the client stops itself when its user's logon session ends;
   4. whether a mount stops cleanly within the 5 s.
 
+  S6 found 2 and 3 as expected, the folders in 1, and a clean stop in 4 with no save running, in December 2026 (`docs/spikes/s6-winfsp-launcher/FINDINGS.md`). Reading Credential Manager is checked with `flarefs login` (#258).
+
 ## Considered options
 
 - **A Scheduled Task at sign-in,** running as the user. Microsoft's documentation conflicts on whether "restart on failure" covers a long-running process that exits, and a console program shows a window, unless it's built for Windows 11 24H2's `consoleAllocationPolicy`.

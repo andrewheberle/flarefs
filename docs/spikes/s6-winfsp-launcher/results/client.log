@@ -1,0 +1,37 @@
+time=2026-12-08T09:43:32.399+08:00 level=INFO msg="mount requested" server=https://flarefs.example.com volume=ah mountpoint=X: cache_dir=C:\Users\testuser\AppData\Local\flarefs cache_size=10737418240 reconnect_timeout=30s names=false
+time=2026-12-08T09:43:32.731+08:00 level=INFO msg="session started" session=d5ee607b-2d84-42ac-beec-e4684fa77252 volume_label="Personal Drive" holds_commits=true
+time=2026-12-08T09:43:32.763+08:00 level=INFO msg=mounted mountpoint=X: share=\\flarefs\ah version=(devel) file_info_timeout=1s
+time=2026-12-08T09:44:10.151+08:00 level=INFO msg=unmounted mountpoint=X:
+time=2026-12-08T09:50:56.416+08:00 level=INFO msg="mount requested" server=https://flarefs.example.com volume=ah mountpoint=X: cache_dir=C:\Users\testuser\AppData\Local\flarefs cache_size=10737418240 reconnect_timeout=30s names=false
+time=2026-12-08T09:50:56.854+08:00 level=INFO msg="session started" session=9ad799d8-68a1-4808-bcb5-7ec6b9c8a596 volume_label="Personal Drive" holds_commits=true
+time=2026-12-08T09:50:56.892+08:00 level=INFO msg=mounted mountpoint=X: share=\\flarefs\ah version=(devel) file_info_timeout=1s
+time=2026-12-08T09:51:07.986+08:00 level=INFO msg=unmounted mountpoint=X:
+time=2026-12-08T09:52:10.143+08:00 level=INFO msg="mount requested" server=https://flarefs.example.com volume=ah mountpoint=X: cache_dir=C:\Users\testuser\AppData\Local\flarefs cache_size=10737418240 reconnect_timeout=30s names=false
+time=2026-12-08T09:52:10.472+08:00 level=INFO msg="session started" session=536db468-cdae-46be-a879-85b02c9b3c46 volume_label="Personal Drive" holds_commits=true
+time=2026-12-08T09:52:10.501+08:00 level=INFO msg=mounted mountpoint=X: share=\\flarefs\ah version=(devel) file_info_timeout=1s
+time=2026-12-08T09:52:30.552+08:00 level=INFO msg=unmounted mountpoint=X:
+time=2026-12-08T09:54:28.266+08:00 level=INFO msg="mount requested" server=https://flarefs.example.com volume=ah mountpoint=X: cache_dir=C:\Users\testuser\AppData\Local\flarefs cache_size=10737418240 reconnect_timeout=30s names=false
+time=2026-12-08T09:54:29.316+08:00 level=INFO msg="session started" session=aeb3695d-9078-41c6-ba07-45c572e39faa volume_label="Personal Drive" holds_commits=true
+time=2026-12-08T09:54:29.507+08:00 level=INFO msg=mounted mountpoint=X: share=\\flarefs\ah version=(devel) file_info_timeout=1s
+time=2026-12-08T09:57:17.378+08:00 level=INFO msg="mount requested" server=https://flarefs.example.com volume=ah mountpoint=X: cache_dir=C:\Users\testuser\AppData\Local\flarefs cache_size=10737418240 reconnect_timeout=30s names=false
+time=2026-12-08T09:57:17.712+08:00 level=INFO msg="session started" session=3eb33c2e-d981-4f8d-8a61-4bcb6062189f volume_label="Personal Drive" holds_commits=true
+time=2026-12-08T09:57:17.755+08:00 level=INFO msg=mounted mountpoint=X: share=\\flarefs\ah version=(devel) file_info_timeout=1s
+time=2026-12-08T09:58:44.776+08:00 level=INFO msg="mount requested" server=https://flarefs.example.com volume=ah mountpoint=X: cache_dir=C:\Users\testuser\AppData\Local\flarefs cache_size=10737418240 reconnect_timeout=30s names=false
+time=2026-12-08T09:58:45.081+08:00 level=INFO msg="session started" session=83345529-44db-4e00-a086-1d77cc1464ad volume_label="Personal Drive" holds_commits=true
+time=2026-12-08T09:58:45.154+08:00 level=INFO msg=mounted mountpoint=X: share=\\flarefs\ah version=(devel) file_info_timeout=1s
+time=2026-12-08T10:09:41.793+08:00 level=INFO msg=unmounted mountpoint=X:
+time=2026-12-08T10:11:18.374+08:00 level=INFO msg="mount requested" server=https://flarefs.example.com volume=ah mountpoint=X: cache_dir=C:\Users\testuser\AppData\Local\flarefs cache_size=10737418240 reconnect_timeout=30s names=false
+time=2026-12-08T10:11:18.676+08:00 level=INFO msg="session started" session=c25e81d0-e4e7-4b45-a57d-c953cf9e63cd volume_label="Personal Drive" holds_commits=true
+time=2026-12-08T10:11:18.809+08:00 level=INFO msg=mounted mountpoint=X: share=\\flarefs\ah version=(devel) file_info_timeout=1s
+time=2026-12-08T10:11:32.477+08:00 level=INFO msg=unmounted mountpoint=X:
+time=2026-12-08T10:11:46.184+08:00 level=INFO msg="mount requested" server=https://flarefs.example.com volume=ah mountpoint=X: cache_dir=C:\Users\testuser\AppData\Local\flarefs cache_size=10737418240 reconnect_timeout=30s names=false
+time=2026-12-08T10:11:46.610+08:00 level=INFO msg="session started" session=f572a4dd-3e0d-4e03-96be-de2f5c00df94 volume_label="Personal Drive" holds_commits=true
+time=2026-12-08T10:11:46.644+08:00 level=INFO msg=mounted mountpoint=X: share=\\flarefs\ah version=(devel) file_info_timeout=1s
+time=2026-12-08T10:13:37.144+08:00 level=INFO msg=unmounted mountpoint=X:
+time=2026-12-08T10:13:47.892+08:00 level=INFO msg="mount requested" server=https://flarefs.example.com volume=ah mountpoint=X: cache_dir=C:\Users\testuser\AppData\Local\flarefs cache_size=10737418240 reconnect_timeout=30s names=false
+time=2026-12-08T10:13:48.485+08:00 level=INFO msg="session started" session=a8d07cce-2ccc-4f60-853f-f88a93640630 volume_label="Personal Drive" holds_commits=true
+time=2026-12-08T10:13:48.520+08:00 level=INFO msg=mounted mountpoint=X: share=\\flarefs\ah version=(devel) file_info_timeout=1s
+time=2026-12-08T10:15:36.379+08:00 level=INFO msg=unmounted mountpoint=X:
+time=2026-12-08T10:15:53.340+08:00 level=INFO msg="mount requested" server=https://flarefs.example.com volume=ah mountpoint=X: cache_dir=C:\Users\testuser\AppData\Local\flarefs cache_size=10737418240 reconnect_timeout=30s names=false
+time=2026-12-08T10:15:54.451+08:00 level=INFO msg="session started" session=4e261c22-dbe4-4545-b243-e2c4ee24c08e volume_label="Personal Drive" holds_commits=true
+time=2026-12-08T10:15:54.506+08:00 level=INFO msg=mounted mountpoint=X: share=\\flarefs\ah version=(devel) file_info_timeout=1s
