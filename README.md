@@ -11,7 +11,7 @@
 
 A multi-user, distributed file system built on Cloudflare's developer platform, aimed at knowledge workers who live in Microsoft Office. Several machines mount the same **Volume**, and a document open for editing on one machine shows as *locked for editing* on the others, as it would on a Windows file server.
 
-> **Status: an experimental prototype.** The server and the clients for Linux and Windows work, and 0.x releases are published as pre-releases. Clients share one bearer token, and a dropped connection releases its locks at once, so treat it as a single-user or trusted-group drive for now, and keep copies of anything that matters. This is a personal project.
+> **Status: a functional alpha.** The server and the clients for Linux and Windows work, and 0.x releases are published as pre-releases. Clients share one bearer token, and a dropped connection releases its locks at once, so treat it as a single-user or trusted-group drive for now, and keep copies of anything that matters. This is a personal project.
 
 ## Features
 
