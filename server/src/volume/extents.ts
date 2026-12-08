@@ -1,6 +1,7 @@
 /**
  * A file's extent list, stored in packed pages rather than a row per chunk
- * (ADR 0012). Only the current Generation's pages are kept.
+ * (ADR 0012). A file's current Generation's pages are kept, and those of
+ * the Generations in its history (ADR 0022, history.ts).
  */
 
 /** One piece of a file's content: a chunk, by its SHA-256, and its length. */
@@ -68,9 +69,4 @@ export function readExtents(sql: SqlStorage, ino: number, generation: number): E
     }
   }
   return extents;
-}
-
-/** Removes all of file `ino`'s pages, whatever their Generation. */
-export function dropExtents(sql: SqlStorage, ino: number): void {
-  sql.exec("DELETE FROM extent_pages WHERE ino = ?", ino);
 }

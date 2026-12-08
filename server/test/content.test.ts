@@ -114,6 +114,12 @@ function pageCount(sql: SqlStorage, ino: number): number {
   return sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM extent_pages WHERE ino = ?", ino).one().n;
 }
 
+function currentPages(sql: SqlStorage, ino: number, generation: number): number {
+  return sql
+    .exec<{ n: number }>("SELECT COUNT(*) AS n FROM extent_pages WHERE ino = ? AND generation = ?", ino, generation)
+    .one().n;
+}
+
 /** The extents as plain values, since storage hands back new arrays. */
 function plain(extents: readonly Extent[]): { hash: string; length: number }[] {
   return extents.map((e) => ({ hash: toHex(e.sha256), length: e.length }));
@@ -175,8 +181,8 @@ describe("commit", () => {
     expect(result.first.attributes & ARCHIVE).toBe(ARCHIVE);
     expect(result.second).toMatchObject({ size: 1000, generation: 2, writtenNs: 5n, changedNs: 6n, createdNs: 4n });
     expect(result.change).toEqual({ ino: result.second.id, kind: ChangeKind.CONTENT });
-    // The first Commit's page went with it.
-    expect(result.pages).toBe(1);
+    // The first Commit's page stays, for the file's history.
+    expect(result.pages).toBe(2);
   });
 
   it.each([
@@ -304,7 +310,7 @@ describe("truncating at Open", () => {
           LATER,
         );
         const content = getExtents(sql, file.entry.id);
-        const pages = pageCount(sql, file.entry.id);
+        const pages = currentPages(sql, file.entry.id, reopened.entry.generation);
         const stale = codeOf(() => commit(sql, commitOf({ ...file, entry: committed }, chunks(sql, 1, { salt: 2 })), LATER));
         const fresh = commit(sql, commitOf(reopened, chunks(sql, 1, { salt: 3 })), LATER);
         return { reopened: reopened.entry, content, pages, stale, fresh };
@@ -350,7 +356,7 @@ describe("removing a file", () => {
         posixRename(sql, { session: "a", folder: 1, name: "g", toFolder: 1, toName: "f" }, LATER);
       },
     },
-  ])("removes its extent pages after $name", async ({ remove }) => {
+  ])("keeps its extent pages after $name, for its history", async ({ remove }) => {
     const result = await inVolume((sql) => {
       const file = writable(sql, ["f"]);
       commit(sql, commitOf(file, chunks(sql, EXTENTS_PER_PAGE + 1)), NOW);
@@ -358,7 +364,7 @@ describe("removing a file", () => {
       remove(sql, file);
       return { before, after: pageCount(sql, file.entry.id) };
     });
-    expect(result).toEqual({ before: 2, after: 0 });
+    expect(result).toEqual({ before: 2, after: 2 });
   });
 });
 
