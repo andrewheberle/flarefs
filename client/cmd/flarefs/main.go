@@ -13,6 +13,7 @@ import (
 
 	"github.com/andrewheberle/flarefs/client/internal/data"
 	"github.com/andrewheberle/flarefs/client/internal/session"
+	"github.com/andrewheberle/flarefs/client/internal/userdir"
 	"github.com/andrewheberle/flarefs/client/internal/volume"
 	"github.com/andrewheberle/simplecommand"
 	"github.com/bep/simplecobra"
@@ -25,7 +26,7 @@ func main() {
 	env := environment{
 		getenv:       os.Getenv,
 		readFile:     os.ReadFile,
-		userCacheDir: os.UserCacheDir,
+		userCacheDir: userdir.CacheDir,
 		hostname:     os.Hostname,
 		newDialer:    webSocketDialer,
 		newFetcher:   httpFetcher,
