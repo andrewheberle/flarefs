@@ -7,5 +7,12 @@ save linux a open 1
 save linux a release 1
 save linux a upload 1
 save linux b changes 1
+save windows a commit 1
+save windows a open 2
+save windows a release 2
+save windows a upload 1
+save windows b changes 2
 reread linux b download 1
 reread linux b get_extents 1
+reread windows b download 1
+reread windows b get_extents 1

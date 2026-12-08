@@ -86,7 +86,7 @@ Without the `integration` tag, `go test ./...` stays off the network. CI runs th
 go test -tags integration,bench -count=1 -v -run TestScenarios ./internal/integration/
 ```
 
-Each scenario's counts are checked against the budget committed beside it. On Linux a difference either way fails, so a change that adds or removes server calls updates the budget in the same PR, and the diff shows it. On Windows differences are reported, until the counts are shown stable there. Times are reported, never checked.
+Each scenario's counts are checked against the budget committed beside it. On Linux and Windows a difference either way fails, so a change that adds or removes server calls updates the budget in the same PR, and the diff shows it. Times are reported, never checked.
 
 - `FLAREFS_BENCH_UPDATE=1` writes the budgets for the platform from the run, instead of checking them.
 - `FLAREFS_BENCH_REPEAT` changes how many times each scenario runs.

@@ -1,0 +1,10 @@
+# Server calls and chunk transfers in one run of each action, by platform
+# and Session, as the scenario suite counts them. Counters not listed are
+# zero. Update it with the suite, rather than by hand (scenarios/README.md).
+# action platform session counter count
+refused windows b open 1
+readonly windows b download 1
+readonly windows b get_extents 1
+readonly windows b open 1
+readonly windows b read_dir 1
+readonly windows b release 1

@@ -255,8 +255,8 @@ jobs:
     # integration), in three parallel jobs: the tests the Linux job runs
     # (#118); the share checks, which compare Share modes, renames and
     # deletes across two Sessions with NTFS (#114); and the scenario suite,
-    # which reports how its counts differ from the budgets without failing,
-    # until they're shown stable on Windows (#162).
+    # which fails if an action's server calls differ from its Windows
+    # budget, as on Linux.
     strategy:
       fail-fast: false
       matrix:
@@ -349,7 +349,7 @@ jobs:
             Write-Host "Couldn't change Defender's settings: $_"
           }
           Get-MpComputerStatus | Format-List AMServiceEnabled, RealTimeProtectionEnabled
-          # The counts are reported either way, so carry on.
+          # Carry on: if Defender's opens add calls, the budgets catch them.
           exit 0
       - name: Install the server
         working-directory: server

@@ -28,11 +28,6 @@ import (
 // FLAREFS_BENCH_UPDATE=1 writes each scenario's budget for this platform
 // from the run, instead of checking it.
 
-// gated says on which platforms a count that differs from the budget
-// fails. Windows reports differences until its counts are shown stable
-// across runs, as Defender and other background opens can add calls.
-var gated = map[string]bool{"linux": true}
-
 // gap is the wait before each action: longer than the 1 s FUSE lets the
 // kernel cache names and attributes for (gofuse.DefaultTimeout).
 const gap = 1100 * time.Millisecond
@@ -89,11 +84,7 @@ func TestScenarios(t *testing.T) {
 				return
 			}
 			for _, m := range budget.Check(runtime.GOOS, r) {
-				if gated[runtime.GOOS] {
-					t.Error(m)
-				} else {
-					t.Logf("not gated on %s: %s", runtime.GOOS, m)
-				}
+				t.Error(m)
 			}
 		})
 	}
