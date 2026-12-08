@@ -157,7 +157,7 @@ describe("chunk migration", () => {
       expect(await env.CHUNKS.head(chunkKey(name, hash))).not.toBeNull();
     }
     const bytes = chunks.reduce((n, c) => n + c.bytes.byteLength, 0);
-    expect(log).toHaveBeenCalledWith(expect.objectContaining({ message: "garbage collection mark", run: 1 }));
+    expect(log).toHaveBeenCalledWith(expect.objectContaining({ message: "garbage collection", run: 1 }));
     expect(log).toHaveBeenCalledWith({
       message: "chunk migration",
       volume: name,

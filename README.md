@@ -41,7 +41,7 @@ A multi-user, distributed file system built on Cloudflare's developer platform, 
 | Changes left by a crash recovered at the next mount | ✅ | As a **Recovered copy** |
 | Rides out network drops and retries saves | ✅ | |
 | Encryption at rest, in R2 and on each machine | ✅ | Keys per **Volume**, rotatable master key |
-| Space reclaimed from deleted files | 🚧 | [#182](https://github.com/andrewheberle/flarefs/issues/182); unused chunks are only counted today |
+| Space reclaimed from deleted files | 🚧 | Chunks are deleted at least 31 days after their last reference, but history keeps every earlier **Generation** until [#183](https://github.com/andrewheberle/flarefs/issues/183) expires them |
 | Earlier versions of files, listed and restored | 🚧 | [#181](https://github.com/andrewheberle/flarefs/issues/181), [#183](https://github.com/andrewheberle/flarefs/issues/183) |
 | Backups outside Cloudflare, and rollback | 🚧 | [#177](https://github.com/andrewheberle/flarefs/issues/177) |
 | **Access** | | |
@@ -100,7 +100,7 @@ The terms in bold are defined in [GLOSSARY.md](GLOSSARY.md).
   - Chunks are sealed in R2 with a key per **Volume**, wrapped by a master key in the Secrets Store, which can be rotated without re-encrypting anything. Chunks stored before then are sealed by a migration pass.
   - A **Device**'s chunk cache and **Working copies** are sealed with a cache key the **Volume** gives it at each `Hello`, held only in memory.
   - Logs, like traces and metrics, name files only by their extension unless `--trace-names` is given.
-- **Garbage collection's mark, reporting only:** once a day, each **Volume** finds which chunks nothing references and logs how many there are and how much they hold, without deleting any. Uploads and **Commits** are already fenced against the deletions to come.
+- **Garbage collection:** once a day, each **Volume** finds which chunks nothing references, condemns them, and deletes them from R2 once they've been condemned for 31 days. Once a week it lists R2, deletes objects an abandoned upload left without a row, and reports chunks whose object is missing or the wrong size. Uploads and **Commits** are fenced against each step.
 - **Web access, read-only:** a file manager in the browser on a hostname of its own, signed in through Cloudflare Access, with each **Volume** on the web only for the emails it lists. It browses folders, which update as other machines change them, sorts them, and downloads files.
 - **Observability:** OpenTelemetry traces (`--trace`, `--trace-file`) and Prometheus metrics (`--metrics-addr`), which name files only by their extension unless `--trace-names` is given.
 - **Testing:**
@@ -114,7 +114,7 @@ The terms in bold are defined in [GLOSSARY.md](GLOSSARY.md).
 
 - **Authentication** is one shared bearer token for every client, and every client can reach every **Volume** the Worker lists. Cloudflare Access and per-**Volume** permissions are Phase 3.
 - **A dropped connection releases its Session's Handles** at once, so another machine can open a document mid-edit. The client registers them again when it reconnects, and a save that can't becomes a **Conflicted copy**. A grace period that keeps them through a blip is Phase 3.
-- **Nothing is deleted from R2 yet,** and earlier versions of files can't be listed or restored ([#178](https://github.com/andrewheberle/flarefs/issues/178)). Garbage collection reports unreferenced chunks but doesn't delete them.
+- **Earlier versions of files are kept, but can't be listed or restored, and never expire,** so the chunks they reference are never deleted ([#183](https://github.com/andrewheberle/flarefs/issues/183)).
 - **Not supported, by design** (ADR 0009 and design review §5.5):
   - the same file open for writing on two machines at once with byte-range locks, which fails safe as a **Conflicted copy**;
   - hard links, symlinks and reparse points;
@@ -130,7 +130,7 @@ The terms in bold are defined in [GLOSSARY.md](GLOSSARY.md).
 
 This is a model of what FlareFS costs to run on Cloudflare's Workers Paid plan, for one office with 1 TiB of files. It lists every meter FlareFS uses, including those inside the included amounts. Included amounts are per account and shared with anything else on it, and a change can use one up quickly: an early design of garbage collection's mark would have added about 150M rows written a month, three times the included 50M. A change that moves one of these meters updates this table in the same PR (see `AGENTS.md`).
 
-Nothing is deleted from R2 yet, so storage grows with everything written. The table gives two columns: **today**, after a year of use, and **once ADR 0022 is complete**, when chunks are deleted 30 days after their last reference and history is kept on its schedule.
+Chunks are deleted at least 31 days after their last reference, but history keeps every earlier **Generation** until #183 expires them, so storage still grows with everything written. The table gives two columns: **today**, after a year of use, and **once ADR 0022 is complete**, when history is kept on its schedule too.
 
 **Assumptions:**
 
@@ -143,7 +143,9 @@ Nothing is deleted from R2 yet, so storage grows with everything written. The ta
 - Once ADR 0022 is complete, R2 holds the live 1,100 GB, about 100 GB of replaced content within its 30 days, and about 20% more for history ([#181](https://github.com/andrewheberle/flarefs/issues/181)), which is 1,420 GB.
 - The **Volume**'s object is awake around the clock, the worst case. It hibernates when its WebSockets are idle.
 - About 55k saves a month, 100 a day for each of 25 people over 22 working days, each replacing a **Generation** that history captures, and as many renames and deletes again of files outside saves.
-- Garbage collection runs daily. Each run reads every extent page once per slice of about 0.75M referenced chunks, which is 7 slices for 5M chunks.
+- Garbage collection runs daily. Each run reads every extent page once per slice of about 0.75M referenced chunks, which is 7 slices for 5M chunks, then every chunk row twice: once to mark and once to condemn and delete.
+- Once a week, a run lists the chunk prefix in R2, 1,000 objects a call. It names every chunk row once per slice of 1.5M names, which is 7 slices for today's 9.6M rows and 5 for 6.4M.
+- About 0.5M rows of the `changes` log a month, each removed 30 days later: about 5 for each of the 55k saves, and more for other changes.
 - Workers CPU at about 2 ms per chunk request, and about 0.3 ms more to open each sealed chunk a download serves (ADR 0023), for 1.9M downloads from R2 and as many again from the edge cache. These are guesses, not measured.
 - Chunks stored before ADR 0023 are sealed by a migration pass after each garbage collection run, 100,000 chunks a run ([#190](https://github.com/andrewheberle/flarefs/issues/190)). The table leaves this one-off cost out. For an office whose 2,300 GB were all stored in plaintext, about 5M chunks, it takes about 50 days. While it runs, each month adds:
   - about 3M PUTs, so Class A comes to about 3.4M, about $11 beyond the included 1M, or about $20 over the whole migration;
@@ -161,13 +163,13 @@ Prices are Cloudflare's published rates in USD, as of December 2026: [Workers](h
 | Worker requests | Chunk uploads (0.38M) and downloads from R2 (1.9M), WebSocket upgrades, web API calls. Downloads the edge cache serves are requests too, and aren't counted here. | 10M, then $0.30/M | 2.3M (23%), $0 | 2.3M (23%), $0 |
 | Worker CPU time | Mostly hashing uploaded chunks, and opening every chunk downloaded, edge cache hits included | 30M ms, then $0.02/M ms | ~5.7M ms (19%), $0 | ~5.7M ms (19%), $0 |
 | Static assets | The web app's files | Unlimited | $0 | $0 |
-| DO requests | Incoming WebSocket messages at 20:1 (8M is 0.4M), a chunk upload's call to the object (0.38M), garbage collection's alarms (~50k), the Worker asking for a **Volume**'s key once an isolate (a few thousand) | 1M, then $0.15/M | 0.83M (83%), $0 | 0.83M (83%), $0 |
+| DO requests | Incoming WebSocket messages at 20:1 (8M is 0.4M), a chunk upload's call to the object (0.38M), garbage collection's alarms (~90k today, ~70k after), the Worker asking for a **Volume**'s key once an isolate (a few thousand) | 1M, then $0.15/M | 0.87M (87%), $0 | 0.85M (85%), $0 |
 | DO duration | The object awake, billed at 128 MB | 400k GB-s, then $12.50/M GB-s | 329k GB-s (82%), $0 | 329k GB-s (82%), $0 |
-| DO rows read | Metadata calls (60M), garbage collection's reads of extent pages (14M a run) and chunks (9.6M today, 6.4M after), uploads (0.8M) | 25B, then $0.001/M | 0.77B (3%), $0 | 0.67B (3%), $0 |
-| DO rows written | Metadata calls (6.4M), chunk rows (0.38M), garbage collection's changed chunks and alarms (0.43M), history (about 1M: a row for each captured **Generation**, and a row written and later removed for each name a file leaves, which a file taking it within 15 seconds inherits the history of), and once complete, condemning and deleting chunks (1.1M). The **Volume**'s key is one row, written once, and each **Device**'s cache key one row, written at its first `Hello` (ADR 0024). | 50M, then $1.00/M | 8.2M (16%), $0 | 9.4M (19%), $0 |
+| DO rows read | Metadata calls (60M), garbage collection's reads of extent pages (14M a run), of chunks to mark them and again to delete them (9.6M each a run today, 6.4M after), and of chunks to name them for the weekly listing (67M a listing today, 32M after), uploads (0.8M) | 25B, then $0.001/M | 1.35B (5%), $0 | 1.0B (4%), $0 |
+| DO rows written | Metadata calls (6.4M), chunk rows (0.38M), garbage collection's changed chunks and alarms (0.43M), history (about 1M: a row for each captured **Generation**, and a row written and later removed for each name a file leaves, which a file taking it within 15 seconds inherits the history of), the `changes` log's rows removed after 30 days (0.5M), and once complete, condemning and deleting chunks (1.1M). The **Volume**'s key is one row, written once, and each **Device**'s cache key one row, written at its first `Hello` (ADR 0024). | 50M, then $1.00/M | 8.7M (17%), $0 | 9.9M (20%), $0 |
 | DO stored data | The namespace, extent pages and chunk rows, and history's rows and the extent pages of its **Generations**, about 20 MB more a month until history expires (#183) | 5 GB-month, then $0.20/GB-month | ~1.3 GB (26%), $0 | ~1.1 GB (22%), $0 |
 | R2 storage | Chunks, each 29 bytes longer sealed (0.15 GB for 5M) | 10 GB-month, then $0.015/GB-month | 2,300 GB, $34.35 | 1,420 GB, $21.15 |
-| R2 Class A | Chunk uploads (PutObject), and once complete, listing the chunk prefix for objects without a row | 1M, then $4.50/M | 0.38M (38%), $0 | 0.39M (39%), $0 |
+| R2 Class A | Chunk uploads (PutObject), and the weekly listing of the chunk prefix (about 40k today, 28k after) | 1M, then $4.50/M | 0.42M (42%), $0 | 0.41M (41%), $0 |
 | R2 Class B | Chunk downloads not served from the edge cache (GetObject), and an upload of a chunk R2 already has (HeadObject). Until migration seals it (#190), a download of a plaintext chunk also looks for its sealed name. | 10M, then $0.36/M | up to 3.8M (38%), $0 | 1.9M (19%), $0 |
 | R2 egress and deletes | Downloads, and deleting chunks | Free | $0 | $0 |
 | Cloudflare Access | Signing in to the web app | Free up to 50 users | $0 | $0 |
@@ -179,9 +181,7 @@ The meters closest to their included amounts are DO requests and DO duration. A 
 
 The design review's plan is in phases. Phases 0 and 1 (decisions and spikes) are done, and so are the three milestones of Phase 2, the single-user prototype. Encryption at rest ([#187](https://github.com/andrewheberle/flarefs/issues/187), ADRs 0023 and 0024) shipped in v0.2.0. What comes next is below. The issues marked ready are specified and can be built in order; the rest are still being decided.
 
-- **Garbage collection and version history** ([#178](https://github.com/andrewheberle/flarefs/issues/178), Phase 4, ADR 0022). Fencing uploads and **Commits** against collection ([#179](https://github.com/andrewheberle/flarefs/issues/179)), marking unreferenced chunks ([#180](https://github.com/andrewheberle/flarefs/issues/180)) and capturing **Generation** history ([#181](https://github.com/andrewheberle/flarefs/issues/181)) are done. Next, in order:
-  1. delete chunks 30 days after their last reference ([#182](https://github.com/andrewheberle/flarefs/issues/182));
-  2. expire, list and restore earlier **Generations** ([#183](https://github.com/andrewheberle/flarefs/issues/183)).
+- **Garbage collection and version history** ([#178](https://github.com/andrewheberle/flarefs/issues/178), Phase 4, ADR 0022). Fencing uploads and **Commits** against collection ([#179](https://github.com/andrewheberle/flarefs/issues/179)), marking unreferenced chunks ([#180](https://github.com/andrewheberle/flarefs/issues/180)), capturing **Generation** history ([#181](https://github.com/andrewheberle/flarefs/issues/181)) and deleting chunks at least 31 days after their last reference ([#182](https://github.com/andrewheberle/flarefs/issues/182)) are done. Next, expiring, listing and restoring earlier **Generations** ([#183](https://github.com/andrewheberle/flarefs/issues/183)).
 - **Rollback and Backups** ([#177](https://github.com/andrewheberle/flarefs/issues/177), ADRs 0027 and 0028), in order:
   1. a **Volume**'s **Incarnation** in Hello, and clients reacting when it changes ([#220](https://github.com/andrewheberle/flarefs/issues/220));
   2. the operator's **Rollback** through point-in-time recovery ([#221](https://github.com/andrewheberle/flarefs/issues/221));
@@ -190,8 +190,7 @@ The design review's plan is in phases. Phases 0 and 1 (decisions and spikes) are
   5. restoring a **Backup** into a new **Volume** ([#225](https://github.com/andrewheberle/flarefs/issues/225)), and pruning its destination ([#226](https://github.com/andrewheberle/flarefs/issues/226)).
 - **Protecting chunks** (ADR 0030): detection, and repair from copies held elsewhere, rather than parity:
   - a read of a damaged chunk failing at once rather than retrying ([#248](https://github.com/andrewheberle/flarefs/issues/248));
-  - garbage collection's listing reporting missing objects and objects of the wrong size, with deletion ([#182](https://github.com/andrewheberle/flarefs/issues/182));
-  - lost chunks healed from clients that still hold them ([#249](https://github.com/andrewheberle/flarefs/issues/249)), once the listing above is built;
+  - lost chunks healed from clients that still hold them ([#249](https://github.com/andrewheberle/flarefs/issues/249)), from what garbage collection's weekly listing finds missing or the wrong size;
   - lost chunks repaired from a **Backup** into the same **Volume**, with Backups ([#177](https://github.com/andrewheberle/flarefs/issues/177)).
 - **Telemetry:**
   - pushing the client's metrics over OTLP with `--metrics`, alongside the Prometheus endpoint ([#232](https://github.com/andrewheberle/flarefs/issues/232)), and its logs with `--logs`, alongside stderr ([#233](https://github.com/andrewheberle/flarefs/issues/233));

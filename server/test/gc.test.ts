@@ -435,7 +435,7 @@ describe("garbage collection in a Volume's object", () => {
     expect(await alarm(stub)).toBeNull();
     expect(await running(stub)).toBe(false);
     expect(log).toHaveBeenCalledWith(
-      expect.objectContaining({ message: "garbage collection mark", referenced: 5, unreferenced: 3, batches: alarms }),
+      expect.objectContaining({ message: "garbage collection", referenced: 5, unreferenced: 3, batches: alarms }),
     );
     // The next call is within a day of the run.
     await stub.download(1);
@@ -483,9 +483,10 @@ describe("garbage collection in a Volume's object", () => {
       // Each runs a batch.
     }
     expect(await running(stub)).toBe(false);
-    // The set the failed batch had begun is set aside: the slice reads its page again, seals and sweeps.
+    // The set the failed batch had begun is set aside: the slice reads its page again, seals and sweeps,
+    // and then the run deletes, names the chunks and lists R2, and trims.
     expect(log).toHaveBeenCalledWith(
-      expect.objectContaining({ message: "garbage collection mark", referenced: 3, unreferenced: 2, batches: 3 }),
+      expect.objectContaining({ message: "garbage collection", referenced: 3, unreferenced: 2, batches: 7 }),
     );
   });
 
@@ -519,7 +520,7 @@ describe("garbage collection in a Volume's object", () => {
     }
     expect(await running(stub)).toBe(false);
     expect(log).toHaveBeenCalledWith(
-      expect.objectContaining({ message: "garbage collection mark", unreferenced: 2, written: 2 }),
+      expect.objectContaining({ message: "garbage collection", unreferenced: 2, written: 2 }),
     );
   });
 
@@ -546,7 +547,7 @@ describe("garbage collection in a Volume's object", () => {
     }
     expect(await running(stub)).toBe(false);
     expect(log).toHaveBeenCalledWith(
-      expect.objectContaining({ message: "garbage collection mark", referenced: 4, unreferenced: 6 }),
+      expect.objectContaining({ message: "garbage collection", referenced: 4, unreferenced: 6 }),
     );
   });
 });
@@ -645,9 +646,10 @@ describe("Commits to a Volume's object during a run", () => {
     const committed = await commitTo(client, held, true);
     await upload(held);
     expect((await committed.reply).result.case).toBe("commit");
-    // Sweeps every chunk in one batch, and finishes the run.
-    expect(await runDurableObjectAlarm(dev())).toBe(true);
-    expect(await runDurableObjectAlarm(dev())).toBe(false);
+    // Sweeps every chunk in one batch, then finishes the run.
+    while (await runDurableObjectAlarm(dev())) {
+      // Each runs a batch.
+    }
     client.close();
 
     const after = await runInDurableObject(dev(), (_, state) => ({
