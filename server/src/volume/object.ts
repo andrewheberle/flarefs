@@ -29,7 +29,7 @@ import {
   type Download,
 } from "./content";
 import { deviceKey, isDeviceId } from "./devices";
-import { LIMITS, nextRunAt, runBatch, startRun, type Batch, type Limits, type Mark } from "./gc";
+import { LIMITS, marking, nextRunAt, runBatch, startRun, type Limits, type Mark } from "./gc";
 import {
   PREVIOUS_MASTER_KEY_BINDING,
   readMasterKey,
@@ -43,6 +43,7 @@ import { MIGRATIONS, migrate } from "./schema";
 import { closeSession, closeSessionsExcept, isValidMachine, openSession } from "./sessions";
 import { Refusal } from "./refusal";
 import { DELETE, READ, WRITE } from "./share";
+import { SWEEP_LIMITS, listingFor, sweepBatch, type Listing, type RunReport, type SweepLimits } from "./sweep";
 import {
   lookup,
   namedEntry,
@@ -160,6 +161,9 @@ export class VolumeObject extends DurableObject<Env> {
   /** How much a garbage collection batch may do: {@link LIMITS}. Tests lower them. */
   gcLimits: Limits = LIMITS;
 
+  /** How much a batch after a run's mark may do: {@link SWEEP_LIMITS}. Tests lower them. */
+  sweepLimits: SweepLimits = SWEEP_LIMITS;
+
   /** How much a migration pass may do: {@link MIGRATION_LIMITS}. Tests lower them. */
   migrationLimits: MigrationLimits = MIGRATION_LIMITS;
 
@@ -169,6 +173,14 @@ export class VolumeObject extends DurableObject<Env> {
    * restart or a failed batch, when the run starts its slice again.
    */
   private gcMark: Mark | null = null;
+
+  /**
+   * The names the garbage collection run's listing expects in R2 for its
+   * current slice, which only memory holds (sweep.ts). Uploads add the names
+   * they record. `null` when the run isn't listing, and after a restart or
+   * a failed batch, when the listing starts its slice again.
+   */
+  private gcListing: Listing | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -253,6 +265,9 @@ export class VolumeObject extends DurableObject<Env> {
       hash,
       body,
       nowNs,
+      (name) => {
+        this.gcListing?.note(name);
+      },
     );
     if (stored !== "deleting") {
       this.recorded(hash);
@@ -334,8 +349,9 @@ export class VolumeObject extends DurableObject<Env> {
 
   /**
    * Runs the next batch of the garbage collection run in progress (ADR
-   * 0022), then schedules the batch after it, or logs what the run found
-   * once it's finished. A finished run is followed by a pass migrating
+   * 0022), its mark's (gc.ts) or a later phase's (sweep.ts), then schedules
+   * the batch after it, or logs what the run found and did once it's
+   * finished. A finished run is followed by a pass migrating
    * chunks stored in plaintext, if the Volume has any (migrate.ts), and
    * the last batch leaves no alarm pending. It catches its own errors
    * and tries a failed batch of the run again a minute later, rather than
@@ -343,7 +359,7 @@ export class VolumeObject extends DurableObject<Env> {
    */
   override async alarm(): Promise<void> {
     const { sql } = this.ctx.storage;
-    let batch: Batch;
+    let report: RunReport | undefined;
     try {
       if (nextRunAt(sql) !== null) {
         if (passInProgress(sql)) {
@@ -351,21 +367,24 @@ export class VolumeObject extends DurableObject<Env> {
         }
         return; // Otherwise no run in progress: an alarm left over from before.
       }
-      const result = this.ctx.storage.transactionSync(() => runBatch(sql, this.gcMark, nowNs(), this.gcLimits));
-      batch = result.batch;
-      this.gcMark = result.mark;
+      if (marking(sql)) {
+        this.gcMark = this.ctx.storage.transactionSync(() => runBatch(sql, this.gcMark, nowNs(), this.gcLimits)).mark;
+      } else {
+        report = await this.sweepBatch();
+      }
     } catch (err) {
       this.gcMark = null;
+      this.gcListing = null;
       console.error({ message: "garbage collection batch", error: err instanceof Error ? err.message : String(err) });
       await this.ctx.storage.setAlarm(Date.now() + GC_RETRY_MS);
       return;
     }
-    if (batch.report === undefined) {
+    if (report === undefined) {
       await this.ctx.storage.setAlarm(Date.now() + GC_BATCH_GAP_MS);
       return;
     }
-    console.log({ message: "garbage collection mark", volume: this.ctx.id.name ?? this.ctx.id.toString(), ...batch.report });
-    const { run } = batch.report;
+    console.log({ message: "garbage collection", volume: this.ctx.id.name ?? this.ctx.id.toString(), ...report });
+    const { run } = report;
     const migrating = this.ctx.storage.transactionSync(() => {
       if (!needsPass(sql)) {
         return false;
@@ -376,6 +395,28 @@ export class VolumeObject extends DurableObject<Env> {
     if (migrating) {
       await this.ctx.storage.setAlarm(Date.now() + GC_BATCH_GAP_MS);
     }
+  }
+
+  /**
+   * Runs the next batch of the run in progress after its mark, holding its
+   * {@link Listing} while it does, and returns the run's report if the batch
+   * finished it.
+   */
+  private async sweepBatch(): Promise<RunReport | undefined> {
+    const volume = this.ctx.id.name;
+    if (volume === undefined) {
+      throw new Error("the object wasn't given its Volume's ID as its name");
+    }
+    this.gcListing = listingFor(this.ctx.storage.sql, this.gcListing);
+    const { report, listing } = await sweepBatch(
+      { bucket: this.env.CHUNKS, cipher: async () => (await this.volumeKeys()).cipher, volume },
+      this.ctx.storage,
+      this.gcListing,
+      nowNs,
+      this.sweepLimits,
+    );
+    this.gcListing = listing;
+    return report;
   }
 
   /**

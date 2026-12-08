@@ -72,8 +72,9 @@ export function sealedChunkKey(volume: string, name: string): string {
  * recorded keeps its row, and with it when it was first seen and how it's
  * stored.
  * A condemned chunk is made live again, with `unreferenced_since` cleared,
- * since R2 still has it (ADR 0022). A chunk that's deleting is left alone:
- * its object may already have gone.
+ * since R2 still has it (ADR 0022), and counted for the next garbage
+ * collection run's report. A chunk that's deleting is left alone: its
+ * object may already have gone.
  *
  * @returns `false` if the chunk is deleting, so nothing was recorded.
  * @throws Error if `hash` isn't a chunk's name or `length` is out of range:
@@ -87,8 +88,13 @@ export function recordChunk(sql: SqlStorage, hash: string, length: number, now: 
     throw new Error(`chunk length out of range: ${String(length)}`);
   }
   const key = hexToBytes(hash).buffer;
-  if (chunkState(sql, key) === ChunkState.DELETING) {
+  const state = chunkState(sql, key);
+  if (state === ChunkState.DELETING) {
     return false;
+  }
+  if (state === ChunkState.CONDEMNED) {
+    // The next run's report counts it.
+    sql.exec("UPDATE gc SET revived = revived + 1");
   }
   sql.exec(
     `INSERT INTO chunks (hash, len, first_seen, encrypted) VALUES (?, ?, CAST(? AS INTEGER), ?)
@@ -101,6 +107,20 @@ export function recordChunk(sql: SqlStorage, hash: string, length: number, now: 
     ChunkState.CONDEMNED,
   );
   return true;
+}
+
+/**
+ * Reports whether garbage collection is deleting an object named `name`
+ * that had no chunk's row (ADR 0022), so no chunk may be recorded under it
+ * until it's gone.
+ */
+export function isSweeping(sql: SqlStorage, name: string): boolean {
+  return sql.exec("SELECT 1 FROM sweeping WHERE name = ?", name).toArray().length > 0;
+}
+
+/** How many batches of garbage collection have fenced objects without a row, ever. */
+function fencesWritten(sql: SqlStorage): number {
+  return sql.exec<{ fences: number }>("SELECT fences FROM gc").one().fences;
 }
 
 /** The state of the chunk whose SHA-256 is `key`, or `null` if it has no row. */
@@ -163,7 +183,14 @@ export function chunkLength(sql: SqlStorage, sha256: Uint8Array): number | null 
  * again, as if R2 had answered that it exists. The row is checked again once
  * the awaits on R2 return, as garbage collection may have moved it on
  * meanwhile: a condemned chunk is made live, and a deleting one gets no row,
- * so the client retries (ADR 0022).
+ * so the client retries (ADR 0022). So does a chunk whose row went
+ * altogether while the awaits were out, as only deletion removes a row, and
+ * one whose keyed name garbage collection is sweeping, as an object without
+ * a row (sweep.ts). A chunk that had no row, whose object the put found
+ * already there, is also told to retry if a sweep fenced any name while the
+ * awaits were out, as that may have been its object, now gone. `recorded`,
+ * if given, hears the keyed name of each chunk this records, before
+ * anything else can run.
  *
  * @returns what this call did: see {@link Stored}.
  * @throws Error if `hash` isn't a chunk's name or `body` is empty or over
@@ -178,6 +205,7 @@ export async function storeChunk(
   hash: string,
   body: ArrayBuffer,
   now: () => bigint,
+  recorded?: (name: string) => void,
 ): Promise<Stored> {
   if (!isChunkHash(hash)) {
     throw new Error(`not a chunk hash: ${JSON.stringify(hash)}`);
@@ -185,7 +213,8 @@ export async function storeChunk(
   if (body.byteLength < 1 || body.byteLength > MAX_UPLOAD_LENGTH) {
     throw new Error(`upload length out of range: ${String(body.byteLength)}`);
   }
-  const row = chunkRow(sql, hexToBytes(hash).buffer);
+  const key = hexToBytes(hash).buffer;
+  const row = chunkRow(sql, key);
   if (row?.state === ChunkState.DELETING) {
     return "deleting";
   }
@@ -193,10 +222,23 @@ export async function storeChunk(
     return recordChunk(sql, hash, row.len, now(), false) ? "existed" : "deleting";
   }
 
-  const created = await putSealed(bucket, await cipher(), volume, hash, body);
+  const fences = fencesWritten(sql);
+  const sealer = await cipher();
+  const name = await sealer.name(hash);
+  const created = await putSealed(bucket, sealer, volume, hash, body);
+  // Garbage collection may have deleted the object since the put found or
+  // made it: its row went, or the object had none and was swept.
+  if (
+    (row !== null && chunkState(sql, key) === null) ||
+    isSweeping(sql, name) ||
+    (row === null && !created && fencesWritten(sql) !== fences)
+  ) {
+    return "deleting";
+  }
   if (!recordChunk(sql, hash, body.byteLength, now(), true)) {
     return "deleting";
   }
+  recorded?.(name);
   return created ? "created" : "existed";
 }
 

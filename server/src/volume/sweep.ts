@@ -1,0 +1,850 @@
+import { SEAL_OVERHEAD, toHex, type ChunkCipher } from "./cipher";
+import { ChunkState, chunkKey, sealedChunkKey } from "./chunks";
+import { GRACE_NS, MARGIN_NS, Phase, type Report } from "./gc";
+
+/**
+ * Garbage collection's phases after the mark (ADR 0022): condemning and
+ * deleting chunks, listing R2, and trimming the `changes` log. Each runs one
+ * bounded batch per alarm, as the mark does, and the `gc` row keeps where it
+ * got to.
+ *
+ * - **Deleting.** A pass over the chunks in hash order condemns each live
+ *   chunk the mark found unreferenced, and moves each chunk condemned before
+ *   the pass, and unreferenced for longer than {@link GRACE_NS} plus
+ *   {@link MARGIN_NS}, to deleting. Only then does it delete their objects,
+ *   and it removes their rows once R2 has. A chunk is condemned for at least
+ *   a run before it's deleted. A delete that fails leaves its rows deleting,
+ *   and the next run's pass tries again.
+ * - **Listing.** At most once every {@link LIST_INTERVAL_NS}, a run lists the
+ *   Volume's chunk prefix in R2, and matches each object against the chunk
+ *   rows. Objects are listed in the order of their names, which are keyed
+ *   (ADR 0023), so the run computes every row's name and holds them in
+ *   memory, in a {@link Listing}, for one slice of the name space at a time.
+ *   It reports rows whose object is missing, and objects whose size doesn't
+ *   match their row (ADR 0030), and deletes objects without a row more than
+ *   {@link ORPHAN_AGE_NS} old, past the bucket lock.
+ * - **Trimming.** Rows of `changes` more than {@link CHANGES_KEPT_NS} old go.
+ *
+ * An object without a row has no hash to give a row to, only its keyed
+ * name, so it's fenced by name instead: a `sweeping` row, written before
+ * its delete and removed after. An upload checks it before recording a
+ * chunk under that name (chunks.ts's storeChunk), and tells the
+ * {@link Listing} of each name it records, so the sweep never fences a name
+ * an upload has just recorded.
+ */
+
+const NS_PER_MS = 1_000_000n;
+const NS_PER_DAY = 24n * 60n * 60n * 1000n * NS_PER_MS;
+
+/** How long after a listing starts the next may: 7 days. */
+export const LIST_INTERVAL_NS = 7n * NS_PER_DAY;
+
+/**
+ * How old, by R2's upload time, an object without a row must be before it's
+ * deleted: past the 7 days of the bucket lock (ADR 0030), with a day to spare.
+ */
+export const ORPHAN_AGE_NS = 8n * NS_PER_DAY;
+
+/** How long the `changes` log keeps a row: the 30 days of point-in-time recovery. */
+export const CHANGES_KEPT_NS = GRACE_NS;
+
+/** R2's code for a change a bucket lock refuses, ObjectLockedByBucketPolicy, which the binding ends its message with. */
+const LOCKED = /\(10069\)\s*$/;
+
+/** One past the largest first 4 bytes of a name: a slice that ends here runs to the end of the name space. */
+const TOP = 2 ** 32;
+
+/** An object's name in R2, after the Volume's prefix: a keyed name, or a plaintext chunk's SHA-256. */
+const OBJECT_NAME = /^[0-9a-f]{64}$/;
+
+/** Sorts before every chunk's hash. */
+const BEFORE_ALL = new ArrayBuffer(0);
+
+/** How much one batch, and one slice, may do. Tests lower the limits to make runs of many batches and slices. */
+export interface SweepLimits {
+  /** The most chunk rows one batch of the deletion pass reads. */
+  readonly deleteRows: number;
+  /** The most chunks one batch deletes, in one call to R2 of two names each. */
+  readonly deleteChunks: number;
+  /** The most chunk rows one batch of a listing names. */
+  readonly listRows: number;
+  /** The most calls one batch makes to R2's list, each of up to 1,000 objects. */
+  readonly listPages: number;
+  /** The most names one slice of a listing holds in memory. */
+  readonly sliceNames: number;
+  /** How many objects without a row are deleted at once. */
+  readonly orphanConcurrency: number;
+  /** The most `changes` rows one batch removes. */
+  readonly trimRows: number;
+}
+
+/**
+ * The limits a run works with. R2 deletes up to 1,000 objects a call, and
+ * each chunk has two names. A slice of 1.5M names takes about 26 MB of the
+ * object's 128 MB, so the README's office of 5M chunks lists in 4 slices.
+ */
+export const SWEEP_LIMITS: SweepLimits = {
+  deleteRows: 32_768,
+  deleteChunks: 500,
+  listRows: 16_384,
+  listPages: 4,
+  sliceNames: 1_500_000,
+  orphanConcurrency: 8,
+  trimRows: 16_384,
+};
+
+/** Where a batch finds and deletes chunks: the bucket, the Volume's cipher and its ID. */
+export interface SweepStore {
+  readonly bucket: R2Bucket;
+  /** Asked only when a batch needs a keyed name. */
+  readonly cipher: () => Promise<ChunkCipher>;
+  readonly volume: string;
+}
+
+/** What a finished run found and did, which the object logs. */
+export interface RunReport extends Report {
+  /** Live chunks the run condemned. */
+  readonly condemned: number;
+  /** Condemned chunks uploads made live again since the last run finished. */
+  readonly revived: number;
+  /** Chunks the run deleted, and their bytes. */
+  readonly deleted: number;
+  readonly deletedBytes: number;
+  /** Deletes R2 refused or failed, left for the next run. */
+  readonly failed: number;
+  /** Whether the run listed R2, as it does at most once every {@link LIST_INTERVAL_NS}. */
+  readonly listing: boolean;
+  /** Objects the listing found. */
+  readonly listed: number;
+  /** Objects without a row it deleted. */
+  readonly orphansDeleted: number;
+  /** Objects without a row it kept: too new, or still locked. */
+  readonly orphansKept: number;
+  /** Chunk rows whose object is missing. */
+  readonly missing: number;
+  /** Objects whose size doesn't match their row. */
+  readonly mismatched: number;
+  /** `changes` rows the run removed. */
+  readonly trimmed: number;
+}
+
+/** The `gc` row's state for a batch after the mark. */
+interface State {
+  readonly run: number;
+  readonly started: bigint;
+  readonly phase: Phase;
+  readonly after: ArrayBuffer | null;
+}
+
+function readState(sql: SqlStorage): State {
+  const row = sql
+    .exec<{
+      run: number;
+      started: string | null;
+      phase: number;
+      after: ArrayBuffer | null;
+    }>("SELECT run, CAST(started_ns AS TEXT) AS started, phase, after FROM gc")
+    .one();
+  if (row.started === null) {
+    throw new Error("no garbage collection run is in progress");
+  }
+  if (row.phase !== Phase.DELETE && row.phase !== Phase.LIST && row.phase !== Phase.TRIM) {
+    throw new Error(`the garbage collection run in progress is in phase ${String(row.phase)}, not after its mark`);
+  }
+  return {
+    run: row.run,
+    started: BigInt(row.started),
+    phase: row.phase,
+    after: row.after,
+  };
+}
+
+/**
+ * The {@link Listing} the next batch works with: `listing`, if it's for the
+ * run's current slice, or a new one, which starts the slice again. `null` if
+ * the run isn't listing. The object holds it before the batch starts, so
+ * every name an upload records meanwhile reaches it.
+ */
+export function listingFor(sql: SqlStorage, listing: Listing | null): Listing | null {
+  const row = sql
+    .exec<{ run: number; running: number; phase: number; list_slice: number; list_slices: number }>(
+      "SELECT run, started_ns IS NOT NULL AS running, phase, list_slice, list_slices FROM gc",
+    )
+    .one();
+  if (!row.running || row.phase !== Phase.LIST) {
+    return null;
+  }
+  if (listing !== null && listing.run === row.run && listing.slice === row.list_slice) {
+    return listing;
+  }
+  return new Listing(row.run, row.list_slice, row.list_slices);
+}
+
+/**
+ * Does one bounded batch of the run in progress, past its mark, and returns
+ * the run's report if the batch finished it, with the {@link Listing} for
+ * the next batch. `listing` is what {@link listingFor} returned, which the
+ * object holds while the batch runs; any other is set aside, and the slice
+ * starts again.
+ *
+ * If the batch throws, `listing` must be set aside: it may have moved on.
+ *
+ * @throws Error if no run is in progress, or it's still marking, or R2 or
+ * the storage fails.
+ */
+export async function sweepBatch(
+  store: SweepStore,
+  storage: DurableObjectStorage,
+  listing: Listing | null,
+  now: () => bigint,
+  limits: SweepLimits = SWEEP_LIMITS,
+): Promise<{ report?: RunReport; listing: Listing | null }> {
+  const { sql } = storage;
+  const state = readState(sql);
+  switch (state.phase) {
+    case Phase.DELETE:
+      await deleteBatch(store, storage, state, limits);
+      return { listing: null };
+    case Phase.LIST: {
+      const current = listingFor(sql, listing);
+      if (current === null) {
+        throw new Error("unreachable: the run is listing");
+      }
+      return { listing: await listBatch(store, storage, current, now, limits) };
+    }
+    case Phase.TRIM: {
+      const report = storage.transactionSync(() => trimBatch(sql, state, now(), limits));
+      return report === null ? { listing: null } : { report, listing: null };
+    }
+    case Phase.MARK:
+      throw new Error("unreachable: readState refuses the mark");
+    default: {
+      const never: never = state.phase;
+      throw new Error(`unknown phase ${String(never)}`);
+    }
+  }
+}
+
+/** A chunk a deletion batch is removing. */
+interface Doomed {
+  readonly hash: ArrayBuffer;
+  readonly len: number;
+}
+
+/**
+ * Condemns and deletes the chunks after the last the pass handled: see the
+ * module's comment. The first batch of a pass also deletes any objects
+ * without a row whose fences a run left behind, as when the object stopped
+ * between a delete and removing its fence.
+ */
+async function deleteBatch(store: SweepStore, storage: DurableObjectStorage, state: State, limits: SweepLimits): Promise<void> {
+  const { sql } = storage;
+  if (state.after === null) {
+    await clearFences(store, storage, limits);
+  }
+  const due = (state.started - GRACE_NS - MARGIN_NS).toString();
+  const { doomed, done } = storage.transactionSync(() => {
+    const rows = sql
+      .exec<{ hash: ArrayBuffer; len: number; state: number; due: number | null }>(
+        `SELECT hash, len, state, unreferenced_since < CAST(? AS INTEGER) AS due FROM chunks
+         WHERE hash > ? ORDER BY hash LIMIT ?`,
+        due,
+        state.after ?? BEFORE_ALL,
+        limits.deleteRows,
+      )
+      .toArray();
+    const doomed: Doomed[] = [];
+    let condemned = 0;
+    let last: ArrayBuffer | null = null;
+    for (const row of rows) {
+      if (doomed.length === limits.deleteChunks) {
+        break;
+      }
+      last = row.hash;
+      if (row.state === ChunkState.LIVE && row.due !== null) {
+        // Unreferenced, as the mark found or an earlier run did: the time
+        // is set. A Commit since would have cleared it.
+        sql.exec("UPDATE chunks SET state = ? WHERE hash = ?", ChunkState.CONDEMNED, row.hash);
+        condemned++;
+      } else if (row.state === ChunkState.CONDEMNED && row.due === 1) {
+        sql.exec("UPDATE chunks SET state = ? WHERE hash = ?", ChunkState.DELETING, row.hash);
+        doomed.push({ hash: row.hash, len: row.len });
+      } else if (row.state === ChunkState.DELETING) {
+        // A delete an earlier batch failed, or one cut short.
+        doomed.push({ hash: row.hash, len: row.len });
+      }
+    }
+    const done = last === null || (rows.length < limits.deleteRows && last === rows.at(-1)?.hash);
+    sql.exec("UPDATE gc SET after = ?, condemned = condemned + ?, batches = batches + 1", last ?? state.after, condemned);
+    return { doomed, done };
+  });
+
+  if (doomed.length > 0) {
+    const cipher = await store.cipher();
+    // Both names, as a chunk's row doesn't say whether a plaintext object
+    // is still awaiting migration's delete, or a sealed one was put for a
+    // chunk still in plaintext. Deleting a name with no object succeeds.
+    const keys = (
+      await Promise.all(
+        doomed.map(async ({ hash }) => {
+          const hex = toHex(hash);
+          return [sealedChunkKey(store.volume, await cipher.name(hex)), chunkKey(store.volume, hex)];
+        }),
+      )
+    ).flat();
+    let deletedInR2 = true;
+    try {
+      await store.bucket.delete(keys);
+    } catch (err) {
+      deletedInR2 = false;
+      console.error({
+        message: "garbage collection delete",
+        volume: store.volume,
+        chunks: doomed.length,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+    storage.transactionSync(() => {
+      if (!deletedInR2) {
+        sql.exec("UPDATE gc SET failed = failed + ?", doomed.length);
+        return;
+      }
+      let deleted = 0;
+      let bytes = 0;
+      for (const { hash, len } of doomed) {
+        // Only a row still deleting: nothing else moves one on, but the check is cheap.
+        const gone = sql
+          .exec("DELETE FROM chunks WHERE hash = ? AND state = ? RETURNING hash", hash, ChunkState.DELETING)
+          .toArray().length;
+        deleted += gone;
+        bytes += gone * len;
+      }
+      sql.exec("UPDATE gc SET deleted = deleted + ?, deleted_bytes = deleted_bytes + ?", deleted, bytes);
+    });
+  }
+
+  if (done) {
+    storage.transactionSync(() => {
+      const listedAt = sql.exec<{ at: string | null }>("SELECT CAST(listed_ns AS TEXT) AS at FROM gc").one().at;
+      if (listedAt === null || state.started - BigInt(listedAt) >= LIST_INTERVAL_NS) {
+        startListing(sql, state.started, limits);
+      } else {
+        sql.exec("UPDATE gc SET phase = ?, after = NULL", Phase.TRIM);
+      }
+    });
+  }
+}
+
+/**
+ * Deletes the objects whose `sweeping` rows a run left behind, up to a
+ * batch of them, and removes the rows of those R2 deleted or still locks.
+ * A fence is written only for an object without a row that was old enough
+ * to delete, and an upload of its name has been refused since, so it's
+ * still one.
+ */
+async function clearFences(store: SweepStore, storage: DurableObjectStorage, limits: SweepLimits): Promise<void> {
+  const { sql } = storage;
+  const names = sql
+    .exec<{ name: string }>("SELECT name FROM sweeping LIMIT ?", limits.deleteChunks)
+    .toArray()
+    .map((row) => row.name);
+  if (names.length === 0) {
+    return;
+  }
+  const outcomes = await deleteOrphans(store, names, limits);
+  storage.transactionSync(() => {
+    for (const [name, outcome] of outcomes) {
+      if (outcome !== "failed") {
+        sql.exec("DELETE FROM sweeping WHERE name = ?", name);
+      }
+    }
+    sql.exec(
+      "UPDATE gc SET orphans_deleted = orphans_deleted + ?, orphans_kept = orphans_kept + ?, failed = failed + ?",
+      count(outcomes, "deleted"),
+      count(outcomes, "locked"),
+      count(outcomes, "failed"),
+    );
+  });
+}
+
+/** What became of one object without a row the sweep tried to delete. */
+type OrphanOutcome = "deleted" | "locked" | "failed";
+
+/**
+ * Deletes the objects named `names` one at a time, a few at once, as R2's
+ * binding reports one error for a call naming many. A delete the bucket
+ * lock refuses is left for a later listing.
+ */
+async function deleteOrphans(
+  store: SweepStore,
+  names: readonly string[],
+  limits: SweepLimits,
+): Promise<Map<string, OrphanOutcome>> {
+  const outcomes = new Map<string, OrphanOutcome>();
+  for (let i = 0; i < names.length; i += limits.orphanConcurrency) {
+    await Promise.all(
+      names.slice(i, i + limits.orphanConcurrency).map(async (name) => {
+        try {
+          await store.bucket.delete(sealedChunkKey(store.volume, name));
+          outcomes.set(name, "deleted");
+        } catch (err) {
+          const error = err instanceof Error ? err.message : String(err);
+          if (LOCKED.test(error)) {
+            outcomes.set(name, "locked");
+            return;
+          }
+          console.error({ message: "garbage collection delete", volume: store.volume, object: name, error });
+          outcomes.set(name, "failed");
+        }
+      }),
+    );
+  }
+  return outcomes;
+}
+
+function count(outcomes: Map<string, OrphanOutcome>, outcome: OrphanOutcome): number {
+  let n = 0;
+  for (const o of outcomes.values()) {
+    if (o === outcome) {
+      n++;
+    }
+  }
+  return n;
+}
+
+/**
+ * Starts the run's listing at `started`, in as many slices of the name
+ * space as its names need: each chunk has its keyed name, and a chunk
+ * whose plaintext object is still in R2 has that name too.
+ */
+function startListing(sql: SqlStorage, started: bigint, limits: SweepLimits): void {
+  const { names } = sql
+    .exec<{ names: number }>(
+      `SELECT COUNT(*) + COUNT(*) FILTER (WHERE encrypted = 0 OR migrated_ns IS NOT NULL) AS names FROM chunks`,
+    )
+    .one();
+  const slices = Math.max(1, Math.ceil(names / limits.sliceNames));
+  sql.exec(
+    "UPDATE gc SET phase = ?, after = NULL, list_slice = 0, list_slices = ?, listed_ns = CAST(? AS INTEGER)",
+    Phase.LIST,
+    slices,
+    started.toString(),
+  );
+}
+
+/** Where slice `slice` of `slices` starts: the first 4 bytes of its lowest name. */
+function sliceStart(slice: number, slices: number): number {
+  return Math.floor((slice * TOP) / slices);
+}
+
+/** The first 4 bytes of a name, as 8 lowercase hex characters. */
+function hex8(n: number): string {
+  return n.toString(16).padStart(8, "0");
+}
+
+/** A name a {@link Names} holds is in use. */
+const USED = 1;
+/** The name's chunk is live or condemned, so its object should be in R2. */
+const REQUIRED = 2;
+/** The listing found the name's object. */
+const SEEN = 4;
+/** The name's object should be the size the {@link Names} holds. */
+const SIZED = 8;
+
+/**
+ * The names a slice of a listing expects in R2, by their first 8 bytes, with
+ * the size of each one's object: a hash table with linear probing, which
+ * doubles when three quarters full. Two names sharing their first 8 bytes
+ * only makes the listing miss an object without a row, or report a missing
+ * object as found, for one of them.
+ */
+class Names {
+  private highs = new Uint32Array(1024);
+  private lows = new Uint32Array(1024);
+  private sizes = new Uint32Array(1024);
+  private flags = new Uint8Array(1024);
+  private size = 0;
+
+  constructor(
+    /** The first 4 bytes of the lowest name it holds. */
+    readonly start: number,
+    /** One past the first 4 bytes of the highest. */
+    readonly end: number,
+  ) {}
+
+  /**
+   * Adds `name` if it's in the slice. `bytes` is its object's size, or
+   * `null` if it isn't known. A name already held keeps what it has.
+   */
+  add(name: string, bytes: number | null, required: boolean): void {
+    const high = Number.parseInt(name.slice(0, 8), 16);
+    if (high < this.start || high >= this.end || this.find(name) >= 0) {
+      return;
+    }
+    if (4 * (this.size + 1) > 3 * this.flags.length) {
+      this.grow();
+    }
+    const low = Number.parseInt(name.slice(8, 16), 16);
+    const mask = this.flags.length - 1;
+    let i = slotOf(high, low, mask);
+    while (((this.flags[i] ?? 0) & USED) !== 0) {
+      i = (i + 1) & mask;
+    }
+    this.highs[i] = high;
+    this.lows[i] = low;
+    this.sizes[i] = bytes ?? 0;
+    this.flags[i] = USED | (required ? REQUIRED : 0) | (bytes === null ? 0 : SIZED);
+    this.size++;
+  }
+
+  /**
+   * Marks the object named `name`, `bytes` long, found. Returns `null` if
+   * no row expects it, or whether its size is the expected one.
+   */
+  see(name: string, bytes: number): boolean | null {
+    const i = this.find(name);
+    if (i < 0) {
+      return null;
+    }
+    const flags = this.flags[i] ?? 0;
+    this.flags[i] = flags | SEEN;
+    return (flags & SIZED) === 0 || this.sizes[i] === bytes;
+  }
+
+  /** Reports whether a row expects an object named `name`. */
+  has(name: string): boolean {
+    return this.find(name) >= 0;
+  }
+
+  /** How many names whose object should be in R2 the listing didn't find. */
+  missing(): number {
+    let n = 0;
+    for (const flags of this.flags) {
+      if ((flags & (USED | REQUIRED | SEEN)) === (USED | REQUIRED)) {
+        n++;
+      }
+    }
+    return n;
+  }
+
+  private find(name: string): number {
+    const high = Number.parseInt(name.slice(0, 8), 16);
+    const low = Number.parseInt(name.slice(8, 16), 16);
+    const mask = this.flags.length - 1;
+    for (let i = slotOf(high, low, mask); ((this.flags[i] ?? 0) & USED) !== 0; i = (i + 1) & mask) {
+      if (this.highs[i] === high && this.lows[i] === low) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  private grow(): void {
+    const { highs, lows, sizes, flags } = this;
+    const slots = flags.length * 2;
+    this.highs = new Uint32Array(slots);
+    this.lows = new Uint32Array(slots);
+    this.sizes = new Uint32Array(slots);
+    this.flags = new Uint8Array(slots);
+    const mask = slots - 1;
+    for (let j = 0; j < flags.length; j++) {
+      const f = flags[j] ?? 0;
+      if ((f & USED) === 0) {
+        continue;
+      }
+      const high = highs[j] ?? 0;
+      const low = lows[j] ?? 0;
+      let i = slotOf(high, low, mask);
+      while (((this.flags[i] ?? 0) & USED) !== 0) {
+        i = (i + 1) & mask;
+      }
+      this.highs[i] = high;
+      this.lows[i] = low;
+      this.sizes[i] = sizes[j] ?? 0;
+      this.flags[i] = f;
+    }
+  }
+}
+
+/** The table slot a name's probe starts from. */
+function slotOf(high: number, low: number, mask: number): number {
+  return Math.imul(high ^ Math.imul(low, 0x85ebca6b), 0x9e3779b1) & mask;
+}
+
+/**
+ * The part of a listing that lives in the object's memory: the names one
+ * slice expects in R2, and how far the slice has got: naming the chunk rows,
+ * then listing R2. The object keeps it between batches, and an upload tells
+ * it of each name it records. When the object restarts it's lost, and the
+ * slice starts again.
+ */
+export class Listing {
+  private readonly names: Names;
+
+  /** The last chunk row named, or `null` once all have been and R2 is being listed. */
+  private row: ArrayBuffer | null = BEFORE_ALL;
+
+  /** R2's cursor for the next page, or `undefined` before the first. */
+  private cursor: string | undefined;
+
+  private listed = 0;
+  private orphansDeleted = 0;
+  private orphansKept = 0;
+  private mismatched = 0;
+  private failed = 0;
+
+  constructor(
+    /** The run's number. */
+    readonly run: number,
+    /** The slice's number, from 0. */
+    readonly slice: number,
+    /** How many slices the listing has. */
+    readonly slices: number,
+  ) {
+    this.names = new Names(sliceStart(slice, slices), slice + 1 < slices ? sliceStart(slice + 1, slices) : TOP);
+  }
+
+  /**
+   * Adds the name of a chunk an upload has just recorded, whose object is
+   * in R2, so the listing doesn't take it for an object without a row.
+   */
+  note(name: string): void {
+    this.names.add(name, null, false);
+  }
+
+  /** Names a batch of the chunk rows after the last named. */
+  async nameRows(store: SweepStore, sql: SqlStorage, limits: SweepLimits): Promise<void> {
+    const after = this.row ?? BEFORE_ALL;
+    const rows = sql
+      .exec<{ hash: ArrayBuffer; len: number; state: number; encrypted: number; migrated: number }>(
+        `SELECT hash, len, state, encrypted, migrated_ns IS NOT NULL AS migrated FROM chunks
+         WHERE hash > ? ORDER BY hash LIMIT ?`,
+        after,
+        limits.listRows,
+      )
+      .toArray();
+    const cipher = rows.some((row) => row.encrypted === 1) ? await store.cipher() : null;
+    const sealedNames = await Promise.all(
+      rows.map((row) => (row.encrypted === 1 && cipher !== null ? cipher.name(toHex(row.hash)) : Promise.resolve(null))),
+    );
+    for (const [i, row] of rows.entries()) {
+      const present = row.state !== ChunkState.DELETING;
+      const sealed = sealedNames[i];
+      if (sealed != null) {
+        this.names.add(sealed, row.len + SEAL_OVERHEAD, present);
+      }
+      if (row.encrypted === 0 || row.migrated === 1) {
+        // A plaintext object: the chunk's, or one kept after migration
+        // sealed it, which isn't needed.
+        this.names.add(toHex(row.hash), row.len, present && row.encrypted === 0);
+      }
+    }
+    this.row = rows.length < limits.listRows ? null : (rows.at(-1)?.hash ?? null);
+  }
+
+  /** Whether every chunk row has been named, so R2 is being listed. */
+  get named(): boolean {
+    return this.row === null;
+  }
+
+  /**
+   * Lists up to `limits.listPages` pages of the slice's objects, checks
+   * each against the names, and deletes those without a row more than
+   * {@link ORPHAN_AGE_NS} old at `now`. Returns whether it reached the end
+   * of the slice.
+   */
+  async list(store: SweepStore, storage: DurableObjectStorage, now: () => bigint, limits: SweepLimits): Promise<boolean> {
+    const prefix = sealedChunkKey(store.volume, "");
+    const end = this.names.end < TOP ? hex8(this.names.end) : null;
+    const fenced: string[] = [];
+    let finished = false;
+    for (let page = 0; page < limits.listPages && !finished; page++) {
+      const options: R2ListOptions = { prefix, limit: 1000 };
+      if (this.cursor !== undefined) {
+        options.cursor = this.cursor;
+      } else if (this.names.start > 0) {
+        // Before every name in the slice, and after every name before it.
+        options.startAfter = prefix + hex8(this.names.start);
+      }
+      const listed = await store.bucket.list(options);
+      const oldest = now() - ORPHAN_AGE_NS;
+      // From here to the fences being written, nothing else runs, so no
+      // upload can record a name between its check and its fence.
+      const orphans: string[] = [];
+      for (const object of listed.objects) {
+        const name = object.key.slice(prefix.length);
+        if (end !== null && name >= end) {
+          finished = true;
+          break;
+        }
+        if (!OBJECT_NAME.test(name)) {
+          continue;
+        }
+        this.listed++;
+        const matched = this.names.see(name, object.size);
+        if (matched === false) {
+          this.mismatched++;
+          console.error({ message: "garbage collection listing", volume: store.volume, object: name, size: object.size, problem: "wrong size" });
+        } else if (matched === null) {
+          if (BigInt(object.uploaded.getTime()) * NS_PER_MS < oldest) {
+            orphans.push(name);
+          } else {
+            this.orphansKept++;
+          }
+        }
+      }
+      if (orphans.length > 0) {
+        storage.transactionSync(() => {
+          for (const name of orphans) {
+            storage.sql.exec("INSERT OR IGNORE INTO sweeping (name) VALUES (?)", name);
+          }
+          storage.sql.exec("UPDATE gc SET fences = fences + 1");
+        });
+        fenced.push(...orphans);
+      }
+      if (listed.truncated) {
+        this.cursor = listed.cursor;
+      } else {
+        finished = true;
+      }
+    }
+
+    if (fenced.length > 0) {
+      const outcomes = await deleteOrphans(store, fenced, limits);
+      storage.transactionSync(() => {
+        for (const name of fenced) {
+          storage.sql.exec("DELETE FROM sweeping WHERE name = ?", name);
+        }
+      });
+      this.orphansDeleted += count(outcomes, "deleted");
+      this.orphansKept += count(outcomes, "locked");
+      this.failed += count(outcomes, "failed");
+    }
+    return finished;
+  }
+
+  /** Adds the slice's counts to the `gc` row, and moves the run on to the next slice, or to trimming. */
+  finish(sql: SqlStorage): void {
+    const missing = this.names.missing();
+    sql.exec(
+      `UPDATE gc SET list_slice = list_slice + 1, listed = listed + ?, orphans_deleted = orphans_deleted + ?,
+         orphans_kept = orphans_kept + ?, missing = missing + ?, mismatched = mismatched + ?, failed = failed + ?`,
+      this.listed,
+      this.orphansDeleted,
+      this.orphansKept,
+      missing,
+      this.mismatched,
+      this.failed,
+    );
+    if (this.slice + 1 >= this.slices) {
+      sql.exec("UPDATE gc SET phase = ?", Phase.TRIM);
+    }
+  }
+}
+
+/** Does one batch of a listing's slice, and returns the {@link Listing} for the next batch, or `null` once the slice is done. */
+async function listBatch(
+  store: SweepStore,
+  storage: DurableObjectStorage,
+  listing: Listing,
+  now: () => bigint,
+  limits: SweepLimits,
+): Promise<Listing | null> {
+  const { sql } = storage;
+  if (!listing.named) {
+    await listing.nameRows(store, sql, limits);
+    storage.transactionSync(() => {
+      sql.exec("UPDATE gc SET batches = batches + 1");
+    });
+    return listing;
+  }
+  const finished = await listing.list(store, storage, now, limits);
+  storage.transactionSync(() => {
+    sql.exec("UPDATE gc SET batches = batches + 1");
+    if (finished) {
+      listing.finish(sql);
+    }
+  });
+  return finished ? null : listing;
+}
+
+/** Removes a batch of `changes` rows more than {@link CHANGES_KEPT_NS} older than the run's start, and finishes the run after the last. */
+function trimBatch(sql: SqlStorage, state: State, now: bigint, limits: SweepLimits): RunReport | null {
+  const trimmed = sql
+    .exec(
+      `DELETE FROM changes WHERE seq IN (
+         SELECT seq FROM changes WHERE at_ns < CAST(? AS INTEGER) ORDER BY seq LIMIT ?
+       ) RETURNING seq`,
+      (state.started - CHANGES_KEPT_NS).toString(),
+      limits.trimRows,
+    )
+    .toArray().length;
+  sql.exec("UPDATE gc SET trimmed = trimmed + ?, batches = batches + 1", trimmed);
+  return trimmed < limits.trimRows ? finishRun(sql, now) : null;
+}
+
+/** Ends the run in progress at `now`, and returns what it found and did. */
+function finishRun(sql: SqlStorage, now: bigint): RunReport {
+  const row = sql
+    .exec<{
+      run: number;
+      started: string;
+      batches: number;
+      slices: number;
+      referenced: number;
+      referenced_bytes: number;
+      unreferenced: number;
+      unreferenced_bytes: number;
+      expired: number;
+      expired_bytes: number;
+      written: number;
+      condemned: number;
+      revived: number;
+      deleted: number;
+      deleted_bytes: number;
+      failed: number;
+      list_slices: number;
+      listed: number;
+      orphans_deleted: number;
+      orphans_kept: number;
+      missing: number;
+      mismatched: number;
+      trimmed: number;
+    }>(
+      `SELECT run, CAST(started_ns AS TEXT) AS started, batches, slices, referenced, referenced_bytes,
+         unreferenced, unreferenced_bytes, expired, expired_bytes, written, condemned, revived, deleted,
+         deleted_bytes, failed, list_slices, listed, orphans_deleted, orphans_kept, missing, mismatched, trimmed
+       FROM gc`,
+    )
+    .one();
+  sql.exec(
+    "UPDATE gc SET finished_ns = CAST(? AS INTEGER), started_ns = NULL, phase = ?, revived = 0",
+    now.toString(),
+    Phase.MARK,
+  );
+  return {
+    run: row.run,
+    referenced: row.referenced,
+    referencedBytes: row.referenced_bytes,
+    unreferenced: row.unreferenced,
+    unreferencedBytes: row.unreferenced_bytes,
+    expired: row.expired,
+    expiredBytes: row.expired_bytes,
+    written: row.written,
+    durationMs: Number((now - BigInt(row.started)) / NS_PER_MS),
+    batches: row.batches,
+    slices: row.slices,
+    condemned: row.condemned,
+    revived: row.revived,
+    deleted: row.deleted,
+    deletedBytes: row.deleted_bytes,
+    failed: row.failed,
+    listing: row.list_slices > 0,
+    listed: row.listed,
+    orphansDeleted: row.orphans_deleted,
+    orphansKept: row.orphans_kept,
+    missing: row.missing,
+    mismatched: row.mismatched,
+    trimmed: row.trimmed,
+  };
+}

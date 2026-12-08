@@ -223,6 +223,44 @@ export const MIGRATIONS: readonly Migration[] = [
       PRIMARY KEY (parent, name_key)
     ) WITHOUT ROWID`);
   },
+
+  // 13: Garbage collection's deletion (ADR 0022, sweep.ts). A run goes
+  // through phases after its mark: `phase` is 0 marking, 1 condemning and
+  // deleting chunks, 2 listing R2 or 3 trimming `changes`, as gc.ts's
+  // Phase names them. `after` is the last chunk the deletion phase handled.
+  // A listing works through `list_slices` slices of the keyed names, and
+  // `listed_ns` is when the last listing started, NULL before the first.
+  // `revived` counts the chunks uploads made live again since the last run
+  // finished. A `sweeping` row fences an object without a row while it's
+  // deleted: its name in R2, which an upload checks before recording a
+  // chunk under it. `fences` counts the batches that have written any, so an
+  // upload can tell one came and went while it awaited R2.
+  (sql: SqlStorage): void => {
+    for (const column of [
+      "phase INTEGER NOT NULL DEFAULT 0 CHECK (phase IN (0, 1, 2, 3))",
+      "after BLOB",
+      "list_slice INTEGER NOT NULL DEFAULT 0",
+      "list_slices INTEGER NOT NULL DEFAULT 0",
+      "listed_ns INTEGER",
+      "condemned INTEGER NOT NULL DEFAULT 0",
+      "revived INTEGER NOT NULL DEFAULT 0",
+      "deleted INTEGER NOT NULL DEFAULT 0",
+      "deleted_bytes INTEGER NOT NULL DEFAULT 0",
+      "failed INTEGER NOT NULL DEFAULT 0",
+      "listed INTEGER NOT NULL DEFAULT 0",
+      "orphans_deleted INTEGER NOT NULL DEFAULT 0",
+      "orphans_kept INTEGER NOT NULL DEFAULT 0",
+      "missing INTEGER NOT NULL DEFAULT 0",
+      "mismatched INTEGER NOT NULL DEFAULT 0",
+      "trimmed INTEGER NOT NULL DEFAULT 0",
+      "fences INTEGER NOT NULL DEFAULT 0",
+    ]) {
+      sql.exec(`ALTER TABLE gc ADD COLUMN ${column}`);
+    }
+    sql.exec(`CREATE TABLE sweeping (
+      name TEXT PRIMARY KEY
+    ) WITHOUT ROWID`);
+  },
 ];
 
 /**

@@ -2,9 +2,10 @@ import { ChunkState } from "./chunks";
 import type { Extent } from "./extents";
 
 /**
- * Garbage collection's mark (ADR 0022), reporting only for now: a run finds
- * which chunks nothing references, and since when, without condemning or
- * deleting any. Like volume.ts, the SQL here runs inside the caller's
+ * Garbage collection's mark (ADR 0022): the first phase of a run, which finds
+ * which chunks nothing references, and since when. The phases after it,
+ * which condemn and delete chunks, list R2 and trim the `changes` log, are
+ * sweep.ts's. Like volume.ts, the SQL here runs inside the caller's
  * transaction.
  *
  * Rows written are billed and rows read almost free, so a run builds the
@@ -26,6 +27,21 @@ import type { Extent } from "./extents";
 
 const NS_PER_MS = 1_000_000n;
 const NS_PER_DAY = 24n * 60n * 60n * 1000n * NS_PER_MS;
+
+/** A run's phases, in order, as `gc.phase` stores them. */
+export const Phase = {
+  /** Finding which chunks nothing references: this module's. */
+  MARK: 0,
+  /** Condemning unreferenced chunks, and deleting those condemned long enough: sweep.ts's. */
+  DELETE: 1,
+  /** Listing R2 for objects without a row, and rows without an object: sweep.ts's. */
+  LIST: 2,
+  /** Trimming the `changes` log: sweep.ts's. */
+  TRIM: 3,
+} as const;
+
+/** One of the {@link Phase} values. */
+export type Phase = (typeof Phase)[keyof typeof Phase];
 
 /** How long after a run finishes the next may start: 24 hours. */
 export const RUN_INTERVAL_NS = NS_PER_DAY;
@@ -88,7 +104,7 @@ const PACKED_HASH = 8 + 4;
 /** One past the largest first 4 bytes of a hash: a slice that ends here runs to the end of the hash space. */
 const TOP = 2 ** 32;
 
-/** What a finished run found, which the object logs. */
+/** What a run's mark found, which the run's report includes. */
 export interface Report {
   /** The run's number, counting from 1 for the Volume's first. */
   readonly run: number;
@@ -100,7 +116,8 @@ export interface Report {
   readonly unreferencedBytes: number;
   /**
    * Of those, the chunks unreferenced for longer than {@link GRACE_NS}
-   * plus {@link MARGIN_NS} when the run started, which deletion would remove.
+   * plus {@link MARGIN_NS} when the run started. Deletion removes those
+   * already condemned.
    */
   readonly expired: number;
   readonly expiredBytes: number;
@@ -110,18 +127,19 @@ export interface Report {
    * the rows its last attempt wrote.
    */
   readonly written: number;
+  /** How long the mark took. */
   readonly durationMs: number;
   /** Batches of the slices that finished: a slice started again after a restart counts once. */
   readonly batches: number;
   readonly slices: number;
 }
 
-/** What one batch did: how much work, and the report if it finished the run. */
+/** What one batch did: how much work, and the mark's report if it finished the mark. */
 export interface Batch {
   readonly pages: number;
   readonly extents: number;
   readonly chunks: number;
-  /** Set when this batch finished the run. */
+  /** Set when this batch finished the mark, and the run moved on to deletion. */
   readonly report?: Report;
 }
 
@@ -360,7 +378,7 @@ export class Mark {
    * `now`, when it found the chunk, if it has none, and clears it from each
    * chunk in the set. Once past the slice's last chunk, adds its counts to
    * the `gc` row and returns the next slice's {@link Mark}, or finishes the
-   * run.
+   * mark.
    */
   private sweep(sql: SqlStorage, now: bigint, limits: Limits): { batch: Batch; next: Mark | null } {
     const { end } = this.prefixes;
@@ -433,7 +451,7 @@ export class Mark {
     if (end < TOP) {
       return { batch, next: new Mark(this.run, end, limits.slicePrefixes) };
     }
-    return { batch: { ...batch, report: finish(sql, now) }, next: null };
+    return { batch: { ...batch, report: finishMark(sql, now) }, next: null };
   }
 }
 
@@ -457,13 +475,19 @@ export function nextRunAt(sql: SqlStorage): bigint | null {
   return row.running ? null : BigInt(row.finished) + RUN_INTERVAL_NS;
 }
 
-/** Starts a run at `now`, from its first slice. */
+/**
+ * Starts a run at `now`, from its mark's first slice. `revived` isn't reset:
+ * it counts since the last run finished.
+ */
 export function startRun(sql: SqlStorage, now: bigint): void {
   sql.exec(
-    `UPDATE gc SET run = run + 1, started_ns = CAST(? AS INTEGER), slice = 0, slices = 0, batches = 0,
+    `UPDATE gc SET run = run + 1, started_ns = CAST(? AS INTEGER), phase = ?, slice = 0, slices = 0, batches = 0,
        referenced = 0, referenced_bytes = 0, unreferenced = 0, unreferenced_bytes = 0,
-       expired = 0, expired_bytes = 0, written = 0`,
+       expired = 0, expired_bytes = 0, written = 0, after = NULL, list_slice = 0, list_slices = 0,
+       condemned = 0, deleted = 0, deleted_bytes = 0, failed = 0, listed = 0, orphans_deleted = 0,
+       orphans_kept = 0, missing = 0, mismatched = 0, trimmed = 0`,
     now.toString(),
+    Phase.MARK,
   );
 }
 
@@ -483,21 +507,30 @@ export function clearUnreferenced(sql: SqlStorage, extents: readonly Extent[]): 
 }
 
 /**
- * Does one bounded batch of the run in progress, and returns it with the
- * {@link Mark} for the next. `mark` is what the last batch returned, or
+ * Reports whether the run in progress is still marking, so its next batch
+ * is {@link runBatch}'s, rather than sweep.ts's.
+ */
+export function marking(sql: SqlStorage): boolean {
+  return sql.exec<{ phase: number }>("SELECT phase FROM gc").one().phase === Phase.MARK;
+}
+
+/**
+ * Does one bounded batch of the mark of the run in progress, and returns it
+ * with the {@link Mark} for the next. `mark` is what the last batch returned, or
  * `null` if the object has none. A `mark` for another run or slice than
  * the `gc` row's, or one that has {@link Mark.overflowed}, is set aside, and
  * the slice starts again.
  *
  * A batch reads the extents of up to `limits.markPages` pages into the set,
  * and up to `limits.markExtents` of them unless one page holds more, or
- * sweeps up to `limits.sweepChunks` chunks. The run finishes once the last
- * slice is swept, and that batch returns the report and no {@link Mark}.
+ * sweeps up to `limits.sweepChunks` chunks. The mark finishes once the last
+ * slice is swept, and that batch returns its report and no {@link Mark}. The
+ * run then moves on to sweep.ts's phases.
  *
  * If the batch throws, the caller's transaction rolls back, and `mark`
  * must be set aside: it may have moved on.
  *
- * @throws Error if no run is in progress.
+ * @throws Error if no run is in progress, or it has finished its mark.
  */
 export function runBatch(
   sql: SqlStorage,
@@ -506,10 +539,15 @@ export function runBatch(
   limits: Limits = LIMITS,
 ): { batch: Batch; mark: Mark | null } {
   const row = sql
-    .exec<{ run: number; running: number; slice: number }>("SELECT run, started_ns IS NOT NULL AS running, slice FROM gc")
+    .exec<{ run: number; running: number; slice: number; phase: number }>(
+      "SELECT run, started_ns IS NOT NULL AS running, slice, phase FROM gc",
+    )
     .one();
   if (!row.running) {
     throw new Error("no garbage collection run is in progress");
+  }
+  if (row.phase !== Phase.MARK) {
+    throw new Error("the garbage collection run in progress has finished its mark");
   }
   const current =
     mark !== null && mark.run === row.run && mark.start === row.slice && !mark.overflowed
@@ -519,8 +557,11 @@ export function runBatch(
   return { batch, mark: next };
 }
 
-/** Ends the run in progress at `now`, and returns what it found. */
-function finish(sql: SqlStorage, now: bigint): Report {
+/**
+ * Ends the mark of the run in progress at `now`, moving the run on to
+ * deleting, and returns what the mark found.
+ */
+function finishMark(sql: SqlStorage, now: bigint): Report {
   const row = sql
     .exec<{
       run: number;
@@ -539,7 +580,7 @@ function finish(sql: SqlStorage, now: bigint): Report {
          unreferenced, unreferenced_bytes, expired, expired_bytes, written FROM gc`,
     )
     .one();
-  sql.exec("UPDATE gc SET finished_ns = CAST(? AS INTEGER), started_ns = NULL", now.toString());
+  sql.exec("UPDATE gc SET phase = ?, after = NULL", Phase.DELETE);
   return {
     run: row.run,
     referenced: row.referenced,
