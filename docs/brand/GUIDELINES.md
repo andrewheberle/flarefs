@@ -9,7 +9,8 @@ The flare is a hole, not a drawing on top. Whatever sits behind the logo shows t
 | Version | File | Use it for |
 |---|---|---|
 | Horizontal (primary) | `lockups/flarefs-horizontal.svg` | README header, web app header, docs |
-| Stacked | `lockups/flarefs-stacked.svg` | Square spaces: social cards, title slides |
+| Stacked | `lockups/flarefs-stacked.svg` | Square spaces: avatars with the name, square posts, title slides |
+| Social card | `social/flarefs-social.svg` | Link previews: GitHub's social preview (1280 × 640), and the Open Graph and X cards (`flarefs-social-og`, 1200 × 630) |
 | Symbol | `symbol/flarefs-symbol.svg` | Avatars, app icon, anywhere the name is already nearby |
 | Symbol, small-size cut | `symbol/flarefs-symbol-small.svg` | Anything under 32 px: favicon, tray icon, small Explorer icon |
 | Wordmark | `lockups/flarefs-wordmark.svg` | Only where the symbol is already shown separately |
@@ -68,4 +69,4 @@ The gold is a yellow-gold on purpose. Keep it away from Cloudflare orange (`#F38
 
 ## 7. Masters
 
-The SVGs in this kit are the master files, and every other file is exported from them. `src/build.py` rebuilds the lockups from `src/flarefs-symbol.svg` and the outlined wordmark.
+The SVGs in this kit are the master files, and every other file is exported from them. `src/build.py` rebuilds the lockups and the social card from `symbol/flarefs-symbol.svg`, the outlined wordmark and the outlined tagline.

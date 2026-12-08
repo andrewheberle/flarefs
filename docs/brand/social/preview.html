@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>FlareFS social card preview</title>
+<style>
+  body { margin: 0; padding: 32px; font: 14px/1.4 "Noto Sans", system-ui, -apple-system, "Segoe UI", sans-serif; background: #f6f8fa; color: #1f2328; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  h2 { font-size: 14px; margin: 32px 0 8px; color: #59636e; font-weight: 600; }
+  p.note { margin: 0 0 24px; color: #59636e; }
+  img { display: block; }
+  .full img { width: 1280px; max-width: 100%; height: auto; outline: 1px dashed #d0d7de; }
+  .row { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; }
+  .card { border: 1px solid #d0d7de; border-radius: 12px; overflow: hidden; background: #fff; }
+  .card .meta { padding: 10px 12px; }
+  .card .meta b { display: block; }
+  .card .meta span { color: #59636e; font-size: 12px; }
+  .dark { background: #0d1117; color: #e6edf3; padding: 24px; border-radius: 12px; }
+  .dark .card { background: #161b22; border-color: #30363d; }
+  .dark .card .meta span { color: #9198a1; }
+  .slack { border-left: 4px solid #d0d7de; padding-left: 12px; }
+  .slack img { border-radius: 8px; }
+  .square { width: 300px; height: 300px; object-fit: cover; border-radius: 12px; }
+</style>
+</head>
+<body>
+<h1>FlareFS social card</h1>
+<p class="note">Rebuild with <code>python3 build.py</code> in <code>docs/brand/src/</code>, then reload this page. The tagline is in <code>src/tagline.svg</code>.</p>
+
+<h2>Master, 1280 × 640 (GitHub social preview), with the 1200 × 630 Open Graph crop outlined</h2>
+<div class="full" style="position:relative;width:1280px;max-width:100%">
+  <img src="flarefs-social.png" alt="FlareFS social card">
+  <div style="position:absolute;left:3.125%;top:0.78%;width:93.75%;height:98.44%;outline:2px dashed #FFC233;pointer-events:none"></div>
+</div>
+
+<h2>Large link card (X, LinkedIn, Facebook): about 500 px wide</h2>
+<div class="row">
+  <div class="card" style="width:506px">
+    <img src="flarefs-social-og.png" alt="" width="506" height="266">
+    <div class="meta"><span>github.com</span><b>andrewheberle/flarefs</b><span>A multi-user, distributed file system built on Cloudflare's developer platform…</span></div>
+  </div>
+  <div class="dark">
+    <div class="card" style="width:506px">
+      <img src="flarefs-social-og.png" alt="" width="506" height="266">
+      <div class="meta"><span>github.com</span><b>andrewheberle/flarefs</b><span>A multi-user, distributed file system built on Cloudflare's developer platform…</span></div>
+    </div>
+  </div>
+</div>
+
+<h2>Chat unfurl (Slack, Teams, Discord): about 360 px wide</h2>
+<div class="slack" style="width:360px">
+  <b>andrewheberle/flarefs</b>
+  <img src="flarefs-social-og.png" alt="" width="360" height="189">
+</div>
+
+<h2>Small thumbnails: 240 px and 120 px wide</h2>
+<div class="row">
+  <img src="flarefs-social-og.png" alt="" width="240" height="126" style="border-radius:6px">
+  <img src="flarefs-social-og.png" alt="" width="120" height="63" style="border-radius:4px">
+</div>
+
+<h2>Centre-square crop (some apps crop link images to a square)</h2>
+<img class="square" src="flarefs-social-og.png" alt="">
+</body>
+</html>
