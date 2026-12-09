@@ -104,12 +104,12 @@ function parseVolume(entry: unknown, i: number): VolumeConfig {
   const web = parseWebList(Reflect.get(entry, "web"), i);
   if (typeof id !== "string" || !VOLUME_ID.test(id)) {
     throw new ConfigError(
-      `FLAREFS_VOLUMES[${String(i)}].id must be 1–63 lower-case letters, digits or dashes`,
+      `FLAREFS_VOLUMES[${String(i)}].id must be 1-63 lower-case letters, digits or dashes`,
     );
   }
   if (typeof label !== "string" || label.length === 0 || label.length > MAX_LABEL_LENGTH) {
     throw new ConfigError(
-      `FLAREFS_VOLUMES[${String(i)}].label must be 1–${String(MAX_LABEL_LENGTH)} characters`,
+      `FLAREFS_VOLUMES[${String(i)}].label must be 1-${String(MAX_LABEL_LENGTH)} characters`,
     );
   }
   const volume: VolumeConfig = web === undefined ? { id, label } : { id, label, web };

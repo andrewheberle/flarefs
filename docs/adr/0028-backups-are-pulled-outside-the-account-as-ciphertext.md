@@ -23,7 +23,7 @@ A **Backup** is a copy of a **Volume** outside the Cloudflare account, for the t
 - **Cost,** for the README's office of 1 TiB with a daily run, against the included amounts:
   - Worker requests rise from 23% to about 27%, and R2 Class B reads from 19% to about 23%: about 0.38M chunk reads a month, plus a few thousand export pages.
   - DO requests barely move. DO rows read add about 10M a month, plus about 6M for a full export, of 25 billion. There are no rows written.
-  - The destination's storage, about 1.4 TB, is outside Cloudflare: free on a local disk, roughly $8–32 a month on B2 or S3.
+  - The destination's storage, about 1.4 TB, is outside Cloudflare: free on a local disk, roughly $8-32 a month on B2 or S3.
 
 ## Considered options
 

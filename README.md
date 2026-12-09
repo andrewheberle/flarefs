@@ -169,14 +169,16 @@ Prices are Cloudflare's published rates in USD, as of December 2026: [Workers](h
 | DO rows read | Metadata calls (60M), garbage collection's reads of extent pages (14M a run), of chunks to mark them and again to delete them (9.6M each a run today, 6.4M after), and of chunks to name them for the weekly listing (67M a listing today, 32M after), uploads (0.8M) | 25B, then $0.001/M | 1.35B (5%), $0 | 1.0B (4%), $0 |
 | DO rows written | Metadata calls (6.4M), chunk rows (0.38M), garbage collection's changed chunks and alarms (0.43M), history (about 1M: a row for each captured **Generation**, and a row written and later removed for each name a file leaves, which a file taking it within 15 seconds inherits the history of), the `changes` log's rows removed after 30 days (0.5M), and once complete, condemning and deleting chunks (1.1M). The **Volume**'s key is one row, written once, and each **Device**'s cache key one row, written at its first `Hello` (ADR 0024). | 50M, then $1.00/M | 8.7M (17%), $0 | 9.9M (20%), $0 |
 | DO stored data | The namespace, extent pages and chunk rows, and history's rows and the extent pages of its **Generations**, about 20 MB more a month until history expires (#183) | 5 GB-month, then $0.20/GB-month | ~1.3 GB (26%), $0 | ~1.1 GB (22%), $0 |
-| R2 storage | Chunks, each 29 bytes longer sealed (0.15 GB for 5M) | 10 GB-month, then $0.015/GB-month | 2,300 GB, $34.35 | 1,420 GB, $21.15 |
+| R2 storage | Chunks, each 29 bytes longer sealed (0.15 GB for 5M) | 10 GB-month, then $0.0185/GB-month [^r2price] | 2,300 GB, $42.36 | 1,420 GB, $26.08 |
 | R2 Class A | Chunk uploads (PutObject), and the weekly listing of the chunk prefix (about 40k today, 28k after) | 1M, then $4.50/M | 0.42M (42%), $0 | 0.41M (41%), $0 |
 | R2 Class B | Chunk downloads not served from the edge cache (GetObject), and an upload of a chunk R2 already has (HeadObject). Until migration seals it (#190), a download of a plaintext chunk also looks for its sealed name. | 10M, then $0.36/M | up to 3.8M (38%), $0 | 1.9M (19%), $0 |
 | R2 egress and deletes | Downloads, and deleting chunks | Free | $0 | $0 |
 | Cloudflare Access | Signing in to the web app | Free up to 50 users | $0 | $0 |
-| **Total** | | | **≈ $39, rising $1.50 a month** | **≈ $26** |
+| **Total** | | | **≈ $47, rising $1.85 a month** | **≈ $31** |
 
 The meters closest to their included amounts are DO requests and DO duration. A second **Volume** awake around the clock doubles the duration, to about 658k GB-s, and costs about $3.20 a month more. Chunks dominate the cost, and deleting them is what keeps it from growing. The design review's §5.3 has the original example, which this table supersedes.
+
+[^r2price]: This pricing comes into effect on January 1st 2027
 
 ## Roadmap
 
@@ -237,10 +239,10 @@ Five spikes tested the riskiest parts of the design before and during the protot
 
 | Spike | Question | Answer |
 |---|---|---|
-| **S1** ([#30](https://github.com/andrewheberle/flarefs/issues/30)) | How long does a call from Perth to a **Volume**'s Durable Object take? | 51–58 ms at p50 and 54–80 ms at p99, over a WebSocket to Melbourne. |
-| **S2** ([#30](https://github.com/andrewheberle/flarefs/issues/30)) | Can one Durable Object hold a whole **Volume**? | Yes: at least 1,200 operations a second at 5M inodes. At about 300 bytes a file, a **Volume** holds roughly 20–30M files. |
+| **S1** ([#30](https://github.com/andrewheberle/flarefs/issues/30)) | How long does a call from Perth to a **Volume**'s Durable Object take? | 51-58 ms at p50 and 54-80 ms at p99, over a WebSocket to Melbourne. |
+| **S2** ([#30](https://github.com/andrewheberle/flarefs/issues/30)) | Can one Durable Object hold a whole **Volume**? | Yes: at least 1,200 operations a second at 5M inodes. At about 300 bytes a file, a **Volume** holds roughly 20-30M files. |
 | **S3** ([#10](https://github.com/andrewheberle/flarefs/issues/10)) | Can a Windows client enforce Office's **Share modes** across machines? | Yes: no mismatches against NTFS in 12,288 pairs of opens, and Word, Excel and PowerPoint showed "locked for editing" on a second machine. |
-| **S4** ([#75](https://github.com/andrewheberle/flarefs/issues/75)) | Which chunk size makes saving quickest, through the deployed Worker? | A 256 KiB average: a Word save uploads in 0.3–1.1 s from an office uplink of about 1 MiB/s, against 1.7–3.3 s at 1 MiB. |
+| **S4** ([#75](https://github.com/andrewheberle/flarefs/issues/75)) | Which chunk size makes saving quickest, through the deployed Worker? | A 256 KiB average: a Word save uploads in 0.3-1.1 s from an office uplink of about 1 MiB/s, against 1.7-3.3 s at 1 MiB. |
 | **S6** ([#253](https://github.com/andrewheberle/flarefs/issues/253)) | Does the WinFsp Launcher keep a **Volume** mounted from sign-in, as the signed-in user? | Yes: it mounted again after a sign-out and a reboot, stopped cleanly on a disconnect, sign-out and shutdown, restarted after a crash, and used the user's folders. Reading Credential Manager waits for `flarefs login`. |
 
 Their write-ups and raw results are in [docs/spikes/](docs/spikes/).

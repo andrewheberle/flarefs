@@ -11,10 +11,10 @@ The spike's code was removed once it had served its purpose; it's in git history
 | Question | Answer |
 |---|---|
 | Where should a **Volume**'s Durable Object live? | **Create it with no location hint, from Perth.** That put it in Melbourne, the fastest placement at both locations. `oc` put it in Sydney and `apac` in Singapore, both slower. |
-| How long is a round trip? | **51–58 ms at p50 and 54–80 ms at p99**, over a WebSocket to Melbourne. Plan on 60 ms for typical latency and 80 ms for the tail. |
+| How long is a round trip? | **51-58 ms at p50 and 54-80 ms at p99**, over a WebSocket to Melbourne. Plan on 60 ms for typical latency and 80 ms for the tail. |
 | What does the Durable Object add? | **Under 1 ms for a read and about 13 ms for a write.** Neither changes between 100k and 5M inodes. |
 | How much can one Durable Object take? | **At least ~1,200 operations a second** with #30's mix, at 5M inodes. It never reported overload, so the real ceiling is higher. |
-| How big does a **Volume** get? | **About 300 bytes per file** in the spike's schema (1.52 GB at 5M inodes), so 10 GB holds roughly 20–30M files once the tables the spike left out are counted. |
+| How big does a **Volume** get? | **About 300 bytes per file** in the spike's schema (1.52 GB at 5M inodes), so 10 GB holds roughly 20-30M files once the tables the spike left out are counted. |
 
 ## S1: latency
 
@@ -22,7 +22,7 @@ The spike's code was removed once it had served its purpose; it's in git history
 
 | Path | Hint | Durable Object in | Home p50 / p90 / p99 | Office p50 / p90 / p99 | Cold (home / office) |
 |---|---|---|---|---|---|
-| Worker alone | – | – | 9.3 / 11.4 / 34.3 | 8.7 / 15.8 / 33.4 | 47 / 91 |
+| Worker alone | - | - | 9.3 / 11.4 / 34.3 | 8.7 / 15.8 / 33.4 | 47 / 91 |
 | HTTP | none | Melbourne | 53.9 / 61.4 / 84.9 | 59.6 / 69.8 / 90.9 | 142 / 102 |
 | WebSocket | none | Melbourne | **51.2 / 52.0 / 53.8** | **58.1 / 71.7 / 79.7** | 141 / 139 |
 | HTTP | `oc` | Sydney | 64.0 / 68.4 / 76.6 | 88.0 / 110.3 / 163.5 | 123 / 139 |
@@ -34,7 +34,7 @@ The spike's code was removed once it had served its purpose; it's in git history
 - **No hint wins.** A Durable Object is created near its first request. From Perth that's Melbourne, which none of the hints reached: `oc` chose Sydney and `apac` Singapore.
 - **WebSocket beats HTTP,** most of all in the tail: at home, p99 was 53.8 ms against 84.9 ms.
 - **The office run was noisier, but not because of the office network.** The Worker-only times match home, so the extra spread is between the Worker and the Durable Object. The office's fastest call to Melbourne (41.7 ms) beat any from home. One run per location can't separate location from time of day.
-- **A cold first call takes 100–300 ms.** That's a connection set-up cost to pay once per **Session**, not per operation.
+- **A cold first call takes 100-300 ms.** That's a connection set-up cost to pay once per **Session**, not per operation.
 
 ## S2: throughput, cost and size
 
@@ -83,8 +83,8 @@ Concurrency doubled from 1 to 256, 20 s per step, with #30's mix (lookups 45%, g
 | ops/s, 100k | 15 | 116 | 438 | 702 | 948 | 1,179 |
 | ops/s, 1M | 15 | 115 | 436 | 704 | 946 | 1,310 |
 | ops/s, 5M | 15 | 119 | 446 | 697 | 965 | 1,187 |
-| p50 ms | ~65 | ~66 | ~73 | ~88 | ~126–131 | ~184–206 |
-| p99 ms | ~82–84 | ~81–110 | ~106–132 | ~129–196 | ~235–309 | ~324–1,092 |
+| p50 ms | ~65 | ~66 | ~73 | ~88 | ~126-131 | ~184-206 |
+| p99 ms | ~82-84 | ~81-110 | ~106-132 | ~129-196 | ~235-309 | ~324-1,092 |
 
 - **No overloaded calls and no errors, at any step or size.** One Durable Object sustains at least ~1,200 operations a second, above the ~1,000 requests a second Cloudflare documents as a soft limit.
 - **Requests start queuing from about 64 in flight.** p50 rises equally for reads and writes, so requests wait before they run. These results can't show whether the queue is in the Durable Object or on the client side (one laptop on Wi-Fi).
@@ -102,14 +102,14 @@ Concurrency doubled from 1 to 256, 20 s per step, with #30's mix (lookups 45%, g
 ## Surprises
 
 1. **The `oc` hint is worse than no hint for Perth.** #30 expected S2 to use `oc`. From Perth, no hint lands in Melbourne, ~8 ms closer than `oc`'s Sydney at home and ~25 ms at the office. The catch is that a **Volume**'s Durable Object is placed by its first request, so a **Volume** has to be created from near its users, not from a CI runner or a laptop overseas.
-2. **Writes cost latency, not capacity.** Every write adds ~13 ms whatever its size, but writes don't keep the Durable Object busy. That makes opening a file for editing (registering a **Handle**) cost ~65–75 ms from Perth, not the ~50 ms design review §4.4 assumed.
+2. **Writes cost latency, not capacity.** Every write adds ~13 ms whatever its size, but writes don't keep the Durable Object busy. That makes opening a file for editing (registering a **Handle**) cost ~65-75 ms from Perth, not the ~50 ms design review §4.4 assumed.
 3. **No overload up to concurrency 256.** The documented soft limit suggested an overload point near 1,000 requests a second; none was found.
 4. **The Durable Object's reported `loc` is meaningless.** `/cdn-cgi/trace` reported `AU` for the Singapore object. That field is the country of the requesting IP address. `colo` is the reliable field.
-5. **Storage is cheaper than estimated.** Design review §5.2 estimated 300–400 bytes per file plus ~120 per chunk reference. Measured: ~300 bytes per file including its extent rows.
+5. **Storage is cheaper than estimated.** Design review §5.2 estimated 300-400 bytes per file plus ~120 per chunk reference. Measured: ~300 bytes per file including its extent rows.
 
 ## Candidate ADRs
 
-- **One Durable Object per Volume.** S2 supports it at least to 5M inodes and 1,200 ops/s. Splitting a **Volume** stays in Phase 5 as "only if needed", and the 10 GB storage limit (~20–30M files) will bind before throughput does.
+- **One Durable Object per Volume.** S2 supports it at least to 5M inodes and 1,200 ops/s. Splitting a **Volume** stays in Phase 5 as "only if needed", and the 10 GB storage limit (~20-30M files) will bind before throughput does.
 - **Placement: no location hint; a Volume is created from near its users.** Hints are best effort and, from Perth, worse.
 - **Metadata RPCs over the Session's WebSocket from the start.** Design review §4.1 suggested HTTP (Connect RPC) first, with the WebSocket for pushes only. S1 favours WebSocket for every metadata call, mainly for its tail latency.
 - **Latency budget: 60 ms per round trip at p50, 80 ms at p99, plus ~13 ms for any write.** For the client's caching, timeouts and the Session grace period.

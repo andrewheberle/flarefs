@@ -42,7 +42,7 @@ const namespace = "flarefs"
 const DefaultExemplarLabel = "trace_id"
 
 // Buckets are the upper bounds of every duration histogram, in seconds:
-// fine below 5 ms, where cached calls fall, with the 60–75 ms round trip
+// fine below 5 ms, where cached calls fall, with the 60-75 ms round trip
 // between buckets and room for a slow upload.
 var Buckets = []float64{0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30}
 

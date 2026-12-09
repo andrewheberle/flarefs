@@ -6,12 +6,12 @@ The spike's code was removed once it had served its purpose; it's in git history
 
 ## Answer
 
-**A 256 KiB average** (64 KiB minimum, 1 MiB maximum) is recommended in place of today's 1 MiB. Uploading a save is limited by the uplink, and 256 KiB uploads the least at every file type tested, so it saves fastest from both places: about 3–6× less for Word documents and 2–2.5× less for the database stand-in than 1 MiB. The cost is slower cold reads, which take more requests, so the client should read with more requests in flight.
+**A 256 KiB average** (64 KiB minimum, 1 MiB maximum) is recommended in place of today's 1 MiB. Uploading a save is limited by the uplink, and 256 KiB uploads the least at every file type tested, so it saves fastest from both places: about 3-6× less for Word documents and 2-2.5× less for the database stand-in than 1 MiB. The cost is slower cold reads, which take more requests, so the client should read with more requests in flight.
 
 | Question | Result |
 |---|---|
-| Upload per save | Smallest at 256 KiB for every series. Word: 0.3–1.1 MiB median per save, against 1.7–3.3 MiB at 1 MiB. |
-| Time to upload a save | Office: Word 0.3–1.1 s at 256 KiB, 1.7–3.3 s at 1 MiB. The 300 MiB database: 64 s against 176 s. |
+| Upload per save | Smallest at 256 KiB for every series. Word: 0.3-1.1 MiB median per save, against 1.7-3.3 MiB at 1 MiB. |
+| Time to upload a save | Office: Word 0.3-1.1 s at 256 KiB, 1.7-3.3 s at 1 MiB. The 300 MiB database: 64 s against 176 s. |
 | Cold reads | Slower at 256 KiB: at 8 in flight, 2.4 MiB/s from the office and 9.6 MiB/s from home, against 7.6 and 22.6 MiB/s at 1 MiB. |
 | Streamed uploads | No difference from buffered, so the Worker keeps buffering. |
 | Largest **Commit** | 400,000 extents in 8 s. The limit is the 32 MiB message size, at about 800,000, so `MAX_EXTENTS` stays at 400,000. That's a largest file of about 100 GiB at 256 KiB. |
@@ -44,7 +44,7 @@ A temporary build streamed each upload into R2 instead of buffering it (`results
 
 `s4 dedup` chunks each saved version with FastCDC (`fastcdc-v1.0.0`) and counts the bytes no earlier version had: what the save uploads after `MissingChunks`. The minimum is a quarter of the average and the maximum four times it, capped at the server's 4 MiB.
 
-- **Word and Excel:** three Word documents (3.6–7.3 MiB) and two Excel workbooks (2.6–9.4 MiB), each saved four times, so three saves each.
+- **Word and Excel:** three Word documents (3.6-7.3 MiB) and two Excel workbooks (2.6-9.4 MiB), each saved four times, so three saves each.
 - **PDFs:** each Word version exported to PDF, since an exported PDF replacing the last is a common write.
 - **The database stand-in:** `sqlite-versions.py`, a 300 MiB invoicing database with eight rounds of edits, either to recent records or anywhere in it.
 
@@ -52,14 +52,14 @@ Median MiB uploaded per save:
 
 | Series | 256K | 512K | 1M | 2M | File size |
 |---|---:|---:|---:|---:|---:|
-| Word 1 | 0.3 | 0.7 | 1.7 | 4.0 | 6.9–7.3 MiB |
-| Word 2 | 1.1 | 3.9 | 3.2 | 5.9 | 5.9–6.3 MiB |
-| Word 3 | 0.4 | 0.9 | 2.5 | 3.7 | 3.6–3.7 MiB |
-| Excel 1 | 2.0 | 2.6 | 2.6 | 2.6 | 2.6–2.7 MiB |
-| Excel 2 | 5.5 | 5.6 | 6.3 | 7.3 | 5.4–9.4 MiB |
-| PDF 1 | 1.0 | 1.6 | 1.6 | 1.6 | 1.6–1.7 MiB |
-| PDF 2 | 3.9 | 3.9 | 3.9 | 3.9 | 3.8–3.9 MiB |
-| PDF 3 | 2.6 | 2.6 | 2.6 | 2.6 | 2.6–2.6 MiB |
+| Word 1 | 0.3 | 0.7 | 1.7 | 4.0 | 6.9-7.3 MiB |
+| Word 2 | 1.1 | 3.9 | 3.2 | 5.9 | 5.9-6.3 MiB |
+| Word 3 | 0.4 | 0.9 | 2.5 | 3.7 | 3.6-3.7 MiB |
+| Excel 1 | 2.0 | 2.6 | 2.6 | 2.6 | 2.6-2.7 MiB |
+| Excel 2 | 5.5 | 5.6 | 6.3 | 7.3 | 5.4-9.4 MiB |
+| PDF 1 | 1.0 | 1.6 | 1.6 | 1.6 | 1.6-1.7 MiB |
+| PDF 2 | 3.9 | 3.9 | 3.9 | 3.9 | 3.8-3.9 MiB |
+| PDF 3 | 2.6 | 2.6 | 2.6 | 2.6 | 2.6-2.6 MiB |
 | Database, recent edits | 68 | 110 | 173 | 240 | 300 MiB |
 | Database, scattered edits | 131 | 198 | 262 | 295 | 300 MiB |
 
@@ -110,7 +110,7 @@ At 800,000 extents the message is about 30 MB, close to the WebSocket's 32 MiB l
 - **VM disks:** skipped. A mounted disk image rewritten in place is a case FlareFS doesn't aim to serve well, and the client README lists it under files it isn't suited for.
 - **PSTs:** not tested, since PST files are rarely written today.
 - **Real single-user databases** such as MYOB: SQLite stood in.
-- **Fewer and smaller files than planned:** 2.6–9.4 MiB rather than 5–50 MiB, with three saves each rather than 5–10. They were the largest Word and Excel files to hand, and the pattern was consistent across series.
+- **Fewer and smaller files than planned:** 2.6-9.4 MiB rather than 5-50 MiB, with three saves each rather than 5-10. They were the largest Word and Excel files to hand, and the pattern was consistent across series.
 - **One run from each place,** with 512 KiB and 2 MiB throughput interpolated.
 
 ## What changes

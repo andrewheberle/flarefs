@@ -33,15 +33,15 @@ No harness was built. The client itself, a build of `main` at 9378ec0, already h
 
 | Time | What happened | Log |
 |---|---|---|
-| 09:43–09:52 | Mapping with `net use` and disconnecting with `net use /delete`, three times | Each `mounted` is followed by `unmounted` |
+| 09:43-09:52 | Mapping with `net use` and disconnecting with `net use /delete`, three times | Each `mounted` is followed by `unmounted` |
 | 09:57:17, 09:58:44 | The client killed with Task Manager, twice | `mount requested` with no `unmounted` before it: `Recovery=1` started it again |
-| 10:09–10:11 | More disconnects and mappings | `unmounted`, then `mounted` |
+| 10:09-10:11 | More disconnects and mappings | `unmounted`, then `mounted` |
 | 10:13:37 | Sign-out | `unmounted` |
 | 10:13:48 | Sign-in | `mount requested`, then `mounted` 0.6 s later |
 | 10:15:36 | Restart | `unmounted` |
 | 10:15:54 | Sign-in after the restart | `mount requested`, then `mounted` 1.2 s later |
 
-A start took 0.3–1.2 s from `mount requested` to `mounted`.
+A start took 0.3-1.2 s from `mount requested` to `mounted`.
 
 ## Not checked
 
