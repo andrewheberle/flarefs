@@ -31,9 +31,14 @@ The **Volume**'s object decides everything, because it sees every **Commit**. A 
 - **Which earlier Generations are kept.**
   - Every **Generation** superseded in the last 24 hours, then one per hour for 7 days, one per day for 30 days, and one per week for 180 days.
   - A **Generation** expires only when it's past that schedule and also outside the file's 10 newest earlier **Generations**, as S3's lifecycle rules require both limits. A file nobody edits keeps its recent history.
-  - A deleted file's history is kept for 30 days after the delete.
+  - A deleted file's history is kept for 30 days after the delete. The delete is recorded as it happens, with the path the file had, rather than inferred from the history, which a file emptied before its delete would date too early.
   - These start as constants on the server, with settings per **Volume** later.
 - **Restoring a Generation** makes it the file's next **Generation**, so the restore can itself be undone. It can also be restored beside the file as a new file. It needs write access to the file. Purging history waits for an admin role (design review §3.2.5); until then, expiry is the only thing that removes history.
+- **Restoring a deleted file.** Deleted files can be listed, newest first, by the path they had, and any **Generation** their history keeps restored, by default at that path, recreating folders that have gone too. Without this, a deleted file could only come back by rolling back the whole **Volume** (#177).
+  - A file counts as deleted once no file with a name has its history. The delete is a row of its own, with the file's last ID, its path and the time, written only for a file with history, and removed when a file inherits the history by tunneling, or by a restore to the file's path.
+  - The path is kept as text, not as the folder's ID, so files of a folder deleted with them are listed under where they were.
+  - A restore of a deleted file creates a new file and restores into it, as a restore beside a file does, and needs write access to that file. A restore to the path the file had gives the new file the history back.
+  - It's kept for the same 30 days as the deleted file's history, after which both go. Windows' Recycle Bin keeps files until it's full; a longer limit, or one per **Volume**, can come with the settings.
 - **The `changes` log** is trimmed to 30 days by the same runs. Nothing reads older rows today, and the window leaves room for a call that catches up from a sequence number.
 - **Chunks are cached at the edge for 30 days,** down from a year. A cached copy of a deleted chunk then expires within 30 days of its last fetch, which limits both how long deleted content stays readable there and how long a download can make a deleted chunk look present to a client's cache.
 
@@ -55,4 +60,5 @@ The **Volume**'s object decides everything, because it sees every **Commit**. A 
 - **A save naming a chunk the Volume lacks is refused at once.** That covers a chunk the **Volume** never had, one it has condemned and one it's deleting. The client already retries a MISSING_CHUNK refusal by asking about every chunk. It must also stop counting those chunks as present in its own cache.
 - **Storage holds about 30 days of replaced content** beyond what history and snapshots keep.
 - **A point-in-time restore can reuse IDs.** It rolls back the sequences behind file IDs, **Handle** IDs and `changes` sequence numbers, so anything keyed by them across a restore, such as a client's extent cache or a later catch-up call, has to expect reuse (#177).
-- **Built in five steps** under #178: the fences and the **Commit**'s list of uploads; the mark, reporting only; capturing **Generation history**; deletion with the sweep of objects without a row and the `changes` trimming; then the retention schedule and restoring. History is captured before anything is deleted, because nothing is deleted today.
+- **Built in six steps** under #178: the fences and the **Commit**'s list of uploads; the mark, reporting only; capturing **Generation history**; deletion with the sweep of objects without a row and the `changes` trimming; the retention schedule and restoring; then listing and restoring deleted files. History is captured before anything is deleted, because nothing is deleted today.
+- **A delete writes a row,** for a file with history, and its expiry removes it: about 50-100k rows a month for the README's office, against 50M included.
