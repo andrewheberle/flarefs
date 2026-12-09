@@ -46,6 +46,9 @@ Weigh every change on its running cost, as well as its technical merit and need.
 - In a PR that moves a meter, update the README's table and its assumptions too.
 - Scale writes with what changed, not with the size of a **Volume**. In a Durable Object, a row written costs a thousand times a row read, so a design that rewrites every row on a schedule is the one that blows the bill.
 
+## Documentation and Logging conventions
+- Avoid the use of em dash in documentation, logs and messages unless the additional emphasis is explicitly required. For ranges and compound words always use plain hyphens.
+
 ## Go conventions (`client/`)
 
 - Go version: `go 1.26.0` in `client/go.mod`. It is the minimum Go that builds the client, and moving it changes `GODEBUG` defaults. So it moves only when asked, after reviewing that Go version's `GODEBUG` changes.
