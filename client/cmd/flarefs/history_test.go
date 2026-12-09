@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -22,6 +23,11 @@ type historyServer struct {
 	refuseRestore flarefsv1.Code
 	// loseRestore fails Restore as a lost connection does.
 	loseRestore bool
+	// replaceOnRestore has another Session put file 99 at the name Open
+	// created, while the Restore is refused.
+	replaceOnRestore bool
+	// names maps each name in folder 3 to the file there.
+	names map[string]uint64
 }
 
 func (s *historyServer) Call(_ context.Context, msg *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
@@ -45,6 +51,12 @@ func (s *historyServer) Call(_ context.Context, msg *flarefsv1.ClientMessage) (*
 			gen = 0
 		}
 		path := c.Open.GetPath()
+		if gen == 0 {
+			if s.names == nil {
+				s.names = map[string]uint64{}
+			}
+			s.names[path[len(path)-1]] = 40
+		}
 		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Open{Open: &flarefsv1.OpenResult{
 			Entry:   &flarefsv1.Entry{Id: 40 + gen, Parent: 3, Name: path[len(path)-1], Kind: flarefsv1.Kind_KIND_FILE, Generation: gen},
 			Created: gen == 0,
@@ -54,12 +66,25 @@ func (s *historyServer) Call(_ context.Context, msg *flarefsv1.ClientMessage) (*
 		if s.loseRestore {
 			return nil, session.ErrConnectionLost
 		}
+		if s.replaceOnRestore {
+			for name := range s.names {
+				s.names[name] = 99
+			}
+		}
 		if s.refuseRestore != flarefsv1.Code_CODE_UNSPECIFIED {
 			return nil, &session.RefusalError{Code: s.refuseRestore}
 		}
 		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Restore{Restore: &flarefsv1.Entry{}}}, nil
 	case *flarefsv1.ClientMessage_Unlink:
+		delete(s.names, c.Unlink.GetName())
 		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Unlink{Unlink: &flarefsv1.UnlinkResult{}}}, nil
+	case *flarefsv1.ClientMessage_SetDelete:
+		for name, id := range s.names {
+			if id == c.SetDelete.GetId() {
+				delete(s.names, name)
+			}
+		}
+		return &flarefsv1.Reply{Result: &flarefsv1.Reply_SetDelete{SetDelete: &flarefsv1.Entry{}}}, nil
 	case *flarefsv1.ClientMessage_Release:
 		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Release{Release: &flarefsv1.ReleaseResult{}}}, nil
 	default:
@@ -160,6 +185,11 @@ func TestHistoryRestores(t *testing.T) {
 			if !slices.Equal(open.GetPath(), tt.wantPath) || open.GetDisposition() != tt.wantDisposition || !open.GetAccess().GetWrite() {
 				t.Errorf("opened %v with %v and access %v, want %v with %v and write", open.GetPath(), open.GetDisposition(), open.GetAccess(), tt.wantPath, tt.wantDisposition)
 			}
+			// A file created beside is held so no other Session can write,
+			// delete or replace it before the restore, or its removal, is done.
+			if beside := tt.beside; open.GetAccess().GetDelete() != beside || open.GetShare().GetWrite() == beside || open.GetShare().GetDelete() == beside || !open.GetShare().GetRead() {
+				t.Errorf("opened with access %v and share %v; beside %v", open.GetAccess(), open.GetShare(), beside)
+			}
 			if got := s.find("restore").GetRestore(); !proto.Equal(got, tt.wantRestore) {
 				t.Errorf("restore %v, want %v", got, tt.wantRestore)
 			}
@@ -180,6 +210,8 @@ func TestHistoryAfterAFailedRestore(t *testing.T) {
 		beside    bool
 		wantCalls []string
 		wantErr   func(error) bool
+		// wantNames is what's left in folder 3 of the names Open created.
+		wantNames map[string]uint64
 	}{
 		{
 			name:      "in place, refused: releases the Handle and leaves the file",
@@ -191,8 +223,17 @@ func TestHistoryAfterAFailedRestore(t *testing.T) {
 			name:      "beside, refused: removes the file it created",
 			server:    historyServer{refuseRestore: flarefsv1.Code_CODE_NOT_FOUND},
 			beside:    true,
-			wantCalls: []string{"lookup", "open", "restore", "unlink", "release"},
+			wantCalls: []string{"lookup", "open", "restore", "set_delete", "release"},
 			wantErr:   isRefusal(flarefsv1.Code_CODE_NOT_FOUND),
+			wantNames: map[string]uint64{},
+		},
+		{
+			name:      "beside, refused after another Session replaced the file: removes only the file it created",
+			server:    historyServer{refuseRestore: flarefsv1.Code_CODE_NOT_FOUND, replaceOnRestore: true},
+			beside:    true,
+			wantCalls: []string{"lookup", "open", "restore", "set_delete", "release"},
+			wantErr:   isRefusal(flarefsv1.Code_CODE_NOT_FOUND),
+			wantNames: map[string]uint64{"report (restored 12-3).docx": 99},
 		},
 		{
 			name:      "beside, connection lost: keeps the file, as the restore may have landed",
@@ -200,6 +241,7 @@ func TestHistoryAfterAFailedRestore(t *testing.T) {
 			beside:    true,
 			wantCalls: []string{"lookup", "open", "restore", "release"},
 			wantErr:   func(err error) bool { return errors.Is(err, session.ErrConnectionLost) },
+			wantNames: map[string]uint64{"report (restored 12-3).docx": 40},
 		},
 	}
 	for _, tt := range tests {
@@ -213,10 +255,11 @@ func TestHistoryAfterAFailedRestore(t *testing.T) {
 			if got := s.kinds(); !slices.Equal(got, tt.wantCalls) {
 				t.Errorf("calls %v, want %v", got, tt.wantCalls)
 			}
-			if u := s.find("unlink"); u != nil {
-				if got := u.GetUnlink(); got.GetFolder() != 3 || got.GetName() != "report (restored 12-3).docx" || got.GetIsFolder() {
-					t.Errorf("unlinked %v, want the file created beside", got)
-				}
+			if d := s.find("set_delete").GetSetDelete(); d != nil && (d.GetId() != 40 || d.GetHandle() != 77 || !d.GetDeletePending()) {
+				t.Errorf("set_delete %v, want file 40 marked through Handle 77", d)
+			}
+			if tt.wantNames != nil && !maps.Equal(s.names, tt.wantNames) {
+				t.Errorf("left %v, want %v", s.names, tt.wantNames)
 			}
 		})
 	}

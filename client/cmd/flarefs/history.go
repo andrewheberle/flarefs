@@ -222,14 +222,24 @@ func listHistory(ctx context.Context, c caller, file *flarefsv1.Entry, out io.Wr
 
 // restoreInto opens target with disposition for write, restores the
 // Generation ref from history's history into it, and releases the Handle.
-// A file it created is removed again if the server refuses the restore.
+//
+// A file it creates is opened for delete as well, sharing only read, so no
+// other Session can write it, delete it or rename another file onto it
+// while it's open. If the server refuses the restore, the file is marked
+// Delete pending through the same Handle, by its ID, and goes as the Handle
+// is released.
 func restoreInto(ctx context.Context, c caller, target []string, disposition flarefsv1.Disposition, history uint64, ref generationRef) (err error) {
+	creating := disposition == flarefsv1.Disposition_DISPOSITION_CREATE
+	share := &flarefsv1.Access{Read: true, Write: true, Delete: true}
+	if creating {
+		share = &flarefsv1.Access{Read: true}
+	}
 	reply, err := c.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Open{Open: &flarefsv1.Open{
 		Path:        target,
 		Disposition: disposition,
 		Want:        flarefsv1.Want_WANT_FILE,
-		Access:      &flarefsv1.Access{Write: true},
-		Share:       &flarefsv1.Access{Read: true, Write: true, Delete: true},
+		Access:      &flarefsv1.Access{Write: true, Delete: creating},
+		Share:       share,
 	}}})
 	if err != nil {
 		return fmt.Errorf("opening %s: %w", strings.Join(target, "/"), err)
@@ -254,13 +264,13 @@ func restoreInto(ctx context.Context, c caller, target []string, disposition fla
 		// created is still empty and goes. After any other failure, such as
 		// a lost connection, the restore may have landed, so it stays.
 		var refusal *session.RefusalError
-		if opened.GetCreated() && errors.As(err, &refusal) {
-			entry := opened.GetEntry()
-			if _, uerr := c.Call(context.WithoutCancel(ctx), &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Unlink{Unlink: &flarefsv1.Unlink{
-				Folder: entry.GetParent(),
-				Name:   entry.GetName(),
-			}}}); uerr != nil {
-				return errors.Join(err, fmt.Errorf("removing the empty %s: %w", strings.Join(target, "/"), uerr))
+		if creating && opened.GetCreated() && errors.As(err, &refusal) {
+			if _, derr := c.Call(context.WithoutCancel(ctx), &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_SetDelete{SetDelete: &flarefsv1.SetDelete{
+				Id:            opened.GetEntry().GetId(),
+				Handle:        opened.GetHandle(),
+				DeletePending: true,
+			}}}); derr != nil {
+				return errors.Join(err, fmt.Errorf("removing the empty %s: %w", strings.Join(target, "/"), derr))
 			}
 		}
 		return err

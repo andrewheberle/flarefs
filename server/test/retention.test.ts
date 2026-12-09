@@ -420,6 +420,48 @@ describe("listing and restoring Generations", () => {
     b.close();
   });
 
+  it("holds a file created to restore beside so no other Session can replace it, and removes it by its ID after a refusal", async () => {
+    const { a, b, name, id } = await withHistory();
+    const besideName = `${name} (restored)`;
+    // As `flarefs history --restore --beside` opens it: write and delete, sharing only read.
+    const beside = resultOf(
+      await a.call({
+        case: "open",
+        value: { path: [besideName], disposition: Disposition.CREATE, access: { write: true, delete: true }, share: { read: true } },
+      }),
+      "open",
+    );
+    const copy = beside.entry?.id ?? 0n;
+    const other = await openFile(b, `${name} (other)`, { read: true, write: true, delete: true }, true);
+
+    const replace = await b.call({
+      case: "rename",
+      value: { id: other.entry?.id ?? 0n, handle: other.handle, to: [besideName], replace: true },
+    });
+    expect(resultOf(replace, "error").code).toBe(Code.ACCESS_DENIED);
+    const posix = await b.call({ case: "posixRename", value: { folder: 1n, name: `${name} (other)`, toFolder: 1n, toName: besideName } });
+    expect(resultOf(posix, "error").code).toBe(Code.SHARING_VIOLATION);
+    const remove = await b.call({ case: "unlink", value: { folder: 1n, name: besideName } });
+    expect(resultOf(remove, "error").code).toBe(Code.SHARING_VIOLATION);
+    const write = await b.call({
+      case: "open",
+      value: { path: [besideName], disposition: Disposition.OPEN, access: { write: true }, share: SHARE_ALL },
+    });
+    expect(resultOf(write, "error").code).toBe(Code.SHARING_VIOLATION);
+
+    const refused = await a.call({
+      case: "restore",
+      value: { id: copy, handle: beside.handle, baseGeneration: 0n, historyId: id, fromId: id, fromGeneration: 9n },
+    });
+    expect(resultOf(refused, "error").code).toBe(Code.NOT_FOUND);
+    resultOf(await a.call({ case: "setDelete", value: { id: copy, handle: beside.handle, deletePending: true } }), "setDelete");
+    resultOf(await a.call({ case: "release", value: { handle: beside.handle } }), "release");
+    expect(resultOf(await a.call({ case: "lookup", value: { path: [besideName] } }), "error").code).toBe(Code.NOT_FOUND);
+    expect(await contentOf(a, id)).toBe(2);
+    a.close();
+    b.close();
+  });
+
   it("refuses to list the history of a folder or of a file that doesn't exist", async () => {
     const a = await connect();
     await a.call(hello());
