@@ -1,0 +1,235 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/session"
+	"google.golang.org/protobuf/proto"
+)
+
+// historyServer answers the calls the history command makes, for a file
+// "Docs/report.docx" with ID 12 at Generation 5, and records them.
+type historyServer struct {
+	calls []*flarefsv1.ClientMessage
+	// refuseRestore refuses Restore with this code, unless it's unset.
+	refuseRestore flarefsv1.Code
+}
+
+func (s *historyServer) Call(_ context.Context, msg *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+	s.calls = append(s.calls, msg)
+	switch c := msg.GetCall().(type) {
+	case *flarefsv1.ClientMessage_Lookup:
+		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Lookup{Lookup: &flarefsv1.LookupResult{Entry: &flarefsv1.Entry{
+			Id: 12, Parent: 3, Name: "report.docx", Kind: flarefsv1.Kind_KIND_FILE, Size: 300, Generation: 5,
+		}}}}, nil
+	case *flarefsv1.ClientMessage_ListGenerations:
+		machine := "desk-1"
+		return &flarefsv1.Reply{Result: &flarefsv1.Reply_ListGenerations{ListGenerations: &flarefsv1.ListGenerationsResult{
+			Generations: []*flarefsv1.HistoricGeneration{
+				{Id: 12, Generation: 4, Size: 200, WrittenNs: 1_800_000_000e9, SupersededNs: 1_800_000_100e9, Machine: &machine, Name: "report.docx"},
+				{Id: 9, Generation: 2, Size: 100, WrittenNs: 1_799_000_000e9, SupersededNs: 1_799_000_100e9, Name: "report.docx"},
+			},
+		}}}, nil
+	case *flarefsv1.ClientMessage_Open:
+		gen := uint64(5)
+		if c.Open.GetDisposition() == flarefsv1.Disposition_DISPOSITION_CREATE {
+			gen = 0
+		}
+		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Open{Open: &flarefsv1.OpenResult{
+			Entry:  &flarefsv1.Entry{Id: 40 + gen, Kind: flarefsv1.Kind_KIND_FILE, Generation: gen},
+			Handle: 77,
+		}}}, nil
+	case *flarefsv1.ClientMessage_Restore:
+		if s.refuseRestore != flarefsv1.Code_CODE_UNSPECIFIED {
+			return nil, &session.RefusalError{Code: s.refuseRestore}
+		}
+		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Restore{Restore: &flarefsv1.Entry{}}}, nil
+	case *flarefsv1.ClientMessage_Release:
+		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Release{Release: &flarefsv1.ReleaseResult{}}}, nil
+	default:
+		return nil, errors.New("unexpected call " + session.CallKind(msg))
+	}
+}
+
+// kinds returns the kinds of the calls made, in order.
+func (s *historyServer) kinds() []string {
+	kinds := make([]string, 0, len(s.calls))
+	for _, c := range s.calls {
+		kinds = append(kinds, session.CallKind(c))
+	}
+	return kinds
+}
+
+func (s *historyServer) find(kind string) *flarefsv1.ClientMessage {
+	for _, c := range s.calls {
+		if session.CallKind(c) == kind {
+			return c
+		}
+	}
+	return nil
+}
+
+func TestHistoryLists(t *testing.T) {
+	s := &historyServer{}
+	var out bytes.Buffer
+	err := runHistory(context.Background(), s, historyConfig{path: []string{"Docs", "report.docx"}}, &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := s.kinds(), []string{"lookup", "list_generations"}; !slices.Equal(got, want) {
+		t.Errorf("calls %v, want %v", got, want)
+	}
+	if got := s.find("list_generations").GetListGenerations().GetId(); got != 12 {
+		t.Errorf("listed file %d, want 12", got)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("printed %q, want a heading and 3 Generations", out.String())
+	}
+	for i, want := range []string{"GENERATION", "12:5 (current)", "12:4", "9:2"} {
+		if !strings.HasPrefix(lines[i], want) {
+			t.Errorf("line %d = %q, want it to start with %q", i, lines[i], want)
+		}
+	}
+	if written := time.Unix(1_800_000_000, 0).Local().Format("2006-01-02 15:04:05"); !strings.Contains(lines[2], written) || !strings.Contains(lines[2], "desk-1") {
+		t.Errorf("line %q, want the written time %s and machine desk-1", lines[2], written)
+	}
+}
+
+func TestHistoryRestores(t *testing.T) {
+	tests := []struct {
+		name            string
+		ref             generationRef
+		beside          bool
+		wantPath        []string
+		wantDisposition flarefsv1.Disposition
+		wantRestore     *flarefsv1.Restore
+	}{
+		{
+			name:            "in place, from another file that had the name",
+			ref:             generationRef{id: 9, generation: 2},
+			wantPath:        []string{"Docs", "report.docx"},
+			wantDisposition: flarefsv1.Disposition_DISPOSITION_OPEN,
+			wantRestore:     &flarefsv1.Restore{Id: 45, Handle: 77, BaseGeneration: 5, HistoryId: 12, FromId: 9, FromGeneration: 2},
+		},
+		{
+			name:            "in place, one of the file's own by its Generation alone",
+			ref:             generationRef{generation: 4},
+			wantPath:        []string{"Docs", "report.docx"},
+			wantDisposition: flarefsv1.Disposition_DISPOSITION_OPEN,
+			wantRestore:     &flarefsv1.Restore{Id: 45, Handle: 77, BaseGeneration: 5, HistoryId: 12, FromId: 12, FromGeneration: 4},
+		},
+		{
+			name:            "beside the file, as a new file",
+			ref:             generationRef{id: 9, generation: 2},
+			beside:          true,
+			wantPath:        []string{"Docs", "report (restored 9-2).docx"},
+			wantDisposition: flarefsv1.Disposition_DISPOSITION_CREATE,
+			wantRestore:     &flarefsv1.Restore{Id: 40, Handle: 77, BaseGeneration: 0, HistoryId: 12, FromId: 9, FromGeneration: 2},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &historyServer{}
+			var out bytes.Buffer
+			ref := tt.ref
+			cfg := historyConfig{path: []string{"Docs", "report.docx"}, restore: &ref, beside: tt.beside}
+			if err := runHistory(context.Background(), s, cfg, &out); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := s.kinds(), []string{"lookup", "open", "restore", "release"}; !slices.Equal(got, want) {
+				t.Errorf("calls %v, want %v", got, want)
+			}
+			open := s.find("open").GetOpen()
+			if !slices.Equal(open.GetPath(), tt.wantPath) || open.GetDisposition() != tt.wantDisposition || !open.GetAccess().GetWrite() {
+				t.Errorf("opened %v with %v and access %v, want %v with %v and write", open.GetPath(), open.GetDisposition(), open.GetAccess(), tt.wantPath, tt.wantDisposition)
+			}
+			if got := s.find("restore").GetRestore(); !proto.Equal(got, tt.wantRestore) {
+				t.Errorf("restore %v, want %v", got, tt.wantRestore)
+			}
+			if got := s.find("release").GetRelease().GetHandle(); got != 77 {
+				t.Errorf("released Handle %d, want 77", got)
+			}
+			if !strings.Contains(out.String(), strings.Join(tt.wantPath, "/")) {
+				t.Errorf("printed %q, want it to name %s", out.String(), strings.Join(tt.wantPath, "/"))
+			}
+		})
+	}
+}
+
+func TestHistoryReleasesAfterARefusedRestore(t *testing.T) {
+	s := &historyServer{refuseRestore: flarefsv1.Code_CODE_NOT_FOUND}
+	ref := generationRef{id: 12, generation: 3}
+	err := runHistory(context.Background(), s, historyConfig{path: []string{"report.docx"}, restore: &ref}, &bytes.Buffer{})
+	var refusal *session.RefusalError
+	if !errors.As(err, &refusal) || refusal.Code != flarefsv1.Code_CODE_NOT_FOUND {
+		t.Errorf("err = %v, want the NOT_FOUND refusal", err)
+	}
+	if got, want := s.kinds(), []string{"lookup", "open", "restore", "release"}; !slices.Equal(got, want) {
+		t.Errorf("calls %v, want %v", got, want)
+	}
+}
+
+func TestNewHistoryConfig(t *testing.T) {
+	valid := []string{"https://flarefs.example.com", "home", `Docs\report.docx`}
+	tests := []struct {
+		name    string
+		args    []string
+		flags   historyFlags
+		want    historyConfig
+		wantErr string
+	}{
+		{name: "a path with either separator", args: valid, want: historyConfig{volume: "home", path: []string{"Docs", "report.docx"}}},
+		{name: "a restore", args: valid, flags: historyFlags{restore: "9:2", beside: true}, want: historyConfig{volume: "home", path: []string{"Docs", "report.docx"}, restore: &generationRef{9, 2}, beside: true}},
+		{name: "a restore by Generation alone", args: valid, flags: historyFlags{restore: "4"}, want: historyConfig{volume: "home", path: []string{"Docs", "report.docx"}, restore: &generationRef{0, 4}}},
+		{name: "no path", args: []string{"https://flarefs.example.com", "home", "/"}, wantErr: "names no file"},
+		{name: "a bad volume ID", args: []string{"https://flarefs.example.com", "Home", "a"}, wantErr: "volume ID"},
+		{name: "a bad Generation", args: valid, flags: historyFlags{restore: "9:x"}, wantErr: "--restore"},
+		{name: "a Generation 0", args: valid, flags: historyFlags{restore: "0"}, wantErr: "--restore"},
+		{name: "an ID 0", args: valid, flags: historyFlags{restore: "0:2"}, wantErr: "--restore"},
+		{name: "beside without a restore", args: valid, flags: historyFlags{beside: true}, wantErr: "--beside needs --restore"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := newHistoryConfig(tt.args, tt.flags, fakeEnv(envToken, "", &bytes.Buffer{}))
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want one mentioning %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.volume != tt.want.volume || !slices.Equal(got.path, tt.want.path) || got.beside != tt.want.beside || got.token != envToken {
+				t.Errorf("got %+v, want %+v", got, tt.want)
+			}
+			if (got.restore == nil) != (tt.want.restore == nil) || (got.restore != nil && *got.restore != *tt.want.restore) {
+				t.Errorf("restore %v, want %v", got.restore, tt.want.restore)
+			}
+		})
+	}
+}
+
+func TestBesideName(t *testing.T) {
+	tests := []struct{ name, want string }{
+		{"report.docx", "report (restored 9-2).docx"},
+		{"notes", "notes (restored 9-2)"},
+		{".profile", ".profile (restored 9-2)"},
+		{"archive.tar.gz", "archive.tar (restored 9-2).gz"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := besideName(tt.name, generationRef{9, 2}); got != tt.want {
+				t.Errorf("besideName(%q) = %q, want %q", tt.name, got, tt.want)
+			}
+		})
+	}
+}

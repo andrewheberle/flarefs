@@ -264,6 +264,15 @@ export const MIGRATIONS: readonly Migration[] = [
       name TEXT PRIMARY KEY
     ) WITHOUT ROWID`);
   },
+
+  // 14: Expiring Generation history (ADR 0022, history.ts). The trimming
+  // phase expires earlier Generations once it has trimmed `changes`:
+  // `history_after` is the last lineage it handled, NULL while it's still
+  // trimming `changes`, and `generations_expired` counts what it expired.
+  (sql: SqlStorage): void => {
+    sql.exec("ALTER TABLE gc ADD COLUMN history_after INTEGER");
+    sql.exec("ALTER TABLE gc ADD COLUMN generations_expired INTEGER NOT NULL DEFAULT 0");
+  },
 ];
 
 /**

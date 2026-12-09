@@ -349,10 +349,11 @@ func (s *Session) Call(ctx context.Context, msg *flarefsv1.ClientMessage) (reply
 // connection drops before the reply: those that change nothing on the
 // server, so sending one twice does no harm.
 var resent = map[string]bool{
-	"lookup":         true,
-	"read_dir":       true,
-	"get_extents":    true,
-	"missing_chunks": true,
+	"lookup":           true,
+	"read_dir":         true,
+	"get_extents":      true,
+	"missing_chunks":   true,
+	"list_generations": true,
 }
 
 // callOn sends msg on conn and maps a refusal to a *RefusalError.

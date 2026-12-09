@@ -74,7 +74,7 @@ type chunkClient interface {
 // run builds the command tree and executes it with args.
 func run(ctx context.Context, args []string, env environment) error {
 	root := simplecommand.New("flarefs", "Mounts a FlareFS Volume",
-		simplecommand.WithSubCommands(newMountCommand(env), newVersionCommand(env)),
+		simplecommand.WithSubCommands(newMountCommand(env), newHistoryCommand(env), newVersionCommand(env)),
 	)
 	x, err := simplecobra.New(root)
 	if err != nil {
