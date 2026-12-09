@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.3.0](https://github.com/andrewheberle/flarefs/compare/v0.2.0...v0.3.0) (2026-12-09)
+
+
+### Features
+
+* **client:** find the user's folders on Windows from the process token ([#262](https://github.com/andrewheberle/flarefs/issues/262)) ([835c37e](https://github.com/andrewheberle/flarefs/commit/835c37ebd50ffaddaa0267bc174ddeee6bc870c0))
+* **client:** write the log to a file with --log-file, rotated by size ([#263](https://github.com/andrewheberle/flarefs/issues/263)) ([9378ec0](https://github.com/andrewheberle/flarefs/commit/9378ec054a6da4e9dd94c03a6bede05e899322eb))
+* expire earlier Generations on a schedule, and list and restore them ([#286](https://github.com/andrewheberle/flarefs/issues/286)) ([045e69b](https://github.com/andrewheberle/flarefs/commit/045e69b06ddb700599b75f980244d4a58955b9d2))
+* **server:** capture Generation history, following the name ([#273](https://github.com/andrewheberle/flarefs/issues/273)) ([8ae479c](https://github.com/andrewheberle/flarefs/commit/8ae479cac9a72f311f1428adbd0f8d22b971befe))
+* **server:** delete chunks unreferenced for 31 days, sweep objects without a row, and trim the changes log ([#274](https://github.com/andrewheberle/flarefs/issues/274)) ([551f42a](https://github.com/andrewheberle/flarefs/commit/551f42a55de13046f10bbbe184abd85268bdc5be))
+
+
+### Bug Fixes
+
+* **deps:** update dependency jose to v6.3.1 ([#279](https://github.com/andrewheberle/flarefs/issues/279)) ([e87d0a3](https://github.com/andrewheberle/flarefs/commit/e87d0a3f7807d6114ebb0015efa53445900b7a59))
+* **deps:** update go toolchain directive to v1.27.5 ([#282](https://github.com/andrewheberle/flarefs/issues/282)) ([c3aa6e0](https://github.com/andrewheberle/flarefs/commit/c3aa6e09f5bb427e6bb5c34a46e6d6f8f63443e5))
+* **deps:** update module github.com/coder/websocket to v1.8.16 ([#251](https://github.com/andrewheberle/flarefs/issues/251)) ([eef11b4](https://github.com/andrewheberle/flarefs/commit/eef11b4bbc28e2e272ec2b1f44f4a078406ca4a0))
+
 ## [0.2.0](https://github.com/andrewheberle/flarefs/compare/v0.1.0...v0.2.0) (2026-12-07)
 
 
