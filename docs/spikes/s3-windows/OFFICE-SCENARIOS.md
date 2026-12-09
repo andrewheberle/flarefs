@@ -7,7 +7,7 @@ The spike's code was removed once it had served its purpose; it's in git history
 - **(B):** when A has a document open for editing, Office on B says it's **Locked** for editing by A. *Read-Only* works, and *Notify* lets B edit it with A's changes once A closes it.
 - **(C):** Word, Excel and PowerPoint save repeatedly with **Handles** tracked by file ID.
 
-Allow about two hours. Each scenario takes 10–15 minutes, including the evidence.
+Allow about two hours. Each scenario takes 10-15 minutes, including the evidence.
 
 ## 0. What you need
 
@@ -122,7 +122,7 @@ For A's change, type in a cell, or add text to a slide.
 | 3.5 | B | `Get-ChildItem X:\Docs -Force` | No leftover temp files (`~WRD*.tmp`, `~WRL*.tmp`, `*.tmp`), and no `~$Report.docx`. Only the documents remain. |
 | 3.6 | B | Repeat 3.3's open. | Succeeds: the lock has gone. |
 
-Repeat 3.1–3.5 with Excel (`Budget.xlsx`) and PowerPoint (`Deck.pptx`). Their save sequences differ from Word's, and Excel's is the most unusual.
+Repeat 3.1-3.5 with Excel (`Budget.xlsx`) and PowerPoint (`Deck.pptx`). Their save sequences differ from Word's, and Excel's is the most unusual.
 
 **Capture:**
 - `s3-b-refused.png`: B's PowerShell showing the refusal after a save;

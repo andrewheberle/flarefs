@@ -46,6 +46,9 @@ Weigh every change on its running cost, as well as its technical merit and need.
 - In a PR that moves a meter, update the README's table and its assumptions too.
 - Scale writes with what changed, not with the size of a **Volume**. In a Durable Object, a row written costs a thousand times a row read, so a design that rewrites every row on a schedule is the one that blows the bill.
 
+## Documentation and Logging conventions
+- Avoid the use of em dash in documentation, logs and messages unless the additional emphasis is explicitly required. For ranges and compound words always use plain hyphens.
+
 ## Go conventions (`client/`)
 
 - Go version: `go 1.26.0` in `client/go.mod`. It is the minimum Go that builds the client, and moving it changes `GODEBUG` defaults. So it moves only when asked, after reviewing that Go version's `GODEBUG` changes.
@@ -84,7 +87,7 @@ These apply to both packages, except where they name the Worker or workerd. In `
 
 - A running spike is a throwaway harness in `spikes/<name>/`, its own module. The convention and test rules above don't apply to it, but it must pass its own CI workflow.
 - `client/`, `server/` and `proto/` neither import from nor copy out of `spikes/`. What a spike taught carries over through its `FINDINGS.md` and the ADRs.
-- Once a spike is finished, its `FINDINGS.md` and raw results move to `docs/spikes/<name>/`, and its code and CI workflow are deleted. The findings of finished spikes (S1–S4) change only when asked.
+- Once a spike is finished, its `FINDINGS.md` and raw results move to `docs/spikes/<name>/`, and its code and CI workflow are deleted. The findings of finished spikes (S1-S4) change only when asked.
 
 ## Commits, pull requests and releases
 

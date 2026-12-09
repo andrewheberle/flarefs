@@ -402,7 +402,7 @@ func newMountConfig(args []string, flags mountFlags, env environment) (mountConf
 		return mountConfig{}, err
 	}
 	if !volumeID.MatchString(args[1]) {
-		return mountConfig{}, fmt.Errorf("volume ID %q must be 1–63 lower-case letters, digits or dashes, starting with a letter or digit", args[1])
+		return mountConfig{}, fmt.Errorf("volume ID %q must be 1-63 lower-case letters, digits or dashes, starting with a letter or digit", args[1])
 	}
 	if args[2] == "" {
 		return mountConfig{}, errors.New("the mountpoint is empty")
@@ -434,7 +434,7 @@ func newMountConfig(args []string, flags mountFlags, env environment) (mountConf
 		unc = args[1]
 	}
 	if !uncName.MatchString(unc) {
-		return mountConfig{}, fmt.Errorf("UNC name %q must be 1–80 letters, digits, dots, dashes or underscores, not starting with a dot", unc)
+		return mountConfig{}, fmt.Errorf("UNC name %q must be 1-80 letters, digits, dots, dashes or underscores, not starting with a dot", unc)
 	}
 	trace, err := newTraceOptions(flags)
 	if err != nil {

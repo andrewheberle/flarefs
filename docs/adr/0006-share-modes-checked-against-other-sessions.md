@@ -4,7 +4,7 @@ An open that could conflict registers a **Handle** with the **Volume**'s object,
 
 ## Considered Options
 
-- **Registering every open:** exactly like NTFS, but a round trip (~65–75 ms from Perth) for every thumbnail, preview and scan. In spike S3, browsing a 50-file folder registered no **Handles** with this rule.
+- **Registering every open:** exactly like NTFS, but a round trip (~65-75 ms from Perth) for every thumbnail, preview and scan. In spike S3, browsing a 50-file folder registered no **Handles** with this rule.
 
 ## Consequences
 

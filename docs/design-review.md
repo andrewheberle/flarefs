@@ -184,7 +184,7 @@ Since Windows is clearly a target, these decisions are baked into the schema and
                                    └──────────────────────┘
 ```
 
-- **One WebSocket per mount session** to the volume DO, using the Hibernation API. It carries metadata RPCs (protobuf envelopes with request IDs) and server pushes (invalidations). Incoming WebSocket messages are billed at 1/20th of a request, and the Worker hop disappears after connect. Use the WebSocket for metadata RPCs from the start, rather than first using request/response over HTTP with [Connect RPC](https://connectrpc.com/) as this review originally suggested: in spike S1, from Perth, its p99 was 54–80 ms against 85–91 ms over HTTP (§5.4). *Updated after spikes S1 and S2, December 2026.*
+- **One WebSocket per mount session** to the volume DO, using the Hibernation API. It carries metadata RPCs (protobuf envelopes with request IDs) and server pushes (invalidations). Incoming WebSocket messages are billed at 1/20th of a request, and the Worker hop disappears after connect. Use the WebSocket for metadata RPCs from the start, rather than first using request/response over HTTP with [Connect RPC](https://connectrpc.com/) as this review originally suggested: in spike S1, from Perth, its p99 was 54-80 ms against 85-91 ms over HTTP (§5.4). *Updated after spikes S1 and S2, December 2026.*
 - **Chunks over HTTP** through the Worker (§3.2.6).
 - **The backend language will be TypeScript.** DOs run on the Workers runtime (JS/TS, with Python also supported). Go via Wasm is possible but awkward. Plan for a Go client plus a TS backend sharing protobuf schemas.
 
@@ -288,7 +288,7 @@ The calls over the **Session**'s WebSocket, as decided in the Phase 2 grilling (
 
 `flock` and `fcntl` locks on Linux, like byte-range locks on Windows, stay on the machine that takes them (ADR 0009).
 
-**What Office and Explorer actually ask for (spike S3, measured without a cache).** Each user action sent 120–370 calls to the server: opening a Word document 338–368, saving 146–186, closing 122–126, and browsing a 50-file folder with thumbnails 197–319. About three-quarters of the calls in opening, saving and closing were lookups of the same handful of paths (opening looked up 7–9 paths about 270 times), and nearly half of all calls were WinFsp's `GetSecurityByName`, made before every open. Only 3–16 calls per action changed anything. **So the client's metadata cache is required from Phase 2, not an optimisation.** It must answer `GetSecurityByName`, lookups and attributes locally, including "not found" (56–59 per run, mostly Explorer's `Thumbs.db`), which should leave roughly 5–25 calls per action. Details in `docs/spikes/s3-windows/FINDINGS.md`. *Added after spike S3, December 2026.*
+**What Office and Explorer actually ask for (spike S3, measured without a cache).** Each user action sent 120-370 calls to the server: opening a Word document 338-368, saving 146-186, closing 122-126, and browsing a 50-file folder with thumbnails 197-319. About three-quarters of the calls in opening, saving and closing were lookups of the same handful of paths (opening looked up 7-9 paths about 270 times), and nearly half of all calls were WinFsp's `GetSecurityByName`, made before every open. Only 3-16 calls per action changed anything. **So the client's metadata cache is required from Phase 2, not an optimisation.** It must answer `GetSecurityByName`, lookups and attributes locally, including "not found" (56-59 per run, mostly Explorer's `Thumbs.db`), which should leave roughly 5-25 calls per action. Details in `docs/spikes/s3-windows/FINDINGS.md`. *Added after spike S3, December 2026.*
 
 ### 4.4 Distributed locking for Office
 
@@ -313,8 +313,8 @@ Byte-range locks (`LockFileEx`) matter for Access databases and legacy shared wo
   - **Linux and macOS opens** register Handles that share read, write and delete, since those systems have no Share modes. So a Linux user can't delete, or rename over, a document a Windows user has open in Office, whose Handle denies delete, and Linux users never block each other.
   - Spike S3 implemented the classic rules only, and they matched NTFS in all 192 rename and delete cases.
 - **The DO re-checks on every change** (commits, renames, attribute changes). That is the fencing mechanism: a client whose handles have expired can't overwrite someone else's work, because the DO, as the single point of serialisation, refuses. No separate fencing tokens are needed.
-- **Not every open needs a round trip.** An open that is read-only *and* shares everything (Explorer previews, thumbnailers, antivirus) can't conflict with Office's deny-write opens, so the client skips registering it. The documented deviation is that such opens aren't blocked by another machine's deny-*read* open, which is rare. Every other open costs one round trip that writes a `handles` row: about 65–75 ms from Perth, measured in spikes S1 and S2 (§5.4). That's acceptable at open time. In spike S3, browsing a 50-file folder with thumbnails and the preview pane registered no Handles at all, and this rule accounted for all 120 differences from NTFS in 12,288 pairs of opens.
-- **Sessions and a grace period.** Handles belong to the client's session (its WebSocket). If the connection drops, the DO keeps that session's handles for a grace period (say 60–120 s), so a Wi-Fi blip doesn't release a document mid-edit. A client that reconnects in time resumes its session with handles intact, much like SMB durable handles. After the grace period the handles are released and others can open the file. Liveness comes from an application-level ping that the DO answers automatically without waking from hibernation; `getWebSocketAutoResponseTimestamp()` tells a DO alarm when each session last pinged. *This is Phase 3. In Phase 2 a Session's Handles are released as soon as its WebSocket closes, and the client registers them again when it reconnects (Phase 2 grilling, December 2026).*
+- **Not every open needs a round trip.** An open that is read-only *and* shares everything (Explorer previews, thumbnailers, antivirus) can't conflict with Office's deny-write opens, so the client skips registering it. The documented deviation is that such opens aren't blocked by another machine's deny-*read* open, which is rare. Every other open costs one round trip that writes a `handles` row: about 65-75 ms from Perth, measured in spikes S1 and S2 (§5.4). That's acceptable at open time. In spike S3, browsing a 50-file folder with thumbnails and the preview pane registered no Handles at all, and this rule accounted for all 120 differences from NTFS in 12,288 pairs of opens.
+- **Sessions and a grace period.** Handles belong to the client's session (its WebSocket). If the connection drops, the DO keeps that session's handles for a grace period (say 60-120 s), so a Wi-Fi blip doesn't release a document mid-edit. A client that reconnects in time resumes its session with handles intact, much like SMB durable handles. After the grace period the handles are released and others can open the file. Liveness comes from an application-level ping that the DO answers automatically without waking from hibernation; `getWebSocketAutoResponseTimestamp()` tells a DO alarm when each session last pinged. *This is Phase 3. In Phase 2 a Session's Handles are released as soon as its WebSocket closes, and the client registers them again when it reconnects (Phase 2 grilling, December 2026).*
 - **A client that has lost its handles** has its next change refused. If nobody else touched the file in the meantime, it re-registers and carries on. If someone did, the save fails much as it would on an SMB share after a durable-handle timeout (Office reports the file is in use and offers *Save As*), and the client keeps its data as a conflicted copy, so nothing is lost.
 - **Owner files stay fresh.** When the DO refuses an open with a sharing violation, the client drops its cached entries for that directory before returning. Office's follow-up lookup of the `~$` file then sees the current owner.
 - **Handles double as cache rights,** like SMB oplocks. A client holding a write handle while everyone else is denied write knows nobody else can change the file, so it can cache that file's data and attributes without waiting for invalidations.
@@ -379,19 +379,19 @@ So the Windows client uses **WinFsp's native API through `go-winfsp`** (§4.5). 
 
 *Updated after spikes S1 and S2, December 2026. Details in `docs/spikes/s1s2-do/FINDINGS.md`.*
 
-**Size (measured).** With §4.2's schema and ~1 MiB extents, a Volume takes about **300 bytes per file**, including its dirent and ~1.9 extent rows: 1.52 GB at 5 M inodes, growing linearly. The spike left out the `chunks` and `sessions` tables. Counting `chunks` at an estimated 70 bytes per distinct chunk gives ~430 bytes per file. The original estimate, below, was 300–400 bytes per file plus about 120 bytes per chunk reference.
+**Size (measured).** With §4.2's schema and ~1 MiB extents, a Volume takes about **300 bytes per file**, including its dirent and ~1.9 extent rows: 1.52 GB at 5 M inodes, growing linearly. The spike left out the `chunks` and `sessions` tables. Counting `chunks` at an estimated 70 bytes per distinct chunk gives ~430 bytes per file. The original estimate, below, was 300-400 bytes per file plus about 120 bytes per chunk reference.
 
 | Average chunk size | Chunk metadata per TB of data | Data one 10 GB DO can map (few large files) | Files one 10 GB DO can hold (small files) |
 |---|---|---|---|
-| 64 KiB (current) | ≈ 2 GB | ≈ 4–5 TB | ~10–20 M |
-| 1 MiB (proposed) | ≈ 125 MB | file count becomes the limit, not data | ~20–30 M (from S2's measured size) |
-| 256 KiB (chosen after S4, ADR 0016) | ≈ 500 MB | ≈ 20 TB | ~20–30 M |
+| 64 KiB (current) | ≈ 2 GB | ≈ 4-5 TB | ~10-20 M |
+| 1 MiB (proposed) | ≈ 125 MB | file count becomes the limit, not data | ~20-30 M (from S2's measured size) |
+| 256 KiB (chosen after S4, ADR 0016) | ≈ 500 MB | ≈ 20 TB | ~20-30 M |
 
 **Throughput (measured).** With a realistic mix (lookups 45%, file information 15%, listings 15%, Handle registering and releasing 15%, create/rename/delete 5%, Commits 5%), one DO sustained **at least ~1,200 operations a second at 5 M inodes, with no overload and no errors** at any concurrency up to 256. The real ceiling wasn't found. At ~440 operations a second, p50 latency was only ~10 ms above the unloaded latency. Results were the same at 100 k, 1 M and 5 M inodes.
 
 **Time inside the DO (measured).** Reads (lookup, getattr, a 20-entry listing) take under 1 ms. A 5,000-entry listing takes ~10 ms. Every write (registering a Handle, create, rename, delete, a Commit) takes **~13 ms whatever its size**, but that's spent waiting for storage to confirm the write, not keeping the DO busy, so writes cost latency rather than capacity.
 
-So a 25–50 person office, generating tens of uncached metadata operations per second, is far inside one DO's capacity. Bulk imports (copying 50,000 small files in) at hundreds of operations per second also fit, though batching creates and Commits still saves ~13 ms of write latency per operation. **The 10 GB storage limit (~20–30 M files) will bind before throughput does.**
+So a 25-50 person office, generating tens of uncached metadata operations per second, is far inside one DO's capacity. Bulk imports (copying 50,000 small files in) at hundreds of operations per second also fit, though batching creates and Commits still saves ~13 ms of write latency per operation. **The 10 GB storage limit (~20-30 M files) will bind before throughput does.**
 
 ### 5.3 Running cost (example)
 
@@ -420,15 +420,15 @@ A DO lives in **one** data centre, chosen near its first request (or by location
 
 | Placement | DO in | WebSocket p50 | WebSocket p99 |
 |---|---|---|---|
-| **No location hint** | **Melbourne** | **51–58 ms** | **54–80 ms** |
-| `oc` | Sydney | 60–83 ms | 63–94 ms |
-| `apac` | Singapore | 53–70 ms | 56–85 ms |
+| **No location hint** | **Melbourne** | **51-58 ms** | **54-80 ms** |
+| `oc` | Sydney | 60-83 ms | 63-94 ms |
+| `apac` | Singapore | 53-70 ms | 56-85 ms |
 
 - **Placement: no location hint by default.** Perth hosts no DOs, and a DO created from Perth with no hint lands in Melbourne, closer than either hint reaches. Because a DO is placed by its first request, **a Volume must be created from near its users** (not from CI or a machine overseas), unless whoever creates it chooses a location hint instead (ADR 0003).
-- **Transport: the Session's WebSocket** for metadata RPCs (§4.1). Its tail is much tighter than HTTP's (p99 54–80 ms against 85–91 ms).
-- **Latency budget: 60 ms per uncached round trip at p50 and 80 ms at p99, plus ~13 ms for any operation that writes** (§5.2). So a read costs ~55–60 ms, and a write, including registering a Handle, ~65–75 ms. The Worker alone is ~9 ms, so nearly all of it is the trip from Perth to Melbourne. The first call of a Session costs 100–300 ms to set up.
+- **Transport: the Session's WebSocket** for metadata RPCs (§4.1). Its tail is much tighter than HTTP's (p99 54-80 ms against 85-91 ms).
+- **Latency budget: 60 ms per uncached round trip at p50 and 80 ms at p99, plus ~13 ms for any operation that writes** (§5.2). So a read costs ~55-60 ms, and a write, including registering a Handle, ~65-75 ms. The Worker alone is ~9 ms, so nearly all of it is the trip from Perth to Melbourne. The first call of a Session costs 100-300 ms to set up.
 
-Opening, saving or closing one Office document sent 120–370 calls to the server in spike S3, with nothing cached (§4.3). At 60 ms that took ~27 s to open a Word document, ~13 s to save it and ~8 s to close it. So the design only works if:
+Opening, saving or closing one Office document sent 120-370 calls to the server in spike S3, with nothing cached (§4.3). At 60 ms that took ~27 s to open a Word document, ~13 s to save it and ~8 s to close it. So the design only works if:
 
 - the steady state is served from the client cache (invalidations make that safe), including `GetSecurityByName`, lookups and "not found" results, which were about three-quarters of S3's calls,
 - `readdir` returns attributes in one call,
@@ -437,7 +437,7 @@ Opening, saving or closing one Office document sent 120–370 calls to the serve
 
 ### 5.5 Where the risk actually is
 
-1. **Caching over WAN latency.** Spike S3 retired the previous top risk: Share modes on the Windows client work with Office, including its save patterns and Explorer's thumbnails and previews (§4.4). The risk now is the metadata cache. Without it, Office actions took 8–27 s at 60 ms (§5.4). With it, nothing may be stale for more than a second or two, and Office's owner files and saves must still appear promptly on other machines. Antivirus scanning every file it sees adds to the same load. *Highest risk; build and measure the cache early in Phase 2.*
+1. **Caching over WAN latency.** Spike S3 retired the previous top risk: Share modes on the Windows client work with Office, including its save patterns and Explorer's thumbnails and previews (§4.4). The risk now is the metadata cache. Without it, Office actions took 8-27 s at 60 ms (§5.4). With it, nothing may be stale for more than a second or two, and Office's owner files and saves must still appear promptly on other machines. Antivirus scanning every file it sees adds to the same load. *Highest risk; build and measure the cache early in Phase 2.*
 2. **Flaky networks.** Offline use is out of scope (§7), but laptops still sleep and connections still drop. The session grace period and lost-handle behaviour in §4.4 have to be solid, because that's where data gets lost.
 3. **Crash consistency of the client cache:** never lose a save, never commit a torn file.
 4. **Workloads FlareFS isn't built for** (revised in the Phase 2 grilling, December 2026; ADR 0009). A database or disk image used from one machine at a time (SQLite, PST, Access, MYOB or QuickBooks company files in single-user mode, VM disks) must still work correctly, though not fast. The same file open for writing on two machines at once, by applications that coordinate with byte-range locks, isn't supported and fails safe as a conflicted copy. Also left out: hard links, symlinks and reparse points (so build trees that need symlinks, such as pnpm's, won't work), alternate data streams, byte-range locks across machines, and permissions finer than per-Volume.
@@ -456,8 +456,8 @@ Opening, saving or closing one Office document sent 120–370 calls to the serve
 
 ### 5.7 Verdict
 
-- **Feasible on Cloudflare:** yes, with the revised single-DO-per-volume, inode-based design. The platform is not the limiting factor, and the running costs are trivial. Spikes S1 and S2 confirmed it (December 2026): one DO per Volume sustained ≥1,200 operations a second at 5 M inodes, and a round trip from Perth is 51–58 ms at p50 (§5.2, §5.4).
-- **Effort (rough, order of magnitude):** a solid single-volume prototype is roughly **2–3 months** of focused work for one experienced developer. Cross-machine Office locking adds significantly on top, mostly in the Windows client and in testing failure cases. For a personal project, phase milestones matter more than dates.
+- **Feasible on Cloudflare:** yes, with the revised single-DO-per-volume, inode-based design. The platform is not the limiting factor, and the running costs are trivial. Spikes S1 and S2 confirmed it (December 2026): one DO per Volume sustained ≥1,200 operations a second at 5 M inodes, and a round trip from Perth is 51-58 ms at p50 (§5.2, §5.4).
+- **Effort (rough, order of magnitude):** a solid single-volume prototype is roughly **2-3 months** of focused work for one experienced developer. Cross-machine Office locking adds significantly on top, mostly in the Windows client and in testing failure cases. For a personal project, phase milestones matter more than dates.
 - **Recommendation:** worth building as a personal project with the revised design. Spike S3 passed (December 2026): Office locking works, and the Go WinFsp binding is good enough to keep the whole client in Go (§4.5). Start Phase 2.
 
 ---
@@ -487,7 +487,7 @@ client/             Go module: the client (§4.5)
   internal/meta/      metadata cache, invalidation handling, session/RPC
   internal/data/      FastCDC (~256 KiB average) + SHA-256, chunk cache, transfers
   internal/commit/    close-to-open commit, conflict policy
-spikes/             throwaway harnesses for S1–S5, deleted once finished; their findings move to docs/spikes/
+spikes/             throwaway harnesses for S1-S5, deleted once finished; their findings move to docs/spikes/
 docs/
 ```
 
@@ -516,13 +516,13 @@ docs/
 - [x] **Explicit non-goals:** §5.5 item 4, revised into two tiers in the Phase 2 grilling (ADR 0009).
 - [x] **Name:** FlareFS.
 
-### Phase 1: spikes (about 2–4 weeks; each answers one question)
+### Phase 1: spikes (about 2-4 weeks; each answers one question)
 | Spike | Question | Go/no-go signal |
 |---|---|---|
 | **S3: Windows client** ✅ done | A throwaway Go client on WinFsp's native API (`go-winfsp`, no cgo) plus an in-memory Go server, on two Windows 11 VMs. Three stages: (1) a PowerShell script tries every access and Share mode combination across two mounts on one VM and compares the results with NTFS; (2) Office on two VMs: does B see "locked for editing by <A>", do Read-Only and Notify work, and do Word, Excel and PowerPoint saves work with Handles tracked by file ID; (3) operation counts per user action at 0 and 60 ms. The detailed plan is in the S3 spec, [issue #10](https://github.com/andrewheberle/flarefs/issues/10). | Stop and reassess if stage 1 isn't working after about two days. If Office misbehaves, fall back to using the `~$` owner file as the lock (§4.4). If the operation counts look unusable even allowing for caching, rethink the caching design. **Result:** all three questions pass, with 0 mismatches against NTFS. Uncached operation counts are high, but about three-quarters are lookups a metadata cache can answer (§4.3), so the caching design stands. |
 | **S1: Latency** ✅ done | Deploy a trivial DO (with and without `locationHint: "oc"`); measure RTT from the places the client will run, such as an office and home broadband. | Sets the latency budget for everything else. **Result:** no location hint (Melbourne), over the WebSocket; 60 ms per round trip at p50, 80 ms at p99 (§5.4). |
 | **S2: DO throughput** ✅ done | Run a realistic metadata operation mix against 100 k / 1 M / 5 M inodes; record p50/p99 and the overload point. | Confirms that one DO per volume holds up. **Result:** it does: ≥1,200 operations a second at 5 M inodes with no overload; reads <1 ms and writes ~13 ms inside the DO (§5.2). |
-| **S4: Chunk path** ✅ done, in Phase 2 | Worker-proxied put with `sha256` + `If-None-Match: *`; parallel GET throughput from the client's location at 256 KiB / 1 MiB / 4 MiB chunks; edge-cache hit behaviour. | Picks the chunk size. Runs in Phase 2's milestone 2, against the real chunk endpoints, with a throwaway measuring tool. Until then the server accepts chunks up to 4 MiB. **Method, from the milestone 2 grilling:** two parts. Transport on random data: `PUT` and `GET` throughput at each chunk size and 1–16 in parallel, for new and existing chunks and for edge-cache hits and misses, from home and the office. Deduplication on real files: saved versions of a Word document, an Excel workbook, a PST and a VM disk, chunked with FastCDC at each average, counting new bytes per save (the files stay local). Together they estimate the time to **Commit** a real save at each size. **Result:** a 256 KiB average. From the office's ~1 MiB/s uplink, a Word save uploads in 0.3–1.1 s against 1.7–3.3 s at 1 MiB; cold reads are about 3× slower. The VM disk was skipped and the PST untested; SQLite stood in for single-user databases (ADR 0016, `docs/spikes/s4-chunks/FINDINGS.md`). |
+| **S4: Chunk path** ✅ done, in Phase 2 | Worker-proxied put with `sha256` + `If-None-Match: *`; parallel GET throughput from the client's location at 256 KiB / 1 MiB / 4 MiB chunks; edge-cache hit behaviour. | Picks the chunk size. Runs in Phase 2's milestone 2, against the real chunk endpoints, with a throwaway measuring tool. Until then the server accepts chunks up to 4 MiB. **Method, from the milestone 2 grilling:** two parts. Transport on random data: `PUT` and `GET` throughput at each chunk size and 1-16 in parallel, for new and existing chunks and for edge-cache hits and misses, from home and the office. Deduplication on real files: saved versions of a Word document, an Excel workbook, a PST and a VM disk, chunked with FastCDC at each average, counting new bytes per save (the files stay local). Together they estimate the time to **Commit** a real save at each size. **Result:** a 256 KiB average. From the office's ~1 MiB/s uplink, a Word save uploads in 0.3-1.1 s against 1.7-3.3 s at 1 MiB; cold reads are about 3× slower. The VM disk was skipped and the PST untested; SQLite stood in for single-user databases (ADR 0016, `docs/spikes/s4-chunks/FINDINGS.md`). |
 | **S5: JuiceFS baseline** (optional) | Mount JuiceFS on R2 with a small metadata DB; repeat S3's measurements. | Reference only, not a go/no-go. |
 
 ### Phase 2: single-user prototype
@@ -559,7 +559,7 @@ The Worker checks the caller's access to the **Volume** before it looks in the c
 GC sweep, plus per-file version history (**Generation history**) and PITR restore tooling, as ADR 0022 and #178 plan them. With version history in place, revisit ADR 0014: recovered changes could then be committed to the file itself when its **Generation** hasn't changed, rather than saved as a **Recovered copy**. Later, if wanted: quotas, metrics, client auto-update.
 
 ### Phase 5: only if needed
-Volume splitting and junctions, presigned direct-to-R2 transfers, packed small-chunk storage, and client-side encryption (which would also have to protect chunk names and sizes; see ADR 0015). Encryption at rest, against a copy of the bucket and against a departed person's **Device**, isn't client-side encryption and comes sooner: ADR 0023 encrypts chunks in the Worker and ADR 0024 seals a **Device**'s caches. Spike S2 suggests a Volume will need splitting only past ~20–30 M files (the 10 GB storage limit), not for throughput.
+Volume splitting and junctions, presigned direct-to-R2 transfers, packed small-chunk storage, and client-side encryption (which would also have to protect chunk names and sizes; see ADR 0015). Encryption at rest, against a copy of the bucket and against a departed person's **Device**, isn't client-side encryption and comes sooner: ADR 0023 encrypts chunks in the Worker and ADR 0024 seals a **Device**'s caches. Spike S2 suggests a Volume will need splitting only past ~20-30 M files (the 10 GB storage limit), not for throughput.
 
 ---
 
@@ -575,7 +575,7 @@ Volume splitting and junctions, presigned direct-to-R2 transfers, packed small-c
 
 Phase 0 is closed (Phase 2 grilling, December 2026): Windows and Linux clients with macOS out of scope, the workloads and features in §5.5 item 4, and the name FlareFS.
 
-The architecture decisions settled by spikes S1–S3 are recorded as ADRs in `docs/adr/` (0001–0007): one Durable Object per Volume, stable file IDs, placement without a location hint by default, metadata calls over the Session's WebSocket, the WinFsp native client, Share mode checks against other Sessions, and request-based delete and rename rules. The Phase 2 grilling added 0009–0012: databases and disk images working from one machine at a time, opens by path and later calls by ID and Handle, Windows' name rules for every client, and packed extent pages. The milestone 2 grilling added 0013: a chunk is known to a Volume only once it is in R2. (0008 is the Go toolchain.) Where an ADR and this review disagree, the ADR wins.
+The architecture decisions settled by spikes S1-S3 are recorded as ADRs in `docs/adr/` (0001-0007): one Durable Object per Volume, stable file IDs, placement without a location hint by default, metadata calls over the Session's WebSocket, the WinFsp native client, Share mode checks against other Sessions, and request-based delete and rename rules. The Phase 2 grilling added 0009-0012: databases and disk images working from one machine at a time, opens by path and later calls by ID and Handle, Windows' name rules for every client, and packed extent pages. The milestone 2 grilling added 0013: a chunk is known to a Volume only once it is in R2. (0008 is the Go toolchain.) Where an ADR and this review disagree, the ADR wins.
 
 ---
 

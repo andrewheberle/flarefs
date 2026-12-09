@@ -140,7 +140,7 @@ func setUp(tmp string) error {
 }
 
 // proxyDelay is how long the proxy holds traffic each way: a 60 ms round
-// trip, close to the 65–75 ms from Perth in design review §5.4.
+// trip, close to the 65-75 ms from Perth in design review §5.4.
 const proxyDelay = 30 * time.Millisecond
 
 func freePort() (int, error) {

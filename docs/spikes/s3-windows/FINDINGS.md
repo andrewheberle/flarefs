@@ -49,7 +49,7 @@ Two Windows 11 VMs (`DESKTOP-H9GR271` and `WIN-8ETSG6CMD0O`), signed in to Offic
 
 ## Stage 3: what each action costs
 
-One VM, mounted as a network drive, with the server on another machine on the LAN. The "0 ms" run adds no delay, but each server call still took ~4–6 ms over the LAN. The 60 ms run took ~64 ms per call, which matches S1's measured round trip from Perth (`spikes/s1s2-do/FINDINGS.md`). Word opened, saved and closed a `.docx` in `\Explorer test`. No metadata cache: every lookup is a server call, by design (#10).
+One VM, mounted as a network drive, with the server on another machine on the LAN. The "0 ms" run adds no delay, but each server call still took ~4-6 ms over the LAN. The 60 ms run took ~64 ms per call, which matches S1's measured round trip from Perth (`spikes/s1s2-do/FINDINGS.md`). Word opened, saved and closed a `.docx` in `\Explorer test`. No metadata cache: every lookup is a server call, by design (#10).
 
 | Action | Server calls (0 / 60 ms) | Waiting on the server, summed (0 / 60 ms) | Elapsed (0 / 60 ms) |
 |---|---|---|---|
@@ -60,7 +60,7 @@ One VM, mounted as a network drive, with the server on another machine on the LA
 | Close | 122 / 126 | 0.6 s / 8.2 s | 4.7 s / **8.3 s** |
 
 - **Elapsed** runs from the action's mark to its last callback, so it includes the time taken to reach the click. Browsing is paced by scrolling, so compare its calls, not its elapsed time. Summed waiting can exceed elapsed, because callbacks overlap.
-- An earlier run that marked opening and closing as one action (`…-131528` and `…-131903`) agrees: 451 and 431 server calls, and roughly 2 s → 9 s to open and 1–2 s → 5 s to close.
+- An earlier run that marked opening and closing as one action (`…-131528` and `…-131903`) agrees: 451 and 431 server calls, and roughly 2 s → 9 s to open and 1-2 s → 5 s to close.
 - **Every summary matches its trace:** the callbacks and server calls per action in each `*-summary.txt` equal the CSV rows between its marks (#15's check).
 
 ### Where the calls go
@@ -77,19 +77,19 @@ Each server call classified by what it does (the same runs; 0 ms / 60 ms):
 
 "Changes" are Create, Rename, SetBasicInfo, CanDelete, and the Cleanups and Closes that **Commit** or release a **Handle**.
 
-- **Opening a document looked up the same 7–9 paths about 260–280 times,** roughly 35 times each: the root, the folder, the document and its owner file. Close and save are the same pattern.
-- **Nearly half of all server calls (39–49%) are `GetSecurityByName`.** WinFsp calls it before every Open. The spike answers it from the server, but the security descriptor is fixed, so the real client can answer it from its metadata cache.
+- **Opening a document looked up the same 7-9 paths about 260-280 times,** roughly 35 times each: the root, the folder, the document and its owner file. Close and save are the same pattern.
+- **Nearly half of all server calls (39-49%) are `GetSecurityByName`.** WinFsp calls it before every Open. The spike answers it from the server, but the security descriptor is fixed, so the real client can answer it from its metadata cache.
 - **Calls that change anything are few:** 16 in a save, 4 in an open and 3 in a close.
 - **Browsing registered no Handles.** It made no release calls, so every open by Explorer's thumbnails and preview pane skipped the server, as the skip rule intends.
-- **Names that don't exist are looked up repeatedly too:** 56–59 "not found" results per run, including Explorer's `Thumbs.db` 16–22 times, `desktop.ini` and `AutoRun.inf`.
-- **Estimate, to verify in Phase 2:** with lookups, listings and attributes answered from a cache kept fresh by invalidations, roughly 5–25 calls per action would remain (content fetches, Handle registrations and changes). At S1's 60 ms plus S2's ~13 ms per write, that's about 0.5–2 s per action instead of 8–27 s.
+- **Names that don't exist are looked up repeatedly too:** 56-59 "not found" results per run, including Explorer's `Thumbs.db` 16-22 times, `desktop.ini` and `AutoRun.inf`.
+- **Estimate, to verify in Phase 2:** with lookups, listings and attributes answered from a cache kept fresh by invalidations, roughly 5-25 calls per action would remain (content fetches, Handle registrations and changes). At S1's 60 ms plus S2's ~13 ms per write, that's about 0.5-2 s per action instead of 8-27 s.
 
 ## Surprises
 
 1. **The Lock follows the document through Office's save.** Each save writes a temp file and renames it over the document, and B's refusals then name A's new Handle (Word: handle 3 before the first save, 19 after). Tracking Handles by file ID is what makes this work.
 2. **Word's *Notify* polls by opening for read/write every 15 s.** That's one refused Handle registration per waiting user per 15 s: negligible load. Excel's *Notify* made no refused opens while waiting, so it checks some other way. PowerPoint has no *Notify*.
 3. **Excel and PowerPoint on B first try to open A's `~$` owner file for read/write.** It's refused, as on NTFS, and they still read and show A's name.
-4. **Word keeps working for 5–10 s after the document is usable:** 136–186 more server calls, mostly listings and lookups. Without a cache, that background work competes with the user's next action.
+4. **Word keeps working for 5-10 s after the document is usable:** 136-186 more server calls, mostly listings and lookups. Without a cache, that background work competes with the user's next action.
 5. **Lookups dominate, not data.** The design review expected Office to be chatty. The surprise is how repetitive it is: a few paths, looked up dozens of times each, with `GetSecurityByName` alone making up nearly half of all calls.
 
 ## Changes needed to the design review
@@ -100,7 +100,7 @@ Each server call classified by what it does (the same runs; 0 ms / 60 ms):
 - **§4.4 "What Office relies on", item 4:** *Notify* is Word and Excel only. PowerPoint offers only *Read-Only*.
 - **§4.4 "Can the Windows client see and enforce share modes?": yes, confirmed by S3.** Replace "confirmed from source but not yet tested on Windows".
 - **§4.4 "Not every open needs a round trip":** add that browsing with thumbnails and the preview pane registered no Handles in S3.
-- **§4.3 and §5.4: the metadata cache is required from Phase 2, not an optimisation.** Add stage 3's per-action counts. The client must answer `GetSecurityByName`, lookups of recently seen paths, and attributes from listings locally, and cache "not found" results (56–59 per run, mostly Explorer's `Thumbs.db`). The target is the ~5–25 calls per action that change something, fetch content or register a Handle.
+- **§4.3 and §5.4: the metadata cache is required from Phase 2, not an optimisation.** Add stage 3's per-action counts. The client must answer `GetSecurityByName`, lookups of recently seen paths, and attributes from listings locally, and cache "not found" results (56-59 per run, mostly Explorer's `Thumbs.db`). The target is the ~5-25 calls per action that change something, fetch content or register a Handle.
 - **§4.5 gaps for the `go-winfsp` upstream change:** add returning a normalized name from Open (from winfsp-tests), alongside the request-context helper, cache-timeout options and change notifications already listed.
 - **§6 Phase 0 and Phase 1:** the client stack is confirmed, and S3 is done. Server work and the Phase 2 client can both start.
 - **Still to design, unchanged by S3:** fencing (the spike's Handles never expire), the generation check and conflicted copies, and Session grace periods.
