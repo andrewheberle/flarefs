@@ -1,10 +1,12 @@
 import { SEAL_OVERHEAD, toHex, type ChunkCipher } from "./cipher";
 import { ChunkState, chunkKey, sealedChunkKey } from "./chunks";
 import { GRACE_NS, MARGIN_NS, Phase, type Report } from "./gc";
+import { expireBatch, type ExpiryLimits } from "./history";
 
 /**
  * Garbage collection's phases after the mark (ADR 0022): condemning and
- * deleting chunks, listing R2, and trimming the `changes` log. Each runs one
+ * deleting chunks, listing R2, and trimming the `changes` log and
+ * Generation history. Each runs one
  * bounded batch per alarm, as the mark does, and the `gc` row keeps where it
  * got to.
  *
@@ -28,6 +30,9 @@ import { GRACE_NS, MARGIN_NS, Phase, type Report } from "./gc";
  *   match their row (ADR 0030), and deletes objects without a row more than
  *   {@link ORPHAN_AGE_NS} old, past the bucket lock.
  * - **Trimming.** Rows of `changes` more than {@link CHANGES_KEPT_NS} old go.
+ *   Then each file's history loses the earlier Generations its schedule no
+ *   longer keeps (history.ts's expireBatch), with their extent pages. The
+ *   next run's mark finds their chunks unreferenced.
  *
  * An object without a row has no hash to give a row to, only its keyed
  * name, so it's fenced by name instead: a `sweeping` row, written before
@@ -65,7 +70,7 @@ const OBJECT_NAME = /^[0-9a-f]{64}$/;
 const BEFORE_ALL = new ArrayBuffer(0);
 
 /** How much one batch, and one slice, may do. Tests lower the limits to make runs of many batches and slices. */
-export interface SweepLimits {
+export interface SweepLimits extends ExpiryLimits {
   /** The most chunk rows one batch of the deletion pass reads. */
   readonly deleteRows: number;
   /** The most chunks one batch deletes, in one call to R2 of two names each. */
@@ -95,6 +100,8 @@ export const SWEEP_LIMITS: SweepLimits = {
   sliceNames: 1_500_000,
   orphanConcurrency: 8,
   trimRows: 16_384,
+  expiryLineages: 4_096,
+  expiryRows: 16_384,
 };
 
 /** Where a batch finds and deletes chunks: the bucket, the Volume's cipher and its ID. */
@@ -130,6 +137,8 @@ export interface RunReport extends Report {
   readonly mismatched: number;
   /** `changes` rows the run removed. */
   readonly trimmed: number;
+  /** Earlier Generations the run expired from Generation history. */
+  readonly generationsExpired: number;
 }
 
 /** The `gc` row's state for a batch after the mark. */
@@ -830,13 +839,18 @@ async function listBatch(
 
 /**
  * Removes the `changes` rows more than {@link CHANGES_KEPT_NS} older than
- * the run's start from the oldest batch of rows, and finishes the run once
- * a batch finds a row new enough. Rows are written in the order of their
- * times, so each batch reads only its own rows, rather than the rest of the
- * log, which has no index on time. A row whose time went backwards is only
- * kept until a later run.
+ * the run's start from the oldest batch of rows, and moves on to expiring
+ * Generation history once a batch finds a row new enough. Rows are written
+ * in the order of their times, so each batch reads only its own rows,
+ * rather than the rest of the log, which has no index on time. A row whose
+ * time went backwards is only kept until a later run.
  */
 function trimBatch(sql: SqlStorage, state: State, now: bigint, limits: SweepLimits): RunReport | null {
+  const { history_after: after } = sql.exec<{ history_after: number | null }>("SELECT history_after FROM gc").one();
+  if (after !== null) {
+    sql.exec("UPDATE gc SET batches = batches + 1");
+    return expiryBatch(sql, after, state, now, limits);
+  }
   const trimmed = sql
     .exec(
       `DELETE FROM changes WHERE seq IN (SELECT seq FROM changes ORDER BY seq LIMIT ?)
@@ -846,7 +860,24 @@ function trimBatch(sql: SqlStorage, state: State, now: bigint, limits: SweepLimi
     )
     .toArray().length;
   sql.exec("UPDATE gc SET trimmed = trimmed + ?, batches = batches + 1", trimmed);
-  return trimmed < limits.trimRows ? finishRun(sql, now) : null;
+  // Done with `changes`: the same batch starts on the histories, which a
+  // Volume without many finishes at once, saving an alarm.
+  return trimmed < limits.trimRows ? expiryBatch(sql, 0, state, now, limits) : null;
+}
+
+/**
+ * Expires the earlier Generations after lineage `after` that the schedule
+ * no longer keeps at the run's start, and finishes the run once every
+ * history is done.
+ */
+function expiryBatch(sql: SqlStorage, after: number, state: State, now: bigint, limits: SweepLimits): RunReport | null {
+  const batch = expireBatch(sql, after, state.started, limits);
+  sql.exec(
+    "UPDATE gc SET generations_expired = generations_expired + ?, history_after = ?",
+    batch.expired,
+    batch.after ?? after,
+  );
+  return batch.after === null ? finishRun(sql, now) : null;
 }
 
 /** Ends the run in progress at `now`, and returns what it found and did. */
@@ -876,10 +907,12 @@ function finishRun(sql: SqlStorage, now: bigint): RunReport {
       missing: number;
       mismatched: number;
       trimmed: number;
+      generations_expired: number;
     }>(
       `SELECT run, CAST(started_ns AS TEXT) AS started, batches, slices, referenced, referenced_bytes,
          unreferenced, unreferenced_bytes, expired, expired_bytes, written, condemned, revived, deleted,
-         deleted_bytes, failed, list_slices, listed, orphans_deleted, orphans_kept, missing, mismatched, trimmed
+         deleted_bytes, failed, list_slices, listed, orphans_deleted, orphans_kept, missing, mismatched, trimmed,
+         generations_expired
        FROM gc`,
     )
     .one();
@@ -912,5 +945,6 @@ function finishRun(sql: SqlStorage, now: bigint): RunReport {
     missing: row.missing,
     mismatched: row.mismatched,
     trimmed: row.trimmed,
+    generationsExpired: row.generations_expired,
   };
 }

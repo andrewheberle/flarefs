@@ -116,3 +116,206 @@ export function lineageOf(sql: SqlStorage, ino: number): number {
   return sql.exec<{ lineage: number }>("SELECT COALESCE(lineage, ino) AS lineage FROM inodes WHERE ino = ?", ino).one()
     .lineage;
 }
+
+/** An earlier Generation a file's history keeps, as {@link listGenerations} returns it. */
+export interface HistoricGeneration {
+  /** The file whose Generation it was. */
+  readonly id: number;
+  readonly generation: number;
+  readonly size: number;
+  readonly createdNs: bigint;
+  readonly writtenNs: bigint;
+  readonly changedNs: bigint;
+  /** On the object's clock. */
+  readonly supersededNs: bigint;
+  /** The machine whose Session committed it, or `null` where that isn't known. */
+  readonly machine: string | null;
+  /** The name the file had when it was superseded, or "" if it had none. */
+  readonly name: string;
+}
+
+/**
+ * Returns the Generations file `ino`'s history keeps, newest first by when
+ * each was superseded. The caller has checked that `ino` is a file.
+ */
+export function listGenerations(sql: SqlStorage, ino: number): HistoricGeneration[] {
+  return sql
+    .exec<{
+      ino: number;
+      generation: number;
+      size: number;
+      btime: string;
+      mtime: string;
+      ctime: string;
+      superseded: string;
+      machine: string | null;
+      name: string | null;
+    }>(
+      `SELECT ino, generation, size, CAST(btime_ns AS TEXT) AS btime, CAST(mtime_ns AS TEXT) AS mtime,
+         CAST(ctime_ns AS TEXT) AS ctime, CAST(superseded_ns AS TEXT) AS superseded, machine, name
+       FROM history WHERE lineage = ?
+       ORDER BY superseded_ns DESC, ino DESC, generation DESC`,
+      lineageOf(sql, ino),
+    )
+    .toArray()
+    .map((row) => ({
+      id: row.ino,
+      generation: row.generation,
+      size: row.size,
+      createdNs: BigInt(row.btime),
+      writtenNs: BigInt(row.mtime),
+      changedNs: BigInt(row.ctime),
+      supersededNs: BigInt(row.superseded),
+      machine: row.machine,
+      name: row.name ?? "",
+    }));
+}
+
+/**
+ * Returns the size of Generation `generation` of file `from`, if file
+ * `ino`'s history keeps it, or `null` if it doesn't.
+ */
+export function keptGeneration(sql: SqlStorage, ino: number, from: number, generation: number): { size: number } | null {
+  return (
+    sql
+      .exec<{ size: number }>(
+        "SELECT size FROM history WHERE lineage = ? AND ino = ? AND generation = ?",
+        lineageOf(sql, ino),
+        from,
+        generation,
+      )
+      .toArray()[0] ?? null
+  );
+}
+
+const NS_PER_HOUR = 60n * 60n * 1_000_000_000n;
+const NS_PER_DAY = 24n * NS_PER_HOUR;
+
+/** How many of a file's newest earlier Generations are kept whatever their age (ADR 0022). */
+export const KEEP_NEWEST = 10;
+
+/** How long a deleted file's history is kept after the delete: 30 days (ADR 0022). */
+export const DELETED_KEPT_NS = 30n * NS_PER_DAY;
+
+/**
+ * Which earlier Generations the schedule keeps (ADR 0022), by how long ago
+ * each was superseded: every one for a day, then the newest in each hour
+ * up to 7 days, in each day up to 30, and in each week up to 180. Hours,
+ * days and weeks count from the Unix epoch, so each nests in the next, and
+ * a Generation kept as the newest of its day was kept as the newest of its
+ * hour. A run therefore keeps the same Generations whether or not earlier
+ * runs thinned the history.
+ */
+export const SCHEDULE: readonly { readonly until: bigint; readonly every: bigint }[] = [
+  { until: NS_PER_DAY, every: 0n },
+  { until: 7n * NS_PER_DAY, every: NS_PER_HOUR },
+  { until: 30n * NS_PER_DAY, every: NS_PER_DAY },
+  { until: 180n * NS_PER_DAY, every: 7n * NS_PER_DAY },
+];
+
+/**
+ * Returns which of a history's Generations have expired at `now`, given
+ * when each was superseded, newest first. One expires when the
+ * {@link SCHEDULE} doesn't keep it and it isn't among the
+ * {@link KEEP_NEWEST}. A deleted file's history all expires
+ * {@link DELETED_KEPT_NS} after `deleted`.
+ */
+export function expired(superseded: readonly bigint[], now: bigint, deleted: bigint | null): boolean[] {
+  if (deleted !== null && now - deleted >= DELETED_KEPT_NS) {
+    return superseded.map(() => true);
+  }
+  // The hours, days and weeks a newer Generation falls in, whichever tier
+  // kept it, so a bucket that straddles two tiers keeps only its newest.
+  const seen = new Set<string>();
+  return superseded.map((at, i) => {
+    const age = now - at;
+    const every = SCHEDULE.find((t) => age < t.until)?.every;
+    // Superseded times are after the epoch, so division floors.
+    const bucket = (e: bigint): string => `${e.toString()}:${(at / e).toString()}`;
+    const scheduled = every !== undefined && (every === 0n || !seen.has(bucket(every)));
+    for (const t of SCHEDULE) {
+      if (t.every > 0n) {
+        seen.add(bucket(t.every));
+      }
+    }
+    return !scheduled && i >= KEEP_NEWEST;
+  });
+}
+
+/** How much one batch of expiry may do. */
+export interface ExpiryLimits {
+  /** The most files' histories one batch reads. */
+  readonly expiryLineages: number;
+  /** The most history rows one batch reads, past the first file's. */
+  readonly expiryRows: number;
+}
+
+/**
+ * Expires the earlier Generations the schedule no longer keeps (see
+ * {@link expired}) in the histories after lineage `after`, in lineage
+ * order: each goes with its extent pages, whose chunks the next mark then
+ * finds unreferenced. A file is deleted when no file has its lineage, and
+ * its history's newest Generation was superseded by the delete, as a
+ * delete captures the file's content then. A file emptied before its
+ * delete counts from when it was emptied.
+ *
+ * The pages of a Generation that's still a file's current one, as for a
+ * file a POSIX delete left open, stay.
+ *
+ * @returns how many Generations expired, and the last lineage handled, or
+ * `null` once every history is done.
+ */
+export function expireBatch(
+  sql: SqlStorage,
+  after: number,
+  now: bigint,
+  limits: ExpiryLimits,
+): { expired: number; after: number | null } {
+  const lineages = sql
+    .exec<{ lineage: number }>(
+      "SELECT DISTINCT lineage FROM history WHERE lineage > ? ORDER BY lineage LIMIT ?",
+      after,
+      limits.expiryLineages,
+    )
+    .toArray();
+  let count = 0;
+  let rows = 0;
+  let last = after;
+  for (const { lineage } of lineages) {
+    if (rows >= limits.expiryRows) {
+      return { expired: count, after: last };
+    }
+    const history = sql
+      .exec<{ ino: number; generation: number; superseded: string }>(
+        `SELECT ino, generation, CAST(superseded_ns AS TEXT) AS superseded FROM history WHERE lineage = ?
+         ORDER BY superseded_ns DESC, ino DESC, generation DESC`,
+        lineage,
+      )
+      .toArray();
+    rows += history.length;
+    last = lineage;
+    const alive =
+      sql
+        .exec("SELECT 1 FROM inodes WHERE (ino = ? AND lineage IS NULL) OR lineage = ? LIMIT 1", lineage, lineage)
+        .toArray().length > 0;
+    const times = history.map((h) => BigInt(h.superseded));
+    const deleted = alive ? null : (times[0] ?? null);
+    for (const [i, gone] of expired(times, now, deleted).entries()) {
+      const h = history[i];
+      if (!gone || h === undefined) {
+        continue;
+      }
+      sql.exec("DELETE FROM history WHERE lineage = ? AND ino = ? AND generation = ?", lineage, h.ino, h.generation);
+      sql.exec(
+        `DELETE FROM extent_pages WHERE ino = ? AND generation = ?
+           AND NOT EXISTS (SELECT 1 FROM inodes WHERE ino = ? AND generation = ?)`,
+        h.ino,
+        h.generation,
+        h.ino,
+        h.generation,
+      );
+      count++;
+    }
+  }
+  return { expired: count, after: lineages.length < limits.expiryLineages ? null : last };
+}

@@ -3,7 +3,7 @@ import { MAX_CHUNK_LENGTH, chunkLength } from "./chunks";
 import { readExtents, writeExtents, type Extent } from "./extents";
 import { clearUnreferenced } from "./gc";
 import { requireHandle } from "./handles";
-import { capture } from "./history";
+import { capture, keptGeneration, listGenerations, type HistoricGeneration } from "./history";
 import { Refusal } from "./refusal";
 import { WRITE } from "./share";
 import { ARCHIVE, entryById, namedEntry, recordChange, type Entry } from "./volume";
@@ -50,6 +50,16 @@ export function getExtents(sql: SqlStorage, id: number): Content {
     size: entry.size,
     extents: readExtents(sql, entry.id, entry.generation),
   };
+}
+
+/**
+ * Returns the earlier Generations file `id`'s history keeps, newest first.
+ * Needs no Handle, as {@link getExtents} doesn't.
+ *
+ * @throws {@link Refusal} if there's no such file, or it's a folder.
+ */
+export function generations(sql: SqlStorage, id: number): HistoricGeneration[] {
+  return listGenerations(sql, fileById(sql, id).id);
 }
 
 /** A file's name and current content, as {@link download} returns them. */
@@ -206,14 +216,72 @@ export function awaitedChunks(sql: SqlStorage, request: CommitRequest): Set<stri
 export function commit(sql: SqlStorage, request: CommitRequest, now: bigint): Entry {
   checkCommit(request);
   const { extents } = request;
+  const entry = writableFile(sql, request, "Commit");
+  requireChunks(sql, extents);
+  return supersede(sql, entry, request, now);
+}
+
+/** A {@link restore}'s request, as the object makes it from the wire. */
+export interface RestoreRequest {
+  readonly session: string;
+  readonly id: number;
+  /** The Handle the restore is made through, which needs write access. */
+  readonly handle: number;
+  readonly baseGeneration: number;
+  /** The file whose history keeps the Generation. */
+  readonly historyId: number;
+  readonly fromId: number;
+  readonly fromGeneration: number;
+}
+
+/**
+ * Makes an earlier Generation that file `historyId`'s history keeps file
+ * `id`'s next Generation, as a {@link commit} of its extents would: the
+ * Generation it supersedes joins the file's history, so the restore can be
+ * undone, and the file's size follows. Its written and changed times are
+ * `now`, as for a Commit that gives none.
+ *
+ * @throws {@link Refusal} as {@link commit} does, and if `historyId` isn't
+ * a file or its history doesn't keep the Generation
+ * ({@link Code.NOT_FOUND}).
+ */
+export function restore(sql: SqlStorage, request: RestoreRequest, now: bigint): Entry {
+  const kept = keptGeneration(sql, fileById(sql, request.historyId).id, request.fromId, request.fromGeneration);
+  if (kept === null) {
+    throw new Refusal(
+      Code.NOT_FOUND,
+      `file ${String(request.historyId)}'s history doesn't keep Generation ${String(request.fromGeneration)} of file ${String(request.fromId)}`,
+    );
+  }
+  const entry = writableFile(sql, request, "restore");
+  const extents = readExtents(sql, request.fromId, request.fromGeneration);
+  requireChunks(sql, extents);
+  return supersede(sql, entry, { session: request.session, size: kept.size, extents }, now);
+}
+
+/**
+ * Returns the file a Commit or a restore names, once it's checked that the
+ * Handle is the Session's with write access, and that the change is based
+ * on the file's current Generation.
+ */
+function writableFile(
+  sql: SqlStorage,
+  request: { readonly session: string; readonly id: number; readonly handle: number; readonly baseGeneration: number },
+  what: string,
+): Entry {
   const entry = fileById(sql, request.id);
   requireHandle(sql, { session: request.session, handle: request.handle, ino: entry.id, access: WRITE });
   if (request.baseGeneration !== entry.generation) {
     throw new Refusal(
       Code.STALE_GENERATION,
-      `the Commit is based on Generation ${String(request.baseGeneration)}, but the file is at ${String(entry.generation)}`,
+      `the ${what} is based on Generation ${String(request.baseGeneration)}, but the file is at ${String(entry.generation)}`,
     );
   }
+  return entry;
+}
+
+/** Refuses extents naming a chunk the Volume lacks, has condemned or is deleting, or giving it the wrong length. */
+function requireChunks(sql: SqlStorage, extents: readonly Extent[]): void {
   const problems = new Map<string, string>();
   for (const extent of extents) {
     const length = chunkLength(sql, extent.sha256);
@@ -232,7 +300,21 @@ export function commit(sql: SqlStorage, request: CommitRequest, now: bigint): En
     const more = problems.size - listed.length;
     throw new Refusal(Code.MISSING_CHUNK, listed.join("; ") + (more > 0 ? `; and ${String(more)} more` : ""));
   }
+}
 
+/**
+ * Makes `content` file `entry`'s next Generation: the one it supersedes
+ * joins the file's history, keeping its pages, the new pages are written,
+ * and the file's size, times, archive attribute and the Session's machine
+ * follow.
+ */
+function supersede(
+  sql: SqlStorage,
+  entry: Entry,
+  content: Pick<CommitRequest, "session" | "size" | "extents" | "writtenNs" | "changedNs" | "createdNs">,
+  now: bigint,
+): Entry {
+  const { extents } = content;
   const generation = entry.generation + 1;
   capture(sql, entry.id, now);
   writeExtents(sql, entry.id, generation, extents);
@@ -244,13 +326,13 @@ export function commit(sql: SqlStorage, request: CommitRequest, now: bigint): En
        machine = (SELECT machine FROM sessions WHERE session = ?),
        btime_ns = CAST(? AS INTEGER), mtime_ns = CAST(? AS INTEGER), ctime_ns = CAST(? AS INTEGER)
      WHERE ino = ?`,
-    request.size,
+    content.size,
     generation,
     ARCHIVE,
-    request.session,
-    (request.createdNs ?? entry.createdNs).toString(),
-    (request.writtenNs ?? now).toString(),
-    (request.changedNs ?? now).toString(),
+    content.session,
+    (content.createdNs ?? entry.createdNs).toString(),
+    (content.writtenNs ?? now).toString(),
+    (content.changedNs ?? now).toString(),
     entry.id,
   );
   recordChange(sql, entry.id, entry.parent, ChangeKind.CONTENT, now);

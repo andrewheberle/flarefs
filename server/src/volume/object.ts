@@ -11,6 +11,7 @@ import {
   type ClientMessage,
   type Commit,
   type Entry as EntryMessage,
+  HistoricGenerationSchema,
   type Hello,
   type Reply,
 } from "../gen/flarefs/v1/flarefs_pb";
@@ -23,8 +24,10 @@ import {
   checkCommit,
   commit,
   download,
+  generations,
   getExtents,
   missingChunks,
+  restore,
   type CommitRequest,
   type Download,
 } from "./content";
@@ -836,6 +839,49 @@ export class VolumeObject extends DurableObject<Env> {
             const entry = commit(sql, request, now);
             this.gcMark?.note(request.extents);
             return create(ReplySchema, { id, result: { case: "commit", value: toMessage(entry) } });
+          }
+          case "listGenerations": {
+            const kept = generations(sql, toId(c.value.id));
+            return create(ReplySchema, {
+              id,
+              result: {
+                case: "listGenerations",
+                value: {
+                  generations: kept.map((g) =>
+                    create(HistoricGenerationSchema, {
+                      id: BigInt(g.id),
+                      generation: BigInt(g.generation),
+                      size: BigInt(g.size),
+                      createdNs: g.createdNs,
+                      writtenNs: g.writtenNs,
+                      changedNs: g.changedNs,
+                      supersededNs: g.supersededNs,
+                      ...(g.machine === null ? {} : { machine: g.machine }),
+                      name: g.name,
+                    }),
+                  ),
+                },
+              },
+            });
+          }
+          case "restore": {
+            const entry = restore(
+              sql,
+              {
+                session,
+                id: toId(c.value.id),
+                handle: toHandle(c.value.handle),
+                baseGeneration: toCount(c.value.baseGeneration, "base Generation"),
+                historyId: toId(c.value.historyId),
+                fromId: toId(c.value.fromId),
+                fromGeneration: toCount(c.value.fromGeneration, "Generation"),
+              },
+              now,
+            );
+            // Unlike a Commit's, its chunks need no note for a mark in
+            // progress: the history it came from still references them, and
+            // only a run's last phase expires history.
+            return create(ReplySchema, { id, result: { case: "restore", value: toMessage(entry) } });
           }
           default: {
             const unhandled: never = c;

@@ -36,7 +36,7 @@ export const Phase = {
   DELETE: 1,
   /** Listing R2 for objects without a row, and rows without an object: sweep.ts's. */
   LIST: 2,
-  /** Trimming the `changes` log: sweep.ts's. */
+  /** Trimming the `changes` log, then expiring earlier Generations: sweep.ts's. */
   TRIM: 3,
 } as const;
 
@@ -485,7 +485,7 @@ export function startRun(sql: SqlStorage, now: bigint): void {
        referenced = 0, referenced_bytes = 0, unreferenced = 0, unreferenced_bytes = 0,
        expired = 0, expired_bytes = 0, written = 0, after = NULL, list_slice = 0, list_slices = 0,
        condemned = 0, deleted = 0, deleted_bytes = 0, failed = 0, listed = 0, orphans_deleted = 0,
-       orphans_kept = 0, missing = 0, mismatched = 0, trimmed = 0`,
+       orphans_kept = 0, missing = 0, mismatched = 0, trimmed = 0, history_after = NULL, generations_expired = 0`,
     now.toString(),
     Phase.MARK,
   );

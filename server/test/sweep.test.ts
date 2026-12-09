@@ -852,6 +852,35 @@ describe("trimming the changes log", () => {
   });
 });
 
+describe("expiring Generation history", () => {
+  it("expires history after trimming the changes log, over many batches, and reports it", async () => {
+    const { volume, stub } = fresh();
+    await inVolume(stub, volume, async (v) => {
+      const now = nowNs();
+      const deleted = now - days(31);
+      // Three deleted files' histories, of two Generations each, and their pages.
+      for (const lineage of [1001, 1002, 1003]) {
+        for (const generation of [1, 2]) {
+          v.sql.exec(
+            `INSERT INTO history (lineage, ino, generation, size, btime_ns, mtime_ns, ctime_ns, superseded_ns)
+             VALUES (?, ?, ?, 0, 0, 0, 0, CAST(? AS INTEGER))`,
+            lineage,
+            lineage,
+            generation,
+            (deleted - BigInt(generation)).toString(),
+          );
+          writeExtents(v.sql, lineage, generation, [{ sha256: new Uint8Array(32), length: 1 }]);
+        }
+      }
+      v.sql.exec("INSERT INTO changes (ino, parent, kind, at_ns) VALUES (1, 0, 1, CAST(? AS INTEGER))", (now - days(40)).toString());
+      const report = await wholeRun(v, now, v.store(), { ...SWEEP_LIMITS, trimRows: 1, expiryLineages: 1 });
+      expect(report).toMatchObject({ trimmed: 1, generationsExpired: 6 });
+      expect(v.sql.exec("SELECT count(*) AS n FROM history").one()).toEqual({ n: 0 });
+      expect(v.sql.exec("SELECT count(*) AS n FROM extent_pages").one()).toEqual({ n: 0 });
+    });
+  });
+});
+
 describe("trimming a long changes log", () => {
   it("reads only its own batch of rows when none is old enough", async () => {
     const { volume, stub } = fresh();
