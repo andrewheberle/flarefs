@@ -222,6 +222,7 @@ func listHistory(ctx context.Context, c caller, file *flarefsv1.Entry, out io.Wr
 
 // restoreInto opens target with disposition for write, restores the
 // Generation ref from history's history into it, and releases the Handle.
+// A file it created is removed again if the server refuses the restore.
 func restoreInto(ctx context.Context, c caller, target []string, disposition flarefsv1.Disposition, history uint64, ref generationRef) (err error) {
 	reply, err := c.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Open{Open: &flarefsv1.Open{
 		Path:        target,
@@ -248,7 +249,21 @@ func restoreInto(ctx context.Context, c caller, target []string, disposition fla
 		FromId:         ref.id,
 		FromGeneration: ref.generation,
 	}}}); err != nil {
-		return fmt.Errorf("restoring %s: %w", ref, err)
+		err = fmt.Errorf("restoring %s: %w", ref, err)
+		// A refusal means the server changed nothing, so a file this open
+		// created is still empty and goes. After any other failure, such as
+		// a lost connection, the restore may have landed, so it stays.
+		var refusal *session.RefusalError
+		if opened.GetCreated() && errors.As(err, &refusal) {
+			entry := opened.GetEntry()
+			if _, uerr := c.Call(context.WithoutCancel(ctx), &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Unlink{Unlink: &flarefsv1.Unlink{
+				Folder: entry.GetParent(),
+				Name:   entry.GetName(),
+			}}}); uerr != nil {
+				return errors.Join(err, fmt.Errorf("removing the empty %s: %w", strings.Join(target, "/"), uerr))
+			}
+		}
+		return err
 	}
 	return nil
 }

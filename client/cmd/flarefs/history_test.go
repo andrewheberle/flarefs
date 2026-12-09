@@ -20,6 +20,8 @@ type historyServer struct {
 	calls []*flarefsv1.ClientMessage
 	// refuseRestore refuses Restore with this code, unless it's unset.
 	refuseRestore flarefsv1.Code
+	// loseRestore fails Restore as a lost connection does.
+	loseRestore bool
 }
 
 func (s *historyServer) Call(_ context.Context, msg *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
@@ -42,15 +44,22 @@ func (s *historyServer) Call(_ context.Context, msg *flarefsv1.ClientMessage) (*
 		if c.Open.GetDisposition() == flarefsv1.Disposition_DISPOSITION_CREATE {
 			gen = 0
 		}
+		path := c.Open.GetPath()
 		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Open{Open: &flarefsv1.OpenResult{
-			Entry:  &flarefsv1.Entry{Id: 40 + gen, Kind: flarefsv1.Kind_KIND_FILE, Generation: gen},
-			Handle: 77,
+			Entry:   &flarefsv1.Entry{Id: 40 + gen, Parent: 3, Name: path[len(path)-1], Kind: flarefsv1.Kind_KIND_FILE, Generation: gen},
+			Created: gen == 0,
+			Handle:  77,
 		}}}, nil
 	case *flarefsv1.ClientMessage_Restore:
+		if s.loseRestore {
+			return nil, session.ErrConnectionLost
+		}
 		if s.refuseRestore != flarefsv1.Code_CODE_UNSPECIFIED {
 			return nil, &session.RefusalError{Code: s.refuseRestore}
 		}
 		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Restore{Restore: &flarefsv1.Entry{}}}, nil
+	case *flarefsv1.ClientMessage_Unlink:
+		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Unlink{Unlink: &flarefsv1.UnlinkResult{}}}, nil
 	case *flarefsv1.ClientMessage_Release:
 		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Release{Release: &flarefsv1.ReleaseResult{}}}, nil
 	default:
@@ -164,16 +173,60 @@ func TestHistoryRestores(t *testing.T) {
 	}
 }
 
-func TestHistoryReleasesAfterARefusedRestore(t *testing.T) {
-	s := &historyServer{refuseRestore: flarefsv1.Code_CODE_NOT_FOUND}
-	ref := generationRef{id: 12, generation: 3}
-	err := runHistory(context.Background(), s, historyConfig{path: []string{"report.docx"}, restore: &ref}, &bytes.Buffer{})
-	var refusal *session.RefusalError
-	if !errors.As(err, &refusal) || refusal.Code != flarefsv1.Code_CODE_NOT_FOUND {
-		t.Errorf("err = %v, want the NOT_FOUND refusal", err)
+func TestHistoryAfterAFailedRestore(t *testing.T) {
+	tests := []struct {
+		name      string
+		server    historyServer
+		beside    bool
+		wantCalls []string
+		wantErr   func(error) bool
+	}{
+		{
+			name:      "in place, refused: releases the Handle and leaves the file",
+			server:    historyServer{refuseRestore: flarefsv1.Code_CODE_NOT_FOUND},
+			wantCalls: []string{"lookup", "open", "restore", "release"},
+			wantErr:   isRefusal(flarefsv1.Code_CODE_NOT_FOUND),
+		},
+		{
+			name:      "beside, refused: removes the file it created",
+			server:    historyServer{refuseRestore: flarefsv1.Code_CODE_NOT_FOUND},
+			beside:    true,
+			wantCalls: []string{"lookup", "open", "restore", "unlink", "release"},
+			wantErr:   isRefusal(flarefsv1.Code_CODE_NOT_FOUND),
+		},
+		{
+			name:      "beside, connection lost: keeps the file, as the restore may have landed",
+			server:    historyServer{loseRestore: true},
+			beside:    true,
+			wantCalls: []string{"lookup", "open", "restore", "release"},
+			wantErr:   func(err error) bool { return errors.Is(err, session.ErrConnectionLost) },
+		},
 	}
-	if got, want := s.kinds(), []string{"lookup", "open", "restore", "release"}; !slices.Equal(got, want) {
-		t.Errorf("calls %v, want %v", got, want)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &tt.server
+			ref := generationRef{id: 12, generation: 3}
+			err := runHistory(context.Background(), s, historyConfig{path: []string{"Docs", "report.docx"}, restore: &ref, beside: tt.beside}, &bytes.Buffer{})
+			if !tt.wantErr(err) {
+				t.Errorf("err = %v", err)
+			}
+			if got := s.kinds(); !slices.Equal(got, tt.wantCalls) {
+				t.Errorf("calls %v, want %v", got, tt.wantCalls)
+			}
+			if u := s.find("unlink"); u != nil {
+				if got := u.GetUnlink(); got.GetFolder() != 3 || got.GetName() != "report (restored 12-3).docx" || got.GetIsFolder() {
+					t.Errorf("unlinked %v, want the file created beside", got)
+				}
+			}
+		})
+	}
+}
+
+// isRefusal reports whether an error is the server's refusal with code.
+func isRefusal(code flarefsv1.Code) func(error) bool {
+	return func(err error) bool {
+		var refusal *session.RefusalError
+		return errors.As(err, &refusal) && refusal.Code == code
 	}
 }
 
