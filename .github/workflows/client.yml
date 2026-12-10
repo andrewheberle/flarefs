@@ -18,7 +18,7 @@ permissions: {}
 
 env:
   # renovate: datasource=github-releases depName=golangci/golangci-lint
-  GOLANGCI_LINT_VERSION: v2.15.0
+  GOLANGCI_LINT_VERSION: v2.16.0
   # The same version as release.yml, so a snapshot here builds as the
   # release will.
   # renovate: datasource=github-releases depName=goreleaser/goreleaser
