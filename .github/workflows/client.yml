@@ -22,7 +22,7 @@ env:
   # The same version as release.yml, so a snapshot here builds as the
   # release will.
   # renovate: datasource=github-releases depName=goreleaser/goreleaser
-  GORELEASER_VERSION: v2.20.5
+  GORELEASER_VERSION: v2.20.6
 
 jobs:
   changes:

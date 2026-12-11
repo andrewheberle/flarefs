@@ -20,7 +20,7 @@ concurrency:
 env:
   # The same version as client.yml's snapshot.
   # renovate: datasource=github-releases depName=goreleaser/goreleaser
-  GORELEASER_VERSION: v2.20.5
+  GORELEASER_VERSION: v2.20.6
 
 jobs:
   goreleaser:
