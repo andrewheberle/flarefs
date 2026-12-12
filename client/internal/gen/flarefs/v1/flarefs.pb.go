@@ -425,6 +425,7 @@ type ClientMessage struct {
 	//	*ClientMessage_Commit
 	//	*ClientMessage_ListGenerations
 	//	*ClientMessage_Restore
+	//	*ClientMessage_ListDeleted
 	Call          isClientMessage_Call `protobuf_oneof:"call"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -609,6 +610,15 @@ func (x *ClientMessage) GetRestore() *Restore {
 	return nil
 }
 
+func (x *ClientMessage) GetListDeleted() *ListDeleted {
+	if x != nil {
+		if x, ok := x.Call.(*ClientMessage_ListDeleted); ok {
+			return x.ListDeleted
+		}
+	}
+	return nil
+}
+
 type isClientMessage_Call interface {
 	isClientMessage_Call()
 }
@@ -673,6 +683,10 @@ type ClientMessage_Restore struct {
 	Restore *Restore `protobuf:"bytes,16,opt,name=restore,proto3,oneof"`
 }
 
+type ClientMessage_ListDeleted struct {
+	ListDeleted *ListDeleted `protobuf:"bytes,17,opt,name=list_deleted,json=listDeleted,proto3,oneof"`
+}
+
 func (*ClientMessage_Hello) isClientMessage_Call() {}
 
 func (*ClientMessage_Lookup) isClientMessage_Call() {}
@@ -702,6 +716,8 @@ func (*ClientMessage_Commit) isClientMessage_Call() {}
 func (*ClientMessage_ListGenerations) isClientMessage_Call() {}
 
 func (*ClientMessage_Restore) isClientMessage_Call() {}
+
+func (*ClientMessage_ListDeleted) isClientMessage_Call() {}
 
 // Everything the server sends.
 type ServerMessage struct {
@@ -943,6 +959,7 @@ type Reply struct {
 	//	*Reply_Commit
 	//	*Reply_ListGenerations
 	//	*Reply_Restore
+	//	*Reply_ListDeleted
 	Result        isReply_Result `protobuf_oneof:"result"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1136,6 +1153,15 @@ func (x *Reply) GetRestore() *Entry {
 	return nil
 }
 
+func (x *Reply) GetListDeleted() *ListDeletedResult {
+	if x != nil {
+		if x, ok := x.Result.(*Reply_ListDeleted); ok {
+			return x.ListDeleted
+		}
+	}
+	return nil
+}
+
 type isReply_Result interface {
 	isReply_Result()
 }
@@ -1204,6 +1230,10 @@ type Reply_Restore struct {
 	Restore *Entry `protobuf:"bytes,17,opt,name=restore,proto3,oneof"`
 }
 
+type Reply_ListDeleted struct {
+	ListDeleted *ListDeletedResult `protobuf:"bytes,18,opt,name=list_deleted,json=listDeleted,proto3,oneof"`
+}
+
 func (*Reply_Error) isReply_Result() {}
 
 func (*Reply_Hello) isReply_Result() {}
@@ -1235,6 +1265,8 @@ func (*Reply_Commit) isReply_Result() {}
 func (*Reply_ListGenerations) isReply_Result() {}
 
 func (*Reply_Restore) isReply_Result() {}
+
+func (*Reply_ListDeleted) isReply_Result() {}
 
 // A refused call.
 type Error struct {
@@ -2868,7 +2900,8 @@ func (x *Commit) GetUploading() [][]byte {
 // Lists the earlier Generations a file's Generation history keeps (ADR
 // 0022), by the file's ID. History follows the file's name, so it can hold
 // Generations of other files that had the name before, such as those an
-// Office save replaced. Needs no Handle, as GetExtents doesn't.
+// Office save replaced. Needs no Handle, as GetExtents doesn't. The ID can
+// also be a deleted file's, as ListDeleted gives it.
 type ListGenerations struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Id            uint64                 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
@@ -3081,7 +3114,8 @@ func (x *HistoricGeneration) GetName() string {
 // Generation, through a Handle with write access, as a Commit does: the
 // content it replaces joins the file's history, so the restore can be
 // undone. To restore beside a file, a client creates a new file and
-// restores into that. Refused with CODE_STALE_GENERATION unless
+// restores into that, and to restore a deleted file, it creates the file
+// again at its path. Refused with CODE_STALE_GENERATION unless
 // base_generation is the file's current Generation, and with
 // CODE_NOT_FOUND if no history keeps the Generation.
 type Restore struct {
@@ -3091,7 +3125,10 @@ type Restore struct {
 	Handle         uint64 `protobuf:"varint,2,opt,name=handle,proto3" json:"handle,omitempty"`
 	BaseGeneration uint64 `protobuf:"varint,3,opt,name=base_generation,json=baseGeneration,proto3" json:"base_generation,omitempty"`
 	// The file whose history keeps the Generation: the file ListGenerations
-	// was asked about.
+	// was asked about, which can be a deleted file, by the ID ListDeleted
+	// gives. A restore of a deleted file into a file at the path it had
+	// gives that file the deleted file's history, as if it had taken the
+	// name within 15 seconds of the delete.
 	HistoryId uint64 `protobuf:"varint,4,opt,name=history_id,json=historyId,proto3" json:"history_id,omitempty"`
 	// The Generation to restore, as ListGenerations gives it.
 	FromId         uint64 `protobuf:"varint,5,opt,name=from_id,json=fromId,proto3" json:"from_id,omitempty"`
@@ -3172,12 +3209,220 @@ func (x *Restore) GetFromGeneration() uint64 {
 	return 0
 }
 
+// Lists the deleted files whose history is still kept (ADR 0022): those
+// no file with a name has the history of any more, for 30 days after the
+// delete. Newest first, under a folder's path, in pages. A file deleted with
+// its folder is listed under the path it had. Needs no Handle, as
+// ListGenerations doesn't.
+type ListDeleted struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The folder from the Volume's root, one name per level, which needn't
+	// exist any more; empty for the whole Volume. A path naming a deleted
+	// file lists that file too. Compared as ADR 0011 says.
+	Path []string `protobuf:"bytes,1,rep,name=path,proto3" json:"path,omitempty"`
+	// At most this many files: 1 to 100, or 0 for 100.
+	Limit uint32 `protobuf:"varint,2,opt,name=limit,proto3" json:"limit,omitempty"`
+	// To list the next page: the deleted_ns and id of the last file the
+	// previous page gave. Both 0 for the first page.
+	AfterDeletedNs int64  `protobuf:"varint,3,opt,name=after_deleted_ns,json=afterDeletedNs,proto3" json:"after_deleted_ns,omitempty"`
+	AfterId        uint64 `protobuf:"varint,4,opt,name=after_id,json=afterId,proto3" json:"after_id,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *ListDeleted) Reset() {
+	*x = ListDeleted{}
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[34]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListDeleted) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListDeleted) ProtoMessage() {}
+
+func (x *ListDeleted) ProtoReflect() protoreflect.Message {
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[34]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListDeleted.ProtoReflect.Descriptor instead.
+func (*ListDeleted) Descriptor() ([]byte, []int) {
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{34}
+}
+
+func (x *ListDeleted) GetPath() []string {
+	if x != nil {
+		return x.Path
+	}
+	return nil
+}
+
+func (x *ListDeleted) GetLimit() uint32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+func (x *ListDeleted) GetAfterDeletedNs() int64 {
+	if x != nil {
+		return x.AfterDeletedNs
+	}
+	return 0
+}
+
+func (x *ListDeleted) GetAfterId() uint64 {
+	if x != nil {
+		return x.AfterId
+	}
+	return 0
+}
+
+type ListDeletedResult struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Newest first, by when each was deleted, then by ID.
+	Files []*DeletedFile `protobuf:"bytes,1,rep,name=files,proto3" json:"files,omitempty"`
+	// Whether there are more after the last file listed.
+	More          bool `protobuf:"varint,2,opt,name=more,proto3" json:"more,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListDeletedResult) Reset() {
+	*x = ListDeletedResult{}
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[35]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListDeletedResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListDeletedResult) ProtoMessage() {}
+
+func (x *ListDeletedResult) ProtoReflect() protoreflect.Message {
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[35]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListDeletedResult.ProtoReflect.Descriptor instead.
+func (*ListDeletedResult) Descriptor() ([]byte, []int) {
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{35}
+}
+
+func (x *ListDeletedResult) GetFiles() []*DeletedFile {
+	if x != nil {
+		return x.Files
+	}
+	return nil
+}
+
+func (x *ListDeletedResult) GetMore() bool {
+	if x != nil {
+		return x.More
+	}
+	return false
+}
+
+// A deleted file whose history is still kept.
+type DeletedFile struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The file's last ID, which ListGenerations and Restore take as its
+	// history's.
+	Id uint64 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	// The path it had from the Volume's root, one name per level.
+	Path []string `protobuf:"bytes,2,rep,name=path,proto3" json:"path,omitempty"`
+	// When it was deleted, on the server's clock, in nanoseconds since the
+	// Unix epoch.
+	DeletedNs int64 `protobuf:"varint,3,opt,name=deleted_ns,json=deletedNs,proto3" json:"deleted_ns,omitempty"`
+	// The newest Generation its history keeps.
+	Newest        *HistoricGeneration `protobuf:"bytes,4,opt,name=newest,proto3" json:"newest,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeletedFile) Reset() {
+	*x = DeletedFile{}
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[36]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeletedFile) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeletedFile) ProtoMessage() {}
+
+func (x *DeletedFile) ProtoReflect() protoreflect.Message {
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[36]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeletedFile.ProtoReflect.Descriptor instead.
+func (*DeletedFile) Descriptor() ([]byte, []int) {
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{36}
+}
+
+func (x *DeletedFile) GetId() uint64 {
+	if x != nil {
+		return x.Id
+	}
+	return 0
+}
+
+func (x *DeletedFile) GetPath() []string {
+	if x != nil {
+		return x.Path
+	}
+	return nil
+}
+
+func (x *DeletedFile) GetDeletedNs() int64 {
+	if x != nil {
+		return x.DeletedNs
+	}
+	return 0
+}
+
+func (x *DeletedFile) GetNewest() *HistoricGeneration {
+	if x != nil {
+		return x.Newest
+	}
+	return nil
+}
+
 var File_flarefs_v1_flarefs_proto protoreflect.FileDescriptor
 
 const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\n" +
 	"\x18flarefs/v1/flarefs.proto\x12\n" +
-	"flarefs.v1\"\xb7\x06\n" +
+	"flarefs.v1\"\xf5\x06\n" +
 	"\rClientMessage\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12)\n" +
 	"\x05hello\x18\x02 \x01(\v2\x11.flarefs.v1.HelloH\x00R\x05hello\x12,\n" +
@@ -3197,7 +3442,8 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\x0emissing_chunks\x18\r \x01(\v2\x19.flarefs.v1.MissingChunksH\x00R\rmissingChunks\x12,\n" +
 	"\x06commit\x18\x0e \x01(\v2\x12.flarefs.v1.CommitH\x00R\x06commit\x12H\n" +
 	"\x10list_generations\x18\x0f \x01(\v2\x1b.flarefs.v1.ListGenerationsH\x00R\x0flistGenerations\x12/\n" +
-	"\arestore\x18\x10 \x01(\v2\x13.flarefs.v1.RestoreH\x00R\arestoreB\x06\n" +
+	"\arestore\x18\x10 \x01(\v2\x13.flarefs.v1.RestoreH\x00R\arestore\x12<\n" +
+	"\flist_deleted\x18\x11 \x01(\v2\x17.flarefs.v1.ListDeletedH\x00R\vlistDeletedB\x06\n" +
 	"\x04call\"s\n" +
 	"\rServerMessage\x12)\n" +
 	"\x05reply\x18\x01 \x01(\v2\x11.flarefs.v1.ReplyH\x00R\x05reply\x12/\n" +
@@ -3210,7 +3456,7 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\x02id\x18\x02 \x01(\x04R\x02id\x12\x16\n" +
 	"\x06parent\x18\x03 \x01(\x04R\x06parent\x12*\n" +
 	"\x04kind\x18\x04 \x01(\x0e2\x16.flarefs.v1.ChangeKindR\x04kind\x12'\n" +
-	"\x05entry\x18\x05 \x01(\v2\x11.flarefs.v1.EntryR\x05entry\"\x82\a\n" +
+	"\x05entry\x18\x05 \x01(\v2\x11.flarefs.v1.EntryR\x05entry\"\xc6\a\n" +
 	"\x05Reply\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12)\n" +
 	"\x05error\x18\x02 \x01(\v2\x11.flarefs.v1.ErrorH\x00R\x05error\x12/\n" +
@@ -3231,7 +3477,8 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\x0emissing_chunks\x18\x0e \x01(\v2\x1f.flarefs.v1.MissingChunksResultH\x00R\rmissingChunks\x12+\n" +
 	"\x06commit\x18\x0f \x01(\v2\x11.flarefs.v1.EntryH\x00R\x06commit\x12N\n" +
 	"\x10list_generations\x18\x10 \x01(\v2!.flarefs.v1.ListGenerationsResultH\x00R\x0flistGenerations\x12-\n" +
-	"\arestore\x18\x11 \x01(\v2\x11.flarefs.v1.EntryH\x00R\arestoreB\b\n" +
+	"\arestore\x18\x11 \x01(\v2\x11.flarefs.v1.EntryH\x00R\arestore\x12B\n" +
+	"\flist_deleted\x18\x12 \x01(\v2\x1d.flarefs.v1.ListDeletedResultH\x00R\vlistDeletedB\b\n" +
 	"\x06result\"E\n" +
 	"\x05Error\x12$\n" +
 	"\x04code\x18\x01 \x01(\x0e2\x10.flarefs.v1.CodeR\x04code\x12\x16\n" +
@@ -3392,7 +3639,21 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\n" +
 	"history_id\x18\x04 \x01(\x04R\thistoryId\x12\x17\n" +
 	"\afrom_id\x18\x05 \x01(\x04R\x06fromId\x12'\n" +
-	"\x0ffrom_generation\x18\x06 \x01(\x04R\x0efromGeneration*\xc5\x01\n" +
+	"\x0ffrom_generation\x18\x06 \x01(\x04R\x0efromGeneration\"|\n" +
+	"\vListDeleted\x12\x12\n" +
+	"\x04path\x18\x01 \x03(\tR\x04path\x12\x14\n" +
+	"\x05limit\x18\x02 \x01(\rR\x05limit\x12(\n" +
+	"\x10after_deleted_ns\x18\x03 \x01(\x03R\x0eafterDeletedNs\x12\x19\n" +
+	"\bafter_id\x18\x04 \x01(\x04R\aafterId\"V\n" +
+	"\x11ListDeletedResult\x12-\n" +
+	"\x05files\x18\x01 \x03(\v2\x17.flarefs.v1.DeletedFileR\x05files\x12\x12\n" +
+	"\x04more\x18\x02 \x01(\bR\x04more\"\x88\x01\n" +
+	"\vDeletedFile\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x12\n" +
+	"\x04path\x18\x02 \x03(\tR\x04path\x12\x1d\n" +
+	"\n" +
+	"deleted_ns\x18\x03 \x01(\x03R\tdeletedNs\x126\n" +
+	"\x06newest\x18\x04 \x01(\v2\x1e.flarefs.v1.HistoricGenerationR\x06newest*\xc5\x01\n" +
 	"\n" +
 	"ChangeKind\x12\x1b\n" +
 	"\x17CHANGE_KIND_UNSPECIFIED\x10\x00\x12\x17\n" +
@@ -3458,7 +3719,7 @@ func file_flarefs_v1_flarefs_proto_rawDescGZIP() []byte {
 }
 
 var file_flarefs_v1_flarefs_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_flarefs_v1_flarefs_proto_msgTypes = make([]protoimpl.MessageInfo, 34)
+var file_flarefs_v1_flarefs_proto_msgTypes = make([]protoimpl.MessageInfo, 37)
 var file_flarefs_v1_flarefs_proto_goTypes = []any{
 	(ChangeKind)(0),               // 0: flarefs.v1.ChangeKind
 	(Code)(0),                     // 1: flarefs.v1.Code
@@ -3499,6 +3760,9 @@ var file_flarefs_v1_flarefs_proto_goTypes = []any{
 	(*ListGenerationsResult)(nil), // 36: flarefs.v1.ListGenerationsResult
 	(*HistoricGeneration)(nil),    // 37: flarefs.v1.HistoricGeneration
 	(*Restore)(nil),               // 38: flarefs.v1.Restore
+	(*ListDeleted)(nil),           // 39: flarefs.v1.ListDeleted
+	(*ListDeletedResult)(nil),     // 40: flarefs.v1.ListDeletedResult
+	(*DeletedFile)(nil),           // 41: flarefs.v1.DeletedFile
 }
 var file_flarefs_v1_flarefs_proto_depIdxs = []int32{
 	11, // 0: flarefs.v1.ClientMessage.hello:type_name -> flarefs.v1.Hello
@@ -3516,44 +3780,48 @@ var file_flarefs_v1_flarefs_proto_depIdxs = []int32{
 	34, // 12: flarefs.v1.ClientMessage.commit:type_name -> flarefs.v1.Commit
 	35, // 13: flarefs.v1.ClientMessage.list_generations:type_name -> flarefs.v1.ListGenerations
 	38, // 14: flarefs.v1.ClientMessage.restore:type_name -> flarefs.v1.Restore
-	9,  // 15: flarefs.v1.ServerMessage.reply:type_name -> flarefs.v1.Reply
-	7,  // 16: flarefs.v1.ServerMessage.changes:type_name -> flarefs.v1.Changes
-	8,  // 17: flarefs.v1.Changes.changes:type_name -> flarefs.v1.Change
-	0,  // 18: flarefs.v1.Change.kind:type_name -> flarefs.v1.ChangeKind
-	13, // 19: flarefs.v1.Change.entry:type_name -> flarefs.v1.Entry
-	10, // 20: flarefs.v1.Reply.error:type_name -> flarefs.v1.Error
-	12, // 21: flarefs.v1.Reply.hello:type_name -> flarefs.v1.HelloResult
-	15, // 22: flarefs.v1.Reply.lookup:type_name -> flarefs.v1.LookupResult
-	17, // 23: flarefs.v1.Reply.read_dir:type_name -> flarefs.v1.ReadDirResult
-	20, // 24: flarefs.v1.Reply.open:type_name -> flarefs.v1.OpenResult
-	13, // 25: flarefs.v1.Reply.set_info:type_name -> flarefs.v1.Entry
-	22, // 26: flarefs.v1.Reply.release:type_name -> flarefs.v1.ReleaseResult
-	13, // 27: flarefs.v1.Reply.set_delete:type_name -> flarefs.v1.Entry
-	13, // 28: flarefs.v1.Reply.rename:type_name -> flarefs.v1.Entry
-	13, // 29: flarefs.v1.Reply.posix_rename:type_name -> flarefs.v1.Entry
-	27, // 30: flarefs.v1.Reply.unlink:type_name -> flarefs.v1.UnlinkResult
-	31, // 31: flarefs.v1.Reply.get_extents:type_name -> flarefs.v1.GetExtentsResult
-	33, // 32: flarefs.v1.Reply.missing_chunks:type_name -> flarefs.v1.MissingChunksResult
-	13, // 33: flarefs.v1.Reply.commit:type_name -> flarefs.v1.Entry
-	36, // 34: flarefs.v1.Reply.list_generations:type_name -> flarefs.v1.ListGenerationsResult
-	13, // 35: flarefs.v1.Reply.restore:type_name -> flarefs.v1.Entry
-	1,  // 36: flarefs.v1.Error.code:type_name -> flarefs.v1.Code
-	2,  // 37: flarefs.v1.Entry.kind:type_name -> flarefs.v1.Kind
-	13, // 38: flarefs.v1.LookupResult.entry:type_name -> flarefs.v1.Entry
-	13, // 39: flarefs.v1.ReadDirResult.entries:type_name -> flarefs.v1.Entry
-	3,  // 40: flarefs.v1.Open.disposition:type_name -> flarefs.v1.Disposition
-	4,  // 41: flarefs.v1.Open.want:type_name -> flarefs.v1.Want
-	19, // 42: flarefs.v1.Open.access:type_name -> flarefs.v1.Access
-	19, // 43: flarefs.v1.Open.share:type_name -> flarefs.v1.Access
-	13, // 44: flarefs.v1.OpenResult.entry:type_name -> flarefs.v1.Entry
-	29, // 45: flarefs.v1.GetExtentsResult.extents:type_name -> flarefs.v1.Extent
-	29, // 46: flarefs.v1.Commit.extents:type_name -> flarefs.v1.Extent
-	37, // 47: flarefs.v1.ListGenerationsResult.generations:type_name -> flarefs.v1.HistoricGeneration
-	48, // [48:48] is the sub-list for method output_type
-	48, // [48:48] is the sub-list for method input_type
-	48, // [48:48] is the sub-list for extension type_name
-	48, // [48:48] is the sub-list for extension extendee
-	0,  // [0:48] is the sub-list for field type_name
+	39, // 15: flarefs.v1.ClientMessage.list_deleted:type_name -> flarefs.v1.ListDeleted
+	9,  // 16: flarefs.v1.ServerMessage.reply:type_name -> flarefs.v1.Reply
+	7,  // 17: flarefs.v1.ServerMessage.changes:type_name -> flarefs.v1.Changes
+	8,  // 18: flarefs.v1.Changes.changes:type_name -> flarefs.v1.Change
+	0,  // 19: flarefs.v1.Change.kind:type_name -> flarefs.v1.ChangeKind
+	13, // 20: flarefs.v1.Change.entry:type_name -> flarefs.v1.Entry
+	10, // 21: flarefs.v1.Reply.error:type_name -> flarefs.v1.Error
+	12, // 22: flarefs.v1.Reply.hello:type_name -> flarefs.v1.HelloResult
+	15, // 23: flarefs.v1.Reply.lookup:type_name -> flarefs.v1.LookupResult
+	17, // 24: flarefs.v1.Reply.read_dir:type_name -> flarefs.v1.ReadDirResult
+	20, // 25: flarefs.v1.Reply.open:type_name -> flarefs.v1.OpenResult
+	13, // 26: flarefs.v1.Reply.set_info:type_name -> flarefs.v1.Entry
+	22, // 27: flarefs.v1.Reply.release:type_name -> flarefs.v1.ReleaseResult
+	13, // 28: flarefs.v1.Reply.set_delete:type_name -> flarefs.v1.Entry
+	13, // 29: flarefs.v1.Reply.rename:type_name -> flarefs.v1.Entry
+	13, // 30: flarefs.v1.Reply.posix_rename:type_name -> flarefs.v1.Entry
+	27, // 31: flarefs.v1.Reply.unlink:type_name -> flarefs.v1.UnlinkResult
+	31, // 32: flarefs.v1.Reply.get_extents:type_name -> flarefs.v1.GetExtentsResult
+	33, // 33: flarefs.v1.Reply.missing_chunks:type_name -> flarefs.v1.MissingChunksResult
+	13, // 34: flarefs.v1.Reply.commit:type_name -> flarefs.v1.Entry
+	36, // 35: flarefs.v1.Reply.list_generations:type_name -> flarefs.v1.ListGenerationsResult
+	13, // 36: flarefs.v1.Reply.restore:type_name -> flarefs.v1.Entry
+	40, // 37: flarefs.v1.Reply.list_deleted:type_name -> flarefs.v1.ListDeletedResult
+	1,  // 38: flarefs.v1.Error.code:type_name -> flarefs.v1.Code
+	2,  // 39: flarefs.v1.Entry.kind:type_name -> flarefs.v1.Kind
+	13, // 40: flarefs.v1.LookupResult.entry:type_name -> flarefs.v1.Entry
+	13, // 41: flarefs.v1.ReadDirResult.entries:type_name -> flarefs.v1.Entry
+	3,  // 42: flarefs.v1.Open.disposition:type_name -> flarefs.v1.Disposition
+	4,  // 43: flarefs.v1.Open.want:type_name -> flarefs.v1.Want
+	19, // 44: flarefs.v1.Open.access:type_name -> flarefs.v1.Access
+	19, // 45: flarefs.v1.Open.share:type_name -> flarefs.v1.Access
+	13, // 46: flarefs.v1.OpenResult.entry:type_name -> flarefs.v1.Entry
+	29, // 47: flarefs.v1.GetExtentsResult.extents:type_name -> flarefs.v1.Extent
+	29, // 48: flarefs.v1.Commit.extents:type_name -> flarefs.v1.Extent
+	37, // 49: flarefs.v1.ListGenerationsResult.generations:type_name -> flarefs.v1.HistoricGeneration
+	41, // 50: flarefs.v1.ListDeletedResult.files:type_name -> flarefs.v1.DeletedFile
+	37, // 51: flarefs.v1.DeletedFile.newest:type_name -> flarefs.v1.HistoricGeneration
+	52, // [52:52] is the sub-list for method output_type
+	52, // [52:52] is the sub-list for method input_type
+	52, // [52:52] is the sub-list for extension type_name
+	52, // [52:52] is the sub-list for extension extendee
+	0,  // [0:52] is the sub-list for field type_name
 }
 
 func init() { file_flarefs_v1_flarefs_proto_init() }
@@ -3577,6 +3845,7 @@ func file_flarefs_v1_flarefs_proto_init() {
 		(*ClientMessage_Commit)(nil),
 		(*ClientMessage_ListGenerations)(nil),
 		(*ClientMessage_Restore)(nil),
+		(*ClientMessage_ListDeleted)(nil),
 	}
 	file_flarefs_v1_flarefs_proto_msgTypes[1].OneofWrappers = []any{
 		(*ServerMessage_Reply)(nil),
@@ -3599,6 +3868,7 @@ func file_flarefs_v1_flarefs_proto_init() {
 		(*Reply_Commit)(nil),
 		(*Reply_ListGenerations)(nil),
 		(*Reply_Restore)(nil),
+		(*Reply_ListDeleted)(nil),
 	}
 	file_flarefs_v1_flarefs_proto_msgTypes[23].OneofWrappers = []any{}
 	file_flarefs_v1_flarefs_proto_msgTypes[29].OneofWrappers = []any{}
@@ -3609,7 +3879,7 @@ func file_flarefs_v1_flarefs_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_flarefs_v1_flarefs_proto_rawDesc), len(file_flarefs_v1_flarefs_proto_rawDesc)),
 			NumEnums:      5,
-			NumMessages:   34,
+			NumMessages:   37,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

@@ -28,6 +28,11 @@ type historyServer struct {
 	replaceOnRestore bool
 	// names maps each name in folder 3 to the file there.
 	names map[string]uint64
+	// deleted is what ListDeleted lists, newest first, two to a page.
+	deleted []*flarefsv1.DeletedFile
+	// refuseCreate refuses an Open that creates a file with this code,
+	// unless it's unset.
+	refuseCreate flarefsv1.Code
 }
 
 func (s *historyServer) Call(_ context.Context, msg *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
@@ -45,7 +50,25 @@ func (s *historyServer) Call(_ context.Context, msg *flarefsv1.ClientMessage) (*
 				{Id: 9, Generation: 2, Size: 100, WrittenNs: 1_799_000_000e9, SupersededNs: 1_799_000_100e9, Name: "report.docx"},
 			},
 		}}}, nil
+	case *flarefsv1.ClientMessage_ListDeleted:
+		start := 0
+		if after := c.ListDeleted.GetAfterId(); after != 0 {
+			start = slices.IndexFunc(s.deleted, func(f *flarefsv1.DeletedFile) bool { return f.GetId() == after }) + 1
+		}
+		end := min(start+2, len(s.deleted))
+		return &flarefsv1.Reply{Result: &flarefsv1.Reply_ListDeleted{ListDeleted: &flarefsv1.ListDeletedResult{
+			Files: s.deleted[start:end],
+			More:  end < len(s.deleted),
+		}}}, nil
 	case *flarefsv1.ClientMessage_Open:
+		if c.Open.GetWant() == flarefsv1.Want_WANT_FOLDER {
+			return &flarefsv1.Reply{Result: &flarefsv1.Reply_Open{Open: &flarefsv1.OpenResult{
+				Entry: &flarefsv1.Entry{Id: 3, Name: c.Open.GetPath()[len(c.Open.GetPath())-1], Kind: flarefsv1.Kind_KIND_FOLDER},
+			}}}, nil
+		}
+		if s.refuseCreate != flarefsv1.Code_CODE_UNSPECIFIED && c.Open.GetDisposition() == flarefsv1.Disposition_DISPOSITION_CREATE {
+			return nil, &session.RefusalError{Code: s.refuseCreate}
+		}
 		gen := uint64(5)
 		if c.Open.GetDisposition() == flarefsv1.Disposition_DISPOSITION_CREATE {
 			gen = 0
@@ -325,6 +348,171 @@ func TestBesideName(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := besideName(tt.name, generationRef{9, 2}); got != tt.want {
 				t.Errorf("besideName(%q) = %q, want %q", tt.name, got, tt.want)
+			}
+		})
+	}
+}
+
+// deletedFiles are three deleted files, newest first, as historyServer
+// lists them two to a page: the last was "report.docx" in Docs/Old, whose
+// history keeps Generation 3 of file 9 as its newest.
+func deletedFiles() []*flarefsv1.DeletedFile {
+	return []*flarefsv1.DeletedFile{
+		{Id: 30, Path: []string{"Docs", "a.txt"}, DeletedNs: 1_800_000_300e9, Newest: &flarefsv1.HistoricGeneration{Id: 30, Generation: 1, Size: 10, WrittenNs: 1_800_000_000e9}},
+		{Id: 21, Path: []string{"Docs", "b.txt"}, DeletedNs: 1_800_000_200e9, Newest: &flarefsv1.HistoricGeneration{Id: 21, Generation: 2, Size: 20, WrittenNs: 1_800_000_000e9}},
+		{Id: 12, Path: []string{"Docs", "Old", "report.docx"}, DeletedNs: 1_800_000_100e9, Newest: &flarefsv1.HistoricGeneration{Id: 9, Generation: 3, Size: 300, WrittenNs: 1_800_000_000e9}},
+	}
+}
+
+func TestHistoryListsDeleted(t *testing.T) {
+	s := &historyServer{deleted: deletedFiles()}
+	var out bytes.Buffer
+	if err := runHistory(context.Background(), s, historyConfig{deleted: &deletedConfig{prefix: []string{"Docs"}}}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := s.kinds(), []string{"list_deleted", "list_deleted"}; !slices.Equal(got, want) {
+		t.Errorf("calls %v, want %v", got, want)
+	}
+	first, second := s.calls[0].GetListDeleted(), s.calls[1].GetListDeleted()
+	if !slices.Equal(first.GetPath(), []string{"Docs"}) || first.GetAfterId() != 0 || first.GetAfterDeletedNs() != 0 {
+		t.Errorf("first page %v, want Docs from the start", first)
+	}
+	if !slices.Equal(second.GetPath(), []string{"Docs"}) || second.GetAfterId() != 21 || second.GetAfterDeletedNs() != 1_800_000_200e9 {
+		t.Errorf("second page %v, want Docs after file 21", second)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("printed %q, want a heading and 3 files", out.String())
+	}
+	for i, want := range []string{"ID", "30 ", "21 ", "12 "} {
+		if !strings.HasPrefix(lines[i], want) {
+			t.Errorf("line %d = %q, want it to start with %q", i, lines[i], want)
+		}
+	}
+	deleted := time.Unix(1_800_000_100, 0).Local().Format("2006-01-02 15:04:05")
+	if !strings.Contains(lines[3], deleted) || !strings.Contains(lines[3], "300") || !strings.HasSuffix(lines[3], "Docs/Old/report.docx") {
+		t.Errorf("line %q, want the delete time %s, size 300 and the path", lines[3], deleted)
+	}
+}
+
+func TestHistoryRestoresDeleted(t *testing.T) {
+	tests := []struct {
+		name     string
+		beside   bool
+		wantPath []string
+	}{
+		{name: "to its path", wantPath: []string{"Docs", "Old", "report.docx"}},
+		{name: "beside its path", beside: true, wantPath: []string{"Docs", "Old", "report (restored 9-3).docx"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &historyServer{deleted: deletedFiles()}
+			var out bytes.Buffer
+			cfg := historyConfig{deleted: &deletedConfig{prefix: []string{"Docs"}, restore: 12}, beside: tt.beside}
+			if err := runHistory(context.Background(), s, cfg, &out); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := s.kinds(), []string{"list_deleted", "list_deleted", "open", "open", "open", "restore", "release"}; !slices.Equal(got, want) {
+				t.Errorf("calls %v, want %v", got, want)
+			}
+			// The folders are made as need be, then the file is created.
+			for i, want := range [][]string{{"Docs"}, {"Docs", "Old"}} {
+				open := s.calls[2+i].GetOpen()
+				if !slices.Equal(open.GetPath(), want) || open.GetWant() != flarefsv1.Want_WANT_FOLDER || open.GetDisposition() != flarefsv1.Disposition_DISPOSITION_OPEN_IF {
+					t.Errorf("open %d = %v, want folder %v opened or created", i, open, want)
+				}
+			}
+			open := s.calls[4].GetOpen()
+			if !slices.Equal(open.GetPath(), tt.wantPath) || open.GetDisposition() != flarefsv1.Disposition_DISPOSITION_CREATE || !open.GetAccess().GetWrite() {
+				t.Errorf("opened %v, want %v created for write", open, tt.wantPath)
+			}
+			want := &flarefsv1.Restore{Id: 40, Handle: 77, BaseGeneration: 0, HistoryId: 12, FromId: 9, FromGeneration: 3}
+			if got := s.find("restore").GetRestore(); !proto.Equal(got, want) {
+				t.Errorf("restore %v, want %v", got, want)
+			}
+			if !strings.Contains(out.String(), strings.Join(tt.wantPath, "/")) {
+				t.Errorf("printed %q, want it to name %s", out.String(), strings.Join(tt.wantPath, "/"))
+			}
+		})
+	}
+}
+
+func TestHistoryRefusesToRestoreDeleted(t *testing.T) {
+	tests := []struct {
+		name      string
+		server    historyServer
+		restore   uint64
+		wantCalls []string
+		wantErr   string
+		wantCode  flarefsv1.Code
+	}{
+		{
+			name:      "onto a name that's taken",
+			server:    historyServer{deleted: deletedFiles(), refuseCreate: flarefsv1.Code_CODE_EXISTS},
+			restore:   30,
+			wantCalls: []string{"list_deleted", "open", "open"},
+			wantErr:   "--beside",
+			wantCode:  flarefsv1.Code_CODE_EXISTS,
+		},
+		{
+			name:      "a file that isn't listed",
+			server:    historyServer{deleted: deletedFiles()},
+			restore:   99,
+			wantCalls: []string{"list_deleted", "list_deleted"},
+			wantErr:   "no deleted file with ID 99",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &tt.server
+			err := runHistory(context.Background(), s, historyConfig{deleted: &deletedConfig{prefix: []string{"Docs"}, restore: tt.restore}}, &bytes.Buffer{})
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("err = %v, want one mentioning %q", err, tt.wantErr)
+			}
+			if tt.wantCode != flarefsv1.Code_CODE_UNSPECIFIED && !isRefusal(tt.wantCode)(err) {
+				t.Errorf("err = %v, want the refusal %v", err, tt.wantCode)
+			}
+			if got := s.kinds(); !slices.Equal(got, tt.wantCalls) {
+				t.Errorf("calls %v, want %v", got, tt.wantCalls)
+			}
+		})
+	}
+}
+
+func TestNewHistoryConfigDeleted(t *testing.T) {
+	valid := []string{"https://flarefs.example.com", "home"}
+	tests := []struct {
+		name    string
+		args    []string
+		flags   historyFlags
+		want    deletedConfig
+		beside  bool
+		wantErr string
+	}{
+		{name: "the whole Volume", args: valid, flags: historyFlags{deleted: "/", deletedSet: true}, want: deletedConfig{prefix: nil}},
+		{name: "the whole Volume, given empty", args: valid, flags: historyFlags{deletedSet: true}, want: deletedConfig{prefix: nil}},
+		{name: "a folder with either separator", args: valid, flags: historyFlags{deleted: "Docs\\Old/", deletedSet: true}, want: deletedConfig{prefix: []string{"Docs", "Old"}}},
+		{name: "a restore beside", args: valid, flags: historyFlags{deleted: "Docs", deletedSet: true, restore: "12", beside: true}, want: deletedConfig{prefix: []string{"Docs"}, restore: 12}, beside: true},
+		{name: "a path as well", args: append(slices.Clone(valid), "a"), flags: historyFlags{deleted: "/", deletedSet: true}, wantErr: "with --deleted"},
+		{name: "a Generation to restore", args: valid, flags: historyFlags{deleted: "/", deletedSet: true, restore: "9:2"}, wantErr: "--restore"},
+		{name: "an ID 0", args: valid, flags: historyFlags{deleted: "/", deletedSet: true, restore: "0"}, wantErr: "--restore"},
+		{name: "beside without a restore", args: valid, flags: historyFlags{deleted: "/", deletedSet: true, beside: true}, wantErr: "--beside needs --restore"},
+		{name: "no path without --deleted", args: valid, wantErr: "<path>"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := newHistoryConfig(tt.args, tt.flags, fakeEnv(envToken, "", &bytes.Buffer{}))
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want one mentioning %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.deleted == nil || !slices.Equal(got.deleted.prefix, tt.want.prefix) || got.deleted.restore != tt.want.restore || got.beside != tt.beside || got.token != envToken {
+				t.Errorf("got %+v with %+v, want %+v", got, got.deleted, tt.want)
 			}
 		})
 	}

@@ -273,6 +273,23 @@ export const MIGRATIONS: readonly Migration[] = [
     sql.exec("ALTER TABLE gc ADD COLUMN history_after INTEGER");
     sql.exec("ALTER TABLE gc ADD COLUMN generations_expired INTEGER NOT NULL DEFAULT 0");
   },
+
+  // 15: Deleted files (ADR 0022, history.ts). A `departed` row is a file
+  // that no file with a name has the history of any more: its lineage, its
+  // last ID, the path it had from the root as names joined by "/", the same
+  // path as name keys (ADR 0011) for listing by prefix, and when it was
+  // deleted, on the object's clock. Listing reads the whole table rather
+  // than an index by time, which would cost another row written for every
+  // delete and its expiry.
+  (sql: SqlStorage): void => {
+    sql.exec(`CREATE TABLE departed (
+      lineage    INTEGER PRIMARY KEY,
+      ino        INTEGER NOT NULL,
+      path       TEXT    NOT NULL,
+      path_key   TEXT    NOT NULL,
+      deleted_ns INTEGER NOT NULL
+    ) WITHOUT ROWID`);
+  },
 ];
 
 /**

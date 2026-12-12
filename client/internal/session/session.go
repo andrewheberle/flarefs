@@ -357,6 +357,7 @@ var resent = map[string]bool{
 	"get_extents":      true,
 	"missing_chunks":   true,
 	"list_generations": true,
+	"list_deleted":     true,
 }
 
 // callOn sends msg on conn and maps a refusal to a *RefusalError.

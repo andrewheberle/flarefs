@@ -27,6 +27,7 @@ message ClientMessage {
     Commit commit = 14;
     ListGenerations list_generations = 15;
     Restore restore = 16;
+    ListDeleted list_deleted = 17;
   }
 }
 
@@ -108,6 +109,7 @@ message Reply {
     Entry commit = 15;
     ListGenerationsResult list_generations = 16;
     Entry restore = 17;
+    ListDeletedResult list_deleted = 18;
   }
 }
 
@@ -472,7 +474,8 @@ message Commit {
 // Lists the earlier Generations a file's Generation history keeps (ADR
 // 0022), by the file's ID. History follows the file's name, so it can hold
 // Generations of other files that had the name before, such as those an
-// Office save replaced. Needs no Handle, as GetExtents doesn't.
+// Office save replaced. Needs no Handle, as GetExtents doesn't. The ID can
+// also be a deleted file's, as ListDeleted gives it.
 message ListGenerations {
   uint64 id = 1;
 }
@@ -509,7 +512,8 @@ message HistoricGeneration {
 // Generation, through a Handle with write access, as a Commit does: the
 // content it replaces joins the file's history, so the restore can be
 // undone. To restore beside a file, a client creates a new file and
-// restores into that. Refused with CODE_STALE_GENERATION unless
+// restores into that, and to restore a deleted file, it creates the file
+// again at its path. Refused with CODE_STALE_GENERATION unless
 // base_generation is the file's current Generation, and with
 // CODE_NOT_FOUND if no history keeps the Generation.
 message Restore {
@@ -518,9 +522,51 @@ message Restore {
   uint64 handle = 2;
   uint64 base_generation = 3;
   // The file whose history keeps the Generation: the file ListGenerations
-  // was asked about.
+  // was asked about, which can be a deleted file, by the ID ListDeleted
+  // gives. A restore of a deleted file into a file at the path it had
+  // gives that file the deleted file's history, as if it had taken the
+  // name within 15 seconds of the delete.
   uint64 history_id = 4;
   // The Generation to restore, as ListGenerations gives it.
   uint64 from_id = 5;
   uint64 from_generation = 6;
+}
+
+// Lists the deleted files whose history is still kept (ADR 0022): those
+// no file with a name has the history of any more, for 30 days after the
+// delete. Newest first, under a folder's path, in pages. A file deleted with
+// its folder is listed under the path it had. Needs no Handle, as
+// ListGenerations doesn't.
+message ListDeleted {
+  // The folder from the Volume's root, one name per level, which needn't
+  // exist any more; empty for the whole Volume. A path naming a deleted
+  // file lists that file too. Compared as ADR 0011 says.
+  repeated string path = 1;
+  // At most this many files: 1 to 100, or 0 for 100.
+  uint32 limit = 2;
+  // To list the next page: the deleted_ns and id of the last file the
+  // previous page gave. Both 0 for the first page.
+  int64 after_deleted_ns = 3;
+  uint64 after_id = 4;
+}
+
+message ListDeletedResult {
+  // Newest first, by when each was deleted, then by ID.
+  repeated DeletedFile files = 1;
+  // Whether there are more after the last file listed.
+  bool more = 2;
+}
+
+// A deleted file whose history is still kept.
+message DeletedFile {
+  // The file's last ID, which ListGenerations and Restore take as its
+  // history's.
+  uint64 id = 1;
+  // The path it had from the Volume's root, one name per level.
+  repeated string path = 2;
+  // When it was deleted, on the server's clock, in nanoseconds since the
+  // Unix epoch.
+  int64 deleted_ns = 3;
+  // The newest Generation its history keeps.
+  HistoricGeneration newest = 4;
 }

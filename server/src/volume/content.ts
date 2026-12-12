@@ -3,7 +3,22 @@ import { MAX_CHUNK_LENGTH, chunkLength } from "./chunks";
 import { readExtents, writeExtents, type Extent } from "./extents";
 import { clearUnreferenced } from "./gc";
 import { requireHandle } from "./handles";
-import { capture, keptGeneration, listGenerations, type HistoricGeneration } from "./history";
+import {
+  capture,
+  deletedHistory,
+  deletedPathKey,
+  historyHolding,
+  inherit,
+  keptGeneration,
+  lineageOf,
+  listDeleted,
+  listGenerations,
+  pathKey,
+  pathOf,
+  type DeletedFile,
+  type HistoricGeneration,
+} from "./history";
+import { nameProblem } from "./names";
 import { Refusal } from "./refusal";
 import { WRITE } from "./share";
 import { ARCHIVE, entryById, namedEntry, recordChange, type Entry } from "./volume";
@@ -53,13 +68,80 @@ export function getExtents(sql: SqlStorage, id: number): Content {
 }
 
 /**
- * Returns the earlier Generations file `id`'s history keeps, newest first.
- * Needs no Handle, as {@link getExtents} doesn't.
+ * Returns the earlier Generations file `id`'s history keeps, newest first,
+ * for a file or a deleted file's last ID. Needs no Handle, as
+ * {@link getExtents} doesn't.
  *
- * @throws {@link Refusal} if there's no such file, or it's a folder.
+ * @throws {@link Refusal} if there's no such file or deleted file, or it's
+ * a folder.
  */
 export function generations(sql: SqlStorage, id: number): HistoricGeneration[] {
-  return listGenerations(sql, fileById(sql, id).id);
+  return listGenerations(sql, historyOf(sql, id).lineage);
+}
+
+/** The most deleted files {@link deletedFiles} returns at once, and how many it returns unless asked for fewer. */
+export const MAX_DELETED_PAGE = 100;
+
+/** A {@link deletedFiles} request, as the object makes it from the wire. */
+export interface DeletedRequest {
+  /** The folder's path from the root; empty for the whole Volume. */
+  readonly prefix: readonly string[];
+  /** 0 for {@link MAX_DELETED_PAGE}. */
+  readonly limit: number;
+  /** The last file of the previous page: both 0 for the first. */
+  readonly afterDeletedNs: bigint;
+  readonly afterId: number;
+}
+
+/**
+ * Returns a page of the deleted files whose history is kept, at or under
+ * a path, newest first, and whether more follow. Needs no Handle, as
+ * {@link generations} doesn't.
+ *
+ * @throws {@link Refusal} if a name on the path is one Windows can't use,
+ * or the limit or where to start is out of range.
+ */
+export function deletedFiles(sql: SqlStorage, request: DeletedRequest): { files: DeletedFile[]; more: boolean } {
+  for (const name of request.prefix) {
+    const problem = nameProblem(name);
+    if (problem !== null) {
+      throw new Refusal(Code.INVALID_NAME, problem);
+    }
+  }
+  if (!Number.isInteger(request.limit) || request.limit < 0 || request.limit > MAX_DELETED_PAGE) {
+    throw new Refusal(Code.INVALID_ARGUMENT, `list 1 to ${String(MAX_DELETED_PAGE)} deleted files at once, or 0 for ${String(MAX_DELETED_PAGE)}`);
+  }
+  if (request.afterDeletedNs < 0n || (request.afterId === 0) !== (request.afterDeletedNs === 0n)) {
+    throw new Refusal(Code.INVALID_ARGUMENT, "a page starts after a deleted file's time and ID, or both are 0");
+  }
+  return listDeleted(sql, {
+    prefix: request.prefix,
+    limit: request.limit === 0 ? MAX_DELETED_PAGE : request.limit,
+    after: request.afterId === 0 ? null : { deletedNs: request.afterDeletedNs, id: request.afterId },
+  });
+}
+
+/**
+ * Returns the history of file `id`, or of the deleted file whose last ID
+ * it was, with the path that deleted file had, or `null` for a file that
+ * isn't deleted. A deleted file whose history a file has inherited since,
+ * by taking its name within moments, as a restore to its path can, is
+ * found in that history.
+ *
+ * @throws {@link Refusal} if there's no such file or deleted file, or it's
+ * a folder.
+ */
+function historyOf(sql: SqlStorage, id: number): { lineage: number; deletedPathKey: string | null } {
+  const deleted = deletedHistory(sql, id);
+  if (deleted !== null) {
+    return { lineage: deleted.lineage, deletedPathKey: deleted.pathKey };
+  }
+  const inherited = historyHolding(sql, id);
+  if (inherited !== null) {
+    return { lineage: inherited, deletedPathKey: null };
+  }
+  const lineage = lineageOf(sql, fileById(sql, id).id);
+  return { lineage, deletedPathKey: deletedPathKey(sql, lineage) };
 }
 
 /** A file's name and current content, as {@link download} returns them. */
@@ -241,12 +323,17 @@ export interface RestoreRequest {
  * undone, and the file's size follows. Its written and changed times are
  * `now`, as for a Commit that gives none.
  *
- * @throws {@link Refusal} as {@link commit} does, and if `historyId` isn't
- * a file or its history doesn't keep the Generation
- * ({@link Code.NOT_FOUND}).
+ * `historyId` can be a deleted file's last ID. A restore of one into a
+ * file at the path it had gives that file its history, as a file taking
+ * the name within moments of the delete would have inherited it.
+ *
+ * @throws {@link Refusal} as {@link commit} does, and if `historyId` is
+ * neither a file nor a deleted file, or its history doesn't keep the
+ * Generation ({@link Code.NOT_FOUND}).
  */
 export function restore(sql: SqlStorage, request: RestoreRequest, now: bigint): Entry {
-  const kept = keptGeneration(sql, fileById(sql, request.historyId).id, request.fromId, request.fromGeneration);
+  const history = historyOf(sql, request.historyId);
+  const kept = keptGeneration(sql, history.lineage, request.fromId, request.fromGeneration);
   if (kept === null) {
     throw new Refusal(
       Code.NOT_FOUND,
@@ -256,6 +343,9 @@ export function restore(sql: SqlStorage, request: RestoreRequest, now: bigint): 
   const entry = writableFile(sql, request, "restore");
   const extents = readExtents(sql, request.fromId, request.fromGeneration);
   requireChunks(sql, extents);
+  if (history.deletedPathKey !== null && entry.name !== "" && pathKey(pathOf(sql, entry.id)) === history.deletedPathKey) {
+    inherit(sql, entry.id, history.lineage);
+  }
   return supersede(sql, entry, { session: request.session, size: kept.size, extents }, now);
 }
 

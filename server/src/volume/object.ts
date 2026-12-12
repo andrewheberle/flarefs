@@ -11,6 +11,8 @@ import {
   type ClientMessage,
   type Commit,
   type Entry as EntryMessage,
+  type HistoricGeneration as HistoricGenerationMessage,
+  DeletedFileSchema,
   HistoricGenerationSchema,
   type Hello,
   type Reply,
@@ -23,6 +25,7 @@ import {
   awaitedChunks,
   checkCommit,
   commit,
+  deletedFiles,
   download,
   generations,
   getExtents,
@@ -32,6 +35,7 @@ import {
   type Download,
 } from "./content";
 import { deviceKey, isDeviceId } from "./devices";
+import type { HistoricGeneration } from "./history";
 import { LIMITS, marking, nextRunAt, runBatch, startRun, type Limits, type Mark } from "./gc";
 import {
   PREVIOUS_MASTER_KEY_BINDING,
@@ -847,19 +851,32 @@ export class VolumeObject extends DurableObject<Env> {
               result: {
                 case: "listGenerations",
                 value: {
-                  generations: kept.map((g) =>
-                    create(HistoricGenerationSchema, {
-                      id: BigInt(g.id),
-                      generation: BigInt(g.generation),
-                      size: BigInt(g.size),
-                      createdNs: g.createdNs,
-                      writtenNs: g.writtenNs,
-                      changedNs: g.changedNs,
-                      supersededNs: g.supersededNs,
-                      ...(g.machine === null ? {} : { machine: g.machine }),
-                      name: g.name,
+                  generations: kept.map(toGenerationMessage),
+                },
+              },
+            });
+          }
+          case "listDeleted": {
+            const page = deletedFiles(sql, {
+              prefix: c.value.path,
+              limit: c.value.limit,
+              afterDeletedNs: c.value.afterDeletedNs,
+              afterId: toCount(c.value.afterId, "ID"),
+            });
+            return create(ReplySchema, {
+              id,
+              result: {
+                case: "listDeleted",
+                value: {
+                  files: page.files.map((f) =>
+                    create(DeletedFileSchema, {
+                      id: BigInt(f.id),
+                      path: [...f.path],
+                      deletedNs: f.deletedNs,
+                      newest: toGenerationMessage(f.newest),
                     }),
                   ),
+                  more: page.more,
                 },
               },
             });
@@ -1027,6 +1044,21 @@ function readAttachment(ws: WebSocket): Attachment | null {
     return null;
   }
   return { principal, volumeLabel, session };
+}
+
+/** Converts a Generation a history keeps to its message. */
+function toGenerationMessage(g: HistoricGeneration): HistoricGenerationMessage {
+  return create(HistoricGenerationSchema, {
+    id: BigInt(g.id),
+    generation: BigInt(g.generation),
+    size: BigInt(g.size),
+    createdNs: g.createdNs,
+    writtenNs: g.writtenNs,
+    changedNs: g.changedNs,
+    supersededNs: g.supersededNs,
+    ...(g.machine === null ? {} : { machine: g.machine }),
+    name: g.name,
+  });
 }
 
 /**
