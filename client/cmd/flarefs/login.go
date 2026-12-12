@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/andrewheberle/simplecommand"
 	"github.com/bep/simplecobra"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 )
 
 // maxTokenLength is the longest token login stores: the most a generic
@@ -87,7 +89,7 @@ func (c *loginCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args 
 	if _, err := loadConfig(dir); err != nil {
 		return err
 	}
-	token, err := readLoginToken(server, c.env)
+	token, err := readLoginToken(ctx, server, c.env)
 	if err != nil {
 		return err
 	}
@@ -155,17 +157,21 @@ func (c *logoutCommand) Run(_ context.Context, _ *simplecobra.Commandeer, args [
 }
 
 // readLoginToken reads the token from standard input, prompting for it
-// without echo on a terminal, and checks its form.
-func readLoginToken(server *url.URL, env environment) (string, error) {
+// without echo on a terminal, and checks its form. It returns when ctx is
+// cancelled, as by Ctrl-C, which main catches, rather than waiting for the
+// input to end.
+func readLoginToken(ctx context.Context, server *url.URL, env environment) (string, error) {
 	var b []byte
 	var err error
 	if env.isTerminal() {
 		_, _ = fmt.Fprintf(env.stderr, "Token for %s: ", server)
-		b, err = env.readPassword()
+		b, err = env.readPassword(ctx)
 		_, _ = fmt.Fprintln(env.stderr)
 	} else {
 		// Bounded, with room for the whitespace that's trimmed.
-		b, err = io.ReadAll(io.LimitReader(env.stdin, 2*maxTokenLength))
+		b, err = readContext(ctx, func() ([]byte, error) {
+			return io.ReadAll(io.LimitReader(env.stdin, 2*maxTokenLength))
+		})
 	}
 	if err != nil {
 		return "", fmt.Errorf("reading the token: %w", err)
@@ -182,6 +188,43 @@ func readLoginToken(server *url.URL, env environment) (string, error) {
 		return "", errors.New("the token has spaces or control characters in it, so it can't be sent")
 	}
 	return token, nil
+}
+
+// readContext returns what read returns, or ctx's error once it's
+// cancelled. A read cancelled so is left blocked, which is no matter as the
+// command then ends.
+func readContext(ctx context.Context, read func() ([]byte, error)) ([]byte, error) {
+	type result struct {
+		b   []byte
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		b, err := read()
+		done <- result{b, err}
+	}()
+	select {
+	case r := <-done:
+		return r.b, r.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// terminalPassword reads a line from the terminal on standard input without
+// echo. Cancelled, it puts the terminal back as it was, as the read it
+// leaves behind would only do once it returned.
+func terminalPassword(ctx context.Context) ([]byte, error) {
+	fd := int(os.Stdin.Fd()) //nolint:gosec // a file descriptor or handle fits in an int.
+	state, err := term.GetState(fd)
+	if err != nil {
+		return nil, fmt.Errorf("reading the terminal's state: %w", err)
+	}
+	b, err := readContext(ctx, func() ([]byte, error) { return term.ReadPassword(fd) })
+	if ctx.Err() != nil {
+		_ = term.Restore(fd, state)
+	}
+	return b, err
 }
 
 // httpTokenCheck checks token with the server, without reaching a Volume:

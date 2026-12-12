@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -174,8 +175,9 @@ func decodeOne(b []byte, v any) error {
 	if err := d.Decode(v); err != nil {
 		return err
 	}
-	if d.More() {
-		return errors.New("has more than one JSON value")
+	// More would miss a stray closing bracket after the value.
+	if _, err := d.Token(); !errors.Is(err, io.EOF) {
+		return errors.New("has more after its JSON value")
 	}
 	return nil
 }

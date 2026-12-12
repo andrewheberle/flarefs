@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/config"
 	"github.com/andrewheberle/flarefs/client/internal/credential"
@@ -184,7 +186,7 @@ func TestLogin(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			env := loginEnv(dir, store, tt.input, &stdout, &stderr)
 			env.isTerminal = func() bool { return tt.terminal }
-			env.readPassword = func() ([]byte, error) { return []byte(envToken), nil }
+			env.readPassword = func(context.Context) ([]byte, error) { return []byte(envToken), nil }
 			err := run(t.Context(), tt.args, env)
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
@@ -219,6 +221,31 @@ func TestLogin(t *testing.T) {
 				t.Errorf("the token was printed")
 			}
 		})
+	}
+}
+
+// TestLoginCancelled checks that login returns once its context is
+// cancelled, as by Ctrl-C, while standard input is still open.
+func TestLoginCancelled(t *testing.T) {
+	store := memStore{}
+	env := loginEnv(t.TempDir(), store, "", &bytes.Buffer{}, &bytes.Buffer{})
+	r, w := io.Pipe()
+	defer func() { _ = w.Close() }()
+	env.stdin = r
+	ctx, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(50*time.Millisecond, cancel)
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, []string{"login", "https://flarefs.example.com"}, env) }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("err = %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("login didn't return after its context was cancelled")
+	}
+	if len(store) != 0 {
+		t.Errorf("stored %v, want nothing", store)
 	}
 }
 

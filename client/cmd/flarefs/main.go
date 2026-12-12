@@ -37,8 +37,8 @@ func main() {
 		newFetcher:    httpFetcher,
 		serve:         serve,
 		stdin:         os.Stdin,
-		isTerminal:    func() bool { return term.IsTerminal(int(os.Stdin.Fd())) },              //nolint:gosec // a file descriptor or handle fits in an int.
-		readPassword:  func() ([]byte, error) { return term.ReadPassword(int(os.Stdin.Fd())) }, //nolint:gosec // as above.
+		isTerminal:    func() bool { return term.IsTerminal(int(os.Stdin.Fd())) }, //nolint:gosec // a file descriptor or handle fits in an int.
+		readPassword:  terminalPassword,
 		stdout:        os.Stdout,
 		stderr:        os.Stderr,
 	}
@@ -73,9 +73,9 @@ type environment struct {
 	serve func(ctx context.Context, cfg mountConfig, fsys *volume.FS, logger *slog.Logger, obs opObserver) error
 	stdin io.Reader
 	// isTerminal reports whether stdin is a terminal, and readPassword reads
-	// a line from it without echo.
+	// a line from it without echo, returning once ctx is cancelled.
 	isTerminal   func() bool
-	readPassword func() ([]byte, error)
+	readPassword func(ctx context.Context) ([]byte, error)
 	stdout       io.Writer
 	stderr       io.Writer
 }

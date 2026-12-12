@@ -4,9 +4,11 @@ package credential
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -76,7 +78,8 @@ func TestFileStoreRefuses(t *testing.T) {
 		{"readable by others", "{}", 0o644, "chmod 600"},
 		{"not an object", "[]", 0o600, "isn't a JSON object of strings"},
 		{"a value that isn't a string", `{"https://a.example.com": 1}`, 0o600, "isn't a JSON object of strings"},
-		{"two values", "{} {}", 0o600, "more than one JSON value"},
+		{"two values", "{} {}", 0o600, "more after its JSON object"},
+		{"a stray bracket after the object", `{"https://a.example.com": "token"}]`, 0o600, "more after its JSON object"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -92,5 +95,35 @@ func TestFileStoreRefuses(t *testing.T) {
 				t.Errorf("Get = %v, want an error containing %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+// TestFileStoreConcurrentSets checks that Sets at once each keep their
+// credential, as each holds the lock from its read to its write.
+func TestFileStoreConcurrentSets(t *testing.T) {
+	s := FileStore{Path: filepath.Join(t.TempDir(), "credentials.json")}
+	const n = 20
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := range n {
+		wg.Go(func() {
+			// Each through its own open of the lock file, as separate
+			// processes would.
+			errs <- s.Set(fmt.Sprintf("https://%d.example.com", i), fmt.Sprintf("token-%d", i))
+		})
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	creds, err := s.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(creds) != n {
+		t.Errorf("%d credentials kept of %d set at once", len(creds), n)
 	}
 }
