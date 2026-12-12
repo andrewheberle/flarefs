@@ -1,14 +1,21 @@
 # An example user unit that mounts a FlareFS Volume with the Linux client,
-# one instance per Volume: flarefs@home.service reads its settings from
-# ~/.config/flarefs/home.env and its token from ~/.config/flarefs/home.token.
+# one instance per Volume: flarefs@home.service mounts the Volume "home" on
+# ~/FlareFS/home. The server and token come from "flarefs login", and other
+# flags from the Volume's section in ~/.config/flarefs/config.json, if it has
+# one (client/README.md, "Signing in and the config file").
 #
 # Install:
-#   mkdir -p ~/.config/systemd/user ~/.config/flarefs
+#   flarefs login https://flarefs.example.com  # paste the token at the prompt
+#   mkdir -p ~/.config/systemd/user
 #   cp client/contrib/systemd/flarefs@.service ~/.config/systemd/user/
-#   cp client/contrib/systemd/flarefs.env.example ~/.config/flarefs/home.env  # then edit it
-#   install -m 600 /dev/null ~/.config/flarefs/home.token  # then put the token in it
 #   systemctl --user daemon-reload
 #   systemctl --user enable --now flarefs@home
+#
+# A Volume on a server other than the default names it in its section of
+# config.json, as "server". To mount somewhere else, override
+# FLAREFS_MOUNTPOINT with "systemctl --user edit flarefs@home":
+#   [Service]
+#   Environment=FLAREFS_MOUNTPOINT=/home/you/Work
 #
 # Logs: journalctl --user -u flarefs@home -f
 # To keep it mounted while you're logged out: loginctl enable-linger "$USER"
@@ -25,17 +32,17 @@ StartLimitBurst=10
 
 [Service]
 Type=exec
-EnvironmentFile=%h/.config/flarefs/%i.env
-# Creates ~/.local/state/flarefs, for a --trace-file in FLAREFS_ARGS.
+# An absolute path, with no spaces.
+Environment=FLAREFS_MOUNTPOINT=%h/FlareFS/%i
+# Creates ~/.local/state/flarefs, for a "trace-file" in config.json.
 StateDirectory=flarefs
 # Clear a mount left behind by a crash or a kill, then make sure the
 # mountpoint exists. "-" ignores the error when nothing is mounted.
 ExecStartPre=-/usr/bin/fusermount3 -u -z ${FLAREFS_MOUNTPOINT}
 ExecStartPre=/usr/bin/mkdir -p ${FLAREFS_MOUNTPOINT}
-# $FLAREFS_ARGS, unbraced, splits into separate flags, and vanishes if
-# empty. The token never goes in the environment.
-ExecStart=/usr/bin/flarefs mount ${FLAREFS_SERVER} ${FLAREFS_VOLUME} ${FLAREFS_MOUNTPOINT} \
-    --token-file %h/.config/flarefs/%i.token $FLAREFS_ARGS
+# With no token given, the client reads the one "flarefs login" stored, and
+# fails at once if there's none.
+ExecStart=/usr/bin/flarefs mount %i ${FLAREFS_MOUNTPOINT}
 # On SIGTERM the client unmounts and exits, committing nothing further: a
 # file is committed when it's closed. The unmount fails while files on the
 # Volume are open, and the client keeps serving them; past the timeout
