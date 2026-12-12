@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/andrewheberle/flarefs/client/internal/data"
 	"github.com/andrewheberle/flarefs/client/internal/fserr"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
@@ -397,7 +398,9 @@ func (r *rawFS) status(op string, err error) fuse.Status {
 		return fuse.Status(errno)
 	}
 	st := fserr.Of(err)
-	if st.Errno == syscall.EIO {
+	// The Store has already logged a chunk the server holds corrupt, with
+	// the read's context.
+	if st.Errno == syscall.EIO && !errors.Is(err, data.ErrCorruptChunk) {
 		r.opts.Logger.Warn(op+" failed", slog.Any("err", err))
 	}
 	return fuse.Status(st.Errno)
