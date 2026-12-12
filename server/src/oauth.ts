@@ -8,10 +8,11 @@ import {
   type OAuthHelpers,
 } from "@cloudflare/workers-oauth-provider";
 import type { Principal } from "./auth";
-import type { OAuthConfig } from "./config";
+import { parseVolumes, type OAuthConfig } from "./config";
 import { SignInError, finishSignIn, newSignIn, recheck, signInUrl, type SignInSecrets } from "./oidc";
 import { consentPage, errorPage } from "./pages";
 import { isDeviceId } from "./volume/devices";
+import { volumeObject } from "./volumes";
 
 /**
  * The Worker's own OAuth server (ADR 0034). Users sign in through the one
@@ -330,7 +331,7 @@ async function callback(request: Request, env: Env, oauth: OAuthHelpers, config:
     ...(cli ? { revokeExistingGrants: false } : {}),
   });
   if (pending.device !== null) {
-    await replaceDeviceGrants(env, oauth, userId, authRequest.clientId, pending.device, signIn);
+    await replaceDeviceGrants(env, oauth, userId, authRequest.clientId, pending.device, signIn, key);
   }
   console.log({ message: "signed in", principal: identity.email, client: authRequest.clientId, device: pending.device });
   return redirect(redirectTo, headers);
@@ -405,7 +406,9 @@ async function deviceGrantKey(oauth: OAuthHelpers, userId: string, client: strin
 /**
  * Revokes the Principal's command line Grants on `device` from sign-ins
  * before `signIn`, and records that they've signed in there. Two sign-ins
- * at once agree which was earlier, so one of them always keeps its Grant.
+ * at once agree which was earlier, so the later always keeps its Grant; if
+ * the earlier stores its Grant after the later has replaced, both stay, and
+ * the next sign-in on the Device replaces both.
  */
 async function replaceDeviceGrants(
   env: Env,
@@ -414,12 +417,24 @@ async function replaceDeviceGrants(
   client: string,
   device: string,
   signIn: string,
+  key: string,
 ): Promise<void> {
+  const lost: string[] = [];
   for (const grant of await listGrants(oauth, userId)) {
     const meta = readSignIn(grant.metadata);
     if (grant.clientId === client && meta?.device === device && meta.signIn < signIn) {
       await oauth.revokeGrant(grant.id, userId);
+      if (meta.key !== key) {
+        lost.push(meta.key);
+      }
     }
+  }
+  // A Grant with another key comes from a sign-in at the same time as this
+  // one, which found no Grant to take the key of. Nothing could reach its
+  // Sessions once it's gone, so they're closed now.
+  if (lost.length > 0) {
+    const volumes = parseVolumes(env.FLAREFS_VOLUMES);
+    await Promise.all(volumes.map((v) => volumeObject(env, v).closeSessions(lost)));
   }
   const member = `${DEVICE_KEY_PREFIX}${device}:${userId}`;
   if ((await env.OAUTH_KV.get(member)) === null) {

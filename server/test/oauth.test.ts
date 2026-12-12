@@ -35,6 +35,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 /** A Session's WebSocket, opened with `token` on `volume`. */
@@ -76,6 +77,11 @@ function socket(response: Response): WebSocket {
     throw new Error(`no WebSocket: HTTP ${String(response.status)}`);
   }
   return response.webSocket;
+}
+
+/** Opens a Session on the open Volume with `token`, in `environment`. */
+function sendWith(environment: Env, token: string): Promise<Response> {
+  return send(new Request(`${ORIGIN}/v1/volumes/open/session`, { headers: { Upgrade: "websocket", Authorization: `Bearer ${token}` } }), environment);
 }
 
 /** The code `ws` closes with. */
@@ -437,6 +443,59 @@ describe("revoking Grants", () => {
     expect((await openSession(a.access_token, "open")).status).toBe(101);
     await admin("grants?principal=kim@example.com", "DELETE");
     expect((await openSession(a.access_token, "open")).status).toBe(401);
+  });
+
+  it("refuses a Session to a revoked token even while KV still shows it", async () => {
+    const environment = oauthEnv();
+    const a = await signInCli(provider, DEVICE_C, as("quinn@example.com"), environment);
+    // Remember every record read before the revocation, and keep answering with them after.
+    const seen = new Map<string, unknown>();
+    const kv = environment.OAUTH_KV;
+    const realGet = kv.get.bind(kv);
+    const stale = async (key: string, options?: unknown): Promise<unknown> => {
+      // KV.get's overloads can't be forwarded with one signature.
+      const value: unknown = await Reflect.apply(realGet, kv, [key, options]);
+      if (value !== null) {
+        seen.set(key, value);
+        return value;
+      }
+      return seen.get(key) ?? null;
+    };
+    vi.spyOn(kv, "get").mockImplementation(stale as typeof kv.get);
+    expect((await sendWith(environment, a.access_token)).status).toBe(101);
+
+    const revoked = await send(
+      new Request(`${ORIGIN}/v1/admin/grants?principal=quinn@example.com`, { method: "DELETE", headers: { Authorization: `Bearer ${TEST_ADMIN_TOKEN}` } }),
+      environment,
+    );
+    expect(await revoked.json()).toMatchObject({ revoked: 1 });
+    // The Volume refuses it, as the Worker's check still passes on what KV shows.
+    const refused = await sendWith(environment, a.access_token);
+    expect(refused.status).toBe(401);
+    expect(await refused.text()).toBe("The sign-in was revoked");
+  });
+
+  it("closes the Sessions of a Grant a sign-in at the same time replaced under another key", async () => {
+    const environment = oauthEnv();
+    const first = await signInCli(provider, DEVICE_D, as("rosa@example.com"), environment);
+    const ws = socket(await sendWith(environment, first.access_token));
+    expect((await helloOver(ws, DEVICE_D)).result.case).toBe("hello");
+    const closed = closeCode(ws);
+    // The second sign-in's first look at the Principal's Grants misses the first's, as a sign-in at the same time would.
+    const kv = environment.OAUTH_KV;
+    const realList = kv.list.bind(kv);
+    let missed = false;
+    // KV.list's overloads can't be implemented with one signature.
+    vi.spyOn(kv, "list").mockImplementation(((options?: KVNamespaceListOptions) => {
+      if (!missed && options?.prefix?.startsWith("grant:") === true) {
+        missed = true;
+        return Promise.resolve({ keys: [], list_complete: true, cacheStatus: null });
+      }
+      return realList(options);
+    }) as typeof kv.list);
+    await signInCli(provider, DEVICE_D, as("rosa@example.com"), environment);
+    expect(missed).toBe(true);
+    expect(await closed).toBe(1008);
   });
 
   it("closes the Sessions of a Grant a later sign-in on the Device replaced", async () => {

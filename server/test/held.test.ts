@@ -205,6 +205,29 @@ describe("a Commit held for its chunks (ADR 0021)", () => {
     a.close();
   });
 
+  it("doesn't land once its Session's token has expired, and closes the Session", async () => {
+    const a = await session("A");
+    const file = await create(a);
+    const chunk = await newChunk();
+    const committed = commitOf(a, file, [chunk]);
+    expect(await settled(committed, a)).toBe(false);
+    // As if a token that has since expired had opened the Session.
+    await runInDurableObject(dev(), (_, state) => {
+      for (const ws of state.getWebSockets()) {
+        const attachment: unknown = ws.deserializeAttachment();
+        if (typeof attachment === "object" && attachment !== null && Reflect.get(attachment, "session") !== null) {
+          ws.serializeAttachment({ ...attachment, expires: Date.now() - 1 });
+        }
+      }
+    });
+    await upload(chunk);
+    expect(await a.closed).toBe(4401);
+    const b = await session("B");
+    const stat = await b.call({ case: "getExtents", value: { id: file.id } });
+    expect(resultOf(stat, "getExtents").value.extents).toEqual([]);
+    b.close();
+  });
+
   it("lands at once when its chunks are already there", async () => {
     const a = await session("A");
     const file = await create(a);

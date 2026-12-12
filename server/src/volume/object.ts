@@ -110,6 +110,12 @@ export const EXPIRES_HEADER = "X-FlareFS-Expires";
 export const EXPIRED_CLOSE = 4401;
 
 /**
+ * How long a revoked Grant's key is kept: past the hour its last access
+ * token can live, with a margin for clocks.
+ */
+const REVOKED_KEEP_MS = 2 * 60 * 60 * 1000;
+
+/**
  * What the object keeps on each WebSocket. It's kept with the WebSocket, so
  * it survives the object hibernating.
  */
@@ -248,6 +254,11 @@ export class VolumeObject extends DurableObject<Env> {
     const volumeLabel = request.headers.get(VOLUME_LABEL_HEADER);
     if (principal === null || volumeLabel === null) {
       return new Response("Missing the Worker's headers", { status: 400 });
+    }
+    // KV may still show a revoked Grant's token for a while; this doesn't.
+    const grant = request.headers.get(GRANT_HEADER);
+    if (grant !== null && revoked(this.ctx.storage.sql, grant)) {
+      return new Response("The sign-in was revoked", { status: 401 });
     }
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server);
@@ -510,11 +521,20 @@ export class VolumeObject extends DurableObject<Env> {
   /**
    * Closes the Sessions opened with any of the Grants `keys`, which an
    * operator has revoked (ADR 0034): a WebSocket outlives the token that
-   * opened it. Called over RPC by the Worker.
+   * opened it. It first records the keys, so no Session opens with them
+   * afterwards, whatever KV still shows. Called over RPC by the Worker.
    *
    * @returns How many WebSockets it closed.
    */
   closeSessions(keys: readonly string[]): number {
+    const { sql } = this.ctx.storage;
+    const now = Date.now();
+    this.ctx.storage.transactionSync(() => {
+      sql.exec("DELETE FROM revoked_grants WHERE until_ms <= ?", now);
+      for (const key of keys) {
+        sql.exec("INSERT OR REPLACE INTO revoked_grants (grant_key, until_ms) VALUES (?, ?)", key, now + REVOKED_KEEP_MS);
+      }
+    });
     const revoked = new Set(keys);
     let closed = 0;
     for (const ws of this.ctx.getWebSockets()) {
@@ -680,6 +700,12 @@ export class VolumeObject extends DurableObject<Env> {
    */
   private land(held: HeldCommit): void {
     this.unhold(held);
+    // A Commit held past its Session's token lands no more than a new call would.
+    const attachment = readAttachment(held.ws);
+    if (attachment !== null && expired(attachment)) {
+      this.shut(held.ws, attachment, EXPIRED_CLOSE, "the sign-in's token expired: reconnect with a renewed one");
+      return;
+    }
     const { sql } = this.ctx.storage;
     const since = lastSeq(sql);
     let reply: Reply;
@@ -1126,6 +1152,11 @@ function readAttachment(ws: WebSocket): Attachment | null {
     return null;
   }
   return { principal, volumeLabel, session, grant, device, expires };
+}
+
+/** Whether an operator has revoked the Grant whose key is `key`, within {@link REVOKED_KEEP_MS}. */
+function revoked(sql: SqlStorage, key: string): boolean {
+  return sql.exec("SELECT 1 FROM revoked_grants WHERE grant_key = ? AND until_ms > ?", key, Date.now()).toArray().length > 0;
 }
 
 /** Whether the token that opened a WebSocket has expired. */

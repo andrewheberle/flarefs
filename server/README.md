@@ -114,7 +114,7 @@ To turn it on for a deploy:
 3. Set the client secret: `npx wrangler secret put FLAREFS_OIDC_CLIENT_SECRET --config wrangler.production.jsonc`.
 4. Set `FLAREFS_OIDC` in `wrangler.production.jsonc` to `{ "origin": "https://<hostname>", "provider": { "issuer": "<issuer>", "clientId": "<client ID>" } }`, give each **Volume** a `users` list, and deploy as in step 4 above.
 
-The operator lists and revokes **Grants** with the admin token. Revoking one also closes the **Sessions** it opened, on every **Volume**:
+The operator lists and revokes **Grants** with the admin token. Revoking one also closes the **Sessions** it opened, on every **Volume**, and each **Volume** refuses new **Sessions** with it from then on, even while KV, which is only eventually consistent, still shows its tokens:
 
 ```sh
 # A Principal's Grants, or those made on a Device

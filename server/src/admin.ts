@@ -19,7 +19,7 @@ export interface AdminVolume {
   readonly id: string;
   /** Asks the Volume's object which master key wraps its key, re-wrapping it if needed. */
   readonly keyStatus: () => Promise<KeyStatus>;
-  /** Closes the Volume's Sessions opened with any of these Grants' keys, returning how many. */
+  /** Records these Grants' keys as revoked, refusing Sessions with them, and closes those open, returning how many. */
   readonly closeSessions: (keys: readonly string[]) => Promise<number>;
 }
 
@@ -56,8 +56,9 @@ export interface RevocationReport {
  * `GET /v1/admin/grants` lists Grants (ADR 0034), given `principal` (an
  * email) or `device` (a Device ID). `DELETE` on the same route revokes
  * them: one, given `principal` and `grant`; all of a Principal's, given
- * `principal`; or all made on a Device, given `device`. Revoking also
- * closes the Sessions the Grants opened, on every Volume, and logs one line.
+ * `principal`; or all made on a Device, given `device`. Revoking first
+ * has every Volume refuse new Sessions with the Grants and close those they
+ * opened, then revokes the Grants, and logs one line.
  * Without the OAuth server, the route doesn't exist.
  */
 export async function serveAdmin(
@@ -131,20 +132,19 @@ function listed(grant: GrantView): Omit<GrantView, "key"> {
 
 /** Revokes `chosen`, then closes the Sessions they opened, on every Volume at once. */
 /**
- * Revokes Grants, closing their Sessions both before and after. Closing
- * first means a failure leaves the Grants in place, so retrying the request
- * finds them again; closing after catches a Session opened in between,
- * which a fresh token check allows until the Grant is gone.
+ * Revokes Grants. Each Volume first records their keys, refusing new
+ * Sessions with them from then on, and closes the Sessions they opened;
+ * only then are the Grants revoked. A failure before that leaves every
+ * Grant in place, and one after leaves the rest, so retrying the request
+ * finds whatever is left, and no Session can open with the keys meanwhile.
  */
 async function revoke(chosen: readonly GrantView[], volumes: readonly AdminVolume[], grants: GrantStore): Promise<RevocationReport> {
   const keys = chosen.map((g) => g.key);
-  const close = async (): Promise<number> =>
-    keys.length === 0 ? 0 : (await Promise.all(volumes.map((v) => v.closeSessions(keys)))).reduce((a, b) => a + b, 0);
-  const before = await close();
+  const closed = keys.length === 0 ? [] : await Promise.all(volumes.map((v) => v.closeSessions(keys)));
   for (const grant of chosen) {
     await grants.revoke(grant);
   }
-  return { revoked: chosen.length, sessionsClosed: before + (await close()) };
+  return { revoked: chosen.length, sessionsClosed: closed.reduce((a, b) => a + b, 0) };
 }
 
 /** Asks each Volume's object for its key's state, all at once. */
