@@ -7,8 +7,15 @@ Native clients share one bearer token, browsers sign in through Cloudflare Acces
   - The Worker's `/authorize` signs the user in there, with PKCE and a nonce, and checks the ID token with `jose`.
 - **The Worker is the OAuth server.**
   - It's built on `@cloudflare/workers-oauth-provider`, which supplies what MCP clients need: OAuth 2.1 with PKCE, discovery (RFC 8414 and RFC 9728), audience checks (RFC 8707), refresh tokens, revocation, dynamic client registration and client ID metadata documents.
-  - Its tokens are opaque, stored as hashes in Workers KV, so checking one is a KV read. The Worker caches a checked token in the isolate for up to 60 seconds.
+  - Its tokens are opaque, stored as hashes in Workers KV, so checking one is a KV read. The Worker caches a checked token in the isolate for up to 60 seconds, except when it opens a **Session**, which outlives that minute and so always reads KV.
+  - A **Session** ends when the token that opened it expires, at its first call or change after that, and the client reconnects with a renewed token. So a **Session** lasts no longer than its sign-in would.
   - Access tokens last 1 hour and refresh tokens 30 days, rotated and renewed while in use. A revocation takes effect within the cache's 60 seconds whatever a token's lifetime, so a shorter one would only add KV writes.
+- **Each refresh asks the provider again.**
+  - At sign-in, the Worker also asks the provider for a refresh token (`offline_access`, or Google's `access_type=offline`), and keeps it encrypted in the **Grant**, never in the tokens it issues.
+  - Each hourly refresh first uses it at the provider. A provider refuses it once the user is disabled or removed, as Entra ID and Google do. The refresh then fails with `access_denied`, so the client gets no new token, and its **Sessions** end when the last one expires: leaving the organization ends FlareFS access within the hour, with no step in FlareFS.
+  - A refusal leaves the **Grant** in place, as it can also mean two refreshes of the same **Grant** raced, such as two mounts on one **Device**, and the provider rotated its token for the other. The client retries once, which then uses the rotated token, and signs in again if it's refused again. The **Grant** of someone really refused goes when it expires unused, or an operator revokes it.
+  - If the provider can't answer within 10 seconds, the refresh fails with `temporarily_unavailable` and the **Grant** is kept, so the client tries again rather than signing in again.
+  - A provider that gives no refresh token isn't asked again: its users keep access until their **Grants** expire unused, or are revoked, so offboarding includes revoking them.
 - **A user is a verified email.**
   - The **Principal** is the ID token's `email`, in lower case, with `sub` recorded beside it.
   - A token with `email_verified: false` is refused. One without the claim is accepted, as Access leaves it out.
@@ -19,7 +26,7 @@ Native clients share one bearer token, browsers sign in through Cloudflare Acces
   - Each token is for one resource: `/v1` for native clients, the web app's, or `/mcp`. An MCP token can't open a **Session** on `/v1`.
   - `flarefs login` uses the authorization code flow on a loopback address, and with no browser prints the URL and reads back the address the browser reached, as `gh` and `claude mcp login` do.
   - A third-party client gets a consent page naming it, remembered per **Principal** and client. The Worker's pages carry the brand from `docs/brand/`, inlined, with no scripts and no framing.
-- **A Grant can be revoked.** Each sign-in is a **Grant**, tied to the **Principal** and the client, and for `flarefs login` to the **Device** ID. Admin routes list **Grants** and revoke one, a **Device**'s, or a **Principal**'s, closing the **Sessions** each revocation covers, as a WebSocket outlives its token.
+- **A Grant can be revoked.** Each sign-in is a **Grant**, tied to the **Principal** and the client, and for `flarefs login` to the **Device** ID. Admin routes list **Grants** and revoke one, a **Device**'s, or a **Principal**'s, closing the **Sessions** each revocation covers, as a WebSocket outlives its token. Each **Volume**'s object first records the revoked keys for two hours, past the life of their last tokens, and refuses a **Session** with one. KV is only eventually consistent, so it may still show a revoked token for a while, but the object's storage isn't.
 - **The browser signs in the same way.** The web hostname is a client of the OAuth server and keeps the **Grant**'s tokens in its own `__Host-` cookies. ADR 0026's `Origin` checks stay, and Access is no longer needed.
 - **The shared token goes.** Native clients accept it beside OAuth for one release, then the Worker refuses it. The admin routes keep their own admin token.
 
@@ -32,12 +39,16 @@ Native clients share one bearer token, browsers sign in through Cloudflare Acces
 - **Requiring `email_verified`.** It would lock out Access as a provider. Checking the issuer stops the case it guards against.
 - **Several providers at once.** It needs a page to pick one, and a person could arrive as two **Principals**. One provider can become a list later without breaking anything.
 - **15-minute access tokens.** About 430k KV writes a month for 50 **Devices** mounted around the clock, against about 110k for an hour, with revocation no faster.
+- **Revoking the Grant at the provider's refusal.** It drops a **Grant** at once, but a race between two refreshes would revoke one that's still good, closing every mount on the **Device**. Telling the two apart needs refreshes of a **Grant** to take turns through a Durable Object, about 36k requests a month and a slower refresh, for a **Grant** that ends within the hour either way.
+- **Trusting a Grant until it expires,** without asking the provider again. Someone disabled at the provider would keep access for up to 30 days after their last use, unless an operator remembered to revoke them here.
+- **A fixed 30-day lifetime for every Grant,** so each sign-in goes back to the provider monthly. It needs no refresh token, but every mount would stop each month until `flarefs login` ran again, against ADR 0031's one interactive sign-in.
 
 ## Consequences
 
 - **ADR 0026's use of Access is superseded.** Its hostname split, its `Origin` checks and its per-**Volume** lists stay.
 - **ADR 0031's Phase 3 plan for `login`** is this, rather than Access's managed OAuth.
-- **Workers KV is a new meter:** about 110k writes a month for the README's office, mostly refreshes, tens of thousands of reads and a few MB, all within the included amounts. The Access row leaves the cost table.
+- **Workers KV is a new meter:** about 70k writes and 0.4M reads a month for the README's office, mostly refreshes and token checks, and under 1 MB, all within the included amounts. The Access row leaves the cost table.
+- **Each refresh is a call to the provider,** about 36k a month for the README's office. They're outbound requests, which Cloudflare doesn't bill, and a refresh waits on the provider, so it's slower and fails while the provider is down.
 - **`@cloudflare/workers-oauth-provider` is a new dependency,** and the Worker gains the `global_fetch_strictly_public` compatibility flag, which it needs for client ID metadata documents. Its only outbound `fetch` calls are to other sites.
 - **Credentials for unattended use,** such as scheduled **Backups**, are left to #340.
 - **Built in #334 to #338,** under #275.

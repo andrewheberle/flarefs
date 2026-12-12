@@ -7,12 +7,16 @@
   "name": "flarefs",
   "main": "src/worker.ts",
   "compatibility_date": "2026-11-29",
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "rules": [{ "type": "Text", "globs": ["**/*.svg"], "fallthrough": true }],
   "durable_objects": {
     "bindings": [{ "name": "VOLUMES", "class_name": "VolumeObject" }]
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["VolumeObject"] }],
   // Your bucket, created near the Volumes' users (README.md).
   "r2_buckets": [{ "binding": "CHUNKS", "bucket_name": "flarefs-chunks" }],
+  // The OAuth server's clients, Grants and tokens (ADR 0034): your namespace's ID (README.md).
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "your namespace's ID" }],
   // The master key that wraps each Volume's key (ADR 0023): your Secrets
   // Store's ID, and the secret's name (README.md). Keep a copy of the key
   // outside Cloudflare: losing it loses every Volume's content. While a
@@ -33,10 +37,17 @@
   "vars": {
     // A Volume's object is created where its first request comes from
     // (ADR 0003), so make the first request from near its users.
-    // A Volume's "web" list gives the emails that may use it from the web,
-    // or "*" for everyone the Access application lets in. A Volume without
-    // one isn't on the web (ADR 0026).
-    "FLAREFS_VOLUMES": [{ "id": "main", "label": "FlareFS", "web": ["you@example.com"] }],
+    // A Volume's "users" list gives the emails that may use it, from the web
+    // or after signing in, or "*" for everyone who signs in. A Volume
+    // without one is used by no one who signs in (ADRs 0026 and 0034).
+    "FLAREFS_VOLUMES": [{ "id": "main", "label": "FlareFS", "users": ["you@example.com"] }],
+    // The API hostname's origin, and the identity provider users sign in
+    // through (README.md). Its client secret is the FLAREFS_OIDC_CLIENT_SECRET
+    // secret. Leave it out to turn signing in off.
+    "FLAREFS_OIDC": {
+      "origin": "https://flarefs.example.com",
+      "provider": { "issuer": "https://login.microsoftonline.com/<tenant ID>/v2.0", "clientId": "the Worker's client ID" }
+    },
     // The web hostname, your Access team domain and the Access application's
     // audience tag. Leave it out to turn the web app off.
     "FLAREFS_WEB": {

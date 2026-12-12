@@ -1,0 +1,661 @@
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ClientMessageSchema, Code, ServerMessageSchema, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
+import {
+  Browser,
+  DEVICE_A,
+  DEVICE_B,
+  IDP,
+  ORIGIN,
+  authorize,
+  cliClient,
+  exchange,
+  location,
+  oauthEnv,
+  refresh,
+  returnFromProvider,
+  signInCli,
+  standInForProvider,
+  type ClientRequest,
+  type Provider,
+  type Tokens,
+} from "./oidc";
+import { TEST_ADMIN_TOKEN, TEST_TOKEN } from "./token";
+import { send } from "./web";
+
+/** Devices only the revocation tests use. */
+const DEVICE_C = "c".repeat(32);
+const DEVICE_D = "d".repeat(32);
+
+let provider: Provider;
+
+beforeEach(async () => {
+  provider = await standInForProvider();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+/** A Session's WebSocket, opened with `token` on `volume`. */
+async function openSession(token: string, volume = "dev"): Promise<Response> {
+  return send(
+    new Request(`${ORIGIN}/v1/volumes/${volume}/session`, { headers: { Upgrade: "websocket", Authorization: `Bearer ${token}` } }),
+    oauthEnv(),
+  );
+}
+
+/** Sends a Hello naming `device` over `ws`, and returns its Reply, or the close code if the server closes first. */
+async function helloOver(ws: WebSocket, device = ""): Promise<Reply> {
+  ws.accept();
+  const reply = new Promise<Reply>((resolve) => {
+    ws.addEventListener("message", (event) => {
+      const data: unknown = event.data;
+      if (data instanceof Blob) {
+        void data.arrayBuffer().then((bytes) => {
+          const message = fromBinary(ServerMessageSchema, new Uint8Array(bytes));
+          if (message.kind.case === "reply") {
+            resolve(message.kind.value);
+          }
+        });
+      }
+    });
+  });
+  ws.send(
+    toBinary(
+      ClientMessageSchema,
+      create(ClientMessageSchema, { id: 1n, call: { case: "hello", value: { protocolVersion: 1, machine: "laptop", deviceId: device } } }),
+    ),
+  );
+  return reply;
+}
+
+/** The WebSocket a Session's upgrade answered with. */
+function socket(response: Response): WebSocket {
+  if (response.webSocket === null) {
+    throw new Error(`no WebSocket: HTTP ${String(response.status)}`);
+  }
+  return response.webSocket;
+}
+
+/** Opens a Session on the open Volume with `token`, in `environment`. */
+function sendWith(environment: Env, token: string): Promise<Response> {
+  return send(new Request(`${ORIGIN}/v1/volumes/open/session`, { headers: { Upgrade: "websocket", Authorization: `Bearer ${token}` } }), environment);
+}
+
+/** The code `ws` closes with. */
+function closeCode(ws: WebSocket): Promise<number> {
+  return new Promise<number>((resolve) => {
+    ws.addEventListener("close", (event) => {
+      resolve(event.code);
+    });
+  });
+}
+
+/** Sends a call over `ws`, a Session's, and returns the code it closes with. */
+function callAfterExpiry(ws: WebSocket, closed: Promise<number>): Promise<number> {
+  ws.send(toBinary(ClientMessageSchema, create(ClientMessageSchema, { id: 2n, call: { case: "hello", value: { protocolVersion: 1, machine: "laptop" } } })));
+  return closed;
+}
+
+/** Calls an admin route with the admin token. */
+function admin(path: string, method = "GET"): Promise<Response> {
+  return send(new Request(`${ORIGIN}/v1/admin/${path}`, { method, headers: { Authorization: `Bearer ${TEST_ADMIN_TOKEN}` } }), oauthEnv());
+}
+
+/** Registers an MCP client dynamically (RFC 7591), redirecting to a hosted callback. */
+async function registerMcpClient(name = "An agent"): Promise<ClientRequest> {
+  const response = await send(
+    new Request(`${ORIGIN}/oauth/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        client_name: name,
+        redirect_uris: ["https://agent.example/callback"],
+        token_endpoint_auth_method: "none",
+        grant_types: ["authorization_code", "refresh_token"],
+        response_types: ["code"],
+      }),
+    }),
+    oauthEnv(),
+  );
+  expect(response.status).toBe(201);
+  const body: unknown = await response.json();
+  const clientId: unknown = typeof body === "object" && body !== null ? Reflect.get(body, "client_id") : undefined;
+  return { clientId: String(clientId), redirectUri: "https://agent.example/callback", resource: `${ORIGIN}/mcp` };
+}
+
+describe("discovery", () => {
+  it("keeps every command line client two first logins made at once working", async () => {
+    const environment = oauthEnv();
+    await environment.OAUTH_KV.delete("flarefs:client:cli");
+    const login = async (): Promise<string> => {
+      const response = await send(new Request(`${ORIGIN}/v1/login`), environment);
+      return (await response.json<{ client_id: string }>()).client_id;
+    };
+    const ids = await Promise.all([login(), login()]);
+    // Each made a client of its own, and only one was stored last.
+    expect(new Set(ids).size).toBe(2);
+    for (const clientId of ids) {
+      const client = { ...(await cliClient(DEVICE_A, environment)), clientId };
+      const upstream = location(await authorize(new Browser(), client));
+      expect(upstream.searchParams.get("error")).toBeNull();
+      expect(upstream.origin).toBe(IDP);
+    }
+  });
+
+  it("answers a request without a token with a challenge naming the resource's metadata", async () => {
+    const response = await openSession("not-a-token");
+    expect(response.status).toBe(401);
+    expect(response.headers.get("WWW-Authenticate")).toBe(
+      `Bearer realm="flarefs", resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/v1"`,
+    );
+  });
+
+  it("publishes each resource's metadata, naming the Worker as its issuer", async () => {
+    for (const resource of ["v1", "mcp"]) {
+      const response = await send(new Request(`${ORIGIN}/.well-known/oauth-protected-resource/${resource}`), oauthEnv());
+      expect(await response.json()).toMatchObject({ resource: `${ORIGIN}/${resource}`, authorization_servers: [ORIGIN] });
+    }
+  });
+
+  it("publishes the OAuth server's metadata, with registration and client ID metadata documents", async () => {
+    const response = await send(new Request(`${ORIGIN}/.well-known/oauth-authorization-server`), oauthEnv());
+    expect(await response.json()).toMatchObject({
+      issuer: ORIGIN,
+      authorization_endpoint: `${ORIGIN}/authorize`,
+      registration_endpoint: `${ORIGIN}/oauth/register`,
+      client_id_metadata_document_supported: true,
+    });
+  });
+
+  it("gives the command line the same client ID each time", async () => {
+    expect((await cliClient()).clientId).toBe((await cliClient()).clientId);
+  });
+});
+
+describe("signing in from the command line", () => {
+  it("signs in end to end, and opens a Session on a Volume that lists the user", async () => {
+    const tokens = await signInCli(provider);
+    expect(tokens.expires_in).toBe(3600);
+    expect(tokens.refresh_token).toBeTruthy();
+    const response = await openSession(tokens.access_token);
+    expect(response.status).toBe(101);
+    const reply = await helloOver(socket(response), DEVICE_A);
+    expect(reply.result.case).toBe("hello");
+  });
+
+  it("accepts an ID token that doesn't say whether the email is verified, and one that says it is", async () => {
+    await signInCli(provider, DEVICE_A, {});
+    await signInCli(provider, DEVICE_A, { emailVerified: true });
+  });
+
+  it("names the Principal by the email in lower case", async () => {
+    const tokens = await signInCli(provider, DEVICE_A, { email: "Alice@Example.COM" });
+    expect((await openSession(tokens.access_token)).status).toBe(101);
+  });
+
+  it("refuses a Hello from another Device than the one that signed in", async () => {
+    const tokens = await signInCli(provider, DEVICE_A);
+    for (const device of [DEVICE_B, ""]) {
+      const reply = await helloOver(socket(await openSession(tokens.access_token)), device);
+      expect(reply.result).toMatchObject({ case: "error", value: { code: Code.ACCESS_DENIED } });
+    }
+  });
+
+  it("reaches only the Volumes that list the user, or everyone", async () => {
+    const tokens = await signInCli(provider);
+    expect((await openSession(tokens.access_token, "open")).status).toBe(101);
+    expect((await openSession(tokens.access_token, "bobs")).status).toBe(404);
+    const chunk = await send(
+      new Request(`${ORIGIN}/v1/volumes/bobs/chunks/${"0".repeat(64)}`, { headers: { Authorization: `Bearer ${tokens.access_token}` } }),
+      oauthEnv(),
+    );
+    expect(chunk.status).toBe(404);
+  });
+
+  it("still takes the shared token, on every Volume", async () => {
+    for (const volume of ["dev", "bobs"]) {
+      expect((await openSession(TEST_TOKEN, volume)).status).toBe(101);
+    }
+  });
+
+  it("refreshes, and refuses the refresh token after a sign-in on the same Device replaces the Grant", async () => {
+    const first = await signInCli(provider, DEVICE_A);
+    const client = await cliClient();
+    const again2 = (token: string): Promise<Response> => refresh(client.clientId, token);
+    const refreshed = await again2(first.refresh_token);
+    expect(refreshed.status).toBe(200);
+    // The rotated token is the one to keep.
+    const rotated = (await refreshed.json<Tokens>()).refresh_token;
+    await signInCli(provider, DEVICE_B);
+    expect((await again2(rotated)).status).toBe(200);
+    const again = (await (await again2(rotated)).json<Partial<Tokens>>()).refresh_token;
+    await signInCli(provider, DEVICE_A);
+    expect((await again2(again ?? "")).status).toBe(400);
+  });
+});
+
+describe("refusing a sign-in", () => {
+  /** Starts a command line sign-in, and returns the provider's callback's answer for `claims`. */
+  async function signInWith(claims: Parameters<typeof returnFromProvider>[3]): Promise<URL> {
+    const browser = new Browser();
+    const upstream = location(await authorize(browser, await cliClient()));
+    return location(await returnFromProvider(browser, provider, upstream, claims));
+  }
+
+  it.each([
+    { name: "an email the provider says is unverified", claims: { emailVerified: false } },
+    { name: "an email the provider says is unverified, as text", claims: { emailVerified: "false" } },
+    { name: "no email", claims: { email: null } },
+    { name: "another issuer", claims: { issuer: "https://elsewhere.test" } },
+    { name: "another audience", claims: { audience: "someone-else" } },
+    { name: "another sign-in's nonce", claims: { nonce: "not-this-one" } },
+  ])("sends the client back with access_denied for $name", async ({ claims }) => {
+    const back = await signInWith(claims);
+    expect(back.origin).toBe("http://127.0.0.1:49152");
+    expect(back.searchParams.get("error")).toBe("access_denied");
+    expect(back.searchParams.get("code")).toBeNull();
+  });
+
+  it("sends the client back with access_denied when the user cancels at the provider", async () => {
+    const browser = new Browser();
+    const upstream = location(await authorize(browser, await cliClient()));
+    const state = upstream.searchParams.get("state") ?? "";
+    const back = location(await browser.fetch(`${ORIGIN}/oauth/callback?error=access_denied&state=${encodeURIComponent(state)}`));
+    expect(back.searchParams.get("error")).toBe("access_denied");
+  });
+
+  it("refuses the provider's callback a second time, and in another browser", async () => {
+    const browser = new Browser();
+    const upstream = location(await authorize(browser, await cliClient()));
+    expect((await returnFromProvider(new Browser(), provider, upstream)).status).toBe(400);
+    location(await returnFromProvider(browser, provider, upstream));
+    const replay = await returnFromProvider(browser, provider, upstream);
+    expect(replay.status).toBe(400);
+    expect(replay.headers.get("Content-Type")).toContain("text/html");
+  });
+
+  it("refuses the command line without its Device ID, and for the MCP resource", async () => {
+    const client = await cliClient();
+    const noDevice = { clientId: client.clientId, redirectUri: client.redirectUri, resource: client.resource };
+    expect(location(await authorize(new Browser(), noDevice)).searchParams.get("error")).toBe("invalid_request");
+    const mcp = location(await authorize(new Browser(), { ...client, resource: `${ORIGIN}/mcp` }));
+    expect(mcp.searchParams.get("error")).toBe("invalid_target");
+  });
+});
+
+describe("signing in from an MCP client", () => {
+  it("asks for consent on a branded page, then signs in for the MCP resource only", async () => {
+    const client = await registerMcpClient("Agent <script>alert(1)</script>");
+    const browser = new Browser();
+    const page = await authorize(browser, client);
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    expect(html).toContain("Agent &#60;script&#62;");
+    expect(html).not.toContain("<script>");
+    expect(html).toContain("<title>FlareFS</title>");
+    expect(html).toContain("agent.example");
+    const csp = page.headers.get("Content-Security-Policy") ?? "";
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).toContain("frame-ancestors 'none'");
+    expect(page.headers.get("X-Frame-Options")).toBe("DENY");
+
+    const handle = /name="handle" value="([^"]+)"/.exec(html)?.[1] ?? "";
+    const allow = await browser.fetch(`${ORIGIN}/authorize`, {
+      method: "POST",
+      body: new URLSearchParams({ handle, decision: "allow" }),
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    });
+    const back = location(await returnFromProvider(browser, provider, location(allow)));
+    expect(back.origin).toBe("https://agent.example");
+    const response = await exchange(client, back);
+    expect(response.status).toBe(200);
+    const tokens = await response.json<Tokens>();
+    // An MCP token can't open a Session (ADR 0034).
+    expect((await openSession(tokens.access_token)).status).toBe(401);
+
+    // This browser approved the client, so the next sign-in goes straight to the provider.
+    expect(location(await authorize(browser, client)).origin).toBe(IDP);
+  });
+
+  it("sends the client back with access_denied when the user denies it", async () => {
+    const client = await registerMcpClient();
+    const browser = new Browser();
+    const html = await (await authorize(browser, client)).text();
+    const handle = /name="handle" value="([^"]+)"/.exec(html)?.[1] ?? "";
+    const deny = await browser.fetch(`${ORIGIN}/authorize`, {
+      method: "POST",
+      body: new URLSearchParams({ handle, decision: "deny" }),
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    });
+    expect(location(deny).searchParams.get("error")).toBe("access_denied");
+  });
+
+  it.each([
+    { name: "without a body", init: { method: "POST" } },
+    { name: "without a handle", init: { method: "POST", body: new URLSearchParams({ decision: "allow" }), headers: { "Content-Type": "application/x-www-form-urlencoded" } } },
+  ])("refuses a consent form $name", async ({ init }) => {
+    const response = await new Browser().fetch(`${ORIGIN}/authorize`, init);
+    expect(response.status).toBe(400);
+    expect(response.headers.get("Content-Type")).toContain("text/html");
+  });
+
+  it("refuses a consent form posted from another browser", async () => {
+    const client = await registerMcpClient();
+    const html = await (await authorize(new Browser(), client)).text();
+    const handle = /name="handle" value="([^"]+)"/.exec(html)?.[1] ?? "";
+    const forged = await new Browser().fetch(`${ORIGIN}/authorize`, {
+      method: "POST",
+      body: new URLSearchParams({ handle, decision: "allow" }),
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    });
+    expect(forged.status).toBe(400);
+  });
+
+  it("refuses an MCP client asking for native clients' resource", async () => {
+    const client = await registerMcpClient();
+    const back = location(await authorize(new Browser(), { ...client, resource: `${ORIGIN}/v1` }));
+    expect(back.searchParams.get("error")).toBe("invalid_target");
+  });
+});
+
+describe("checking tokens", () => {
+  it("reads KV for a token once a minute, not on every request", async () => {
+    const tokens = await signInCli(provider);
+    const environment = oauthEnv();
+    const reads = vi.spyOn(environment.OAUTH_KV, "get");
+    const chunk = (): Promise<Response> =>
+      send(
+        new Request(`${ORIGIN}/v1/volumes/dev/chunks/${"0".repeat(64)}`, { headers: { Authorization: `Bearer ${tokens.access_token}` } }),
+        environment,
+      );
+    await chunk();
+    const first = reads.mock.calls.length;
+    expect(first).toBeGreaterThan(0);
+    await chunk();
+    await chunk();
+    expect(reads.mock.calls.length).toBe(first);
+  });
+});
+
+describe("revoking Grants", () => {
+  // KV outlives each test, so each signs in someone of its own, on the Volume for everyone.
+  const as = (email: string) => ({ email });
+
+  it("lists a Principal's Grants, with their Devices, and without their keys", async () => {
+    await signInCli(provider, DEVICE_A, as("carol@example.com"));
+    await signInCli(provider, DEVICE_B, as("carol@example.com"));
+    const response = await admin("grants?principal=Carol@Example.com");
+    const { grants } = await response.json<{ grants: Record<string, unknown>[] }>();
+    expect(grants.map((g) => g.device).sort()).toEqual([DEVICE_A, DEVICE_B]);
+    expect(grants.every((g) => g.principal === "carol@example.com" && !("key" in g))).toBe(true);
+  });
+
+  it("revokes a Device's Grants, closing its Sessions and refusing its tokens, and leaves the others", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    const a = await signInCli(provider, DEVICE_C, as("dave@example.com"));
+    const b = await signInCli(provider, DEVICE_D, as("dave@example.com"));
+    const ws = socket(await openSession(a.access_token, "open"));
+    expect((await helloOver(ws, DEVICE_C)).result.case).toBe("hello");
+    const closed = new Promise<number>((resolve) => {
+      ws.addEventListener("close", (event) => {
+        resolve(event.code);
+      });
+    });
+
+    const response = await admin(`grants?device=${DEVICE_C}`, "DELETE");
+    expect(await response.json()).toEqual({ revoked: 1, sessionsClosed: 1 });
+    expect(await closed).toBe(1008);
+
+    // Past the minute a checked token is trusted for.
+    vi.setSystemTime(Date.now() + 61_000);
+    expect((await openSession(a.access_token, "open")).status).toBe(401);
+    expect((await openSession(b.access_token, "open")).status).toBe(101);
+    const left = await (await admin(`grants?device=${DEVICE_D}`)).json<{ grants: unknown[] }>();
+    expect(left.grants).toHaveLength(1);
+  });
+
+  it("revokes one Grant, or all of a Principal's", async () => {
+    await signInCli(provider, DEVICE_A, as("erin@example.com"));
+    await signInCli(provider, DEVICE_B, as("erin@example.com"));
+    const { grants } = await (await admin("grants?principal=erin@example.com")).json<{ grants: { id: string }[] }>();
+    const one = await admin(`grants?principal=erin@example.com&grant=${grants[0]?.id ?? ""}`, "DELETE");
+    expect(await one.json()).toMatchObject({ revoked: 1 });
+    const rest = await admin("grants?principal=erin@example.com", "DELETE");
+    expect(await rest.json()).toMatchObject({ revoked: 1 });
+    expect((await (await admin("grants?principal=erin@example.com")).json<{ grants: unknown[] }>()).grants).toEqual([]);
+  });
+
+  it.each([
+    { name: "neither a principal nor a device", query: "" },
+    { name: "both", query: `?principal=a@example.com&device=${DEVICE_A}` },
+    { name: "a malformed device", query: "?device=nope" },
+    { name: "a grant with a device", query: `?device=${DEVICE_A}&grant=x` },
+  ])("refuses $name", async ({ query }) => {
+    expect((await admin(`grants${query}`)).status).toBe(400);
+  });
+
+  it("refuses a Session to a token checked before its Grant was revoked", async () => {
+    const a = await signInCli(provider, DEVICE_C, as("kim@example.com"));
+    // Checked, and so trusted for a minute for chunks.
+    expect((await openSession(a.access_token, "open")).status).toBe(101);
+    await admin("grants?principal=kim@example.com", "DELETE");
+    expect((await openSession(a.access_token, "open")).status).toBe(401);
+  });
+
+  it("refuses a Session to a revoked token even while KV still shows it", async () => {
+    const environment = oauthEnv();
+    const a = await signInCli(provider, DEVICE_C, as("quinn@example.com"), environment);
+    // Remember every record read before the revocation, and keep answering with them after.
+    const seen = new Map<string, unknown>();
+    const kv = environment.OAUTH_KV;
+    const realGet = kv.get.bind(kv);
+    const stale = async (key: string, options?: unknown): Promise<unknown> => {
+      // KV.get's overloads can't be forwarded with one signature.
+      const value: unknown = await Reflect.apply(realGet, kv, [key, options]);
+      if (value !== null) {
+        seen.set(key, value);
+        return value;
+      }
+      return seen.get(key) ?? null;
+    };
+    vi.spyOn(kv, "get").mockImplementation(stale as typeof kv.get);
+    expect((await sendWith(environment, a.access_token)).status).toBe(101);
+
+    const revoked = await send(
+      new Request(`${ORIGIN}/v1/admin/grants?principal=quinn@example.com`, { method: "DELETE", headers: { Authorization: `Bearer ${TEST_ADMIN_TOKEN}` } }),
+      environment,
+    );
+    expect(await revoked.json()).toMatchObject({ revoked: 1 });
+    // The Volume refuses it, as the Worker's check still passes on what KV shows.
+    const refused = await sendWith(environment, a.access_token);
+    expect(refused.status).toBe(401);
+    expect(await refused.text()).toBe("The sign-in was revoked");
+  });
+
+  it("closes the Sessions of a Grant a sign-in at the same time replaced under another key", async () => {
+    const environment = oauthEnv();
+    const first = await signInCli(provider, DEVICE_D, as("rosa@example.com"), environment);
+    const ws = socket(await sendWith(environment, first.access_token));
+    expect((await helloOver(ws, DEVICE_D)).result.case).toBe("hello");
+    const closed = closeCode(ws);
+    // The second sign-in's first look at the Principal's Grants misses the first's, as a sign-in at the same time would.
+    const kv = environment.OAUTH_KV;
+    const realList = kv.list.bind(kv);
+    let missed = false;
+    vi.spyOn(kv, "list").mockImplementation((options?: KVNamespaceListOptions) => {
+      if (!missed && options?.prefix?.startsWith("grant:") === true) {
+        missed = true;
+        return Promise.resolve({ keys: [], list_complete: true, cacheStatus: null });
+      }
+      return realList(options);
+    });
+    await signInCli(provider, DEVICE_D, as("rosa@example.com"), environment);
+    expect(missed).toBe(true);
+    expect(await closed).toBe(1008);
+  });
+
+  it("keeps a Grant replaced under another key until every Volume has closed its Sessions", async () => {
+    const environment = oauthEnv();
+    const device = "8".repeat(32);
+    const first = await signInCli(provider, device, as("sam@example.com"), environment);
+    const ws = socket(await sendWith(environment, first.access_token));
+    expect((await helloOver(ws, device)).result.case).toBe("hello");
+    const closed = closeCode(ws);
+    const kv = environment.OAUTH_KV;
+    const realList = kv.list.bind(kv);
+    let listSpy = vi.spyOn(kv, "list");
+    const missOnce = (): void => {
+      let missed = false;
+      listSpy = vi.spyOn(kv, "list");
+      listSpy.mockImplementation((options?: KVNamespaceListOptions) => {
+        if (!missed && options?.prefix?.startsWith("grant:") === true) {
+          missed = true;
+          return Promise.resolve({ keys: [], list_complete: true, cacheStatus: null });
+        }
+        return realList(options);
+      });
+    };
+    // The first Volume call fails, as if a Volume couldn't be reached.
+    const volumes = environment.VOLUMES;
+    const realGet = volumes.get.bind(volumes);
+    let fail = true;
+    vi.spyOn(volumes, "get").mockImplementation((id: DurableObjectId, options?: DurableObjectNamespaceGetDurableObjectOptions) => {
+      const stub = realGet(id, options);
+      if (!fail) {
+        return stub;
+      }
+      fail = false;
+      return new Proxy(stub, {
+        get: (target, name, receiver): unknown =>
+          name === "closeSessions" ? () => Promise.reject(new Error("the Volume couldn't be reached")) : Reflect.get(target, name, receiver),
+      });
+    });
+
+    missOnce();
+    await expect(signInCli(provider, device, as("sam@example.com"), environment)).rejects.toThrow();
+    // Nothing was revoked: the first Grant, whose Session is open, is still there beside the failed sign-in's.
+    const { grants } = await (await admin(`grants?device=${device}`)).json<{ grants: unknown[] }>();
+    expect(grants).toHaveLength(2);
+    listSpy.mockRestore();
+
+    missOnce();
+    await signInCli(provider, device, as("sam@example.com"), environment);
+    expect(await closed).toBe(1008);
+  });
+
+  it("closes the Sessions of a Grant a later sign-in on the Device replaced", async () => {
+    const first = await signInCli(provider, DEVICE_D, as("liam@example.com"));
+    const ws = socket(await openSession(first.access_token, "open"));
+    expect((await helloOver(ws, DEVICE_D)).result.case).toBe("hello");
+    const closed = closeCode(ws);
+    await signInCli(provider, DEVICE_D, as("liam@example.com"));
+    const response = await admin(`grants?principal=liam@example.com`, "DELETE");
+    expect(await response.json()).toEqual({ revoked: 1, sessionsClosed: 1 });
+    expect(await closed).toBe(1008);
+  });
+
+  it("finds everyone who signed in on a Device at once", async () => {
+    const device = "f".repeat(32);
+    await Promise.all([signInCli(provider, device, as("mia@example.com")), signInCli(provider, device, as("noah@example.com"))]);
+    const { grants } = await (await admin(`grants?device=${device}`)).json<{ grants: { principal: string }[] }>();
+    expect(grants.map((g) => g.principal).sort()).toEqual(["mia@example.com", "noah@example.com"]);
+  });
+
+  it("keeps one Grant of two sign-ins at once on the same Device", async () => {
+    const device = "9".repeat(32);
+    const results = await Promise.allSettled([signInCli(provider, device, as("olga@example.com")), signInCli(provider, device, as("olga@example.com"))]);
+    expect(results.some((r) => r.status === "fulfilled")).toBe(true);
+    const { grants } = await (await admin("grants?principal=olga@example.com")).json<{ grants: unknown[] }>();
+    expect(grants).toHaveLength(1);
+  });
+
+  it("refuses methods other than GET and DELETE", async () => {
+    expect((await admin("grants?principal=a@example.com", "POST")).status).toBe(405);
+  });
+
+  it("refuses clients' tokens", async () => {
+    const response = await send(
+      new Request(`${ORIGIN}/v1/admin/grants?principal=a@example.com`, { headers: { Authorization: `Bearer ${TEST_TOKEN}` } }),
+      oauthEnv(),
+    );
+    expect(response.status).toBe(401);
+  });
+});
+
+describe("asking the identity provider again at each refresh", () => {
+  // KV outlives each test, so each signs in someone of its own, on the Volume for everyone.
+  const DEVICE_E = "e".repeat(32);
+
+  it("asks the provider at each refresh, using the refresh token it rotated", async () => {
+    const tokens = await signInCli(provider, DEVICE_E, { email: "frank@example.com" });
+    const { clientId } = await cliClient();
+    const before = provider.refreshRequests();
+    const first = await refresh(clientId, tokens.refresh_token);
+    expect(first.status).toBe(200);
+    const second = await refresh(clientId, (await first.json<Tokens>()).refresh_token);
+    expect(second.status).toBe(200);
+    expect(provider.refreshRequests()).toBe(before + 2);
+  });
+
+  it("keeps the Grant when the provider refuses, and ends its Sessions when their token expires", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    const tokens = await signInCli(provider, DEVICE_E, { email: "grace@example.com" });
+    const { clientId } = await cliClient();
+    const ws = socket(await openSession(tokens.access_token, "open"));
+    expect((await helloOver(ws, DEVICE_E)).result.case).toBe("hello");
+    const closed = closeCode(ws);
+
+    provider.disable("grace@example.com");
+    const refused = await refresh(clientId, tokens.refresh_token);
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toMatchObject({ error: "access_denied" });
+    // A refusal may be a race with another refresh, so the Grant stays.
+    const left = await (await admin("grants?principal=grace@example.com")).json<{ grants: unknown[] }>();
+    expect(left.grants).toHaveLength(1);
+
+    // With no renewed token, the Session ends at its token's expiry.
+    vi.setSystemTime(Date.now() + 3601_000);
+    expect(await callAfterExpiry(ws, closed)).toBe(4401);
+  });
+
+  it("retries after a refusal with the provider's token another refresh rotated", async () => {
+    const tokens = await signInCli(provider, DEVICE_E, { email: "judy@example.com" });
+    const { clientId } = await cliClient();
+    // Two refreshes with the same token, as two mounts on one Device may make.
+    const [a, b] = await Promise.all([refresh(clientId, tokens.refresh_token), refresh(clientId, tokens.refresh_token)]);
+    expect([a.status, b.status]).toContain(200);
+    // Whichever lost still holds a refresh token the Grant accepts.
+    const loser = a.status === 200 ? b : a;
+    if (loser.status !== 200) {
+      expect((await refresh(clientId, tokens.refresh_token)).status).toBe(200);
+    }
+    expect((await (await admin("grants?principal=judy@example.com")).json<{ grants: unknown[] }>()).grants).toHaveLength(1);
+  });
+
+  it("keeps the Grant while the provider can't answer, and refreshes once it can", async () => {
+    const tokens = await signInCli(provider, DEVICE_E, { email: "heidi@example.com" });
+    const { clientId } = await cliClient();
+    provider.setDown(true);
+    const failed = await refresh(clientId, tokens.refresh_token);
+    expect(failed.status).toBe(503);
+    expect(failed.headers.get("Retry-After")).toBe("30");
+    provider.setDown(false);
+    expect((await refresh(clientId, tokens.refresh_token)).status).toBe(200);
+  });
+
+  it("refreshes without asking a provider that gave no refresh token", async () => {
+    const tokens = await signInCli(provider, DEVICE_E, { email: "ivan@example.com", noRefreshToken: true });
+    const { clientId } = await cliClient();
+    const before = provider.refreshRequests();
+    expect((await refresh(clientId, tokens.refresh_token)).status).toBe(200);
+    expect(provider.refreshRequests()).toBe(before);
+  });
+
+  it("asks the provider for offline access", async () => {
+    const upstream = location(await authorize(new Browser(), await cliClient()));
+    expect(upstream.searchParams.get("scope")).toBe("openid email offline_access");
+  });
+});

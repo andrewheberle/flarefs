@@ -295,6 +295,17 @@ export const MIGRATIONS: readonly Migration[] = [
     ) WITHOUT ROWID`);
     sql.exec("ALTER TABLE tunnels ADD COLUMN ino INTEGER");
   },
+
+  // 16: Revoked Grants (ADR 0034, object.ts). A row is the key of a Grant
+  // an operator revoked, kept until every token it issued has expired, so
+  // a Session can't open with one KV still shows, as KV is only eventually
+  // consistent. Written only when Grants are revoked.
+  (sql: SqlStorage): void => {
+    sql.exec(`CREATE TABLE revoked_grants (
+      grant_key TEXT    PRIMARY KEY,
+      until_ms  INTEGER NOT NULL
+    ) WITHOUT ROWID`);
+  },
 ];
 
 /**

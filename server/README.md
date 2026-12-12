@@ -77,7 +77,7 @@ FlareFS uses one of the account's 100 secrets, or two during a rotation.
 
 Browsers use a file manager on a hostname of its own, signed in through Cloudflare Access (ADRs 0025 and 0026). It's read-only for now: a start page of the user's **Volumes**, folders that update as other **Sessions** change them, and downloads. Native clients keep the bearer token on the existing hostname, which stays outside Access.
 
-On the web hostname, the Worker checks the Access JWT on every request: its signature against the team's published keys, its audience, issuer and expiry. It reads it from the `Cf-Access-Jwt-Assertion` header, or else the `CF_Authorization` cookie, which carries the same token, so a request that reaches the Worker without the header, such as a WebSocket upgrade, still works. The JWT's email names the user. Each **Volume** is on the web only for the emails in its `web` list, or for everyone Access lets in if the list holds `"*"`; a **Volume** without a list isn't on the web at all. A WebSocket upgrade, or any request other than `GET` or `HEAD`, must come with the web hostname as its `Origin`. The web hostname serves:
+On the web hostname, the Worker checks the Access JWT on every request: its signature against the team's published keys, its audience, issuer and expiry. It reads it from the `Cf-Access-Jwt-Assertion` header, or else the `CF_Authorization` cookie, which carries the same token, so a request that reaches the Worker without the header, such as a WebSocket upgrade, still works. The JWT's email names the user. Each **Volume** is on the web only for the emails in its `users` list, or for everyone Access lets in if the list holds `"*"`; a **Volume** without a list isn't on the web at all. The same list applies to everyone who signs in (see "Signing in" below). A WebSocket upgrade, or any request other than `GET` or `HEAD`, must come with the web hostname as its `Origin`. The web hostname serves:
 
 - `GET /api/volumes`: the signed-in email and the **Volumes** it may use;
 - `/v1/volumes/<volume ID>/session`: a **Session**, as for native clients, with the email as its principal;
@@ -88,10 +88,43 @@ To turn it on for a deploy:
 
 1. Choose a hostname in a zone on the same account, such as `flarefs-web.example.com`, and add it to `routes` in `wrangler.production.jsonc` as a second custom domain, as the example shows.
 2. In the Zero Trust dashboard, add a self-hosted Access application covering the whole hostname, with a policy for who may sign in and any identity provider, such as Entra ID or a one-time PIN. Copy its Application Audience (AUD) tag. The team domain is `https://<team>.cloudflareaccess.com`, under the Zero Trust settings.
-3. Set `FLAREFS_WEB` in `wrangler.production.jsonc` to `{ "hostname": "<hostname>", "teamDomain": "https://<team>.cloudflareaccess.com", "audience": "<AUD tag>" }`, and give each **Volume** to put on the web a `web` list of emails, or `["*"]`. Add the `assets` block from the example too.
+3. Set `FLAREFS_WEB` in `wrangler.production.jsonc` to `{ "hostname": "<hostname>", "teamDomain": "https://<team>.cloudflareaccess.com", "audience": "<AUD tag>" }`, and give each **Volume** to put on the web a `users` list of emails, or `["*"]`. Add the `assets` block from the example too.
 4. Build the app (`npm ci && npm run build` in `../web`) and deploy as in step 4 above.
 
 The Access application must cover the web hostname before the deploy that sets `FLAREFS_WEB`: until then, the Worker refuses every request there, as none carries a JWT.
+
+## Signing in
+
+Users sign in through the Worker's own OAuth server, which takes who they are from one identity provider the deployment names (ADR 0034). Native clients (#335) and MCP clients (ADR 0035) use its tokens; until #338, native clients may still send the shared token instead. Signing in is off until `FLAREFS_OIDC` is set.
+
+- **The provider.** Any OpenID Connect provider will do, such as Entra ID, Google, Okta, or Cloudflare Access acting as one. The Worker signs users in with the authorization code flow, PKCE and a nonce, and checks the ID token's signature, issuer, audience and expiry. The Principal is its `email`, in lower case. A token saying `email_verified: false` is refused; one without the claim is accepted, as Access's are. **The provider's email field must be one its admins control, not its users**: whoever can set an email there can sign in as that person. So Entra ID must be a single-tenant app, and its `common`, `organizations` and `consumers` issuers are refused.
+- **Who may use a Volume.** Each **Volume**'s `users` list names the emails that may use it, or `"*"` for everyone who signs in, and applies to every client that signs in and to browsers. A **Volume** without one is used by no one who signs in; the shared token reaches every **Volume** until #338. `web` is the list's earlier name, read the same way, with a warning, until #338.
+- **Tokens.** Access tokens last an hour, and refresh tokens 30 days, renewed while in use. The tokens, **Grants** and clients are kept in Workers KV, tokens only as hashes. The Worker trusts a token it has checked for up to a minute, so a revoked token can still fetch chunks that long, though it can't open a **Session**, which is always checked afresh. A **Session** ends when the token that opened it expires, and the client reconnects with a renewed one. **Each refresh asks the identity provider again**, with a refresh token the Worker asked it for at sign-in (`offline_access`, or Google's `access_type=offline`) and keeps encrypted in the **Grant**. Once the provider refuses it, as it does for a user who's been disabled or removed, the refresh fails, so their **Sessions** end within the hour. The **Grant** stays, as a refusal can also come from two refreshes racing, until it expires unused or is revoked here. While the provider can't answer, refreshes fail and are tried again. A provider that gives no refresh token isn't asked again, and its users keep access until their **Grants** expire unused, 30 days after their last refresh: with one, offboarding someone includes revoking their **Grants** here (below). Either way, take them off the **Volumes**' `users` lists.
+- **Clients.** `flarefs login` reads `GET /v1/login` for the issuer, its client ID and the resource, then signs in with its **Device** ID, and its **Grant** works only on that **Device**. MCP clients register themselves, by dynamic client registration or a client ID metadata document, and see a consent page before signing in. Their tokens are only for `/mcp`, and can't open a **Session**.
+
+The OAuth server serves `/authorize`, `/oauth/callback`, `/oauth/token`, `/oauth/register`, `/.well-known/oauth-authorization-server` and `/.well-known/oauth-protected-resource/v1` (and `/mcp`) on the API hostname.
+
+To turn it on for a deploy:
+
+1. Create the KV namespace: `npx wrangler kv namespace create flarefs-oauth`, and set its ID in `kv_namespaces` in `wrangler.production.jsonc`, as the example shows.
+2. Register the Worker as a web application at the provider, with the redirect URI `https://<hostname>/oauth/callback`, and the `openid` and `email` scopes. Note its issuer, client ID and client secret. For example:
+   - **Entra ID:** an app registration for "Accounts in this organizational directory only", with a Web redirect URI and a client secret. The issuer is `https://login.microsoftonline.com/<tenant ID>/v2.0`. Add the optional `email` claim to the ID token, and make sure every user's email is set by your admins.
+   - **Google:** an OAuth client of type "Web application". The issuer is `https://accounts.google.com`.
+   - **Cloudflare Access:** a SaaS application using OIDC, with the redirect URI above. Its issuer is shown there. Each person who signs in takes an Access seat.
+3. Set the client secret: `npx wrangler secret put FLAREFS_OIDC_CLIENT_SECRET --config wrangler.production.jsonc`.
+4. Set `FLAREFS_OIDC` in `wrangler.production.jsonc` to `{ "origin": "https://<hostname>", "provider": { "issuer": "<issuer>", "clientId": "<client ID>" } }`, give each **Volume** a `users` list, and deploy as in step 4 above.
+
+The operator lists and revokes **Grants** with the admin token. Revoking one also closes the **Sessions** it opened, on every **Volume**, and each **Volume** refuses new **Sessions** with it from then on, even while KV, which is only eventually consistent, still shows its tokens:
+
+```sh
+# A Principal's Grants, or those made on a Device
+curl -H "Authorization: Bearer $(cat <admin token file>)" "https://<hostname>/v1/admin/grants?principal=alice@example.com"
+curl -H "Authorization: Bearer $(cat <admin token file>)" "https://<hostname>/v1/admin/grants?device=<device ID>"
+# Revoke one Grant, all of a Principal's, or all made on a Device
+curl -X DELETE -H "Authorization: Bearer $(cat <admin token file>)" "https://<hostname>/v1/admin/grants?principal=alice@example.com&grant=<grant ID>"
+curl -X DELETE -H "Authorization: Bearer $(cat <admin token file>)" "https://<hostname>/v1/admin/grants?principal=alice@example.com"
+curl -X DELETE -H "Authorization: Bearer $(cat <admin token file>)" "https://<hostname>/v1/admin/grants?device=<device ID>"
+```
 
 ## Scripts
 

@@ -8,6 +8,11 @@
   // Moves only when asked, after reading the compatibility flag changes
   // between the old and new dates (AGENTS.md).
   "compatibility_date": "2026-11-29",
+  // The OAuth server's outbound fetches, of MCP clients' metadata documents,
+  // go over the public internet rather than to this zone (ADR 0034).
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  // The brand's SVGs, inlined in the sign-in pages (src/pages.ts).
+  "rules": [{ "type": "Text", "globs": ["**/*.svg"], "fallthrough": true }],
   "durable_objects": {
     "bindings": [{ "name": "VOLUMES", "class_name": "VolumeObject" }]
   },
@@ -16,6 +21,10 @@
   // §3.2.6). Locally and in tests this is an emulated bucket; a deploy names
   // its own bucket in its untracked config.
   "r2_buckets": [{ "binding": "CHUNKS", "bucket_name": "flarefs-chunks-dev" }],
+  // The OAuth server's clients, Grants and tokens, the tokens only as hashes
+  // (ADR 0034). Locally and in tests this is an emulated namespace; a deploy
+  // names its own in its untracked config.
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "flarefs-oauth-dev" }],
   // The master key that wraps each Volume's key (ADR 0023): 32 random bytes
   // in base64, in the Secrets Store. Locally and in tests the store is
   // emulated, and the secret is created as the server's README describes.

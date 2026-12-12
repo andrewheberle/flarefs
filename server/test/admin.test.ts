@@ -1,7 +1,8 @@
 import { env } from "cloudflare:workers";
 import { adminSecretsStore, createExecutionContext, evictDurableObject, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { serveAdmin, type MasterKeyReport } from "../src/admin";
+import { serveAdmin, type AdminVolume, type MasterKeyReport } from "../src/admin";
+import type { GrantStore, GrantView } from "../src/oauth";
 import { chunkCipher } from "../src/volume/cipher";
 import { recordChunk, sealedChunkKey } from "../src/volume/chunks";
 import { readMasterKey, volumeKey } from "../src/volume/keys";
@@ -87,8 +88,8 @@ describe("the master key report (#189)", () => {
       new Request(REPORT_URL, { method: "POST", headers: { Authorization: `Bearer ${TEST_ADMIN_TOKEN}` } }),
       TEST_ADMIN_TOKEN,
       [
-        { id: "empty", keyStatus: () => Promise.resolve({ state: "none" }) },
-        { id: "gone", keyStatus: () => Promise.reject(new Error("object reset")) },
+        { id: "empty", keyStatus: () => Promise.resolve({ state: "none" }), closeSessions: () => Promise.resolve(0) },
+        { id: "gone", keyStatus: () => Promise.reject(new Error("object reset")), closeSessions: () => Promise.resolve(0) },
       ],
     );
     expect(await response.json()).toEqual({
@@ -154,5 +155,71 @@ describe("the master key report (#189)", () => {
     } finally {
       await setPrevious(TEST_PREVIOUS_MASTER_KEY);
     }
+  });
+});
+
+describe("revoking Grants", () => {
+  const grant: GrantView = { id: "g1", principal: "pat@example.com", client: "cli", device: null, resource: null, created: 0, expires: null, key: "k1" };
+
+  it("leaves the Grants in place when closing their Sessions fails, so a retry finds them", async () => {
+    const revoked: string[] = [];
+    const store: GrantStore = {
+      byPrincipal: () => Promise.resolve(revoked.includes(grant.id) ? [] : [grant]),
+      byDevice: () => Promise.resolve([]),
+      revoke: (g) => {
+        revoked.push(g.id);
+        return Promise.resolve();
+      },
+    };
+    let calls = 0;
+    const volume: AdminVolume = {
+      id: "dev",
+      keyStatus: () => Promise.reject(new Error("unused")),
+      closeSessions: () => (++calls === 1 ? Promise.reject(new Error("the Volume couldn't be reached")) : Promise.resolve(1)),
+    };
+    const request = (): Request =>
+      new Request("https://flarefs.test/v1/admin/grants?principal=pat@example.com", { method: "DELETE", headers: { Authorization: `Bearer ${TEST_ADMIN_TOKEN}` } });
+
+    await expect(serveAdmin(request(), TEST_ADMIN_TOKEN, [volume], store)).rejects.toThrow("couldn't be reached");
+    expect(revoked).toEqual([]);
+    const retried = await serveAdmin(request(), TEST_ADMIN_TOKEN, [volume], store);
+    expect(await retried.json()).toEqual({ revoked: 1, sessionsClosed: 1 });
+    expect(revoked).toEqual(["g1"]);
+  });
+
+  it("refuses Sessions with every chosen Grant before revoking any, so a revocation that fails partway leaves none reachable", async () => {
+    const second: GrantView = { ...grant, id: "g2", key: "k2" };
+    const revoked: string[] = [];
+    let failOnce = true;
+    const store: GrantStore = {
+      byPrincipal: () => Promise.resolve([grant, second].filter((g) => !revoked.includes(g.id))),
+      byDevice: () => Promise.resolve([]),
+      revoke: (g) => {
+        if (g.id === "g2" && failOnce) {
+          failOnce = false;
+          return Promise.reject(new Error("KV failed"));
+        }
+        revoked.push(g.id);
+        return Promise.resolve();
+      },
+    };
+    const refused: string[][] = [];
+    const volume: AdminVolume = {
+      id: "dev",
+      keyStatus: () => Promise.reject(new Error("unused")),
+      closeSessions: (keys) => {
+        refused.push([...keys]);
+        return Promise.resolve(0);
+      },
+    };
+    const request = (): Request =>
+      new Request("https://flarefs.test/v1/admin/grants?principal=pat@example.com", { method: "DELETE", headers: { Authorization: `Bearer ${TEST_ADMIN_TOKEN}` } });
+
+    await expect(serveAdmin(request(), TEST_ADMIN_TOKEN, [volume], store)).rejects.toThrow("KV failed");
+    // Both keys were refused before the first revocation.
+    expect(refused).toEqual([["k1", "k2"]]);
+    expect(revoked).toEqual(["g1"]);
+    expect(await (await serveAdmin(request(), TEST_ADMIN_TOKEN, [volume], store)).json()).toEqual({ revoked: 1, sessionsClosed: 0 });
+    expect(revoked).toEqual(["g1", "g2"]);
   });
 });
