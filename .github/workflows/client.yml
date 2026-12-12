@@ -160,6 +160,16 @@ jobs:
           version: ${{ env.GORELEASER_VERSION }}
           workdir: client
           args: release --snapshot --clean --skip=sign
+      # The MSI gives each exe its own version, so the exe's version resource
+      # must match it (ADR 0033): the snapshot's version, without its suffix.
+      - name: Windows exes carry the snapshot's version
+        working-directory: client
+        run: |
+          version="$(jq -r .version dist/metadata.json)"
+          version="${version%%[-+]*}"
+          for exe in dist/flarefs_windows_*/flarefs.exe; do
+            packaging/windows/check-exe-version.sh "$exe" "$version"
+          done
 
   generated:
     name: generated code

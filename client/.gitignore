@@ -1,3 +1,6 @@
 
 # GoReleaser output
 /dist/
+
+# Version resources, made by GoReleaser's before hook (.goreleaser.yaml)
+/cmd/flarefs/rsrc_windows_*.syso
