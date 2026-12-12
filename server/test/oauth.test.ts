@@ -485,14 +485,13 @@ describe("revoking Grants", () => {
     const kv = environment.OAUTH_KV;
     const realList = kv.list.bind(kv);
     let missed = false;
-    // KV.list's overloads can't be implemented with one signature.
-    vi.spyOn(kv, "list").mockImplementation(((options?: KVNamespaceListOptions) => {
+    vi.spyOn(kv, "list").mockImplementation((options?: KVNamespaceListOptions) => {
       if (!missed && options?.prefix?.startsWith("grant:") === true) {
         missed = true;
         return Promise.resolve({ keys: [], list_complete: true, cacheStatus: null });
       }
       return realList(options);
-    }) as typeof kv.list);
+    });
     await signInCli(provider, DEVICE_D, as("rosa@example.com"), environment);
     expect(missed).toBe(true);
     expect(await closed).toBe(1008);
@@ -507,22 +506,23 @@ describe("revoking Grants", () => {
     const closed = closeCode(ws);
     const kv = environment.OAUTH_KV;
     const realList = kv.list.bind(kv);
+    let listSpy = vi.spyOn(kv, "list");
     const missOnce = (): void => {
       let missed = false;
-      // KV.list's overloads can't be implemented with one signature.
-      vi.spyOn(kv, "list").mockImplementation(((options?: KVNamespaceListOptions) => {
+      listSpy = vi.spyOn(kv, "list");
+      listSpy.mockImplementation((options?: KVNamespaceListOptions) => {
         if (!missed && options?.prefix?.startsWith("grant:") === true) {
           missed = true;
           return Promise.resolve({ keys: [], list_complete: true, cacheStatus: null });
         }
         return realList(options);
-      }) as typeof kv.list);
+      });
     };
     // The first Volume call fails, as if a Volume couldn't be reached.
     const volumes = environment.VOLUMES;
     const realGet = volumes.get.bind(volumes);
     let fail = true;
-    vi.spyOn(volumes, "get").mockImplementation(((id: DurableObjectId, options?: DurableObjectNamespaceGetDurableObjectOptions) => {
+    vi.spyOn(volumes, "get").mockImplementation((id: DurableObjectId, options?: DurableObjectNamespaceGetDurableObjectOptions) => {
       const stub = realGet(id, options);
       if (!fail) {
         return stub;
@@ -532,14 +532,14 @@ describe("revoking Grants", () => {
         get: (target, name, receiver): unknown =>
           name === "closeSessions" ? () => Promise.reject(new Error("the Volume couldn't be reached")) : Reflect.get(target, name, receiver),
       });
-    }) as typeof volumes.get);
+    });
 
     missOnce();
     await expect(signInCli(provider, device, as("sam@example.com"), environment)).rejects.toThrow();
     // Nothing was revoked: the first Grant, whose Session is open, is still there beside the failed sign-in's.
     const { grants } = await (await admin(`grants?device=${device}`)).json<{ grants: unknown[] }>();
     expect(grants).toHaveLength(2);
-    vi.mocked(kv.list).mockRestore();
+    listSpy.mockRestore();
 
     missOnce();
     await signInCli(provider, device, as("sam@example.com"), environment);
