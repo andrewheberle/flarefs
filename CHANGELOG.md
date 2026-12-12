@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.4.0](https://github.com/andrewheberle/flarefs/compare/v0.3.0...v0.4.0) (2026-12-12)
+
+
+### Features
+
+* **client:** build and test an MSI in CI ([#331](https://github.com/andrewheberle/flarefs/issues/331)) ([003b606](https://github.com/andrewheberle/flarefs/commit/003b6064f39d01706261aab7b3ef35c0e1d38f1b))
+* **client:** flarefs login, a per-user config file, and the systemd unit on them ([#325](https://github.com/andrewheberle/flarefs/issues/325)) ([49c238e](https://github.com/andrewheberle/flarefs/commit/49c238efeff8a9f30d421dc159a50012b2193772))
+* **client:** give flarefs.exe a version resource ([#330](https://github.com/andrewheberle/flarefs/issues/330)) ([c7a7078](https://github.com/andrewheberle/flarefs/commit/c7a707864308eeafcabc709aafbc64483ba3f9d4))
+* **client:** run as a WinFsp Launcher child, with contrib/windows ([#328](https://github.com/andrewheberle/flarefs/issues/328)) ([c615fb5](https://github.com/andrewheberle/flarefs/commit/c615fb59aeb58a798f340da0fbecc89fe4f2058a))
+* list deleted files and restore them from their history ([#308](https://github.com/andrewheberle/flarefs/issues/308)) ([ea0a2a6](https://github.com/andrewheberle/flarefs/commit/ea0a2a62dc764a6f349b97e8fe54a84a46cae26c))
+* **server:** sign users in through the Worker's own OAuth server ([#342](https://github.com/andrewheberle/flarefs/issues/342)) ([38b8684](https://github.com/andrewheberle/flarefs/commit/38b8684b499c07f1fe33c34d5f5824216d633b20))
+* sign the Windows binaries and publish the MSI in releases ([#333](https://github.com/andrewheberle/flarefs/issues/333)) ([e1b777f](https://github.com/andrewheberle/flarefs/commit/e1b777f90ae5940babaa6c9f1e4552f9d41bc629))
+
+
+### Bug Fixes
+
+* **client:** open a Windows mount only to the user who mounted it ([#305](https://github.com/andrewheberle/flarefs/issues/305)) ([eb5f6a2](https://github.com/andrewheberle/flarefs/commit/eb5f6a2cd833f3fbb18efe6041dec7ab41a37bcf))
+* **client:** retry network failures when a mount starts ([#306](https://github.com/andrewheberle/flarefs/issues/306)) ([8afc747](https://github.com/andrewheberle/flarefs/commit/8afc7473be6c7fdff7ff54d85e95f7ba435d488c))
+* **deps:** update module golang.org/x/sys to v0.51.0 ([#291](https://github.com/andrewheberle/flarefs/issues/291)) ([d87650d](https://github.com/andrewheberle/flarefs/commit/d87650de1530c3f9ca677ef0a48075dc403785af))
+* **deps:** update module golang.org/x/term to v0.49.0 ([#327](https://github.com/andrewheberle/flarefs/issues/327)) ([aeb54ea](https://github.com/andrewheberle/flarefs/commit/aeb54ea37fcc50cb62e35fd5b01c36d07938b358))
+* **deps:** update module golang.org/x/text to v0.45.0 ([#292](https://github.com/andrewheberle/flarefs/issues/292)) ([ddc1ed2](https://github.com/andrewheberle/flarefs/commit/ddc1ed2a075451544dd0db0f9adb843f97e4af51))
+* fail at once when a chunk download fails its integrity check ([#307](https://github.com/andrewheberle/flarefs/issues/307)) ([9d92a42](https://github.com/andrewheberle/flarefs/commit/9d92a42b3b04777d9e77b82d6cdd5494a7b20fc6))
+
 ## [0.3.0](https://github.com/andrewheberle/flarefs/compare/v0.2.0...v0.3.0) (2026-12-09)
 
 
