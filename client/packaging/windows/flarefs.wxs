@@ -68,10 +68,17 @@
             <File Id="License" Name="LICENSE.txt" Source="$(var.License)" KeyPath="yes"/>
           </Component>
 
-          <!-- flarefs.exe on the machine's PATH, for flarefs login. -->
+          <!--
+            flarefs.exe on the machine's PATH, for flarefs login. wixl 0.106
+            reverses Permanent: it gives "yes" the Environment table's "-"
+            prefix, which removes the entry when the component is removed,
+            so "yes" here is what WiX calls Permanent="no". test-msi.ps1
+            checks an uninstall removes the entry, so a wixl that fixes this
+            fails CI rather than leaving the entry behind.
+          -->
           <Component Id="C.Path" Guid="6e3bd8a9-7e4e-4583-99cc-978f1c330304">
             <Environment Id="PathEntry" Name="PATH" Value="[INSTALLDIR]" Action="set" Part="last"
-                         System="yes" Permanent="no"/>
+                         System="yes" Permanent="yes"/>
             <RegistryValue Root="HKLM" Key="SOFTWARE\Andrew Heberle\FlareFS" Name="Path"
                            Type="integer" Value="1" KeyPath="yes"/>
           </Component>
