@@ -80,14 +80,14 @@ func TestLogin(t *testing.T) {
 	}{
 		{
 			name:        "stores the token and makes the server the default",
-			args:        []string{"login", server},
+			args:        []string{"login", "--token", server},
 			input:       envToken + "\n",
 			wantStored:  memStore{server: envToken},
 			wantDefault: server,
 		},
 		{
 			name:        "replaces a stored token",
-			args:        []string{"login", server},
+			args:        []string{"login", "--token", server},
 			input:       envToken,
 			stored:      memStore{server: "old-token-0123456789abcdef0123456789", "https://other.example.com": "other-token-0123456789abcdef012345678"},
 			wantStored:  memStore{server: envToken, "https://other.example.com": "other-token-0123456789abcdef012345678"},
@@ -95,21 +95,21 @@ func TestLogin(t *testing.T) {
 		},
 		{
 			name:        "keys the server by its lower-case host",
-			args:        []string{"login", "https://FlareFS.Example.com/"},
+			args:        []string{"login", "--token", "https://FlareFS.Example.com/"},
 			input:       envToken,
 			wantStored:  memStore{server: envToken},
 			wantDefault: "https://FlareFS.Example.com",
 		},
 		{
 			name:        "prompts on a terminal",
-			args:        []string{"login", server},
+			args:        []string{"login", "--token", server},
 			terminal:    true,
 			wantStored:  memStore{server: envToken},
 			wantDefault: server,
 		},
 		{
 			name:        "--no-default leaves the default",
-			args:        []string{"login", server, "--no-default"},
+			args:        []string{"login", "--token", server, "--no-default"},
 			input:       envToken,
 			config:      `{"server": "https://other.example.com"}`,
 			wantStored:  memStore{server: envToken},
@@ -117,49 +117,49 @@ func TestLogin(t *testing.T) {
 		},
 		{
 			name:       "a token the server refuses",
-			args:       []string{"login", server},
+			args:       []string{"login", "--token", server},
 			input:      fileToken,
 			wantErr:    "refused",
 			wantStored: memStore{},
 		},
 		{
 			name:       "no token",
-			args:       []string{"login", server},
+			args:       []string{"login", "--token", server},
 			input:      "\n",
 			wantErr:    "no token given",
 			wantStored: memStore{},
 		},
 		{
 			name:       "a short token",
-			args:       []string{"login", server},
+			args:       []string{"login", "--token", server},
 			input:      "short",
 			wantErr:    "shorter than 32",
 			wantStored: memStore{},
 		},
 		{
 			name:       "a token with a space",
-			args:       []string{"login", server},
+			args:       []string{"login", "--token", server},
 			input:      "half-a-token-0123456789 other-half-0123456789",
 			wantErr:    "spaces or control characters",
 			wantStored: memStore{},
 		},
 		{
 			name:       "a token too long to store",
-			args:       []string{"login", server},
+			args:       []string{"login", "--token", server},
 			input:      strings.Repeat("t", maxTokenLength+1),
 			wantErr:    "longer than 2560",
 			wantStored: memStore{},
 		},
 		{
 			name:       "a server URL that isn't one",
-			args:       []string{"login", "flarefs.example.com"},
+			args:       []string{"login", "--token", "flarefs.example.com"},
 			input:      envToken,
 			wantErr:    "must start with https://",
 			wantStored: memStore{},
 		},
 		{
 			name:        "a config file it can't read",
-			args:        []string{"login", server},
+			args:        []string{"login", "--token", server},
 			input:       envToken,
 			config:      `{"servers": "x"}`,
 			wantErr:     `unknown key "servers"`,
@@ -235,7 +235,7 @@ func TestLoginCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	time.AfterFunc(50*time.Millisecond, cancel)
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, []string{"login", "https://flarefs.example.com"}, env) }()
+	go func() { done <- run(ctx, []string{"login", "--token", "https://flarefs.example.com"}, env) }()
 	select {
 	case err := <-done:
 		if !errors.Is(err, context.Canceled) {

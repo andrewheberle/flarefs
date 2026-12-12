@@ -1,0 +1,362 @@
+package oauth
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/andrewheberle/flarefs/client/internal/oauth/oauthtest"
+)
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func serverURL(t *testing.T, f *oauthtest.Server) *url.URL {
+	t.Helper()
+	u, err := url.Parse(f.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+func TestDiscover(t *testing.T) {
+	f := oauthtest.NewServer(t)
+	got, err := Discover(t.Context(), nil, serverURL(t, f))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Server{
+		Issuer: f.URL, ClientID: "cli", Resource: f.URL + "/v1",
+		AuthorizationEndpoint: f.URL + "/authorize", TokenEndpoint: f.URL + "/token", RevocationEndpoint: f.URL + "/token",
+	}
+	if got != want {
+		t.Errorf("Discover = %+v, want %+v", got, want)
+	}
+}
+
+func TestDiscoverRefuses(t *testing.T) {
+	tests := []struct {
+		name  string
+		login map[string]string
+		meta  func(base string) map[string]any
+		want  string
+	}{
+		{
+			name: "another issuer's metadata",
+			meta: func(base string) map[string]any {
+				return map[string]any{"issuer": "https://other.example", "authorization_endpoint": base + "/a", "token_endpoint": base + "/t",
+					"revocation_endpoint": base + "/t", "code_challenge_methods_supported": []string{"S256"}}
+			},
+			want: "names the issuer",
+		},
+		{
+			name: "no S256",
+			meta: func(base string) map[string]any {
+				return map[string]any{"issuer": base, "authorization_endpoint": base + "/a", "token_endpoint": base + "/t",
+					"revocation_endpoint": base + "/t", "code_challenge_methods_supported": []string{"plain"}}
+			},
+			want: "S256",
+		},
+		{
+			name: "a token endpoint over http elsewhere",
+			meta: func(base string) map[string]any {
+				return map[string]any{"issuer": base, "authorization_endpoint": base + "/a", "token_endpoint": "http://flarefs.example.com/t",
+					"revocation_endpoint": base + "/t", "code_challenge_methods_supported": []string{"S256"}}
+			},
+			want: "token endpoint",
+		},
+		{
+			name:  "no client ID",
+			login: map[string]string{"resource": "x"},
+			want:  "no client ID",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var srv *httptest.Server
+			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/login":
+					login := tt.login
+					if login == nil {
+						login = map[string]string{"issuer": srv.URL, "client_id": "cli", "resource": srv.URL + "/v1"}
+					}
+					writeJSON(w, http.StatusOK, login)
+				default:
+					writeJSON(w, http.StatusOK, tt.meta(srv.URL))
+				}
+			}))
+			defer srv.Close()
+			u, _ := url.Parse(srv.URL)
+			if _, err := Discover(t.Context(), nil, u); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("Discover = %v, want an error saying %q", err, tt.want)
+			}
+		})
+	}
+}
+
+// landing is where a browser on another machine ends.
+func landing(t *testing.T, address string) string {
+	t.Helper()
+	landed, err := oauthtest.Landing(t.Context(), address)
+	if err != nil {
+		t.Error(err)
+	}
+	return landed
+}
+
+// printedAddress is the address a sign-in printed for the user to open.
+func printedAddress(out string) string {
+	for _, line := range strings.Split(out, "\n") {
+		if s := strings.TrimSpace(line); strings.HasPrefix(s, "http") {
+			return s
+		}
+	}
+	return ""
+}
+
+func TestSignInLoopback(t *testing.T) {
+	f := oauthtest.NewServer(t)
+	srv, err := Discover(t.Context(), nil, serverURL(t, f))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	page := make(chan string, 1)
+	s := SignIn{Server: srv, DeviceID: strings.Repeat("a", 32), Out: &out,
+		OpenBrowser: func(ctx context.Context, address string) error {
+			// As a browser does, in the background, showing the page.
+			go func() {
+				var b bytes.Buffer
+				resp, err := http.Get(address)
+				if err == nil {
+					_, _ = b.ReadFrom(resp.Body)
+					_ = resp.Body.Close()
+				}
+				page <- b.String()
+			}()
+			return nil
+		},
+	}
+	c, err := s.Run(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.AccessToken != f.Access()[0] || c.ClientID != "cli" || c.TokenEndpoint != srv.TokenEndpoint || c.Resource != srv.Resource {
+		t.Errorf("credential = %+v", c)
+	}
+	if d := time.Until(c.Expiry); d < 59*time.Minute || d > time.Hour {
+		t.Errorf("expires in %v, want an hour", d)
+	}
+	if f.Device(c.RefreshToken) != strings.Repeat("a", 32) {
+		t.Errorf("the Grant isn't tied to the Device")
+	}
+	if p := <-page; !strings.Contains(p, "signed in</h1>") || !strings.Contains(p, "<svg") {
+		t.Errorf("the loopback page = %q, want the branded success page", p)
+	}
+}
+
+func TestSignInPaste(t *testing.T) {
+	f := oauthtest.NewServer(t)
+	srv, err := Discover(t.Context(), nil, serverURL(t, f))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name string
+		// paste turns the address the browser ended on into what's pasted.
+		paste   func(landed string) string
+		browser func(context.Context, string) error
+		wantErr string
+	}{
+		{name: "no browser", paste: func(landed string) string { return landed + "\n" }},
+		{
+			name:    "the browser can't be opened",
+			paste:   func(landed string) string { return "  " + landed + "  \n" },
+			browser: func(context.Context, string) error { return errors.New("no display") },
+		},
+		{
+			name: "another sign-in's address",
+			paste: func(landed string) string {
+				u, _ := url.Parse(landed)
+				q := u.Query()
+				q.Set("state", "someone-elses")
+				u.RawQuery = q.Encode()
+				return u.String()
+			},
+			wantErr: "another sign-in",
+		},
+		{name: "not an address", paste: func(string) string { return "yes" }, wantErr: "isn't the address"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var out bytes.Buffer
+			s := SignIn{Server: srv, DeviceID: strings.Repeat("b", 32), Out: &out, OpenBrowser: tt.browser,
+				Paste: func(context.Context) (string, error) {
+					return tt.paste(landing(t, printedAddress(out.String()))), nil
+				},
+			}
+			c, err := s.Run(t.Context())
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("Run = %v, want an error saying %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.AccessToken == "" || c.RefreshToken == "" {
+				t.Errorf("credential = %+v", c)
+			}
+			if !strings.Contains(out.String(), "paste") {
+				t.Errorf("the instructions don't ask for the address: %q", out.String())
+			}
+		})
+	}
+}
+
+func TestSignInIgnoresAnotherState(t *testing.T) {
+	f := oauthtest.NewServer(t)
+	srv, err := Discover(t.Context(), nil, serverURL(t, f))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	s := SignIn{Server: srv, DeviceID: strings.Repeat("c", 32), Out: &out,
+		OpenBrowser: func(ctx context.Context, address string) error {
+			go func() {
+				landed := landing(t, address)
+				u, _ := url.Parse(landed)
+				// A request with another state is turned away, and the
+				// sign-in waits for its own.
+				forged := *u
+				q := forged.Query()
+				q.Set("state", "forged")
+				q.Set("code", "forged")
+				forged.RawQuery = q.Encode()
+				resp, err := http.Get(forged.String())
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				_ = resp.Body.Close()
+				if resp.StatusCode != http.StatusBadRequest {
+					t.Errorf("a forged callback = %s, want 400", resp.Status)
+				}
+				resp, err = http.Get(landed)
+				if err == nil {
+					_ = resp.Body.Close()
+				}
+			}()
+			return nil
+		},
+	}
+	if _, err := s.Run(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSignInRefused(t *testing.T) {
+	f := oauthtest.NewServer(t)
+	f.FailAuthorize("access_denied")
+	srv, err := Discover(t.Context(), nil, serverURL(t, f))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	_, err = SignIn{Server: srv, DeviceID: strings.Repeat("d", 32), Out: &out, OpenBrowser: oauthtest.Browser}.Run(t.Context())
+	var oe *Error
+	if !errors.As(err, &oe) || oe.Code != "access_denied" {
+		t.Errorf("Run = %v, want access_denied", err)
+	}
+}
+
+func TestSignInCancelled(t *testing.T) {
+	f := oauthtest.NewServer(t)
+	srv, err := Discover(t.Context(), nil, serverURL(t, f))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	var out bytes.Buffer
+	_, err = SignIn{Server: srv, Out: &out, OpenBrowser: func(context.Context, string) error { cancel(); return nil }}.Run(ctx)
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("Run = %v, want it cancelled", err)
+	}
+}
+
+func TestCredentialEncoding(t *testing.T) {
+	c := Credential{ClientID: "cli", TokenEndpoint: "https://flarefs.example.com/oauth/token", Resource: "https://flarefs.example.com/v1",
+		AccessToken: "u:g:a", RefreshToken: "u:g:r", Expiry: time.Date(2026, 12, 12, 1, 2, 3, 0, time.UTC)}
+	got, err := Decode(c.Encode())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != c {
+		t.Errorf("Decode(Encode(c)) = %+v, want %+v", got, c)
+	}
+	tests := []struct {
+		name, stored string
+		notOAuth     bool
+	}{
+		{name: "a shared token", stored: strings.Repeat("x", 64), notOAuth: true},
+		{name: "not JSON", stored: "{nope"},
+		{name: "another type", stored: `{"type":"other"}`},
+		{name: "no tokens", stored: `{"type":"oauth","client_id":"cli","resource":"r","token_endpoint":"https://x/t","expiry":"2026-12-12T00:00:00Z"}`},
+		{name: "a token endpoint over http", stored: strings.Replace(c.Encode(), "https://", "http://", 1)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Decode(tt.stored)
+			if err == nil || errors.Is(err, ErrNotOAuth) != tt.notOAuth {
+				t.Errorf("Decode = %v, want an error (not OAuth: %v)", err, tt.notOAuth)
+			}
+		})
+	}
+}
+
+func TestRevoke(t *testing.T) {
+	f := oauthtest.NewServer(t)
+	f.Grant("refresh-x", "device")
+	c := Credential{ClientID: oauthtest.ClientID, RefreshToken: "refresh-x"}
+	if err := Revoke(t.Context(), nil, f.URL+"/token", c); err != nil {
+		t.Fatal(err)
+	}
+	if r := f.Revoked(); len(r) != 1 || r[0] != "refresh-x" || f.Device("refresh-x") != "" {
+		t.Errorf("revoked %v", r)
+	}
+}
+
+// TestBrandMatches checks the built-in copies of the brand's files against
+// docs/brand/.
+func TestBrandMatches(t *testing.T) {
+	for embedded, original := range map[string]string{
+		"brand/favicon.svg":            "../../../docs/brand/web/favicon.svg",
+		"brand/flarefs-horizontal.svg": "../../../docs/brand/lockups/flarefs-horizontal.svg",
+	} {
+		a, err := os.ReadFile(embedded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(original)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(a, b) {
+			t.Errorf("%s differs from %s: copy it again", embedded, original)
+		}
+	}
+}

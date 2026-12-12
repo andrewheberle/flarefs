@@ -58,6 +58,7 @@ func fakeEnv(envValue, fileValue string, stderr *bytes.Buffer) environment {
 		userConfigDir: func() (string, error) { return filepath.Join(os.TempDir(), "flarefs-no-such-config"), nil },
 		credentials:   func(string) credentialStore { return memStore{} },
 		checkToken:    func(context.Context, *url.URL, string) error { return errors.New("no server") },
+		openBrowser:   func(context.Context, string) error { return errors.New("no browser") },
 		isTerminal:    func() bool { return false },
 		hostname:      func() (string, error) { return "test-host", nil },
 		newDialer:     func(mountConfig) session.Dialer { return &helloDialer{} },

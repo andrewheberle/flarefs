@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -167,5 +168,73 @@ func TestWebSocketDialerUnreachable(t *testing.T) {
 	_, err := WebSocketDialer{Server: server, Volume: "home", Token: "t"}.Dial(context.Background())
 	if err == nil || errors.Is(err, ErrRejected) {
 		t.Fatalf("err = %v, want a retryable error", err)
+	}
+}
+
+// fakeTokens hands out token, and renewed once it's refused, or fails to
+// renew with err.
+type fakeTokens struct {
+	token, renewed string
+	err            error
+	refreshes      atomic.Int32
+}
+
+func (f *fakeTokens) Token(context.Context) (string, error) { return f.token, nil }
+
+func (f *fakeTokens) Refresh(_ context.Context, refused string) (string, error) {
+	f.refreshes.Add(1)
+	if refused != f.token {
+		return "", errors.New("refreshed a token it didn't hand out")
+	}
+	if f.err != nil {
+		return "", f.err
+	}
+	return f.renewed, nil
+}
+
+// TestWebSocketDialerRenewsARefusedToken checks that a token refused with a
+// 401 is renewed once, and the upgrade tried again with the new one.
+func TestWebSocketDialerRenewsARefusedToken(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer new" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		_ = c.CloseNow()
+	}))
+	defer srv.Close()
+	server, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name     string
+		tokens   *fakeTokens
+		rejected bool
+	}{
+		{name: "renewed", tokens: &fakeTokens{token: "old", renewed: "new"}},
+		{name: "renewed, and refused again", tokens: &fakeTokens{token: "old", renewed: "newer"}, rejected: true},
+		{name: "renewal refused", tokens: &fakeTokens{token: "old", err: fmt.Errorf("%w: sign in again", ErrRejected)}, rejected: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tr, err := WebSocketDialer{Server: server, Volume: "home", Tokens: tt.tokens}.Dial(t.Context())
+			if tt.rejected {
+				if !errors.Is(err, ErrRejected) {
+					t.Errorf("Dial = %v, want ErrRejected", err)
+				}
+			} else if err != nil {
+				t.Fatalf("Dial: %v", err)
+			} else {
+				_ = tr.Close()
+			}
+			if n := tt.tokens.refreshes.Load(); n != 1 {
+				t.Errorf("%d refreshes, want 1", n)
+			}
+		})
 	}
 }

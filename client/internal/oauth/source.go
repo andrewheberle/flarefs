@@ -1,0 +1,176 @@
+package oauth
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"sync"
+	"time"
+)
+
+// RefreshMargin is how long before its access token expires a [Source]
+// renews it, so a request doesn't carry a token that expires on the way.
+const RefreshMargin = 5 * time.Minute
+
+// ErrRefused marks a sign-in the OAuth server won't renew, as after a
+// revocation, or once the identity provider refuses the user: only signing
+// in again helps.
+var ErrRefused = errors.New("the server refused to renew the sign-in")
+
+// Store keeps one stored credential, as [Credential.Encode] gives it.
+type Store interface {
+	Get() (string, error)
+	Set(value string) error
+}
+
+// SourceOptions are a [Source]'s optional settings.
+type SourceOptions struct {
+	// Client makes the requests to the OAuth server; nil means one of its
+	// own.
+	Client *http.Client
+	// MaxLength is the longest credential Store holds, in bytes; zero means
+	// no limit.
+	MaxLength int
+	// OnRefused, if set, is called once, with an error wrapping
+	// [ErrRefused], when the OAuth server refuses to renew the sign-in.
+	OnRefused func(error)
+	// Logger logs renewals; nil means they aren't.
+	Logger *slog.Logger
+}
+
+// Source hands out a sign-in's access token, renewing it before it expires
+// and after the server refuses it, and storing each renewed credential
+// before its access token is used, as the refresh token it replaces is
+// spent. Its methods are safe for concurrent use.
+type Source struct {
+	store Store
+	opts  SourceOptions
+	now   func() time.Time
+
+	mu   sync.Mutex
+	cred Credential
+	// unsaved is set while cred holds tokens Store doesn't have yet.
+	unsaved bool
+	// refused is set once the OAuth server has refused to renew.
+	refused error
+}
+
+// NewSource returns a Source for c, which store holds.
+func NewSource(c Credential, store Store, opts SourceOptions) *Source {
+	if opts.Logger == nil {
+		opts.Logger = slog.New(slog.DiscardHandler)
+	}
+	return &Source{store: store, opts: opts, now: time.Now, cred: c}
+}
+
+// Token returns an access token, renewing it first if it expires within
+// [RefreshMargin]. If renewing fails for a reason that may pass, such as
+// the network, the old token is returned while it lasts.
+func (s *Source) Token(ctx context.Context) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.refused != nil {
+		return "", s.refused
+	}
+	if s.unsaved {
+		if err := s.save(); err != nil {
+			return "", err
+		}
+	}
+	if s.now().Add(RefreshMargin).Before(s.cred.Expiry) {
+		return s.cred.AccessToken, nil
+	}
+	return s.renew(ctx, "")
+}
+
+// Refresh returns an access token other than refused, which the server
+// turned away: one already renewed since, or else a new one.
+func (s *Source) Refresh(ctx context.Context, refused string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.refused != nil {
+		return "", s.refused
+	}
+	if s.unsaved {
+		if err := s.save(); err != nil {
+			return "", err
+		}
+	}
+	if s.cred.AccessToken != refused {
+		return s.cred.AccessToken, nil
+	}
+	return s.renew(ctx, refused)
+}
+
+// renew renews the credential, and returns its access token. It first takes
+// up any credential another process stored since, such as another mount
+// of the same server, which renewed it already. A refused renewal is tried
+// once more, as two renewals of one Grant can race (ADR 0034).
+func (s *Source) renew(ctx context.Context, refused string) (string, error) {
+	if s.adopt() && s.cred.AccessToken != refused && s.now().Add(RefreshMargin).Before(s.cred.Expiry) {
+		return s.cred.AccessToken, nil
+	}
+	var err error
+	for try := 1; ; try++ {
+		var next Credential
+		next, err = Refresh(ctx, s.opts.Client, s.cred)
+		if err == nil {
+			s.cred, s.unsaved = next, true
+			if err := s.save(); err != nil {
+				return "", err
+			}
+			s.opts.Logger.Debug("renewed the sign-in", slog.Time("expires", s.cred.Expiry))
+			return s.cred.AccessToken, nil
+		}
+		var oe *Error
+		if !errors.As(err, &oe) || oe.Code == "temporarily_unavailable" {
+			break
+		}
+		// Another process may have spent this refresh token, and stored the
+		// one that replaced it.
+		if s.adopt() || (oe.Code == "access_denied" && try == 1) {
+			continue
+		}
+		s.refused = fmt.Errorf("%w: %w", ErrRefused, err)
+		if s.opts.OnRefused != nil {
+			s.opts.OnRefused(s.refused)
+		}
+		return "", s.refused
+	}
+	if ctx.Err() == nil && s.cred.AccessToken != refused && s.now().Before(s.cred.Expiry) {
+		s.opts.Logger.Warn("can't renew the sign-in yet: using the token until it expires",
+			slog.Time("expires", s.cred.Expiry), slog.Any("err", err))
+		return s.cred.AccessToken, nil
+	}
+	return "", err
+}
+
+// adopt takes up the stored credential if another process has renewed it,
+// and reports whether it did.
+func (s *Source) adopt() bool {
+	raw, err := s.store.Get()
+	if err != nil {
+		return false
+	}
+	c, err := Decode(raw)
+	if err != nil || c.RefreshToken == s.cred.RefreshToken || c.ClientID != s.cred.ClientID {
+		return false
+	}
+	s.cred, s.unsaved = c, false
+	return true
+}
+
+// save stores the credential.
+func (s *Source) save() error {
+	v := s.cred.Encode()
+	if s.opts.MaxLength > 0 && len(v) > s.opts.MaxLength {
+		return fmt.Errorf("the renewed sign-in is %d bytes, more than the %d that can be stored", len(v), s.opts.MaxLength)
+	}
+	if err := s.store.Set(v); err != nil {
+		return fmt.Errorf("storing the renewed sign-in: %w", err)
+	}
+	s.unsaved = false
+	return nil
+}

@@ -730,6 +730,89 @@ func TestHTTPFetcher(t *testing.T) {
 	}
 }
 
+// fakeTokens hands out token, and renewed once it's refused, or fails to
+// renew with err.
+type fakeTokens struct {
+	token, renewed string
+	err            error
+	refreshes      atomic.Int32
+}
+
+func (f *fakeTokens) Token(context.Context) (string, error) { return f.token, nil }
+
+func (f *fakeTokens) Refresh(_ context.Context, refused string) (string, error) {
+	f.refreshes.Add(1)
+	if refused != f.token {
+		return "", errors.New("refreshed a token it didn't hand out")
+	}
+	if f.err != nil {
+		return "", f.err
+	}
+	return f.renewed, nil
+}
+
+// TestHTTPFetcherRenewsARefusedToken checks that a token refused with a 401
+// is renewed once, and the request sent again with the new one.
+func TestHTTPFetcherRenewsARefusedToken(t *testing.T) {
+	chunk := []byte("chunk content")
+	hash := sha256.Sum256(chunk)
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		_, _ = io.Copy(io.Discard, r.Body)
+		if r.Header.Get("Authorization") != "Bearer new" {
+			http.Error(w, "no", http.StatusUnauthorized)
+			return
+		}
+		if r.Method == http.MethodPut {
+			w.WriteHeader(http.StatusCreated)
+			return
+		}
+		_, _ = w.Write(chunk)
+	}))
+	t.Cleanup(srv.Close)
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name   string
+		tokens *fakeTokens
+		upload bool
+		// wantErr is what the error says, or "" for none.
+		wantErr      string
+		wantRequests int32
+	}{
+		{name: "a download", tokens: &fakeTokens{token: "old", renewed: "new"}, wantRequests: 2},
+		{name: "an upload", tokens: &fakeTokens{token: "old", renewed: "new"}, upload: true, wantRequests: 2},
+		{name: "renewed, and refused again", tokens: &fakeTokens{token: "old", renewed: "newer"}, wantErr: "401", wantRequests: 2},
+		{name: "renewal refused", tokens: &fakeTokens{token: "old", err: errors.New("sign in again")}, wantErr: "sign in again", wantRequests: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			requests.Store(0)
+			f := HTTPFetcher{Server: u, Volume: "vol", Tokens: tt.tokens, RetryFor: time.Second, backoff: 10 * time.Millisecond}
+			if tt.upload {
+				err = f.Upload(t.Context(), hash, chunk)
+			} else {
+				_, err = f.Fetch(t.Context(), hash)
+			}
+			if tt.wantErr == "" && err != nil {
+				t.Errorf("err = %v", err)
+			}
+			if tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)) {
+				t.Errorf("err = %v, want it to say %q", err, tt.wantErr)
+			}
+			if n := tt.tokens.refreshes.Load(); n != 1 {
+				t.Errorf("%d refreshes, want 1", n)
+			}
+			if n := requests.Load(); n != tt.wantRequests {
+				t.Errorf("%d requests, want %d", n, tt.wantRequests)
+			}
+		})
+	}
+}
+
 // flakyServer fails the first fails requests, by resetting the connection
 // or with status, then serves chunk.
 func flakyServer(t *testing.T, fails int, status int, chunk []byte) (*url.URL, *atomic.Int32) {

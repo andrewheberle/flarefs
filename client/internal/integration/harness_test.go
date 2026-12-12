@@ -8,15 +8,22 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/andrewheberle/flarefs/client/internal/device"
+	"github.com/andrewheberle/flarefs/client/internal/oauth"
+	"github.com/andrewheberle/flarefs/client/internal/oauth/oauthtest"
 )
 
 // volume is the Volume wrangler.jsonc serves locally.
@@ -25,9 +32,17 @@ const volume = "dev"
 // env is shared by every test: the server, the proxy in front of it, and
 // the client binary.
 var env struct {
-	tmp   string
-	bin   string
+	tmp string
+	bin string
+	// token is the clients' shared token, which flarefs login --token
+	// stores.
 	token string
+	// provider is the identity provider the server signs users in through
+	// (ADR 0034).
+	provider *provider
+	// signIns are the sign-ins the mounts use, by Device ID.
+	mu      sync.Mutex
+	signIns map[string]*oauth.Source
 	// server is wrangler dev's address, and proxy is in front of it, adding
 	// latency and injecting faults.
 	server string
@@ -76,6 +91,9 @@ func tearDown() {
 	if env.wrangler != 0 {
 		killTree(env.wrangler)
 	}
+	if env.provider != nil {
+		env.provider.close()
+	}
 }
 
 // setUp builds the client, starts wrangler dev, and puts the proxy in
@@ -118,10 +136,20 @@ func setUp(tmp string) error {
 	if out, err := seed.CombinedOutput(); err != nil {
 		return fmt.Errorf("creating the master key: %w\n%s", err, out)
 	}
+	// The OAuth server, signing users in through the stand-in provider, for
+	// a Volume that lets testUser in.
+	if env.provider, err = startProvider(); err != nil {
+		return err
+	}
+	oidc := fmt.Sprintf(`{"origin":"http://127.0.0.1:%d","provider":{"issuer":%q,"clientId":%q}}`, port, env.provider.issuer, providerClientID)
+	volumes := fmt.Sprintf(`[{"id":%q,"label":"FlareFS dev","users":[%q]}]`, volume, testUser)
 	w := wranglerCommand(server, "dev",
 		"--ip", "127.0.0.1", "--port", fmt.Sprint(port),
 		"--persist-to", state,
-		"--var", "FLAREFS_TOKEN:"+env.token)
+		"--var", "FLAREFS_TOKEN:"+env.token,
+		"--var", "FLAREFS_VOLUMES:"+volumes,
+		"--var", "FLAREFS_OIDC:"+oidc,
+		"--var", "FLAREFS_OIDC_CLIENT_SECRET:"+providerSecret)
 	w.Dir = server
 	w.Stdout, w.Stderr = log, log
 	// Its own process group, so tearDown stops workerd too.
@@ -137,6 +165,65 @@ func setUp(tmp string) error {
 	}
 	env.proxy, err = newProxy(env.server, proxyDelay)
 	return err
+}
+
+// signedIn returns an access token for the Device whose ID is kept in
+// cache, signing in for it the first time, as flarefs login does, through
+// the stand-in provider. A sign-in works only on its Device (ADR 0034), so
+// each cache has its own.
+func signedIn(t *testing.T, cache string) string {
+	t.Helper()
+	ctx := t.Context()
+	id, err := device.ID(ctx, cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.mu.Lock()
+	defer env.mu.Unlock()
+	src, ok := env.signIns[id]
+	if !ok {
+		server, err := url.Parse("http://" + env.server)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv, err := oauth.Discover(ctx, nil, server)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cred, err := oauth.SignIn{Server: srv, DeviceID: id, OpenBrowser: oauthtest.Browser, Out: io.Discard}.Run(ctx)
+		if err != nil {
+			t.Fatalf("signing in: %v", err)
+		}
+		src = oauth.NewSource(cred, &memStore{}, oauth.SourceOptions{})
+		if env.signIns == nil {
+			env.signIns = map[string]*oauth.Source{}
+		}
+		env.signIns[id] = src
+	}
+	token, err := src.Token(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return token
+}
+
+// memStore keeps a sign-in in memory.
+type memStore struct {
+	mu    sync.Mutex
+	value string
+}
+
+func (m *memStore) Get() (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.value, nil
+}
+
+func (m *memStore) Set(v string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.value = v
+	return nil
 }
 
 // proxyDelay is how long the proxy holds traffic each way: a 60 ms round
@@ -180,9 +267,10 @@ type mount struct {
 	log   string
 	cmd   *exec.Cmd
 	done  chan struct{}
-	// addr, extra and flags are what it was mounted with, for remount.
-	addr         string
-	extra, flags []string
+	// addr, extra, environ and flags are what it was mounted with, for
+	// remount.
+	addr                  string
+	extra, environ, flags []string
 }
 
 // startMount mounts the Volume through the proxy, with its cache in cache
@@ -197,7 +285,7 @@ func startMount(t *testing.T, cache string, flags ...string) *mount {
 func startMountAt(t *testing.T, addr, cache string, flags ...string) *mount {
 	t.Helper()
 	dir, point, extra := newMountpoint(t)
-	return mountOn(t, addr, cache, dir, point, extra, flags)
+	return mountOn(t, addr, cache, dir, point, extra, nil, flags)
 }
 
 // remount unmounts m, and mounts the Volume again on the same mountpoint,
@@ -205,12 +293,13 @@ func startMountAt(t *testing.T, addr, cache string, flags ...string) *mount {
 func (m *mount) remount() *mount {
 	m.t.Helper()
 	m.stop()
-	return mountOn(m.t, m.addr, "", m.dir, m.point, m.extra, m.flags)
+	return mountOn(m.t, m.addr, "", m.dir, m.point, m.extra, m.environ, m.flags)
 }
 
 // mountOn mounts the Volume on dir, which flarefs mount is given as point
-// with the flags extra that newMountpoint returned.
-func mountOn(t *testing.T, addr, cache, dir, point string, extra, flags []string) *mount {
+// with the flags extra that newMountpoint returned. With environ nil, it
+// mounts with a sign-in of the harness's for the cache's Device.
+func mountOn(t *testing.T, addr, cache, dir, point string, extra, environ, flags []string) *mount {
 	t.Helper()
 	if cache == "" {
 		var err error
@@ -220,7 +309,7 @@ func mountOn(t *testing.T, addr, cache, dir, point string, extra, flags []string
 		// Registered before m.stop, so it runs after it.
 		t.Cleanup(func() { _ = os.RemoveAll(cache) })
 	}
-	m := &mount{t: t, dir: dir, point: point, cache: cache, done: make(chan struct{}), addr: addr, extra: extra, flags: flags}
+	m := &mount{t: t, dir: dir, point: point, cache: cache, done: make(chan struct{}), addr: addr, extra: extra, environ: environ, flags: flags}
 	logFile, err := os.CreateTemp(t.TempDir(), "mount-*.log")
 	if err != nil {
 		t.Fatal(err)
@@ -230,9 +319,12 @@ func mountOn(t *testing.T, addr, cache, dir, point string, extra, flags []string
 	args = append(args, flags...)
 	args = append(args, "http://"+addr, volume, m.point)
 	m.cmd = exec.Command(env.bin, args...)
-	// A config folder of its own on Linux, so a developer's config file
-	// can't change the mount.
-	m.cmd.Env = append(os.Environ(), "FLAREFS_TOKEN="+env.token, "XDG_CONFIG_HOME="+t.TempDir())
+	m.cmd.Env = environ
+	if environ == nil {
+		// A config folder of its own on Linux, so a developer's config
+		// file can't change the mount.
+		m.cmd.Env = append(os.Environ(), "FLAREFS_TOKEN="+signedIn(t, cache), "XDG_CONFIG_HOME="+t.TempDir())
+	}
 	m.cmd.Stdout, m.cmd.Stderr = logFile, logFile
 	// Its own process group, so unmount can signal it alone.
 	newProcessGroup(m.cmd)
