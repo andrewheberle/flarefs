@@ -59,8 +59,8 @@ export function capture(sql: SqlStorage, ino: number, now: bigint): void {
 export function leave(sql: SqlStorage, ino: number, parent: number, name: string, now: bigint): void {
   sql.exec("DELETE FROM tunnels WHERE left_ns < CAST(? AS INTEGER)", (now - TUNNEL_NS).toString());
   sql.exec(
-    `INSERT OR REPLACE INTO tunnels (parent, name_key, lineage, left_ns)
-     SELECT ?, ?, COALESCE(lineage, ino), CAST(? AS INTEGER) FROM inodes WHERE ino = ?`,
+    `INSERT OR REPLACE INTO tunnels (parent, name_key, lineage, left_ns, ino)
+     SELECT ?, ?, COALESCE(lineage, ino), CAST(? AS INTEGER), ino FROM inodes WHERE ino = ?`,
     parent,
     nameKey(name),
     now.toString(),
@@ -267,8 +267,9 @@ export interface ExpiryLimits {
  * Expires the earlier Generations the schedule no longer keeps (see
  * {@link expired}) in the histories after lineage `after`, in lineage
  * order: each goes with its extent pages, whose chunks the next mark then
- * finds unreferenced. A file is deleted when no file has its lineage, and
- * counts from its delete as {@link depart} recorded it. Its record goes
+ * finds unreferenced. A file is deleted once no file with a name has its
+ * lineage, and counts from its delete as {@link depart} recorded it, even
+ * while a Handle keeps it open without a name. Its record goes
  * with the last of its history. A file deleted before deletes were
  * recorded counts from when its history's newest Generation was
  * superseded, as a delete captures the file's content then, which dates
@@ -314,12 +315,12 @@ export function expireBatch(
         .exec("SELECT 1 FROM inodes WHERE (ino = ? AND lineage IS NULL) OR lineage = ? LIMIT 1", lineage, lineage)
         .toArray().length > 0;
     const times = history.map((h) => BigInt(h.superseded));
-    const recorded = alive
-      ? undefined
-      : sql
-          .exec<{ deleted: string }>("SELECT CAST(deleted_ns AS TEXT) AS deleted FROM departed WHERE lineage = ?", lineage)
-          .toArray()[0];
-    const deleted = alive ? null : recorded === undefined ? (times[0] ?? null) : BigInt(recorded.deleted);
+    // A recorded delete counts even while a file it left open without a
+    // name still has the history; that file's current pages stay below.
+    const recorded = sql
+      .exec<{ deleted: string }>("SELECT CAST(deleted_ns AS TEXT) AS deleted FROM departed WHERE lineage = ?", lineage)
+      .toArray()[0];
+    const deleted = recorded !== undefined ? BigInt(recorded.deleted) : alive ? null : (times[0] ?? null);
     const gone = expired(times, now, deleted);
     if (recorded !== undefined && gone.every(Boolean)) {
       sql.exec("DELETE FROM departed WHERE lineage = ?", lineage);
@@ -360,8 +361,9 @@ export function departing(sql: SqlStorage, ino: number): Departure {
 /**
  * Records that the file that was at `departure` is deleted, at `now`, if
  * no file with a name has its history any more and it has some: history
- * already kept, or a file that a Handle keeps without a name, whose content
- * joins its history when the Handle goes (see {@link settle}). A rename that
+ * already kept, or a file with the history that a Handle keeps without a
+ * name, whose content joins the history when the Handle goes (see
+ * {@link settle}). A rename that
  * replaces a file records it after the move, as the file renamed onto the
  * name can inherit the history.
  */
@@ -385,9 +387,11 @@ export function depart(sql: SqlStorage, departure: Departure | null, now: bigint
   const kept =
     sql
       .exec(
-        "SELECT 1 FROM history WHERE lineage = ? UNION ALL SELECT 1 FROM inodes WHERE ino = ? LIMIT 1",
+        `SELECT 1 FROM history WHERE lineage = ?
+         UNION ALL SELECT 1 FROM inodes WHERE (ino = ? AND lineage IS NULL) OR lineage = ? LIMIT 1`,
         lineage,
-        ino,
+        lineage,
+        lineage,
       )
       .toArray().length > 0;
   if (!kept) {
@@ -410,7 +414,11 @@ export function depart(sql: SqlStorage, departure: Departure | null, now: bigint
  */
 export function settle(sql: SqlStorage, lineage: number): void {
   sql.exec(
-    "DELETE FROM departed WHERE lineage = ? AND NOT EXISTS (SELECT 1 FROM history WHERE lineage = ?)",
+    `DELETE FROM departed WHERE lineage = ?
+       AND NOT EXISTS (SELECT 1 FROM history WHERE lineage = ?)
+       AND NOT EXISTS (SELECT 1 FROM inodes WHERE (ino = ? AND lineage IS NULL) OR lineage = ?)`,
+    lineage,
+    lineage,
     lineage,
     lineage,
   );
@@ -437,6 +445,19 @@ export function deletedHistory(sql: SqlStorage, ino: number): DeletedHistory | n
     .exec<{ lineage: number; path_key: string }>("SELECT lineage, path_key FROM departed WHERE ino = ?", ino)
     .toArray()[0];
   return row === undefined ? null : { lineage: row.lineage, pathKey: row.path_key };
+}
+
+/**
+ * Returns the lineage of the file `ino` that left a name in the last few
+ * seconds, as the `tunnels` table still records, once no file has that ID,
+ * or `null` if none did. A deleted file whose record went as a file took
+ * its name, by tunneling, is found here, though it had no content of its own.
+ */
+export function tunneledFrom(sql: SqlStorage, ino: number): number | null {
+  if (sql.exec("SELECT 1 FROM inodes WHERE ino = ?", ino).toArray().length > 0) {
+    return null;
+  }
+  return sql.exec<{ lineage: number }>("SELECT lineage FROM tunnels WHERE ino = ? LIMIT 1", ino).toArray()[0]?.lineage ?? null;
 }
 
 /**
@@ -494,7 +515,8 @@ export interface DeletedPage {
  * would be to write.
  */
 export function listDeleted(sql: SqlStorage, page: DeletedPage): { files: DeletedFile[]; more: boolean } {
-  const conditions: string[] = [];
+  // A record without history yet, for a file a Handle keeps open, isn't listed.
+  const conditions = ["EXISTS (SELECT 1 FROM history h WHERE h.lineage = departed.lineage)"];
   const params: (string | number)[] = [];
   if (page.prefix.length > 0) {
     const key = pathKey(page.prefix);
@@ -510,7 +532,7 @@ export function listDeleted(sql: SqlStorage, page: DeletedPage): { files: Delete
   const rows = sql
     .exec<{ lineage: number; ino: number; path: string; deleted: string }>(
       `SELECT lineage, ino, path, CAST(deleted_ns AS TEXT) AS deleted FROM departed
-       ${conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : ""}
+       WHERE ${conditions.join(" AND ")}
        ORDER BY deleted_ns DESC, ino DESC LIMIT ?`,
       ...params,
       page.limit + 1,
@@ -519,7 +541,6 @@ export function listDeleted(sql: SqlStorage, page: DeletedPage): { files: Delete
   const files: DeletedFile[] = [];
   for (const row of rows.slice(0, page.limit)) {
     const newest = listGenerations(sql, row.lineage, 1)[0];
-    // Every record has history, which goes only with the record.
     if (newest !== undefined) {
       files.push({ id: row.ino, path: row.path.split("/"), deletedNs: BigInt(row.deleted), newest });
     }

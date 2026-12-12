@@ -233,9 +233,9 @@ describe("expiring Generation history", () => {
       }
       unlink(sql, { session: "a", folder: ROOT, name: "c.txt", isFolder: false }, old + 20n * NS_PER_SECOND);
       const id = file.entry.id;
-      // The delete captured the current Generation, 11: make it the oldest, so it expires.
-      sql.exec("UPDATE history SET superseded_ns = superseded_ns - 1000000000000 WHERE ino = ? AND generation = 11", id);
-      expect(expireAll(sql, NOW)).toBe(1);
+      // The delete, 400 days ago, was recorded, so all 11 Generations its
+      // history keeps expire, though the file is still open.
+      expect(expireAll(sql, NOW)).toBe(11);
       expect(kept(sql, id)).not.toContain(11);
       expect(readExtents(sql, id, 11)).toHaveLength(1);
     });

@@ -16,6 +16,7 @@ import {
   pathKey,
   pathOf,
   type DeletedFile,
+  tunneledFrom,
   type HistoricGeneration,
 } from "./history";
 import { nameProblem } from "./names";
@@ -126,7 +127,7 @@ export function deletedFiles(sql: SqlStorage, request: DeletedRequest): { files:
  * it was, with the path that deleted file had, or `null` for a file that
  * isn't deleted. A deleted file whose history a file has inherited since,
  * by taking its name within moments, as a restore to its path can, is
- * found in that history.
+ * found through the record of it leaving the name, or else in that history.
  *
  * @throws {@link Refusal} if there's no such file or deleted file, or it's
  * a folder.
@@ -136,7 +137,7 @@ function historyOf(sql: SqlStorage, id: number): { lineage: number; deletedPathK
   if (deleted !== null) {
     return { lineage: deleted.lineage, deletedPathKey: deleted.pathKey };
   }
-  const inherited = historyHolding(sql, id);
+  const inherited = tunneledFrom(sql, id) ?? historyHolding(sql, id);
   if (inherited !== null) {
     return { lineage: inherited, deletedPathKey: null };
   }

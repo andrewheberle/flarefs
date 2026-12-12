@@ -596,3 +596,93 @@ describe("listing and restoring deleted files over a Session", () => {
     a.close();
   });
 });
+
+describe("deletes of files open without a name", () => {
+  it("keeps the first record when a Delete pending file is POSIX-deleted and then closed", async () => {
+    const result = await inVolume((sql) => {
+      const file = openAt(sql, ["doc"], NOW);
+      save(sql, file, 1, NOW);
+      setDelete(sql, { session: "a", id: file.entry.id, handle: file.handle, deletePending: true }, NOW + seconds(1));
+      remove(sql, ROOT, "doc", NOW + seconds(2));
+      release(sql, "a", file.handle, NOW + seconds(30));
+      return { id: file.entry.id, departed: departed(sql) };
+    });
+    expect(result.departed).toEqual([{ lineage: result.id, ino: result.id, path: "doc", deleted: NOW + seconds(2) }]);
+  });
+
+  it("records a delete whose history only an earlier file, open without a name, still holds", async () => {
+    const result = await inVolume((sql) => {
+      const a = openAt(sql, ["doc"], NOW);
+      remove(sql, ROOT, "doc", NOW + seconds(1));
+      const b = write(sql, ["doc"], [], NOW + seconds(2));
+      save(sql, a, 1, NOW + seconds(3));
+      remove(sql, ROOT, "doc", NOW + seconds(4));
+      release(sql, "a", a.handle, NOW + seconds(5));
+      return { a: a.entry.id, b: b.id, departed: departed(sql) };
+    });
+    expect(result.departed).toEqual([{ lineage: result.a, ino: result.b, path: "doc", deleted: NOW + seconds(4) }]);
+  });
+
+  it("keeps a record while another file open without a name holds its history", async () => {
+    const result = await inVolume((sql) => {
+      const a = openAt(sql, ["doc"], NOW);
+      remove(sql, ROOT, "doc", NOW + seconds(1));
+      const b = openAt(sql, ["doc"], NOW + seconds(2));
+      save(sql, a, 1, NOW + seconds(3));
+      remove(sql, ROOT, "doc", NOW + seconds(4));
+      release(sql, "a", b.handle, NOW + seconds(5));
+      release(sql, "a", a.handle, NOW + seconds(6));
+      return { a: a.entry.id, b: b.entry.id, departed: departed(sql) };
+    });
+    expect(result.departed).toEqual([{ lineage: result.a, ino: result.b, path: "doc", deleted: NOW + seconds(4) }]);
+  });
+
+  it("lists no record without history, and lets none take a place in a page", async () => {
+    const listed = await inVolume((sql) => {
+      write(sql, ["kept"], [1], NOW);
+      remove(sql, ROOT, "kept", NOW + seconds(1));
+      for (const name of ["e1", "e2"]) {
+        openAt(sql, [name], NOW);
+        remove(sql, ROOT, name, NOW + seconds(2));
+      }
+      return deletedFiles(sql, { prefix: [], limit: 1, afterDeletedNs: 0n, afterId: 0 });
+    });
+    expect(listed.files.map((f) => f.path)).toEqual([["kept"]]);
+    expect(listed.more).toBe(false);
+  });
+
+  it("expires a deleted file's history 30 days after the delete while it's still open", async () => {
+    const result = await inVolume((sql) => {
+      const deleted = NOW - DELETED_KEPT_NS;
+      const file = openAt(sql, ["doc"], deleted - seconds(10));
+      save(sql, file, 1, deleted - seconds(10));
+      remove(sql, ROOT, "doc", deleted);
+      const count = expireAll(sql, NOW);
+      return { count, kept: sql.exec("SELECT 1 FROM history").toArray().length, departed: departed(sql) };
+    });
+    expect(result).toEqual({ count: 1, kept: 0, departed: [] });
+  });
+});
+
+describe("restoring by a last ID whose record tunneling removed", () => {
+  it("restores by the ID of a deleted file that never had content of its own", async () => {
+    const result = await inVolume((sql) => {
+      const a = write(sql, ["doc"], [1], NOW).id;
+      remove(sql, ROOT, "doc", NOW + seconds(1));
+      // Recreated empty within 15 seconds, it inherits the history, then is deleted itself.
+      const b = write(sql, ["doc"], [], NOW + seconds(2)).id;
+      remove(sql, ROOT, "doc", NOW + seconds(3));
+      const listed = deletedFiles(sql, { prefix: [], limit: 0, afterDeletedNs: 0n, afterId: 0 }).files.map((f) => f.id);
+      // Restored to its path within 15 seconds, the new file inherits the history at once.
+      const c = openAt(sql, ["doc"], NOW + seconds(4), { disposition: Disposition.CREATE });
+      const entry = restore(
+        sql,
+        { session: "a", id: c.entry.id, handle: c.handle, baseGeneration: 0, historyId: b, fromId: a, fromGeneration: 1 },
+        NOW + seconds(4),
+      );
+      return { b, listed, content: firstOf(sql, entry.id, entry.generation) };
+    });
+    expect(result.listed).toEqual([result.b]);
+    expect(result.content).toBe(1);
+  });
+});

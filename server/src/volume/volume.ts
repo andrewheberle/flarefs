@@ -666,9 +666,12 @@ function collect(sql: SqlStorage, ino: number, now: bigint): void {
     return;
   }
   const entry = findById(sql, ino);
-  if (entry?.deletePending === true) {
-    depart(sql, removeName(sql, entry, now), now);
-  } else if (entry !== null && entry.id !== ROOT && entry.parent === 0) {
+  if (entry === null) {
+    return;
+  }
+  // A file that lost its name, even one Delete pending too, had its delete
+  // recorded as it lost it.
+  if (entry.id !== ROOT && entry.parent === 0) {
     // A Commit since the file lost its name may have left a Generation its
     // history doesn't have yet. If it never had any, its delete goes
     // unrecorded after all.
@@ -676,6 +679,8 @@ function collect(sql: SqlStorage, ino: number, now: bigint): void {
     capture(sql, entry.id, now);
     removeInode(sql, entry.id);
     settle(sql, lineage);
+  } else if (entry.deletePending) {
+    depart(sql, removeName(sql, entry, now), now);
   }
 }
 

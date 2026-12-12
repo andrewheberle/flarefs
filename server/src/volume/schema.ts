@@ -274,7 +274,10 @@ export const MIGRATIONS: readonly Migration[] = [
     sql.exec("ALTER TABLE gc ADD COLUMN generations_expired INTEGER NOT NULL DEFAULT 0");
   },
 
-  // 15: Deleted files (ADR 0022, history.ts). A `departed` row is a file
+  // 15: Deleted files (ADR 0022, history.ts). A `tunnels` row now names
+  // the file that left, so a deleted file's last ID still leads to its
+  // history after a file takes the name and its `departed` row goes. A
+  // `departed` row is a file
   // that no file with a name has the history of any more: its lineage, its
   // last ID, the path it had from the root as names joined by "/", the same
   // path as name keys (ADR 0011) for listing by prefix, and when it was
@@ -289,6 +292,7 @@ export const MIGRATIONS: readonly Migration[] = [
       path_key   TEXT    NOT NULL,
       deleted_ns INTEGER NOT NULL
     ) WITHOUT ROWID`);
+    sql.exec("ALTER TABLE tunnels ADD COLUMN ino INTEGER");
   },
 ];
 
