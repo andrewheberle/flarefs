@@ -7,7 +7,7 @@ A mount has to start unattended: from systemd, from Windows' "Reconnect at sign-
   - on Linux, in a file of mode 600 under the user's config folder.
 - **What it holds:**
   - Today, it's the shared bearer token, pasted in. `--token-file` and `FLAREFS_TOKEN` keep working, as the stopgap they always were.
-  - In Phase 3, `login` becomes a sign-in through Cloudflare Access, ideally its managed OAuth. It stores the access token and a refresh token, so only the first sign-in is interactive and mounts refresh what they need.
+  - In Phase 3, `login` becomes a sign-in through Cloudflare Access, ideally its managed OAuth. It stores the access token and a refresh token, so only the first sign-in is interactive and mounts refresh what they need. ADR 0034 replaces Access here with the Worker's own OAuth server.
 - **A per-user config file** sits beside the credential: `%AppData%\flarefs\config.json` on Windows, and `~/.config/flarefs/config.json` on Linux.
   - It holds the default server, which `login` writes, and an optional section per **Volume** with its server and flags, such as `--cache-size` or `--metrics-addr`.
   - `flarefs mount` reads it whenever it runs. Arguments given on the command line override it, so a mount configured entirely by flags keeps working.
