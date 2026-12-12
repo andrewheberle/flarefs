@@ -41,6 +41,13 @@ builds:
       - amd64
       - arm64
     mod_timestamp: "{{ .CommitTimestamp }}"
+    # Signs each Windows exe as it's built, before it's archived or
+    # checksummed, so the zip and the MSI hold the same signed binary (ADR
+    # 0033). It signs only in release.yml, which sets FLAREFS_SIGN=1.
+    hooks:
+      post:
+        - cmd: packaging/windows/sign.sh {{ .Os }} {{ .Path }}
+          output: true
     ldflags:
       - -s -w
       - -X github.com/andrewheberle/flarefs/client/internal/buildinfo.version={{ .Version }}
