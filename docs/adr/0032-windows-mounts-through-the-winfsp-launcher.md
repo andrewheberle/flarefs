@@ -6,7 +6,7 @@ On Linux, a systemd user unit keeps a **Volume** mounted (`contrib/systemd/`). W
   - `Executable` is `flarefs.exe`, and `CommandLine` passes the remote name (`%1`, as `\flarefs\<volume-id>`) and the drive letter (`%2`).
   - `RunAs="."` runs the client as the user who mapped the drive, so the drive letter is theirs alone, and the client reads their credential and folders.
   - `Recovery=1` starts a client that crashed again.
-  - `Security` lets users start and stop their own mounts.
+  - `Security` is `D:P(A;;RP;;;WD)`, which lets any user start a mount. The Launcher gives the user who starts an instance stop and query rights on it alone, so users stop only their own mounts.
   - `Credentials` is 0: the credential comes from `flarefs login` (ADR 0031).
   - A PowerShell script in `contrib/windows/` adds and removes it, until the MSI (#202) does.
 - **The client as a Launcher child:**
@@ -35,4 +35,5 @@ On Linux, a systemd user unit keeps a **Volume** mounted (`contrib/systemd/`). W
 - **WinFsp is a requirement of the installer,** as it already is of the client, and registering the class needs an administrator.
 - **One mount of a Volume per machine.** The Launcher keys instances by class and instance machine-wide, so a second mount of the same **Volume** still needs `flarefs mount --unc-name` run by hand.
 - **A save running at shutdown has 5 s,** against the systemd unit's 30.
+- **Any user can take a Volume's instance name first.** `Security` can't tie an instance name to a user, so one account can start `\\flarefs\<volume-id>` before its owner does. That instance runs with the first account's own credential, and its security descriptor opens it only to that account, so the owner's mount is refused rather than their files exposed. On a machine with one person, that's accepted.
 - **Built under #252:** S6 (#253), the mount limited to its user (#254), the retry at start (#255), the log file (#256), the folders (#257), `flarefs login` and the config (#258, ADR 0031), then the client as a Launcher child with `contrib/windows/` (#259).
