@@ -167,10 +167,11 @@ func registerLauncher(t *testing.T) {
 	}
 }
 
-// keepConfigFile moves the user's config file aside, so the mount can't take
-// a server or flags from a section of it, and puts it back when the test
-// ends. flarefs login then writes a new one, with its server as the
-// default.
+// keepConfigFile renames the user's config file to a backup beside it, so
+// the mount can't take a server or flags from a section of it, and renames
+// it back when the test ends, failing the test if it can't. flarefs login
+// then writes a new one, with its server as the default. A backup left by
+// an earlier run fails the test rather than being overwritten.
 func keepConfigFile(t *testing.T) {
 	t.Helper()
 	dir, err := userdir.ConfigDir()
@@ -178,21 +179,30 @@ func keepConfigFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "flarefs", "config.json")
-	b, err := os.ReadFile(path)
-	existed := err == nil
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	backup := path + ".flarefs-test-backup"
+	if _, err := os.Lstat(backup); err == nil {
+		t.Fatalf("%s exists, left by an earlier run: move it back to %s, or remove it", backup, path)
+	} else if !errors.Is(err, fs.ErrNotExist) {
 		t.Fatal(err)
 	}
-	if existed {
-		if err := os.Remove(path); err != nil {
-			t.Fatal(err)
-		}
+	err = os.Rename(path, backup)
+	existed := err == nil
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("moving the config file aside: %v", err)
 	}
 	t.Cleanup(func() {
+		// The config file flarefs login wrote.
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("removing the test's config file %s: %v", path, err)
+			if existed {
+				t.Errorf("the user's config file is still at %s", backup)
+			}
+			return
+		}
 		if existed {
-			_ = os.WriteFile(path, b, 0o600)
-		} else {
-			_ = os.Remove(path)
+			if err := os.Rename(backup, path); err != nil {
+				t.Errorf("putting the user's config file back: %v; it's still at %s", err, backup)
+			}
 		}
 	})
 }
