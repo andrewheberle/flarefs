@@ -278,6 +278,11 @@ func TestSourceAfterLoginOrLogout(t *testing.T) {
 		return Credential{ClientID: oauthtest.ClientID, TokenEndpoint: f.URL + "/token", Resource: f.URL + "/v1",
 			AccessToken: "access-new", RefreshToken: "refresh-new", Expiry: now.Add(time.Hour)}.Encode()
 	}
+	// A sign-in through another command line client the server registers.
+	anotherClient := func(f *oauthtest.Server, now time.Time) string {
+		return Credential{ClientID: "another-cli", TokenEndpoint: f.URL + "/token", Resource: f.URL + "/v1",
+			AccessToken: "access-other", RefreshToken: "refresh-other", Expiry: now.Add(time.Hour)}.Encode()
+	}
 	none := func(*oauthtest.Server, time.Time) string { return "" }
 	tests := []struct {
 		name string
@@ -295,6 +300,8 @@ func TestSourceAfterLoginOrLogout(t *testing.T) {
 		{name: "login with a token just before the write", beforeWrite: true,
 			stored: func(*oauthtest.Server, time.Time) string { return "a-shared-token-of-at-least-32-characters" }, refused: true},
 		{name: "login just before the write", beforeWrite: true, stored: newer, want: "access-new"},
+		{name: "login through another client before the renewal", stored: anotherClient, want: "access-other"},
+		{name: "login through another client just before the write", beforeWrite: true, stored: anotherClient, want: "access-other"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

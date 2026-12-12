@@ -182,15 +182,15 @@ func (s *Source) renew(ctx context.Context, refused string) (string, error) {
 	return "", err
 }
 
-// adopt takes up the stored credential if another process has renewed it,
-// and reports whether it did.
+// adopt takes up the stored credential if another process has renewed it
+// or signed in again, through any client, and reports whether it did.
 func (s *Source) adopt() bool {
 	raw, err := s.store.Get()
 	if err != nil {
 		return false
 	}
 	c, err := Decode(raw)
-	if err != nil || c.RefreshToken == s.cred.RefreshToken || c.ClientID != s.cred.ClientID {
+	if err != nil || c.RefreshToken == s.cred.RefreshToken {
 		return false
 	}
 	s.cred, s.unsaved, s.stored = c, false, raw
@@ -237,7 +237,7 @@ func (s *Source) save() error {
 		switch {
 		case errors.Is(err, ErrNotOAuth):
 			return s.refuse(errors.New("the sign-in was replaced by a token, as by flarefs login --token"))
-		case err == nil && c.ClientID == s.cred.ClientID && c.RefreshToken != s.replaced && c.RefreshToken != s.cred.RefreshToken:
+		case err == nil && c.RefreshToken != s.replaced && c.RefreshToken != s.cred.RefreshToken:
 			s.opts.Logger.Debug("taking up the sign-in stored since this one was renewed")
 			s.cred, s.unsaved, s.stored = c, false, raw
 			return nil
