@@ -32,6 +32,7 @@ func main() {
 		userConfigDir: userdir.ConfigDir,
 		credentials:   openCredentials,
 		checkToken:    httpTokenCheck,
+		openBrowser:   openBrowser,
 		hostname:      os.Hostname,
 		newDialer:     webSocketDialer,
 		newFetcher:    httpFetcher,
@@ -63,8 +64,10 @@ type environment struct {
 	credentials func(dir string) credentialStore
 	// checkToken checks a token with the server before login stores it.
 	checkToken func(ctx context.Context, server *url.URL, token string) error
-	hostname   func() (string, error)
-	newDialer  func(mountConfig) session.Dialer
+	// openBrowser opens an address in the user's browser, for login.
+	openBrowser func(ctx context.Context, address string) error
+	hostname    func() (string, error)
+	newDialer   func(mountConfig) session.Dialer
 	// newFetcher returns the chunk client, which tells onRetry of each
 	// request it tries again.
 	newFetcher func(cfg mountConfig, onRetry func(upload bool)) chunkClient

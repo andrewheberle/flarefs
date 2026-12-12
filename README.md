@@ -89,7 +89,7 @@ The terms in bold are defined in [GLOSSARY.md](GLOSSARY.md).
 
 - **The server:** the Worker and the **Volume**'s Durable Object, with **Sessions**, the namespace, **Handles** and the **Share mode** check across **Sessions**, Windows and POSIX deletes and renames, and changes pushed to the other **Sessions**, each with the file's entry. Chunks are uploaded through the Worker, which checks them, and downloads are served from Cloudflare's edge cache.
 - **The Linux client:** `flarefs mount` over FUSE, with names, attributes, listings and file content, creating, renaming and removing files and folders, writing and truncating them, `touch` and `chmod -w`.
-- **The Windows client:** a **Volume** at a drive letter and a UNC name through WinFsp, with **Share modes** enforced across machines, change notifications that refresh Explorer, and a one-second metadata cache in WinFsp. "Map network drive" mounts a **Volume** through the WinFsp Launcher, and "Reconnect at sign-in" mounts it again at each sign-in, with the token `flarefs login` stored.
+- **The Windows client:** a **Volume** at a drive letter and a UNC name through WinFsp, with **Share modes** enforced across machines, change notifications that refresh Explorer, and a one-second metadata cache in WinFsp. "Map network drive" mounts a **Volume** through the WinFsp Launcher, and "Reconnect at sign-in" mounts it again at each sign-in, with the sign-in `flarefs login` stored.
 - **Caching:** a metadata cache that answers repeated lookups, including "not found", without a call, and a chunk cache on disk, with readahead for sequential reads.
 - **Saving safely:**
   - A **Commit** can go alongside its chunk uploads rather than after them.

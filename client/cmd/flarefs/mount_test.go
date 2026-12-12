@@ -58,6 +58,7 @@ func fakeEnv(envValue, fileValue string, stderr *bytes.Buffer) environment {
 		userConfigDir: func() (string, error) { return filepath.Join(os.TempDir(), "flarefs-no-such-config"), nil },
 		credentials:   func(string) credentialStore { return memStore{} },
 		checkToken:    func(context.Context, *url.URL, string) error { return errors.New("no server") },
+		openBrowser:   func(context.Context, string) error { return errors.New("no browser") },
 		isTerminal:    func() bool { return false },
 		hostname:      func() (string, error) { return "test-host", nil },
 		newDialer:     func(mountConfig) session.Dialer { return &helloDialer{} },
@@ -122,8 +123,10 @@ func (t *helloTransport) Write(_ context.Context, b []byte) error {
 	if err := proto.Unmarshal(b, &m); err != nil {
 		return err
 	}
-	t.d.machine.Store(m.GetHello().GetMachine())
-	t.d.device.Store(m.GetHello().GetDeviceId())
+	if m.GetHello() != nil {
+		t.d.machine.Store(m.GetHello().GetMachine())
+		t.d.device.Store(m.GetHello().GetDeviceId())
+	}
 	result := &flarefsv1.HelloResult{Session: "s1", VolumeLabel: "Home"}
 	if !t.d.noCacheKey {
 		result.CacheKey = bytes.Repeat([]byte{7}, session.CacheKeyLength)

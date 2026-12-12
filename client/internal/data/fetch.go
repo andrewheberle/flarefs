@@ -51,12 +51,22 @@ type Uploader interface {
 	Upload(ctx context.Context, hash [32]byte, chunk []byte) error
 }
 
+// TokenSource hands out the bearer token, and a new one once the server has
+// refused one.
+type TokenSource interface {
+	Token(ctx context.Context) (string, error)
+	// Refresh returns a token other than refused.
+	Refresh(ctx context.Context, refused string) (string, error)
+}
+
 // HTTPFetcher downloads and uploads chunks at the Worker's chunk endpoint,
 // `/v1/volumes/<volume>/chunks/<sha256>`, with the bearer token.
 type HTTPFetcher struct {
 	// Server is the Worker's root URL.
 	Server *url.URL
 	Volume string
+	// Tokens hands out the token. If it's nil, Token is the token.
+	Tokens TokenSource
 	Token  string
 	// Client makes the requests; nil means http.DefaultClient.
 	Client *http.Client
@@ -131,9 +141,10 @@ func (f HTTPFetcher) Upload(ctx context.Context, hash [32]byte, chunk []byte) (e
 // do sends a request for the chunk, with body as its content if it isn't
 // nil, trying again with backoff for up to RetryFor if it fails from the
 // network or the server. A chunk the server marks corrupt isn't tried
-// again, as asking again won't mend it. When it gives up, the error wraps
-// ErrTransferFailed and keeps the cause only as text, so an adapter maps it
-// to EIO rather than to the cause's errno.
+// again, as asking again won't mend it. A token refused with a 401 is
+// renewed through Tokens, and the request sent once more at once. When it
+// gives up, the error wraps ErrTransferFailed and keeps the cause only as
+// text, so an adapter maps it to EIO rather than to the cause's errno.
 func (f HTTPFetcher) do(ctx context.Context, method string, hash [32]byte, body []byte) (*http.Response, error) {
 	wait := f.backoff
 	if wait <= 0 {
@@ -141,11 +152,19 @@ func (f HTTPFetcher) do(ctx context.Context, method string, hash [32]byte, body 
 	}
 	deadline := time.Now().Add(f.RetryFor)
 	span := trace.SpanFromContext(ctx)
+	token := f.Token
+	if f.Tokens != nil {
+		var err error
+		if token, err = f.Tokens.Token(ctx); err != nil {
+			return nil, fmt.Errorf("%w: getting the token: %v", ErrTransferFailed, err)
+		}
+	}
+	renewed := false
 	for attempt := 1; ; attempt++ {
 		if attempt > 1 && span.IsRecording() {
 			span.SetAttributes(attribute.Int("flarefs.attempts", attempt))
 		}
-		resp, err := f.try(ctx, method, hash, body)
+		resp, err := f.try(ctx, method, hash, body, token)
 		var cause error
 		switch {
 		case err != nil:
@@ -155,6 +174,17 @@ func (f HTTPFetcher) do(ctx context.Context, method string, hash [32]byte, body 
 			cause = err
 		case corrupt(resp):
 			return resp, nil
+		case resp.StatusCode == http.StatusUnauthorized && f.Tokens != nil && !renewed:
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+			renewed = true
+			if token, err = f.Tokens.Refresh(ctx, token); err != nil {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				return nil, fmt.Errorf("%w: renewing the refused token: %v", ErrTransferFailed, err)
+			}
+			continue
 		case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
 			cause = errors.New(resp.Status)
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
@@ -189,7 +219,7 @@ func corrupt(resp *http.Response) bool {
 // try sends one request for the chunk. On a recording span it notes
 // whether the connection was reused and the Cloudflare Ray ID of the reply,
 // which names the request in the Worker's traces (#156).
-func (f HTTPFetcher) try(ctx context.Context, method string, hash [32]byte, body []byte) (*http.Response, error) {
+func (f HTTPFetcher) try(ctx context.Context, method string, hash [32]byte, body []byte, token string) (*http.Response, error) {
 	span := trace.SpanFromContext(ctx)
 	if span.IsRecording() {
 		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
@@ -210,7 +240,7 @@ func (f HTTPFetcher) try(ctx context.Context, method string, hash [32]byte, body
 	if err != nil {
 		return nil, fmt.Errorf("building the request: %w", err)
 	}
-	req.Header.Set("Authorization", "Bearer "+f.Token)
+	req.Header.Set("Authorization", "Bearer "+token)
 	client := f.Client
 	if client == nil {
 		client = http.DefaultClient

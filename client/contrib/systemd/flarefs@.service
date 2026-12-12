@@ -1,11 +1,13 @@
 # An example user unit that mounts a FlareFS Volume with the Linux client,
 # one instance per Volume: flarefs@home.service mounts the Volume "home" on
-# ~/FlareFS/home. The server and token come from "flarefs login", and other
+# ~/FlareFS/home. The server and sign-in come from "flarefs login", and other
 # flags from the Volume's section in ~/.config/flarefs/config.json, if it has
 # one (client/README.md, "Signing in and the config file").
 #
 # Install:
-#   flarefs login https://flarefs.example.com  # paste the token at the prompt
+#   flarefs login https://flarefs.example.com  # signs in in a browser
+#   (on a machine without one, add --no-browser, open the address it prints
+#   in a browser elsewhere, and paste back the address that browser ends on)
 #   mkdir -p ~/.config/systemd/user
 #   cp client/contrib/systemd/flarefs@.service ~/.config/systemd/user/
 #   systemctl --user daemon-reload
@@ -40,8 +42,10 @@ StateDirectory=flarefs
 # mountpoint exists. "-" ignores the error when nothing is mounted.
 ExecStartPre=-/usr/bin/fusermount3 -u -z ${FLAREFS_MOUNTPOINT}
 ExecStartPre=/usr/bin/mkdir -p ${FLAREFS_MOUNTPOINT}
-# With no token given, the client reads the one "flarefs login" stored, and
-# fails at once if there's none.
+# With no token given, the client reads the sign-in "flarefs login" stored,
+# and fails at once if there's none. It renews the sign-in as it goes, and
+# exits with an error saying to run "flarefs login" again once the server
+# refuses to renew it, which Restart= then can't mend.
 ExecStart=/usr/bin/flarefs mount %i ${FLAREFS_MOUNTPOINT}
 # On SIGTERM the client unmounts and exits, committing nothing further: a
 # file is committed when it's closed. The unmount fails while files on the

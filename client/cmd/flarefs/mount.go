@@ -23,6 +23,7 @@ import (
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/logfile"
 	"github.com/andrewheberle/flarefs/client/internal/metrics"
+	"github.com/andrewheberle/flarefs/client/internal/oauth"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"github.com/andrewheberle/flarefs/client/internal/volume"
@@ -112,10 +113,14 @@ type mountConfig struct {
 	server     *url.URL
 	volume     string
 	mountpoint string
-	token      string
-	cacheDir   string
-	cacheSize  int64
-	logLevel   slog.Level
+	// token is a token given as it is, or else signIn is the stored
+	// sign-in, and tokens its Source once the mount has made it.
+	token     string
+	signIn    *signIn
+	tokens    *oauth.Source
+	cacheDir  string
+	cacheSize int64
+	logLevel  slog.Level
 	// logFile is where the log goes, rotated by size; "" for standard
 	// error.
 	logFile          string
@@ -255,6 +260,17 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 			slog.Duration("min_duration", opts.MinDuration),
 		)
 	}
+	// A sign-in the server refuses to renew ends the mount, as no call
+	// would succeed again.
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	if cfg.signIn != nil {
+		cfg.tokens = cfg.signIn.source(logger, func(err error) {
+			err = signInAgain(cfg.server, err)
+			logger.Error("unmounting: the sign-in has ended", slog.Any("err", err))
+			cancel(err)
+		})
+	}
 	m := metrics.New(metrics.WithExemplarLabel(cfg.exemplarLabel))
 	m.Mount(cfg.volume)
 	if cfg.metricsAddr != "" {
@@ -315,6 +331,9 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 		OnReconnect:      fsys.Reconnected,
 	})
 	if err != nil {
+		if cause := refusedSignIn(ctx); cause != nil {
+			return cause
+		}
 		return fmt.Errorf("opening a session: %w", err)
 	}
 	defer func() { _ = s.Close() }()
@@ -332,7 +351,19 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 	if err := fsys.Recover(ctx); err != nil {
 		logger.Error("can't look for changes a crash left", slog.Any("err", err))
 	}
-	return c.env.serve(ctx, cfg, fsys, logger, m)
+	if err := c.env.serve(ctx, cfg, fsys, logger, m); err != nil {
+		return err
+	}
+	return refusedSignIn(ctx)
+}
+
+// refusedSignIn returns why ctx ended, if it was because the server refused
+// to renew the sign-in.
+func refusedSignIn(ctx context.Context) error {
+	if cause := context.Cause(ctx); errors.Is(cause, oauth.ErrRefused) {
+		return cause
+	}
+	return nil
 }
 
 // serveMetrics listens at cfg.metricsAddr, failing if it can't, and serves
@@ -406,6 +437,9 @@ func machineName(hostname func() (string, error)) string {
 
 // webSocketDialer dials the Session endpoint the configuration names.
 func webSocketDialer(cfg mountConfig) session.Dialer {
+	if cfg.tokens != nil {
+		return session.WebSocketDialer{Server: cfg.server, Volume: cfg.volume, Tokens: sessionTokens{cfg.tokens}}
+	}
 	return session.WebSocketDialer{Server: cfg.server, Volume: cfg.volume, Token: cfg.token}
 }
 
@@ -414,7 +448,11 @@ func webSocketDialer(cfg mountConfig) session.Dialer {
 func httpFetcher(cfg mountConfig, onRetry func(upload bool)) chunkClient {
 	// A transfer is retried for as long as a call waits for the Session to
 	// reconnect.
-	return data.HTTPFetcher{Server: cfg.server, Volume: cfg.volume, Token: cfg.token, RetryFor: cfg.reconnectTimeout, OnRetry: onRetry}
+	f := data.HTTPFetcher{Server: cfg.server, Volume: cfg.volume, Token: cfg.token, RetryFor: cfg.reconnectTimeout, OnRetry: onRetry}
+	if cfg.tokens != nil {
+		f.Tokens = cfg.tokens
+	}
+	return f
 }
 
 // newMountConfig validates the mount command's arguments and flags, and
@@ -433,7 +471,7 @@ func newMountConfig(args []string, flags mountFlags, env environment) (mountConf
 	if args[2] == "" {
 		return mountConfig{}, errors.New("the mountpoint is empty")
 	}
-	token, err := readToken(flags.tokenFile, server, env)
+	token, stored, err := readToken(flags.tokenFile, server, env)
 	if err != nil {
 		return mountConfig{}, err
 	}
@@ -482,6 +520,7 @@ func newMountConfig(args []string, flags mountFlags, env environment) (mountConf
 		volume:           args[1],
 		mountpoint:       args[2],
 		token:            token,
+		signIn:           stored,
 		cacheDir:         cacheDir,
 		cacheSize:        int64(cacheSize),
 		logLevel:         level,
@@ -532,49 +571,59 @@ func parseServerURL(raw string) (*url.URL, error) {
 
 // tokenHelp says where the commands that call the server find its token.
 const tokenHelp = "The bearer token comes from --token-file, or else from the " + tokenEnv + " environment variable, " +
-	"or else is the one \"flarefs login\" stored for the server."
+	"or else from the sign-in \"flarefs login\" stored for the server, which is renewed as it expires."
 
 // readToken reads the bearer token for server: from tokenFile if it's given,
 // from the environment if it's set, and otherwise as `flarefs login` stored
-// it.
-func readToken(tokenFile string, server *url.URL, env environment) (string, error) {
+// it. A stored sign-in is returned as such, rather than as a token.
+func readToken(tokenFile string, server *url.URL, env environment) (string, *signIn, error) {
 	var token string
 	if tokenFile != "" {
 		b, err := env.readFile(tokenFile)
 		if err != nil {
-			return "", fmt.Errorf("reading the token file: %w", err)
+			return "", nil, fmt.Errorf("reading the token file: %w", err)
 		}
 		token = strings.TrimSpace(string(b))
 		if token == "" {
-			return "", fmt.Errorf("the token file %s is empty", tokenFile)
+			return "", nil, fmt.Errorf("the token file %s is empty", tokenFile)
 		}
 	} else if token = strings.TrimSpace(env.getenv(tokenEnv)); token == "" {
-		stored, err := storedToken(server, env)
-		if err != nil {
-			return "", err
+		stored, s, err := storedToken(server, env)
+		if err != nil || s != nil {
+			return "", s, err
 		}
 		token = stored
 	}
 	if len(token) < minTokenLength {
-		return "", fmt.Errorf("the token is shorter than %d characters, so the server can't accept it", minTokenLength)
+		return "", nil, fmt.Errorf("the token is shorter than %d characters, so the server can't accept it", minTokenLength)
 	}
-	return token, nil
+	return token, nil, nil
 }
 
-// storedToken returns the token `flarefs login` stored for server.
-func storedToken(server *url.URL, env environment) (string, error) {
+// storedToken returns what `flarefs login` stored for server: a sign-in,
+// or a token it was given as it is.
+func storedToken(server *url.URL, env environment) (string, *signIn, error) {
 	dir, err := configFolder(env)
 	if err != nil {
-		return "", fmt.Errorf("no token: set %s or use --token-file (no stored one, %w)", tokenEnv, err)
+		return "", nil, fmt.Errorf("no token: set %s or use --token-file (no stored one, %w)", tokenEnv, err)
 	}
-	token, err := env.credentials(dir).Get(credential.Key(server))
+	store := env.credentials(dir)
+	key := credential.Key(server)
+	stored, err := store.Get(key)
 	if errors.Is(err, credential.ErrNotFound) {
-		return "", fmt.Errorf("no token for %s: run \"flarefs login %s\", or set %s or use --token-file", server, server, tokenEnv)
+		return "", nil, fmt.Errorf("no token for %s: run \"flarefs login %s\", or set %s or use --token-file", server, server, tokenEnv)
 	}
 	if err != nil {
-		return "", fmt.Errorf("reading the token flarefs login stored: %w", err)
+		return "", nil, fmt.Errorf("reading the token flarefs login stored: %w", err)
 	}
-	return strings.TrimSpace(token), nil
+	cred, err := oauth.Decode(stored)
+	switch {
+	case errors.Is(err, oauth.ErrNotOAuth):
+		return strings.TrimSpace(stored), nil, nil
+	case err != nil:
+		return "", nil, fmt.Errorf("the sign-in stored for %s: %w: run \"flarefs login %s\" again", server, err, server)
+	}
+	return "", &signIn{cred: cred, store: boundStore{store: store, key: key}}, nil
 }
 
 // resolveCacheDir returns dir, or flarefs under the user cache directory if

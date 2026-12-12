@@ -15,6 +15,9 @@ ignore:
   # Generated from proto/ by buf.
   - "client/internal/gen/**"
   - "server/src/gen/**"
+  # A stand-in OAuth server for other packages' tests, with no tests of
+  # its own.
+  - "client/internal/oauth/oauthtest/**"
 coverage:
   status:
     project:

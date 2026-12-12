@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -15,6 +16,8 @@ import (
 
 	"github.com/andrewheberle/flarefs/client/internal/config"
 	"github.com/andrewheberle/flarefs/client/internal/credential"
+	"github.com/andrewheberle/flarefs/client/internal/device"
+	"github.com/andrewheberle/flarefs/client/internal/oauth"
 	"github.com/andrewheberle/simplecommand"
 	"github.com/bep/simplecobra"
 	"github.com/spf13/cobra"
@@ -39,6 +42,9 @@ const tokenCheckPath = "/v1/"
 type credentialStore interface {
 	Get(server string) (string, error)
 	Set(server, token string) error
+	// Replace stores token if old is what's stored, as one step that a
+	// Set or Delete by another process can't come between.
+	Replace(server, old, token string) error
 	Delete(server string) error
 }
 
@@ -48,15 +54,22 @@ type loginCommand struct {
 
 	env       environment
 	noDefault bool
+	token     bool
+	noBrowser bool
+	cacheDir  string
 }
 
 func newLoginCommand(env environment) *loginCommand {
 	return &loginCommand{
-		Command: simplecommand.New("login", "Stores the token for a server",
-			simplecommand.WithLong("Checks the bearer token for the server at <server-url> and stores it for this user, "+
-				"for every mount of a Volume there to read: in Credential Manager on Windows, and in a file of mode 600 "+
-				"in the config folder elsewhere. It replaces any token stored for that server.\n\n"+
-				"The token is read from standard input, or prompted for without echo on a terminal. "+
+		Command: simplecommand.New("login", "Signs in to a server",
+			simplecommand.WithLong("Signs in to the server at <server-url> in a browser, through the identity provider it names, "+
+				"and stores the sign-in for this user, for every mount of a Volume there to use and renew: in Credential Manager on Windows, "+
+				"and in a file of mode 600 in the config folder elsewhere. It replaces anything stored for that server. "+
+				"The sign-in belongs to this Device, whose ID is kept in the cache folder: give --cache-dir if the mounts do.\n\n"+
+				"With no browser, or with --no-browser, it prints the address to open in a browser elsewhere, "+
+				"and reads back the address the browser ends on.\n\n"+
+				"With --token, it stores the server's shared bearer token instead, checked with the server: "+
+				"read from standard input, or prompted for without echo on a terminal.\n\n"+
 				"The server becomes the default for mounts that name none, unless --no-default is given."),
 			simplecommand.WithArgs(cobra.ExactArgs(1)),
 		),
@@ -70,11 +83,17 @@ func (c *loginCommand) Init(cd *simplecobra.Commandeer) error {
 		return fmt.Errorf("initialising the login command: %w", err)
 	}
 	cd.CobraCommand.Use = "login <server-url> [flags]"
-	cd.CobraCommand.Flags().BoolVar(&c.noDefault, "no-default", false, "don't make this server the default for mounts that name none")
+	flags := cd.CobraCommand.Flags()
+	flags.BoolVar(&c.noDefault, "no-default", false, "don't make this server the default for mounts that name none")
+	flags.BoolVar(&c.noBrowser, "no-browser", false, "print the address to sign in at, rather than open a browser, and read back the address the browser ends on")
+	flags.StringVar(&c.cacheDir, "cache-dir", "", "the cache folder the mounts use, which holds the Device's ID (default: the user cache directory)")
+	flags.BoolVar(&c.token, "token", false, "store the server's shared bearer token, read from standard input, rather than sign in")
+	cd.CobraCommand.MarkFlagsMutuallyExclusive("token", "no-browser")
+	cd.CobraCommand.MarkFlagsMutuallyExclusive("token", "cache-dir")
 	return nil
 }
 
-// Run reads and checks the token, then stores it.
+// Run signs in, or reads and checks the token, then stores it.
 func (c *loginCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args []string) error {
 	server, err := parseServerURL(args[0])
 	if err != nil {
@@ -89,14 +108,18 @@ func (c *loginCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args 
 	if _, err := loadConfig(dir); err != nil {
 		return err
 	}
-	token, err := readLoginToken(ctx, server, c.env)
-	if err != nil {
+	var stored string
+	if c.token {
+		if stored, err = readLoginToken(ctx, server, c.env); err != nil {
+			return err
+		}
+		if err := c.env.checkToken(ctx, server, stored); err != nil {
+			return err
+		}
+	} else if stored, err = c.signIn(ctx, server); err != nil {
 		return err
 	}
-	if err := c.env.checkToken(ctx, server, token); err != nil {
-		return err
-	}
-	if err := c.env.credentials(dir).Set(credential.Key(server), token); err != nil {
+	if err := c.env.credentials(dir).Set(credential.Key(server), stored); err != nil {
 		return err
 	}
 	if !c.noDefault {
@@ -108,6 +131,56 @@ func (c *loginCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args 
 	return nil
 }
 
+// signIn signs in to server through its OAuth server, for this Device, and
+// returns the credential to store.
+func (c *loginCommand) signIn(ctx context.Context, server *url.URL) (string, error) {
+	cacheDir, err := resolveCacheDir(c.cacheDir, c.env)
+	if err != nil {
+		return "", err
+	}
+	deviceID, err := device.ID(ctx, cacheDir)
+	if err != nil {
+		return "", err
+	}
+	srv, err := oauth.Discover(ctx, nil, server)
+	if err != nil {
+		return "", err
+	}
+	s := oauth.SignIn{
+		Server:   srv,
+		DeviceID: deviceID,
+		Out:      c.env.stderr,
+		Paste:    func(ctx context.Context) (string, error) { return readLine(ctx, c.env.stdin) },
+	}
+	if !c.noBrowser {
+		s.OpenBrowser = c.env.openBrowser
+	}
+	cred, err := s.Run(ctx)
+	if err != nil {
+		return "", err
+	}
+	stored := cred.Encode()
+	if len(stored) > maxTokenLength {
+		return "", fmt.Errorf("the sign-in is %d bytes, more than the %d that can be stored", len(stored), maxTokenLength)
+	}
+	return stored, nil
+}
+
+// maxLine bounds a line read from standard input, as a pasted address.
+const maxLine = 16 << 10
+
+// readLine reads a line from in, returning once ctx is cancelled.
+func readLine(ctx context.Context, in io.Reader) (string, error) {
+	b, err := readContext(ctx, func() ([]byte, error) {
+		line, err := bufio.NewReader(io.LimitReader(in, maxLine)).ReadString('\n')
+		if errors.Is(err, io.EOF) && line != "" {
+			err = nil
+		}
+		return []byte(line), err
+	})
+	return string(b), err
+}
+
 // logoutCommand is `flarefs logout <server-url>`.
 type logoutCommand struct {
 	*simplecommand.Command
@@ -117,9 +190,10 @@ type logoutCommand struct {
 
 func newLogoutCommand(env environment) *logoutCommand {
 	return &logoutCommand{
-		Command: simplecommand.New("logout", "Removes the token stored for a server",
-			simplecommand.WithLong("Removes the token \"flarefs login\" stored for the server at <server-url>. "+
-				"Mounts already running keep the token they read."),
+		Command: simplecommand.New("logout", "Signs out of a server",
+			simplecommand.WithLong("Revokes the sign-in \"flarefs login\" stored for the server at <server-url>, "+
+				"which ends it for every mount of this Device that uses it, and removes it. "+
+				"A shared token stored with --token is only removed: mounts already running keep it."),
 			simplecommand.WithArgs(cobra.ExactArgs(1)),
 		),
 		env: env,
@@ -135,8 +209,10 @@ func (c *logoutCommand) Init(cd *simplecobra.Commandeer) error {
 	return nil
 }
 
-// Run removes the server's token.
-func (c *logoutCommand) Run(_ context.Context, _ *simplecobra.Commandeer, args []string) error {
+// Run revokes the server's sign-in, if it's one, and removes it. It's
+// removed even if it can't be revoked, as when the server can't be reached,
+// and the error says so.
+func (c *logoutCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args []string) error {
 	server, err := parseServerURL(args[0])
 	if err != nil {
 		return err
@@ -145,15 +221,42 @@ func (c *logoutCommand) Run(_ context.Context, _ *simplecobra.Commandeer, args [
 	if err != nil {
 		return err
 	}
-	err = c.env.credentials(dir).Delete(credential.Key(server))
+	store := c.env.credentials(dir)
+	key := credential.Key(server)
+	stored, err := store.Get(key)
 	if errors.Is(err, credential.ErrNotFound) {
 		return fmt.Errorf("no token is stored for %s", server)
 	}
 	if err != nil {
 		return err
 	}
+	// A token given as it is has nothing to revoke. A damaged sign-in
+	// can't be revoked, but its refresh token may still work.
+	var revokeErr error
+	switch cred, err := oauth.Decode(stored); {
+	case err == nil:
+		revokeErr = revoke(ctx, server, cred)
+	case !errors.Is(err, oauth.ErrNotOAuth):
+		revokeErr = fmt.Errorf("the stored sign-in is damaged: %w", err)
+	}
+	if err := store.Delete(key); err != nil && !errors.Is(err, credential.ErrNotFound) {
+		return err
+	}
+	if revokeErr != nil {
+		return fmt.Errorf("removed the sign-in stored for %s, but couldn't revoke it, so it lasts until it's unused for 30 days, "+
+			"or an admin revokes it: %w", server, revokeErr)
+	}
 	_, _ = fmt.Fprintf(c.env.stdout, "Logged out of %s.\n", server)
 	return nil
+}
+
+// revoke revokes cred's Grant at server's OAuth server.
+func revoke(ctx context.Context, server *url.URL, cred oauth.Credential) error {
+	srv, err := oauth.Discover(ctx, nil, server)
+	if err != nil {
+		return err
+	}
+	return oauth.Revoke(ctx, nil, srv.RevocationEndpoint, cred)
 }
 
 // readLoginToken reads the token from standard input, prompting for it

@@ -14,38 +14,74 @@ import (
 // limit, which a GetExtents reply for the largest file comes close to.
 const maxMessage = 32 << 20
 
+// TokenSource hands out the bearer token, and a new one once the server has
+// refused one.
+type TokenSource interface {
+	Token(ctx context.Context) (string, error)
+	// Refresh returns a token other than refused. An error wrapping
+	// ErrRejected means there will be none.
+	Refresh(ctx context.Context, refused string) (string, error)
+}
+
 // WebSocketDialer dials a Volume's Session endpoint on the Worker,
 // `/v1/volumes/<volume>/session`, with the bearer token.
 type WebSocketDialer struct {
 	// Server is the Worker's root URL, http or https.
 	Server *url.URL
 	Volume string
+	// Tokens hands out the token. If it's nil, Token is the token.
+	Tokens TokenSource
 	Token  string
 	// HTTPClient is used for the upgrade; nil means http.DefaultClient.
 	HTTPClient *http.Client
 }
 
 // Dial implements Dialer. A 4xx answer to the upgrade, other than 408 or
-// 429, wraps ErrRejected, and says what a 401, 403 or 404 means.
+// 429, wraps ErrRejected, and says what a 401, 403 or 404 means. A token
+// refused with a 401 is renewed through Tokens, and the upgrade tried once
+// more.
 func (d WebSocketDialer) Dial(ctx context.Context) (Transport, error) {
+	token := d.Token
+	if d.Tokens != nil {
+		var err error
+		if token, err = d.Tokens.Token(ctx); err != nil {
+			return nil, fmt.Errorf("getting the token: %w", err)
+		}
+	}
+	t, status, err := d.dial(ctx, token)
+	if status == http.StatusUnauthorized && d.Tokens != nil {
+		if token, err = d.Tokens.Refresh(ctx, token); err != nil {
+			return nil, fmt.Errorf("renewing the refused token: %w", err)
+		}
+		t, _, err = d.dial(ctx, token)
+	}
+	return t, err
+}
+
+// dial makes one upgrade with token, returning the status of a refusal.
+func (d WebSocketDialer) dial(ctx context.Context, token string) (Transport, int, error) {
 	u := *d.Server
 	u.Path = "/v1/volumes/" + url.PathEscape(d.Volume) + "/session"
 	c, resp, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{
 		HTTPClient: d.HTTPClient,
-		HTTPHeader: http.Header{"Authorization": {"Bearer " + d.Token}},
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + token}},
 	})
 	if resp != nil && resp.Body != nil {
 		_ = resp.Body.Close()
 	}
 	if err != nil {
+		status := 0
+		if resp != nil {
+			status = resp.StatusCode
+		}
 		if resp != nil && resp.StatusCode >= 400 && resp.StatusCode < 500 &&
 			resp.StatusCode != http.StatusRequestTimeout && resp.StatusCode != http.StatusTooManyRequests {
-			return nil, fmt.Errorf("%w: %s", ErrRejected, rejection(resp, d.Volume))
+			return nil, status, fmt.Errorf("%w: %s", ErrRejected, rejection(resp, d.Volume))
 		}
-		return nil, fmt.Errorf("dialing %s: %w", u.Redacted(), err)
+		return nil, status, fmt.Errorf("dialing %s: %w", u.Redacted(), err)
 	}
 	c.SetReadLimit(maxMessage)
-	return &wsTransport{c: c}, nil
+	return &wsTransport{c: c}, 0, nil
 }
 
 // rejection says what the server's refusal of the upgrade means, for the

@@ -44,7 +44,7 @@ func TestLauncher(t *testing.T) {
 	registerLauncher(t)
 	server := "http://" + env.server
 	keepConfigFile(t)
-	flarefs(t, env.token+"\n", "login", server)
+	flarefs(t, env.token+"\n", "login", "--token", server)
 	t.Cleanup(func() { flarefs(t, "", "logout", server) })
 
 	// The log a Launcher child writes by default, from its own offset, so
