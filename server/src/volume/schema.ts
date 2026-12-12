@@ -275,7 +275,8 @@ export const MIGRATIONS: readonly Migration[] = [
   },
 
   // 15: Deleted files (ADR 0022, history.ts). A `tunnels` row now names
-  // the file that left, so a deleted file's last ID still leads to its
+  // the file that left, and is kept for an hour though it passes on history
+  // only for 15 seconds, so a deleted file's last ID still leads to its
   // history after a file takes the name and its `departed` row goes. A
   // `departed` row is a file
   // that no file with a name has the history of any more: its lineage, its

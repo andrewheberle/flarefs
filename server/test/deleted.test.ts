@@ -658,9 +658,15 @@ describe("deletes of files open without a name", () => {
       save(sql, file, 1, deleted - seconds(10));
       remove(sql, ROOT, "doc", deleted);
       const count = expireAll(sql, NOW);
-      return { count, kept: sql.exec("SELECT 1 FROM history").toArray().length, departed: departed(sql) };
+      return {
+        count,
+        kept: sql.exec("SELECT 1 FROM history").toArray().length,
+        // The record stays until the file closes, but with nothing to restore, it isn't listed.
+        recorded: departed(sql).length,
+        listed: deletedFiles(sql, { prefix: [], limit: 0, afterDeletedNs: 0n, afterId: 0 }).files,
+      };
     });
-    expect(result).toEqual({ count: 1, kept: 0, departed: [] });
+    expect(result).toEqual({ count: 1, kept: 0, recorded: 1, listed: [] });
   });
 });
 
@@ -684,5 +690,41 @@ describe("restoring by a last ID whose record tunneling removed", () => {
     });
     expect(result.listed).toEqual([result.b]);
     expect(result.content).toBe(1);
+  });
+});
+
+describe("deleted files' records across expiry and tunnel cleanup", () => {
+  it("expires again at once what a file's close captures after its deleted history expired", async () => {
+    const result = await inVolume((sql) => {
+      const deleted = NOW - DELETED_KEPT_NS;
+      const file = openAt(sql, ["doc"], deleted - seconds(10));
+      save(sql, file, 1, deleted - seconds(10));
+      remove(sql, ROOT, "doc", deleted);
+      const first = expireAll(sql, NOW);
+      release(sql, "a", file.handle, NOW + seconds(1));
+      const second = expireAll(sql, NOW + seconds(2));
+      return { first, second, kept: sql.exec("SELECT 1 FROM history").toArray().length, departed: departed(sql) };
+    });
+    expect(result).toEqual({ first: 1, second: 1, kept: 0, departed: [] });
+  });
+
+  it("restores by a last ID whose record tunneling removed, after another delete cleans up old tunnels", async () => {
+    const result = await inVolume((sql) => {
+      write(sql, ["other"], [9], NOW);
+      const a = write(sql, ["doc"], [1], NOW).id;
+      remove(sql, ROOT, "doc", NOW + seconds(1));
+      const b = write(sql, ["doc"], [], NOW + seconds(2)).id;
+      remove(sql, ROOT, "doc", NOW + seconds(3));
+      const c = openAt(sql, ["doc"], NOW + seconds(14), { disposition: Disposition.CREATE });
+      // Another delete, past 15 seconds after the last, between the CLI's Open and Restore.
+      remove(sql, ROOT, "other", NOW + seconds(19));
+      const entry = restore(
+        sql,
+        { session: "a", id: c.entry.id, handle: c.handle, baseGeneration: 0, historyId: b, fromId: a, fromGeneration: 1 },
+        NOW + seconds(19),
+      );
+      return firstOf(sql, entry.id, entry.generation);
+    });
+    expect(result).toBe(1);
   });
 });

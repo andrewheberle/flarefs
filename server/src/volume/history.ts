@@ -23,6 +23,14 @@ import { nameKey } from "./names";
 export const TUNNEL_NS = 15n * 1_000_000_000n;
 
 /**
+ * How long a record of a file leaving a name is kept: an hour, long after
+ * it stops passing on history, so a deleted file's last ID still leads to
+ * its history while a restore that tunneled into it is under way (see
+ * {@link tunneledFrom}). Each record is removed once either way.
+ */
+export const TUNNEL_KEPT_NS = 60n * 60n * 1_000_000_000n;
+
+/**
  * Captures file `ino`'s current Generation in its history, as superseded
  * at `now`, unless it's empty or already captured. Its extent pages stay
  * where they are, and garbage collection's mark reads them with the rest.
@@ -53,11 +61,11 @@ export function capture(sql: SqlStorage, ino: number, now: bigint): void {
 /**
  * Records that file `ino` left `name` in folder `parent` at `now`, so a file
  * taking the name in the next {@link TUNNEL_NS} inherits its history. Drops
- * the records that have expired, so the table holds only the last few
- * seconds' departures.
+ * the records older than {@link TUNNEL_KEPT_NS}, so the table holds only
+ * the last hour's departures.
  */
 export function leave(sql: SqlStorage, ino: number, parent: number, name: string, now: bigint): void {
-  sql.exec("DELETE FROM tunnels WHERE left_ns < CAST(? AS INTEGER)", (now - TUNNEL_NS).toString());
+  sql.exec("DELETE FROM tunnels WHERE left_ns < CAST(? AS INTEGER)", (now - TUNNEL_KEPT_NS).toString());
   sql.exec(
     `INSERT OR REPLACE INTO tunnels (parent, name_key, lineage, left_ns, ino)
      SELECT ?, ?, COALESCE(lineage, ino), CAST(? AS INTEGER), ino FROM inodes WHERE ino = ?`,
@@ -322,7 +330,9 @@ export function expireBatch(
       .toArray()[0];
     const deleted = recorded !== undefined ? BigInt(recorded.deleted) : alive ? null : (times[0] ?? null);
     const gone = expired(times, now, deleted);
-    if (recorded !== undefined && gone.every(Boolean)) {
+    // While a file open without a name still holds the history, the record
+    // stays, so what its close captures counts from the delete too.
+    if (recorded !== undefined && !alive && gone.every(Boolean)) {
       sql.exec("DELETE FROM departed WHERE lineage = ?", lineage);
     }
     for (const [i, expiring] of gone.entries()) {
@@ -448,8 +458,8 @@ export function deletedHistory(sql: SqlStorage, ino: number): DeletedHistory | n
 }
 
 /**
- * Returns the lineage of the file `ino` that left a name in the last few
- * seconds, as the `tunnels` table still records, once no file has that ID,
+ * Returns the lineage of the file `ino` that left a name in the last
+ * {@link TUNNEL_KEPT_NS}, as the `tunnels` table records, once no file has that ID,
  * or `null` if none did. A deleted file whose record went as a file took
  * its name, by tunneling, is found here, though it had no content of its own.
  */
