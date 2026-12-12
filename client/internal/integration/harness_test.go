@@ -230,7 +230,9 @@ func mountOn(t *testing.T, addr, cache, dir, point string, extra, flags []string
 	args = append(args, flags...)
 	args = append(args, "http://"+addr, volume, m.point)
 	m.cmd = exec.Command(env.bin, args...)
-	m.cmd.Env = append(os.Environ(), "FLAREFS_TOKEN="+env.token)
+	// A config folder of its own on Linux, so a developer's config file
+	// can't change the mount.
+	m.cmd.Env = append(os.Environ(), "FLAREFS_TOKEN="+env.token, "XDG_CONFIG_HOME="+t.TempDir())
 	m.cmd.Stdout, m.cmd.Stderr = logFile, logFile
 	// Its own process group, so unmount can signal it alone.
 	newProcessGroup(m.cmd)

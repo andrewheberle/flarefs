@@ -20,6 +20,9 @@ describe("the Worker", () => {
     { name: "an unknown Volume, without a token", url: "https://flarefs.test/v1/volumes/nope/session", headers: UPGRADE, status: 401 },
     { name: "an unknown Volume", url: "https://flarefs.test/v1/volumes/nope/session", headers: { ...UPGRADE, ...AUTH }, status: 404 },
     { name: "an unknown path", url: "https://flarefs.test/", headers: { ...UPGRADE, ...AUTH }, status: 404 },
+    // `flarefs login` checks a token at /v1/, relying on 401 before 404.
+    { name: "the login check, with the wrong token", url: "https://flarefs.test/v1/", headers: { Authorization: "Bearer nope" }, status: 401 },
+    { name: "the login check", url: "https://flarefs.test/v1/", headers: AUTH, status: 404 },
     { name: "no WebSocket upgrade", url: SESSION_URL, headers: AUTH, status: 426 },
   ])("refuses $name", async ({ url, headers, status }) => {
     const response = await sessionRequest(url, headers);

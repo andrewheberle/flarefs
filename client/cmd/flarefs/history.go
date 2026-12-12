@@ -91,7 +91,7 @@ func newHistoryCommand(env environment) *historyCommand {
 				"and refuses if the name is taken. The restored file gets the deleted file's history back, so its earlier Generations can then be listed and restored as above. "+
 				"With --beside as well, restores it into a new file beside that path instead, leaving the history with the deleted file.\n\n"+
 				"<path> and <path-prefix> are from the Volume's root, with / or \\ between names. "+
-				"The bearer token comes from --token-file, or else from the "+tokenEnv+" environment variable."),
+				tokenHelp),
 			simplecommand.WithArgs(cobra.RangeArgs(2, 3)),
 		),
 		env: env,
@@ -167,7 +167,7 @@ func newHistoryConfig(args []string, flags historyFlags, env environment) (histo
 	} else if flags.beside {
 		return historyConfig{}, errors.New("--beside needs --restore")
 	}
-	token, err := readToken(flags.tokenFile, env)
+	token, err := readToken(flags.tokenFile, server, env)
 	if err != nil {
 		return historyConfig{}, err
 	}
@@ -187,7 +187,7 @@ func newDeletedConfig(server *url.URL, volume string, flags historyFlags, env en
 	} else if flags.beside {
 		return historyConfig{}, errors.New("--beside needs --restore")
 	}
-	token, err := readToken(flags.tokenFile, env)
+	token, err := readToken(flags.tokenFile, server, env)
 	if err != nil {
 		return historyConfig{}, err
 	}

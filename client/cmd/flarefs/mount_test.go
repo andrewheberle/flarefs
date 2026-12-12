@@ -11,6 +11,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -53,9 +54,14 @@ func fakeEnv(envValue, fileValue string, stderr *bytes.Buffer) environment {
 			return nil, fs.ErrNotExist
 		},
 		userCacheDir: func() (string, error) { return "/home/u/.cache", nil },
-		hostname:     func() (string, error) { return "test-host", nil },
-		newDialer:    func(mountConfig) session.Dialer { return &helloDialer{} },
-		newFetcher:   func(mountConfig, func(bool)) chunkClient { return noFetcher{} },
+		// No config file, and no stored credentials.
+		userConfigDir: func() (string, error) { return filepath.Join(os.TempDir(), "flarefs-no-such-config"), nil },
+		credentials:   func(string) credentialStore { return memStore{} },
+		checkToken:    func(context.Context, *url.URL, string) error { return errors.New("no server") },
+		isTerminal:    func() bool { return false },
+		hostname:      func() (string, error) { return "test-host", nil },
+		newDialer:     func(mountConfig) session.Dialer { return &helloDialer{} },
+		newFetcher:    func(mountConfig, func(bool)) chunkClient { return noFetcher{} },
 		serve: func(context.Context, mountConfig, *volume.FS, *slog.Logger, opObserver) error {
 			return errNotImplemented
 		},
@@ -544,8 +550,8 @@ func TestRunMount(t *testing.T) {
 		},
 		{
 			name:    "too few arguments",
-			args:    []string{"mount", "https://flarefs.example.com", "home"},
-			wantErr: "accepts 3 arg(s)",
+			args:    []string{"mount", "home"},
+			wantErr: "accepts between 2 and 3 arg(s)",
 		},
 		{
 			name:    "unknown flag",

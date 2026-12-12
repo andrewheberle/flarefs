@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/andrewheberle/flarefs/client/internal/credential"
 	"github.com/andrewheberle/flarefs/client/internal/data"
 	"github.com/andrewheberle/flarefs/client/internal/device"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
@@ -79,7 +80,7 @@ var exemplarLabel = regexp.MustCompile(`^(?:[A-Za-z]|_[A-Za-z0-9])[A-Za-z0-9_]{0
 // errNotImplemented is returned where the client can't mount a Volume yet.
 var errNotImplemented = errors.New("mounting isn't implemented on this platform yet")
 
-// mountCommand is `flarefs mount <server-url> <volume-id> <mountpoint>`.
+// mountCommand is `flarefs mount [<server-url>] <volume-id> <mountpoint>`.
 type mountCommand struct {
 	*simplecommand.Command
 
@@ -140,9 +141,11 @@ type mountConfig struct {
 func newMountCommand(env environment) *mountCommand {
 	return &mountCommand{
 		Command: simplecommand.New("mount", "Mounts a Volume",
-			simplecommand.WithLong("Mounts the Volume <volume-id> served at <server-url> on <mountpoint>.\n\n"+
-				"The bearer token comes from --token-file, or else from the "+tokenEnv+" environment variable."),
-			simplecommand.WithArgs(cobra.ExactArgs(3)),
+			simplecommand.WithLong("Mounts the Volume <volume-id> served at <server-url> on <mountpoint>. Without <server-url>, "+
+				"the server is the one the Volume's section in the config file names, or else the default \"flarefs login\" recorded.\n\n"+
+				"Flags the command line doesn't give come from the Volume's section in the config file, if it sets them.\n\n"+
+				tokenHelp),
+			simplecommand.WithArgs(cobra.RangeArgs(2, 3)),
 		),
 		env: env,
 	}
@@ -153,7 +156,7 @@ func (c *mountCommand) Init(cd *simplecobra.Commandeer) error {
 	if err := c.Command.Init(cd); err != nil {
 		return fmt.Errorf("initialising the mount command: %w", err)
 	}
-	cd.CobraCommand.Use = "mount <server-url> <volume-id> <mountpoint> [flags]"
+	cd.CobraCommand.Use = "mount [<server-url>] <volume-id> <mountpoint> [flags]"
 	flags := cd.CobraCommand.Flags()
 	flags.StringVar(&c.flags.tokenFile, "token-file", "", "read the bearer token from this file instead of "+tokenEnv)
 	flags.StringVar(&c.flags.cacheDir, "cache-dir", "", "where to keep cached chunks and Working copies (default: the user cache directory)")
@@ -179,7 +182,11 @@ func (c *mountCommand) Init(cd *simplecobra.Commandeer) error {
 
 // Run validates the request, opens the Session and serves the mount until
 // it's unmounted.
-func (c *mountCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args []string) error {
+func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args []string) error {
+	args, err := applyConfig(args, cd.CobraCommand.Flags(), c.env)
+	if err != nil {
+		return err
+	}
 	cfg, err := newMountConfig(args, c.flags, c.env)
 	if err != nil {
 		return err
@@ -407,7 +414,7 @@ func newMountConfig(args []string, flags mountFlags, env environment) (mountConf
 	if args[2] == "" {
 		return mountConfig{}, errors.New("the mountpoint is empty")
 	}
-	token, err := readToken(flags.tokenFile, env)
+	token, err := readToken(flags.tokenFile, server, env)
 	if err != nil {
 		return mountConfig{}, err
 	}
@@ -504,9 +511,14 @@ func parseServerURL(raw string) (*url.URL, error) {
 	return u, nil
 }
 
-// readToken reads the bearer token from tokenFile if it's given, and from the
-// environment otherwise.
-func readToken(tokenFile string, env environment) (string, error) {
+// tokenHelp says where the commands that call the server find its token.
+const tokenHelp = "The bearer token comes from --token-file, or else from the " + tokenEnv + " environment variable, " +
+	"or else is the one \"flarefs login\" stored for the server."
+
+// readToken reads the bearer token for server: from tokenFile if it's given,
+// from the environment if it's set, and otherwise as `flarefs login` stored
+// it.
+func readToken(tokenFile string, server *url.URL, env environment) (string, error) {
 	var token string
 	if tokenFile != "" {
 		b, err := env.readFile(tokenFile)
@@ -517,16 +529,33 @@ func readToken(tokenFile string, env environment) (string, error) {
 		if token == "" {
 			return "", fmt.Errorf("the token file %s is empty", tokenFile)
 		}
-	} else {
-		token = strings.TrimSpace(env.getenv(tokenEnv))
-		if token == "" {
-			return "", fmt.Errorf("no token: set %s or use --token-file", tokenEnv)
+	} else if token = strings.TrimSpace(env.getenv(tokenEnv)); token == "" {
+		stored, err := storedToken(server, env)
+		if err != nil {
+			return "", err
 		}
+		token = stored
 	}
 	if len(token) < minTokenLength {
 		return "", fmt.Errorf("the token is shorter than %d characters, so the server can't accept it", minTokenLength)
 	}
 	return token, nil
+}
+
+// storedToken returns the token `flarefs login` stored for server.
+func storedToken(server *url.URL, env environment) (string, error) {
+	dir, err := configFolder(env)
+	if err != nil {
+		return "", fmt.Errorf("no token: set %s or use --token-file (no stored one, %w)", tokenEnv, err)
+	}
+	token, err := env.credentials(dir).Get(credential.Key(server))
+	if errors.Is(err, credential.ErrNotFound) {
+		return "", fmt.Errorf("no token for %s: run \"flarefs login %s\", or set %s or use --token-file", server, server, tokenEnv)
+	}
+	if err != nil {
+		return "", fmt.Errorf("reading the token flarefs login stored: %w", err)
+	}
+	return strings.TrimSpace(token), nil
 }
 
 // resolveCacheDir returns dir, or flarefs under the user cache directory if
