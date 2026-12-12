@@ -8,7 +8,7 @@ On Linux, a systemd user unit keeps a **Volume** mounted (`contrib/systemd/`). W
   - `Recovery=1` starts a client that crashed again.
   - `Security` is `D:P(A;;RP;;;WD)`, which lets any user start a mount. The Launcher gives the user who starts an instance stop and query rights on it alone, so users stop only their own mounts.
   - `Credentials` is 0: the credential comes from `flarefs login` (ADR 0031).
-  - A PowerShell script in `contrib/windows/` adds and removes it, until the MSI (#202) does.
+  - The MSI adds and removes it (ADR 0033), and a PowerShell script in `contrib/windows/` does for the zip.
 - **The client as a Launcher child:**
   - It finds the user's folders, for its cache, config and logs, with `KnownFolderPath`, from its token, as the Launcher gives it SYSTEM's environment.
   - It logs to a file, `logs\<volume>.log` under its cache folder, rotated by size, since session 0 has no console and the Launcher's `Stderr` value is one path for every user.
