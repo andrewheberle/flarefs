@@ -141,8 +141,10 @@ func TestLoginSignsIn(t *testing.T) {
 			if !strings.Contains(stdout.String(), "Logged in to") {
 				t.Errorf("stdout = %q", stdout.String())
 			}
-			if tt.pastes != strings.Contains(stderr.String(), "paste") {
-				t.Errorf("asked for the address: %v, want %v:\n%s", !tt.pastes, tt.pastes, stderr.String())
+			// The address can be pasted either way; without a browser, the
+			// instructions say what the browser ends on.
+			if !strings.Contains(stderr.String(), "paste") || tt.pastes != strings.Contains(stderr.String(), "can't connect") {
+				t.Errorf("gave the instructions for no browser: %v, want %v:\n%s", !tt.pastes, tt.pastes, stderr.String())
 			}
 		})
 	}
@@ -200,6 +202,19 @@ func TestLogoutUnreachable(t *testing.T) {
 	err := run(t.Context(), []string{"logout", "http://127.0.0.1:1"}, env)
 	if err == nil || !strings.Contains(err.Error(), "couldn't revoke") {
 		t.Errorf("logout = %v, want it to say it couldn't revoke", err)
+	}
+	if len(store) != 0 {
+		t.Errorf("stored %v, want nothing", store)
+	}
+}
+
+func TestLogoutDamaged(t *testing.T) {
+	const server = "https://flarefs.example.com"
+	store := memStore{server: `{"type":"oauth"}`}
+	env := signInEnv(t, t.TempDir(), store, &bytes.Buffer{}, &bytes.Buffer{})
+	err := run(t.Context(), []string{"logout", server}, env)
+	if err == nil || !strings.Contains(err.Error(), "couldn't revoke") || !strings.Contains(err.Error(), "damaged") {
+		t.Errorf("logout = %v, want it to say it couldn't revoke the damaged sign-in", err)
 	}
 	if len(store) != 0 {
 		t.Errorf("stored %v, want nothing", store)
@@ -300,6 +315,55 @@ func TestRunMountStopsWhenTheSignInIsRefused(t *testing.T) {
 			}
 			if f.Refreshes() != 1 {
 				t.Errorf("%d refreshes, want 1", f.Refreshes())
+			}
+		})
+	}
+}
+
+func TestHistoryUsesStoredSignIn(t *testing.T) {
+	tests := []struct {
+		name    string
+		refused bool
+	}{
+		{name: "signed in"},
+		{name: "refused", refused: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := oauthtest.NewServer(t)
+			expiry := time.Now().Add(time.Hour)
+			if tt.refused {
+				f.FailRefreshes("invalid_grant")
+				expiry = time.Now().Add(-time.Minute)
+			}
+			store := memStore{}
+			dir := t.TempDir()
+			storedSignIn(f, store, f.URL, expiry)
+			env := signInEnv(t, dir, store, &bytes.Buffer{}, &bytes.Buffer{})
+			env.getenv = func(string) string { return "" }
+			d := &helloDialer{}
+			env.newDialer = func(cfg mountConfig) session.Dialer {
+				if cfg.tokens == nil {
+					t.Fatal("no token source for the stored sign-in")
+				}
+				return tokenDialer{tokens: sessionTokens{cfg.tokens}, d: d}
+			}
+			cache := filepath.Join(dir, "elsewhere")
+			err := run(t.Context(), []string{"history", f.URL, "home", "Docs/report.docx", "--cache-dir", cache}, env)
+			if tt.refused {
+				if !errors.Is(err, oauth.ErrRefused) || !strings.Contains(err.Error(), "run \"flarefs login "+f.URL+"\"") {
+					t.Errorf("history = %v, want it to say to run flarefs login", err)
+				}
+				return
+			}
+			// The fake server answers only the Hello, so the listing itself
+			// fails; the Hello names the Device the sign-in is for.
+			id, err := device.ID(t.Context(), cache)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := d.device.Load().(string); got != id {
+				t.Errorf("the Hello named Device %q, want %q from --cache-dir", got, id)
 			}
 		})
 	}

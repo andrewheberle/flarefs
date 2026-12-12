@@ -194,7 +194,7 @@ func signedIn(t *testing.T, cache string) string {
 		if err != nil {
 			t.Fatalf("signing in: %v", err)
 		}
-		src = oauth.NewSource(cred, &memStore{}, oauth.SourceOptions{})
+		src = oauth.NewSource(cred, &memStore{value: cred.Encode()}, oauth.SourceOptions{})
 		if env.signIns == nil {
 			env.signIns = map[string]*oauth.Source{}
 		}
@@ -216,6 +216,9 @@ type memStore struct {
 func (m *memStore) Get() (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.value == "" {
+		return "", oauth.ErrNotStored
+	}
 	return m.value, nil
 }
 

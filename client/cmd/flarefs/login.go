@@ -227,9 +227,14 @@ func (c *logoutCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args
 	if err != nil {
 		return err
 	}
+	// A token given as it is has nothing to revoke. A damaged sign-in
+	// can't be revoked, but its refresh token may still work.
 	var revokeErr error
-	if cred, err := oauth.Decode(stored); err == nil {
+	switch cred, err := oauth.Decode(stored); {
+	case err == nil:
 		revokeErr = revoke(ctx, server, cred)
+	case !errors.Is(err, oauth.ErrNotOAuth):
+		revokeErr = fmt.Errorf("the stored sign-in is damaged: %w", err)
 	}
 	if err := store.Delete(key); err != nil && !errors.Is(err, credential.ErrNotFound) {
 		return err

@@ -123,8 +123,10 @@ func (t *helloTransport) Write(_ context.Context, b []byte) error {
 	if err := proto.Unmarshal(b, &m); err != nil {
 		return err
 	}
-	t.d.machine.Store(m.GetHello().GetMachine())
-	t.d.device.Store(m.GetHello().GetDeviceId())
+	if m.GetHello() != nil {
+		t.d.machine.Store(m.GetHello().GetMachine())
+		t.d.device.Store(m.GetHello().GetDeviceId())
+	}
 	result := &flarefsv1.HelloResult{Session: "s1", VolumeLabel: "Home"}
 	if !t.d.noCacheKey {
 		result.CacheKey = bytes.Repeat([]byte{7}, session.CacheKeyLength)

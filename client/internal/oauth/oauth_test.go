@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -149,6 +150,9 @@ func TestSignInLoopback(t *testing.T) {
 			}()
 			return nil
 		},
+		// No input to paste from, as under a service manager: the browser
+		// still signs in.
+		Paste: func(context.Context) (string, error) { return "", io.EOF },
 	}
 	c, err := s.Run(t.Context())
 	if err != nil {
@@ -186,6 +190,12 @@ func TestSignInPaste(t *testing.T) {
 			name:    "the browser can't be opened",
 			paste:   func(landed string) string { return "  " + landed + "  \n" },
 			browser: func(context.Context, string) error { return errors.New("no display") },
+		},
+		{
+			// An opener that starts but shows no browser.
+			name:    "the browser doesn't open",
+			paste:   func(landed string) string { return landed + "\n" },
+			browser: func(context.Context, string) error { return nil },
 		},
 		{
 			name: "another sign-in's address",
@@ -295,6 +305,32 @@ func TestSignInCancelled(t *testing.T) {
 	_, err = SignIn{Server: srv, Out: &out, OpenBrowser: func(context.Context, string) error { cancel(); return nil }}.Run(ctx)
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("Run = %v, want it cancelled", err)
+	}
+}
+
+func TestCheckEndpoint(t *testing.T) {
+	tests := []struct {
+		url string
+		ok  bool
+	}{
+		{url: "https://flarefs.example.com/token", ok: true},
+		{url: "http://127.0.0.1:8787/token", ok: true},
+		{url: "http://127.1.2.3/token", ok: true},
+		{url: "http://[::1]:8787/token", ok: true},
+		{url: "http://localhost:8787/token", ok: true},
+		{url: "http://flarefs.example.com/token"},
+		// Names that only look like loopback addresses.
+		{url: "http://127.files.example/token"},
+		{url: "http://127.0.0.1.example/token"},
+		{url: "http://192.168.1.2/token"},
+		{url: "/token"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.url, func(t *testing.T) {
+			if err := checkEndpoint(tt.url); (err == nil) != tt.ok {
+				t.Errorf("checkEndpoint = %v, want ok %v", err, tt.ok)
+			}
+		})
 	}
 }
 

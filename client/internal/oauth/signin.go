@@ -90,14 +90,20 @@ func (s SignIn) Run(ctx context.Context) (_ Credential, err error) {
 		_ = srv.Shutdown(ctx)
 	}()
 
+	// The address can be pasted back even when a browser opens, as an
+	// opener can start and still fail to show one.
 	var pasted <-chan answer
 	if s.OpenBrowser != nil && s.OpenBrowser(ctx, address) == nil {
 		_, _ = fmt.Fprintf(s.Out, "Signing in in your browser. If it didn't open, go to:\n\n  %s\n\n", address)
+		if s.Paste != nil {
+			_, _ = fmt.Fprint(s.Out, "Then paste here the address the browser ends on.\nAddress: ")
+			pasted = s.readPasted(ctx, state, true)
+		}
 	} else {
 		_, _ = fmt.Fprintf(s.Out, "To sign in, open this address in a browser:\n\n  %s\n\n", address)
 		if s.Paste != nil {
 			_, _ = fmt.Fprint(s.Out, "Then paste here the address the browser ends on. It may say it can't connect; that's expected.\nAddress: ")
-			pasted = s.readPasted(ctx, state)
+			pasted = s.readPasted(ctx, state, false)
 		}
 	}
 	var a answer
@@ -143,13 +149,16 @@ func (s SignIn) callback(state string, answers chan<- answer) http.Handler {
 }
 
 // readPasted reads the address the user pastes, and sends what it brings
-// back.
-func (s SignIn) readPasted(ctx context.Context, state string) <-chan answer {
+// back. If optional, as while a browser signs in, failing to read one, as
+// when there's no input, sends nothing, leaving the browser to answer.
+func (s SignIn) readPasted(ctx context.Context, state string, optional bool) <-chan answer {
 	out := make(chan answer, 1)
 	go func() {
 		line, err := s.Paste(ctx)
 		if err != nil {
-			out <- answer{err: fmt.Errorf("reading the address: %w", err)}
+			if !optional {
+				out <- answer{err: fmt.Errorf("reading the address: %w", err)}
+			}
 			return
 		}
 		u, err := url.Parse(strings.TrimSpace(line))

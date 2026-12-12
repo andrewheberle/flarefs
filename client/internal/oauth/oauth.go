@@ -16,6 +16,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
@@ -124,9 +125,14 @@ func checkEndpoint(raw string) error {
 	}
 }
 
-// isLoopback reports whether host is a loopback address or localhost.
+// isLoopback reports whether host is localhost or a loopback IP address,
+// rather than a name that only starts like one, such as 127.example.com.
 func isLoopback(host string) bool {
-	return host == "localhost" || host == "::1" || strings.HasPrefix(host, "127.")
+	if host == "localhost" {
+		return true
+	}
+	a, err := netip.ParseAddr(host)
+	return err == nil && a.IsLoopback()
 }
 
 // getJSON GETs u and decodes its JSON answer into v.

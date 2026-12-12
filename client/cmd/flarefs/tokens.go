@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/url"
 
+	"github.com/andrewheberle/flarefs/client/internal/credential"
 	"github.com/andrewheberle/flarefs/client/internal/oauth"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 )
@@ -35,8 +36,15 @@ type boundStore struct {
 	key   string
 }
 
-func (b boundStore) Get() (string, error) { return b.store.Get(b.key) }
-func (b boundStore) Set(v string) error   { return b.store.Set(b.key, v) }
+func (b boundStore) Get() (string, error) {
+	v, err := b.store.Get(b.key)
+	if errors.Is(err, credential.ErrNotFound) {
+		return "", fmt.Errorf("%w: %w", oauth.ErrNotStored, err)
+	}
+	return v, err
+}
+
+func (b boundStore) Set(v string) error { return b.store.Set(b.key, v) }
 
 // sessionTokens hands a Session a sign-in's tokens. A renewal the server
 // refuses is permanent, so the Session stops trying.

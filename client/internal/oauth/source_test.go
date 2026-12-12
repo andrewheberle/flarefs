@@ -1,6 +1,7 @@
 package oauth
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"sync"
@@ -16,11 +17,22 @@ type memStore struct {
 	value string
 	fail  error
 	sets  int
+	// onGet, if set, is called with the number of each Get before it
+	// reads the value, as another process would change it.
+	onGet func(m *memStore, n int)
+	gets  int
 }
 
 func (m *memStore) Get() (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.gets++
+	if m.onGet != nil {
+		m.onGet(m, m.gets)
+	}
+	if m.value == "" {
+		return "", ErrNotStored
+	}
 	return m.value, nil
 }
 
@@ -242,5 +254,73 @@ func TestSourceTakesUpAnotherRenewalAfterRefusal(t *testing.T) {
 	}
 	if f.Refreshes() != 1 || store.stored(t).AccessToken != got {
 		t.Errorf("after %d refreshes, stored %+v", f.Refreshes(), store.stored(t))
+	}
+}
+
+func TestSourceAfterLoginOrLogout(t *testing.T) {
+	// Another process changes the store while this Source renews: before
+	// it reads the store (the first Get), or between the renewal and
+	// storing its result (the second).
+	newer := func(f *oauthtest.Server, now time.Time) string {
+		return Credential{ClientID: oauthtest.ClientID, TokenEndpoint: f.URL + "/token", Resource: f.URL + "/v1",
+			AccessToken: "access-new", RefreshToken: "refresh-new", Expiry: now.Add(time.Hour)}.Encode()
+	}
+	tests := []struct {
+		name string
+		at   int
+		// stored is what the other process leaves in the store: "" for
+		// none, or a value from newer.
+		stored  func(f *oauthtest.Server, now time.Time) string
+		want    string
+		refused bool
+	}{
+		{name: "logout before the renewal", at: 1, stored: func(*oauthtest.Server, time.Time) string { return "" }, refused: true},
+		{name: "logout during the renewal", at: 2, stored: func(*oauthtest.Server, time.Time) string { return "" }, refused: true},
+		{name: "login with a token during the renewal", at: 2,
+			stored: func(*oauthtest.Server, time.Time) string { return "a-shared-token-of-at-least-32-characters" }, refused: true},
+		{name: "login during the renewal", at: 2, stored: newer, want: "access-new"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := oauthtest.NewServer(t)
+			var refusals int
+			s, store, now := newTestSource(t, f, 0, SourceOptions{OnRefused: func(error) { refusals++ }})
+			after := tt.stored(f, now)
+			store.onGet = func(m *memStore, n int) {
+				if n == tt.at {
+					m.value = after
+				}
+			}
+			got, err := s.Token(t.Context())
+			if tt.refused {
+				if !errors.Is(err, ErrRefused) || refusals != 1 {
+					t.Errorf("Token = %q, %v with %d refusals, want ErrRefused once", got, err, refusals)
+				}
+			} else if err != nil || got != tt.want {
+				t.Errorf("Token = %q, %v, want %q", got, err, tt.want)
+			}
+			// What the other process stored is left as it is.
+			if store.value != after || store.sets != 0 {
+				t.Errorf("after %d sets the store holds %q, want %q", store.sets, store.value, after)
+			}
+		})
+	}
+}
+
+func TestSourceWaitGivesUp(t *testing.T) {
+	f := oauthtest.NewServer(t)
+	s, _, _ := newTestSource(t, f, time.Hour, SourceOptions{})
+	// Another caller holds the Source, as while renewing.
+	if err := s.lock(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	defer s.unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	defer cancel()
+	if got, err := s.Token(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Token = %q, %v, want it to give up when its context ends", got, err)
+	}
+	if got, err := s.Refresh(ctx, "access-0"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Refresh = %q, %v, want it to give up when its context ends", got, err)
 	}
 }
