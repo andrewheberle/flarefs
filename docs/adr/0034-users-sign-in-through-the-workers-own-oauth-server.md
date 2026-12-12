@@ -9,6 +9,11 @@ Native clients share one bearer token, browsers sign in through Cloudflare Acces
   - It's built on `@cloudflare/workers-oauth-provider`, which supplies what MCP clients need: OAuth 2.1 with PKCE, discovery (RFC 8414 and RFC 9728), audience checks (RFC 8707), refresh tokens, revocation, dynamic client registration and client ID metadata documents.
   - Its tokens are opaque, stored as hashes in Workers KV, so checking one is a KV read. The Worker caches a checked token in the isolate for up to 60 seconds.
   - Access tokens last 1 hour and refresh tokens 30 days, rotated and renewed while in use. A revocation takes effect within the cache's 60 seconds whatever a token's lifetime, so a shorter one would only add KV writes.
+- **Each refresh asks the provider again.**
+  - At sign-in, the Worker also asks the provider for a refresh token (`offline_access`, or Google's `access_type=offline`), and keeps it encrypted in the **Grant**, never in the tokens it issues.
+  - Each hourly refresh first uses it at the provider. A provider refuses it once the user is disabled or removed, as Entra ID and Google do. The **Grant** is then revoked and its **Sessions** closed, so leaving the organization ends FlareFS access within the hour, with no step in FlareFS.
+  - If the provider can't answer, the refresh fails with `temporarily_unavailable` and the **Grant** is kept, so the client tries again rather than signing in again.
+  - A provider that gives no refresh token isn't asked again: its users keep access until their **Grants** expire unused, or are revoked, so offboarding includes revoking them.
 - **A user is a verified email.**
   - The **Principal** is the ID token's `email`, in lower case, with `sub` recorded beside it.
   - A token with `email_verified: false` is refused. One without the claim is accepted, as Access leaves it out.
@@ -32,12 +37,15 @@ Native clients share one bearer token, browsers sign in through Cloudflare Acces
 - **Requiring `email_verified`.** It would lock out Access as a provider. Checking the issuer stops the case it guards against.
 - **Several providers at once.** It needs a page to pick one, and a person could arrive as two **Principals**. One provider can become a list later without breaking anything.
 - **15-minute access tokens.** About 430k KV writes a month for 50 **Devices** mounted around the clock, against about 110k for an hour, with revocation no faster.
+- **Trusting a Grant until it expires,** without asking the provider again. Someone disabled at the provider would keep access for up to 30 days after their last use, unless an operator remembered to revoke them here.
+- **A fixed 30-day lifetime for every Grant,** so each sign-in goes back to the provider monthly. It needs no refresh token, but every mount would stop each month until `flarefs login` ran again, against ADR 0031's one interactive sign-in.
 
 ## Consequences
 
 - **ADR 0026's use of Access is superseded.** Its hostname split, its `Origin` checks and its per-**Volume** lists stay.
 - **ADR 0031's Phase 3 plan for `login`** is this, rather than Access's managed OAuth.
-- **Workers KV is a new meter:** about 110k writes a month for the README's office, mostly refreshes, tens of thousands of reads and a few MB, all within the included amounts. The Access row leaves the cost table.
+- **Workers KV is a new meter:** about 70k writes and 0.4M reads a month for the README's office, mostly refreshes and token checks, and under 1 MB, all within the included amounts. The Access row leaves the cost table.
+- **Each refresh is a call to the provider,** about 36k a month for the README's office. They're outbound requests, which Cloudflare doesn't bill, and a refresh waits on the provider, so it's slower and fails while the provider is down.
 - **`@cloudflare/workers-oauth-provider` is a new dependency,** and the Worker gains the `global_fetch_strictly_public` compatibility flag, which it needs for client ID metadata documents. Its only outbound `fetch` calls are to other sites.
 - **Credentials for unattended use,** such as scheduled **Backups**, are left to #340.
 - **Built in #334 to #338,** under #275.

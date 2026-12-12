@@ -7,14 +7,17 @@ export interface VolumeConfig {
   /** Where to create the Volume's object instead of near its first request (ADR 0003). */
   readonly locationHint?: DurableObjectLocationHint;
   /**
-   * Who may use the Volume from the web (ADR 0026): lower-cased emails, or
-   * {@link EVERYONE} for everyone Access lets in. Without a list the Volume
-   * isn't on the web.
+   * Who may use the Volume (ADR 0034): lower-cased emails, or
+   * {@link EVERYONE} for everyone who signs in. It applies to every client
+   * that signs in, and to browsers (ADR 0026), but not to the clients'
+   * shared token, which reaches every Volume until it goes (#338). Without
+   * a list, no one who signs in may use the Volume. Configured as `users`,
+   * or as `web`, its earlier name, until #338.
    */
-  readonly web?: readonly string[];
+  readonly users?: readonly string[];
 }
 
-/** In a Volume's `web` list, allows everyone who signs in through Access. */
+/** In a Volume's `users` list, allows everyone who signs in. */
 export const EVERYONE = "*";
 
 /**
@@ -65,7 +68,7 @@ const MIN_TOKEN_LENGTH = 32;
 /** The longest email address SMTP allows. */
 const MAX_EMAIL_LENGTH = 254;
 
-/** Something with an `@` and no spaces: Access has already checked it's an email. */
+/** Something with an `@` and no spaces: the identity provider has already checked it's an email. */
 const EMAIL = /^[^\s@]+@[^\s@]+$/;
 
 /** A hostname: letters, digits, dashes and dots, without a port. */
@@ -101,7 +104,7 @@ function parseVolume(entry: unknown, i: number): VolumeConfig {
   const id: unknown = Reflect.get(entry, "id");
   const label: unknown = Reflect.get(entry, "label");
   const locationHint: unknown = Reflect.get(entry, "locationHint");
-  const web = parseWebList(Reflect.get(entry, "web"), i);
+  const users = parseUsers(entry, i);
   if (typeof id !== "string" || !VOLUME_ID.test(id)) {
     throw new ConfigError(
       `FLAREFS_VOLUMES[${String(i)}].id must be 1-63 lower-case letters, digits or dashes`,
@@ -112,7 +115,7 @@ function parseVolume(entry: unknown, i: number): VolumeConfig {
       `FLAREFS_VOLUMES[${String(i)}].label must be 1-${String(MAX_LABEL_LENGTH)} characters`,
     );
   }
-  const volume: VolumeConfig = web === undefined ? { id, label } : { id, label, web };
+  const volume: VolumeConfig = users === undefined ? { id, label } : { id, label, users };
   if (locationHint === undefined) {
     return volume;
   }
@@ -125,12 +128,35 @@ function parseVolume(entry: unknown, i: number): VolumeConfig {
   return { ...volume, locationHint: hint };
 }
 
-/** Validates a Volume's `web` list, lower-casing its emails as Access's may differ in case. */
-function parseWebList(value: unknown, i: number): readonly string[] | undefined {
-  if (value === undefined) {
-    return undefined;
+/**
+ * Validates a Volume's `users` list, or its `web` list, the same list under
+ * its earlier name, lower-casing its emails as a provider's may differ in case.
+ */
+function parseUsers(entry: object, i: number): readonly string[] | undefined {
+  const users: unknown = Reflect.get(entry, "users");
+  const web: unknown = Reflect.get(entry, "web");
+  if (users !== undefined && web !== undefined) {
+    throw new ConfigError(`FLAREFS_VOLUMES[${String(i)}] must give "users" or "web", not both`);
   }
-  const where = `FLAREFS_VOLUMES[${String(i)}].web`;
+  if (web !== undefined) {
+    warnWebOnce();
+    return parseEmailList(web, `FLAREFS_VOLUMES[${String(i)}].web`);
+  }
+  return users === undefined ? undefined : parseEmailList(users, `FLAREFS_VOLUMES[${String(i)}].users`);
+}
+
+/** Whether this isolate has warned of a `web` list, so a request's config doesn't log each time. */
+let warnedWeb = false;
+
+function warnWebOnce(): void {
+  if (!warnedWeb) {
+    warnedWeb = true;
+    console.warn({ message: 'a Volume\'s "web" list is now called "users", and applies to every client that signs in' });
+  }
+}
+
+/** Validates a list of emails, or {@link EVERYONE}, lower-casing the emails. */
+function parseEmailList(value: unknown, where: string): readonly string[] {
   if (!Array.isArray(value)) {
     throw new ConfigError(`${where} must be an array of emails, or "${EVERYONE}"`);
   }
@@ -146,11 +172,12 @@ function parseWebList(value: unknown, i: number): readonly string[] | undefined 
 }
 
 /**
- * Reports whether `email`, as Access signed it in, may use `volume` from the
- * web: the Volume has a `web` list, and it holds {@link EVERYONE} or the email.
+ * Reports whether `email`, as a provider or Access signed it in, may use
+ * `volume`: the Volume has a `users` list, and it holds {@link EVERYONE} or
+ * the email.
  */
-export function allowedOnWeb(volume: VolumeConfig, email: string): boolean {
-  const list = volume.web;
+export function allowed(volume: VolumeConfig, email: string): boolean {
+  const list = volume.users;
   return list !== undefined && (list.includes(EVERYONE) || list.includes(email.toLowerCase()));
 }
 
@@ -186,17 +213,111 @@ export function parseWeb(setting: unknown): WebConfig | null {
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 function parseTeamDomain(value: unknown): string {
-  const message = "FLAREFS_WEB.teamDomain must be an origin such as https://<team>.cloudflareaccess.com";
+  return parseOrigin(value, "FLAREFS_WEB.teamDomain must be an origin such as https://<team>.cloudflareaccess.com");
+}
+
+/** Whether `url` is `https`, or `http` on a loopback address for local testing. */
+function isSecure(url: URL): boolean {
+  return url.protocol === "https:" || (url.protocol === "http:" && LOOPBACK.has(url.hostname));
+}
+
+/** Validates an origin, `https` or `http` on a loopback address, with nothing after it but a slash. */
+function parseOrigin(value: unknown, message: string): string {
   if (typeof value !== "string" || !URL.canParse(value)) {
     throw new ConfigError(message);
   }
   const url = new URL(value);
-  const secure = url.protocol === "https:" || (url.protocol === "http:" && LOOPBACK.has(url.hostname));
-  if (!secure || value.replace(/\/$/, "") !== url.origin) {
+  if (!isSecure(url) || value.replace(/\/$/, "") !== url.origin) {
     throw new ConfigError(message);
   }
   return url.origin;
 }
+
+/** The identity provider every user signs in through (ADR 0034). */
+export interface ProviderConfig {
+  /** The provider's OIDC issuer, which an ID token's `iss` must equal exactly. */
+  readonly issuer: string;
+  /** The Worker's client ID at the provider. */
+  readonly clientId: string;
+  /** The Worker's client secret at the provider, from the `FLAREFS_OIDC_CLIENT_SECRET` secret. */
+  readonly clientSecret: string;
+}
+
+/** The Worker's own OAuth server's settings, from `FLAREFS_OAUTH` (ADR 0034). */
+export interface OAuthConfig {
+  /**
+   * The API hostname's origin, such as `https://flarefs.example.com`: the
+   * OAuth server's issuer, and the origin of the resources it issues tokens for.
+   */
+  readonly origin: string;
+  readonly provider: ProviderConfig;
+}
+
+/**
+ * Entra ID's issuers for more than one tenant. A user of any tenant can sign
+ * in through them, and another tenant can give its users any email ("nOAuth"),
+ * so an email from them proves nothing (ADR 0034).
+ */
+const ENTRA_SHARED_TENANTS = new Set(["common", "organizations", "consumers", "{tenantid}"]);
+
+/** Entra ID's sign-in host. */
+const ENTRA_HOST = "login.microsoftonline.com";
+
+/**
+ * Validates the optional `FLAREFS_OAUTH` setting: an object, or the same as
+ * JSON text, giving the API hostname's origin and the identity provider's
+ * issuer and client ID; and the `FLAREFS_OIDC_CLIENT_SECRET` secret beside it.
+ * The origin and the issuer are `https`, or `http` on a loopback address
+ * for local testing.
+ *
+ * @returns the settings, or `null` if they're absent and signing in is off.
+ * @throws {@link ConfigError} if they're present but malformed, the secret
+ * is missing, or the issuer is one of Entra ID's for more than one tenant.
+ */
+export function parseOAuth(setting: unknown, secret: unknown): OAuthConfig | null {
+  if (setting === undefined || setting === "") {
+    return null;
+  }
+  const value = fromJSON(setting, "FLAREFS_OAUTH");
+  if (typeof value !== "object" || value === null) {
+    throw new ConfigError("FLAREFS_OAUTH must be an object");
+  }
+  const origin = parseOrigin(Reflect.get(value, "origin"), "FLAREFS_OAUTH.origin must be an origin such as https://flarefs.example.com");
+  const provider: unknown = Reflect.get(value, "provider");
+  if (typeof provider !== "object" || provider === null) {
+    throw new ConfigError("FLAREFS_OAUTH.provider must be an object");
+  }
+  const issuer = parseIssuer(Reflect.get(provider, "issuer"));
+  const clientId: unknown = Reflect.get(provider, "clientId");
+  if (typeof clientId !== "string" || clientId.length === 0) {
+    throw new ConfigError("FLAREFS_OAUTH.provider.clientId must be the Worker's client ID at the provider");
+  }
+  if (typeof secret !== "string" || secret.length === 0) {
+    throw new ConfigError("FLAREFS_OIDC_CLIENT_SECRET must be set when FLAREFS_OAUTH is");
+  }
+  return { origin, provider: { issuer, clientId, clientSecret: secret } };
+}
+
+/** Validates an OIDC issuer: an `https` URL, or `http` on a loopback address, that isn't one shared by Entra's tenants. */
+function parseIssuer(value: unknown): string {
+  const message = "FLAREFS_OAUTH.provider.issuer must be the provider's issuer, an https URL";
+  if (typeof value !== "string" || !URL.canParse(value)) {
+    throw new ConfigError(message);
+  }
+  const url = new URL(value);
+  if (!isSecure(url) || url.search !== "" || url.hash !== "" || url.username !== "" || url.password !== "") {
+    throw new ConfigError(message);
+  }
+  // URL percent-encodes the braces of Entra's {tenantid} placeholder.
+  const tenant = (url.pathname.split("/")[1] ?? "").replace(/%7b/gi, "{").replace(/%7d/gi, "}").toLowerCase();
+  if (url.hostname === ENTRA_HOST && ENTRA_SHARED_TENANTS.has(tenant)) {
+    throw new ConfigError(
+      "FLAREFS_OAUTH.provider.issuer must name one Entra ID tenant: its common, organizations and consumers issuers let other tenants sign in with any email",
+    );
+  }
+  return value;
+}
+
 
 /** Parses `setting` as JSON if it's text, as variables given on the command line are. */
 function fromJSON(setting: unknown, name: string): unknown {

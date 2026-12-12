@@ -87,8 +87,8 @@ describe("the master key report (#189)", () => {
       new Request(REPORT_URL, { method: "POST", headers: { Authorization: `Bearer ${TEST_ADMIN_TOKEN}` } }),
       TEST_ADMIN_TOKEN,
       [
-        { id: "empty", keyStatus: () => Promise.resolve({ state: "none" }) },
-        { id: "gone", keyStatus: () => Promise.reject(new Error("object reset")) },
+        { id: "empty", keyStatus: () => Promise.resolve({ state: "none" }), closeSessions: () => Promise.resolve(0) },
+        { id: "gone", keyStatus: () => Promise.reject(new Error("object reset")), closeSessions: () => Promise.resolve(0) },
       ],
     );
     expect(await response.json()).toEqual({

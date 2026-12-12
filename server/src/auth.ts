@@ -4,10 +4,21 @@ import type { WebConfig } from "./config";
 /** Who a request was authenticated as. */
 export interface Principal {
   /**
-   * For diagnostics. Every native client shares one token in Phase 2, so for
-   * them it's always the same; for a browser it's the email Access signed in.
+   * The email of whoever signed in, through the identity provider (ADR 0034)
+   * or Access (ADR 0026), in lower case. For the clients' shared token it's
+   * always the same, for diagnostics.
    */
   readonly name: string;
+  /**
+   * Whether the request comes from someone who signed in, so each Volume's
+   * `users` list applies. The clients' shared token reaches every Volume
+   * until it goes (#338).
+   */
+  readonly signedIn: boolean;
+  /** For an OAuth token, its Grant's own key, which its Sessions carry so revoking the Grant can close them. */
+  readonly grant?: string;
+  /** For `flarefs login`'s tokens, the Device that signed in, which the Session's Hello must name. */
+  readonly device?: string | null;
 }
 
 const BEARER = "Bearer ";
@@ -32,7 +43,17 @@ export async function authenticate(request: Request, token: string): Promise<Pri
     digest(header.slice(BEARER.length)),
     digest(token),
   ]);
-  return crypto.subtle.timingSafeEqual(given, expected) ? { name: "shared-token" } : null;
+  return crypto.subtle.timingSafeEqual(given, expected) ? { name: "shared-token", signedIn: false } : null;
+}
+
+/** The bearer token a request carries, or `null` if it has none. */
+export function bearerToken(request: Request): string | null {
+  const header = request.headers.get("Authorization");
+  if (header?.startsWith(BEARER) !== true) {
+    return null;
+  }
+  const token = header.slice(BEARER.length);
+  return token === "" ? null : token;
 }
 
 async function digest(value: string): Promise<ArrayBuffer> {
@@ -87,7 +108,7 @@ export async function authenticateAccess(request: Request, web: WebConfig): Prom
       requiredClaims: ["exp"],
     });
     const email: unknown = payload.email;
-    return typeof email === "string" && email !== "" ? { name: email.toLowerCase() } : null;
+    return typeof email === "string" && email !== "" ? { name: email.toLowerCase(), signedIn: true } : null;
   } catch (err) {
     console.warn({ message: "refusing an Access JWT", error: err instanceof Error ? err.message : String(err) });
     return null;

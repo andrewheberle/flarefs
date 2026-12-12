@@ -1,0 +1,107 @@
+import favicon from "../../docs/brand/web/favicon.svg";
+import lockup from "../../docs/brand/lockups/flarefs-horizontal.svg";
+
+/**
+ * The pages FlareFS itself shows while someone signs in (ADR 0034): the
+ * consent page and the error page. They carry the brand from `docs/brand/`,
+ * whose SVGs the build inlines, and run no script: their Content Security
+ * Policy allows only their own style, the favicon as a data URI, and forms
+ * posted back to this origin, and forbids framing.
+ */
+
+/** Deep Ink and Flare Gold (`docs/brand/GUIDELINES.md`). */
+const INK = "#16233B";
+const GOLD = "#FFC233";
+
+/** The favicon as a data URI, so the page fetches nothing. */
+const FAVICON = `data:image/svg+xml;base64,${btoa(favicon)}`;
+
+/** What a consent page shows: the facts ADR 0034 requires, from the request's client. */
+export interface ConsentPage {
+  /** The client's name, which it chose itself unless {@link ConsentPage.clientDomain} is set. */
+  readonly clientName: string;
+  /** For a client ID metadata document client, the domain its client ID is on. */
+  readonly clientDomain?: string;
+  /** Where the client's tokens will go. */
+  readonly redirectHost: string;
+  /** Whether that's this machine, where any program could be listening. */
+  readonly redirectIsLoopback: boolean;
+  /** The form's handle, which binds the approval to this browser. */
+  readonly handle: string;
+  /** Where the form posts. */
+  readonly action: string;
+}
+
+/** Renders the consent page, with `headers` (the library's binding cookie and anti-framing headers) added to. */
+export function consentPage(page: ConsentPage, headers: Headers): Response {
+  const name = escape(page.clientName);
+  const domain = page.clientDomain === undefined ? "" : `<p class="small">Its address is <strong>${escape(page.clientDomain)}</strong>.</p>`;
+  const loopback = page.redirectIsLoopback
+    ? `<p class="warn">It will send your access to a program on this computer. Allow it only if you just started that program.</p>`
+    : "";
+  const body = `<h1>Allow <strong>${name}</strong> to read your files?</h1>
+<p><strong>${name}</strong> asks to read the files in the FlareFS Volumes you can use, for as long as you keep using it. If you allow it, you'll sign in next.</p>
+${domain}
+<p class="small">It will be sent to <strong>${escape(page.redirectHost)}</strong>.</p>
+${loopback}
+<form method="post" action="${escape(page.action)}">
+<input type="hidden" name="handle" value="${escape(page.handle)}">
+<button type="submit" name="decision" value="allow" class="primary">Allow</button>
+<button type="submit" name="decision" value="deny">Deny</button>
+</form>`;
+  return render("Allow access to FlareFS?", body, 200, headers);
+}
+
+/** Renders an error page, for a sign-in that can't go on and has nowhere safe to send the browser back to. */
+export function errorPage(title: string, detail: string, status: number, headers: Headers = new Headers()): Response {
+  const body = `<h1>${escape(title)}</h1>
+<p>${escape(detail)}</p>`;
+  return render(title, body, status, headers);
+}
+
+function render(title: string, body: string, status: number, headers: Headers): Response {
+  const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>${escape(title)} · FlareFS</title>
+<link rel="icon" type="image/svg+xml" href="${FAVICON}">
+<style nonce="${nonce}">
+body{margin:0;background:#f4f5f7;color:${INK};font-family:"Noto Sans",system-ui,-apple-system,"Segoe UI",sans-serif;line-height:1.5}
+main{max-width:32rem;margin:4rem auto;padding:2rem;background:#fff;border-radius:12px;box-shadow:0 1px 3px rgba(22,35,59,.15)}
+.logo{display:block;width:180px;margin:0 0 2rem}
+h1{font-size:1.35rem;margin:0 0 1rem}
+.small{font-size:.9rem}
+.warn{border-left:4px solid ${INK};padding-left:.75rem}
+button{font:inherit;padding:.5rem 1.25rem;margin:1rem .5rem 0 0;border-radius:6px;border:1px solid ${INK};background:#fff;color:${INK};cursor:pointer}
+button.primary{background:${INK};color:#fff}
+button.primary:focus-visible{outline:3px solid ${GOLD};outline-offset:2px}
+</style>
+</head>
+<body>
+<main>
+<div class="logo">${lockup}</div>
+${body}
+</main>
+</body>
+</html>`;
+  const out = new Headers(headers);
+  out.set("Content-Type", "text/html; charset=utf-8");
+  out.set(
+    "Content-Security-Policy",
+    `default-src 'none'; style-src 'nonce-${nonce}'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`,
+  );
+  out.set("X-Frame-Options", "DENY");
+  out.set("X-Content-Type-Options", "nosniff");
+  out.set("Referrer-Policy", "no-referrer");
+  out.set("Cache-Control", "no-store");
+  return new Response(html, { status, headers: out });
+}
+
+/** Escapes text for HTML, in content and in quoted attributes. */
+export function escape(text: string): string {
+  return text.replace(/[&<>"']/g, (c) => `&#${String(c.charCodeAt(0))};`);
+}

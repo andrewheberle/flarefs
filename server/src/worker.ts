@@ -1,20 +1,24 @@
 import { ADMIN_PREFIX, serveAdmin } from "./admin";
-import { ACCESS_JWT_HEADER, authenticate, authenticateAccess, type Principal } from "./auth";
+import { ACCESS_JWT_HEADER, authenticate, authenticateAccess, bearerToken, type Principal } from "./auth";
 import { readChunk, serveChunk } from "./chunks";
 import {
   ConfigError,
-  allowedOnWeb,
+  allowed,
   parseAdminToken,
+  parseOAuth,
   parseToken,
   parseVolumes,
   parseWeb,
+  type OAuthConfig,
   type VolumeConfig,
   type WebConfig,
 } from "./config";
 import { serveDownload } from "./download";
 import { keyring, type Keyring } from "./keyring";
+import { authenticateToken, challenge, grantStore, serveOAuth } from "./oauth";
 
-import { PRINCIPAL_HEADER, VOLUME_LABEL_HEADER, type VolumeObject } from "./volume/object";
+import { DEVICE_HEADER, GRANT_HEADER, PRINCIPAL_HEADER, VOLUME_LABEL_HEADER } from "./volume/object";
+import { volumeObject } from "./volumes";
 
 export { VolumeObject } from "./volume/object";
 
@@ -43,6 +47,8 @@ interface Config {
   readonly adminToken: string | null;
   readonly volumes: readonly VolumeConfig[];
   readonly web: WebConfig | null;
+  /** The Worker's own OAuth server (ADR 0034), or `null` if signing in is off. */
+  readonly oauth: OAuthConfig | null;
 }
 
 export default {
@@ -64,8 +70,9 @@ export default {
 } satisfies ExportedHandler<Env>;
 
 /**
- * Authenticates a native client's request by its bearer token, then hands a
- * Session's WebSocket to its Volume's object, or serves a chunk.
+ * Serves the OAuth server's routes (ADR 0034), then authenticates a native
+ * client's request by its bearer token, the shared one or an OAuth token, and
+ * hands a Session's WebSocket to its Volume's object, or serves a chunk.
  */
 async function serveNative(request: Request, env: Env, ctx: ExecutionContext, config: Config): Promise<Response> {
   // The operator's routes take the admin token, never clients' (ADR 0027).
@@ -73,22 +80,35 @@ async function serveNative(request: Request, env: Env, ctx: ExecutionContext, co
     return serveAdmin(
       request,
       config.adminToken,
-      config.volumes.map((v) => ({ id: v.id, keyStatus: () => volumeObject(env, v).keyStatus() })),
+      config.volumes.map((v) => ({
+        id: v.id,
+        keyStatus: () => volumeObject(env, v).keyStatus(),
+        closeSessions: (keys) => volumeObject(env, v).closeSessions(keys),
+      })),
+      config.oauth === null ? null : grantStore(env, config.oauth),
     );
+  }
+  if (config.oauth !== null) {
+    const answer = await serveOAuth(request, env, ctx, config.oauth);
+    if (answer !== null) {
+      return answer;
+    }
   }
   // Authenticate before anything else, so the responses reveal nothing
   // about which Volumes exist.
-  const principal = await authenticate(request, config.token);
+  const principal = await authenticateNative(request, env, config);
   if (principal === null) {
     return new Response("Unauthorized", {
       status: 401,
-      headers: { "WWW-Authenticate": 'Bearer realm="flarefs"' },
+      headers: { "WWW-Authenticate": config.oauth === null ? 'Bearer realm="flarefs"' : challenge(config.oauth.origin, "v1") },
     });
   }
 
   const route = routeOf(new URL(request.url).pathname);
   const volume = config.volumes.find((v) => v.id === route?.volume);
-  if (route === null || volume === undefined) {
+  // Someone who signed in reaches only the Volumes that list them, and
+  // the others look as if they didn't exist.
+  if (route === null || volume === undefined || (principal.signedIn && !allowed(volume, principal.name))) {
     return new Response("Not found", { status: 404 });
   }
   switch (route.kind) {
@@ -139,10 +159,10 @@ async function serveWeb(request: Request, env: Env, config: Config, web: WebConf
     return new Response("Requests from other sites are refused", { status: 403 });
   }
 
-  const allowed = config.volumes.filter((v) => allowedOnWeb(v, principal.name));
+  const usable = config.volumes.filter((v) => allowed(v, principal.name));
   if (url.pathname === VOLUMES_PATH) {
     return Response.json(
-      { email: principal.name, volumes: allowed.map(({ id, label }) => ({ id, label })) },
+      { email: principal.name, volumes: usable.map(({ id, label }) => ({ id, label })) },
       { headers: { "Cache-Control": "no-store" } },
     );
   }
@@ -153,7 +173,7 @@ async function serveWeb(request: Request, env: Env, config: Config, web: WebConf
     }
     return serveApp(request, env, url);
   }
-  const volume = allowed.find((v) => v.id === route.volume);
+  const volume = usable.find((v) => v.id === route.volume);
   if (volume === undefined) {
     return new Response("Not found", { status: 404 });
   }
@@ -215,7 +235,30 @@ function openSession(request: Request, env: Env, volume: VolumeConfig, principal
   const headers = new Headers(request.headers);
   headers.set(PRINCIPAL_HEADER, principal.name);
   headers.set(VOLUME_LABEL_HEADER, volume.label);
+  setOrDelete(headers, GRANT_HEADER, principal.grant ?? null);
+  setOrDelete(headers, DEVICE_HEADER, principal.device ?? null);
   return volumeObject(env, volume).fetch(new Request(request, { headers }));
+}
+
+function setOrDelete(headers: Headers, name: string, value: string | null): void {
+  if (value === null) {
+    headers.delete(name);
+  } else {
+    headers.set(name, value);
+  }
+}
+
+/**
+ * Authenticates a native client's request: the clients' shared token, until
+ * it goes (#338), or an OAuth access token for `/v1` (ADR 0034).
+ */
+async function authenticateNative(request: Request, env: Env, config: Config): Promise<Principal | null> {
+  const shared = await authenticate(request, config.token);
+  if (shared !== null || config.oauth === null) {
+    return shared;
+  }
+  const token = bearerToken(request);
+  return token === null ? null : authenticateToken(token, env, config.oauth);
 }
 
 /** Works out what `pathname` asks for, or `null` if it's nothing the Worker serves. */
@@ -235,17 +278,6 @@ function routeOf(pathname: string): Route | null {
   return null;
 }
 
-/**
- * The stub of `volume`'s object. Only configured Volumes reach here, so a
- * typo can't create an object in the wrong place (ADR 0003).
- */
-function volumeObject(env: Env, volume: VolumeConfig): DurableObjectStub<VolumeObject> {
-  const id = env.VOLUMES.idFromName(volume.id);
-  return volume.locationHint === undefined
-    ? env.VOLUMES.get(id)
-    : env.VOLUMES.get(id, { locationHint: volume.locationHint });
-}
-
 /** `volume`'s keys, which the isolate gets from the Volume's object once (ADR 0023). */
 function volumeKeys(env: Env, volume: VolumeConfig): Keyring {
   return keyring(volume.id, () => volumeObject(env, volume).chunkKey());
@@ -254,14 +286,16 @@ function volumeKeys(env: Env, volume: VolumeConfig): Keyring {
 /** Reads the Worker's settings, logging and returning `null` if they're invalid. */
 function loadConfig(env: Env): Config | null {
   try {
-    // FLAREFS_TOKEN and FLAREFS_ADMIN_TOKEN are secrets, and FLAREFS_WEB is
-    // optional, so none is in the generated Env type.
+    // FLAREFS_TOKEN, FLAREFS_ADMIN_TOKEN and FLAREFS_OIDC_CLIENT_SECRET are
+    // secrets, and FLAREFS_WEB and FLAREFS_OAUTH are optional, so none is in
+    // the generated Env type.
     const token = parseToken(Reflect.get(env, "FLAREFS_TOKEN"));
     return {
       token,
       adminToken: parseAdminToken(Reflect.get(env, "FLAREFS_ADMIN_TOKEN"), token),
       volumes: parseVolumes(env.FLAREFS_VOLUMES),
       web: parseWeb(Reflect.get(env, "FLAREFS_WEB")),
+      oauth: parseOAuth(Reflect.get(env, "FLAREFS_OAUTH"), Reflect.get(env, "FLAREFS_OIDC_CLIENT_SECRET")),
     };
   } catch (err) {
     if (err instanceof ConfigError) {

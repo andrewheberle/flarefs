@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ConfigError, allowedOnWeb, parseAdminToken, parseToken, parseVolumes, parseWeb } from "../src/config";
+import { ConfigError, allowed, parseAdminToken, parseOAuth, parseToken, parseVolumes, parseWeb } from "../src/config";
 
 describe("parseVolumes", () => {
   it.each([
@@ -23,22 +23,27 @@ describe("parseVolumes", () => {
     {
       name: "a web list, lower-casing its emails",
       value: [{ id: "dev", label: "Dev", web: ["Alice@Example.com", "*"] }],
-      want: [{ id: "dev", label: "Dev", web: ["alice@example.com", "*"] }],
+      want: [{ id: "dev", label: "Dev", users: ["alice@example.com", "*"] }],
+    },
+    {
+      name: "a users list, lower-casing its emails",
+      value: [{ id: "dev", label: "Dev", users: ["Alice@Example.com", "*"] }],
+      want: [{ id: "dev", label: "Dev", users: ["alice@example.com", "*"] }],
     },
     {
       name: "an empty web list",
       value: [{ id: "dev", label: "Dev", web: [] }],
-      want: [{ id: "dev", label: "Dev", web: [] }],
+      want: [{ id: "dev", label: "Dev", users: [] }],
     },
     {
       name: "a web list and a location hint",
       value: [{ id: "dev", label: "Dev", locationHint: "oc", web: ["*"] }],
-      want: [{ id: "dev", label: "Dev", locationHint: "oc", web: ["*"] }],
+      want: [{ id: "dev", label: "Dev", users: ["*"], locationHint: "oc" }],
     },
     {
       name: "the list as JSON text, as wrangler dev --var gives it",
       value: '[{"id":"dev","label":"Dev","web":["*"]}]',
-      want: [{ id: "dev", label: "Dev", web: ["*"] }],
+      want: [{ id: "dev", label: "Dev", users: ["*"] }],
     },
   ])("accepts $name", ({ value, want }) => {
     expect(parseVolumes(value)).toEqual(want);
@@ -62,6 +67,8 @@ describe("parseVolumes", () => {
     { name: "a web entry that isn't an email", value: [{ id: "dev", label: "Dev", web: ["alice"] }] },
     { name: "a web entry with a space", value: [{ id: "dev", label: "Dev", web: ["a b@example.com"] }] },
     { name: "a web entry that isn't a string", value: [{ id: "dev", label: "Dev", web: [1] }] },
+    { name: "a users entry that isn't an email", value: [{ id: "dev", label: "Dev", users: ["alice"] }] },
+    { name: "both a users and a web list", value: [{ id: "dev", label: "Dev", users: ["*"], web: ["*"] }] },
     { name: "JSON text that isn't JSON", value: "[{" },
     {
       name: "a repeated ID",
@@ -109,7 +116,7 @@ describe("parseAdminToken", () => {
   });
 });
 
-describe("allowedOnWeb", () => {
+describe("allowed", () => {
   it.each([
     { name: "a Volume without a list", web: undefined, email: "alice@example.com", want: false },
     { name: "an empty list", web: [], email: "alice@example.com", want: false },
@@ -118,8 +125,8 @@ describe("allowedOnWeb", () => {
     { name: "a listed email in another case", web: ["alice@example.com"], email: "Alice@Example.COM", want: true },
     { name: "an email not listed", web: ["alice@example.com"], email: "bob@example.com", want: false },
   ])("answers $want for $name", ({ web, email, want }) => {
-    const volume = web === undefined ? { id: "dev", label: "Dev" } : { id: "dev", label: "Dev", web };
-    expect(allowedOnWeb(volume, email)).toBe(want);
+    const volume = web === undefined ? { id: "dev", label: "Dev" } : { id: "dev", label: "Dev", users: web };
+    expect(allowed(volume, email)).toBe(want);
   });
 });
 
@@ -161,5 +168,46 @@ describe("parseWeb", () => {
     { name: "a team domain with a path", value: { ...valid, teamDomain: "https://team.cloudflareaccess.com/cdn-cgi" } },
   ])("refuses $name", ({ value }) => {
     expect(() => parseWeb(value)).toThrow(ConfigError);
+  });
+});
+
+describe("parseOAuth", () => {
+  const provider = { issuer: "https://login.example.com", clientId: "flarefs" };
+  const valid = { origin: "https://flarefs.example.com", provider };
+
+  it("is off without a setting", () => {
+    expect(parseOAuth(undefined, undefined)).toBeNull();
+    expect(parseOAuth("", "secret")).toBeNull();
+  });
+
+  it.each([
+    { name: "an object", value: valid },
+    { name: "JSON text", value: JSON.stringify(valid) },
+    { name: "an origin with a trailing slash", value: { ...valid, origin: "https://flarefs.example.com/" } },
+    { name: "a loopback origin and issuer", value: { origin: "http://localhost:8787", provider: { ...provider, issuer: "http://127.0.0.1:9000/oidc" } } },
+    { name: "one Entra tenant", value: { ...valid, provider: { ...provider, issuer: "https://login.microsoftonline.com/1b6c4f6e-0000-4000-8000-000000000000/v2.0" } } },
+  ])("accepts $name", ({ value }) => {
+    const config = parseOAuth(value, "the secret");
+    expect(config?.origin).toBe(typeof value === "string" ? valid.origin : new URL(value.origin).origin);
+    expect(config?.provider.clientSecret).toBe("the secret");
+  });
+
+  it.each([
+    { name: "a value that isn't an object", value: 1, secret: "s" },
+    { name: "no secret", value: valid, secret: undefined },
+    { name: "an empty secret", value: valid, secret: "" },
+    { name: "an http origin", value: { ...valid, origin: "http://flarefs.example.com" }, secret: "s" },
+    { name: "an origin with a path", value: { ...valid, origin: "https://flarefs.example.com/x" }, secret: "s" },
+    { name: "no provider", value: { origin: valid.origin }, secret: "s" },
+    { name: "an http issuer", value: { ...valid, provider: { ...provider, issuer: "http://login.example.com" } }, secret: "s" },
+    { name: "an issuer with a query", value: { ...valid, provider: { ...provider, issuer: "https://login.example.com/?x=1" } }, secret: "s" },
+    { name: "no client ID", value: { ...valid, provider: { issuer: provider.issuer } }, secret: "s" },
+    ...["common", "organizations", "consumers", "Common", "{tenantid}"].map((tenant) => ({
+      name: `Entra's ${tenant} issuer`,
+      value: { ...valid, provider: { ...provider, issuer: `https://login.microsoftonline.com/${tenant}/v2.0` } },
+      secret: "s",
+    })),
+  ])("refuses $name", ({ value, secret }) => {
+    expect(() => parseOAuth(value, secret)).toThrow(ConfigError);
   });
 });
