@@ -25,8 +25,8 @@ A multi-user, distributed file system built on Cloudflare's developer platform. 
 | Read-only web access in the browser | ✅ | Browse and download, signed in through Cloudflare Access |
 | Uploads, renames, moves and deletes on the web | 🚧 | [#211](https://github.com/andrewheberle/flarefs/issues/211), [#212](https://github.com/andrewheberle/flarefs/issues/212) |
 | Agents (MCP Access) | 🚧 | [#275](https://github.com/andrewheberle/flarefs/issues/275) |
-| Windows mount at sign-in, with "Map network drive" | ✅ | Through the WinFsp Launcher, set up with [client/contrib/windows](client/contrib/windows/README.md) |
-| Windows installer (MSI) and code signing | 🚧 | [#202](https://github.com/andrewheberle/flarefs/issues/202), [#203](https://github.com/andrewheberle/flarefs/issues/203) |
+| Windows mount at sign-in, with "Map network drive" | ✅ | Through the WinFsp Launcher, registered by the MSI, or for the zip with [client/contrib/windows](client/contrib/windows/README.md) |
+| Windows installer (MSI) and code signing | ✅ | An amd64 MSI that needs WinFsp, and Authenticode-signed exes (ADR 0033) |
 | macOS | ➖ | Out of scope |
 | Offline use | ➖ | Out of scope |
 | **Sharing and Office** | | |
@@ -124,7 +124,7 @@ The terms in bold are defined in [GLOSSARY.md](GLOSSARY.md).
   - macOS.
 
   Databases and disk images used from one machine at a time work, though not fast.
-- **Windows packaging:** the client is a zip, WinFsp is installed separately ([#202](https://github.com/andrewheberle/flarefs/issues/202)), and `flarefs.exe` isn't Authenticode-signed yet ([#203](https://github.com/andrewheberle/flarefs/issues/203)).
+- **Windows packaging:** WinFsp is installed separately, and the MSI is for amd64 only, so Windows on ARM uses the zip (ADR 0033).
 
 ## Estimated running cost
 
@@ -197,7 +197,7 @@ The design review's plan is in phases. Phases 0 and 1 (decisions and spikes) are
 - **Telemetry:**
   - pushing the client's metrics over OTLP with `--metrics`, alongside the Prometheus endpoint ([#232](https://github.com/andrewheberle/flarefs/issues/232)), and its logs with `--logs`, alongside stderr ([#233](https://github.com/andrewheberle/flarefs/issues/233));
   - **Volumes** giving their **Devices** telemetry settings ([#241](https://github.com/andrewheberle/flarefs/issues/241), ADR 0029), in order: settings in `HelloResult` ([#242](https://github.com/andrewheberle/flarefs/issues/242)), admin routes to set them ([#243](https://github.com/andrewheberle/flarefs/issues/243)), and the client applying them from the first `Hello` ([#244](https://github.com/andrewheberle/flarefs/issues/244)).
-- **Releases:** an MSI that handles WinFsp ([#202](https://github.com/andrewheberle/flarefs/issues/202)), Authenticode signing ([#203](https://github.com/andrewheberle/flarefs/issues/203)), and deploying the Worker from CI on a release tag ([#204](https://github.com/andrewheberle/flarefs/issues/204)).
+- **Releases:** deploying the Worker from CI on a release tag ([#204](https://github.com/andrewheberle/flarefs/issues/204)).
 - **Web access** ([#209](https://github.com/andrewheberle/flarefs/issues/209), ADRs 0025 and 0026): a file manager in the browser, signed in through Cloudflare Access, in three slices. Sign in, browse and download ([#210](https://github.com/andrewheberle/flarefs/issues/210)) is done; next come new folder, rename, move and delete ([#211](https://github.com/andrewheberle/flarefs/issues/211)), and uploads, which encryption and the GC fences no longer block ([#212](https://github.com/andrewheberle/flarefs/issues/212)).
 - **Multi-user (Phase 3):** Cloudflare Access sign-in, per-**Volume** permissions, a **Session** grace period with catch-up through `ChangesSince`, and handling lost **Handles**. Not yet broken into issues.
 - **Being considered:**
@@ -214,7 +214,7 @@ The design review's plan is in phases. Phases 0 and 1 (decisions and spikes) are
 Releases are on [GitHub Releases](https://github.com/andrewheberle/flarefs/releases), with the client for Linux and Windows on amd64 and arm64. Every 0.x release is a pre-release. The client needs a server to mount: [server/README.md](server/README.md) covers deploying the Worker to your own Cloudflare account.
 
 - **Linux:** install the `.deb` or `.rpm`, which puts `flarefs` in `/usr/bin` and pulls in `fuse3`, or unpack the `.tar.gz` and install FUSE 3 yourself.
-- **Windows:** install [WinFsp](https://winfsp.dev) first, such as with `winget install WinFsp.WinFsp`, then unpack the `.zip`. SmartScreen may warn about the unsigned `flarefs.exe`. To map **Volumes** with "Map network drive" and have them mounted at each sign-in, register the client with the WinFsp Launcher, as [client/contrib/windows](client/contrib/windows/README.md) describes.
+- **Windows:** install [WinFsp](https://winfsp.dev) first, such as with `winget install WinFsp.WinFsp`, then the `.msi` (amd64), which refuses to install without WinFsp. It puts `flarefs.exe` in `C:\Program Files\FlareFS`, adds that to the machine's `PATH`, and registers the client with the WinFsp Launcher, so "Map network drive" mounts **Volumes** and "Reconnect at sign-in" mounts them at each sign-in, as [client/contrib/windows](client/contrib/windows/README.md) describes from its step 3. An upgrade while **Volumes** are mounted replaces `flarefs.exe` at the next restart, so disconnect the drives first or restart afterwards. Uninstalling leaves each user's cache, config and stored token. On arm64, or without an installer, unpack the `.zip` instead and register the Launcher with the script in `client/contrib/windows`. `flarefs.exe` and the MSI are Authenticode-signed (ADR 0033).
 
 `flarefs version` prints the version, and [client/README.md](client/README.md) covers mounting. To check a download, verify the signature on `checksums.txt`, then the file against it, or verify the file's build provenance with the GitHub CLI:
 

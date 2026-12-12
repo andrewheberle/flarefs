@@ -2,10 +2,15 @@ name: Release
 
 # Merging release-please's release PR creates a vX.Y.Z tag and a draft
 # release. This builds the client into that draft with GoReleaser
-# (client/.goreleaser.yaml), signs the checksums and attests the assets,
-# then publishes the release. Immutable releases are on, so every asset is
-# added before publishing; a failed run can be re-run to finish it. The
-# Worker is deployed by hand from the tag (server/README.md).
+# (client/.goreleaser.yaml), Authenticode-signing the Windows exes as they're
+# built, then builds and signs the MSI (ADR 0033), signs the checksums and
+# attests the assets, then publishes the release. Immutable releases are on,
+# so every asset is added before publishing; a failed run can be re-run to
+# finish it. The Worker is deployed by hand from the tag (server/README.md).
+#
+# Signing uses Azure Artifact Signing through jsign, with an Entra token from
+# the release environment's federated credential. That environment deploys
+# from v* tags only, so only this workflow, on a tag, can sign.
 on:
   push:
     tags:
@@ -21,17 +26,28 @@ env:
   # The same version as client.yml's snapshot.
   # renovate: datasource=github-releases depName=goreleaser/goreleaser
   GORELEASER_VERSION: v2.20.6
+  # jsign's jar and its SHA-256, from the release's asset digest. Update
+  # both together, by hand.
+  JSIGN_VERSION: "7.6"
+  JSIGN_SHA256: 6cf58aa080e7ff82656f320cff8d4a3bff30408df8766806dcba3740dd839fa5
+  # The account and profile ssh-ca-client signs with.
+  SIGNING_ENDPOINT: swn.codesigning.azure.net
+  SIGNING_ACCOUNT: ${{ vars.SIGNING_ACCOUNT_NAME }}
+  SIGNING_PROFILE: ${{ vars.CERTIFICATE_PROFILE_NAME }}
 
 jobs:
   goreleaser:
     name: goreleaser
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    environment: release
     permissions:
       contents: write
       id-token: write
       attestations: write
       artifact-metadata: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -44,6 +60,27 @@ jobs:
           cache: false
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+      # jsign signs on Linux (ADR 0033). It runs on the runner's Java, and
+      # its jar is checked against the digest of its GitHub release.
+      - name: Download jsign
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/jsign.jar" "https://github.com/ebourg/jsign/releases/download/$JSIGN_VERSION/jsign-$JSIGN_VERSION.jar"
+          echo "$JSIGN_SHA256  $RUNNER_TEMP/jsign.jar" | sha256sum -c -
+          echo "JSIGN_JAR=$RUNNER_TEMP/jsign.jar" >> "$GITHUB_ENV"
+          java -version
+      - name: Sign in to Azure
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.ENTRA_CLIENT_ID }}
+          tenant-id: ${{ secrets.ENTRA_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Get a token for Artifact Signing
+        run: |
+          token="$(az account get-access-token --resource https://codesigning.azure.net --query accessToken --output tsv)"
+          echo "::add-mask::$token"
+          echo "SIGNING_TOKEN=$token" >> "$GITHUB_ENV"
+      # FLAREFS_SIGN makes the build hook sign each Windows exe before it's
+      # archived (client/packaging/windows/sign.sh).
       - name: Release with GoReleaser
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
@@ -53,22 +90,173 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FLAREFS_SIGN: "1"
       # checksums.txt lists every archive, package and SBOM.
       - name: Attest the assets
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-checksums: client/dist/checksums.txt
+      - name: Work out the MSI's version
+        id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          version="${version%%[-+]*}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Upload the signed amd64 exe and checksums.txt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: |
+            client/dist/flarefs_windows_amd64_v1/flarefs.exe
+            client/dist/checksums.txt
+          if-no-files-found: error
+          retention-days: 1
 
-  # Publishes the draft once every asset is in it, as a pre-release while the
-  # major version is 0.
+  # Builds the MSI from the signed exe, in the container client.yml's msi
+  # job uses, so the release's wixl is the one CI tested.
+  msi:
+    name: msi
+    needs: goreleaser
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    container:
+      image: debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
+    permissions:
+      contents: read
+    steps:
+      - name: Install wixl
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends wixl wixl-data
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: ${{ runner.temp }}/release
+      - name: Build the MSI
+        working-directory: client
+        env:
+          EXE: ${{ runner.temp }}/release/flarefs_windows_amd64_v1/flarefs.exe
+          VERSION: ${{ needs.goreleaser.outputs.version }}
+          TAG: ${{ github.ref_name }}
+        run: packaging/windows/build-msi.sh "$VERSION" "$EXE" "flarefs_${TAG#v}_windows_amd64.msi"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: msi
+          path: client/*.msi
+          if-no-files-found: error
+          retention-days: 1
+
+  sign-msi:
+    name: sign msi
+    needs: msi
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: msi
+          path: ${{ runner.temp }}/msi
+      # jsign signs on Linux (ADR 0033). It runs on the runner's Java, and
+      # its jar is checked against the digest of its GitHub release.
+      - name: Download jsign
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/jsign.jar" "https://github.com/ebourg/jsign/releases/download/$JSIGN_VERSION/jsign-$JSIGN_VERSION.jar"
+          echo "$JSIGN_SHA256  $RUNNER_TEMP/jsign.jar" | sha256sum -c -
+          echo "JSIGN_JAR=$RUNNER_TEMP/jsign.jar" >> "$GITHUB_ENV"
+          java -version
+      - name: Sign in to Azure
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.ENTRA_CLIENT_ID }}
+          tenant-id: ${{ secrets.ENTRA_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Get a token for Artifact Signing
+        run: |
+          token="$(az account get-access-token --resource https://codesigning.azure.net --query accessToken --output tsv)"
+          echo "::add-mask::$token"
+          echo "SIGNING_TOKEN=$token" >> "$GITHUB_ENV"
+      - name: Sign the MSI
+        env:
+          FLAREFS_SIGN: "1"
+        run: |
+          for msi in "$RUNNER_TEMP"/msi/*.msi; do
+            client/packaging/windows/sign.sh windows "$msi"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-msi
+          path: ${{ runner.temp }}/msi/*.msi
+          if-no-files-found: error
+          retention-days: 1
+
+  attest-msi:
+    name: attest msi
+    needs: sign-msi
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-msi
+          path: msi
+      - name: Attest the MSI
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: msi/*.msi
+
+  # Adds the MSI to the draft and publishes it once every asset is in, as a
+  # pre-release while the major version is 0.
   publish:
     name: publish
-    needs: goreleaser
+    needs: [goreleaser, attest-msi]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: write
+      id-token: write
     steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-msi
+          path: msi
+      # GoReleaser signed checksums.txt before the MSI existed, so the MSI is
+      # added and the file signed again, as GoReleaser's signs: does. It
+      # starts from GoReleaser's file, so a re-run is safe.
+      - name: Add the MSI to checksums.txt
+        run: |
+          (cd msi && sha256sum -- *.msi) >> release/checksums.txt
+          LC_ALL=C sort -k 2 -o release/checksums.txt release/checksums.txt
+          cat release/checksums.txt
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign checksums.txt
+        run: cosign sign-blob --bundle=release/checksums.txt.sigstore.json release/checksums.txt --yes
+      - name: Add the MSI and checksums to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release upload "$TAG" msi/*.msi release/checksums.txt release/checksums.txt.sigstore.json --clobber
       - name: Publish the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

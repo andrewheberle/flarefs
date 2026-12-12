@@ -6,6 +6,8 @@ It's for a machine one person uses. Shared machines, with several people signed 
 
 ## Setting it up
 
+The MSI from a release does steps 1 and 2: it installs `flarefs.exe` in `C:\Program Files\FlareFS` and registers the class, so after installing WinFsp and then the MSI, start at step 3. Steps 1 and 2 are for the `.zip`, such as on Windows on ARM, which has no MSI (ADR 0033).
+
 1. Install [WinFsp](https://winfsp.dev), such as with `winget install WinFsp.WinFsp`, and put `flarefs.exe` in a folder only administrators can change, such as `C:\Program Files\FlareFS`. The Launcher runs it as every user who maps a drive. The release `.zip` doesn't hold the script, so download `flarefs-launcher.ps1` from this folder at the release's tag, such as `https://raw.githubusercontent.com/andrewheberle/flarefs/v<version>/client/contrib/windows/flarefs-launcher.ps1`, and run `Unblock-File .\flarefs-launcher.ps1` so PowerShell runs a downloaded script.
 2. In PowerShell run as an administrator, register it:
 
@@ -44,6 +46,8 @@ The client logs to `%LocalAppData%\flarefs\logs\<volume-id>.log`, moving it to `
 - **Only you can stop your mount.** Any user may start a mount, and only the user who started one can stop it. Its files open only to that user, SYSTEM and Administrators.
 
 ## Removing it
+
+With the MSI, uninstall FlareFS from Settings' Installed apps, which removes the registration too. With the `.zip`:
 
 ```powershell
 .\flarefs-launcher.ps1 -Uninstall
