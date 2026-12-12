@@ -166,7 +166,10 @@ func readLoginToken(ctx context.Context, server *url.URL, env environment) (stri
 	if env.isTerminal() {
 		_, _ = fmt.Fprintf(env.stderr, "Token for %s: ", server)
 		b, err = env.readPassword(ctx)
-		_, _ = fmt.Fprintln(env.stderr)
+		if err != nil {
+			// Enter ends the line itself.
+			_, _ = fmt.Fprintln(env.stderr)
+		}
 	} else {
 		// Bounded, with room for the whitespace that's trimmed.
 		b, err = readContext(ctx, func() ([]byte, error) {
@@ -211,18 +214,39 @@ func readContext(ctx context.Context, read func() ([]byte, error)) ([]byte, erro
 	}
 }
 
+// errTokenCancelled is returned when the user cancels the prompt with
+// Ctrl-C or Ctrl-D.
+var errTokenCancelled = errors.New("cancelled")
+
 // terminalPassword reads a line from the terminal on standard input without
-// echo. Cancelled, it puts the terminal back as it was, as the read it
-// leaves behind would only do once it returned.
+// echo, as [readTerminalPassword] does.
 func terminalPassword(ctx context.Context) ([]byte, error) {
-	fd := int(os.Stdin.Fd()) //nolint:gosec // a file descriptor or handle fits in an int.
-	state, err := term.GetState(fd)
+	return readTerminalPassword(ctx, os.Stdin, os.Stderr)
+}
+
+// readTerminalPassword reads a line from the terminal in without echo,
+// writing what line editing needs to out. It changes and restores the
+// terminal's mode itself, in this goroutine, and the read it leaves behind
+// when ctx is cancelled changes nothing, so the terminal is always put back
+// as it was. In raw mode, Ctrl-C reaches it as a key rather than a signal,
+// and cancels it as Ctrl-D does on an empty line.
+func readTerminalPassword(ctx context.Context, in *os.File, out io.Writer) ([]byte, error) {
+	fd := int(in.Fd()) //nolint:gosec // a file descriptor or handle fits in an int.
+	state, err := term.MakeRaw(fd)
 	if err != nil {
-		return nil, fmt.Errorf("reading the terminal's state: %w", err)
+		return nil, fmt.Errorf("setting up the terminal: %w", err)
 	}
-	b, err := readContext(ctx, func() ([]byte, error) { return term.ReadPassword(fd) })
-	if ctx.Err() != nil {
-		_ = term.Restore(fd, state)
+	defer func() { _ = term.Restore(fd, state) }()
+	t := term.NewTerminal(struct {
+		io.Reader
+		io.Writer
+	}{in, out}, "")
+	b, err := readContext(ctx, func() ([]byte, error) {
+		line, err := t.ReadPassword("")
+		return []byte(line), err
+	})
+	if errors.Is(err, io.EOF) {
+		return nil, errTokenCancelled
 	}
 	return b, err
 }
