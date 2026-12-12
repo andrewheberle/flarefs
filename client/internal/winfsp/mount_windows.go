@@ -122,15 +122,18 @@ func (m *Mount) Unmount() {
 }
 
 // securityDescriptor is the one every file and folder has: owned by the
-// mounting user, with full access for everyone. The server decides who
-// can do what; Windows' checks would only get in the way.
+// mounting user, with full access for that user, SYSTEM and
+// Administrators, and none for anyone else. The UNC path is machine-wide
+// while a mount runs, so this is what keeps the machine's other accounts
+// out of the files, which they would reach with the mounting user's
+// Session (ADR 0032). Within that, the server decides who can do what.
 func securityDescriptor() (*windows.SECURITY_DESCRIPTOR, error) {
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
 		return nil, fmt.Errorf("finding the mounting user: %w", err)
 	}
 	sid := user.User.Sid.String()
-	sd, err := windows.SecurityDescriptorFromString(fmt.Sprintf("O:%sG:%sD:P(A;;FA;;;%s)(A;;FA;;;WD)", sid, sid, sid))
+	sd, err := windows.SecurityDescriptorFromString(fmt.Sprintf("O:%sG:%sD:P(A;;FA;;;%s)(A;;FA;;;SY)(A;;FA;;;BA)", sid, sid, sid))
 	if err != nil {
 		return nil, fmt.Errorf("making the security descriptor: %w", err)
 	}
