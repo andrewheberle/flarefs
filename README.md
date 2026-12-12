@@ -25,7 +25,7 @@ A multi-user, distributed file system built on Cloudflare's developer platform. 
 | Read-only web access in the browser | ✅ | Browse and download, signed in through Cloudflare Access |
 | Uploads, renames, moves and deletes on the web | 🚧 | [#211](https://github.com/andrewheberle/flarefs/issues/211), [#212](https://github.com/andrewheberle/flarefs/issues/212) |
 | Agents (MCP Access) | 🚧 | [#275](https://github.com/andrewheberle/flarefs/issues/275) |
-| Windows mount at sign-in, with "Map network drive" | 🚧 | [#252](https://github.com/andrewheberle/flarefs/issues/252) |
+| Windows mount at sign-in, with "Map network drive" | ✅ | Through the WinFsp Launcher, set up with [client/contrib/windows](client/contrib/windows/README.md) |
 | Windows installer (MSI) and code signing | 🚧 | [#202](https://github.com/andrewheberle/flarefs/issues/202), [#203](https://github.com/andrewheberle/flarefs/issues/203) |
 | macOS | ➖ | Out of scope |
 | Offline use | ➖ | Out of scope |
@@ -89,7 +89,7 @@ The terms in bold are defined in [GLOSSARY.md](GLOSSARY.md).
 
 - **The server:** the Worker and the **Volume**'s Durable Object, with **Sessions**, the namespace, **Handles** and the **Share mode** check across **Sessions**, Windows and POSIX deletes and renames, and changes pushed to the other **Sessions**, each with the file's entry. Chunks are uploaded through the Worker, which checks them, and downloads are served from Cloudflare's edge cache.
 - **The Linux client:** `flarefs mount` over FUSE, with names, attributes, listings and file content, creating, renaming and removing files and folders, writing and truncating them, `touch` and `chmod -w`.
-- **The Windows client:** a **Volume** at a drive letter and a UNC name through WinFsp, with **Share modes** enforced across machines, change notifications that refresh Explorer, and a one-second metadata cache in WinFsp.
+- **The Windows client:** a **Volume** at a drive letter and a UNC name through WinFsp, with **Share modes** enforced across machines, change notifications that refresh Explorer, and a one-second metadata cache in WinFsp. "Map network drive" mounts a **Volume** through the WinFsp Launcher, and "Reconnect at sign-in" mounts it again at each sign-in, with the token `flarefs login` stored.
 - **Caching:** a metadata cache that answers repeated lookups, including "not found", without a call, and a chunk cache on disk, with readahead for sequential reads.
 - **Saving safely:**
   - A **Commit** can go alongside its chunk uploads rather than after them.
@@ -197,7 +197,6 @@ The design review's plan is in phases. Phases 0 and 1 (decisions and spikes) are
 - **Telemetry:**
   - pushing the client's metrics over OTLP with `--metrics`, alongside the Prometheus endpoint ([#232](https://github.com/andrewheberle/flarefs/issues/232)), and its logs with `--logs`, alongside stderr ([#233](https://github.com/andrewheberle/flarefs/issues/233));
   - **Volumes** giving their **Devices** telemetry settings ([#241](https://github.com/andrewheberle/flarefs/issues/241), ADR 0029), in order: settings in `HelloResult` ([#242](https://github.com/andrewheberle/flarefs/issues/242)), admin routes to set them ([#243](https://github.com/andrewheberle/flarefs/issues/243)), and the client applying them from the first `Hello` ([#244](https://github.com/andrewheberle/flarefs/issues/244)).
-- **Windows mounts from sign-in** ([#252](https://github.com/andrewheberle/flarefs/issues/252), ADRs 0031 and 0032): mapping a **Volume** with Windows' "Map network drive" through the WinFsp Launcher, and `flarefs login`, which stores a credential so that mounts never prompt. Spike S6 ([#253](https://github.com/andrewheberle/flarefs/issues/253)) checked the route on a real sign-in, and `--log-file` ([#256](https://github.com/andrewheberle/flarefs/issues/256)) and finding the user's folders from the process token ([#257](https://github.com/andrewheberle/flarefs/issues/257)) are done. Next come a mount reachable only by the user who mounted it ([#254](https://github.com/andrewheberle/flarefs/issues/254)), retrying network failures at mount ([#255](https://github.com/andrewheberle/flarefs/issues/255)), `flarefs login` with a per-user config file ([#258](https://github.com/andrewheberle/flarefs/issues/258)), and running as a WinFsp Launcher child ([#259](https://github.com/andrewheberle/flarefs/issues/259)).
 - **Releases:** an MSI that handles WinFsp ([#202](https://github.com/andrewheberle/flarefs/issues/202)), Authenticode signing ([#203](https://github.com/andrewheberle/flarefs/issues/203)), and deploying the Worker from CI on a release tag ([#204](https://github.com/andrewheberle/flarefs/issues/204)).
 - **Web access** ([#209](https://github.com/andrewheberle/flarefs/issues/209), ADRs 0025 and 0026): a file manager in the browser, signed in through Cloudflare Access, in three slices. Sign in, browse and download ([#210](https://github.com/andrewheberle/flarefs/issues/210)) is done; next come new folder, rename, move and delete ([#211](https://github.com/andrewheberle/flarefs/issues/211)), and uploads, which encryption and the GC fences no longer block ([#212](https://github.com/andrewheberle/flarefs/issues/212)).
 - **Multi-user (Phase 3):** Cloudflare Access sign-in, per-**Volume** permissions, a **Session** grace period with catch-up through `ChangesSince`, and handling lost **Handles**. Not yet broken into issues.
@@ -215,7 +214,7 @@ The design review's plan is in phases. Phases 0 and 1 (decisions and spikes) are
 Releases are on [GitHub Releases](https://github.com/andrewheberle/flarefs/releases), with the client for Linux and Windows on amd64 and arm64. Every 0.x release is a pre-release. The client needs a server to mount: [server/README.md](server/README.md) covers deploying the Worker to your own Cloudflare account.
 
 - **Linux:** install the `.deb` or `.rpm`, which puts `flarefs` in `/usr/bin` and pulls in `fuse3`, or unpack the `.tar.gz` and install FUSE 3 yourself.
-- **Windows:** install [WinFsp](https://winfsp.dev) first, such as with `winget install WinFsp.WinFsp`, then unpack the `.zip`. SmartScreen may warn about the unsigned `flarefs.exe`.
+- **Windows:** install [WinFsp](https://winfsp.dev) first, such as with `winget install WinFsp.WinFsp`, then unpack the `.zip`. SmartScreen may warn about the unsigned `flarefs.exe`. To map **Volumes** with "Map network drive" and have them mounted at each sign-in, register the client with the WinFsp Launcher, as [client/contrib/windows](client/contrib/windows/README.md) describes.
 
 `flarefs version` prints the version, and [client/README.md](client/README.md) covers mounting. To check a download, verify the signature on `checksums.txt`, then the file against it, or verify the file's build provenance with the GitHub CLI:
 

@@ -256,13 +256,14 @@ jobs:
     # (#118); the share checks, which compare Share modes, renames and
     # deletes across two Sessions with NTFS (#114); and the scenario suite,
     # which fails if an action's server calls differ from its Windows
-    # budget, as on Linux.
+    # budget, as on Linux. The mounts job also maps the Volume through the
+    # WinFsp Launcher, registered with client/contrib/windows (#259).
     strategy:
       fail-fast: false
       matrix:
         include:
           - tests: mounts
-            run: TestTwoMounts|TestKill|TestDrop|TestClose|TestChanges|TestNotifications|TestOtherAccounts
+            run: TestTwoMounts|TestKill|TestDrop|TestClose|TestChanges|TestNotifications|TestOtherAccounts|TestLauncher
             tags: integration
           - tests: share checks
             run: TestShareModes|TestRenameAndDelete|TestPlainDelete
@@ -360,6 +361,9 @@ jobs:
           TESTS: ${{ matrix.run }}
           TAGS: ${{ matrix.tags }}
           FLAREFS_BENCH_RESULTS: ${{ runner.temp }}/scenarios-windows.json
+          # TestLauncher changes the runner's WinFsp Launcher registration
+          # and stored token, which a developer's machine shouldn't get.
+          FLAREFS_INTEGRATION_LAUNCHER: "1"
         run: go test -tags "$TAGS" -count=1 -v -timeout 25m -run "$TESTS" ./internal/integration/
       - name: Upload the scenario results
         if: ${{ !cancelled() && matrix.tests == 'scenarios' }}

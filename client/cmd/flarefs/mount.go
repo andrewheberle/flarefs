@@ -143,6 +143,8 @@ func newMountCommand(env environment) *mountCommand {
 		Command: simplecommand.New("mount", "Mounts a Volume",
 			simplecommand.WithLong("Mounts the Volume <volume-id> served at <server-url> on <mountpoint>. Without <server-url>, "+
 				"the server is the one the Volume's section in the config file names, or else the default \"flarefs login\" recorded.\n\n"+
+				"Started by the WinFsp Launcher, <volume-id> is the remote name \\flarefs\\<volume-id> and <mountpoint> the drive letter, "+
+				"and the log goes to logs\\<volume-id>.log under the cache folder unless --log-file is given.\n\n"+
 				"Flags the command line doesn't give come from the Volume's section in the config file, if it sets them.\n\n"+
 				tokenHelp),
 			simplecommand.WithArgs(cobra.RangeArgs(2, 3)),
@@ -182,13 +184,22 @@ func (c *mountCommand) Init(cd *simplecobra.Commandeer) error {
 
 // Run validates the request, opens the Session and serves the mount until
 // it's unmounted.
-func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args []string) error {
-	args, err := applyConfig(args, cd.CobraCommand.Flags(), c.env)
-	if err != nil {
-		return err
+func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args []string) (err error) {
+	args, launched, err := fromLauncher(args)
+	if err == nil {
+		args, err = applyConfig(args, cd.CobraCommand.Flags(), c.env)
 	}
-	cfg, err := newMountConfig(args, c.flags, c.env)
+	var cfg mountConfig
+	if err == nil {
+		cfg, err = newMountConfig(args, c.flags, c.env)
+	}
+	if err == nil && launched != nil {
+		err = launched.apply(&cfg, c.flags.uncName)
+	}
 	if err != nil {
+		if launched != nil {
+			launched.logFailure(err, c.flags, c.env)
+		}
 		return err
 	}
 	tracing.SetNames(cfg.names)
@@ -206,6 +217,14 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 		handler = tracing.LogHandler(handler)
 	}
 	logger := slog.New(handler)
+	if cfg.logFile != "" {
+		// Standard error may go nowhere, as from the WinFsp Launcher.
+		defer func() {
+			if err != nil {
+				logger.Error("mount failed", slog.Any("err", err))
+			}
+		}()
+	}
 	logger.Info("mount requested",
 		slog.String("server", cfg.server.String()),
 		slog.String("volume", cfg.volume),

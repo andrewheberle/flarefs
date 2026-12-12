@@ -86,20 +86,26 @@ func applyConfig(args []string, flags *pflag.FlagSet, env environment) ([]string
 	}
 	volume := args[len(args)-2]
 	section := file.Volumes[volume]
+	// Every flag is set before anything is refused, so a mount that fails
+	// here still logs where its section's log-file and cache-dir say.
+	var flagErr error
+	for _, name := range slices.Sorted(maps.Keys(section.Flags)) {
+		if flags.Changed(name) {
+			continue
+		}
+		if err := flags.Set(name, section.Flags[name]); err != nil && flagErr == nil {
+			flagErr = fmt.Errorf("the config file %s: the Volume %q: %s: %w", filepath.Join(dir, configFileName), volume, name, err)
+		}
+	}
+	if flagErr != nil {
+		return nil, flagErr
+	}
 	if len(args) == 2 {
 		server := cmp.Or(section.Server, file.Server)
 		if server == "" {
 			return nil, fmt.Errorf("no server for the Volume %q: give <server-url> before it, or run \"flarefs login <server-url>\" to make one the default", volume)
 		}
 		args = append([]string{server}, args...)
-	}
-	for _, name := range slices.Sorted(maps.Keys(section.Flags)) {
-		if flags.Changed(name) {
-			continue
-		}
-		if err := flags.Set(name, section.Flags[name]); err != nil {
-			return nil, fmt.Errorf("the config file %s: the Volume %q: %s: %w", filepath.Join(dir, configFileName), volume, name, err)
-		}
 	}
 	return args, nil
 }
