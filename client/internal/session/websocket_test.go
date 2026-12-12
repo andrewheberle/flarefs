@@ -6,7 +6,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/coder/websocket"
 )
@@ -102,6 +105,57 @@ func TestWebSocketDialer(t *testing.T) {
 			d := WebSocketDialer{Server: server, Volume: tt.volume, Token: tt.token}
 			tr, err := d.Dial(context.Background())
 			tt.check(t, tr, err)
+		})
+	}
+}
+
+// TestOpenOverWebSocket checks how Open treats each refusal of the
+// upgrade: a refused credential or an unknown Volume fails at once, saying
+// which, while a 5xx or 429 is retried until the reconnect timeout.
+func TestOpenOverWebSocket(t *testing.T) {
+	tests := []struct {
+		status   int
+		want     string
+		rejected bool
+	}{
+		{http.StatusUnauthorized, "the token was refused (401 Unauthorized)", true},
+		{http.StatusForbidden, "access was refused (403 Forbidden)", true},
+		{http.StatusNotFound, `the server has no Volume "home" (404 Not Found)`, true},
+		{http.StatusServiceUnavailable, "503", false},
+		{http.StatusTooManyRequests, "429", false},
+	}
+	for _, tt := range tests {
+		t.Run(http.StatusText(tt.status), func(t *testing.T) {
+			var requests atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requests.Add(1)
+				http.Error(w, http.StatusText(tt.status), tt.status)
+			}))
+			defer srv.Close()
+			server, err := url.Parse(srv.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, err := Open(t.Context(), Config{
+				Dialer:           WebSocketDialer{Server: server, Volume: "home", Token: "t"},
+				ReconnectTimeout: 200 * time.Millisecond,
+				MinBackoff:       time.Millisecond,
+				MaxBackoff:       5 * time.Millisecond,
+			})
+			if s != nil {
+				_ = s.Close()
+				t.Fatal("Open succeeded")
+			}
+			if errors.Is(err, ErrRejected) != tt.rejected || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("err = %v, want rejected %v, saying %q", err, tt.rejected, tt.want)
+			}
+			n := requests.Load()
+			if tt.rejected && n != 1 {
+				t.Errorf("%d requests, want 1", n)
+			}
+			if !tt.rejected && n < 2 {
+				t.Errorf("%d requests, want retries", n)
+			}
 		})
 	}
 }

@@ -76,13 +76,19 @@ func (noFetcher) Upload(context.Context, [32]byte, []byte) error { return errors
 type helloDialer struct {
 	err        error
 	noCacheKey bool
-	machine    atomic.Value
-	device     atomic.Value
+	// down is how many dials fail, as an unreachable server's do, before
+	// the server answers.
+	down    atomic.Int32
+	machine atomic.Value
+	device  atomic.Value
 }
 
 func (d *helloDialer) Dial(context.Context) (session.Transport, error) {
 	if d.err != nil {
 		return nil, d.err
+	}
+	if d.down.Add(-1) >= 0 {
+		return nil, errors.New("dial tcp: connect: network is unreachable")
 	}
 	return &helloTransport{d: d, replies: make(chan []byte, 1), closed: make(chan struct{})}, nil
 }
@@ -608,6 +614,7 @@ func TestRunMountOpensSession(t *testing.T) {
 	tests := []struct {
 		name       string
 		dialErr    error
+		down       int32
 		noCacheKey bool
 		hostname   func() (string, error)
 		wantErr    error
@@ -632,6 +639,13 @@ func TestRunMountOpensSession(t *testing.T) {
 			wantName: strings.Repeat("h", 255),
 		},
 		{
+			name:     "a server that answers after the network comes up",
+			hostname: func() (string, error) { return "test-host", nil },
+			down:     2,
+			wantErr:  errNotImplemented,
+			wantName: "test-host",
+		},
+		{
 			name:     "rejected",
 			hostname: func() (string, error) { return "test-host", nil },
 			dialErr:  session.ErrRejected,
@@ -648,6 +662,7 @@ func TestRunMountOpensSession(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			d := &helloDialer{err: tt.dialErr, noCacheKey: tt.noCacheKey}
+			d.down.Store(tt.down)
 			env := fakeEnv(envToken, "", &bytes.Buffer{})
 			cacheRoot := t.TempDir()
 			env.userCacheDir = func() (string, error) { return cacheRoot, nil }

@@ -178,9 +178,12 @@ type Session struct {
 	done      chan struct{}
 }
 
-// Open connects and says Hello. A failure to connect is returned rather
-// than retried, so a mount with a wrong URL or token fails at once. After
-// that, the Session reconnects by itself until Close.
+// Open connects and says Hello. A failure to connect, such as at a sign-in
+// or boot that runs before the network is up, or a 5xx or 429 from the
+// server, is retried with backoff for up to the reconnect timeout, counted
+// from the call (ADR 0032). A permanent failure, such as a refused token or
+// an unknown Volume, is returned at once. After that, the Session
+// reconnects by itself until Close.
 func Open(ctx context.Context, cfg Config) (*Session, error) {
 	if cfg.Dialer == nil {
 		return nil, errors.New("session: no Dialer")
@@ -220,7 +223,7 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 			onChanges(changes)
 		}
 	}
-	conn, info, err := s.connect(ctx)
+	conn, info, err := s.open(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -474,6 +477,53 @@ func (s *Session) connect(ctx context.Context) (*connection, Info, error) {
 	return conn, info, nil
 }
 
+// open connects, with backoff, until it succeeds, the failure is
+// permanent, or the reconnect timeout has passed since it was called. It
+// logs that it's waiting for the server once, rather than at every try.
+func (s *Session) open(parent context.Context) (*connection, Info, error) {
+	ctx, cancel := context.WithTimeout(parent, s.cfg.ReconnectTimeout)
+	defer cancel()
+	backoff := s.cfg.MinBackoff
+	// last is the last failure, other than one the timeout cut short, which
+	// says less about why.
+	var last error
+	for attempt := 1; ; attempt++ {
+		conn, info, err := s.connect(ctx)
+		if err == nil {
+			if attempt > 1 {
+				s.log.Info("the server answered", slog.Int("attempt", attempt))
+			}
+			return conn, info, nil
+		}
+		if permanent(err) {
+			return nil, Info{}, err
+		}
+		if last == nil || ctx.Err() == nil {
+			last = err
+		}
+		if attempt == 1 {
+			s.log.Warn("waiting for the server", slog.Duration("timeout", s.cfg.ReconnectTimeout), slog.Any("err", err))
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(jitter(backoff)):
+		}
+		if ctx.Err() != nil {
+			if perr := parent.Err(); perr != nil {
+				return nil, Info{}, fmt.Errorf("%w: %w", perr, last)
+			}
+			return nil, Info{}, fmt.Errorf("the server didn't answer within %v: %w", s.cfg.ReconnectTimeout, last)
+		}
+		backoff = min(backoff*2, s.cfg.MaxBackoff)
+	}
+}
+
+// jitter returns up to 20% less than backoff, so many clients don't retry
+// in step.
+func jitter(backoff time.Duration) time.Duration {
+	return backoff - time.Duration(rand.Int64N(int64(backoff)/5+1))
+}
+
 // markDown records that conn, if it's the live connection, has failed.
 func (s *Session) markDown(conn *connection) {
 	s.mu.Lock()
@@ -553,10 +603,8 @@ func (s *Session) reconnect() (*connection, Info, error) {
 			return nil, Info{}, err
 		}
 		s.log.Warn("reconnect failed", slog.Int("attempt", attempt), slog.Any("err", err))
-		// Up to 20% less, so many clients don't retry in step.
-		wait := backoff - time.Duration(rand.Int64N(int64(backoff)/5+1))
 		select {
-		case <-time.After(wait):
+		case <-time.After(jitter(backoff)):
 		case <-s.closed:
 			return nil, Info{}, ErrClosed
 		}
