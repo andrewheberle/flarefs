@@ -21,6 +21,9 @@ type memStore struct {
 	// reads the value, as another process would change it.
 	onGet func(m *memStore, n int)
 	gets  int
+	// onReplace, if set, is called as each Replace starts, as another
+	// process would change the value just before it.
+	onReplace func(m *memStore)
 }
 
 func (m *memStore) Get() (string, error) {
@@ -36,15 +39,25 @@ func (m *memStore) Get() (string, error) {
 	return m.value, nil
 }
 
-func (m *memStore) Set(v string) error {
+func (m *memStore) Replace(old, v string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.onReplace != nil {
+		m.onReplace(m)
+	}
 	if m.fail != nil {
 		return m.fail
 	}
-	m.value = v
-	m.sets++
-	return nil
+	switch m.value {
+	case "":
+		return ErrNotStored
+	case old:
+		m.value = v
+		m.sets++
+		return nil
+	default:
+		return ErrChanged
+	}
 }
 
 func (m *memStore) stored(t *testing.T) Credential {
@@ -259,26 +272,29 @@ func TestSourceTakesUpAnotherRenewalAfterRefusal(t *testing.T) {
 
 func TestSourceAfterLoginOrLogout(t *testing.T) {
 	// Another process changes the store while this Source renews: before
-	// it reads the store (the first Get), or between the renewal and
-	// storing its result (the second).
+	// it reads the store, or just before it stores the renewal, which the
+	// store's Replace does as one step.
 	newer := func(f *oauthtest.Server, now time.Time) string {
 		return Credential{ClientID: oauthtest.ClientID, TokenEndpoint: f.URL + "/token", Resource: f.URL + "/v1",
 			AccessToken: "access-new", RefreshToken: "refresh-new", Expiry: now.Add(time.Hour)}.Encode()
 	}
+	none := func(*oauthtest.Server, time.Time) string { return "" }
 	tests := []struct {
 		name string
-		at   int
+		// beforeWrite is whether the change comes just before the write,
+		// rather than before the renewal.
+		beforeWrite bool
 		// stored is what the other process leaves in the store: "" for
 		// none, or a value from newer.
 		stored  func(f *oauthtest.Server, now time.Time) string
 		want    string
 		refused bool
 	}{
-		{name: "logout before the renewal", at: 1, stored: func(*oauthtest.Server, time.Time) string { return "" }, refused: true},
-		{name: "logout during the renewal", at: 2, stored: func(*oauthtest.Server, time.Time) string { return "" }, refused: true},
-		{name: "login with a token during the renewal", at: 2,
+		{name: "logout before the renewal", stored: none, refused: true},
+		{name: "logout just before the write", beforeWrite: true, stored: none, refused: true},
+		{name: "login with a token just before the write", beforeWrite: true,
 			stored: func(*oauthtest.Server, time.Time) string { return "a-shared-token-of-at-least-32-characters" }, refused: true},
-		{name: "login during the renewal", at: 2, stored: newer, want: "access-new"},
+		{name: "login just before the write", beforeWrite: true, stored: newer, want: "access-new"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -286,9 +302,14 @@ func TestSourceAfterLoginOrLogout(t *testing.T) {
 			var refusals int
 			s, store, now := newTestSource(t, f, 0, SourceOptions{OnRefused: func(error) { refusals++ }})
 			after := tt.stored(f, now)
-			store.onGet = func(m *memStore, n int) {
-				if n == tt.at {
-					m.value = after
+			change := func(m *memStore) { m.value = after }
+			if tt.beforeWrite {
+				store.onReplace = change
+			} else {
+				store.onGet = func(m *memStore, n int) {
+					if n == 1 {
+						change(m)
+					}
 				}
 			}
 			got, err := s.Token(t.Context())
@@ -304,6 +325,21 @@ func TestSourceAfterLoginOrLogout(t *testing.T) {
 				t.Errorf("after %d sets the store holds %q, want %q", store.sets, store.value, after)
 			}
 		})
+	}
+}
+
+func TestSourceStoresOverAnotherEncoding(t *testing.T) {
+	// The credential the Source started from, stored with other spacing:
+	// it isn't a change, so the renewal replaces it.
+	f := oauthtest.NewServer(t)
+	s, store, _ := newTestSource(t, f, 0, SourceOptions{})
+	store.value += "\n"
+	got, err := s.Token(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := store.stored(t); c.AccessToken != got || store.sets != 1 {
+		t.Errorf("after %d sets, stored %+v, handed out %q", store.sets, c, got)
 	}
 }
 

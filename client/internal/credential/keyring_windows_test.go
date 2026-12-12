@@ -5,6 +5,7 @@ package credential
 import (
 	"crypto/rand"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -78,4 +79,20 @@ func TestKeyringStoreTokenPair(t *testing.T) {
 			t.Fatalf("Get = %v, %v, want the pair with %q", back.RefreshToken, err, c.RefreshToken)
 		}
 	}
+}
+
+func TestKeyringStoreReplace(t *testing.T) {
+	s := KeyringStore{Service: "flarefs-test-" + rand.Text(), LockPath: filepath.Join(t.TempDir(), "credentials.lock")}
+	const server = "https://flarefs.example.com"
+	t.Cleanup(func() { _ = s.Delete(server) })
+	testReplace(t, s, server)
+}
+
+// TestKeyringStoreConcurrentReplaces checks the lock file makes a Replace
+// one step, as Credential Manager alone can't.
+func TestKeyringStoreConcurrentReplaces(t *testing.T) {
+	s := KeyringStore{Service: "flarefs-test-" + rand.Text(), LockPath: filepath.Join(t.TempDir(), "credentials.lock")}
+	const server = "https://flarefs.example.com"
+	t.Cleanup(func() { _ = s.Delete(server) })
+	testConcurrentReplaces(t, s, server, 10)
 }

@@ -34,6 +34,18 @@ func (m memStore) Set(server, token string) error {
 	return nil
 }
 
+func (m memStore) Replace(server, old, token string) error {
+	current, ok := m[server]
+	switch {
+	case !ok:
+		return credential.ErrNotFound
+	case current != old:
+		return credential.ErrChanged
+	}
+	m[server] = token
+	return nil
+}
+
 func (m memStore) Delete(server string) error {
 	if _, ok := m[server]; !ok {
 		return credential.ErrNotFound

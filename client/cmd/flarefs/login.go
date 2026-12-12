@@ -42,6 +42,9 @@ const tokenCheckPath = "/v1/"
 type credentialStore interface {
 	Get(server string) (string, error)
 	Set(server, token string) error
+	// Replace stores token if old is what's stored, as one step that a
+	// Set or Delete by another process can't come between.
+	Replace(server, old, token string) error
 	Delete(server string) error
 }
 

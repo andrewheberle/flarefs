@@ -222,11 +222,18 @@ func (m *memStore) Get() (string, error) {
 	return m.value, nil
 }
 
-func (m *memStore) Set(v string) error {
+func (m *memStore) Replace(old, v string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.value = v
-	return nil
+	switch m.value {
+	case "":
+		return oauth.ErrNotStored
+	case old:
+		m.value = v
+		return nil
+	default:
+		return oauth.ErrChanged
+	}
 }
 
 // proxyDelay is how long the proxy holds traffic each way: a 60 ms round

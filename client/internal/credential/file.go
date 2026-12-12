@@ -10,8 +10,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-
-	"golang.org/x/sys/unix"
 )
 
 // FileStore keeps credentials in one JSON file of mode 600, an object from
@@ -50,6 +48,30 @@ func (s FileStore) Set(server, token string) error {
 	return s.write(creds)
 }
 
+// Replace stores token for server if old is what it has, and otherwise
+// returns [ErrChanged], or [ErrNotFound] if it has none. A Set or Delete
+// by another process can't come between the check and the write.
+func (s FileStore) Replace(server, old, token string) error {
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	creds, err := s.read()
+	if err != nil {
+		return err
+	}
+	current, ok := creds[server]
+	switch {
+	case !ok:
+		return ErrNotFound
+	case current != old:
+		return ErrChanged
+	}
+	creds[server] = token
+	return s.write(creds)
+}
+
 // Delete removes server's token, or returns [ErrNotFound] if it has none.
 func (s FileStore) Delete(server string) error {
 	unlock, err := s.lock()
@@ -68,27 +90,11 @@ func (s FileStore) Delete(server string) error {
 	return s.write(creds)
 }
 
-// lock takes an exclusive lock on <Path>.lock, for a Set or Delete to hold
-// from before it reads the file until it has replaced it, so two at once
-// can't lose either's change. The lock file stays, as removing it would let
-// a third take a lock on a new one while the second holds the old.
+// lock takes an exclusive lock on <Path>.lock, for a Set, Replace or
+// Delete to hold from before it reads the file until it has replaced it, so
+// two at once can't lose either's change.
 func (s FileStore) lock() (unlock func(), err error) {
-	if err := os.MkdirAll(filepath.Dir(s.Path), 0o700); err != nil {
-		return nil, fmt.Errorf("making the credentials folder: %w", err)
-	}
-	f, err := os.OpenFile(s.Path+".lock", os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		return nil, fmt.Errorf("opening the credentials lock: %w", err)
-	}
-	fd := int(f.Fd()) //nolint:gosec // a file descriptor fits in an int.
-	if err := unix.Flock(fd, unix.LOCK_EX); err != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("locking the credentials file: %w", err)
-	}
-	return func() {
-		_ = unix.Flock(fd, unix.LOCK_UN)
-		_ = f.Close()
-	}, nil
+	return lockFile(s.Path + ".lock")
 }
 
 // read returns the file's credentials, or none if it's missing. It refuses a

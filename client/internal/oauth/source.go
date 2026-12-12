@@ -22,12 +22,24 @@ var ErrRefused = errors.New("the server refused to renew the sign-in")
 // credential, as after `flarefs logout`.
 var ErrNotStored = errors.New("no sign-in is stored")
 
-// Store keeps one stored credential, as [Credential.Encode] gives it. Get
-// returns an error wrapping [ErrNotStored] when it holds none.
+// ErrChanged is what a [Store]'s Replace returns, wrapped, when it holds
+// another credential than the one to replace.
+var ErrChanged = errors.New("the stored sign-in has changed")
+
+// Store keeps one stored credential, as [Credential.Encode] gives it.
 type Store interface {
+	// Get returns the credential, or an error wrapping [ErrNotStored].
 	Get() (string, error)
-	Set(value string) error
+	// Replace stores value if old is what's stored, and otherwise returns
+	// an error wrapping [ErrChanged], or [ErrNotStored] if nothing is. It's
+	// one step, which a login or logout by another process can't come
+	// between.
+	Replace(old, value string) error
 }
+
+// saveTries is how many times a renewal is stored over a credential that
+// has changed only in its encoding, before giving up.
+const saveTries = 3
 
 // SourceOptions are a [Source]'s optional settings.
 type SourceOptions struct {
@@ -61,6 +73,8 @@ type Source struct {
 	// replaced is the refresh token they replace.
 	unsaved  bool
 	replaced string
+	// stored is the value Store held when last read or written.
+	stored string
 	// refused is set once the OAuth server has refused to renew.
 	refused error
 }
@@ -70,7 +84,7 @@ func NewSource(c Credential, store Store, opts SourceOptions) *Source {
 	if opts.Logger == nil {
 		opts.Logger = slog.New(slog.DiscardHandler)
 	}
-	return &Source{store: store, opts: opts, now: time.Now, cred: c, sem: make(chan struct{}, 1)}
+	return &Source{store: store, opts: opts, now: time.Now, cred: c, stored: c.Encode(), sem: make(chan struct{}, 1)}
 }
 
 // lock waits for the Source's state, or for ctx to end, as while another
@@ -179,7 +193,7 @@ func (s *Source) adopt() bool {
 	if err != nil || c.RefreshToken == s.cred.RefreshToken || c.ClientID != s.cred.ClientID {
 		return false
 	}
-	s.cred, s.unsaved = c, false
+	s.cred, s.unsaved, s.stored = c, false, raw
 	return true
 }
 
@@ -192,34 +206,45 @@ func (s *Source) refuse(err error) error {
 	return s.refused
 }
 
-// save stores the renewed credential, unless the store has moved on since
-// it was renewed: `flarefs logout` removed the sign-in, which ends it, or
-// `flarefs login` stored another, which is taken up instead. Stores can't
-// replace a value only if it's unchanged, so a login or logout in the
-// moment between the check and the write is still overwritten.
+// save stores the renewed credential in place of the one it renewed,
+// unless the store has moved on since: `flarefs logout` removed the
+// sign-in, which ends it, or `flarefs login` stored another, which is
+// taken up instead.
 func (s *Source) save() error {
-	raw, err := s.store.Get()
-	switch {
-	case errors.Is(err, ErrNotStored):
-		return s.refuse(errors.New("the sign-in was removed, as by flarefs logout"))
-	case err == nil:
-		c, err := Decode(raw)
-		switch {
-		case errors.Is(err, ErrNotOAuth):
-			return s.refuse(errors.New("the sign-in was replaced by a token, as by flarefs login --token"))
-		case err == nil && c.RefreshToken != s.replaced && c.RefreshToken != s.cred.RefreshToken && c.ClientID == s.cred.ClientID:
-			s.opts.Logger.Debug("taking up the sign-in stored since this one was renewed")
-			s.cred, s.unsaved = c, false
-			return nil
-		}
-	}
 	v := s.cred.Encode()
 	if s.opts.MaxLength > 0 && len(v) > s.opts.MaxLength {
 		return fmt.Errorf("the renewed sign-in is %d bytes, more than the %d that can be stored", len(v), s.opts.MaxLength)
 	}
-	if err := s.store.Set(v); err != nil {
-		return fmt.Errorf("storing the renewed sign-in: %w", err)
+	for range saveTries {
+		err := s.store.Replace(s.stored, v)
+		switch {
+		case err == nil:
+			s.stored, s.unsaved = v, false
+			return nil
+		case errors.Is(err, ErrNotStored):
+			return s.refuse(errors.New("the sign-in was removed, as by flarefs logout"))
+		case !errors.Is(err, ErrChanged):
+			return fmt.Errorf("storing the renewed sign-in: %w", err)
+		}
+		raw, err := s.store.Get()
+		switch {
+		case errors.Is(err, ErrNotStored):
+			return s.refuse(errors.New("the sign-in was removed, as by flarefs logout"))
+		case err != nil:
+			return fmt.Errorf("storing the renewed sign-in: %w", err)
+		}
+		c, err := Decode(raw)
+		switch {
+		case errors.Is(err, ErrNotOAuth):
+			return s.refuse(errors.New("the sign-in was replaced by a token, as by flarefs login --token"))
+		case err == nil && c.ClientID == s.cred.ClientID && c.RefreshToken != s.replaced && c.RefreshToken != s.cred.RefreshToken:
+			s.opts.Logger.Debug("taking up the sign-in stored since this one was renewed")
+			s.cred, s.unsaved, s.stored = c, false, raw
+			return nil
+		}
+		// The credential this one renewed, or this one, written another
+		// way, or a damaged one: replace it.
+		s.stored = raw
 	}
-	s.unsaved = false
-	return nil
+	return errors.New("storing the renewed sign-in: the stored sign-in keeps changing")
 }

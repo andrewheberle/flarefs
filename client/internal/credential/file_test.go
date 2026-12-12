@@ -127,3 +127,13 @@ func TestFileStoreConcurrentSets(t *testing.T) {
 		t.Errorf("%d credentials kept of %d set at once", len(creds), n)
 	}
 }
+
+func TestFileStoreReplace(t *testing.T) {
+	s := FileStore{Path: filepath.Join(t.TempDir(), "flarefs", "credentials.json")}
+	testReplace(t, s, "https://flarefs.example.com")
+}
+
+func TestFileStoreConcurrentReplaces(t *testing.T) {
+	s := FileStore{Path: filepath.Join(t.TempDir(), "credentials.json")}
+	testConcurrentReplaces(t, s, "https://flarefs.example.com", 20)
+}

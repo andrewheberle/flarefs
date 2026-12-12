@@ -15,6 +15,10 @@ import (
 // ErrNotFound is returned when no credential is stored for a server.
 var ErrNotFound = errors.New("no credential stored")
 
+// ErrChanged is returned by a Replace that found another credential stored
+// than the one it was to replace.
+var ErrChanged = errors.New("the stored credential has changed")
+
 // Key is the name a credential for server is stored under: its scheme and
 // host, with the host in lower case, as host names aren't case-sensitive.
 func Key(server *url.URL) string {

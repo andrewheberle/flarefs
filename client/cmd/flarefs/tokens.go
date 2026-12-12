@@ -44,7 +44,16 @@ func (b boundStore) Get() (string, error) {
 	return v, err
 }
 
-func (b boundStore) Set(v string) error { return b.store.Set(b.key, v) }
+func (b boundStore) Replace(old, v string) error {
+	err := b.store.Replace(b.key, old, v)
+	switch {
+	case errors.Is(err, credential.ErrNotFound):
+		return fmt.Errorf("%w: %w", oauth.ErrNotStored, err)
+	case errors.Is(err, credential.ErrChanged):
+		return fmt.Errorf("%w: %w", oauth.ErrChanged, err)
+	}
+	return err
+}
 
 // sessionTokens hands a Session a sign-in's tokens. A renewal the server
 // refuses is permanent, so the Session stops trying.
