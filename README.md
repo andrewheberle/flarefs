@@ -199,7 +199,13 @@ The design review's plan is in phases. Phases 0 and 1 (decisions and spikes) are
   - **Volumes** giving their **Devices** telemetry settings ([#241](https://github.com/andrewheberle/flarefs/issues/241), ADR 0029), in order: settings in `HelloResult` ([#242](https://github.com/andrewheberle/flarefs/issues/242)), admin routes to set them ([#243](https://github.com/andrewheberle/flarefs/issues/243)), and the client applying them from the first `Hello` ([#244](https://github.com/andrewheberle/flarefs/issues/244)).
 - **Releases:** deploying the Worker from CI on a release tag ([#204](https://github.com/andrewheberle/flarefs/issues/204)).
 - **Web access** ([#209](https://github.com/andrewheberle/flarefs/issues/209), ADRs 0025 and 0026): a file manager in the browser, signed in through Cloudflare Access, in three slices. Sign in, browse and download ([#210](https://github.com/andrewheberle/flarefs/issues/210)) is done; next come new folder, rename, move and delete ([#211](https://github.com/andrewheberle/flarefs/issues/211)), and uploads, which encryption and the GC fences no longer block ([#212](https://github.com/andrewheberle/flarefs/issues/212)).
-- **Multi-user (Phase 3):** Cloudflare Access sign-in, per-**Volume** permissions, a **Session** grace period with catch-up through `ChangesSince`, and handling lost **Handles**. Not yet broken into issues.
+- **Signing in and MCP** ([#275](https://github.com/andrewheberle/flarefs/issues/275), ADRs 0034 and 0035), in order:
+  1. the Worker as its own OAuth server over one OIDC provider, with per-**Volume** lists for every client and revocable **Grants** ([#334](https://github.com/andrewheberle/flarefs/issues/334));
+  2. `flarefs login` over OAuth ([#335](https://github.com/andrewheberle/flarefs/issues/335));
+  3. the web app signing in through the Worker, with Cloudflare Access removed ([#336](https://github.com/andrewheberle/flarefs/issues/336));
+  4. a read-only MCP server at `/mcp` ([#337](https://github.com/andrewheberle/flarefs/issues/337));
+  5. clients no longer using the shared token ([#338](https://github.com/andrewheberle/flarefs/issues/338)).
+- **Multi-user (Phase 3):** per-**Volume** roles, a **Session** grace period with catch-up through `ChangesSince`, and handling lost **Handles**. Not yet broken into issues.
 - **Being considered:**
   - asynchronous commits ([#129](https://github.com/andrewheberle/flarefs/issues/129), [#138](https://github.com/andrewheberle/flarefs/issues/138));
   - a shared chunk cache for an office ([#152](https://github.com/andrewheberle/flarefs/issues/152));

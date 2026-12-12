@@ -1,5 +1,7 @@
 # Browsers sign in through Cloudflare Access on a hostname of their own
 
+> Its use of Access is superseded by ADR 0034: browsers sign in through the Worker's own OAuth server. The hostname of their own, the `Origin` checks and the per-**Volume** lists stay.
+
 Every client today authenticates with one shared bearer token, and Cloudflare Access is planned for Phase 3. A browser can't attach a bearer token to a link or a download, so web access (#209) needs another way in. It takes Cloudflare Access now, for browsers only, on a hostname of its own bound to the same Worker.
 
 - **Access for the web, ahead of Phase 3.**

@@ -20,6 +20,14 @@ _Avoid_: Machine, client, host
 Settings a **Volume** gives each **Device** that mounts it: the same for every **Device**, unless one has its own. A **Device** applies them wherever it hasn't set its own.
 _Avoid_: Remote config, policy
 
+**Principal**:
+The person a request acts for, named by the email their identity provider signed in.
+_Avoid_: User account, identity, login
+
+**Grant**:
+A **Principal**'s permission for one client (a **Device**, the web app or an MCP client) to act for them, which outlives that client's **Sessions** until it expires or is revoked.
+_Avoid_: Login, token, Session
+
 **Handle**:
 One open of a file that the **Volume** knows about, held by a **Session**, carrying the access it was granted and its **Share mode**.
 _Avoid_: Lease, lock
