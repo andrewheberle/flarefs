@@ -26,7 +26,7 @@ type WebSocketDialer struct {
 }
 
 // Dial implements Dialer. A 4xx answer to the upgrade, other than 408 or
-// 429, wraps ErrRejected.
+// 429, wraps ErrRejected, and says what a 401, 403 or 404 means.
 func (d WebSocketDialer) Dial(ctx context.Context) (Transport, error) {
 	u := *d.Server
 	u.Path = "/v1/volumes/" + url.PathEscape(d.Volume) + "/session"
@@ -40,12 +40,27 @@ func (d WebSocketDialer) Dial(ctx context.Context) (Transport, error) {
 	if err != nil {
 		if resp != nil && resp.StatusCode >= 400 && resp.StatusCode < 500 &&
 			resp.StatusCode != http.StatusRequestTimeout && resp.StatusCode != http.StatusTooManyRequests {
-			return nil, fmt.Errorf("%w: %s", ErrRejected, resp.Status)
+			return nil, fmt.Errorf("%w: %s", ErrRejected, rejection(resp, d.Volume))
 		}
 		return nil, fmt.Errorf("dialing %s: %w", u.Redacted(), err)
 	}
 	c.SetReadLimit(maxMessage)
 	return &wsTransport{c: c}, nil
+}
+
+// rejection says what the server's refusal of the upgrade means, for the
+// person reading the error.
+func rejection(resp *http.Response, volume string) string {
+	switch resp.StatusCode {
+	case http.StatusUnauthorized:
+		return fmt.Sprintf("the token was refused (%s)", resp.Status)
+	case http.StatusForbidden:
+		return fmt.Sprintf("access was refused (%s)", resp.Status)
+	case http.StatusNotFound:
+		return fmt.Sprintf("the server has no Volume %q (%s)", volume, resp.Status)
+	default:
+		return resp.Status
+	}
 }
 
 // wsTransport is a Transport over a WebSocket.

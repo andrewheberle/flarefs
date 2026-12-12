@@ -16,9 +16,10 @@
 [Unit]
 Description=FlareFS Volume %i
 Documentation=https://github.com/andrewheberle/flarefs/blob/main/client/README.md
-# A user manager has no network-online.target. The client fails at once if
-# it can't reach the server when it starts, so Restart= below covers a boot
-# or login before the network is up.
+# A user manager has no network-online.target. The client waits for the
+# server for up to --reconnect-timeout when it starts, which covers a boot or
+# login before the network is up, then fails. Restart= below covers a network
+# that takes longer, and a crash.
 StartLimitIntervalSec=10min
 StartLimitBurst=10
 

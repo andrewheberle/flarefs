@@ -6,7 +6,9 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -297,6 +299,121 @@ func TestOpenFailures(t *testing.T) {
 			}
 			if !tt.wantErr(err) {
 				t.Errorf("Open: err = %v", err)
+			}
+		})
+	}
+}
+
+// downDialer fails its first down dials as an unreachable server does,
+// then hands the rest to the Dialer it wraps.
+type downDialer struct {
+	Dialer
+	down  int32
+	dials atomic.Int32
+}
+
+func (d *downDialer) Dial(ctx context.Context) (Transport, error) {
+	if d.dials.Add(1) <= d.down {
+		return nil, errors.New("dial tcp: connect: network is unreachable")
+	}
+	return d.Dialer.Dial(ctx)
+}
+
+// TestOpenWaitsForTheServer checks that Open retries a server it can't
+// reach, as at a sign-in before the network is up, for up to the reconnect
+// timeout counted from the call, and logs that it's waiting only once.
+func TestOpenWaitsForTheServer(t *testing.T) {
+	tests := []struct {
+		name      string
+		down      int32
+		timeout   time.Duration
+		wantOpen  bool
+		wantDials func(int32) bool
+	}{
+		{
+			name:      "a server that comes up within the timeout",
+			down:      3,
+			timeout:   5 * time.Second,
+			wantOpen:  true,
+			wantDials: func(n int32) bool { return n == 4 },
+		},
+		{
+			name:      "a server that doesn't",
+			down:      1 << 30,
+			timeout:   100 * time.Millisecond,
+			wantDials: func(n int32) bool { return n > 1 },
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			d := &downDialer{Dialer: newFakeServer(), down: tt.down}
+			cfg := testConfig(newFakeServer())
+			cfg.Dialer = d
+			cfg.ReconnectTimeout = tt.timeout
+			cfg.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+			start := time.Now()
+			s, err := Open(t.Context(), cfg)
+			elapsed := time.Since(start)
+			// Counted before Close, which can race a reconnect.
+			dials := d.dials.Load()
+			if s != nil {
+				_ = s.Close()
+			}
+			if tt.wantOpen && err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			if !tt.wantOpen {
+				if err == nil {
+					t.Fatal("Open succeeded without a server")
+				}
+				if elapsed < tt.timeout {
+					t.Errorf("Open gave up after %v, before the timeout of %v", elapsed, tt.timeout)
+				}
+				if !strings.Contains(err.Error(), "network is unreachable") {
+					t.Errorf("err = %v, want the last failure", err)
+				}
+			}
+			if !tt.wantDials(dials) {
+				t.Errorf("dialled %d times", dials)
+			}
+			if n := strings.Count(logs.String(), "waiting for the server"); n != 1 {
+				t.Errorf("logged waiting %d times, want once:\n%s", n, logs.String())
+			}
+		})
+	}
+}
+
+// TestOpenFailsAtOnceWhenRefused checks that a permanent failure isn't
+// retried, however long the reconnect timeout.
+func TestOpenFailsAtOnceWhenRefused(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(*fakeServer)
+	}{
+		{"rejected", func(f *fakeServer) { f.dialErr = fmt.Errorf("%w: 401 Unauthorized", ErrRejected) }},
+		{"unsupported protocol", func(f *fakeServer) { f.helloCode = flarefsv1.Code_CODE_UNSUPPORTED_PROTOCOL }},
+		{"no cache key", func(*fakeServer) {}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFakeServer()
+			tt.setup(f)
+			d := &downDialer{Dialer: f}
+			cfg := testConfig(f)
+			cfg.Dialer = d
+			cfg.DeviceID = "device" // f doesn't send a key
+			cfg.ReconnectTimeout = time.Hour
+			s, err := Open(t.Context(), cfg)
+			dials := d.dials.Load()
+			if s != nil {
+				_ = s.Close()
+			}
+			if !permanent(err) {
+				t.Errorf("Open: err = %v, want a permanent failure", err)
+			}
+			if dials != 1 {
+				t.Errorf("dialled %d times, want once", dials)
 			}
 		})
 	}
