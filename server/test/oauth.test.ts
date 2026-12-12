@@ -498,6 +498,54 @@ describe("revoking Grants", () => {
     expect(await closed).toBe(1008);
   });
 
+  it("keeps a Grant replaced under another key until every Volume has closed its Sessions", async () => {
+    const environment = oauthEnv();
+    const device = "8".repeat(32);
+    const first = await signInCli(provider, device, as("sam@example.com"), environment);
+    const ws = socket(await sendWith(environment, first.access_token));
+    expect((await helloOver(ws, device)).result.case).toBe("hello");
+    const closed = closeCode(ws);
+    const kv = environment.OAUTH_KV;
+    const realList = kv.list.bind(kv);
+    const missOnce = (): void => {
+      let missed = false;
+      // KV.list's overloads can't be implemented with one signature.
+      vi.spyOn(kv, "list").mockImplementation(((options?: KVNamespaceListOptions) => {
+        if (!missed && options?.prefix?.startsWith("grant:") === true) {
+          missed = true;
+          return Promise.resolve({ keys: [], list_complete: true, cacheStatus: null });
+        }
+        return realList(options);
+      }) as typeof kv.list);
+    };
+    // The first Volume call fails, as if a Volume couldn't be reached.
+    const volumes = environment.VOLUMES;
+    const realGet = volumes.get.bind(volumes);
+    let fail = true;
+    vi.spyOn(volumes, "get").mockImplementation(((id: DurableObjectId, options?: DurableObjectNamespaceGetDurableObjectOptions) => {
+      const stub = realGet(id, options);
+      if (!fail) {
+        return stub;
+      }
+      fail = false;
+      return new Proxy(stub, {
+        get: (target, name, receiver): unknown =>
+          name === "closeSessions" ? () => Promise.reject(new Error("the Volume couldn't be reached")) : Reflect.get(target, name, receiver),
+      });
+    }) as typeof volumes.get);
+
+    missOnce();
+    await expect(signInCli(provider, device, as("sam@example.com"), environment)).rejects.toThrow();
+    // Nothing was revoked: the first Grant, whose Session is open, is still there beside the failed sign-in's.
+    const { grants } = await (await admin(`grants?device=${device}`)).json<{ grants: unknown[] }>();
+    expect(grants).toHaveLength(2);
+    vi.mocked(kv.list).mockRestore();
+
+    missOnce();
+    await signInCli(provider, device, as("sam@example.com"), environment);
+    expect(await closed).toBe(1008);
+  });
+
   it("closes the Sessions of a Grant a later sign-in on the Device replaced", async () => {
     const first = await signInCli(provider, DEVICE_D, as("liam@example.com"));
     const ws = socket(await openSession(first.access_token, "open"));

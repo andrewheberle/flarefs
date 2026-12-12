@@ -419,22 +419,21 @@ async function replaceDeviceGrants(
   signIn: string,
   key: string,
 ): Promise<void> {
-  const lost: string[] = [];
-  for (const grant of await listGrants(oauth, userId)) {
-    const meta = readSignIn(grant.metadata);
-    if (grant.clientId === client && meta?.device === device && meta.signIn < signIn) {
-      await oauth.revokeGrant(grant.id, userId);
-      if (meta.key !== key) {
-        lost.push(meta.key);
-      }
-    }
-  }
+  const replaced = (await listGrants(oauth, userId))
+    .map((grant) => ({ grant, meta: readSignIn(grant.metadata) }))
+    .filter(({ grant, meta }) => grant.clientId === client && meta?.device === device && meta.signIn < signIn);
   // A Grant with another key comes from a sign-in at the same time as this
   // one, which found no Grant to take the key of. Nothing could reach its
-  // Sessions once it's gone, so they're closed now.
+  // Sessions once it's gone, so first every Volume refuses and closes them,
+  // as revoking does. If a Volume fails, nothing has been revoked, and the
+  // next sign-in tries again.
+  const lost = replaced.flatMap(({ meta }) => (meta === null || meta.key === key ? [] : [meta.key]));
   if (lost.length > 0) {
     const volumes = parseVolumes(env.FLAREFS_VOLUMES);
     await Promise.all(volumes.map((v) => volumeObject(env, v).closeSessions(lost)));
+  }
+  for (const { grant } of replaced) {
+    await oauth.revokeGrant(grant.id, userId);
   }
   const member = `${DEVICE_KEY_PREFIX}${device}:${userId}`;
   if ((await env.OAUTH_KV.get(member)) === null) {
