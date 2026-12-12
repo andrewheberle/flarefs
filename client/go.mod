@@ -16,7 +16,7 @@ require (
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/common v0.74.0
 	github.com/spf13/cobra v1.10.2
-	github.com/spf13/pflag v1.0.10
+	github.com/spf13/pflag v1.1.0
 	github.com/winfsp/go-winfsp v1.0.6
 	github.com/zalando/go-keyring v0.2.8
 	go.opentelemetry.io/otel v1.48.0
