@@ -167,8 +167,10 @@ func registerLauncher(t *testing.T) {
 	}
 }
 
-// keepConfigFile puts the user's config file back as it was when the test
-// ends, as flarefs login records its server as the default.
+// keepConfigFile moves the user's config file aside, so the mount can't take
+// a server or flags from a section of it, and puts it back when the test
+// ends. flarefs login then writes a new one, with its server as the
+// default.
 func keepConfigFile(t *testing.T) {
 	t.Helper()
 	dir, err := userdir.ConfigDir()
@@ -180,6 +182,11 @@ func keepConfigFile(t *testing.T) {
 	existed := err == nil
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		t.Fatal(err)
+	}
+	if existed {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Cleanup(func() {
 		if existed {

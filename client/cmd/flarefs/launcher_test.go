@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"os"
@@ -68,7 +69,10 @@ func TestRunMountFromLauncher(t *testing.T) {
 		logFile string
 		// logName is the default log file's name, if not home.log.
 		logName string
-		check   func(t *testing.T, cfg mountConfig, cacheDir string)
+		// config replaces the config file, with LOG for the log file the
+		// test expects, which is then logFile under the test's folder.
+		config string
+		check  func(t *testing.T, cfg mountConfig, cacheDir string)
 		// wantErr is the error the mount fails with, which the log file
 		// must hold too.
 		wantErr string
@@ -135,6 +139,14 @@ func TestRunMountFromLauncher(t *testing.T) {
 			wantErr: "flarefs login",
 		},
 		{
+			name:    "no server, logging where the config file says",
+			token:   envToken,
+			args:    []string{`\flarefs\home`, "X:"},
+			config:  `{"volumes": {"home": {"log-file": "LOG"}}}`,
+			logFile: "configured.log",
+			wantErr: "no server",
+		},
+		{
 			name:    "no stored token, with --log-file",
 			args:    []string{`\flarefs\home`, "X:"},
 			logFile: "given.log",
@@ -148,7 +160,24 @@ func TestRunMountFromLauncher(t *testing.T) {
 			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
+			args := append([]string{"mount"}, tt.args...)
+			wantLog := filepath.Join(cacheDir, "flarefs", "logs", cmp.Or(tt.logName, "home.log"))
+			content := config
+			if tt.logFile != "" {
+				wantLog = filepath.Join(t.TempDir(), tt.logFile)
+				if tt.config == "" {
+					args = append(args, "--log-file", wantLog)
+				}
+			}
+			if tt.config != "" {
+				// A JSON string, as Windows paths hold backslashes.
+				quoted, err := json.Marshal(wantLog)
+				if err != nil {
+					t.Fatal(err)
+				}
+				content = strings.ReplaceAll(tt.config, `"LOG"`, string(quoted))
+			}
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			var stderr bytes.Buffer
@@ -160,12 +189,6 @@ func TestRunMountFromLauncher(t *testing.T) {
 			env.serve = func(_ context.Context, cfg mountConfig, _ *volume.FS, _ *slog.Logger, _ opObserver) error {
 				got, served = cfg, true
 				return errNotImplemented
-			}
-			args := append([]string{"mount"}, tt.args...)
-			wantLog := filepath.Join(cacheDir, "flarefs", "logs", cmp.Or(tt.logName, "home.log"))
-			if tt.logFile != "" {
-				wantLog = filepath.Join(t.TempDir(), tt.logFile)
-				args = append(args, "--log-file", wantLog)
 			}
 			err := run(t.Context(), args, env)
 			if stderr.Len() > 0 {

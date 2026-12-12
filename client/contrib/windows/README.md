@@ -6,7 +6,7 @@ It's for a machine one person uses. Shared machines, with several people signed 
 
 ## Setting it up
 
-1. Install [WinFsp](https://winfsp.dev), such as with `winget install WinFsp.WinFsp`, and put `flarefs.exe` in a folder only administrators can change, such as `C:\Program Files\FlareFS`. The Launcher runs it as every user who maps a drive.
+1. Install [WinFsp](https://winfsp.dev), such as with `winget install WinFsp.WinFsp`, and put `flarefs.exe` in a folder only administrators can change, such as `C:\Program Files\FlareFS`. The Launcher runs it as every user who maps a drive. The release `.zip` doesn't hold the script, so download `flarefs-launcher.ps1` from this folder at the release's tag, such as `https://raw.githubusercontent.com/andrewheberle/flarefs/v<version>/client/contrib/windows/flarefs-launcher.ps1`, and run `Unblock-File .\flarefs-launcher.ps1` so PowerShell runs a downloaded script.
 2. In PowerShell run as an administrator, register it:
 
    ```powershell
@@ -17,8 +17,10 @@ It's for a machine one person uses. Shared machines, with several people signed 
 3. As the user, not as an administrator, store the token for the server, which also makes it the default server (`../../README.md`, "Signing in and the config file"):
 
    ```powershell
-   flarefs login https://flarefs.example.com
+   & 'C:\Program Files\FlareFS\flarefs.exe' login https://flarefs.example.com
    ```
+
+   Or just `flarefs login ...` if the folder is on `PATH`.
 
    The mount can't prompt, so a mount with no stored token fails, and its log says to run `flarefs login`.
 4. Map the **Volume**, with "Map network drive" in Explorer, the folder `\\flarefs\<volume-id>` and "Reconnect at sign-in" ticked, or with:
