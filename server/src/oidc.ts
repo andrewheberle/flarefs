@@ -15,6 +15,9 @@ interface ProviderEndpoints {
 /** The scopes the Worker asks the provider for: an ID token with the user's email. */
 const SCOPES = "openid email";
 
+/** How long a request to the provider may take, reading its body included. */
+const PROVIDER_TIMEOUT_MS = 10_000;
+
 /** Google's issuer, which gives a refresh token for `access_type=offline` rather than a scope. */
 const GOOGLE = "https://accounts.google.com";
 
@@ -190,8 +193,13 @@ export async function recheck(provider: ProviderConfig, refreshToken: string): P
     return { kind: "unavailable", reason: message(err) };
   }
   const { status, body } = answer;
-  if (status === 200) {
+  // A 200 counts only with a token response's body, so an error page or a
+  // proxy's answer isn't taken for the provider's.
+  if (status === 200 && stringField(body, "access_token") !== null) {
     return { kind: "current", refreshToken: stringField(body, "refresh_token") ?? refreshToken };
+  }
+  if (status === 200) {
+    return { kind: "unavailable", reason: "the token response had no access token" };
   }
   const error = stringField(body, "error");
   // invalid_grant is RFC 6749's answer for a refresh token that's expired or
@@ -225,14 +233,38 @@ async function tokenRequest(provider: ProviderConfig, endpoints: ProviderEndpoin
     const secret = encodeURIComponent(provider.clientSecret);
     headers.set("Authorization", `Basic ${btoa(`${id}:${secret}`)}`);
   }
-  let response: Response;
   try {
-    response = await fetch(endpoints.token, { method: "POST", headers, body: form });
+    return await withDeadline(async (signal) => {
+      const response = await fetch(endpoints.token, { method: "POST", headers, body: form, signal });
+      const body: unknown = await response.json().catch((err: unknown) => {
+        // Running out of time isn't a malformed body.
+        if (signal.aborted) {
+          throw err;
+        }
+        return null;
+      });
+      return { status: response.status, body };
+    });
   } catch (err) {
     throw new SignInError("token-unreachable", `the identity provider couldn't be reached: ${message(err)}`);
   }
-  const body: unknown = await response.json().catch(() => null);
-  return { status: response.status, body };
+}
+
+/**
+ * Runs a request to the provider, aborting it after
+ * {@link PROVIDER_TIMEOUT_MS}, reading its body included, so a provider that
+ * stalls can't hold a sign-in, or the discovery every sign-in waits on.
+ */
+async function withDeadline<T>(request: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort(new Error(`no answer within ${String(PROVIDER_TIMEOUT_MS / 1000)} seconds`));
+  }, PROVIDER_TIMEOUT_MS);
+  try {
+    return await request(controller.signal);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** A non-empty string field of a JSON body, or `null`. */
@@ -257,11 +289,14 @@ async function fetchDiscovery(issuer: string): Promise<ProviderEndpoints> {
   const url = `${issuer.replace(/\/$/, "")}/.well-known/openid-configuration`;
   let doc: unknown;
   try {
-    const response = await fetch(url, { headers: { Accept: "application/json" } });
-    if (!response.ok) {
-      throw new Error(`HTTP ${String(response.status)}`);
-    }
-    doc = await response.json();
+    doc = await withDeadline(async (signal) => {
+      const response = await fetch(url, { headers: { Accept: "application/json" }, signal });
+      if (!response.ok) {
+        throw new Error(`HTTP ${String(response.status)}`);
+      }
+      const json: unknown = await response.json();
+      return json;
+    });
   } catch (err) {
     throw new SignInError("discovery-failed", `the identity provider's discovery document couldn't be read: ${message(err)}`);
   }

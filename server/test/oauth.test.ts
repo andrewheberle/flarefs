@@ -78,6 +78,21 @@ function socket(response: Response): WebSocket {
   return response.webSocket;
 }
 
+/** The code `ws` closes with. */
+function closeCode(ws: WebSocket): Promise<number> {
+  return new Promise<number>((resolve) => {
+    ws.addEventListener("close", (event) => {
+      resolve(event.code);
+    });
+  });
+}
+
+/** Sends a call over `ws`, a Session's, and returns the code it closes with. */
+function callAfterExpiry(ws: WebSocket, closed: Promise<number>): Promise<number> {
+  ws.send(toBinary(ClientMessageSchema, create(ClientMessageSchema, { id: 2n, call: { case: "hello", value: { protocolVersion: 1, machine: "laptop" } } })));
+  return closed;
+}
+
 /** Calls an admin route with the admin token. */
 function admin(path: string, method = "GET"): Promise<Response> {
   return send(new Request(`${ORIGIN}/v1/admin/${path}`, { method, headers: { Authorization: `Bearer ${TEST_ADMIN_TOKEN}` } }), oauthEnv());
@@ -106,6 +121,24 @@ async function registerMcpClient(name = "An agent"): Promise<ClientRequest> {
 }
 
 describe("discovery", () => {
+  it("keeps every command line client two first logins made at once working", async () => {
+    const environment = oauthEnv();
+    await environment.OAUTH_KV.delete("flarefs:client:cli");
+    const login = async (): Promise<string> => {
+      const response = await send(new Request(`${ORIGIN}/v1/login`), environment);
+      return (await response.json<{ client_id: string }>()).client_id;
+    };
+    const ids = await Promise.all([login(), login()]);
+    // Each made a client of its own, and only one was stored last.
+    expect(new Set(ids).size).toBe(2);
+    for (const clientId of ids) {
+      const client = { ...(await cliClient(DEVICE_A, environment)), clientId };
+      const upstream = location(await authorize(new Browser(), client));
+      expect(upstream.searchParams.get("error")).toBeNull();
+      expect(upstream.origin).toBe(IDP);
+    }
+  });
+
   it("answers a request without a token with a challenge naming the resource's metadata", async () => {
     const response = await openSession("not-a-token");
     expect(response.status).toBe(401);
@@ -220,6 +253,14 @@ describe("refusing a sign-in", () => {
     expect(back.searchParams.get("code")).toBeNull();
   });
 
+  it("sends the client back with access_denied when the user cancels at the provider", async () => {
+    const browser = new Browser();
+    const upstream = location(await authorize(browser, await cliClient()));
+    const state = upstream.searchParams.get("state") ?? "";
+    const back = location(await browser.fetch(`${ORIGIN}/oauth/callback?error=access_denied&state=${encodeURIComponent(state)}`));
+    expect(back.searchParams.get("error")).toBe("access_denied");
+  });
+
   it("refuses the provider's callback a second time, and in another browser", async () => {
     const browser = new Browser();
     const upstream = location(await authorize(browser, await cliClient()));
@@ -284,6 +325,15 @@ describe("signing in from an MCP client", () => {
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
     });
     expect(location(deny).searchParams.get("error")).toBe("access_denied");
+  });
+
+  it.each([
+    { name: "without a body", init: { method: "POST" } },
+    { name: "without a handle", init: { method: "POST", body: new URLSearchParams({ decision: "allow" }), headers: { "Content-Type": "application/x-www-form-urlencoded" } } },
+  ])("refuses a consent form $name", async ({ init }) => {
+    const response = await new Browser().fetch(`${ORIGIN}/authorize`, init);
+    expect(response.status).toBe(400);
+    expect(response.headers.get("Content-Type")).toContain("text/html");
   });
 
   it("refuses a consent form posted from another browser", async () => {
@@ -381,6 +431,44 @@ describe("revoking Grants", () => {
     expect((await admin(`grants${query}`)).status).toBe(400);
   });
 
+  it("refuses a Session to a token checked before its Grant was revoked", async () => {
+    const a = await signInCli(provider, DEVICE_C, as("kim@example.com"));
+    // Checked, and so trusted for a minute for chunks.
+    expect((await openSession(a.access_token, "open")).status).toBe(101);
+    await admin("grants?principal=kim@example.com", "DELETE");
+    expect((await openSession(a.access_token, "open")).status).toBe(401);
+  });
+
+  it("closes the Sessions of a Grant a later sign-in on the Device replaced", async () => {
+    const first = await signInCli(provider, DEVICE_D, as("liam@example.com"));
+    const ws = socket(await openSession(first.access_token, "open"));
+    expect((await helloOver(ws, DEVICE_D)).result.case).toBe("hello");
+    const closed = closeCode(ws);
+    await signInCli(provider, DEVICE_D, as("liam@example.com"));
+    const response = await admin(`grants?principal=liam@example.com`, "DELETE");
+    expect(await response.json()).toEqual({ revoked: 1, sessionsClosed: 1 });
+    expect(await closed).toBe(1008);
+  });
+
+  it("finds everyone who signed in on a Device at once", async () => {
+    const device = "f".repeat(32);
+    await Promise.all([signInCli(provider, device, as("mia@example.com")), signInCli(provider, device, as("noah@example.com"))]);
+    const { grants } = await (await admin(`grants?device=${device}`)).json<{ grants: { principal: string }[] }>();
+    expect(grants.map((g) => g.principal).sort()).toEqual(["mia@example.com", "noah@example.com"]);
+  });
+
+  it("keeps one Grant of two sign-ins at once on the same Device", async () => {
+    const device = "9".repeat(32);
+    const results = await Promise.allSettled([signInCli(provider, device, as("olga@example.com")), signInCli(provider, device, as("olga@example.com"))]);
+    expect(results.some((r) => r.status === "fulfilled")).toBe(true);
+    const { grants } = await (await admin("grants?principal=olga@example.com")).json<{ grants: unknown[] }>();
+    expect(grants).toHaveLength(1);
+  });
+
+  it("refuses methods other than GET and DELETE", async () => {
+    expect((await admin("grants?principal=a@example.com", "POST")).status).toBe(405);
+  });
+
   it("refuses clients' tokens", async () => {
     const response = await send(
       new Request(`${ORIGIN}/v1/admin/grants?principal=a@example.com`, { headers: { Authorization: `Bearer ${TEST_TOKEN}` } }),
@@ -405,24 +493,39 @@ describe("asking the identity provider again at each refresh", () => {
     expect(provider.refreshRequests()).toBe(before + 2);
   });
 
-  it("revokes the Grant and closes its Sessions once the provider refuses the user", async () => {
+  it("keeps the Grant when the provider refuses, and ends its Sessions when their token expires", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
     const tokens = await signInCli(provider, DEVICE_E, { email: "grace@example.com" });
     const { clientId } = await cliClient();
     const ws = socket(await openSession(tokens.access_token, "open"));
     expect((await helloOver(ws, DEVICE_E)).result.case).toBe("hello");
-    const closed = new Promise<number>((resolve) => {
-      ws.addEventListener("close", (event) => {
-        resolve(event.code);
-      });
-    });
+    const closed = closeCode(ws);
 
     provider.disable("grace@example.com");
     const refused = await refresh(clientId, tokens.refresh_token);
     expect(refused.status).toBe(400);
-    expect(await refused.json()).toMatchObject({ error: "invalid_grant" });
-    expect(await closed).toBe(1008);
+    expect(await refused.json()).toMatchObject({ error: "access_denied" });
+    // A refusal may be a race with another refresh, so the Grant stays.
     const left = await (await admin("grants?principal=grace@example.com")).json<{ grants: unknown[] }>();
-    expect(left.grants).toEqual([]);
+    expect(left.grants).toHaveLength(1);
+
+    // With no renewed token, the Session ends at its token's expiry.
+    vi.setSystemTime(Date.now() + 3601_000);
+    expect(await callAfterExpiry(ws, closed)).toBe(4401);
+  });
+
+  it("retries after a refusal with the provider's token another refresh rotated", async () => {
+    const tokens = await signInCli(provider, DEVICE_E, { email: "judy@example.com" });
+    const { clientId } = await cliClient();
+    // Two refreshes with the same token, as two mounts on one Device may make.
+    const [a, b] = await Promise.all([refresh(clientId, tokens.refresh_token), refresh(clientId, tokens.refresh_token)]);
+    expect([a.status, b.status]).toContain(200);
+    // Whichever lost still holds a refresh token the Grant accepts.
+    const loser = a.status === 200 ? b : a;
+    if (loser.status !== 200) {
+      expect((await refresh(clientId, tokens.refresh_token)).status).toBe(200);
+    }
+    expect((await (await admin("grants?principal=judy@example.com")).json<{ grants: unknown[] }>()).grants).toHaveLength(1);
   });
 
   it("keeps the Grant while the provider can't answer, and refreshes once it can", async () => {

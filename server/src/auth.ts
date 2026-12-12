@@ -19,6 +19,12 @@ export interface Principal {
   readonly grant?: string;
   /** For `flarefs login`'s tokens, the Device that signed in, which the Session's Hello must name. */
   readonly device?: string | null;
+  /**
+   * For an OAuth token, when it expires, in milliseconds since the epoch. A
+   * Session it opens ends then, so the client must reconnect with a token
+   * the identity provider has renewed (ADR 0034).
+   */
+  readonly expires?: number;
 }
 
 const BEARER = "Bearer ";

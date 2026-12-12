@@ -100,6 +100,14 @@ export const VOLUME_LABEL_HEADER = "X-FlareFS-Volume-Label";
 export const GRANT_HEADER = "X-FlareFS-Grant";
 /** The Device a `flarefs login` Grant is tied to, which the Session's Hello must name. */
 export const DEVICE_HEADER = "X-FlareFS-Device";
+/** When the OAuth token that opened the Session expires, in milliseconds since the epoch. */
+export const EXPIRES_HEADER = "X-FlareFS-Expires";
+
+/**
+ * The close code for a Session whose token has expired: the client should
+ * reconnect with a renewed one. 1008 means the sign-in was revoked.
+ */
+export const EXPIRED_CLOSE = 4401;
 
 /**
  * What the object keeps on each WebSocket. It's kept with the WebSocket, so
@@ -114,6 +122,12 @@ interface Attachment {
   readonly grant: string | null;
   /** The Device the Grant is tied to, which the Hello must name. */
   readonly device: string | null;
+  /**
+   * When the OAuth token that opened the WebSocket expires, in milliseconds
+   * since the epoch. The first call or push after it closes the WebSocket,
+   * so an identity provider's refusal to renew it ends the Session (ADR 0034).
+   */
+  readonly expires: number | null;
 }
 
 /** A Commit held until the chunks it names are recorded (ADR 0021). */
@@ -243,6 +257,7 @@ export class VolumeObject extends DurableObject<Env> {
       session: null,
       grant: request.headers.get(GRANT_HEADER),
       device: request.headers.get(DEVICE_HEADER),
+      expires: parseExpiry(request.headers.get(EXPIRES_HEADER)),
     };
     server.serializeAttachment(attachment);
     return new Response(null, { status: 101, webSocket: client });
@@ -257,6 +272,11 @@ export class VolumeObject extends DurableObject<Env> {
    */
   override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     this.collect();
+    const attachment = readAttachment(ws);
+    if (attachment !== null && expired(attachment)) {
+      this.shut(ws, attachment, EXPIRED_CLOSE, "the sign-in's token expired: reconnect with a renewed one");
+      return;
+    }
     const since = lastSeq(this.ctx.storage.sql);
     const answer = this.answer(ws, message);
     if (answer instanceof Promise) {
@@ -502,16 +522,21 @@ export class VolumeObject extends DurableObject<Env> {
       if (attachment?.grant == null || !revoked.has(attachment.grant)) {
         continue;
       }
-      this.end(ws);
-      ws.serializeAttachment({ ...attachment, session: null } satisfies Attachment);
-      try {
-        ws.close(1008, "the sign-in was revoked");
-      } catch {
-        // Already closing.
-      }
+      this.shut(ws, attachment, 1008, "the sign-in was revoked");
       closed++;
     }
     return closed;
+  }
+
+  /** Ends a WebSocket's Session, if it has one, and closes it with `code`. */
+  private shut(ws: WebSocket, attachment: Attachment, code: number, reason: string): void {
+    this.end(ws);
+    ws.serializeAttachment({ ...attachment, session: null } satisfies Attachment);
+    try {
+      ws.close(code, reason);
+    } catch {
+      // Already closing.
+    }
   }
 
   /** Ends the WebSocket's Session, if it had one. */
@@ -572,8 +597,13 @@ export class VolumeObject extends DurableObject<Env> {
       }),
     );
     for (const ws of this.ctx.getWebSockets()) {
-      const session = readAttachment(ws)?.session;
-      if (session == null || session === except) {
+      const attachment = readAttachment(ws);
+      const session = attachment?.session;
+      if (attachment === null || session == null || session === except) {
+        continue;
+      }
+      if (expired(attachment)) {
+        this.shut(ws, attachment, EXPIRED_CLOSE, "the sign-in's token expired: reconnect with a renewed one");
         continue;
       }
       try {
@@ -1081,19 +1111,32 @@ function readAttachment(ws: WebSocket): Attachment | null {
   const principal: unknown = Reflect.get(value, "principal");
   const volumeLabel: unknown = Reflect.get(value, "volumeLabel");
   const session: unknown = Reflect.get(value, "session");
-  // WebSockets accepted before Grants existed have neither.
+  // WebSockets accepted before Grants existed have none of these.
   const grant: unknown = Reflect.get(value, "grant") ?? null;
   const device: unknown = Reflect.get(value, "device") ?? null;
+  const expires: unknown = Reflect.get(value, "expires") ?? null;
   if (
     typeof principal !== "string" ||
     typeof volumeLabel !== "string" ||
     (session !== null && typeof session !== "string") ||
     (grant !== null && typeof grant !== "string") ||
-    (device !== null && typeof device !== "string")
+    (device !== null && typeof device !== "string") ||
+    (expires !== null && typeof expires !== "number")
   ) {
     return null;
   }
-  return { principal, volumeLabel, session, grant, device };
+  return { principal, volumeLabel, session, grant, device, expires };
+}
+
+/** Whether the token that opened a WebSocket has expired. */
+function expired(attachment: Attachment): boolean {
+  return attachment.expires !== null && Date.now() >= attachment.expires;
+}
+
+/** Reads the Worker's expiry header: milliseconds since the epoch, or `null` for a token that doesn't expire. */
+function parseExpiry(value: string | null): number | null {
+  const n = value === null ? NaN : Number(value);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
 }
 
 /** Converts a Generation a history keeps to its message. */

@@ -1,7 +1,8 @@
 import { env } from "cloudflare:workers";
 import { adminSecretsStore, createExecutionContext, evictDurableObject, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { serveAdmin, type MasterKeyReport } from "../src/admin";
+import { serveAdmin, type AdminVolume, type MasterKeyReport } from "../src/admin";
+import type { GrantStore, GrantView } from "../src/oauth";
 import { chunkCipher } from "../src/volume/cipher";
 import { recordChunk, sealedChunkKey } from "../src/volume/chunks";
 import { readMasterKey, volumeKey } from "../src/volume/keys";
@@ -154,5 +155,35 @@ describe("the master key report (#189)", () => {
     } finally {
       await setPrevious(TEST_PREVIOUS_MASTER_KEY);
     }
+  });
+});
+
+describe("revoking Grants", () => {
+  const grant: GrantView = { id: "g1", principal: "pat@example.com", client: "cli", device: null, resource: null, created: 0, expires: null, key: "k1" };
+
+  it("leaves the Grants in place when closing their Sessions fails, so a retry finds them", async () => {
+    const revoked: string[] = [];
+    const store: GrantStore = {
+      byPrincipal: () => Promise.resolve(revoked.includes(grant.id) ? [] : [grant]),
+      byDevice: () => Promise.resolve([]),
+      revoke: (g) => {
+        revoked.push(g.id);
+        return Promise.resolve();
+      },
+    };
+    let calls = 0;
+    const volume: AdminVolume = {
+      id: "dev",
+      keyStatus: () => Promise.reject(new Error("unused")),
+      closeSessions: () => (++calls === 1 ? Promise.reject(new Error("the Volume couldn't be reached")) : Promise.resolve(1)),
+    };
+    const request = (): Request =>
+      new Request("https://flarefs.test/v1/admin/grants?principal=pat@example.com", { method: "DELETE", headers: { Authorization: `Bearer ${TEST_ADMIN_TOKEN}` } });
+
+    await expect(serveAdmin(request(), TEST_ADMIN_TOKEN, [volume], store)).rejects.toThrow("couldn't be reached");
+    expect(revoked).toEqual([]);
+    const retried = await serveAdmin(request(), TEST_ADMIN_TOKEN, [volume], store);
+    expect(await retried.json()).toEqual({ revoked: 1, sessionsClosed: 2 });
+    expect(revoked).toEqual(["g1"]);
   });
 });

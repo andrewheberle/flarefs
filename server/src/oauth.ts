@@ -8,11 +8,10 @@ import {
   type OAuthHelpers,
 } from "@cloudflare/workers-oauth-provider";
 import type { Principal } from "./auth";
-import { parseVolumes, type OAuthConfig } from "./config";
+import type { OAuthConfig } from "./config";
 import { SignInError, finishSignIn, newSignIn, recheck, signInUrl, type SignInSecrets } from "./oidc";
 import { consentPage, errorPage } from "./pages";
 import { isDeviceId } from "./volume/devices";
-import { volumeObject } from "./volumes";
 
 /**
  * The Worker's own OAuth server (ADR 0034). Users sign in through the one
@@ -49,10 +48,20 @@ const TOKEN_CACHE_MS = 60_000;
 /** The most checked tokens an isolate keeps, so a flood of them can't grow it without bound. */
 const TOKEN_CACHE_LIMIT = 10_000;
 
-/** The KV key holding the `flarefs` command line's client ID. */
+/** The KV key holding the `flarefs` command line's client ID, which `/v1/login` hands out. */
 const CLI_CLIENT_KEY = "flarefs:client:cli";
 
-/** The KV keys listing which Principals have signed in on a Device, so its Grants can be found. */
+/**
+ * The KV keys marking each client ID that is the command line's, one key
+ * each, so two isolates making it at once leave both IDs working.
+ */
+const CLI_CLIENT_PREFIX = "flarefs:client:cli:";
+
+/**
+ * The KV keys recording who has signed in on a Device, one key per Device
+ * and Principal (`flarefs:device:<device>:<user ID>`), so a Device's
+ * Grants can be found, and two sign-ins at once can't lose each other's.
+ */
 const DEVICE_KEY_PREFIX = "flarefs:device:";
 
 /** What a Grant's tokens carry, and its metadata records: who it's for, and which Device and Sessions are its. */
@@ -79,10 +88,17 @@ interface GrantState extends GrantProps {
 
 /**
  * A Grant's metadata, which KV keeps unencrypted, so the admin routes can
- * list Grants: its tokens' props, and the provider's subject, for diagnostics.
+ * list Grants: its tokens' props, the provider's subject, for diagnostics,
+ * and the sign-in that made it.
  */
 interface GrantMetadata extends GrantProps {
   readonly subject: string;
+  /**
+   * Orders a Device's command line sign-ins: the time in milliseconds,
+   * zero-padded, then a random ID, so two sign-ins at once agree which is
+   * later, and only the earlier is replaced.
+   */
+  readonly signIn: string;
 }
 
 /** The resources the OAuth server issues tokens for. */
@@ -187,7 +203,7 @@ async function authorize(request: Request, env: Env, oauth: OAuthHelpers, config
     return refuseRequest(err);
   }
   const resources = resourcesOf(config.origin);
-  const cli = authRequest.clientId === (await cliClientId(env, oauth, config));
+  const cli = await isCliClient(env, authRequest.clientId);
   // The command line's tokens are for native clients' routes, and every other
   // client's for MCP's, so an MCP token can't open a Session (ADR 0034).
   if (authRequest.resource !== (cli ? resources.native : resources.mcp)) {
@@ -293,12 +309,16 @@ async function callback(request: Request, env: Env, oauth: OAuthHelpers, config:
   } catch (err) {
     return refuseSignIn(err, authRequest, headers);
   }
-  const key = crypto.randomUUID();
   const cli = pending.device !== null;
-  const props: GrantProps = { email: identity.email, device: pending.device, key };
-  const metadata: GrantMetadata = { ...props, subject: identity.subject };
-  const state: GrantState = { ...props, upstream: identity.refreshToken };
   const userId = userIdOf(identity.email);
+  // A command line sign-in on a Device the Principal already uses keeps its
+  // Grant's key, so the Sessions the replaced Grant opened can still be
+  // closed by revoking the new one.
+  const key = (pending.device === null ? null : await deviceGrantKey(oauth, userId, authRequest.clientId, pending.device)) ?? crypto.randomUUID();
+  const signIn = `${String(Date.now()).padStart(15, "0")}-${crypto.randomUUID()}`;
+  const props: GrantProps = { email: identity.email, device: pending.device, key };
+  const metadata: GrantMetadata = { ...props, subject: identity.subject, signIn };
+  const state: GrantState = { ...props, upstream: identity.refreshToken };
   const { redirectTo } = await oauth.completeAuthorization({
     request: authRequest,
     userId,
@@ -310,7 +330,7 @@ async function callback(request: Request, env: Env, oauth: OAuthHelpers, config:
     ...(cli ? { revokeExistingGrants: false } : {}),
   });
   if (pending.device !== null) {
-    await replaceDeviceGrants(env, oauth, userId, authRequest.clientId, pending.device, key);
+    await replaceDeviceGrants(env, oauth, userId, authRequest.clientId, pending.device, signIn);
   }
   console.log({ message: "signed in", principal: identity.email, client: authRequest.clientId, device: pending.device });
   return redirect(redirectTo, headers);
@@ -319,9 +339,11 @@ async function callback(request: Request, env: Env, oauth: OAuthHelpers, config:
 /**
  * Runs as each token is issued. A token never carries the provider's refresh
  * token. At a refresh, it asks the provider whether the user may still sign
- * in (ADR 0034). If not, the Grant is revoked, by throwing `invalid_grant`,
- * and its Sessions are closed; if the provider can't answer, the refresh
- * fails for now and the Grant is kept.
+ * in (ADR 0034). If the provider refuses, or can't answer, the refresh fails
+ * and the Grant is kept: a refusal may only mean another refresh of the same
+ * Grant rotated the provider's token first, which a retry then uses. A user
+ * the provider really refuses gets no new token, so their Sessions end when
+ * the last one expires, and the Grant when it goes unused.
  */
 async function checkWithProvider(
   grantType: string,
@@ -341,11 +363,12 @@ async function checkWithProvider(
   switch (result.kind) {
     case "current":
       return { newProps: { ...state, upstream: result.refreshToken }, accessTokenProps: forToken };
-    case "revoked": {
-      const closed = await closeEverywhere(env, [state.key]);
-      console.log({ message: "revoked a Grant the identity provider refused", principal: state.email, reason: result.reason, sessionsClosed: closed });
-      throw new OAuthError("invalid_grant", { description: "the identity provider no longer signs this user in" });
-    }
+    case "revoked":
+      // Not invalid_grant, which would make the library revoke the Grant.
+      console.warn({ message: "the identity provider refused a refresh", principal: state.email, reason: result.reason });
+      throw new OAuthError("access_denied", {
+        description: "the identity provider refused to renew this sign-in; try again shortly, and sign in again if it's refused again",
+      });
     case "unavailable":
       console.warn({ message: "couldn't ask the identity provider at a refresh", principal: state.email, reason: result.reason });
       throw new OAuthError("temporarily_unavailable", {
@@ -360,13 +383,6 @@ async function checkWithProvider(
   }
 }
 
-/** Closes the Sessions opened with any of the Grants `keys`, on every configured Volume. */
-export async function closeEverywhere(env: Env, keys: readonly string[]): Promise<number> {
-  const volumes = parseVolumes(env.FLAREFS_VOLUMES);
-  const closed = await Promise.all(volumes.map((v) => volumeObject(env, v).closeSessions(keys)));
-  return closed.reduce((a, b) => a + b, 0);
-}
-
 /** Validates what a Grant keeps, as it comes back from storage. */
 function readState(value: unknown): GrantState | null {
   const props = readMetadata(value);
@@ -377,31 +393,63 @@ function readState(value: unknown): GrantState | null {
   return upstream === null || typeof upstream === "string" ? { ...props, upstream } : null;
 }
 
-/** Revokes the Principal's earlier command line Grants on `device`, and records that they've signed in there. */
+/** The key of the Principal's latest command line Grant on `device`, if they have one. */
+async function deviceGrantKey(oauth: OAuthHelpers, userId: string, client: string, device: string): Promise<string | null> {
+  const mine = (await listGrants(oauth, userId))
+    .map((g) => ({ client: g.clientId, meta: readSignIn(g.metadata) }))
+    .filter((g) => g.client === client && g.meta?.device === device)
+    .sort((a, b) => ((a.meta?.signIn ?? "") < (b.meta?.signIn ?? "") ? 1 : -1));
+  return mine[0]?.meta?.key ?? null;
+}
+
+/**
+ * Revokes the Principal's command line Grants on `device` from sign-ins
+ * before `signIn`, and records that they've signed in there. Two sign-ins
+ * at once agree which was earlier, so one of them always keeps its Grant.
+ */
 async function replaceDeviceGrants(
   env: Env,
   oauth: OAuthHelpers,
   userId: string,
   client: string,
   device: string,
-  keep: string,
+  signIn: string,
 ): Promise<void> {
   for (const grant of await listGrants(oauth, userId)) {
-    const meta = readMetadata(grant.metadata);
-    if (grant.clientId === client && meta?.device === device && meta.key !== keep) {
+    const meta = readSignIn(grant.metadata);
+    if (grant.clientId === client && meta?.device === device && meta.signIn < signIn) {
       await oauth.revokeGrant(grant.id, userId);
     }
   }
-  const users = await devicePrincipals(env, device);
-  if (!users.includes(userId)) {
-    await env.OAUTH_KV.put(`${DEVICE_KEY_PREFIX}${device}`, JSON.stringify([...users, userId]));
+  const member = `${DEVICE_KEY_PREFIX}${device}:${userId}`;
+  if ((await env.OAUTH_KV.get(member)) === null) {
+    await env.OAUTH_KV.put(member, "1");
   }
 }
 
 /** The user IDs of everyone who has signed in on `device`. */
 async function devicePrincipals(env: Env, device: string): Promise<string[]> {
-  const value: unknown = await env.OAUTH_KV.get(`${DEVICE_KEY_PREFIX}${device}`, "json");
-  return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+  const prefix = `${DEVICE_KEY_PREFIX}${device}:`;
+  const users: string[] = [];
+  let cursor: string | undefined;
+  for (;;) {
+    const page = await env.OAUTH_KV.list(cursor === undefined ? { prefix } : { prefix, cursor });
+    users.push(...page.keys.map((k) => k.name.slice(prefix.length)));
+    if (page.list_complete) {
+      return users;
+    }
+    cursor = page.cursor;
+  }
+}
+
+/** A command line Grant's metadata with its sign-in's order, or `null`. A Grant without one sorts first. */
+function readSignIn(value: unknown): (GrantProps & { readonly signIn: string }) | null {
+  const props = readMetadata(value);
+  if (props === null || typeof value !== "object" || value === null) {
+    return null;
+  }
+  const signIn: unknown = Reflect.get(value, "signIn");
+  return { ...props, signIn: typeof signIn === "string" ? signIn : "" };
 }
 
 /** Every Grant of `userId`, across the library's pages. */
@@ -432,7 +480,8 @@ export function userIdOf(email: string): string {
 /**
  * The `flarefs` command line's client ID, a public client with loopback
  * redirects, made the first time it's needed. Two isolates making it at once
- * each make one, and the later one is kept: the other's Grants still work.
+ * each make one, and both stay the command line's ({@link isCliClient}),
+ * though `/v1/login` hands out only the one stored last.
  */
 async function cliClientId(env: Env, oauth: OAuthHelpers, config: OAuthConfig): Promise<string> {
   const stored = await env.OAUTH_KV.get(CLI_CLIENT_KEY);
@@ -447,9 +496,26 @@ async function cliClientId(env: Env, oauth: OAuthHelpers, config: OAuthConfig): 
     responseTypes: ["code"],
     clientUri: config.origin,
   });
+  // Marked before it's handed out, so it's never taken for an MCP client.
+  await env.OAUTH_KV.put(`${CLI_CLIENT_PREFIX}${client.clientId}`, "1");
   await env.OAUTH_KV.put(CLI_CLIENT_KEY, client.clientId);
   console.log({ message: "made the command line's OAuth client", client: client.clientId });
   return client.clientId;
+}
+
+/** The command line's client IDs this isolate has seen marked. A mark is never removed, so only these are kept. */
+const cliClients = new Set<string>();
+
+/** Whether `clientId` is one the Worker made for the command line, rather than one an MCP client registered. */
+async function isCliClient(env: Env, clientId: string): Promise<boolean> {
+  if (cliClients.has(clientId)) {
+    return true;
+  }
+  if ((await env.OAUTH_KV.get(`${CLI_CLIENT_PREFIX}${clientId}`)) === null) {
+    return false;
+  }
+  cliClients.add(clientId);
+  return true;
 }
 
 /**
@@ -530,20 +596,24 @@ const checked = new Map<string, Checked>();
  * Checks an OAuth access token for native clients' routes (ADR 0034). A
  * checked token, valid or not, is trusted for up to a minute, so a mount's
  * chunk requests don't each read KV; a revoked token works for at most that
- * long.
+ * long. A `fresh` check, for opening a Session, which outlives that minute,
+ * always reads KV.
  *
- * @returns the Principal, with its Grant and Device, or `null` if the token isn't valid for `/v1`.
+ * @returns the Principal, with its Grant, Device and expiry, or `null` if the token isn't valid for `/v1`.
  */
-export async function authenticateToken(token: string, env: Env, config: OAuthConfig): Promise<Principal | null> {
+export async function authenticateToken(token: string, env: Env, config: OAuthConfig, fresh = false): Promise<Principal | null> {
   const hash = await sha256(token);
   const now = Date.now();
   const hit = checked.get(hash);
-  if (hit !== undefined && hit.until > now) {
+  if (!fresh && hit !== undefined && hit.until > now) {
     return hit.principal;
   }
   const validated = await oauthServer(config).validateToken<unknown>(resourcesOf(config.origin).native, token, env);
   const props = validated === null ? null : readMetadata(validated.props);
-  const principal: Principal | null = props === null ? null : { name: props.email, grant: props.key, device: props.device, signedIn: true };
+  const principal: Principal | null =
+    props === null || validated === null
+      ? null
+      : { name: props.email, grant: props.key, device: props.device, signedIn: true, expires: validated.expiresAt * 1000 };
   const until = Math.min(now + TOKEN_CACHE_MS, validated === null ? Infinity : validated.expiresAt * 1000);
   if (checked.size >= TOKEN_CACHE_LIMIT) {
     checked.clear();

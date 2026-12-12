@@ -44,7 +44,7 @@
     // The API hostname's origin, and the identity provider users sign in
     // through (README.md). Its client secret is the FLAREFS_OIDC_CLIENT_SECRET
     // secret. Leave it out to turn signing in off.
-    "FLAREFS_OAUTH": {
+    "FLAREFS_OIDC": {
       "origin": "https://flarefs.example.com",
       "provider": { "issuer": "https://login.microsoftonline.com/<tenant ID>/v2.0", "clientId": "the Worker's client ID" }
     },

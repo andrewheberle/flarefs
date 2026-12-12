@@ -7,12 +7,14 @@ Native clients share one bearer token, browsers sign in through Cloudflare Acces
   - The Worker's `/authorize` signs the user in there, with PKCE and a nonce, and checks the ID token with `jose`.
 - **The Worker is the OAuth server.**
   - It's built on `@cloudflare/workers-oauth-provider`, which supplies what MCP clients need: OAuth 2.1 with PKCE, discovery (RFC 8414 and RFC 9728), audience checks (RFC 8707), refresh tokens, revocation, dynamic client registration and client ID metadata documents.
-  - Its tokens are opaque, stored as hashes in Workers KV, so checking one is a KV read. The Worker caches a checked token in the isolate for up to 60 seconds.
+  - Its tokens are opaque, stored as hashes in Workers KV, so checking one is a KV read. The Worker caches a checked token in the isolate for up to 60 seconds, except when it opens a **Session**, which outlives that minute and so always reads KV.
+  - A **Session** ends when the token that opened it expires, at its first call or change after that, and the client reconnects with a renewed token. So a **Session** lasts no longer than its sign-in would.
   - Access tokens last 1 hour and refresh tokens 30 days, rotated and renewed while in use. A revocation takes effect within the cache's 60 seconds whatever a token's lifetime, so a shorter one would only add KV writes.
 - **Each refresh asks the provider again.**
   - At sign-in, the Worker also asks the provider for a refresh token (`offline_access`, or Google's `access_type=offline`), and keeps it encrypted in the **Grant**, never in the tokens it issues.
-  - Each hourly refresh first uses it at the provider. A provider refuses it once the user is disabled or removed, as Entra ID and Google do. The **Grant** is then revoked and its **Sessions** closed, so leaving the organization ends FlareFS access within the hour, with no step in FlareFS.
-  - If the provider can't answer, the refresh fails with `temporarily_unavailable` and the **Grant** is kept, so the client tries again rather than signing in again.
+  - Each hourly refresh first uses it at the provider. A provider refuses it once the user is disabled or removed, as Entra ID and Google do. The refresh then fails with `access_denied`, so the client gets no new token, and its **Sessions** end when the last one expires: leaving the organization ends FlareFS access within the hour, with no step in FlareFS.
+  - A refusal leaves the **Grant** in place, as it can also mean two refreshes of the same **Grant** raced, such as two mounts on one **Device**, and the provider rotated its token for the other. The client retries once, which then uses the rotated token, and signs in again if it's refused again. The **Grant** of someone really refused goes when it expires unused, or an operator revokes it.
+  - If the provider can't answer within 10 seconds, the refresh fails with `temporarily_unavailable` and the **Grant** is kept, so the client tries again rather than signing in again.
   - A provider that gives no refresh token isn't asked again: its users keep access until their **Grants** expire unused, or are revoked, so offboarding includes revoking them.
 - **A user is a verified email.**
   - The **Principal** is the ID token's `email`, in lower case, with `sub` recorded beside it.
@@ -37,6 +39,7 @@ Native clients share one bearer token, browsers sign in through Cloudflare Acces
 - **Requiring `email_verified`.** It would lock out Access as a provider. Checking the issuer stops the case it guards against.
 - **Several providers at once.** It needs a page to pick one, and a person could arrive as two **Principals**. One provider can become a list later without breaking anything.
 - **15-minute access tokens.** About 430k KV writes a month for 50 **Devices** mounted around the clock, against about 110k for an hour, with revocation no faster.
+- **Revoking the Grant at the provider's refusal.** It drops a **Grant** at once, but a race between two refreshes would revoke one that's still good, closing every mount on the **Device**. Telling the two apart needs refreshes of a **Grant** to take turns through a Durable Object, about 36k requests a month and a slower refresh, for a **Grant** that ends within the hour either way.
 - **Trusting a Grant until it expires,** without asking the provider again. Someone disabled at the provider would keep access for up to 30 days after their last use, unless an operator remembered to revoke them here.
 - **A fixed 30-day lifetime for every Grant,** so each sign-in goes back to the provider monthly. It needs no refresh token, but every mount would stop each month until `flarefs login` ran again, against ADR 0031's one interactive sign-in.
 

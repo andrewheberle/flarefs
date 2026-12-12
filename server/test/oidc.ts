@@ -26,12 +26,12 @@ export const DEVICE_B = "b".repeat(32);
 
 /** The tests' environment with the OAuth server on. */
 export function oauthEnv(overrides: Partial<Record<string, unknown>> = {}): Env {
-  // The generated Env has no FLAREFS_OAUTH, and types FLAREFS_VOLUMES as
+  // The generated Env has no FLAREFS_OIDC, and types FLAREFS_VOLUMES as
   // wrangler.jsonc's value; the Worker validates both, so any value is safe.
   return {
     ...env,
     FLAREFS_VOLUMES: OAUTH_VOLUMES,
-    FLAREFS_OAUTH: { origin: ORIGIN, provider: { issuer: IDP, clientId: IDP_CLIENT_ID } },
+    FLAREFS_OIDC: { origin: ORIGIN, provider: { issuer: IDP, clientId: IDP_CLIENT_ID } },
     FLAREFS_OIDC_CLIENT_SECRET: IDP_CLIENT_SECRET,
     ...overrides,
   } as unknown as Env;

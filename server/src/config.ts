@@ -243,7 +243,7 @@ export interface ProviderConfig {
   readonly clientSecret: string;
 }
 
-/** The Worker's own OAuth server's settings, from `FLAREFS_OAUTH` (ADR 0034). */
+/** The Worker's own OAuth server's settings, from `FLAREFS_OIDC` (ADR 0034). */
 export interface OAuthConfig {
   /**
    * The API hostname's origin, such as `https://flarefs.example.com`: the
@@ -264,7 +264,7 @@ const ENTRA_SHARED_TENANTS = new Set(["common", "organizations", "consumers", "{
 const ENTRA_HOST = "login.microsoftonline.com";
 
 /**
- * Validates the optional `FLAREFS_OAUTH` setting: an object, or the same as
+ * Validates the optional `FLAREFS_OIDC` setting: an object, or the same as
  * JSON text, giving the API hostname's origin and the identity provider's
  * issuer and client ID; and the `FLAREFS_OIDC_CLIENT_SECRET` secret beside it.
  * The origin and the issuer are `https`, or `http` on a loopback address
@@ -278,29 +278,29 @@ export function parseOAuth(setting: unknown, secret: unknown): OAuthConfig | nul
   if (setting === undefined || setting === "") {
     return null;
   }
-  const value = fromJSON(setting, "FLAREFS_OAUTH");
+  const value = fromJSON(setting, "FLAREFS_OIDC");
   if (typeof value !== "object" || value === null) {
-    throw new ConfigError("FLAREFS_OAUTH must be an object");
+    throw new ConfigError("FLAREFS_OIDC must be an object");
   }
-  const origin = parseOrigin(Reflect.get(value, "origin"), "FLAREFS_OAUTH.origin must be an origin such as https://flarefs.example.com");
+  const origin = parseOrigin(Reflect.get(value, "origin"), "FLAREFS_OIDC.origin must be an origin such as https://flarefs.example.com");
   const provider: unknown = Reflect.get(value, "provider");
   if (typeof provider !== "object" || provider === null) {
-    throw new ConfigError("FLAREFS_OAUTH.provider must be an object");
+    throw new ConfigError("FLAREFS_OIDC.provider must be an object");
   }
   const issuer = parseIssuer(Reflect.get(provider, "issuer"));
   const clientId: unknown = Reflect.get(provider, "clientId");
   if (typeof clientId !== "string" || clientId.length === 0) {
-    throw new ConfigError("FLAREFS_OAUTH.provider.clientId must be the Worker's client ID at the provider");
+    throw new ConfigError("FLAREFS_OIDC.provider.clientId must be the Worker's client ID at the provider");
   }
   if (typeof secret !== "string" || secret.length === 0) {
-    throw new ConfigError("FLAREFS_OIDC_CLIENT_SECRET must be set when FLAREFS_OAUTH is");
+    throw new ConfigError("FLAREFS_OIDC_CLIENT_SECRET must be set when FLAREFS_OIDC is");
   }
   return { origin, provider: { issuer, clientId, clientSecret: secret } };
 }
 
 /** Validates an OIDC issuer: an `https` URL, or `http` on a loopback address, that isn't one shared by Entra's tenants. */
 function parseIssuer(value: unknown): string {
-  const message = "FLAREFS_OAUTH.provider.issuer must be the provider's issuer, an https URL";
+  const message = "FLAREFS_OIDC.provider.issuer must be the provider's issuer, an https URL";
   if (typeof value !== "string" || !URL.canParse(value)) {
     throw new ConfigError(message);
   }
@@ -312,7 +312,7 @@ function parseIssuer(value: unknown): string {
   const tenant = (url.pathname.split("/")[1] ?? "").replace(/%7b/gi, "{").replace(/%7d/gi, "}").toLowerCase();
   if (url.hostname === ENTRA_HOST && ENTRA_SHARED_TENANTS.has(tenant)) {
     throw new ConfigError(
-      "FLAREFS_OAUTH.provider.issuer must name one Entra ID tenant: its common, organizations and consumers issuers let other tenants sign in with any email",
+      "FLAREFS_OIDC.provider.issuer must name one Entra ID tenant: its common, organizations and consumers issuers let other tenants sign in with any email",
     );
   }
   return value;

@@ -17,7 +17,7 @@ import { serveDownload } from "./download";
 import { keyring, type Keyring } from "./keyring";
 import { authenticateToken, challenge, grantStore, serveOAuth } from "./oauth";
 
-import { DEVICE_HEADER, GRANT_HEADER, PRINCIPAL_HEADER, VOLUME_LABEL_HEADER } from "./volume/object";
+import { DEVICE_HEADER, EXPIRES_HEADER, GRANT_HEADER, PRINCIPAL_HEADER, VOLUME_LABEL_HEADER } from "./volume/object";
 import { volumeObject } from "./volumes";
 
 export { VolumeObject } from "./volume/object";
@@ -95,8 +95,10 @@ async function serveNative(request: Request, env: Env, ctx: ExecutionContext, co
     }
   }
   // Authenticate before anything else, so the responses reveal nothing
-  // about which Volumes exist.
-  const principal = await authenticateNative(request, env, config);
+  // about which Volumes exist. Opening a Session checks the token afresh,
+  // as a Session outlives the minute a checked token is trusted.
+  const route = routeOf(new URL(request.url).pathname);
+  const principal = await authenticateNative(request, env, config, route?.kind === "session");
   if (principal === null) {
     return new Response("Unauthorized", {
       status: 401,
@@ -104,7 +106,6 @@ async function serveNative(request: Request, env: Env, ctx: ExecutionContext, co
     });
   }
 
-  const route = routeOf(new URL(request.url).pathname);
   const volume = config.volumes.find((v) => v.id === route?.volume);
   // Someone who signed in reaches only the Volumes that list them, and
   // the others look as if they didn't exist.
@@ -237,6 +238,7 @@ function openSession(request: Request, env: Env, volume: VolumeConfig, principal
   headers.set(VOLUME_LABEL_HEADER, volume.label);
   setOrDelete(headers, GRANT_HEADER, principal.grant ?? null);
   setOrDelete(headers, DEVICE_HEADER, principal.device ?? null);
+  setOrDelete(headers, EXPIRES_HEADER, principal.expires === undefined ? null : String(principal.expires));
   return volumeObject(env, volume).fetch(new Request(request, { headers }));
 }
 
@@ -250,15 +252,16 @@ function setOrDelete(headers: Headers, name: string, value: string | null): void
 
 /**
  * Authenticates a native client's request: the clients' shared token, until
- * it goes (#338), or an OAuth access token for `/v1` (ADR 0034).
+ * it goes (#338), or an OAuth access token for `/v1` (ADR 0034), checked
+ * in KV rather than the isolate's cache when `fresh`.
  */
-async function authenticateNative(request: Request, env: Env, config: Config): Promise<Principal | null> {
+async function authenticateNative(request: Request, env: Env, config: Config, fresh: boolean): Promise<Principal | null> {
   const shared = await authenticate(request, config.token);
   if (shared !== null || config.oauth === null) {
     return shared;
   }
   const token = bearerToken(request);
-  return token === null ? null : authenticateToken(token, env, config.oauth);
+  return token === null ? null : authenticateToken(token, env, config.oauth, fresh);
 }
 
 /** Works out what `pathname` asks for, or `null` if it's nothing the Worker serves. */
@@ -287,7 +290,7 @@ function volumeKeys(env: Env, volume: VolumeConfig): Keyring {
 function loadConfig(env: Env): Config | null {
   try {
     // FLAREFS_TOKEN, FLAREFS_ADMIN_TOKEN and FLAREFS_OIDC_CLIENT_SECRET are
-    // secrets, and FLAREFS_WEB and FLAREFS_OAUTH are optional, so none is in
+    // secrets, and FLAREFS_WEB and FLAREFS_OIDC are optional, so none is in
     // the generated Env type.
     const token = parseToken(Reflect.get(env, "FLAREFS_TOKEN"));
     return {
@@ -295,7 +298,7 @@ function loadConfig(env: Env): Config | null {
       adminToken: parseAdminToken(Reflect.get(env, "FLAREFS_ADMIN_TOKEN"), token),
       volumes: parseVolumes(env.FLAREFS_VOLUMES),
       web: parseWeb(Reflect.get(env, "FLAREFS_WEB")),
-      oauth: parseOAuth(Reflect.get(env, "FLAREFS_OAUTH"), Reflect.get(env, "FLAREFS_OIDC_CLIENT_SECRET")),
+      oauth: parseOAuth(Reflect.get(env, "FLAREFS_OIDC"), Reflect.get(env, "FLAREFS_OIDC_CLIENT_SECRET")),
     };
   } catch (err) {
     if (err instanceof ConfigError) {

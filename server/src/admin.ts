@@ -130,13 +130,21 @@ function listed(grant: GrantView): Omit<GrantView, "key"> {
 }
 
 /** Revokes `chosen`, then closes the Sessions they opened, on every Volume at once. */
+/**
+ * Revokes Grants, closing their Sessions both before and after. Closing
+ * first means a failure leaves the Grants in place, so retrying the request
+ * finds them again; closing after catches a Session opened in between,
+ * which a fresh token check allows until the Grant is gone.
+ */
 async function revoke(chosen: readonly GrantView[], volumes: readonly AdminVolume[], grants: GrantStore): Promise<RevocationReport> {
+  const keys = chosen.map((g) => g.key);
+  const close = async (): Promise<number> =>
+    keys.length === 0 ? 0 : (await Promise.all(volumes.map((v) => v.closeSessions(keys)))).reduce((a, b) => a + b, 0);
+  const before = await close();
   for (const grant of chosen) {
     await grants.revoke(grant);
   }
-  const keys = chosen.map((g) => g.key);
-  const closed = keys.length === 0 ? [] : await Promise.all(volumes.map((v) => v.closeSessions(keys)));
-  return { revoked: chosen.length, sessionsClosed: closed.reduce((a, b) => a + b, 0) };
+  return { revoked: chosen.length, sessionsClosed: before + (await close()) };
 }
 
 /** Asks each Volume's object for its key's state, all at once. */
