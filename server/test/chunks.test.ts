@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { createExecutionContext, evictDurableObject, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { CACHE_STATUS_HEADER, serveChunk } from "../src/chunks";
+import { CACHE_STATUS_HEADER, CHUNK_STATUS_HEADER, serveChunk } from "../src/chunks";
 import { keyring } from "../src/keyring";
 import { SEAL_OVERHEAD } from "../src/volume/cipher";
 import type { VolumeObject } from "../src/volume/object";
@@ -317,6 +317,8 @@ describe("sealed chunks (ADR 0023)", () => {
 
     const response = await get(hash);
     expect(response.status).toBe(500);
+    // Which the client fails at once rather than retrying.
+    expect(response.headers.get(CHUNK_STATUS_HEADER)).toBe("corrupt");
     await response.arrayBuffer();
     // Nor caches it.
     expect((await get(hash)).status).toBe(500);
@@ -492,6 +494,30 @@ describe("serveChunk", () => {
       hash,
     );
     expect(response.status).toBe(503);
+    expect(response.headers.get(CHUNK_STATUS_HEADER)).toBeNull();
+  });
+
+  it("answers 503 without the corrupt mark when R2 can't be read, so the client retries", async () => {
+    const hash = await sha256(randomBytes(100));
+    const bucket = {
+      get: (): Promise<never> => Promise.reject(new Error("R2 unavailable")),
+      head: (): Promise<never> => Promise.reject(new Error("R2 unavailable")),
+    };
+    const response = await serveChunk(
+      new Request(chunkUrl(hash), { headers: AUTH }),
+      {
+        // A stand-in that fails every read; it has only what a download calls.
+        bucket: bucket as unknown as R2Bucket,
+        cache: caches.default,
+        keys: keyring("dev", () => dev().chunkKey()),
+        store: () => Promise.reject(new Error("not called")),
+        waitUntil: () => undefined,
+      },
+      "dev",
+      hash,
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get(CHUNK_STATUS_HEADER)).toBeNull();
   });
 });
 

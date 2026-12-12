@@ -56,6 +56,7 @@ func TestOf(t *testing.T) {
 		{"a folder on the path not in the cache", fmt.Errorf("x: %w: %w", vfs.ErrPathNotFound, fs.ErrNotExist),
 			Status{syscall.ENOENT, StatusObjectPathNotFound}},
 		{"opening a file Delete pending", fmt.Errorf("x: %w", vfs.ErrDeletePending), Status{syscall.ENOENT, StatusDeletePending}},
+		{"a chunk the server holds is corrupt", fmt.Errorf("reading: %w", data.ErrCorruptChunk), Status{syscall.EIO, StatusUnexpectedIOError}},
 		{"anything else", errors.New("disk full"), Status{syscall.EIO, StatusUnexpectedIOError}},
 	}
 	for _, tt := range tests {

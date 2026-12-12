@@ -23,6 +23,14 @@ export interface ChunkStore {
 export const CACHE_STATUS_HEADER = "X-FlareFS-Cache";
 
 /**
+ * Marks a 500 answer to a download whose chunk failed its integrity check,
+ * with the value `corrupt`. A client tries every other 5xx answer again,
+ * but fails this one at once: the chunk is damaged, and asking again won't
+ * mend it (ADR 0030).
+ */
+export const CHUNK_STATUS_HEADER = "X-FlareFS-Chunk";
+
+/**
  * How long the edge cache keeps a chunk: 30 days. A chunk's content never
  * changes, but garbage collection deletes a chunk 30 days after its last
  * reference goes, and a cached copy outlives that by at most this long
@@ -147,7 +155,10 @@ async function download(
     if (err instanceof CorruptChunkError) {
       // The chunk's hash stays out of the log, as it would confirm a known file.
       console.error({ message: "a chunk failed its integrity check", volume, key: err.keyId });
-      return text(500, "The chunk failed its integrity check");
+      return new Response("The chunk failed its integrity check", {
+        status: 500,
+        headers: { [CHUNK_STATUS_HEADER]: "corrupt" },
+      });
     }
     console.error({ message: "reading a chunk", volume, error: err instanceof Error ? err.message : String(err) });
     return text(503, "Couldn't read the chunk; try again");
