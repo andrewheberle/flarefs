@@ -83,6 +83,8 @@ function Get-MachinePath {
 }
 
 # Get-FlareFSInstalls lists the FlareFS products Programs and Features shows.
+# PowerShell unrolls an empty list returned to nothing, so callers wrap it in
+# @() before counting.
 function Get-FlareFSInstalls {
     $keys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
     return @(Get-ItemProperty -Path $keys -ErrorAction SilentlyContinue |
@@ -98,7 +100,7 @@ function Assert-Installed([string]$WantVersion) {
     & $exe version
     Assert-True ($LASTEXITCODE -eq 0) 'flarefs.exe version runs'
 
-    $installs = Get-FlareFSInstalls
+    $installs = @(Get-FlareFSInstalls)
     Assert-True ($installs.Count -eq 1) "one FlareFS install registered (got $($installs.Count))"
     Assert-True ($installs[0].DisplayVersion -eq $WantVersion) "the install is version $WantVersion (got $($installs[0].DisplayVersion))"
 
@@ -121,7 +123,7 @@ function Assert-Installed([string]$WantVersion) {
 
 function Assert-Uninstalled {
     Assert-True (-not (Test-Path -LiteralPath $installDir)) "$installDir removed"
-    Assert-True ((Get-FlareFSInstalls).Count -eq 0) 'no FlareFS install registered'
+    Assert-True (@(Get-FlareFSInstalls).Count -eq 0) 'no FlareFS install registered'
     $gone = @(Get-MachinePath | Where-Object { $_.TrimEnd('\') -eq $installDir })
     Assert-True ($gone.Count -eq 0) "the machine PATH has no $installDir"
     Assert-True (-not (Test-Path -LiteralPath $launcherKey)) 'the Launcher class removed'
