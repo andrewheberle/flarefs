@@ -143,6 +143,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -163,6 +165,7 @@ jobs:
       # The MSI gives each exe its own version, so the exe's version resource
       # must match it (ADR 0033): the snapshot's version, without its suffix.
       - name: Windows exes carry the snapshot's version
+        id: version
         working-directory: client
         run: |
           version="$(jq -r .version dist/metadata.json)"
@@ -170,6 +173,110 @@ jobs:
           for exe in dist/flarefs_windows_*/flarefs.exe; do
             packaging/windows/check-exe-version.sh "$exe" "$version"
           done
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Upload the amd64 exe for the MSI
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: flarefs-windows-amd64
+          path: client/dist/flarefs_windows_amd64_v1/flarefs.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  # Builds the MSI from the snapshot's amd64 exe (ADR 0033), unsigned, as
+  # pull requests never reach the signing identity. release.yml builds it
+  # in the same container, so CI tests the wixl the release uses.
+  msi:
+    name: msi
+    needs: goreleaser
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    container:
+      image: debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
+    permissions:
+      contents: read
+    steps:
+      - name: Install wixl
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends wixl wixl-data
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: flarefs-windows-amd64
+          path: ${{ runner.temp }}/exe
+      - name: Build the MSI
+        working-directory: client
+        env:
+          EXE: ${{ runner.temp }}/exe/flarefs.exe
+          VERSION: ${{ needs.goreleaser.outputs.version }}
+        run: packaging/windows/build-msi.sh "$VERSION" "$EXE" "flarefs_${VERSION}_windows_amd64.msi"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: msi
+          path: client/*.msi
+          if-no-files-found: error
+          retention-days: 1
+
+  # Installs the MSI on a fresh runner: refused without WinFsp, then with
+  # it, a fresh install, an upgrade from the previous release's MSI when it
+  # has one, and uninstalls that leave nothing behind.
+  msi-test:
+    name: msi test
+    needs: [goreleaser, msi]
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: msi
+          path: ${{ runner.temp }}/msi
+      - name: Refused without WinFsp
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.goreleaser.outputs.version }}
+        run: |
+          $msi = Get-ChildItem -Path (Join-Path $env:RUNNER_TEMP 'msi') -Filter *.msi | Select-Object -First 1
+          client/packaging/windows/test-msi.ps1 -Msi $msi.FullName -Version $env:VERSION -WithoutWinFsp
+      - name: Install WinFsp
+        shell: pwsh
+        run: |
+          winget install --id=WinFsp.WinFsp --source=winget --exact --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+          if (-not (Test-Path 'C:\Program Files (x86)\WinFsp\bin\winfsp-x64.dll')) {
+            Write-Host "winget didn't install WinFsp; trying Chocolatey"
+            choco install winfsp -y --no-progress
+          }
+          if (-not (Test-Path 'C:\Program Files (x86)\WinFsp\bin\winfsp-x64.dll')) { throw 'WinFsp is not installed' }
+      - name: Download the previous release's MSI
+        id: previous
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.goreleaser.outputs.version }}
+        run: |
+          $previous = client/packaging/windows/get-previous-msi.ps1 -Repository $env:GITHUB_REPOSITORY -Version $env:VERSION -OutDir (Join-Path $env:RUNNER_TEMP 'previous')
+          "msi=$previous" >> $env:GITHUB_OUTPUT
+      - name: Install, upgrade and uninstall
+        shell: pwsh
+        env:
+          PREVIOUS_MSI: ${{ steps.previous.outputs.msi }}
+          VERSION: ${{ needs.goreleaser.outputs.version }}
+        run: |
+          $msi = Get-ChildItem -Path (Join-Path $env:RUNNER_TEMP 'msi') -Filter *.msi | Select-Object -First 1
+          client/packaging/windows/test-msi.ps1 -Msi $msi.FullName -Version $env:VERSION -PreviousMsi $env:PREVIOUS_MSI
+      - name: Upload msiexec's logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: msiexec-logs
+          path: ${{ runner.temp }}/msi-*.log
+          retention-days: 7
 
   generated:
     name: generated code
@@ -392,6 +499,8 @@ jobs:
       - test
       - build
       - goreleaser
+      - msi
+      - msi-test
       - generated
       - integration
       - integration-windows

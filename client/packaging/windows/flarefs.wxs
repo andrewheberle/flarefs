@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The FlareFS client's MSI (ADR 0033), built with wixl from msitools 0.106
+  or later by build-msi.sh.
+
+  Preprocessor variables:
+    Version - the ProductVersion, major.minor.patch
+    Exe     - the path of the amd64 flarefs.exe
+    License - the path of the repo's LICENSE
+
+  msi_test.go checks the GUIDs and the exe's DefaultVersion.
+-->
+<?define UpgradeCode="42312164-85a0-4e6c-b245-d4336bc38e03"?>
+
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" UpgradeCode="$(var.UpgradeCode)"
+           Name="FlareFS"
+           Version="$(var.Version)"
+           Manufacturer="Andrew Heberle"
+           Language="1033">
+
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine"
+             Description="FlareFS client" Comments="Mounts FlareFS Volumes with WinFsp"/>
+
+    <Media Id="1" Cabinet="flarefs.cab" EmbedCab="yes"/>
+
+    <!-- Nothing to change, so Programs and Features offers only removal. -->
+    <Property Id="ARPNOMODIFY" Value="1"/>
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/andrewheberle/flarefs"/>
+
+    <!--
+      An install of any older version is removed once this one is in, and a
+      newer one stops this installing.
+    -->
+    <Upgrade Id="$(var.UpgradeCode)">
+      <UpgradeVersion Minimum="$(var.Version)" OnlyDetect="yes" Property="NEWERVERSIONDETECTED"/>
+      <UpgradeVersion Minimum="0.0.0" Maximum="$(var.Version)" IncludeMinimum="yes" IncludeMaximum="no"
+                      Property="OLDERVERSIONBEINGUPGRADED"/>
+    </Upgrade>
+    <Condition Message="A newer version of FlareFS is already installed.">NOT NEWERVERSIONDETECTED</Condition>
+
+    <!--
+      WinFsp is a prerequisite, not bundled. Its installer is 32-bit, so its
+      InstallDir is in the registry's 32-bit view, which this 64-bit package
+      reads through WOW6432Node. An uninstall goes ahead without it.
+    -->
+    <Property Id="WINFSPDIR">
+      <RegistrySearch Id="WinFspInstallDir" Root="HKLM" Key="SOFTWARE\WOW6432Node\WinFsp"
+                      Name="InstallDir" Type="raw"/>
+    </Property>
+    <Condition Message="FlareFS needs WinFsp. Install it from https://winfsp.dev, such as with &quot;winget install WinFsp.WinFsp&quot;, then run this installer again.">Installed OR WINFSPDIR</Condition>
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLDIR" Name="FlareFS">
+          <!--
+            wixl doesn't read a file's version, so DefaultVersion gives the
+            exe one. Without it the exe is unversioned to Windows Installer,
+            the installed one always counts as newer, and an upgrade keeps it.
+            build-msi.sh checks the exe's version resource matches.
+          -->
+          <Component Id="C.Executable" Guid="4a05716d-a5c8-4e1f-97d3-44c665883bed">
+            <File Id="FlareFSExe" Name="flarefs.exe" Source="$(var.Exe)" KeyPath="yes"
+                  DefaultVersion="$(var.Version).0"/>
+          </Component>
+
+          <Component Id="C.License" Guid="cf0e36cb-17ba-4bda-b084-47aaad7cc437">
+            <File Id="License" Name="LICENSE.txt" Source="$(var.License)" KeyPath="yes"/>
+          </Component>
+
+          <!-- flarefs.exe on the machine's PATH, for flarefs login. -->
+          <Component Id="C.Path" Guid="6e3bd8a9-7e4e-4583-99cc-978f1c330304">
+            <Environment Id="PathEntry" Name="PATH" Value="[INSTALLDIR]" Action="set" Part="last"
+                         System="yes" Permanent="no"/>
+            <RegistryValue Root="HKLM" Key="SOFTWARE\Andrew Heberle\FlareFS" Name="Path"
+                           Type="integer" Value="1" KeyPath="yes"/>
+          </Component>
+
+          <!--
+            The WinFsp Launcher class (ADR 0032), with the values
+            client/contrib/windows/flarefs-launcher.ps1 writes. The Launcher
+            is 32-bit, so the key is in the 32-bit view.
+          -->
+          <Component Id="C.Launcher" Guid="b356dcfa-2011-4c2a-bb50-9838e60ab40c">
+            <RegistryValue Root="HKLM" Key="SOFTWARE\WOW6432Node\WinFsp\Services\flarefs"
+                           Name="Executable" Type="string" Value="[INSTALLDIR]flarefs.exe" KeyPath="yes"/>
+            <RegistryValue Root="HKLM" Key="SOFTWARE\WOW6432Node\WinFsp\Services\flarefs"
+                           Name="CommandLine" Type="string" Value="mount %1 %2"/>
+            <RegistryValue Root="HKLM" Key="SOFTWARE\WOW6432Node\WinFsp\Services\flarefs"
+                           Name="RunAs" Type="string" Value="."/>
+            <RegistryValue Root="HKLM" Key="SOFTWARE\WOW6432Node\WinFsp\Services\flarefs"
+                           Name="Recovery" Type="integer" Value="1"/>
+            <RegistryValue Root="HKLM" Key="SOFTWARE\WOW6432Node\WinFsp\Services\flarefs"
+                           Name="Credentials" Type="integer" Value="0"/>
+            <RegistryValue Root="HKLM" Key="SOFTWARE\WOW6432Node\WinFsp\Services\flarefs"
+                           Name="Security" Type="string" Value="D:P(A;;RP;;;WD)"/>
+          </Component>
+        </Directory>
+      </Directory>
+    </Directory>
+
+    <InstallExecuteSequence>
+      <RemoveExistingProducts After="InstallValidate"/>
+    </InstallExecuteSequence>
+
+    <Feature Id="DefaultFeature" Level="1">
+      <ComponentRef Id="C.Executable"/>
+      <ComponentRef Id="C.License"/>
+      <ComponentRef Id="C.Path"/>
+      <ComponentRef Id="C.Launcher"/>
+    </Feature>
+  </Product>
+</Wix>

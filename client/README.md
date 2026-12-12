@@ -138,6 +138,17 @@ go run ./cmd/flarefs-bench -a /mnt/flarefs -a-metrics 127.0.0.1:9464 -results re
 
 `flarefs-bench convert` turns a Process Monitor capture of Office into a scenario, with neutral names. The capture steps are in [`internal/scenario/scenarios`](internal/scenario/scenarios/README.md#capturing-an-office-action).
 
+### The Windows installer
+
+`packaging/windows/` builds the MSI (ADR 0033) with wixl, from msitools 0.106 or later, from the amd64 `flarefs.exe` of a GoReleaser build, whose version resource GoReleaser's `before` hook makes with `go-winres`:
+
+```sh
+goreleaser build --snapshot --clean
+packaging/windows/build-msi.sh 1.2.3 dist/flarefs_windows_amd64_v1/flarefs.exe flarefs.msi
+```
+
+The version must be the one stamped in the exe, the snapshot's version without its suffix, which the script checks. `go test ./packaging/windows/` checks the WiX source's GUIDs, the exe's version, and that it registers the WinFsp Launcher class as `contrib/windows/flarefs-launcher.ps1` does. CI builds the MSI in the Debian container the release uses, then `packaging/windows/test-msi.ps1` installs it on Windows: refused without WinFsp, then installed, upgraded from the previous release's MSI when that has one, and uninstalled, checking the exe, the machine's `PATH` and the Launcher class each time.
+
 ## Generated code
 
 `internal/gen` is generated from `../proto` by `buf.gen.yaml`, with `protoc-gen-go` from the `tool` directive in `go.mod`. Regenerate it with `npm run generate` in `../server`, which generates the server's and the web app's code too, and commit the result.
