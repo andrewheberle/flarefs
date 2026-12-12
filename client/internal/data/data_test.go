@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -780,6 +781,7 @@ func TestHTTPFetcherRetries(t *testing.T) {
 		{"an upload after two dropped connections", 2, 0, true, 3},
 		{"an upload after two 503s", 2, http.StatusServiceUnavailable, true, 3},
 		{"a download after a dropped connection", 1, 0, false, 2},
+		{"a download after two 500s not marked corrupt", 2, http.StatusInternalServerError, false, 3},
 		{"an upload is never retried after a 401", 1, http.StatusUnauthorized, true, 1},
 		{"an upload gives up", -1, 0, true, 0},
 	}
@@ -834,6 +836,70 @@ func TestHTTPFetcherRetries(t *testing.T) {
 				t.Errorf("OnRetry was told the wrong direction %d times", wrong.Load())
 			}
 		})
+	}
+}
+
+func TestHTTPFetcherCorruptChunk(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set(chunkStatusHeader, "corrupt")
+		http.Error(w, "The chunk failed its integrity check", http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := sha256.Sum256([]byte("chunk content"))
+	f := HTTPFetcher{Server: u, Volume: "vol", Token: "secret", RetryFor: time.Minute, backoff: 10 * time.Millisecond}
+	start := time.Now()
+	_, err = f.Fetch(t.Context(), hash)
+	if !errors.Is(err, ErrCorruptChunk) {
+		t.Errorf("err = %v, want ErrCorruptChunk", err)
+	}
+	if errors.Is(err, ErrTransferFailed) {
+		t.Errorf("err = %v, which an adapter would map to a network error", err)
+	}
+	if strings.Contains(err.Error(), fmt.Sprintf("%x", hash)) {
+		t.Errorf("err = %v names the chunk's hash", err)
+	}
+	if n := requests.Load(); n != 1 {
+		t.Errorf("%d requests, want 1", n)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("took %v", d)
+	}
+}
+
+// corruptFetcher answers every fetch as the server does a chunk that
+// failed its integrity check.
+type corruptFetcher struct{}
+
+func (corruptFetcher) Fetch(context.Context, [32]byte) ([]byte, error) {
+	return nil, fmt.Errorf("fetching a chunk: %w", ErrCorruptChunk)
+}
+
+func TestStoreLogsCorruptChunkOnce(t *testing.T) {
+	c, _ := contentOf(pattern(10), 10)
+	var logs bytes.Buffer
+	s, err := OpenStore(t.Context(), t.TempDir(), 1<<20, corruptFetcher{}, slog.New(slog.NewTextHandler(&logs, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetKey(testKey); err != nil {
+		t.Fatal(err)
+	}
+	_, err = NewFile(s, c).ReadAt(t.Context(), make([]byte, 10), 0)
+	if !errors.Is(err, ErrCorruptChunk) {
+		t.Errorf("err = %v, want ErrCorruptChunk", err)
+	}
+	out := logs.String()
+	if n := strings.Count(out, "failed its integrity check"); n != 1 {
+		t.Errorf("logged %d times, want once:\n%s", n, out)
+	}
+	if strings.Contains(out, fmt.Sprintf("%x", c.Extents[0].Hash)) {
+		t.Errorf("the log names the chunk's hash:\n%s", out)
 	}
 }
 

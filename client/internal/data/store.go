@@ -630,6 +630,11 @@ func (s *Store) download(ctx context.Context, k *sealer, name [32]byte, e Extent
 	}
 	b, err := s.fetch.Fetch(ctx, e.Hash)
 	<-s.slots
+	if errors.Is(err, ErrCorruptChunk) {
+		// Without the hash, which would confirm a known file; the
+		// context ties the line to the read's trace.
+		s.log.ErrorContext(ctx, "the server's copy of a chunk failed its integrity check")
+	}
 	if err != nil {
 		return err
 	}

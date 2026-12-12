@@ -26,6 +26,15 @@ var ErrNoChunk = errors.New("the server has no such chunk")
 // network or the server, for as long as it was retried.
 var ErrTransferFailed = errors.New("a chunk transfer failed")
 
+// ErrCorruptChunk says the server holds a chunk that failed its integrity
+// check. Trying again won't mend it, so a download fails at once (ADR 0030).
+// An adapter maps it to EIO, as it does a chunk whose hash doesn't match.
+var ErrCorruptChunk = errors.New("the server's copy of a chunk failed its integrity check")
+
+// chunkStatusHeader marks the server's 500 answer for a chunk that failed
+// its integrity check, with the value "corrupt".
+const chunkStatusHeader = "X-FlareFS-Chunk"
+
 // The first wait between tries of a transfer, and the longest.
 const (
 	defaultBackoff = 250 * time.Millisecond
@@ -79,6 +88,13 @@ func (f HTTPFetcher) Fetch(ctx context.Context, hash [32]byte) (b []byte, err er
 	case http.StatusOK:
 	case http.StatusNotFound:
 		return nil, fmt.Errorf("%x: %w", hash, ErrNoChunk)
+	case http.StatusInternalServerError:
+		if corrupt(resp) {
+			// No hash: the error may reach a log, and a hash would
+			// confirm a known file.
+			return nil, fmt.Errorf("fetching a chunk: %w", ErrCorruptChunk)
+		}
+		return nil, fmt.Errorf("fetching chunk %x: %s", hash, resp.Status)
 	default:
 		return nil, fmt.Errorf("fetching chunk %x: %s", hash, resp.Status)
 	}
@@ -114,7 +130,8 @@ func (f HTTPFetcher) Upload(ctx context.Context, hash [32]byte, chunk []byte) (e
 
 // do sends a request for the chunk, with body as its content if it isn't
 // nil, trying again with backoff for up to RetryFor if it fails from the
-// network or the server. When it gives up, the error wraps
+// network or the server. A chunk the server marks corrupt isn't tried
+// again, as asking again won't mend it. When it gives up, the error wraps
 // ErrTransferFailed and keeps the cause only as text, so an adapter maps it
 // to EIO rather than to the cause's errno.
 func (f HTTPFetcher) do(ctx context.Context, method string, hash [32]byte, body []byte) (*http.Response, error) {
@@ -136,6 +153,8 @@ func (f HTTPFetcher) do(ctx context.Context, method string, hash [32]byte, body 
 				return nil, ctx.Err()
 			}
 			cause = err
+		case corrupt(resp):
+			return resp, nil
 		case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
 			cause = errors.New(resp.Status)
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
@@ -159,6 +178,12 @@ func (f HTTPFetcher) do(ctx context.Context, method string, hash [32]byte, body 
 			f.OnRetry(method == http.MethodPut)
 		}
 	}
+}
+
+// corrupt reports whether resp is the server's answer for a chunk that
+// failed its integrity check.
+func corrupt(resp *http.Response) bool {
+	return resp.StatusCode == http.StatusInternalServerError && resp.Header.Get(chunkStatusHeader) == "corrupt"
 }
 
 // try sends one request for the chunk. On a recording span it notes
