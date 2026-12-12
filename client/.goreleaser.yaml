@@ -5,6 +5,26 @@ version: 2
 
 project_name: flarefs
 
+# go-winres gives the Windows exe a version resource, which the MSI needs, as
+# Windows Installer compares an installed exe's version with the MSI's on an
+# upgrade (ADR 0033). It's major.minor.patch, the version without a
+# pre-release or snapshot suffix: a snapshot has the next patch version, so
+# CI's MSI upgrades from the last release. The .syso files are made for each
+# build and git-ignored, so they never hold a stale version.
+before:
+  hooks:
+    - >-
+      go tool go-winres simply
+      --arch amd64,arm64
+      --manifest none
+      --out cmd/flarefs/rsrc
+      --product-name FlareFS
+      --file-description "FlareFS client"
+      --original-filename flarefs.exe
+      --copyright "Copyright (c) Andrew Heberle"
+      --product-version {{ index (split (index (split .Version "+") 0) "-") 0 }}
+      --file-version {{ index (split (index (split .Version "+") 0) "-") 0 }}
+
 builds:
   - id: flarefs
     main: ./cmd/flarefs
