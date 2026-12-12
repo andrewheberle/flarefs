@@ -14,7 +14,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file flarefs/v1/flarefs.proto.
  */
 export const file_flarefs_v1_flarefs: GenFile = /*@__PURE__*/
-  fileDesc("ChhmbGFyZWZzL3YxL2ZsYXJlZnMucHJvdG8SCmZsYXJlZnMudjEingUKDUNsaWVudE1lc3NhZ2USCgoCaWQYASABKAQSIgoFaGVsbG8YAiABKAsyES5mbGFyZWZzLnYxLkhlbGxvSAASJAoGbG9va3VwGAMgASgLMhIuZmxhcmVmcy52MS5Mb29rdXBIABInCghyZWFkX2RpchgEIAEoCzITLmZsYXJlZnMudjEuUmVhZERpckgAEiAKBG9wZW4YBSABKAsyEC5mbGFyZWZzLnYxLk9wZW5IABInCghzZXRfaW5mbxgGIAEoCzITLmZsYXJlZnMudjEuU2V0SW5mb0gAEiYKB3JlbGVhc2UYByABKAsyEy5mbGFyZWZzLnYxLlJlbGVhc2VIABIrCgpzZXRfZGVsZXRlGAggASgLMhUuZmxhcmVmcy52MS5TZXREZWxldGVIABIkCgZyZW5hbWUYCSABKAsyEi5mbGFyZWZzLnYxLlJlbmFtZUgAEi8KDHBvc2l4X3JlbmFtZRgKIAEoCzIXLmZsYXJlZnMudjEuUG9zaXhSZW5hbWVIABIkCgZ1bmxpbmsYCyABKAsyEi5mbGFyZWZzLnYxLlVubGlua0gAEi0KC2dldF9leHRlbnRzGAwgASgLMhYuZmxhcmVmcy52MS5HZXRFeHRlbnRzSAASMwoObWlzc2luZ19jaHVua3MYDSABKAsyGS5mbGFyZWZzLnYxLk1pc3NpbmdDaHVua3NIABIkCgZjb21taXQYDiABKAsyEi5mbGFyZWZzLnYxLkNvbW1pdEgAEjcKEGxpc3RfZ2VuZXJhdGlvbnMYDyABKAsyGy5mbGFyZWZzLnYxLkxpc3RHZW5lcmF0aW9uc0gAEiYKB3Jlc3RvcmUYECABKAsyEy5mbGFyZWZzLnYxLlJlc3RvcmVIAEIGCgRjYWxsImMKDVNlcnZlck1lc3NhZ2USIgoFcmVwbHkYASABKAsyES5mbGFyZWZzLnYxLlJlcGx5SAASJgoHY2hhbmdlcxgCIAEoCzITLmZsYXJlZnMudjEuQ2hhbmdlc0gAQgYKBGtpbmQiLgoHQ2hhbmdlcxIjCgdjaGFuZ2VzGAEgAygLMhIuZmxhcmVmcy52MS5DaGFuZ2UieQoGQ2hhbmdlEgsKA3NlcRgBIAEoBBIKCgJpZBgCIAEoBBIOCgZwYXJlbnQYAyABKAQSJAoEa2luZBgEIAEoDjIWLmZsYXJlZnMudjEuQ2hhbmdlS2luZBIgCgVlbnRyeRgFIAEoCzIRLmZsYXJlZnMudjEuRW50cnki4gUKBVJlcGx5EgoKAmlkGAEgASgEEiIKBWVycm9yGAIgASgLMhEuZmxhcmVmcy52MS5FcnJvckgAEigKBWhlbGxvGAMgASgLMhcuZmxhcmVmcy52MS5IZWxsb1Jlc3VsdEgAEioKBmxvb2t1cBgEIAEoCzIYLmZsYXJlZnMudjEuTG9va3VwUmVzdWx0SAASLQoIcmVhZF9kaXIYBSABKAsyGS5mbGFyZWZzLnYxLlJlYWREaXJSZXN1bHRIABImCgRvcGVuGAYgASgLMhYuZmxhcmVmcy52MS5PcGVuUmVzdWx0SAASJQoIc2V0X2luZm8YByABKAsyES5mbGFyZWZzLnYxLkVudHJ5SAASLAoHcmVsZWFzZRgIIAEoCzIZLmZsYXJlZnMudjEuUmVsZWFzZVJlc3VsdEgAEicKCnNldF9kZWxldGUYCSABKAsyES5mbGFyZWZzLnYxLkVudHJ5SAASIwoGcmVuYW1lGAogASgLMhEuZmxhcmVmcy52MS5FbnRyeUgAEikKDHBvc2l4X3JlbmFtZRgLIAEoCzIRLmZsYXJlZnMudjEuRW50cnlIABIqCgZ1bmxpbmsYDCABKAsyGC5mbGFyZWZzLnYxLlVubGlua1Jlc3VsdEgAEjMKC2dldF9leHRlbnRzGA0gASgLMhwuZmxhcmVmcy52MS5HZXRFeHRlbnRzUmVzdWx0SAASOQoObWlzc2luZ19jaHVua3MYDiABKAsyHy5mbGFyZWZzLnYxLk1pc3NpbmdDaHVua3NSZXN1bHRIABIjCgZjb21taXQYDyABKAsyES5mbGFyZWZzLnYxLkVudHJ5SAASPQoQbGlzdF9nZW5lcmF0aW9ucxgQIAEoCzIhLmZsYXJlZnMudjEuTGlzdEdlbmVyYXRpb25zUmVzdWx0SAASJAoHcmVzdG9yZRgRIAEoCzIRLmZsYXJlZnMudjEuRW50cnlIAEIICgZyZXN1bHQiNwoFRXJyb3ISHgoEY29kZRgBIAEoDjIQLmZsYXJlZnMudjEuQ29kZRIOCgZkZXRhaWwYAiABKAkiRQoFSGVsbG8SGAoQcHJvdG9jb2xfdmVyc2lvbhgBIAEoDRIPCgdtYWNoaW5lGAIgASgJEhEKCWRldmljZV9pZBgDIAEoCSJeCgtIZWxsb1Jlc3VsdBIPCgdzZXNzaW9uGAEgASgJEhQKDHZvbHVtZV9sYWJlbBgCIAEoCRIVCg1ob2xkc19jb21taXRzGAMgASgIEhEKCWNhY2hlX2tleRgEIAEoDCLbAQoFRW50cnkSCgoCaWQYASABKAQSDgoGcGFyZW50GAIgASgEEgwKBG5hbWUYAyABKAkSHgoEa2luZBgEIAEoDjIQLmZsYXJlZnMudjEuS2luZBIMCgRzaXplGAUgASgEEhIKCmdlbmVyYXRpb24YBiABKAQSEgoKYXR0cmlidXRlcxgHIAEoDRISCgpjcmVhdGVkX25zGAggASgDEhIKCndyaXR0ZW5fbnMYCSABKAMSEgoKY2hhbmdlZF9ucxgKIAEoAxIWCg5kZWxldGVfcGVuZGluZxgLIAEoCCIWCgZMb29rdXASDAoEcGF0aBgBIAMoCSJBCgxMb29rdXBSZXN1bHQSIAoFZW50cnkYASABKAsyES5mbGFyZWZzLnYxLkVudHJ5Eg8KB2ZvbGRlcnMYAiADKAQiGQoHUmVhZERpchIOCgZmb2xkZXIYASABKAQiMwoNUmVhZERpclJlc3VsdBIiCgdlbnRyaWVzGAEgAygLMhEuZmxhcmVmcy52MS5FbnRyeSLMAQoET3BlbhIMCgRwYXRoGAEgAygJEiwKC2Rpc3Bvc2l0aW9uGAIgASgOMhcuZmxhcmVmcy52MS5EaXNwb3NpdGlvbhIeCgR3YW50GAMgASgOMhAuZmxhcmVmcy52MS5XYW50EhIKCmF0dHJpYnV0ZXMYBCABKA0SIgoGYWNjZXNzGAUgASgLMhIuZmxhcmVmcy52MS5BY2Nlc3MSIQoFc2hhcmUYBiABKAsyEi5mbGFyZWZzLnYxLkFjY2VzcxINCgVwb3NpeBgHIAEoCCI1CgZBY2Nlc3MSDAoEcmVhZBgBIAEoCBINCgV3cml0ZRgCIAEoCBIOCgZkZWxldGUYAyABKAgiTwoKT3BlblJlc3VsdBIgCgVlbnRyeRgBIAEoCzIRLmZsYXJlZnMudjEuRW50cnkSDwoHY3JlYXRlZBgCIAEoCBIOCgZoYW5kbGUYAyABKAQiGQoHUmVsZWFzZRIOCgZoYW5kbGUYASABKAQiDwoNUmVsZWFzZVJlc3VsdCI/CglTZXREZWxldGUSCgoCaWQYASABKAQSDgoGaGFuZGxlGAIgASgEEhYKDmRlbGV0ZV9wZW5kaW5nGAMgASgIIkEKBlJlbmFtZRIKCgJpZBgBIAEoBBIOCgZoYW5kbGUYAiABKAQSCgoCdG8YAyADKAkSDwoHcmVwbGFjZRgEIAEoCCJPCgtQb3NpeFJlbmFtZRIOCgZmb2xkZXIYASABKAQSDAoEbmFtZRgCIAEoCRIRCgl0b19mb2xkZXIYAyABKAQSDwoHdG9fbmFtZRgEIAEoCSI5CgZVbmxpbmsSDgoGZm9sZGVyGAEgASgEEgwKBG5hbWUYAiABKAkSEQoJaXNfZm9sZGVyGAMgASgIIg4KDFVubGlua1Jlc3VsdCK1AQoHU2V0SW5mbxIKCgJpZBgBIAEoBBIXCgphdHRyaWJ1dGVzGAIgASgNSACIAQESFwoKY3JlYXRlZF9ucxgDIAEoA0gBiAEBEhcKCndyaXR0ZW5fbnMYBCABKANIAogBARIXCgpjaGFuZ2VkX25zGAUgASgDSAOIAQFCDQoLX2F0dHJpYnV0ZXNCDQoLX2NyZWF0ZWRfbnNCDQoLX3dyaXR0ZW5fbnNCDQoLX2NoYW5nZWRfbnMiKAoGRXh0ZW50Eg4KBnNoYTI1NhgBIAEoDBIOCgZsZW5ndGgYAiABKA0iGAoKR2V0RXh0ZW50cxIKCgJpZBgBIAEoBCJZChBHZXRFeHRlbnRzUmVzdWx0EhIKCmdlbmVyYXRpb24YASABKAQSDAoEc2l6ZRgCIAEoBBIjCgdleHRlbnRzGAMgAygLMhIuZmxhcmVmcy52MS5FeHRlbnQiHwoNTWlzc2luZ0NodW5rcxIOCgZoYXNoZXMYASADKAwiJgoTTWlzc2luZ0NodW5rc1Jlc3VsdBIPCgdtaXNzaW5nGAEgAygMIpECCgZDb21taXQSCgoCaWQYASABKAQSDgoGaGFuZGxlGAIgASgEEhcKD2Jhc2VfZ2VuZXJhdGlvbhgDIAEoBBIMCgRzaXplGAQgASgEEiMKB2V4dGVudHMYBSADKAsyEi5mbGFyZWZzLnYxLkV4dGVudBIXCgp3cml0dGVuX25zGAYgASgDSACIAQESFwoKY2hhbmdlZF9ucxgHIAEoA0gBiAEBEhcKCmNyZWF0ZWRfbnMYCCABKANIAogBARIUCgxhd2FpdF9jaHVua3MYCSABKAgSEQoJdXBsb2FkaW5nGAogAygMQg0KC193cml0dGVuX25zQg0KC19jaGFuZ2VkX25zQg0KC19jcmVhdGVkX25zIh0KD0xpc3RHZW5lcmF0aW9ucxIKCgJpZBgBIAEoBCJMChVMaXN0R2VuZXJhdGlvbnNSZXN1bHQSMwoLZ2VuZXJhdGlvbnMYASADKAsyHi5mbGFyZWZzLnYxLkhpc3RvcmljR2VuZXJhdGlvbiLFAQoSSGlzdG9yaWNHZW5lcmF0aW9uEgoKAmlkGAEgASgEEhIKCmdlbmVyYXRpb24YAiABKAQSDAoEc2l6ZRgDIAEoBBISCgpjcmVhdGVkX25zGAQgASgDEhIKCndyaXR0ZW5fbnMYBSABKAMSEgoKY2hhbmdlZF9ucxgGIAEoAxIVCg1zdXBlcnNlZGVkX25zGAcgASgDEhQKB21hY2hpbmUYCCABKAlIAIgBARIMCgRuYW1lGAkgASgJQgoKCF9tYWNoaW5lInwKB1Jlc3RvcmUSCgoCaWQYASABKAQSDgoGaGFuZGxlGAIgASgEEhcKD2Jhc2VfZ2VuZXJhdGlvbhgDIAEoBBISCgpoaXN0b3J5X2lkGAQgASgEEg8KB2Zyb21faWQYBSABKAQSFwoPZnJvbV9nZW5lcmF0aW9uGAYgASgEKsUBCgpDaGFuZ2VLaW5kEhsKF0NIQU5HRV9LSU5EX1VOU1BFQ0lGSUVEEAASFwoTQ0hBTkdFX0tJTkRfQ1JFQVRFRBABEhQKEENIQU5HRV9LSU5EX0lORk8QAhIcChhDSEFOR0VfS0lORF9SRU5BTUVEX0ZST00QAxIaChZDSEFOR0VfS0lORF9SRU5BTUVEX1RPEAQSGAoUQ0hBTkdFX0tJTkRfVU5MSU5LRUQQBRIXChNDSEFOR0VfS0lORF9DT05URU5UEAYq9AMKBENvZGUSFAoQQ09ERV9VTlNQRUNJRklFRBAAEhQKEENPREVfQkFEX01FU1NBR0UQARIWChJDT0RFX1VOSU1QTEVNRU5URUQQAhIdChlDT0RFX1VOU1VQUE9SVEVEX1BST1RPQ09MEAMSEwoPQ09ERV9OT19TRVNTSU9OEAQSFwoTQ09ERV9TRVNTSU9OX0VYSVNUUxAFEhkKFUNPREVfSU5WQUxJRF9BUkdVTUVOVBAGEhUKEUNPREVfSU5WQUxJRF9OQU1FEAcSEgoOQ09ERV9OT1RfRk9VTkQQCBIXChNDT0RFX1BBVEhfTk9UX0ZPVU5EEAkSDwoLQ09ERV9FWElTVFMQChIUChBDT0RFX0lTX0FfRk9MREVSEAsSFQoRQ09ERV9OT1RfQV9GT0xERVIQDBIaChZDT0RFX1NIQVJJTkdfVklPTEFUSU9OEA0SEgoOQ09ERV9OT19IQU5ETEUQDhIWChJDT0RFX0FDQ0VTU19ERU5JRUQQDxIXChNDT0RFX0RFTEVURV9QRU5ESU5HEBASEgoOQ09ERV9OT1RfRU1QVFkQERIWChJDT0RFX0NBTk5PVF9ERUxFVEUQEhIZChVDT0RFX1NUQUxFX0dFTkVSQVRJT04QExIWChJDT0RFX01JU1NJTkdfQ0hVTksQFCo8CgRLaW5kEhQKEEtJTkRfVU5TUEVDSUZJRUQQABINCglLSU5EX0ZJTEUQARIPCgtLSU5EX0ZPTERFUhACKsUBCgtEaXNwb3NpdGlvbhIbChdESVNQT1NJVElPTl9VTlNQRUNJRklFRBAAEhkKFURJU1BPU0lUSU9OX1NVUEVSU0VERRABEhQKEERJU1BPU0lUSU9OX09QRU4QAhIWChJESVNQT1NJVElPTl9DUkVBVEUQAxIXChNESVNQT1NJVElPTl9PUEVOX0lGEAQSGQoVRElTUE9TSVRJT05fT1ZFUldSSVRFEAUSHAoYRElTUE9TSVRJT05fT1ZFUldSSVRFX0lGEAYqPAoEV2FudBIUChBXQU5UX1VOU1BFQ0lGSUVEEAASDQoJV0FOVF9GSUxFEAESDwoLV0FOVF9GT0xERVIQAmIGcHJvdG8z");
+  fileDesc("ChhmbGFyZWZzL3YxL2ZsYXJlZnMucHJvdG8SCmZsYXJlZnMudjEizwUKDUNsaWVudE1lc3NhZ2USCgoCaWQYASABKAQSIgoFaGVsbG8YAiABKAsyES5mbGFyZWZzLnYxLkhlbGxvSAASJAoGbG9va3VwGAMgASgLMhIuZmxhcmVmcy52MS5Mb29rdXBIABInCghyZWFkX2RpchgEIAEoCzITLmZsYXJlZnMudjEuUmVhZERpckgAEiAKBG9wZW4YBSABKAsyEC5mbGFyZWZzLnYxLk9wZW5IABInCghzZXRfaW5mbxgGIAEoCzITLmZsYXJlZnMudjEuU2V0SW5mb0gAEiYKB3JlbGVhc2UYByABKAsyEy5mbGFyZWZzLnYxLlJlbGVhc2VIABIrCgpzZXRfZGVsZXRlGAggASgLMhUuZmxhcmVmcy52MS5TZXREZWxldGVIABIkCgZyZW5hbWUYCSABKAsyEi5mbGFyZWZzLnYxLlJlbmFtZUgAEi8KDHBvc2l4X3JlbmFtZRgKIAEoCzIXLmZsYXJlZnMudjEuUG9zaXhSZW5hbWVIABIkCgZ1bmxpbmsYCyABKAsyEi5mbGFyZWZzLnYxLlVubGlua0gAEi0KC2dldF9leHRlbnRzGAwgASgLMhYuZmxhcmVmcy52MS5HZXRFeHRlbnRzSAASMwoObWlzc2luZ19jaHVua3MYDSABKAsyGS5mbGFyZWZzLnYxLk1pc3NpbmdDaHVua3NIABIkCgZjb21taXQYDiABKAsyEi5mbGFyZWZzLnYxLkNvbW1pdEgAEjcKEGxpc3RfZ2VuZXJhdGlvbnMYDyABKAsyGy5mbGFyZWZzLnYxLkxpc3RHZW5lcmF0aW9uc0gAEiYKB3Jlc3RvcmUYECABKAsyEy5mbGFyZWZzLnYxLlJlc3RvcmVIABIvCgxsaXN0X2RlbGV0ZWQYESABKAsyFy5mbGFyZWZzLnYxLkxpc3REZWxldGVkSABCBgoEY2FsbCJjCg1TZXJ2ZXJNZXNzYWdlEiIKBXJlcGx5GAEgASgLMhEuZmxhcmVmcy52MS5SZXBseUgAEiYKB2NoYW5nZXMYAiABKAsyEy5mbGFyZWZzLnYxLkNoYW5nZXNIAEIGCgRraW5kIi4KB0NoYW5nZXMSIwoHY2hhbmdlcxgBIAMoCzISLmZsYXJlZnMudjEuQ2hhbmdlInkKBkNoYW5nZRILCgNzZXEYASABKAQSCgoCaWQYAiABKAQSDgoGcGFyZW50GAMgASgEEiQKBGtpbmQYBCABKA4yFi5mbGFyZWZzLnYxLkNoYW5nZUtpbmQSIAoFZW50cnkYBSABKAsyES5mbGFyZWZzLnYxLkVudHJ5IpkGCgVSZXBseRIKCgJpZBgBIAEoBBIiCgVlcnJvchgCIAEoCzIRLmZsYXJlZnMudjEuRXJyb3JIABIoCgVoZWxsbxgDIAEoCzIXLmZsYXJlZnMudjEuSGVsbG9SZXN1bHRIABIqCgZsb29rdXAYBCABKAsyGC5mbGFyZWZzLnYxLkxvb2t1cFJlc3VsdEgAEi0KCHJlYWRfZGlyGAUgASgLMhkuZmxhcmVmcy52MS5SZWFkRGlyUmVzdWx0SAASJgoEb3BlbhgGIAEoCzIWLmZsYXJlZnMudjEuT3BlblJlc3VsdEgAEiUKCHNldF9pbmZvGAcgASgLMhEuZmxhcmVmcy52MS5FbnRyeUgAEiwKB3JlbGVhc2UYCCABKAsyGS5mbGFyZWZzLnYxLlJlbGVhc2VSZXN1bHRIABInCgpzZXRfZGVsZXRlGAkgASgLMhEuZmxhcmVmcy52MS5FbnRyeUgAEiMKBnJlbmFtZRgKIAEoCzIRLmZsYXJlZnMudjEuRW50cnlIABIpCgxwb3NpeF9yZW5hbWUYCyABKAsyES5mbGFyZWZzLnYxLkVudHJ5SAASKgoGdW5saW5rGAwgASgLMhguZmxhcmVmcy52MS5VbmxpbmtSZXN1bHRIABIzCgtnZXRfZXh0ZW50cxgNIAEoCzIcLmZsYXJlZnMudjEuR2V0RXh0ZW50c1Jlc3VsdEgAEjkKDm1pc3NpbmdfY2h1bmtzGA4gASgLMh8uZmxhcmVmcy52MS5NaXNzaW5nQ2h1bmtzUmVzdWx0SAASIwoGY29tbWl0GA8gASgLMhEuZmxhcmVmcy52MS5FbnRyeUgAEj0KEGxpc3RfZ2VuZXJhdGlvbnMYECABKAsyIS5mbGFyZWZzLnYxLkxpc3RHZW5lcmF0aW9uc1Jlc3VsdEgAEiQKB3Jlc3RvcmUYESABKAsyES5mbGFyZWZzLnYxLkVudHJ5SAASNQoMbGlzdF9kZWxldGVkGBIgASgLMh0uZmxhcmVmcy52MS5MaXN0RGVsZXRlZFJlc3VsdEgAQggKBnJlc3VsdCI3CgVFcnJvchIeCgRjb2RlGAEgASgOMhAuZmxhcmVmcy52MS5Db2RlEg4KBmRldGFpbBgCIAEoCSJFCgVIZWxsbxIYChBwcm90b2NvbF92ZXJzaW9uGAEgASgNEg8KB21hY2hpbmUYAiABKAkSEQoJZGV2aWNlX2lkGAMgASgJIl4KC0hlbGxvUmVzdWx0Eg8KB3Nlc3Npb24YASABKAkSFAoMdm9sdW1lX2xhYmVsGAIgASgJEhUKDWhvbGRzX2NvbW1pdHMYAyABKAgSEQoJY2FjaGVfa2V5GAQgASgMItsBCgVFbnRyeRIKCgJpZBgBIAEoBBIOCgZwYXJlbnQYAiABKAQSDAoEbmFtZRgDIAEoCRIeCgRraW5kGAQgASgOMhAuZmxhcmVmcy52MS5LaW5kEgwKBHNpemUYBSABKAQSEgoKZ2VuZXJhdGlvbhgGIAEoBBISCgphdHRyaWJ1dGVzGAcgASgNEhIKCmNyZWF0ZWRfbnMYCCABKAMSEgoKd3JpdHRlbl9ucxgJIAEoAxISCgpjaGFuZ2VkX25zGAogASgDEhYKDmRlbGV0ZV9wZW5kaW5nGAsgASgIIhYKBkxvb2t1cBIMCgRwYXRoGAEgAygJIkEKDExvb2t1cFJlc3VsdBIgCgVlbnRyeRgBIAEoCzIRLmZsYXJlZnMudjEuRW50cnkSDwoHZm9sZGVycxgCIAMoBCIZCgdSZWFkRGlyEg4KBmZvbGRlchgBIAEoBCIzCg1SZWFkRGlyUmVzdWx0EiIKB2VudHJpZXMYASADKAsyES5mbGFyZWZzLnYxLkVudHJ5IswBCgRPcGVuEgwKBHBhdGgYASADKAkSLAoLZGlzcG9zaXRpb24YAiABKA4yFy5mbGFyZWZzLnYxLkRpc3Bvc2l0aW9uEh4KBHdhbnQYAyABKA4yEC5mbGFyZWZzLnYxLldhbnQSEgoKYXR0cmlidXRlcxgEIAEoDRIiCgZhY2Nlc3MYBSABKAsyEi5mbGFyZWZzLnYxLkFjY2VzcxIhCgVzaGFyZRgGIAEoCzISLmZsYXJlZnMudjEuQWNjZXNzEg0KBXBvc2l4GAcgASgIIjUKBkFjY2VzcxIMCgRyZWFkGAEgASgIEg0KBXdyaXRlGAIgASgIEg4KBmRlbGV0ZRgDIAEoCCJPCgpPcGVuUmVzdWx0EiAKBWVudHJ5GAEgASgLMhEuZmxhcmVmcy52MS5FbnRyeRIPCgdjcmVhdGVkGAIgASgIEg4KBmhhbmRsZRgDIAEoBCIZCgdSZWxlYXNlEg4KBmhhbmRsZRgBIAEoBCIPCg1SZWxlYXNlUmVzdWx0Ij8KCVNldERlbGV0ZRIKCgJpZBgBIAEoBBIOCgZoYW5kbGUYAiABKAQSFgoOZGVsZXRlX3BlbmRpbmcYAyABKAgiQQoGUmVuYW1lEgoKAmlkGAEgASgEEg4KBmhhbmRsZRgCIAEoBBIKCgJ0bxgDIAMoCRIPCgdyZXBsYWNlGAQgASgIIk8KC1Bvc2l4UmVuYW1lEg4KBmZvbGRlchgBIAEoBBIMCgRuYW1lGAIgASgJEhEKCXRvX2ZvbGRlchgDIAEoBBIPCgd0b19uYW1lGAQgASgJIjkKBlVubGluaxIOCgZmb2xkZXIYASABKAQSDAoEbmFtZRgCIAEoCRIRCglpc19mb2xkZXIYAyABKAgiDgoMVW5saW5rUmVzdWx0IrUBCgdTZXRJbmZvEgoKAmlkGAEgASgEEhcKCmF0dHJpYnV0ZXMYAiABKA1IAIgBARIXCgpjcmVhdGVkX25zGAMgASgDSAGIAQESFwoKd3JpdHRlbl9ucxgEIAEoA0gCiAEBEhcKCmNoYW5nZWRfbnMYBSABKANIA4gBAUINCgtfYXR0cmlidXRlc0INCgtfY3JlYXRlZF9uc0INCgtfd3JpdHRlbl9uc0INCgtfY2hhbmdlZF9ucyIoCgZFeHRlbnQSDgoGc2hhMjU2GAEgASgMEg4KBmxlbmd0aBgCIAEoDSIYCgpHZXRFeHRlbnRzEgoKAmlkGAEgASgEIlkKEEdldEV4dGVudHNSZXN1bHQSEgoKZ2VuZXJhdGlvbhgBIAEoBBIMCgRzaXplGAIgASgEEiMKB2V4dGVudHMYAyADKAsyEi5mbGFyZWZzLnYxLkV4dGVudCIfCg1NaXNzaW5nQ2h1bmtzEg4KBmhhc2hlcxgBIAMoDCImChNNaXNzaW5nQ2h1bmtzUmVzdWx0Eg8KB21pc3NpbmcYASADKAwikQIKBkNvbW1pdBIKCgJpZBgBIAEoBBIOCgZoYW5kbGUYAiABKAQSFwoPYmFzZV9nZW5lcmF0aW9uGAMgASgEEgwKBHNpemUYBCABKAQSIwoHZXh0ZW50cxgFIAMoCzISLmZsYXJlZnMudjEuRXh0ZW50EhcKCndyaXR0ZW5fbnMYBiABKANIAIgBARIXCgpjaGFuZ2VkX25zGAcgASgDSAGIAQESFwoKY3JlYXRlZF9ucxgIIAEoA0gCiAEBEhQKDGF3YWl0X2NodW5rcxgJIAEoCBIRCgl1cGxvYWRpbmcYCiADKAxCDQoLX3dyaXR0ZW5fbnNCDQoLX2NoYW5nZWRfbnNCDQoLX2NyZWF0ZWRfbnMiHQoPTGlzdEdlbmVyYXRpb25zEgoKAmlkGAEgASgEIkwKFUxpc3RHZW5lcmF0aW9uc1Jlc3VsdBIzCgtnZW5lcmF0aW9ucxgBIAMoCzIeLmZsYXJlZnMudjEuSGlzdG9yaWNHZW5lcmF0aW9uIsUBChJIaXN0b3JpY0dlbmVyYXRpb24SCgoCaWQYASABKAQSEgoKZ2VuZXJhdGlvbhgCIAEoBBIMCgRzaXplGAMgASgEEhIKCmNyZWF0ZWRfbnMYBCABKAMSEgoKd3JpdHRlbl9ucxgFIAEoAxISCgpjaGFuZ2VkX25zGAYgASgDEhUKDXN1cGVyc2VkZWRfbnMYByABKAMSFAoHbWFjaGluZRgIIAEoCUgAiAEBEgwKBG5hbWUYCSABKAlCCgoIX21hY2hpbmUifAoHUmVzdG9yZRIKCgJpZBgBIAEoBBIOCgZoYW5kbGUYAiABKAQSFwoPYmFzZV9nZW5lcmF0aW9uGAMgASgEEhIKCmhpc3RvcnlfaWQYBCABKAQSDwoHZnJvbV9pZBgFIAEoBBIXCg9mcm9tX2dlbmVyYXRpb24YBiABKAQiVgoLTGlzdERlbGV0ZWQSDAoEcGF0aBgBIAMoCRINCgVsaW1pdBgCIAEoDRIYChBhZnRlcl9kZWxldGVkX25zGAMgASgDEhAKCGFmdGVyX2lkGAQgASgEIkkKEUxpc3REZWxldGVkUmVzdWx0EiYKBWZpbGVzGAEgAygLMhcuZmxhcmVmcy52MS5EZWxldGVkRmlsZRIMCgRtb3JlGAIgASgIImsKC0RlbGV0ZWRGaWxlEgoKAmlkGAEgASgEEgwKBHBhdGgYAiADKAkSEgoKZGVsZXRlZF9ucxgDIAEoAxIuCgZuZXdlc3QYBCABKAsyHi5mbGFyZWZzLnYxLkhpc3RvcmljR2VuZXJhdGlvbirFAQoKQ2hhbmdlS2luZBIbChdDSEFOR0VfS0lORF9VTlNQRUNJRklFRBAAEhcKE0NIQU5HRV9LSU5EX0NSRUFURUQQARIUChBDSEFOR0VfS0lORF9JTkZPEAISHAoYQ0hBTkdFX0tJTkRfUkVOQU1FRF9GUk9NEAMSGgoWQ0hBTkdFX0tJTkRfUkVOQU1FRF9UTxAEEhgKFENIQU5HRV9LSU5EX1VOTElOS0VEEAUSFwoTQ0hBTkdFX0tJTkRfQ09OVEVOVBAGKvQDCgRDb2RlEhQKEENPREVfVU5TUEVDSUZJRUQQABIUChBDT0RFX0JBRF9NRVNTQUdFEAESFgoSQ09ERV9VTklNUExFTUVOVEVEEAISHQoZQ09ERV9VTlNVUFBPUlRFRF9QUk9UT0NPTBADEhMKD0NPREVfTk9fU0VTU0lPThAEEhcKE0NPREVfU0VTU0lPTl9FWElTVFMQBRIZChVDT0RFX0lOVkFMSURfQVJHVU1FTlQQBhIVChFDT0RFX0lOVkFMSURfTkFNRRAHEhIKDkNPREVfTk9UX0ZPVU5EEAgSFwoTQ09ERV9QQVRIX05PVF9GT1VORBAJEg8KC0NPREVfRVhJU1RTEAoSFAoQQ09ERV9JU19BX0ZPTERFUhALEhUKEUNPREVfTk9UX0FfRk9MREVSEAwSGgoWQ09ERV9TSEFSSU5HX1ZJT0xBVElPThANEhIKDkNPREVfTk9fSEFORExFEA4SFgoSQ09ERV9BQ0NFU1NfREVOSUVEEA8SFwoTQ09ERV9ERUxFVEVfUEVORElORxAQEhIKDkNPREVfTk9UX0VNUFRZEBESFgoSQ09ERV9DQU5OT1RfREVMRVRFEBISGQoVQ09ERV9TVEFMRV9HRU5FUkFUSU9OEBMSFgoSQ09ERV9NSVNTSU5HX0NIVU5LEBQqPAoES2luZBIUChBLSU5EX1VOU1BFQ0lGSUVEEAASDQoJS0lORF9GSUxFEAESDwoLS0lORF9GT0xERVIQAirFAQoLRGlzcG9zaXRpb24SGwoXRElTUE9TSVRJT05fVU5TUEVDSUZJRUQQABIZChVESVNQT1NJVElPTl9TVVBFUlNFREUQARIUChBESVNQT1NJVElPTl9PUEVOEAISFgoSRElTUE9TSVRJT05fQ1JFQVRFEAMSFwoTRElTUE9TSVRJT05fT1BFTl9JRhAEEhkKFURJU1BPU0lUSU9OX09WRVJXUklURRAFEhwKGERJU1BPU0lUSU9OX09WRVJXUklURV9JRhAGKjwKBFdhbnQSFAoQV0FOVF9VTlNQRUNJRklFRBAAEg0KCVdBTlRfRklMRRABEg8KC1dBTlRfRk9MREVSEAJiBnByb3RvMw");
 
 /**
  * Everything a client sends: one call, which the server answers with a Reply
@@ -123,6 +123,12 @@ export type ClientMessage = Message<"flarefs.v1.ClientMessage"> & {
      */
     value: Restore;
     case: "restore";
+  } | {
+    /**
+     * @generated from field: flarefs.v1.ListDeleted list_deleted = 17;
+     */
+    value: ListDeleted;
+    case: "listDeleted";
   } | { case: undefined; value?: undefined };
 };
 
@@ -351,6 +357,12 @@ export type Reply = Message<"flarefs.v1.Reply"> & {
      */
     value: Entry;
     case: "restore";
+  } | {
+    /**
+     * @generated from field: flarefs.v1.ListDeletedResult list_deleted = 18;
+     */
+    value: ListDeletedResult;
+    case: "listDeleted";
   } | { case: undefined; value?: undefined };
 };
 
@@ -1231,7 +1243,8 @@ export const CommitSchema: GenMessage<Commit> = /*@__PURE__*/
  * Lists the earlier Generations a file's Generation history keeps (ADR
  * 0022), by the file's ID. History follows the file's name, so it can hold
  * Generations of other files that had the name before, such as those an
- * Office save replaced. Needs no Handle, as GetExtents doesn't.
+ * Office save replaced. Needs no Handle, as GetExtents doesn't. The ID can
+ * also be a deleted file's, as ListDeleted gives it.
  *
  * @generated from message flarefs.v1.ListGenerations
  */
@@ -1348,7 +1361,8 @@ export const HistoricGenerationSchema: GenMessage<HistoricGeneration> = /*@__PUR
  * Generation, through a Handle with write access, as a Commit does: the
  * content it replaces joins the file's history, so the restore can be
  * undone. To restore beside a file, a client creates a new file and
- * restores into that. Refused with CODE_STALE_GENERATION unless
+ * restores into that, and to restore a deleted file, it creates the file
+ * again at its path. Refused with CODE_STALE_GENERATION unless
  * base_generation is the file's current Generation, and with
  * CODE_NOT_FOUND if no history keeps the Generation.
  *
@@ -1374,7 +1388,10 @@ export type Restore = Message<"flarefs.v1.Restore"> & {
 
   /**
    * The file whose history keeps the Generation: the file ListGenerations
-   * was asked about.
+   * was asked about, which can be a deleted file, by the ID ListDeleted
+   * gives. A restore of a deleted file into a file at the path it had
+   * gives that file the deleted file's history, as if it had taken the
+   * name within 15 seconds of the delete.
    *
    * @generated from field: uint64 history_id = 4;
    */
@@ -1399,6 +1416,123 @@ export type Restore = Message<"flarefs.v1.Restore"> & {
  */
 export const RestoreSchema: GenMessage<Restore> = /*@__PURE__*/
   messageDesc(file_flarefs_v1_flarefs, 33);
+
+/**
+ * Lists the deleted files whose history is still kept (ADR 0022): those
+ * no file with a name has the history of any more, for 30 days after the
+ * delete. Newest first, under a folder's path, in pages. A file deleted with
+ * its folder is listed under the path it had. Needs no Handle, as
+ * ListGenerations doesn't.
+ *
+ * @generated from message flarefs.v1.ListDeleted
+ */
+export type ListDeleted = Message<"flarefs.v1.ListDeleted"> & {
+  /**
+   * The folder from the Volume's root, one name per level, which needn't
+   * exist any more; empty for the whole Volume. A path naming a deleted
+   * file lists that file too. Compared as ADR 0011 says.
+   *
+   * @generated from field: repeated string path = 1;
+   */
+  path: string[];
+
+  /**
+   * At most this many files: 1 to 100, or 0 for 100.
+   *
+   * @generated from field: uint32 limit = 2;
+   */
+  limit: number;
+
+  /**
+   * To list the next page: the deleted_ns and id of the last file the
+   * previous page gave. Both 0 for the first page.
+   *
+   * @generated from field: int64 after_deleted_ns = 3;
+   */
+  afterDeletedNs: bigint;
+
+  /**
+   * @generated from field: uint64 after_id = 4;
+   */
+  afterId: bigint;
+};
+
+/**
+ * Describes the message flarefs.v1.ListDeleted.
+ * Use `create(ListDeletedSchema)` to create a new message.
+ */
+export const ListDeletedSchema: GenMessage<ListDeleted> = /*@__PURE__*/
+  messageDesc(file_flarefs_v1_flarefs, 34);
+
+/**
+ * @generated from message flarefs.v1.ListDeletedResult
+ */
+export type ListDeletedResult = Message<"flarefs.v1.ListDeletedResult"> & {
+  /**
+   * Newest first, by when each was deleted, then by ID.
+   *
+   * @generated from field: repeated flarefs.v1.DeletedFile files = 1;
+   */
+  files: DeletedFile[];
+
+  /**
+   * Whether there are more after the last file listed.
+   *
+   * @generated from field: bool more = 2;
+   */
+  more: boolean;
+};
+
+/**
+ * Describes the message flarefs.v1.ListDeletedResult.
+ * Use `create(ListDeletedResultSchema)` to create a new message.
+ */
+export const ListDeletedResultSchema: GenMessage<ListDeletedResult> = /*@__PURE__*/
+  messageDesc(file_flarefs_v1_flarefs, 35);
+
+/**
+ * A deleted file whose history is still kept.
+ *
+ * @generated from message flarefs.v1.DeletedFile
+ */
+export type DeletedFile = Message<"flarefs.v1.DeletedFile"> & {
+  /**
+   * The file's last ID, which ListGenerations and Restore take as its
+   * history's.
+   *
+   * @generated from field: uint64 id = 1;
+   */
+  id: bigint;
+
+  /**
+   * The path it had from the Volume's root, one name per level.
+   *
+   * @generated from field: repeated string path = 2;
+   */
+  path: string[];
+
+  /**
+   * When it was deleted, on the server's clock, in nanoseconds since the
+   * Unix epoch.
+   *
+   * @generated from field: int64 deleted_ns = 3;
+   */
+  deletedNs: bigint;
+
+  /**
+   * The newest Generation its history keeps.
+   *
+   * @generated from field: flarefs.v1.HistoricGeneration newest = 4;
+   */
+  newest?: HistoricGeneration | undefined;
+};
+
+/**
+ * Describes the message flarefs.v1.DeletedFile.
+ * Use `create(DeletedFileSchema)` to create a new message.
+ */
+export const DeletedFileSchema: GenMessage<DeletedFile> = /*@__PURE__*/
+  messageDesc(file_flarefs_v1_flarefs, 36);
 
 /**
  * What changed. A client with the change's entry updates its cached entry

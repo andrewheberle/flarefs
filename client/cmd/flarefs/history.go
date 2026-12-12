@@ -22,7 +22,8 @@ import (
 
 // historyCommand is `flarefs history <server-url> <volume-id> <path>`: it
 // lists the earlier Generations a file's history keeps (ADR 0022), and
-// restores one.
+// restores one. With --deleted <path-prefix> instead of a path, it lists
+// the deleted files whose history is kept, and restores one.
 type historyCommand struct {
 	*simplecommand.Command
 
@@ -35,6 +36,9 @@ type historyFlags struct {
 	tokenFile string
 	restore   string
 	beside    bool
+	deleted   string
+	// deletedSet is whether --deleted was given, as "" lists the whole Volume.
+	deletedSet bool
 }
 
 // historyConfig is a validated history request.
@@ -47,6 +51,19 @@ type historyConfig struct {
 	// restore is the Generation to restore, or nil to list them.
 	restore *generationRef
 	beside  bool
+	// deleted is set to list deleted files, or restore one, instead of a
+	// file's Generations.
+	deleted *deletedConfig
+}
+
+// deletedConfig is a validated request about deleted files.
+type deletedConfig struct {
+	// prefix is the folder from the Volume's root to list under, one name
+	// per level; empty for the whole Volume.
+	prefix []string
+	// restore is the last ID of the deleted file to restore, as the listing
+	// shows it, or 0 to list them.
+	restore uint64
 }
 
 // generationRef names an earlier Generation as the listing shows it: the
@@ -68,9 +85,14 @@ func newHistoryCommand(env environment) *historyCommand {
 				"such as those an Office save replaced.\n\n"+
 				"With --restore, makes that Generation the file's next one, so the content it replaces joins the history and the restore can be undone. "+
 				"With --beside as well, restores it into a new file beside the file instead, named \"<name> (restored <id>-<generation>)<extension>\".\n\n"+
-				"<path> is from the Volume's root, with / or \\ between names. "+
+				"With --deleted <path-prefix> in place of <path>, lists the deleted files at or under that folder whose history is still kept, "+
+				"for 30 days after the delete, newest first, each by its last ID; / lists the whole Volume. "+
+				"With --restore <id> as well, restores that deleted file's newest kept Generation to the path it had, recreating its folders, "+
+				"and refuses if the name is taken. The restored file gets the deleted file's history back, so its earlier Generations can then be listed and restored as above. "+
+				"With --beside as well, restores it into a new file beside that path instead, leaving the history with the deleted file.\n\n"+
+				"<path> and <path-prefix> are from the Volume's root, with / or \\ between names. "+
 				"The bearer token comes from --token-file, or else from the "+tokenEnv+" environment variable."),
-			simplecommand.WithArgs(cobra.ExactArgs(3)),
+			simplecommand.WithArgs(cobra.RangeArgs(2, 3)),
 		),
 		env: env,
 	}
@@ -81,17 +103,19 @@ func (c *historyCommand) Init(cd *simplecobra.Commandeer) error {
 	if err := c.Command.Init(cd); err != nil {
 		return fmt.Errorf("initialising the history command: %w", err)
 	}
-	cd.CobraCommand.Use = "history <server-url> <volume-id> <path> [flags]"
+	cd.CobraCommand.Use = "history <server-url> <volume-id> (<path> | --deleted <path-prefix>) [flags]"
 	flags := cd.CobraCommand.Flags()
 	flags.StringVar(&c.flags.tokenFile, "token-file", "", "read the bearer token from this file instead of "+tokenEnv)
-	flags.StringVar(&c.flags.restore, "restore", "", "restore this Generation, as <id>:<generation> from the listing, or <generation> for one of the file's own")
+	flags.StringVar(&c.flags.restore, "restore", "", "restore this Generation, as <id>:<generation> from the listing, or <generation> for one of the file's own; with --deleted, the deleted file with this <id>")
 	flags.BoolVar(&c.flags.beside, "beside", false, "with --restore, restore into a new file beside the file, leaving it as it is")
+	flags.StringVar(&c.flags.deleted, "deleted", "", "list the deleted files at or under this folder, or / for the whole Volume, instead of a file's Generations")
 	return nil
 }
 
 // Run validates the request, opens a Session, and lists the file's
 // Generations or restores one.
-func (c *historyCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args []string) error {
+func (c *historyCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args []string) error {
+	c.flags.deletedSet = cd.CobraCommand.Flags().Changed("deleted")
 	cfg, err := newHistoryConfig(args, c.flags, c.env)
 	if err != nil {
 		return err
@@ -113,7 +137,10 @@ func (c *historyCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, arg
 // newHistoryConfig validates the history command's arguments and flags,
 // and reads the token.
 func newHistoryConfig(args []string, flags historyFlags, env environment) (historyConfig, error) {
-	if len(args) != 3 {
+	if flags.deletedSet && len(args) != 2 {
+		return historyConfig{}, fmt.Errorf("want <server-url> <volume-id> with --deleted, got %d arguments", len(args))
+	}
+	if !flags.deletedSet && len(args) != 3 {
 		return historyConfig{}, fmt.Errorf("want <server-url> <volume-id> <path>, got %d arguments", len(args))
 	}
 	server, err := parseServerURL(args[0])
@@ -123,7 +150,10 @@ func newHistoryConfig(args []string, flags historyFlags, env environment) (histo
 	if !volumeID.MatchString(args[1]) {
 		return historyConfig{}, fmt.Errorf("volume ID %q must be 1-63 lower-case letters, digits or dashes, starting with a letter or digit", args[1])
 	}
-	p := strings.FieldsFunc(args[2], func(r rune) bool { return r == '/' || r == '\\' })
+	if flags.deletedSet {
+		return newDeletedConfig(server, args[1], flags, env)
+	}
+	p := splitPath(args[2])
 	if len(p) == 0 {
 		return historyConfig{}, errors.New("the path names no file")
 	}
@@ -142,6 +172,32 @@ func newHistoryConfig(args []string, flags historyFlags, env environment) (histo
 		return historyConfig{}, err
 	}
 	return historyConfig{server: server, volume: args[1], token: token, path: p, restore: ref, beside: flags.beside}, nil
+}
+
+// newDeletedConfig validates a request about deleted files, and reads
+// the token.
+func newDeletedConfig(server *url.URL, volume string, flags historyFlags, env environment) (historyConfig, error) {
+	d := &deletedConfig{prefix: splitPath(flags.deleted)}
+	if flags.restore != "" {
+		id, err := strconv.ParseUint(flags.restore, 10, 64)
+		if err != nil || id == 0 {
+			return historyConfig{}, fmt.Errorf("--restore %q must be a deleted file's <id>, as the listing shows", flags.restore)
+		}
+		d.restore = id
+	} else if flags.beside {
+		return historyConfig{}, errors.New("--beside needs --restore")
+	}
+	token, err := readToken(flags.tokenFile, env)
+	if err != nil {
+		return historyConfig{}, err
+	}
+	return historyConfig{server: server, volume: volume, token: token, beside: flags.beside, deleted: d}, nil
+}
+
+// splitPath splits a path from the Volume's root into its names, with / or
+// \ between them.
+func splitPath(p string) []string {
+	return strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' })
 }
 
 // parseGenerationRef parses <id>:<generation>, or a bare <generation>,
@@ -170,6 +226,9 @@ type caller interface {
 // runHistory lists the file's Generations to out, or restores the one cfg
 // names.
 func runHistory(ctx context.Context, c caller, cfg historyConfig, out io.Writer) error {
+	if cfg.deleted != nil {
+		return runDeleted(ctx, c, cfg, out)
+	}
 	reply, err := c.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Lookup{Lookup: &flarefsv1.Lookup{Path: cfg.path}}})
 	if err != nil {
 		return fmt.Errorf("looking up %s: %w", strings.Join(cfg.path, "/"), err)
@@ -274,6 +333,118 @@ func restoreInto(ctx context.Context, c caller, target []string, disposition fla
 			}
 		}
 		return err
+	}
+	return nil
+}
+
+// runDeleted lists the deleted files under cfg's prefix to out, or
+// restores the one cfg names.
+func runDeleted(ctx context.Context, c caller, cfg historyConfig, out io.Writer) error {
+	d := cfg.deleted
+	if d.restore == 0 {
+		return listDeleted(ctx, c, d.prefix, out)
+	}
+	var found *flarefsv1.DeletedFile
+	err := eachDeleted(ctx, c, d.prefix, func(f *flarefsv1.DeletedFile) bool {
+		if f.GetId() == d.restore {
+			found = f
+		}
+		return found == nil
+	})
+	if err != nil {
+		return err
+	}
+	if found == nil {
+		return fmt.Errorf("no deleted file with ID %d is listed under /%s", d.restore, strings.Join(d.prefix, "/"))
+	}
+	newest := found.GetNewest()
+	ref := generationRef{id: newest.GetId(), generation: newest.GetGeneration()}
+	target := found.GetPath()
+	if len(target) == 0 {
+		return fmt.Errorf("deleted file %d has no path", found.GetId())
+	}
+	if cfg.beside {
+		target = append(target[:len(target)-1:len(target)-1], besideName(target[len(target)-1], ref))
+	}
+	if err := makeFolders(ctx, c, target[:len(target)-1]); err != nil {
+		return err
+	}
+	if err := restoreInto(ctx, c, target, flarefsv1.Disposition_DISPOSITION_CREATE, found.GetId(), ref); err != nil {
+		var refusal *session.RefusalError
+		if !cfg.beside && errors.As(err, &refusal) && refusal.Code == flarefsv1.Code_CODE_EXISTS {
+			return fmt.Errorf("%s exists, so restore the deleted file beside it with --beside: %w", strings.Join(target, "/"), err)
+		}
+		return err
+	}
+	if _, err := fmt.Fprintf(out, "Restored deleted file %d, as %s, to %s\n", found.GetId(), ref, strings.Join(target, "/")); err != nil {
+		return fmt.Errorf("printing the result: %w", err)
+	}
+	return nil
+}
+
+// listDeleted prints the deleted files under prefix, newest first.
+func listDeleted(ctx context.Context, c caller, prefix []string, out io.Writer) error {
+	// The tabwriter buffers, and any error writing to out comes back from Flush.
+	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	_, _ = fmt.Fprintln(w, "ID\tDELETED\tSIZE\tWRITTEN\tPATH")
+	err := eachDeleted(ctx, c, prefix, func(f *flarefsv1.DeletedFile) bool {
+		n := f.GetNewest()
+		_, _ = fmt.Fprintf(w, "%d\t%s\t%d\t%s\t%s\n", f.GetId(), localTime(f.GetDeletedNs()), n.GetSize(), localTime(n.GetWrittenNs()), strings.Join(f.GetPath(), "/"))
+		return true
+	})
+	if err != nil {
+		return err
+	}
+	if err := w.Flush(); err != nil {
+		return fmt.Errorf("printing the deleted files: %w", err)
+	}
+	return nil
+}
+
+// eachDeleted calls fn with each deleted file under prefix, newest first,
+// a page at a time, until fn returns false or there are no more.
+func eachDeleted(ctx context.Context, c caller, prefix []string, fn func(*flarefsv1.DeletedFile) bool) error {
+	page := &flarefsv1.ListDeleted{Path: prefix}
+	for {
+		reply, err := c.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_ListDeleted{ListDeleted: page}})
+		if err != nil {
+			return fmt.Errorf("listing the deleted files: %w", err)
+		}
+		result := reply.GetListDeleted()
+		files := result.GetFiles()
+		for _, f := range files {
+			if !fn(f) {
+				return nil
+			}
+		}
+		if !result.GetMore() || len(files) == 0 {
+			return nil
+		}
+		last := files[len(files)-1]
+		page = &flarefsv1.ListDeleted{Path: prefix, AfterDeletedNs: last.GetDeletedNs(), AfterId: last.GetId()}
+	}
+}
+
+// makeFolders creates each folder on path from the Volume's root that's
+// missing, as a deleted file's folders may have gone with it.
+func makeFolders(ctx context.Context, c caller, path []string) error {
+	for i := 1; i <= len(path); i++ {
+		reply, err := c.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Open{Open: &flarefsv1.Open{
+			Path:        path[:i],
+			Disposition: flarefsv1.Disposition_DISPOSITION_OPEN_IF,
+			Want:        flarefsv1.Want_WANT_FOLDER,
+			Access:      &flarefsv1.Access{},
+			Share:       &flarefsv1.Access{Read: true, Write: true, Delete: true},
+		}}})
+		if err != nil {
+			return fmt.Errorf("making the folder %s: %w", strings.Join(path[:i], "/"), err)
+		}
+		// An open asking for no access registers no Handle, but one that did would need releasing.
+		if h := reply.GetOpen().GetHandle(); h != 0 {
+			if _, err := c.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Release{Release: &flarefsv1.Release{Handle: h}}}); err != nil {
+				return fmt.Errorf("closing the folder %s: %w", strings.Join(path[:i], "/"), err)
+			}
+		}
 	}
 	return nil
 }

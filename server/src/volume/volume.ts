@@ -1,5 +1,16 @@
 import { ChangeKind, Code, Disposition, Kind, Want } from "../gen/flarefs/v1/flarefs_pb";
-import { arrive, capture, leave, tunneled } from "./history";
+import {
+  arrive,
+  capture,
+  depart,
+  departing,
+  leave,
+  lineageOf,
+  returned,
+  settle,
+  tunneled,
+  type Departure,
+} from "./history";
 import { MAX_PATH_LENGTH, nameKey, nameProblem } from "./names";
 import {
   addHandle,
@@ -342,10 +353,11 @@ export function rename(sql: SqlStorage, request: RenameRequest, now: bigint): En
   if (source.kind === Kind.FOLDER && otherHasHandleInside(sql, session, source.id)) {
     throw new Refusal(Code.ACCESS_DENIED, `another Session has something inside "${source.name}" open`);
   }
-  if (target !== null) {
-    removeName(sql, target, now);
-  }
-  return move(sql, source, folder, name, now);
+  const gone = target === null ? null : removeName(sql, target, now);
+  const moved = move(sql, source, folder, name, now);
+  // After the move, as the file moved onto the name can inherit its history.
+  depart(sql, gone, now);
+  return moved;
 }
 
 /** What {@link posixRename} is asked to do. */
@@ -386,9 +398,11 @@ export function posixRename(sql: SqlStorage, request: PosixRenameRequest, now: b
     if (otherDeniesDelete(sql, session, target.id)) {
       throw new Refusal(Code.SHARING_VIOLATION, `another Session's open of "${target.name}" denies delete`);
     }
-    removeName(sql, target, now);
   }
-  return move(sql, source, request.toFolder, request.toName, now);
+  const gone = target === null ? null : removeName(sql, target, now);
+  const moved = move(sql, source, request.toFolder, request.toName, now);
+  depart(sql, gone, now);
+  return moved;
 }
 
 /** What {@link unlink} is asked to do. */
@@ -424,7 +438,7 @@ export function unlink(sql: SqlStorage, request: UnlinkRequest, now: bigint): vo
   if (otherDeniesDelete(sql, request.session, entry.id)) {
     throw new Refusal(Code.SHARING_VIOLATION, `another Session's open of "${entry.name}" denies delete`);
   }
-  removeName(sql, entry, now);
+  depart(sql, removeName(sql, entry, now), now);
 }
 
 /**
@@ -622,11 +636,17 @@ function move(sql: SqlStorage, source: Entry, folder: number, name: string, now:
  * to it, and goes with the last one; see {@link collect}. A file's current
  * Generation joins its history, and a file taking the name moments later
  * inherits that history (history.ts).
+ *
+ * @returns Where a file was, for the caller to record its delete with
+ * {@link depart} once nothing else in the call can give its history a
+ * name, or `null` for a folder.
  */
-function removeName(sql: SqlStorage, entry: Entry, now: bigint): void {
+function removeName(sql: SqlStorage, entry: Entry, now: bigint): Departure | null {
+  let departure: Departure | null = null;
   if (entry.kind === Kind.FILE) {
     capture(sql, entry.id, now);
     leave(sql, entry.id, entry.parent, entry.name, now);
+    departure = departing(sql, entry.id);
   }
   sql.exec("DELETE FROM dirents WHERE ino = ?", entry.id);
   touchFolder(sql, entry.parent, now);
@@ -634,6 +654,7 @@ function removeName(sql: SqlStorage, entry: Entry, now: bigint): void {
   if (!hasHandles(sql, entry.id)) {
     removeInode(sql, entry.id);
   }
+  return departure;
 }
 
 /**
@@ -645,13 +666,21 @@ function collect(sql: SqlStorage, ino: number, now: bigint): void {
     return;
   }
   const entry = findById(sql, ino);
-  if (entry?.deletePending === true) {
-    removeName(sql, entry, now);
-  } else if (entry !== null && entry.id !== ROOT && entry.parent === 0) {
+  if (entry === null) {
+    return;
+  }
+  // A file that lost its name, even one Delete pending too, had its delete
+  // recorded as it lost it.
+  if (entry.id !== ROOT && entry.parent === 0) {
     // A Commit since the file lost its name may have left a Generation its
-    // history doesn't have yet.
+    // history doesn't have yet. If it never had any, its delete goes
+    // unrecorded after all.
+    const lineage = lineageOf(sql, entry.id);
     capture(sql, entry.id, now);
     removeInode(sql, entry.id);
+    settle(sql, lineage);
+  } else if (entry.deletePending) {
+    depart(sql, removeName(sql, entry, now), now);
   }
 }
 
@@ -695,6 +724,9 @@ function create(
   const attrs = (attributes & SETTABLE_ATTRIBUTES) | (kind === Kind.FILE ? ARCHIVE : 0);
   // A file taking a name another left moments ago inherits its history (history.ts).
   const lineage = kind === Kind.FILE ? tunneled(sql, parent, name, now) : null;
+  if (lineage !== null) {
+    returned(sql, lineage);
+  }
   const row = sql
     .exec<{ ino: number }>(
       `INSERT INTO inodes (type, win_attrs, btime_ns, mtime_ns, ctime_ns, lineage)

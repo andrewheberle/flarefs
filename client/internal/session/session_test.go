@@ -672,6 +672,7 @@ func TestCallsWhoseConnectionDrops(t *testing.T) {
 		{"commit", commitCall, false},
 		{"list_generations", &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_ListGenerations{ListGenerations: &flarefsv1.ListGenerations{}}}, true},
 		{"restore", &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Restore{Restore: &flarefsv1.Restore{}}}, false},
+		{"list_deleted", &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_ListDeleted{ListDeleted: &flarefsv1.ListDeleted{}}}, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
