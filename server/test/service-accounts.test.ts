@@ -1,0 +1,333 @@
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import { env } from "cloudflare:workers";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { KeyRevocationReport } from "../src/admin";
+import { ClientMessageSchema, Code, ServerMessageSchema, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
+import { EXPIRED_CLOSE } from "../src/volume/object";
+import type { AccountView, IssuedKey } from "../src/service";
+import { TEST_ADMIN_TOKEN, TEST_TOKEN } from "./token";
+import { send } from "./web";
+
+const ORIGIN = "https://flarefs.test";
+
+// KV outlives each test, so each issues accounts of its own, which these Volumes name.
+const ACCOUNTS = ["ci", "client-one", "device", "expiring", "revoke-one", "revoke-all", "renewed", "mcp-only", "backup-only", "ci-cache"];
+
+/**
+ * The tests' Volumes: one that names the accounts, one for everyone who
+ * signs in, and one that names only another account.
+ */
+const VOLUMES = [
+  { id: "robots", label: "Robots", users: ACCOUNTS.map((a) => `svc:${a}`) },
+  { id: "open", label: "Open", users: ["*"] },
+  { id: "others", label: "Others", users: ["svc:someone-else"] },
+];
+
+/** The tests' Worker, without signing in, to show service accounts don't need it. */
+function serviceEnv(): Env {
+  // The generated Env types FLAREFS_VOLUMES as wrangler.jsonc's value; the Worker validates it.
+  return { ...env, FLAREFS_VOLUMES: VOLUMES } as unknown as Env;
+}
+
+/** What issuing an account or a key answers. */
+interface Issued {
+  readonly account: AccountView;
+  readonly key: IssuedKey;
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+/** Calls a service account route with `token`, the admin token by default. */
+function admin(path: string, method = "GET", body?: unknown, token = TEST_ADMIN_TOKEN): Promise<Response> {
+  return send(
+    new Request(`${ORIGIN}/v1/admin/service-accounts${path}`, {
+      method,
+      headers: { Authorization: `Bearer ${token}` },
+      body: body === undefined ? null : JSON.stringify(body),
+    }),
+    serviceEnv(),
+  );
+}
+
+/** Issues an account, expecting it to succeed. */
+async function issue(name: string, scopes: string[] = ["client"], days?: number): Promise<Issued> {
+  const response = await admin("", "POST", { name, scopes, days });
+  expect(response.status).toBe(201);
+  return response.json<Issued>();
+}
+
+/** The accounts the admin routes list. */
+async function list(): Promise<AccountView[]> {
+  const response = await admin("");
+  expect(response.status).toBe(200);
+  return (await response.json<{ accounts: AccountView[] }>()).accounts;
+}
+
+/** Opens a Session's WebSocket with `key` on `volume`. */
+function openSession(key: string, volume = "robots"): Promise<Response> {
+  return send(
+    new Request(`${ORIGIN}/v1/volumes/${volume}/session`, { headers: { Upgrade: "websocket", Authorization: `Bearer ${key}` } }),
+    serviceEnv(),
+  );
+}
+
+/** The WebSocket a Session's upgrade answered with, accepted. */
+function socket(response: Response): WebSocket {
+  if (response.webSocket === null) {
+    throw new Error(`no WebSocket: HTTP ${String(response.status)}`);
+  }
+  response.webSocket.accept();
+  return response.webSocket;
+}
+
+/** The code `ws` closes with. */
+function closeCode(ws: WebSocket): Promise<number> {
+  return new Promise<number>((resolve) => {
+    ws.addEventListener("close", (event) => {
+      resolve(event.code);
+    });
+  });
+}
+
+/** Sends a Hello naming `device` over `ws`, an accepted WebSocket, and returns its Reply. */
+function helloOver(ws: WebSocket, device: string, id = 1n): Promise<Reply> {
+  const reply = new Promise<Reply>((resolve) => {
+    ws.addEventListener("message", (event) => {
+      const data: unknown = event.data;
+      if (data instanceof Blob) {
+        void data.arrayBuffer().then((bytes) => {
+          const message = fromBinary(ServerMessageSchema, new Uint8Array(bytes));
+          if (message.kind.case === "reply" && message.kind.value.id === id) {
+            resolve(message.kind.value);
+          }
+        });
+      }
+    });
+  });
+  ws.send(
+    toBinary(ClientMessageSchema, create(ClientMessageSchema, { id, call: { case: "hello", value: { protocolVersion: 1, machine: "ci-runner", deviceId: device } } })),
+  );
+  return reply;
+}
+
+/** Opens a Session with `issued`'s key on its Device, expecting the Hello to succeed. */
+async function mount(issued: Issued, volume = "robots"): Promise<WebSocket> {
+  const ws = socket(await openSession(issued.key.key, volume));
+  expect((await helloOver(ws, issued.account.device)).result.case).toBe("hello");
+  return ws;
+}
+
+/** A chunk request with `key`, on the Volume that names the accounts. */
+function chunk(key: string): Promise<Response> {
+  return send(
+    new Request(`${ORIGIN}/v1/volumes/robots/chunks/${"0".repeat(64)}`, { headers: { Authorization: `Bearer ${key}` } }),
+    serviceEnv(),
+  );
+}
+
+describe("the service account routes", () => {
+  it.each<{ name: string; headers: Record<string, string> }>([
+    { name: "no token", headers: {} },
+    { name: "clients' token", headers: { Authorization: `Bearer ${TEST_TOKEN}` } },
+  ])("refuse $name", async ({ headers }) => {
+    for (const [path, method] of [["", "GET"], ["", "POST"], ["/ci/keys", "POST"], ["/ci", "DELETE"], ["/ci/keys/abc", "DELETE"]] as const) {
+      const response = await send(new Request(`${ORIGIN}/v1/admin/service-accounts${path}`, { method, headers }), serviceEnv());
+      expect(response.status).toBe(401);
+    }
+  });
+
+  it("refuse a service account's own key", async () => {
+    const { key } = await issue("own-key");
+    expect((await admin("", "GET", undefined, key.key)).status).toBe(401);
+  });
+
+  it("issue an account with a key, shown once, that expires in a year by default, and a Device of its own", async () => {
+    const before = Date.now();
+    const { account, key } = await issue("ci");
+    expect(account).toMatchObject({ name: "ci", principal: "svc:ci", scopes: ["client"], keys: [{ id: key.id, expires: key.expires }] });
+    expect(account.device).toMatch(/^[0-9a-f]{32}$/);
+    expect(key.key).toMatch(/^flarefs_sa_[A-Za-z0-9_-]{43}$/);
+    const expires = Date.parse(key.expires);
+    expect(expires).toBeGreaterThanOrEqual(before + 365 * 24 * 60 * 60 * 1000);
+    expect(expires).toBeLessThanOrEqual(Date.now() + 365 * 24 * 60 * 60 * 1000);
+
+    const listed = (await list()).find((a) => a.name === "ci");
+    expect(listed).toEqual(account);
+    // Neither the key nor its hash is ever listed.
+    expect(JSON.stringify(await list())).not.toContain(key.key);
+    expect(JSON.stringify(listed)).not.toContain("hash");
+  });
+
+  it("renew an account with a second key on the same Device, refuse a third, and list both", async () => {
+    const first = await issue("renewed", ["client"], 30);
+    const renew = await admin("/renewed/keys", "POST", { days: 90 });
+    expect(renew.status).toBe(201);
+    const second = await renew.json<Issued>();
+    expect(second.account.device).toBe(first.account.device);
+    expect(second.key.key).not.toBe(first.key.key);
+    expect(Date.parse(second.key.expires) - Date.parse(second.key.created)).toBe(90 * 24 * 60 * 60 * 1000);
+
+    const third = await admin("/renewed/keys", "POST");
+    expect(third.status).toBe(409);
+    const listed = (await list()).find((a) => a.name === "renewed");
+    expect(listed?.keys.map((k) => k.id)).toEqual([first.key.id, second.key.id]);
+
+    // Both keys work until one is revoked; then there's room for another.
+    for (const issued of [first, second]) {
+      (await mount(issued)).close();
+    }
+    expect((await admin(`/renewed/keys/${first.key.id}`, "DELETE")).status).toBe(200);
+    expect((await admin("/renewed/keys", "POST")).status).toBe(201);
+  });
+
+  it.each([
+    { name: "a name in upper case", body: { name: "CI", scopes: ["client"] } },
+    { name: "a name with a dot", body: { name: "ci.example", scopes: ["client"] } },
+    { name: "no scopes", body: { name: "bad-scopes", scopes: [] } },
+    { name: "an unknown scope", body: { name: "bad-scopes", scopes: ["admin"] } },
+    { name: "a scope twice", body: { name: "bad-scopes", scopes: ["client", "client"] } },
+    { name: "backup with another scope", body: { name: "bad-scopes", scopes: ["backup", "client"] } },
+    { name: "an expiry over a year away", body: { name: "bad-days", scopes: ["client"], days: 366 } },
+    { name: "an expiry in the past", body: { name: "bad-days", scopes: ["client"], days: 0 } },
+    { name: "an expiry that isn't whole days", body: { name: "bad-days", scopes: ["client"], days: 1.5 } },
+    { name: "a body that isn't JSON", body: "{" },
+  ])("refuse to issue $name", async ({ body }) => {
+    const response = await send(
+      new Request(`${ORIGIN}/v1/admin/service-accounts`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${TEST_ADMIN_TOKEN}` },
+        body: typeof body === "string" ? body : JSON.stringify(body),
+      }),
+      serviceEnv(),
+    );
+    expect(response.status).toBe(400);
+  });
+
+  it("accept the backup scope alone, and mcp with client", async () => {
+    expect((await issue("backup-alone", ["backup"])).account.scopes).toEqual(["backup"]);
+    expect((await issue("mcp-and-client", ["mcp", "client"])).account.scopes).toEqual(["client", "mcp"]);
+  });
+
+  it("refuse to issue an account that exists, and to renew or revoke one that doesn't", async () => {
+    await issue("exists");
+    expect((await admin("", "POST", { name: "exists", scopes: ["client"] })).status).toBe(409);
+    expect((await admin("/missing/keys", "POST")).status).toBe(404);
+    expect((await admin("/missing", "DELETE")).status).toBe(404);
+    expect((await admin("/exists/keys/0123456789abcdef", "DELETE")).status).toBe(404);
+  });
+
+  it("log each change without the key", async () => {
+    const lines: unknown[] = [];
+    vi.spyOn(console, "log").mockImplementation((line: unknown) => {
+      lines.push(line);
+    });
+    const { key } = await issue("logged");
+    await admin("/logged/keys", "POST");
+    await admin("/logged", "DELETE");
+    expect(lines.map((l) => (l as { message: string }).message)).toEqual([
+      "issued a service account",
+      "issued a service account key",
+      "revoked a service account",
+    ]);
+    expect(JSON.stringify(lines)).not.toContain(key.key);
+  });
+});
+
+describe("a service account's key", () => {
+  it("opens a Session on a Volume that names its account, but not on one for everyone, nor one naming another", async () => {
+    const issued = await issue("client-one");
+    (await mount(issued)).close();
+    expect((await openSession(issued.key.key, "open")).status).toBe(404);
+    expect((await openSession(issued.key.key, "others")).status).toBe(404);
+    expect((await chunk(issued.key.key)).status).not.toBe(401);
+  });
+
+  it("refuses a Hello from another Device than its account's, or none", async () => {
+    const issued = await issue("device");
+    for (const device of ["b".repeat(32), ""]) {
+      const reply = await helloOver(socket(await openSession(issued.key.key)), device);
+      expect(reply.result).toMatchObject({ case: "error", value: { code: Code.ACCESS_DENIED } });
+    }
+  });
+
+  it.each([
+    { account: "mcp-only", scopes: ["mcp"] },
+    { account: "backup-only", scopes: ["backup"] },
+  ])("is refused on /v1 without the client scope: $scopes", async ({ account, scopes }) => {
+    const { key } = await issue(account, scopes);
+    expect((await openSession(key.key)).status).toBe(401);
+    expect((await chunk(key.key)).status).toBe(401);
+  });
+
+  it("is refused once it expires, and ends its Sessions then", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    const issued = await issue("expiring", ["client"], 1);
+    const ws = await mount(issued);
+    const closed = closeCode(ws);
+    vi.setSystemTime(Date.now() + 24 * 60 * 60 * 1000 + 1);
+    // The next call after expiry closes the Session.
+    void helloOver(ws, issued.account.device, 2n);
+    expect(await closed).toBe(EXPIRED_CLOSE);
+    expect((await openSession(issued.key.key)).status).toBe(401);
+    expect((await chunk(issued.key.key)).status).toBe(401);
+  });
+
+  it("is refused for a key that was never issued", async () => {
+    expect((await openSession(`flarefs_sa_${"A".repeat(43)}`)).status).toBe(401);
+  });
+
+  it("reads KV once a minute for chunk requests, not on every request", async () => {
+    const { key } = await issue("ci-cache");
+    const environment = serviceEnv();
+    const reads = vi.spyOn(environment.OAUTH_KV, "get");
+    const request = (): Promise<Response> =>
+      send(new Request(`${ORIGIN}/v1/volumes/robots/chunks/${"0".repeat(64)}`, { headers: { Authorization: `Bearer ${key.key}` } }), environment);
+    await request();
+    const first = reads.mock.calls.length;
+    expect(first).toBeGreaterThan(0);
+    await request();
+    await request();
+    expect(reads.mock.calls.length).toBe(first);
+  });
+});
+
+describe("revoking a service account", () => {
+  it("revokes one key, closing its Sessions and refusing it, and leaves the other key's", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    const first = await issue("revoke-one");
+    const second = await (await admin("/revoke-one/keys", "POST")).json<Issued>();
+    const revoked = await mount(first);
+    const kept = await mount(second);
+    const revokedClosed = closeCode(revoked);
+
+    const response = await admin(`/revoke-one/keys/${first.key.id}`, "DELETE");
+    expect(await response.json<KeyRevocationReport>()).toEqual({ account: "revoke-one", keys: [first.key.id], sessionsClosed: 1 });
+    expect(await revokedClosed).toBe(1008);
+    // A Session checks KV afresh at once; chunks may use the key for up to a minute.
+    expect((await openSession(first.key.key)).status).toBe(401);
+    vi.setSystemTime(Date.now() + 61_000);
+    expect((await chunk(first.key.key)).status).toBe(401);
+
+    expect((await helloOver(kept, second.account.device, 2n)).result).toMatchObject({ case: "error", value: { code: Code.SESSION_EXISTS } });
+    expect((await list()).find((a) => a.name === "revoke-one")?.keys.map((k) => k.id)).toEqual([second.key.id]);
+    kept.close();
+  });
+
+  it("revokes a whole account, closing every Session its keys opened, and refusing them", async () => {
+    const first = await issue("revoke-all");
+    const second = await (await admin("/revoke-all/keys", "POST")).json<Issued>();
+    const sockets = [await mount(first), await mount(second)];
+    const closed = sockets.map(closeCode);
+
+    const response = await admin("/revoke-all", "DELETE");
+    expect(await response.json<KeyRevocationReport>()).toEqual({ account: "revoke-all", keys: [first.key.id, second.key.id], sessionsClosed: 2 });
+    expect(await Promise.all(closed)).toEqual([1008, 1008]);
+    for (const issued of [first, second]) {
+      expect((await openSession(issued.key.key)).status).toBe(401);
+    }
+    expect((await list()).some((a) => a.name === "revoke-all")).toBe(false);
+  });
+});

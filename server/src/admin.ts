@@ -1,5 +1,6 @@
 import { authenticate } from "./auth";
 import type { GrantStore, GrantView } from "./oauth";
+import { ACCOUNT_NAME, MAX_KEY_DAYS, MAX_LIVE_KEYS, parseScopes, type Refused, type Revocation, type ServiceAccountStore } from "./service";
 import type { KeyStatus } from "./volume/keys";
 
 /** The operator's routes: `/v1/admin/...`, on the native hostname (ADR 0027). */
@@ -10,6 +11,12 @@ const MASTER_KEYS_PATH = `${ADMIN_PREFIX}master-keys`;
 
 /** Listing and revoking Grants (ADR 0034). */
 const GRANTS_PATH = `${ADMIN_PREFIX}grants`;
+
+/** Issuing, listing, renewing and revoking service accounts (ADR 0036). */
+const SERVICE_ACCOUNTS_PATH = `${ADMIN_PREFIX}service-accounts`;
+
+/** One service account, `/<name>`, or its keys, `/<name>/keys`, or one key, `/<name>/keys/<key ID>`. */
+const SERVICE_ACCOUNT_PATH = /^\/v1\/admin\/service-accounts\/([^/]+)(?:\/(keys)(?:\/([^/]+))?)?$/;
 
 /** A Device ID: 32 lowercase hex characters (ADR 0024). */
 const DEVICE_ID = /^[0-9a-f]{32}$/;
@@ -37,6 +44,14 @@ export interface MasterKeyReport {
   readonly remaining: number;
 }
 
+/** What revoking service account keys did. */
+export interface KeyRevocationReport {
+  readonly account: string;
+  readonly keys: readonly string[];
+  /** The Sessions the keys opened, closed across every Volume. */
+  readonly sessionsClosed: number;
+}
+
 /** What revoking Grants did. */
 export interface RevocationReport {
   readonly revoked: number;
@@ -60,12 +75,18 @@ export interface RevocationReport {
  * has every Volume refuse new Sessions with the Grants and close those they
  * opened, then revokes the Grants, and logs one line.
  * Without the OAuth server, the route doesn't exist.
+ *
+ * `/v1/admin/service-accounts` issues and lists service accounts (ADR
+ * 0036), `/v1/admin/service-accounts/<name>/keys` issues another key on
+ * one, and `DELETE` on an account or one of its keys revokes it. See
+ * {@link serveServiceAccounts}.
  */
 export async function serveAdmin(
   request: Request,
   adminToken: string | null,
   volumes: readonly AdminVolume[],
   grants: GrantStore | null = null,
+  accounts: ServiceAccountStore | null = null,
 ): Promise<Response> {
   if (adminToken === null) {
     return new Response("Not found", { status: 404 });
@@ -76,6 +97,9 @@ export async function serveAdmin(
   const { pathname } = new URL(request.url);
   if (pathname === GRANTS_PATH && grants !== null) {
     return serveGrants(request, volumes, grants);
+  }
+  if ((pathname === SERVICE_ACCOUNTS_PATH || pathname.startsWith(`${SERVICE_ACCOUNTS_PATH}/`)) && accounts !== null) {
+    return serveServiceAccounts(request, pathname, volumes, accounts);
   }
   if (pathname !== MASTER_KEYS_PATH) {
     return new Response("Not found", { status: 404 });
@@ -115,6 +139,143 @@ async function serveGrants(request: Request, volumes: readonly AdminVolume[], gr
   const report = await revoke(chosen, volumes, grants);
   console.log({ message: "revoked Grants", principal, device, grant, ...report });
   return Response.json(report, { headers: { "Cache-Control": "no-store" } });
+}
+
+/**
+ * Serves the service account routes (ADR 0036):
+ *
+ * - `GET /v1/admin/service-accounts` lists every account, with its keys' IDs and expiries.
+ * - `POST /v1/admin/service-accounts`, with `{"name", "scopes", "days"}`, issues an
+ *   account and its first key, which the answer holds, the only time it's shown.
+ * - `POST /v1/admin/service-accounts/<name>/keys`, with an optional `{"days"}`,
+ *   issues another key on the account, as long as it holds fewer than two live ones.
+ * - `DELETE /v1/admin/service-accounts/<name>/keys/<key ID>` revokes one key, and
+ *   `DELETE /v1/admin/service-accounts/<name>` the whole account.
+ *
+ * Each change logs one line, without the key.
+ */
+async function serveServiceAccounts(
+  request: Request,
+  pathname: string,
+  volumes: readonly AdminVolume[],
+  accounts: ServiceAccountStore,
+): Promise<Response> {
+  const noStore = { "Cache-Control": "no-store" };
+  if (pathname === SERVICE_ACCOUNTS_PATH) {
+    if (request.method === "GET") {
+      return Response.json({ accounts: await accounts.list() }, { headers: noStore });
+    }
+    if (request.method !== "POST") {
+      return new Response("Method not allowed", { status: 405, headers: { Allow: "GET, POST" } });
+    }
+    const body = await readBody(request);
+    const name: unknown = body === null ? undefined : Reflect.get(body, "name");
+    const scopes = parseScopes(body === null ? undefined : Reflect.get(body, "scopes"));
+    const days = parseDays(body);
+    if (body === null || typeof name !== "string" || !ACCOUNT_NAME.test(name)) {
+      return new Response("name must be 1-32 lower-case letters, digits or dashes, starting and ending with a letter or digit", { status: 400 });
+    }
+    if (typeof scopes === "string") {
+      return new Response(scopes, { status: 400 });
+    }
+    if (days === null) {
+      return new Response(`days must be a whole number from 1 to ${String(MAX_KEY_DAYS)}`, { status: 400 });
+    }
+    const issued = await accounts.issue(name, scopes, days);
+    if ("kind" in issued) {
+      return refused(issued, name);
+    }
+    console.log({ message: "issued a service account", account: name, scopes, device: issued.account.device, key: issued.key.id, expires: issued.key.expires });
+    return Response.json(issued, { status: 201, headers: noStore });
+  }
+  const match = SERVICE_ACCOUNT_PATH.exec(pathname);
+  const name = match?.[1];
+  if (match === null || name === undefined || !ACCOUNT_NAME.test(name)) {
+    return new Response("Not found", { status: 404 });
+  }
+  const keys = match[2] !== undefined;
+  const key = match[3] ?? null;
+  if (keys && key === null) {
+    if (request.method !== "POST") {
+      return new Response("Method not allowed", { status: 405, headers: { Allow: "POST" } });
+    }
+    const body = await readBody(request, true);
+    const days = parseDays(body);
+    if (body === null || days === null) {
+      return new Response(`days must be a whole number from 1 to ${String(MAX_KEY_DAYS)}`, { status: 400 });
+    }
+    const renewed = await accounts.renew(name, days);
+    if ("kind" in renewed) {
+      return refused(renewed, name);
+    }
+    console.log({ message: "issued a service account key", account: name, key: renewed.key.id, expires: renewed.key.expires });
+    return Response.json(renewed, { status: 201, headers: noStore });
+  }
+  if (request.method !== "DELETE") {
+    return new Response("Method not allowed", { status: 405, headers: { Allow: "DELETE" } });
+  }
+  const revocation = await accounts.revoke(name, key);
+  if ("kind" in revocation) {
+    return refused(revocation, name);
+  }
+  const report = await revokeKeys(revocation, volumes);
+  console.log({ message: key === null ? "revoked a service account" : "revoked a service account key", ...report });
+  return Response.json(report, { headers: noStore });
+}
+
+/**
+ * Revokes service account keys as Grants are revoked: each Volume first
+ * records their Session keys, refusing new Sessions with them, and closes
+ * those they opened; only then do the keys go from KV. A failure before
+ * that leaves every key in place, so retrying the request finds them.
+ */
+async function revokeKeys(revocation: Revocation, volumes: readonly AdminVolume[]): Promise<KeyRevocationReport> {
+  const { sessionKeys } = revocation;
+  const closed = sessionKeys.length === 0 ? [] : await Promise.all(volumes.map((v) => v.closeSessions(sessionKeys)));
+  await revocation.commit();
+  return { account: revocation.account, keys: revocation.keys, sessionsClosed: closed.reduce((a, b) => a + b, 0) };
+}
+
+/** The answer to a change the service account store refused. */
+function refused(why: Refused, name: string): Response {
+  switch (why.kind) {
+    case "exists":
+      return new Response(`the service account ${name} already exists: issue it another key, or revoke it first`, { status: 409 });
+    case "missing":
+      return new Response("Not found", { status: 404 });
+    case "too-many-keys":
+      return new Response(
+        `the service account ${name} already has ${String(MAX_LIVE_KEYS)} live keys: revoke one first`,
+        { status: 409 },
+      );
+    default: {
+      const unhandled: never = why;
+      throw new Error(`unhandled refusal ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
+/** A request's JSON object body, or `null` if it isn't one. An empty body is `{}` when `optional`. */
+async function readBody(request: Request, optional = false): Promise<object | null> {
+  const text = await request.text();
+  if (optional && text.trim() === "") {
+    return {};
+  }
+  try {
+    const value: unknown = JSON.parse(text);
+    return typeof value === "object" && value !== null && !Array.isArray(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A body's `days` until a key expires: {@link MAX_KEY_DAYS} if it gives none, or `null` if it's out of range. */
+function parseDays(body: object | null): number | null {
+  const days: unknown = body === null ? undefined : Reflect.get(body, "days");
+  if (days === undefined) {
+    return MAX_KEY_DAYS;
+  }
+  return typeof days === "number" && Number.isInteger(days) && days >= 1 && days <= MAX_KEY_DAYS ? days : null;
 }
 
 /** A Grant as the listing shows it: everything but its key, which only Sessions need. */

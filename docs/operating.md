@@ -50,6 +50,39 @@ curl -X DELETE -H "$ADMIN" "https://$API_HOST/v1/admin/grants?device=<device ID>
 
 Every **Volume** refuses new **Sessions** with a revoked **Grant** from then on, even while KV, which is only eventually consistent, still shows its tokens. A revoked token can still fetch chunks for up to a minute.
 
+## Service accounts
+
+A CI job, a script or a scheduled **Backup** has no person to sign in, so it uses a **Service account** (ADR 0036): the **Principal** `svc:<name>`, with a key the operator issues. Name the account in each **Volume**'s `users` list that it should reach, as `"svc:<name>"`, and deploy; `"*"` doesn't include service accounts.
+
+An account holds one or more scopes:
+
+- `client`: mounts the **Volumes** that list it, as a native client.
+- `mcp`: reads them through the MCP server. It's accepted now, and takes effect with #349.
+- `backup`: reads a **Backup**'s export (#222). It's always an account's only scope.
+
+Names are 1-32 lower-case letters, digits or dashes. Each account gets a **Device** ID when it's issued, and its key works only from that **Device**. A key expires after `days`, a year at most and by default, and is shown only once, in the answer that issues it:
+
+```sh
+ADMIN="Authorization: Bearer $(cat "$SECRETS_DIR/admin-token")"
+# Issue an account and its first key
+curl -X POST -H "$ADMIN" "https://$API_HOST/v1/admin/service-accounts" \
+  -d '{"name": "ci", "scopes": ["client"], "days": 365}'
+# List accounts, with their Devices and their keys' IDs and expiries
+curl -H "$ADMIN" "https://$API_HOST/v1/admin/service-accounts"
+```
+
+To renew a key before it expires, issue the account a second key, which has the same name and **Device**, swap it in wherever the old one is kept, then revoke the old one. An account holds at most two live keys, so a third is refused until one is revoked or expires.
+
+```sh
+# Issue another key on the account
+curl -X POST -H "$ADMIN" "https://$API_HOST/v1/admin/service-accounts/ci/keys" -d '{"days": 365}'
+# Revoke one key, or the whole account and every key it holds
+curl -X DELETE -H "$ADMIN" "https://$API_HOST/v1/admin/service-accounts/ci/keys/<key ID>"
+curl -X DELETE -H "$ADMIN" "https://$API_HOST/v1/admin/service-accounts/ci"
+```
+
+Revoking closes the **Sessions** the keys opened at once, and every **Volume** refuses new ones with them, as for a **Grant**. A revoked key can still fetch chunks for up to a minute. Each issue, new key and revocation writes one line to the Worker's logs, without the key. Nothing records when a key was last used; the Worker's logs show its requests.
+
 Until #338, the shared `FLAREFS_TOKEN` reaches every **Volume**, whatever its `users` list says. Anyone who has had it keeps that access until it's replaced with a new value (`wrangler secret put FLAREFS_TOKEN`, as in deploying.md step 7).
 
 ## Rotating the master key

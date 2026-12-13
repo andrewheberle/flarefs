@@ -31,6 +31,7 @@ The **Volumes** served are listed in `FLAREFS_VOLUMES` in `wrangler.jsonc`. Sign
 - **Signing in.** The Worker is its own OAuth server, which takes who users are from the identity provider in `FLAREFS_OIDC`, and keeps clients, **Grants** and hashed tokens in Workers KV (ADRs 0034 and 0035). Until #338, native clients may still send the shared `FLAREFS_TOKEN`.
 - **The web app.** The Worker serves `../web/dist` through Workers Static Assets, only on the hostname in `FLAREFS_WEB`, and signs browsers in as a first-party client of its own OAuth server, with the tokens in `HttpOnly` cookies (ADRs 0025 and 0026).
 - **The operator's routes.** `/v1/admin/...` takes `FLAREFS_ADMIN_TOKEN`, and answers 404 without it (ADR 0027).
+- **Service accounts.** For callers with no person to sign in, such as CI jobs and scheduled **Backups**, the operator issues **Service accounts** through `/v1/admin/service-accounts` (ADR 0036). Each is the **Principal** `svc:<name>`, holds one or more scopes (`client`, `mcp`, `backup`) and a **Device**, and up to two live keys, which start `flarefs_sa_`, expire within a year, and are kept in Workers KV only as hashes. A key with the `client` scope opens **Sessions** and moves chunks on `/v1`, on the **Volumes** whose `users` list names its account; the `"*"` entry doesn't include it. Issuing, renewing and revoking are in [docs/operating.md](../docs/operating.md#service-accounts).
 
 ## Scripts
 

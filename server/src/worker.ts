@@ -21,6 +21,7 @@ import { MCP_PATH, serveMcp } from "./mcp/server";
 import { authenticateToken, challenge, grantStore, resourcesOf, serveOAuth } from "./oauth";
 
 import { openWorkerSession, setSessionHeaders } from "./mcp/session";
+import { authenticateServiceKey, isServiceKey, serviceAccounts } from "./service";
 import { volumeObject } from "./volumes";
 
 export { VolumeObject } from "./volume/object";
@@ -99,6 +100,7 @@ async function serveNative(request: Request, env: Env, ctx: ExecutionContext, co
         closeSessions: (keys) => volumeObject(env, v).closeSessions(keys),
       })),
       config.oauth === null ? null : grantStore(env, config.oauth),
+      serviceAccounts(env.OAUTH_KV),
     );
   }
   if (config.oauth !== null) {
@@ -329,16 +331,20 @@ function openSession(request: Request, env: Env, volume: VolumeConfig, principal
 
 /**
  * Authenticates a native client's request: the clients' shared token, until
- * it goes (#338), or an OAuth access token for `/v1` (ADR 0034), checked
- * in KV rather than the isolate's cache when `fresh`.
+ * it goes (#338), a service account's key with the `client` scope (ADR
+ * 0036), or an OAuth access token for `/v1` (ADR 0034). Keys and tokens are
+ * checked in KV rather than the isolate's cache when `fresh`.
  */
 async function authenticateNative(request: Request, env: Env, config: Config, fresh: boolean): Promise<Principal | null> {
   const shared = await authenticate(request, config.token);
-  if (shared !== null || config.oauth === null) {
+  const token = bearerToken(request);
+  if (shared !== null || token === null) {
     return shared;
   }
-  const token = bearerToken(request);
-  return token === null ? null : authenticateToken(token, env, config.oauth, fresh);
+  if (isServiceKey(token)) {
+    return authenticateServiceKey(token, env.OAUTH_KV, "client", fresh);
+  }
+  return config.oauth === null ? null : authenticateToken(token, env, config.oauth, fresh);
 }
 
 /** Works out what `pathname` asks for, or `null` if it's nothing the Worker serves. */
