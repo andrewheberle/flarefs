@@ -51,6 +51,7 @@ import { MIGRATIONS, migrate } from "./schema";
 import { holders } from "./handles";
 import { closeSession, closeSessionsExcept, isValidMachine, openSession } from "./sessions";
 import { Refusal } from "./refusal";
+import { SERVICE_PREFIX, revocationKeysOf } from "../service";
 import { DELETE, READ, WRITE } from "./share";
 import {
   MAX_LOST_PUSHED,
@@ -267,9 +268,9 @@ export class VolumeObject extends DurableObject<Env> {
     if (principal === null || volumeLabel === null) {
       return new Response("Missing the Worker's headers", { status: 400 });
     }
-    // KV may still show a revoked Grant's token for a while; this doesn't.
+    // KV may still show a revoked Grant's token, or service account's key, for a while; this doesn't.
     const grant = request.headers.get(GRANT_HEADER);
-    if (grant !== null && revoked(this.ctx.storage.sql, grant)) {
+    if (revocationKeysOf(principal, grant, request.headers.get(DEVICE_HEADER)).some((key) => revoked(this.ctx.storage.sql, key))) {
       return new Response("The sign-in was revoked", { status: 401 });
     }
     const { 0: client, 1: server } = new WebSocketPair();
@@ -555,7 +556,8 @@ export class VolumeObject extends DurableObject<Env> {
 
   /**
    * Closes the Sessions opened with any of the Grants `keys`, which an
-   * operator has revoked (ADR 0034): a WebSocket outlives the token that
+   * operator has revoked (ADR 0034), or with a service account's key or any
+   * key of its account (ADR 0036): a WebSocket outlives the token that
    * opened it. It first records the keys, so no Session opens with them
    * afterwards, whatever KV still shows. Called over RPC by the Worker.
    *
@@ -574,7 +576,7 @@ export class VolumeObject extends DurableObject<Env> {
     let closed = 0;
     for (const ws of this.ctx.getWebSockets()) {
       const attachment = readAttachment(ws);
-      if (attachment?.grant == null || !revoked.has(attachment.grant)) {
+      if (attachment === null || !revocationKeysOf(attachment.principal, attachment.grant, attachment.device).some((key) => revoked.has(key))) {
         continue;
       }
       this.shut(ws, attachment, 1008, "the sign-in was revoked");
@@ -1133,9 +1135,16 @@ export class VolumeObject extends DurableObject<Env> {
       return refusal(id, Code.INVALID_ARGUMENT, "the machine name must be 1-255 characters, with no control characters");
     }
     const { deviceId } = hello;
-    // A `flarefs login` Grant works only on the Device that signed in (ADR 0034).
+    // A `flarefs login` Grant works only on the Device that signed in (ADR 0034),
+    // and a service account's key only on the account's Device (ADR 0036).
     if (attachment.device !== null && deviceId !== attachment.device) {
-      return refusal(id, Code.ACCESS_DENIED, "this sign-in belongs to another Device: run flarefs login on this one");
+      return refusal(
+        id,
+        Code.ACCESS_DENIED,
+        attachment.principal.startsWith(SERVICE_PREFIX)
+          ? "this service account's key works only from the account's own Device: give its Device ID, as the admin routes list it"
+          : "this sign-in belongs to another Device: run flarefs login on this one",
+      );
     }
     if (deviceId === "") {
       return this.startSession(ws, id, hello, attachment, new Uint8Array(0));

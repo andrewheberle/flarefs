@@ -1,3 +1,5 @@
+import { ACCOUNT_NAME, SERVICE_PREFIX } from "./service";
+
 /** A Volume this Worker serves, as configured in `FLAREFS_VOLUMES`. */
 export interface VolumeConfig {
   /** Names the Volume's Durable Object, so it must never change. */
@@ -7,8 +9,9 @@ export interface VolumeConfig {
   /** Where to create the Volume's object instead of near its first request (ADR 0003). */
   readonly locationHint?: DurableObjectLocationHint;
   /**
-   * Who may use the Volume (ADR 0034): lower-cased emails, or
-   * {@link EVERYONE} for everyone who signs in. It applies to every client
+   * Who may use the Volume (ADR 0034): lower-cased emails, service
+   * accounts' Principals (`svc:<name>`, ADR 0036), or {@link EVERYONE} for
+   * everyone who signs in, which doesn't include service accounts. It applies to every client
    * that signs in, and to browsers (ADR 0026), but not to the clients'
    * shared token, which reaches every Volume until it goes (#338). Without
    * a list, no one who signs in may use the Volume. Configured as `users`,
@@ -17,7 +20,7 @@ export interface VolumeConfig {
   readonly users?: readonly string[];
 }
 
-/** In a Volume's `users` list, allows everyone who signs in. */
+/** In a Volume's `users` list, allows everyone who signs in, but no service account (ADR 0036). */
 export const EVERYONE = "*";
 
 /**
@@ -148,30 +151,39 @@ function warnWebOnce(): void {
   }
 }
 
-/** Validates a list of emails, or {@link EVERYONE}, lower-casing the emails. */
+/** Validates a list of emails, service accounts' Principals, or {@link EVERYONE}, lower-casing the emails. */
 function parseEmailList(value: unknown, where: string): readonly string[] {
   if (!Array.isArray(value)) {
-    throw new ConfigError(`${where} must be an array of emails, or "${EVERYONE}"`);
+    throw new ConfigError(`${where} must be an array of emails, service accounts (${SERVICE_PREFIX}<name>), or "${EVERYONE}"`);
   }
   return value.map((entry: unknown, j): string => {
     if (entry === EVERYONE) {
       return EVERYONE;
     }
+    if (typeof entry === "string" && entry.startsWith(SERVICE_PREFIX)) {
+      if (!ACCOUNT_NAME.test(entry.slice(SERVICE_PREFIX.length))) {
+        throw new ConfigError(`${where}[${String(j)}] must name a service account in 1-32 lower-case letters, digits or dashes`);
+      }
+      return entry;
+    }
     if (typeof entry !== "string" || entry.length > MAX_EMAIL_LENGTH || !EMAIL.test(entry)) {
-      throw new ConfigError(`${where}[${String(j)}] must be an email, or "${EVERYONE}"`);
+      throw new ConfigError(`${where}[${String(j)}] must be an email, a service account (${SERVICE_PREFIX}<name>), or "${EVERYONE}"`);
     }
     return entry.toLowerCase();
   });
 }
 
 /**
- * Reports whether `email`, as a provider or Access signed it in, may use
- * `volume`: the Volume has a `users` list, and it holds {@link EVERYONE} or
- * the email.
+ * Reports whether `principal`, an email as a provider signed it in or a
+ * service account's `svc:<name>`, may use `volume`: the Volume has a
+ * `users` list, and it names the Principal, or holds {@link EVERYONE} and
+ * the Principal isn't a service account, so a new account reaches only the
+ * Volumes that name it (ADR 0036).
  */
-export function allowed(volume: VolumeConfig, email: string): boolean {
+export function allowed(volume: VolumeConfig, principal: string): boolean {
   const list = volume.users;
-  return list !== undefined && (list.includes(EVERYONE) || list.includes(email.toLowerCase()));
+  const name = principal.toLowerCase();
+  return list !== undefined && (list.includes(name) || (list.includes(EVERYONE) && !name.startsWith(SERVICE_PREFIX)));
 }
 
 /**

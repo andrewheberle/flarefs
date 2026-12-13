@@ -2,8 +2,8 @@
 export interface Principal {
   /**
    * The email of whoever signed in, through the identity provider (ADR 0034),
-   * in lower case. For the clients' shared token it's
-   * always the same, for diagnostics.
+   * in lower case, or a service account's `svc:<name>` (ADR 0036). For the
+   * clients' shared token it's always the same, for diagnostics.
    */
   readonly name: string;
   /**
@@ -12,14 +12,19 @@ export interface Principal {
    * until it goes (#338).
    */
   readonly signedIn: boolean;
-  /** For an OAuth token, its Grant's own key, which its Sessions carry so revoking the Grant can close them. */
+  /**
+   * For an OAuth token, its Grant's own key, which its Sessions carry so
+   * revoking the Grant can close them; for a service account's key, the
+   * key's Session key, for the same.
+   */
   readonly grant?: string;
-  /** For `flarefs login`'s tokens, the Device that signed in, which the Session's Hello must name. */
+  /** For `flarefs login`'s tokens, the Device that signed in, and for a service account, its Device, which the Session's Hello must name. */
   readonly device?: string | null;
   /**
-   * For an OAuth token, when it expires, in milliseconds since the epoch. A
-   * Session it opens ends then, so the client must reconnect with a token
-   * the identity provider has renewed (ADR 0034).
+   * For an OAuth token or a service account's key, when it expires, in
+   * milliseconds since the epoch. A Session it opens ends then, so the
+   * client must reconnect with a token the identity provider has renewed
+   * (ADR 0034), or a new key.
    */
   readonly expires?: number;
   /** For an OAuth token, the OAuth client it was issued to, for logs. */

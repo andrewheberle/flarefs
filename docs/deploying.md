@@ -132,7 +132,7 @@ Then fill in, as its comments point out:
 - `FLAREFS_VOLUMES`: each **Volume**, with:
   - `id`: 1-63 lower-case letters, digits or dashes. Clients mount it by this ID, and it can't change later.
   - `label`: the name users see, up to 32 characters.
-  - `users`: the emails that may use it, or `["*"]` for everyone who signs in. A **Volume** without a list is used by no one who signs in.
+  - `users`: the emails that may use it, or `["*"]` for everyone who signs in, and any **Service accounts**, as `svc:<name>`, which `"*"` doesn't include ([operating.md](operating.md#service-accounts)). A **Volume** without a list is used by no one who signs in.
 - `FLAREFS_OIDC`: `origin` is `https://` and `API_HOST`, and `provider` takes the issuer and client ID from step 5.
 
 The web app is optional and comes last (step 11). Until then, delete the parts the example marks as the web app's: the second route, `FLAREFS_WEB` and the `assets` block.

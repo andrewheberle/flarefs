@@ -7,7 +7,7 @@ ADR 0034 signs every person in through the Worker's OAuth server, and the client
   - Each issue, new key and revocation writes one structured line to the Worker's logs. Nothing records when a key was last used, as that would cost a KV write per use.
 - **A key is a long-lived, opaque bearer token.**
   - It starts `flarefs_sa_`, so secret scanners can recognise it, and is shown once, when it's issued. KV keeps only its hash, beside the OAuth server's tokens.
-  - The Worker checks it as it checks an OAuth token: a KV read, cached in the isolate for up to 60 seconds, except when it opens a **Session**.
+  - The Worker checks it as it checks an OAuth token: KV reads of the key and its account, cached in the isolate for up to 60 seconds, except when it opens a **Session**. Reading the account means revoking it stops every key it holds, even one issued at the same time.
   - The OAuth library has no `client_credentials` grant, and a key held in a CI secret can't follow a refresh token as it rotates. A static key suits both.
 - **Named apart from people.** An account is the **Principal** `svc:<name>`, which can't be mistaken for an email. A **Volume**'s `users` list names it as it is, and the list's wildcard for everyone who signs in doesn't include it, so a new account reaches only the **Volumes** that name it.
 - **Scopes say what a key reaches.** An account holds one or more of:
@@ -36,5 +36,5 @@ ADR 0034 signs every person in through the Worker's OAuth server, and the client
 - **ADR 0028's backup token becomes a `backup` service account,** and #222 is built that way.
 - **ADR 0034's shared token goes only after this is built,** so automation has a way in when #338 removes it.
 - **ADR 0035's MCP server also takes keys with the `mcp` scope.**
-- **Cost:** a few KV writes a month for issuing, renewing and revoking, and a read a minute in each isolate while a key is in use, a few thousand a month for a daily **Backup** and a handful of CI runs a day. Each account adds one cache key row in each **Volume** it opens. Agents cost what ADR 0035 already counts. All of it is far inside the included amounts.
+- **Cost:** a few KV writes a month for issuing, renewing and revoking, and two reads a minute in each isolate while a key is in use, a few thousand a month for a daily **Backup** and a handful of CI runs a day. Each account adds one cache key row in each **Volume** it opens. Agents cost what ADR 0035 already counts. All of it is far inside the included amounts.
 - **Built in #340:** the server's accounts and the `client` scope, the client's key, and the `mcp` scope after #337.

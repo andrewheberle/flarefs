@@ -31,6 +31,11 @@ describe("parseVolumes", () => {
       want: [{ id: "dev", label: "Dev", users: ["alice@example.com", "*"] }],
     },
     {
+      name: "a users list naming service accounts",
+      value: [{ id: "dev", label: "Dev", users: ["svc:ci", "svc:nightly-backup", "alice@example.com"] }],
+      want: [{ id: "dev", label: "Dev", users: ["svc:ci", "svc:nightly-backup", "alice@example.com"] }],
+    },
+    {
       name: "an empty web list",
       value: [{ id: "dev", label: "Dev", web: [] }],
       want: [{ id: "dev", label: "Dev", users: [] }],
@@ -69,6 +74,10 @@ describe("parseVolumes", () => {
     { name: "a web entry that isn't a string", value: [{ id: "dev", label: "Dev", web: [1] }] },
     { name: "a users entry that isn't an email", value: [{ id: "dev", label: "Dev", users: ["alice"] }] },
     { name: "both a users and a web list", value: [{ id: "dev", label: "Dev", users: ["*"], web: ["*"] }] },
+    { name: "a service account without a name", value: [{ id: "dev", label: "Dev", users: ["svc:"] }] },
+    { name: "a service account in upper case", value: [{ id: "dev", label: "Dev", users: ["svc:CI"] }] },
+    { name: "a service account with a dot", value: [{ id: "dev", label: "Dev", users: ["svc:ci.example"] }] },
+    { name: "a 33-character service account", value: [{ id: "dev", label: "Dev", users: [`svc:${"a".repeat(33)}`] }] },
     { name: "JSON text that isn't JSON", value: "[{" },
     {
       name: "a repeated ID",
@@ -124,6 +133,9 @@ describe("allowed", () => {
     { name: "a listed email", web: ["alice@example.com"], email: "alice@example.com", want: true },
     { name: "a listed email in another case", web: ["alice@example.com"], email: "Alice@Example.COM", want: true },
     { name: "an email not listed", web: ["alice@example.com"], email: "bob@example.com", want: false },
+    { name: "a listed service account", web: ["svc:ci"], email: "svc:ci", want: true },
+    { name: "a service account not listed", web: ["svc:ci"], email: "svc:other", want: false },
+    { name: "a service account, with everyone", web: ["*"], email: "svc:ci", want: false },
   ])("answers $want for $name", ({ web, email, want }) => {
     const volume = web === undefined ? { id: "dev", label: "Dev" } : { id: "dev", label: "Dev", users: web };
     expect(allowed(volume, email)).toBe(want);
