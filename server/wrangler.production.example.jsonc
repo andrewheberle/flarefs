@@ -1,7 +1,8 @@
 // An example production config. Copy it to wrangler.production.jsonc
 // (git-ignored), fill in your own values, and deploy with
-// `npx wrangler deploy --config wrangler.production.jsonc`; README.md has the
-// steps. Keep everything else in step with wrangler.jsonc.
+// `npx wrangler deploy --config wrangler.production.jsonc`. The steps named
+// below are in docs/deploying.md. Keep everything else in step with
+// wrangler.jsonc.
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "flarefs",
@@ -13,46 +14,47 @@
     "bindings": [{ "name": "VOLUMES", "class_name": "VolumeObject" }]
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["VolumeObject"] }],
-  // Your bucket, created near the Volumes' users (README.md).
+  // Step 2: your bucket, $BUCKET.
   "r2_buckets": [{ "binding": "CHUNKS", "bucket_name": "flarefs-chunks" }],
-  // The OAuth server's clients, Grants and tokens (ADR 0034): your namespace's ID (README.md).
+  // Step 3: your KV namespace's ID, for the OAuth server's clients, Grants
+  // and tokens (ADR 0034).
   "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "your namespace's ID" }],
-  // The master key that wraps each Volume's key (ADR 0023): your Secrets
-  // Store's ID, and the secret's name (README.md). Keep a copy of the key
-  // outside Cloudflare: losing it loses every Volume's content. While a
-  // rotation runs, also bind the master key before it as
-  // FLAREFS_MASTER_KEY_PREVIOUS (README.md).
+  // Step 4: your Secrets Store's ID. The master key wraps each Volume's key
+  // (ADR 0023): keep a copy of it outside Cloudflare, as losing it loses
+  // every Volume's content. While a rotation runs, also bind the master key
+  // before it as FLAREFS_MASTER_KEY_PREVIOUS (docs/operating.md).
   "secrets_store_secrets": [
     { "binding": "FLAREFS_MASTER_KEY", "store_id": "your store's ID", "secret_name": "flarefs-master-key-1" }
   ],
   // Custom domains, the Worker's only addresses: *.workers.dev and preview
-  // URLs are turned off. The second is for the web app, and is optional: it
-  // needs FLAREFS_WEB and FLAREFS_OIDC below.
+  // URLs stay off. The first is $API_HOST.
   "routes": [
     { "pattern": "flarefs.example.com", "custom_domain": true },
+    // The web app (step 11): $WEB_HOST. Delete this line if you don't serve it.
     { "pattern": "flarefs-web.example.com", "custom_domain": true }
   ],
   "workers_dev": false,
   "preview_urls": false,
   "vars": {
-    // A Volume's object is created where its first request comes from
-    // (ADR 0003), so make the first request from near its users.
-    // A Volume's "users" list gives the emails that may use it, from the web
-    // or after signing in, or "*" for everyone who signs in. A Volume
-    // without one is used by no one who signs in (ADRs 0026 and 0034).
+    // Step 6: each Volume's ID (1-63 lower-case letters, digits or dashes,
+    // fixed once used), its label, and "users": the emails that may use it,
+    // or "*" for everyone who signs in. A Volume without a list is used by no
+    // one who signs in. Its object is created where its first request comes
+    // from (ADR 0003): make that request from near its users, or add a
+    // "locationHint", such as "oc".
     "FLAREFS_VOLUMES": [{ "id": "main", "label": "FlareFS", "users": ["you@example.com"] }],
-    // The API hostname's origin, and the identity provider users sign in
-    // through (README.md). Its client secret is the FLAREFS_OIDC_CLIENT_SECRET
-    // secret. Leave it out to turn signing in off.
+    // Step 6: "https://" and $API_HOST, and the issuer and client ID from
+    // step 5. The client secret is the FLAREFS_OIDC_CLIENT_SECRET secret
+    // (step 7).
     "FLAREFS_OIDC": {
       "origin": "https://flarefs.example.com",
       "provider": { "issuer": "https://login.microsoftonline.com/<tenant ID>/v2.0", "clientId": "the Worker's client ID" }
     },
-    // The web hostname, whose browsers sign in through FLAREFS_OIDC's
-    // provider. Leave it out to turn the web app off.
+    // The web app (step 11): $WEB_HOST. Delete this if you don't serve it.
     "FLAREFS_WEB": { "hostname": "flarefs-web.example.com" }
   },
-  // The web app, built first with `npm run build` in web/.
+  // The web app (step 11), built first with `npm run build` in web/. Delete
+  // this block if you don't serve it.
   "assets": {
     "directory": "../web/dist",
     "binding": "ASSETS",
