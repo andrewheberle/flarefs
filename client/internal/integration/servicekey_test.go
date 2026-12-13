@@ -18,10 +18,16 @@ import (
 // serviceAccount is the service account the Volume lets in (ADR 0036).
 const serviceAccount = "integration"
 
+// adminTimeout bounds each admin request, so a server that stops answering
+// fails the test rather than hanging it.
+const adminTimeout = 30 * time.Second
+
 // admin calls the admin route at path with body, if it isn't nil, and
 // returns the answer's body, failing the test unless its status is want.
-func admin(t *testing.T, method, path string, body any, want int) []byte {
+func admin(ctx context.Context, t *testing.T, method, path string, body any, want int) []byte {
 	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, adminTimeout)
+	defer cancel()
 	var r io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -30,8 +36,7 @@ func admin(t *testing.T, method, path string, body any, want int) []byte {
 		}
 		r = bytes.NewReader(b)
 	}
-	// Not t.Context, which has ended by the time a cleanup revokes.
-	req, err := http.NewRequestWithContext(context.Background(), method, "http://"+env.server+"/v1/admin/"+path, r)
+	req, err := http.NewRequestWithContext(ctx, method, "http://"+env.server+"/v1/admin/"+path, r)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,14 +69,15 @@ func TestServiceKey(t *testing.T) {
 			Key string `json:"key"`
 		} `json:"key"`
 	}
-	b := admin(t, http.MethodPost, "service-accounts", map[string]any{"name": serviceAccount, "scopes": []string{"client"}, "days": 1}, http.StatusCreated)
+	b := admin(t.Context(), t, http.MethodPost, "service-accounts", map[string]any{"name": serviceAccount, "scopes": []string{"client"}, "days": 1}, http.StatusCreated)
 	if err := json.Unmarshal(b, &issued); err != nil {
 		t.Fatal(err)
 	}
 	revoked := false
 	t.Cleanup(func() {
 		if !revoked {
-			admin(t, http.MethodDelete, "service-accounts/"+serviceAccount, nil, http.StatusOK)
+			// Not t.Context, which has ended by the time a cleanup runs.
+			admin(context.Background(), t, http.MethodDelete, "service-accounts/"+serviceAccount, nil, http.StatusOK)
 		}
 	})
 	if !strings.HasPrefix(issued.Key.Key, "flarefs_sa_"+issued.Account.Device+"_") {
@@ -79,13 +85,16 @@ func TestServiceKey(t *testing.T) {
 	}
 
 	dir, point, extra := newMountpoint(t)
-	// No sign-in and no shared token: only the key, from the environment.
-	environ := []string{"FLAREFS_SERVICE_KEY=" + issued.Key.Key, "XDG_CONFIG_HOME=" + t.TempDir()}
+	// No sign-in and no shared token: only the key, from the environment,
+	// and a config folder of its own, so a developer's config file can't
+	// change the mount.
+	var environ []string
 	for _, v := range os.Environ() {
-		if !strings.HasPrefix(v, "FLAREFS_") {
+		if !strings.HasPrefix(v, "FLAREFS_") && !strings.HasPrefix(v, "XDG_CONFIG_HOME=") {
 			environ = append(environ, v)
 		}
 	}
+	environ = append(environ, "FLAREFS_SERVICE_KEY="+issued.Key.Key, "XDG_CONFIG_HOME="+t.TempDir())
 	m := mountOn(t, env.proxy.addr(), "", dir, point, extra, environ, nil)
 	if !strings.Contains(m.logText(), `credential="service key"`) {
 		t.Errorf("the mount doesn't say it used the service key:\n%s", m.logText())
@@ -106,7 +115,7 @@ func TestServiceKey(t *testing.T) {
 		t.Fatal("the mount reads back something else")
 	}
 
-	admin(t, http.MethodDelete, "service-accounts/"+serviceAccount, nil, http.StatusOK)
+	admin(t.Context(), t, http.MethodDelete, "service-accounts/"+serviceAccount, nil, http.StatusOK)
 	revoked = true
 	select {
 	case <-m.done:

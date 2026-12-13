@@ -73,8 +73,19 @@ for _ in $(seq 60); do
 done
 mountpoint -q /tmp/builds || { echo "not mounted after 60 s" >&2; exit 1; }
 cp -r dist /tmp/builds/
-fusermount3 -u /tmp/builds
-wait "$mount_pid"
+status=$?
+# Unmounting fails while files on the Volume are in use: then detach the
+# mount rather than wait for it, and fail the job.
+if fusermount3 -u /tmp/builds; then
+  wait "$mount_pid"
+  mount_status=$?
+  [ "$status" -ne 0 ] || status=$mount_status
+else
+  echo "/tmp/builds is in use: detaching it" >&2
+  fusermount3 -u -z /tmp/builds
+  [ "$status" -ne 0 ] || status=1
+fi
+exit "$status"
 ```
 
 To keep a **Volume** mounted on a server, use the example system unit in [client/contrib/systemd](../client/contrib/systemd/flarefs-service@.service). It reads the key with systemd's `LoadCredential=`, so the key stays out of the unit and its environment, and doesn't restart a mount whose key was refused.
