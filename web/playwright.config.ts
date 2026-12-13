@@ -6,8 +6,18 @@ const PORT = 8788;
 /** The bearer token native clients use, for the tests' writes. Not a secret: it's for this run only. */
 export const E2E_TOKEN = "e2e-token-0123456789abcdef0123456789";
 
-/** The Worker's web settings, with the stand-in for Access (e2e/access.ts) as the team. */
-const WEB = { hostname: "localhost", teamDomain: "http://127.0.0.1:8790", audience: "flarefs-e2e" };
+/** The native hostname's origin, which is also the Worker's OAuth server's. */
+const NATIVE_ORIGIN = `http://127.0.0.1:${String(PORT)}`;
+
+/** The Worker's web settings: `localhost`, which signs in through the OAuth server. */
+const WEB = { hostname: "localhost" };
+
+/**
+ * The Worker's OAuth server, with the stand-in identity provider
+ * (e2e/provider.ts). Its client secret isn't a secret: it's for this run only.
+ */
+const OIDC = { origin: NATIVE_ORIGIN, provider: { issuer: "http://127.0.0.1:8790", clientId: "flarefs-e2e" } };
+const OIDC_CLIENT_SECRET = "e2e-provider-secret";
 
 /**
  * The master key that wraps each Volume's key (ADR 0023): 32 bytes in
@@ -15,9 +25,9 @@ const WEB = { hostname: "localhost", teamDomain: "http://127.0.0.1:8790", audien
  */
 const E2E_MASTER_KEY = "ZTJlLW1hc3Rlci1rZXktMDEyMzQ1Njc4OWFiY2RlZjA=";
 
-/** One Volume on the web for everyone, and one off it. */
+/** One Volume for everyone who signs in, and one for no one. */
 const VOLUMES = [
-  { id: "dev", label: "FlareFS dev", web: ["*"] },
+  { id: "dev", label: "FlareFS dev", users: ["*"] },
   { id: "hidden", label: "Hidden" },
 ];
 
@@ -38,8 +48,8 @@ export default defineConfig({
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
   webServer: [
     {
-      command: "node e2e/access.ts",
-      url: "http://127.0.0.1:8790/cdn-cgi/access/certs",
+      command: "node e2e/provider.ts",
+      url: "http://127.0.0.1:8790/.well-known/openid-configuration",
       reuseExistingServer: false,
     },
     {
@@ -55,6 +65,8 @@ export default defineConfig({
         "--persist-to ../web/.e2e-state",
         `--var ${arg(`FLAREFS_TOKEN:${E2E_TOKEN}`)}`,
         `--var ${arg(`FLAREFS_WEB:${JSON.stringify(WEB)}`)}`,
+        `--var ${arg(`FLAREFS_OIDC:${JSON.stringify(OIDC)}`)}`,
+        `--var ${arg(`FLAREFS_OIDC_CLIENT_SECRET:${OIDC_CLIENT_SECRET}`)}`,
         `--var ${arg(`FLAREFS_VOLUMES:${JSON.stringify(VOLUMES)}`)}`,
       ].join(" "),
       cwd: "../server",

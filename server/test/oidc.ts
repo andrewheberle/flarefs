@@ -193,6 +193,20 @@ export class Browser {
     }
     return response;
   }
+
+  /** The value of cookie `name`, or `undefined` if it has none. */
+  cookie(name: string): string | undefined {
+    return this.cookies.get(name);
+  }
+
+  /** Drops cookie `name`, or sets it to `value`, as its expiry or a test would. */
+  setCookie(name: string, value?: string): void {
+    if (value === undefined) {
+      this.cookies.delete(name);
+    } else {
+      this.cookies.set(name, value);
+    }
+  }
 }
 
 /** A client's side of a sign-in: its PKCE verifier and what it sends to /authorize. */

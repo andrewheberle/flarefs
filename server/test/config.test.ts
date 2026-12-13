@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ConfigError, allowed, parseAdminToken, parseOAuth, parseToken, parseVolumes, parseWeb } from "../src/config";
+import { ConfigError, allowed, parseAdminToken, parseOAuth, parseToken, parseVolumes, parseWeb, webOriginOf } from "../src/config";
 
 describe("parseVolumes", () => {
   it.each([
@@ -131,7 +131,7 @@ describe("allowed", () => {
 });
 
 describe("parseWeb", () => {
-  const valid = { hostname: "flarefs-web.example.com", teamDomain: "https://team.cloudflareaccess.com", audience: "aud" };
+  const valid = { hostname: "flarefs-web.example.com" };
 
   it.each([
     { name: "no setting", value: undefined, want: null },
@@ -139,16 +139,11 @@ describe("parseWeb", () => {
     { name: "an object", value: valid, want: valid },
     { name: "JSON text", value: JSON.stringify(valid), want: valid },
     {
-      name: "a team domain with a trailing slash",
-      value: { ...valid, teamDomain: "https://team.cloudflareaccess.com/" },
+      name: "Access's settings, which are ignored now",
+      value: { ...valid, teamDomain: "https://team.cloudflareaccess.com", audience: "aud" },
       want: valid,
     },
-    {
-      name: "an http team domain on a loopback address",
-      value: { ...valid, teamDomain: "http://127.0.0.1:8790" },
-      want: { ...valid, teamDomain: "http://127.0.0.1:8790" },
-    },
-    { name: "localhost as the hostname", value: { ...valid, hostname: "localhost" }, want: { ...valid, hostname: "localhost" } },
+    { name: "localhost as the hostname", value: { hostname: "localhost" }, want: { hostname: "localhost" } },
   ])("accepts $name", ({ value, want }) => {
     expect(parseWeb(value)).toEqual(want);
   });
@@ -156,18 +151,23 @@ describe("parseWeb", () => {
   it.each([
     { name: "a number", value: 1 },
     { name: "text that isn't JSON", value: "{" },
-    { name: "a missing hostname", value: { ...valid, hostname: undefined } },
-    { name: "a hostname with a port", value: { ...valid, hostname: "example.com:8787" } },
-    { name: "an upper-case hostname", value: { ...valid, hostname: "Example.com" } },
-    { name: "a URL as the hostname", value: { ...valid, hostname: "https://example.com" } },
-    { name: "a missing audience", value: { ...valid, audience: undefined } },
-    { name: "an empty audience", value: { ...valid, audience: "" } },
-    { name: "a missing team domain", value: { ...valid, teamDomain: undefined } },
-    { name: "a team domain that isn't a URL", value: { ...valid, teamDomain: "team.cloudflareaccess.com" } },
-    { name: "an http team domain", value: { ...valid, teamDomain: "http://team.cloudflareaccess.com" } },
-    { name: "a team domain with a path", value: { ...valid, teamDomain: "https://team.cloudflareaccess.com/cdn-cgi" } },
+    { name: "a missing hostname", value: { hostname: undefined } },
+    { name: "a hostname with a port", value: { hostname: "example.com:8787" } },
+    { name: "an upper-case hostname", value: { hostname: "Example.com" } },
+    { name: "a URL as the hostname", value: { hostname: "https://example.com" } },
   ])("refuses $name", ({ value }) => {
     expect(() => parseWeb(value)).toThrow(ConfigError);
+  });
+});
+
+describe("webOriginOf", () => {
+  const provider = { issuer: "https://login.example.com", clientId: "flarefs", clientSecret: "s" };
+
+  it.each([
+    { name: "an https API hostname", origin: "https://flarefs.example.com", want: "https://web.example.com" },
+    { name: "a loopback API hostname with a port", origin: "http://127.0.0.1:8788", want: "http://web.example.com:8788" },
+  ])("gives the web hostname $name's scheme and port", ({ origin, want }) => {
+    expect(webOriginOf({ origin, provider }, { hostname: "web.example.com" })).toBe(want);
   });
 });
 

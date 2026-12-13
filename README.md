@@ -22,7 +22,7 @@ A multi-user, distributed file system built on Cloudflare's developer platform. 
 | **Platforms** | | |
 | Windows client, at a drive letter or UNC name | ✅ | Through WinFsp, installed separately |
 | Linux client | ✅ | Through FUSE 3 |
-| Read-only web access in the browser | ✅ | Browse and download, signed in through Cloudflare Access |
+| Read-only web access in the browser | ✅ | Browse and download, signed in through the Worker's own OAuth server |
 | Uploads, renames, moves and deletes on the web | 🚧 | [#211](https://github.com/andrewheberle/flarefs/issues/211), [#212](https://github.com/andrewheberle/flarefs/issues/212) |
 | Agents (MCP Access) | 🚧 | [#275](https://github.com/andrewheberle/flarefs/issues/275) |
 | Windows mount at sign-in, with "Map network drive" | ✅ | Through the WinFsp Launcher, registered by the MSI, or for the zip with [client/contrib/windows](client/contrib/windows/README.md) |
@@ -46,8 +46,11 @@ A multi-user, distributed file system built on Cloudflare's developer platform. 
 | Earlier versions of files, listed and restored | ✅ | `flarefs history`, in place or beside the file, and deleted files for 30 days; not Explorer's Previous Versions tab |
 | Backups outside Cloudflare, and rollback | 🚧 | [#177](https://github.com/andrewheberle/flarefs/issues/177) |
 | **Access** | | |
-| One shared token for every client | ✅ | Every client reaches every **Volume** |
-| Per-user sign-in and per-**Volume** permissions | 🚧 | Phase 3 |
+| Per-user sign-in through one identity provider | ✅ | The Worker's own OAuth server (ADR 0034), for `flarefs login` and the web app |
+| Per-**Volume** lists of who may use it | ✅ | Each **Volume**'s `users` list, for every client that signs in |
+| One shared token for native clients | ✅ | Reaches every **Volume**; going in [#338](https://github.com/andrewheberle/flarefs/issues/338) |
+| Agents signing in over OAuth | 🚧 | [#337](https://github.com/andrewheberle/flarefs/issues/337) |
+| Roles, such as read-only users | 🚧 | Phase 3 |
 | Permissions finer than per **Volume** | ❌ | |
 | **Operations** | | |
 | Traces and Prometheus metrics from the client | ✅ | File names kept out unless asked for |
@@ -102,7 +105,7 @@ The terms in bold are defined in [GLOSSARY.md](GLOSSARY.md).
   - A **Device**'s chunk cache and **Working copies** are sealed with a cache key the **Volume** gives it at each `Hello`, held only in memory.
   - Logs, like traces and metrics, name files only by their extension unless `--trace-names` is given.
 - **Garbage collection:** once a day, each **Volume** finds which chunks nothing references, condemns them, and deletes them from R2 once they've been condemned for 31 days. Once a week it lists R2, deletes objects an abandoned upload left without a row, and reports chunks whose object is missing or the wrong size. Uploads and **Commits** are fenced against each step.
-- **Web access, read-only:** a file manager in the browser on a hostname of its own, signed in through Cloudflare Access, with each **Volume** on the web only for the emails it lists. It browses folders, which update as other machines change them, sorts them, and downloads files.
+- **Web access, read-only:** a file manager in the browser on a hostname of its own, signed in through the Worker's own OAuth server and the deployment's identity provider, with each **Volume** on the web only for the emails it lists. It browses folders, which update as other machines change them, sorts them, and downloads files.
 - **Observability:** OpenTelemetry traces (`--trace`, `--trace-file`) and Prometheus metrics (`--metrics-addr`), which name files only by their extension unless `--trace-names` is given.
 - **Testing:**
   - Integration tests run on Linux and Windows against a local server, behind a proxy that adds latency and drops connections.
@@ -113,7 +116,7 @@ The terms in bold are defined in [GLOSSARY.md](GLOSSARY.md).
 
 ## Known limitations
 
-- **Authentication** is one shared bearer token for every client, and every client can reach every **Volume** the Worker lists. Cloudflare Access and per-**Volume** permissions are Phase 3.
+- **Authentication:** until [#338](https://github.com/andrewheberle/flarefs/issues/338), native clients may still use the one shared bearer token, which reaches every **Volume** the Worker lists, whatever its `users` list says. Everyone who signs in can read and write every **Volume** that lists them: roles, such as read-only users, are Phase 3.
 - **A dropped connection releases its Session's Handles** at once, so another machine can open a document mid-edit. The client registers them again when it reconnects, and a save that can't becomes a **Conflicted copy**. A grace period that keeps them through a blip is Phase 3.
 - **Not supported, by design** (ADR 0009 and design review §5.5):
   - the same file open for writing on two machines at once with byte-range locks, which fails safe as a **Conflicted copy**;
@@ -146,7 +149,7 @@ Chunks are deleted at least 31 days after their last reference, and history keep
 - Garbage collection runs daily. Each run reads every extent page once per slice of about 0.75M referenced chunks, which is 7 slices for 5M chunks, then every chunk row twice: once to mark and once to condemn and delete. Its last phase reads every history row, about 0.3M, and removes each expired **Generation**'s row and extent page, about 55k of each a month, as many as saves capture.
 - Once a week, a run lists the chunk prefix in R2, 1,000 objects a call. It names every chunk row once per slice of 1.5M names, which is 5 slices for 6.4M rows.
 - About 0.5M rows of the `changes` log a month, each removed 30 days later: about 5 for each of the 55k saves, and more for other changes.
-- Two **Devices** for each person, 50 in all, mounted around the clock, each refreshing its access token once an hour: about 36k refreshes a month, each of which also asks the identity provider whether the user may still sign in (ADR 0034), an outbound request that isn't billed. A **Device** sends its token with each chunk request and WebSocket upgrade, and the Worker checks it against KV at most once a minute in each isolate: about 0.3M checks a month, if each **Device** is busy for two hours a working day across a few isolates. Sign-ins are rare: one per **Device** every 30 days at most.
+- Two **Devices** for each person, 50 in all, mounted around the clock, each refreshing its access token once an hour: about 36k refreshes a month, each of which also asks the identity provider whether the user may still sign in (ADR 0034), an outbound request that isn't billed. A **Device** sends its token with each chunk request and WebSocket upgrade, and the Worker checks it against KV at most once a minute in each isolate: about 0.3M checks a month, if each **Device** is busy for two hours a working day across a few isolates. Sign-ins are rare: one per **Device** every 30 days at most. The web app signs in the same way, and refreshes its tokens at most hourly while it's in use: if each of the 25 people uses it on each working day, about 1k refreshes and as many sign-ins a month.
 - Workers CPU at about 2 ms per chunk request, and about 0.3 ms more to open each sealed chunk a download serves (ADR 0023), for 1.9M downloads from R2 and as many again from the edge cache. These are guesses, not measured.
 - Chunks stored before ADR 0023 are sealed by a migration pass after each garbage collection run, 100,000 chunks a run ([#190](https://github.com/andrewheberle/flarefs/issues/190)). The table leaves this one-off cost out. For an office whose 2,300 GB were all stored in plaintext, about 5M chunks, it takes about 50 days. While it runs, each month adds:
   - about 3M PUTs, so Class A comes to about 3.4M, about $11 beyond the included 1M, or about $20 over the whole migration;
@@ -173,8 +176,7 @@ Prices are Cloudflare's published rates in USD, as of December 2026: [Workers](h
 | R2 Class A | Chunk uploads (PutObject), and the weekly listing of the chunk prefix (about 28k) | 1M, then $4.50/M | 0.41M (41%), $0 |
 | R2 Class B | Chunk downloads not served from the edge cache (GetObject), and an upload of a chunk R2 already has (HeadObject). Until migration seals it (#190), a download of a plaintext chunk also looks for its sealed name. | 10M, then $0.36/M | 1.9M (19%), up to 3.8M while that lasts, $0 |
 | R2 egress and deletes | Downloads, and deleting chunks | Free | $0 |
-| Workers KV | The OAuth server (ADR 0034): two reads and two writes for each token refresh, about 70k of each, and a read for each token check the Worker hasn't cached, about 0.3M; a few more for each sign-in | 10M reads, 1M writes and 1 GB, then $0.50/M reads and $5.00/M writes | 0.4M reads (4%), 70k writes (7%), under 1 MB, $0 |
-| Cloudflare Access | Signing in to the web app, until #336 moves it onto the OAuth server | Free up to 50 users | $0 |
+| Workers KV | The OAuth server (ADR 0034): two reads and two writes for each token refresh, native clients' and the web app's, about 74k of each, and a read for each token check the Worker hasn't cached, about 0.3M; a few more for each sign-in | 10M reads, 1M writes and 1 GB, then $0.50/M reads and $5.00/M writes | 0.4M reads (4%), 80k writes (8%), under 1 MB, $0 |
 | **Total** | | | **≈ $31** |
 
 The meters closest to their included amounts are DO requests and DO duration. A second **Volume** awake around the clock doubles the duration, to about 658k GB-s, and costs about $3.20 a month more. Chunks dominate the cost, and deleting them is what keeps it from growing. The design review's §5.3 has the original example, which this table supersedes.
@@ -200,7 +202,7 @@ The design review's plan is in phases. Phases 0 and 1 (decisions and spikes) are
   - pushing the client's metrics over OTLP with `--metrics`, alongside the Prometheus endpoint ([#232](https://github.com/andrewheberle/flarefs/issues/232)), and its logs with `--logs`, alongside stderr ([#233](https://github.com/andrewheberle/flarefs/issues/233));
   - **Volumes** giving their **Devices** telemetry settings ([#241](https://github.com/andrewheberle/flarefs/issues/241), ADR 0029), in order: settings in `HelloResult` ([#242](https://github.com/andrewheberle/flarefs/issues/242)), admin routes to set them ([#243](https://github.com/andrewheberle/flarefs/issues/243)), and the client applying them from the first `Hello` ([#244](https://github.com/andrewheberle/flarefs/issues/244)).
 - **Releases:** deploying the Worker from CI on a release tag ([#204](https://github.com/andrewheberle/flarefs/issues/204)).
-- **Web access** ([#209](https://github.com/andrewheberle/flarefs/issues/209), ADRs 0025 and 0026): a file manager in the browser, signed in through Cloudflare Access, in three slices. Sign in, browse and download ([#210](https://github.com/andrewheberle/flarefs/issues/210)) is done; next come new folder, rename, move and delete ([#211](https://github.com/andrewheberle/flarefs/issues/211)), and uploads, which encryption and the GC fences no longer block ([#212](https://github.com/andrewheberle/flarefs/issues/212)).
+- **Web access** ([#209](https://github.com/andrewheberle/flarefs/issues/209), ADRs 0025 and 0026): a file manager in the browser, signed in through the Worker's own OAuth server (ADR 0034), in three slices. Sign in, browse and download ([#210](https://github.com/andrewheberle/flarefs/issues/210)) is done; next come new folder, rename, move and delete ([#211](https://github.com/andrewheberle/flarefs/issues/211)), and uploads, which encryption and the GC fences no longer block ([#212](https://github.com/andrewheberle/flarefs/issues/212)).
 - **Signing in and MCP** ([#275](https://github.com/andrewheberle/flarefs/issues/275), ADRs 0034 and 0035), in order:
   1. the Worker as its own OAuth server over one OIDC provider, with per-**Volume** lists for every client and revocable **Grants** ([#334](https://github.com/andrewheberle/flarefs/issues/334));
   2. `flarefs login` over OAuth ([#335](https://github.com/andrewheberle/flarefs/issues/335));

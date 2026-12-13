@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { Fragment, type JSX } from "preact";
-import { fetchAccount, type Account } from "./api";
+import { SignedOut, fetchAccount, signIn, type Account } from "./api";
 import { Folder, type FolderState } from "./folder";
 import { formatSize, formatTime } from "./format";
 import { Kind, type Entry } from "./gen/flarefs/v1/flarefs_pb";
@@ -56,6 +56,10 @@ function StartPage({ navigate }: { readonly navigate: Navigate }): JSX.Element {
   useEffect(() => {
     document.title = "FlareFS";
     fetchAccount().then(setAccount, (err: unknown) => {
+      if (err instanceof SignedOut) {
+        signIn();
+        return;
+      }
       setError(err instanceof Error ? err.message : String(err));
     });
   }, []);
@@ -79,6 +83,9 @@ function StartPage({ navigate }: { readonly navigate: Navigate }): JSX.Element {
       <header class="bar">
         <h1>Your Volumes</h1>
         <span class="who">{account.email}</span>
+        <form method="post" action="/logout" class="signout">
+          <button type="submit">Sign out</button>
+        </form>
       </header>
       {account.volumes.length === 0 ? (
         <p>No Volumes are on the web for {account.email}.</p>
@@ -126,7 +133,6 @@ function VolumePage({
     let socket: WebSocket | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let attempt = 0;
-    let confirmed = false;
     const stop = (): void => {
       stopped = true;
       clearTimeout(timer);
@@ -134,25 +140,36 @@ function VolumePage({
     };
     const connect = (): void => {
       setConnection({ status: "connecting" });
-      // The WebSocket can't say why it was refused, so check the Volume is
-      // one the user may use, rather than retry one that never will. The
-      // check is made again with each attempt until it gets an answer.
-      if (!confirmed) {
-        fetchAccount().then(
-          (account) => {
-            if (stopped) {
-              return;
-            }
-            if (account.volumes.some((v) => v.id === volume)) {
-              confirmed = true;
-            } else {
-              stop();
-              setConnection({ status: "unavailable" });
-            }
-          },
-          () => undefined,
-        );
-      }
+      // The WebSocket can't say why it was refused, so check first that the
+      // browser is signed in and the Volume is one the user may use, rather
+      // than retry one that never will. The check also renews the sign-in,
+      // which the WebSocket upgrade doesn't, so it's made before each attempt.
+      fetchAccount().then(
+        (account) => {
+          if (stopped) {
+            return;
+          }
+          if (account.volumes.some((v) => v.id === volume)) {
+            open();
+          } else {
+            stop();
+            setConnection({ status: "unavailable" });
+          }
+        },
+        (err: unknown) => {
+          if (stopped) {
+            return;
+          }
+          if (err instanceof SignedOut) {
+            stop();
+            signIn();
+            return;
+          }
+          retry(err instanceof Error ? err.message : String(err));
+        },
+      );
+    };
+    const open = (): void => {
       const ws = new WebSocket(sessionUrl(location, volume));
       socket = ws;
       WebSocketSession.open(ws, machineName(navigator.userAgent)).then(

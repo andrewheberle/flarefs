@@ -52,10 +52,21 @@ ${loopback}
   return render("Allow access to FlareFS?", body, 200, headers);
 }
 
-/** Renders an error page, for a sign-in that can't go on and has nowhere safe to send the browser back to. */
-export function errorPage(title: string, detail: string, status: number, headers: Headers = new Headers()): Response {
+/** A link on a page, such as to sign in again. */
+export interface PageLink {
+  readonly href: string;
+  readonly text: string;
+}
+
+/**
+ * Renders a page saying how a sign-in ended: one that can't go on and has
+ * nowhere safe to send the browser back to, or a sign-out. `link` offers
+ * the next step, such as signing in again.
+ */
+export function errorPage(title: string, detail: string, status: number, headers: Headers = new Headers(), link?: PageLink): Response {
+  const next = link === undefined ? "" : `\n<p><a href="${escape(link.href)}">${escape(link.text)}</a></p>`;
   const body = `<h1>${escape(title)}</h1>
-<p>${escape(detail)}</p>`;
+<p>${escape(detail)}</p>${next}`;
   return render(title, body, status, headers);
 }
 
@@ -78,6 +89,7 @@ h1{font-size:1.35rem;margin:0 0 1rem}
 .warn{border-left:4px solid ${INK};padding-left:.75rem}
 button{font:inherit;padding:.5rem 1.25rem;margin:1rem .5rem 0 0;border-radius:6px;border:1px solid ${INK};background:#fff;color:${INK};cursor:pointer}
 button.primary{background:${INK};color:#fff}
+a{color:${INK};font-weight:600}
 button.primary:focus-visible{outline:3px solid ${GOLD};outline-offset:2px}
 </style>
 </head>

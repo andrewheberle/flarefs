@@ -42,7 +42,7 @@
   },
   // The web app (web/), built with `npm run build` there. The Worker runs
   // first on every request, so the app is served only on the web hostname,
-  // after the Access check, and never to native clients (ADR 0026).
+  // and never to native clients (ADR 0026).
   "assets": {
     "directory": "../web/dist",
     "binding": "ASSETS",

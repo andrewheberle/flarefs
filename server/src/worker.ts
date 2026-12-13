@@ -1,5 +1,6 @@
 import { ADMIN_PREFIX, serveAdmin } from "./admin";
-import { ACCESS_JWT_HEADER, authenticate, authenticateAccess, bearerToken, type Principal } from "./auth";
+import { authenticate, bearerToken, type Principal } from "./auth";
+import { authenticateBrowser, serveSignIn, signInHref, withCookies } from "./browser";
 import { readChunk, serveChunk } from "./chunks";
 import {
   ConfigError,
@@ -9,6 +10,7 @@ import {
   parseToken,
   parseVolumes,
   parseWeb,
+  webOriginOf,
   type OAuthConfig,
   type VolumeConfig,
   type WebConfig,
@@ -47,7 +49,11 @@ interface Config {
   readonly adminToken: string | null;
   readonly volumes: readonly VolumeConfig[];
   readonly web: WebConfig | null;
-  /** The Worker's own OAuth server (ADR 0034), or `null` if signing in is off. */
+  /**
+   * The Worker's own OAuth server (ADR 0034), or `null` if signing in is off.
+   * The web hostname refuses every request without it, as browsers sign in
+   * through it.
+   */
   readonly oauth: OAuthConfig | null;
 }
 
@@ -61,9 +67,15 @@ export default {
     if (config === null) {
       return new Response("Server misconfigured", { status: 500 });
     }
-    const { web } = config;
+    const { web, oauth } = config;
     if (web !== null && new URL(request.url).hostname === web.hostname) {
-      return serveWeb(request, env, config, web);
+      if (oauth === null) {
+        // Browsers sign in through the OAuth server, so the web hostname
+        // waits for it, and native clients carry on meanwhile.
+        console.error({ message: "refusing web requests: FLAREFS_WEB needs FLAREFS_OIDC, as browsers sign in through the Worker" });
+        return new Response("Server misconfigured", { status: 500 });
+      }
+      return serveWeb(request, env, ctx, config, oauth);
     }
     return serveNative(request, env, ctx, config);
   },
@@ -141,25 +153,75 @@ async function serveNative(request: Request, env: Env, ctx: ExecutionContext, co
 }
 
 /**
- * Authenticates a browser's request by its Access JWT, refuses requests from
- * other sites, then serves the web app's API, a Session, a download or the
- * app itself (ADR 0025, ADR 0026). Every route that names a Volume checks
- * the user may use it from the web, and answers as if it didn't exist if not.
+ * Refuses requests from other sites, serves the sign-in routes and the app
+ * itself, then authenticates a browser's request by its cookies, renewing
+ * them if they need it, and serves the web app's API, a Session or a
+ * download (ADR 0025, ADR 0026, ADR 0034). Every route that names a Volume
+ * checks the user may use it from the web, and answers as if it didn't
+ * exist if not.
  */
-async function serveWeb(request: Request, env: Env, config: Config, web: WebConfig): Promise<Response> {
-  const principal = await authenticateAccess(request, web);
-  if (principal === null) {
-    return new Response("Sign in through Cloudflare Access", { status: 403, headers: { "Cache-Control": "no-store" } });
-  }
-  // The browser sends Access's cookie on any request to this hostname, even
-  // one another site makes, so anything that can change state must come
-  // from the app's own pages.
+async function serveWeb(request: Request, env: Env, ctx: ExecutionContext, config: Config, oauth: OAuthConfig): Promise<Response> {
+  // The browser sends its cookies on a request to this hostname that another
+  // site starts from a link or form, so anything that can change state must
+  // come from the app's own pages.
   const url = new URL(request.url);
   const upgrade = request.headers.get("Upgrade")?.toLowerCase() === "websocket";
   if ((upgrade || (request.method !== "GET" && request.method !== "HEAD")) && request.headers.get("Origin") !== url.origin) {
     return new Response("Requests from other sites are refused", { status: 403 });
   }
+  const signIn = await serveSignIn(request, env, ctx, oauth, {
+    closeSessions: async (keys) => {
+      await Promise.all(config.volumes.map((v) => volumeObject(env, v).closeSessions(keys)));
+    },
+  });
+  if (signIn !== null) {
+    return signIn;
+  }
+  // The app's own files hold nothing of the user's, and a browser fetches
+  // some, such as its manifest, without cookies.
+  if (!url.pathname.startsWith("/v1/") && !url.pathname.startsWith("/api/")) {
+    return serveApp(request, env, url);
+  }
 
+  const route = routeOf(url.pathname);
+  const auth = await authenticateBrowser(request, env, ctx, oauth, {
+    fresh: route?.kind === "session",
+    refresh: route?.kind !== "session",
+  });
+  switch (auth.kind) {
+    case "signed-in":
+      return withCookies(await serveSignedIn(request, env, config, auth.principal, url, route), auth.cookies);
+    case "signed-out":
+      // A download is a link the user followed, so it goes to sign in and
+      // comes back; the app's own requests get a 401 and do the same.
+      if (route?.kind === "file" && request.method === "GET") {
+        return withCookies(
+          new Response(null, { status: 302, headers: { Location: signInHref(url.pathname), "Cache-Control": "no-store" } }),
+          auth.cookies,
+        );
+      }
+      return withCookies(new Response("Sign in first", { status: 401, headers: { "Cache-Control": "no-store" } }), auth.cookies);
+    case "unavailable":
+      return new Response("The identity provider couldn't be reached; try again shortly", {
+        status: 503,
+        headers: { "Retry-After": "30", "Cache-Control": "no-store" },
+      });
+    default: {
+      const unhandled: never = auth;
+      throw new Error(`unhandled sign-in ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
+/** Serves a signed-in browser's request for the web app's API, a Session or a download. */
+async function serveSignedIn(
+  request: Request,
+  env: Env,
+  config: Config,
+  principal: Principal,
+  url: URL,
+  route: Route | null,
+): Promise<Response> {
   const usable = config.volumes.filter((v) => allowed(v, principal.name));
   if (url.pathname === VOLUMES_PATH) {
     return Response.json(
@@ -167,12 +229,8 @@ async function serveWeb(request: Request, env: Env, config: Config, web: WebConf
       { headers: { "Cache-Control": "no-store" } },
     );
   }
-  const route = routeOf(url.pathname);
   if (route === null) {
-    if (url.pathname.startsWith("/v1/") || url.pathname.startsWith("/api/")) {
-      return new Response("Not found", { status: 404 });
-    }
-    return serveApp(request, env, url);
+    return new Response("Not found", { status: 404 });
   }
   const volume = usable.find((v) => v.id === route.volume);
   if (volume === undefined) {
@@ -180,13 +238,6 @@ async function serveWeb(request: Request, env: Env, config: Config, web: WebConf
   }
   switch (route.kind) {
     case "session":
-      // Whether Access forwards its header on a WebSocket upgrade, or only
-      // the cookie arrives (#210). Neither the email nor the JWT is logged.
-      console.log({
-        message: "opening a web Session",
-        volume: volume.id,
-        jwtFrom: request.headers.has(ACCESS_JWT_HEADER) ? "header" : "cookie",
-      });
       return openSession(request, env, volume, principal);
     case "file":
       return serveDownload(
@@ -211,8 +262,8 @@ async function serveWeb(request: Request, env: Env, config: Config, web: WebConf
 
 /**
  * Serves the web app's files, with headers that let its pages load scripts
- * and styles, and connect, only to the app's own origin, and that keep other
- * sites from framing them.
+ * and styles, connect and post forms only to the app's own origin, and that
+ * keep other sites from framing them.
  */
 async function serveApp(request: Request, env: Env, url: URL): Promise<Response> {
   const response = await env.ASSETS.fetch(request);
@@ -220,10 +271,13 @@ async function serveApp(request: Request, env: Env, url: URL): Promise<Response>
   const socket = `${url.protocol === "https:" ? "wss:" : "ws:"}//${url.host}`;
   copy.headers.set(
     "Content-Security-Policy",
-    `default-src 'self'; connect-src 'self' ${socket}; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+    `default-src 'self'; connect-src 'self' ${socket}; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`,
   );
   copy.headers.set("X-Content-Type-Options", "nosniff");
-  copy.headers.set("Referrer-Policy", "no-referrer");
+  // Paths name folders and files, so they never go to other sites. The app's
+  // own requests keep theirs, so a form it posts carries its Origin rather
+  // than "null", which the Origin check would refuse.
+  copy.headers.set("Referrer-Policy", "same-origin");
   return copy;
 }
 
@@ -293,12 +347,14 @@ function loadConfig(env: Env): Config | null {
     // secrets, and FLAREFS_WEB and FLAREFS_OIDC are optional, so none is in
     // the generated Env type.
     const token = parseToken(Reflect.get(env, "FLAREFS_TOKEN"));
+    const web = parseWeb(Reflect.get(env, "FLAREFS_WEB"));
+    const oauth = parseOAuth(Reflect.get(env, "FLAREFS_OIDC"), Reflect.get(env, "FLAREFS_OIDC_CLIENT_SECRET"));
     return {
       token,
       adminToken: parseAdminToken(Reflect.get(env, "FLAREFS_ADMIN_TOKEN"), token),
       volumes: parseVolumes(env.FLAREFS_VOLUMES),
-      web: parseWeb(Reflect.get(env, "FLAREFS_WEB")),
-      oauth: parseOAuth(Reflect.get(env, "FLAREFS_OIDC"), Reflect.get(env, "FLAREFS_OIDC_CLIENT_SECRET")),
+      web,
+      oauth: oauth === null || web === null ? oauth : { ...oauth, web: webOriginOf(oauth, web) },
     };
   } catch (err) {
     if (err instanceof ConfigError) {

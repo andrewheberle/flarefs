@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fetchAccount, parseAccount } from "../src/api";
+import { SignedOut, fetchAccount, parseAccount, signInHref } from "../src/api";
 
 describe("parseAccount", () => {
   it("accepts the Worker's answer", () => {
@@ -29,8 +29,23 @@ describe("fetchAccount", () => {
     expect(urls).toEqual(["/api/volumes"]);
   });
 
+  it("throws SignedOut when the browser isn't signed in", async () => {
+    const fetcher = (): Promise<Response> => Promise.resolve(new Response("Sign in first", { status: 401 }));
+    await expect(fetchAccount(fetcher)).rejects.toBeInstanceOf(SignedOut);
+  });
+
   it("throws when the Worker refuses", async () => {
     const fetcher = (): Promise<Response> => Promise.resolve(new Response("no", { status: 403 }));
     await expect(fetchAccount(fetcher)).rejects.toThrow("403");
+  });
+});
+
+describe("signInHref", () => {
+  it.each([
+    { path: "/", want: "/login?next=%2F" },
+    { path: "/v/dev/Docs/", want: "/login?next=%2Fv%2Fdev%2FDocs%2F" },
+    { path: "/v/dev/a b?x=1", want: "/login?next=%2Fv%2Fdev%2Fa%20b%3Fx%3D1" },
+  ])("comes back to $path", ({ path, want }) => {
+    expect(signInHref(path)).toBe(want);
   });
 });
