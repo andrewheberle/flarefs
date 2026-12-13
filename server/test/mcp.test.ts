@@ -59,10 +59,10 @@ function toHex(bytes: Uint8Array): string {
  * Session, as chunks of at most `chunk` bytes, creating the file or
  * committing its next Generation.
  */
-async function writeFile(name: string, content: Uint8Array<ArrayBuffer>, chunk = 64 * 1024): Promise<bigint> {
+async function writeFile(name: string, content: Uint8Array<ArrayBuffer>, chunk = 64 * 1024, first = chunk): Promise<bigint> {
   const extents: { sha256: Uint8Array; length: number }[] = [];
-  for (let at = 0; at < content.length; at += chunk) {
-    const piece = content.slice(at, at + chunk);
+  for (let at = 0; at < content.length; at += at === 0 ? first : chunk) {
+    const piece = content.slice(at, at + (at === 0 ? first : chunk));
     const hash = await sha256(piece);
     const response = await send(
       new Request(`${ORIGIN}/v1/volumes/dev/chunks/${toHex(hash)}`, {
@@ -224,6 +224,9 @@ describe("the MCP server", () => {
     const firstEntries = first.entries as { name: string }[];
     expect(firstEntries).toHaveLength(200);
     expect(typeof first.next_cursor).toBe("string");
+    // An entry the first page gave goes before the second page is asked for.
+    const manyId = resultOf(await writer.call({ case: "lookup", value: { path: [FOLDER, folder] } }), "lookup").entry?.id ?? 0n;
+    await writer.call({ case: "unlink", value: { folder: manyId, name: "f000.txt", isFolder: false } });
     const second = jsonOf(await callTool("list_folder", { volume: "dev", path, cursor: first.next_cursor }));
     const secondEntries = second.entries as { name: string }[];
     expect(secondEntries).toHaveLength(5);
@@ -235,6 +238,20 @@ describe("the MCP server", () => {
 
     const wrong = await callTool("list_folder", { volume: "dev", path: `/${FOLDER}`, cursor: first.next_cursor });
     expect(wrong.isError).toBe(true);
+    // Every Volume's root has ID 1, so only the Volume tells their cursors apart.
+    const open = await connect({}, (r) => sendOAuth(new Request(r.url.replace("/volumes/dev/", "/volumes/open/"), r)));
+    await open.call(hello("writer"));
+    for (let i = 0; i < 201; i++) {
+      await open.call({ case: "open", value: { path: [`${FOLDER}-${String(i)}`], disposition: Disposition.CREATE } });
+    }
+    open.close();
+    const root = jsonOf(await callTool("list_folder", { volume: "open" }));
+    expect(root.next_cursor).toBeDefined();
+    const otherVolume = await callTool("list_folder", { volume: "dev", cursor: root.next_cursor });
+    expect(otherVolume.isError).toBe(true);
+    expect(textOf(otherVolume)).toContain("cursor");
+    const otherKind = await callTool("list_history", { volume: "dev", path: `/${FOLDER}/${folder}/f001.txt`, cursor: first.next_cursor });
+    expect(otherKind.isError).toBe(true);
   });
 
   it("reads text 256 KiB a call, with an offset to read on, without splitting a character", async () => {
@@ -264,6 +281,30 @@ describe("the MCP server", () => {
     await writeFile("photo.png", image);
     const result = await callTool("read_file", { volume: "dev", path: `/${FOLDER}/photo.png` });
     expect(result.content).toEqual([{ type: "image", mimeType: "image/png", data: image.toBase64() }]);
+  });
+
+  it("tells an image whose signature is split across chunks", async () => {
+    const image = png(40);
+    await writeFile("split.png", image, 12, 4);
+    const result = await callTool("read_file", { volume: "dev", path: `/${FOLDER}/split.png` });
+    expect(result.content).toEqual([{ type: "image", mimeType: "image/png", data: image.toBase64() }]);
+  });
+
+  it("refuses to read a file that's being deleted", async () => {
+    await writeFile("leaving.txt", utf8("bye"));
+    const opened = resultOf(
+      await writer.call({
+        case: "open",
+        value: { path: [FOLDER, "leaving.txt"], disposition: Disposition.OPEN, access: { read: true, delete: true }, share: { read: true, write: true, delete: true } },
+      }),
+      "open",
+    );
+    await writer.call({ case: "setDelete", value: { id: opened.entry?.id ?? 0n, handle: opened.handle, deletePending: true } });
+    const result = await callTool("read_file", { volume: "dev", path: `/${FOLDER}/leaving.txt` });
+    await writer.call({ case: "setDelete", value: { id: opened.entry?.id ?? 0n, handle: opened.handle, deletePending: false } });
+    await writer.call({ case: "release", value: { handle: opened.handle } });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain("being deleted");
   });
 
   it("refuses an image over 5 MiB", async () => {
@@ -351,6 +392,42 @@ describe("the MCP server", () => {
     expect(typeof field("ms")).toBe("number");
     expect(JSON.stringify(lines)).not.toContain("secret-name");
   });
+
+  it("logs the file a refused call was about", async () => {
+    const id = await writeFile("refused.zip", new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2, 3]));
+    const logs = vi.spyOn(console, "log");
+    await callTool("read_file", { volume: "dev", path: `/${FOLDER}/refused.zip` });
+    const lines = logs.mock.calls.map(([line]: unknown[]) => line).filter((line) => JSON.stringify(line).includes("mcp tool call"));
+    logs.mockRestore();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ tool: "read_file", file: id.toString(), result: "refused-type" });
+  });
+
+  it("pages history from the last Generation listed, whatever a save adds meanwhile", async () => {
+    const id = await writeFile("busy.txt", utf8("0"));
+    const hash = await sha256(utf8("0"));
+    const save = async (): Promise<void> => {
+      const opened = resultOf(
+        await writer.call({ case: "open", value: { path: [FOLDER, "busy.txt"], disposition: Disposition.OPEN, access: { read: true, write: true }, share: { read: true, write: true, delete: true } } }),
+        "open",
+      );
+      await writer.call({
+        case: "commit",
+        value: { id, handle: opened.handle, baseGeneration: opened.entry?.generation ?? 0n, size: 1n, extents: [{ sha256: hash, length: 1 }] },
+      });
+      await writer.call({ case: "release", value: { handle: opened.handle } });
+    };
+    for (let i = 0; i < 201; i++) {
+      await save();
+    }
+    const path = `/${FOLDER}/busy.txt`;
+    const first = jsonOf(await callTool("list_history", { volume: "dev", path }));
+    await save();
+    const second = jsonOf(await callTool("list_history", { volume: "dev", path, cursor: first.next_cursor }));
+    const generations = [...(first.generations as { generation: number }[]), ...(second.generations as { generation: number }[])].map((g) => g.generation);
+    expect(generations).toEqual(Array.from({ length: 201 }, (_, i) => 201 - i));
+    expect(second.next_cursor).toBeUndefined();
+  }, 60_000);
 });
 
 /** The test folder's ID. */

@@ -1,4 +1,5 @@
 import { Code, Kind, type Entry, type Extent, type HistoricGeneration } from "../gen/flarefs/v1/flarefs_pb";
+import { nameKey } from "../volume/names";
 import { Refusal } from "../volume/refusal";
 import { MAX_IMAGE_BYTES, MAX_TEXT_BYTES, decodeText, formatSize, sniff } from "./content";
 import { ask, type WorkerSession } from "./session";
@@ -116,17 +117,24 @@ export const TOOLS: readonly Tool[] = [
     inputSchema: schema({ volume: VOLUME, path: { ...PATH, description: `${PATH.description} The root if not given.` }, cursor: CURSOR }, ["volume"]),
     run: (context, args) =>
       outcome(() =>
-        withSession(context, args, async (session, a) => {
+        withSession(context, args, async (session, a, volume) => {
           const path = optionalString(a, "path") ?? "";
           const { entry } = await ask(session, { case: "lookup", value: { path: splitPath(path) } });
           const folder = requireEntry(entry);
           if (folder.kind !== Kind.FOLDER) {
             throw new ToolError(`${path} is a file, not a folder`, "not-a-folder");
           }
-          const at = readCursor(optionalString(a, "cursor"), folder.id.toString());
+          const scope = [volume.id, "folder", folder.id.toString()];
+          const after = readCursor(optionalString(a, "cursor"), scope);
           const { entries } = await ask(session, { case: "readDir", value: { folder: folder.id } });
-          const page = entries.slice(at, at + PAGE_SIZE);
-          const next = at + PAGE_SIZE < entries.length ? writeCursor(folder.id.toString(), at + PAGE_SIZE) : null;
+          // ReadDir orders entries by name key, as SQLite compares it: by
+          // its UTF-8 bytes. Going on after the last key returned, rather
+          // than an index, misses nothing when an entry before it goes.
+          const start = after === null ? 0 : entries.findIndex((e) => compareKeys(nameKey(e.name), after[0] ?? "") > 0);
+          const rest = start < 0 ? [] : entries.slice(start);
+          const page = rest.slice(0, PAGE_SIZE);
+          const last = page.at(-1);
+          const next = rest.length > PAGE_SIZE && last !== undefined ? writeCursor(scope, [nameKey(last.name)]) : null;
           return {
             content: json({
               path: joinPath(splitPath(path)),
@@ -184,11 +192,14 @@ export const TOOLS: readonly Tool[] = [
           if (file.kind !== Kind.FILE) {
             throw new ToolError(`${path} is a folder: list it with list_folder`, "is-a-folder");
           }
-          const content = await ask(session, { case: "getExtents", value: { id: file.id } });
-          return {
-            content: await readContent(context, volume, content.extents, Number(content.size), a),
-            file: file.id,
-          };
+          return aboutFile(file.id, async () => {
+            // A mount can't open a file that's being deleted either.
+            if (file.deletePending) {
+              throw new ToolError("The file is being deleted, so it can't be read. Its earlier Generations can, with list_history.", "delete-pending");
+            }
+            const content = await ask(session, { case: "getExtents", value: { id: file.id } });
+            return { content: await readContent(context, volume, content.extents, Number(content.size), a), file: file.id };
+          });
         }),
       ),
   },
@@ -199,12 +210,24 @@ export const TOOLS: readonly Tool[] = [
     inputSchema: schema({ volume: VOLUME, path: PATH, file_id: FILE_ID, cursor: CURSOR }, ["volume"]),
     run: (context, args) =>
       outcome(() =>
-        withSession(context, args, async (session, a) => {
+        withSession(context, args, async (session, a, volume) => {
           const id = await fileIdOf(session, a);
-          const at = readCursor(optionalString(a, "cursor"), id.toString());
+          const scope = [volume.id, "history", id.toString()];
+          const after = readCursor(optionalString(a, "cursor"), scope);
           const { generations } = await ask(session, { case: "listGenerations", value: { id } });
-          const page = generations.slice(at, at + PAGE_SIZE);
-          const next = at + PAGE_SIZE < generations.length ? writeCursor(id.toString(), at + PAGE_SIZE) : null;
+          // Newest first, by when each was superseded, then file ID and
+          // Generation, as ListGenerations orders them. Going on after the
+          // last one returned, rather than an index, isn't thrown off by a
+          // Generation a later save adds.
+          const last = after === null ? null : historyKey(after);
+          const start = last === null ? 0 : generations.findIndex((g) => compareHistory(g, last) > 0);
+          const rest = start < 0 ? [] : generations.slice(start);
+          const page = rest.slice(0, PAGE_SIZE);
+          const end = page.at(-1);
+          const next =
+            rest.length > PAGE_SIZE && end !== undefined
+              ? writeCursor(scope, [end.supersededNs.toString(), end.id.toString(), end.generation.toString()])
+              : null;
           return {
             content: json({
               file_id: id.toString(),
@@ -242,14 +265,13 @@ export const TOOLS: readonly Tool[] = [
           const generation = requiredInteger(a, "generation", 1);
           const fromText = optionalString(a, "from_file_id");
           const from = fromText === undefined ? id : parseId(fromText, "from_file_id");
-          const content = await ask(session, {
-            case: "getExtents",
-            value: { id, fromId: from, fromGeneration: BigInt(generation) },
+          return aboutFile(id, async () => {
+            const content = await ask(session, {
+              case: "getExtents",
+              value: { id, fromId: from, fromGeneration: BigInt(generation) },
+            });
+            return { content: await readContent(context, volume, content.extents, Number(content.size), a), file: id };
           });
-          return {
-            content: await readContent(context, volume, content.extents, Number(content.size), a),
-            file: id,
-          };
         }),
       ),
   },
@@ -257,22 +279,24 @@ export const TOOLS: readonly Tool[] = [
     name: "list_deleted",
     title: "List deleted files",
     description:
-      "Lists deleted files whose history FlareFS still keeps, for 30 days after the delete, newest first, under a folder's path or the whole Volume. Gives each one's file_id, for list_history and read_generation.",
+      "Lists deleted files whose history FlareFS still keeps, for 30 days after the delete, newest first, under a folder's path, its subfolders included, as a deleted folder's files can be found no other way, or the whole Volume. Gives each one's file_id, for list_history and read_generation.",
     inputSchema: schema(
       { volume: VOLUME, path: { ...PATH, description: `${PATH.description} The folder needn't exist any more. The whole Volume if not given.` }, cursor: CURSOR },
       ["volume"],
     ),
     run: (context, args) =>
       outcome(() =>
-        withSession(context, args, async (session, a) => {
+        withSession(context, args, async (session, a, volume) => {
           const path = splitPath(optionalString(a, "path") ?? "");
-          const cursor = readDeletedCursor(optionalString(a, "cursor"));
+          const scope = [volume.id, "deleted", nameKey(joinPath(path))];
+          const after = readCursor(optionalString(a, "cursor"), scope);
+          const cursor = after === null ? { deletedNs: 0n, id: 0n } : deletedKey(after);
           const page = await ask(session, {
             case: "listDeleted",
             value: { path, limit: 100, afterDeletedNs: cursor.deletedNs, afterId: cursor.id },
           });
           const last = page.files.at(-1);
-          const next = page.more && last !== undefined ? writeDeletedCursor(last.deletedNs, last.id) : null;
+          const next = page.more && last !== undefined ? writeCursor(scope, [last.deletedNs.toString(), last.id.toString()]) : null;
           return {
             content: json({
               files: page.files.map((f) => ({
@@ -301,19 +325,42 @@ async function outcome(body: () => Promise<Answer>): Promise<ToolOutcome> {
   try {
     const answer = await body();
     return { content: answer.content, isError: false, file: answer.file === null ? null : String(answer.file), result: "ok" };
-  } catch (err) {
+  } catch (thrown) {
+    const file = thrown instanceof InFile ? String(thrown.file) : null;
+    const err = thrown instanceof InFile ? thrown.cause : thrown;
     if (err instanceof ToolError) {
-      return failed(err.message, err.result);
+      return failed(err.message, err.result, file);
     }
     if (err instanceof Refusal) {
-      return failed(refusalMessage(err.code), Code[err.code].toLowerCase().replaceAll("_", "-"));
+      return failed(refusalMessage(err.code), Code[err.code].toLowerCase().replaceAll("_", "-"), file);
     }
     throw err;
   }
 }
 
-function failed(message: string, result: string): ToolOutcome {
-  return { content: [{ type: "text", text: message }], isError: true, file: null, result };
+function failed(message: string, result: string, file: string | null): ToolOutcome {
+  return { content: [{ type: "text", text: message }], isError: true, file, result };
+}
+
+/** A failure of a call that had found its file, which the log line still names. */
+class InFile extends Error {
+  override readonly name = "InFile";
+
+  constructor(
+    override readonly cause: unknown,
+    readonly file: bigint,
+  ) {
+    super("a call about a file failed");
+  }
+}
+
+/** Runs `body`, a call's work on file `file`, so that a failure keeps the file's ID for the log. */
+async function aboutFile(file: bigint, body: () => Promise<Answer>): Promise<Answer> {
+  try {
+    return await body();
+  } catch (err) {
+    throw new InFile(err, file);
+  }
 }
 
 /** What a caller is told of a refusal; the detail may name files, so it isn't passed on whole. */
@@ -395,8 +442,7 @@ async function readContent(
     return chunk;
   };
   const read = (start: number, end: number): Promise<Uint8Array> => readRange(readChunk, extents, start, end);
-  const first = extents[0];
-  const head = await read(0, Math.min(size, first?.length ?? 0, 16));
+  const head = await read(0, Math.min(size, 16));
   const sniffed = sniff(head);
   switch (sniffed.kind) {
     case "image":
@@ -416,7 +462,8 @@ async function readContent(
         throw new ToolError(`The offset is past the file's end, at ${String(size)} bytes.`, "bad-arguments");
       }
       const end = Math.min(size, offset + length);
-      const window = decodeText(await read(offset, end), offset, end === size);
+      const [bytes, before] = await Promise.all([read(offset, end), read(Math.max(0, offset - 3), offset)]);
+      const window = decodeText(bytes, offset, end === size, before);
       if (window === null) {
         throw new ToolError(refusedType("application/octet-stream", size), "refused-type");
       }
@@ -458,7 +505,9 @@ async function readRange(
       const hash = toHex(extent.sha256);
       const chunk = await readChunk(hash);
       if (chunk?.byteLength !== extent.length) {
-        throw new Error(`chunk ${hash} is missing or the wrong length`);
+        // The Volume hears of the loss from the read (ADR 0030); the hash
+        // stays out of the result and the logs.
+        throw new ToolError("Part of the file's content can't be read right now. Try again later.", "chunk-unavailable");
       }
       out.set(chunk.subarray(from - offset, to - offset), from - start);
     }
@@ -585,48 +634,85 @@ function parseId(text: string, name: string): bigint {
 }
 
 /**
- * A listing's cursor: the index to go on from, in the listing of `of`, a
- * folder's or file's ID. A cursor from another listing is refused.
+ * A listing's cursor: where to go on from, for the listing `scope` names (its
+ * Volume, its kind and what it lists). A cursor from another listing is
+ * refused.
+ *
+ * @returns the key to go on after, or `null` to start at the beginning.
  */
-function readCursor(cursor: string | undefined, of: string): number {
+function readCursor(cursor: string | undefined, scope: readonly string[]): string[] | null {
   if (cursor === undefined) {
-    return 0;
+    return null;
   }
-  const [cursorOf, at] = decodeCursor(cursor);
-  const index = Number(at);
-  if (cursorOf !== of || !Number.isSafeInteger(index) || index < 0 || String(index) !== at) {
+  const parts = decodeCursor(cursor);
+  if (parts.length <= scope.length || scope.some((s, i) => parts[i] !== s)) {
     throw new ToolError("The cursor isn't one this listing gave.", "bad-cursor");
   }
-  return index;
+  return parts.slice(scope.length);
 }
 
-function writeCursor(of: string, at: number): string {
-  return encodeCursor([of, String(at)]);
+function writeCursor(scope: readonly string[], key: readonly string[]): string {
+  return encodeCursor([...scope, ...key]);
 }
 
-function readDeletedCursor(cursor: string | undefined): { deletedNs: bigint; id: bigint } {
-  if (cursor === undefined) {
-    return { deletedNs: 0n, id: 0n };
+/** A history cursor's key: when the last Generation listed was superseded, its file and Generation. */
+function historyKey(key: readonly string[]): { supersededNs: bigint; id: bigint; generation: bigint } {
+  const [supersededNs, id, generation] = key;
+  if (key.length !== 3 || !isDecimal(supersededNs) || !isDecimal(id) || !isDecimal(generation)) {
+    throw new ToolError("The cursor isn't one this listing gave.", "bad-cursor");
   }
-  const [kind, deletedNs, id] = decodeCursor(cursor);
-  if (kind !== "deleted" || deletedNs === undefined || id === undefined || !/^[0-9]{1,20}$/.test(deletedNs) || !/^[0-9]{1,20}$/.test(id)) {
+  return { supersededNs: BigInt(supersededNs), id: BigInt(id), generation: BigInt(generation) };
+}
+
+/**
+ * Compares `g` with `last` in ListGenerations' order: newest superseded
+ * first, then by file ID and Generation, both descending.
+ *
+ * @returns a positive number if `g` comes after `last`.
+ */
+function compareHistory(g: HistoricGeneration, last: { supersededNs: bigint; id: bigint; generation: bigint }): number {
+  const order = [last.supersededNs - g.supersededNs, last.id - g.id, last.generation - g.generation].find((d) => d !== 0n) ?? 0n;
+  return order > 0n ? 1 : order < 0n ? -1 : 0;
+}
+
+/** A deleted files cursor's key: when the last file listed was deleted, and its ID. */
+function deletedKey(key: readonly string[]): { deletedNs: bigint; id: bigint } {
+  const [deletedNs, id] = key;
+  if (key.length !== 2 || !isDecimal(deletedNs) || !isDecimal(id)) {
     throw new ToolError("The cursor isn't one this listing gave.", "bad-cursor");
   }
   return { deletedNs: BigInt(deletedNs), id: BigInt(id) };
 }
 
-function writeDeletedCursor(deletedNs: bigint, id: bigint): string {
-  return encodeCursor(["deleted", deletedNs.toString(), id.toString()]);
+function isDecimal(text: string | undefined): text is string {
+  return text !== undefined && /^[0-9]{1,20}$/.test(text);
+}
+
+/** Compares two name keys by their UTF-8 bytes, as SQLite orders them. */
+function compareKeys(a: string, b: string): number {
+  const x = new TextEncoder().encode(a);
+  const y = new TextEncoder().encode(b);
+  for (let i = 0; i < Math.min(x.length, y.length); i++) {
+    const d = (x[i] ?? 0) - (y[i] ?? 0);
+    if (d !== 0) {
+      return d;
+    }
+  }
+  return x.length - y.length;
 }
 
 function encodeCursor(parts: readonly string[]): string {
-  return btoa(parts.join(":")).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+  return new TextEncoder().encode(JSON.stringify(parts)).toBase64({ alphabet: "base64url", omitPadding: true });
 }
 
 function decodeCursor(cursor: string): string[] {
   try {
-    return atob(cursor.replaceAll("-", "+").replaceAll("_", "/")).split(":");
+    const parts: unknown = JSON.parse(new TextDecoder().decode(Uint8Array.fromBase64(cursor, { alphabet: "base64url" })));
+    if (Array.isArray(parts) && parts.every((p) => typeof p === "string")) {
+      return parts;
+    }
   } catch {
-    throw new ToolError("The cursor isn't one this listing gave.", "bad-cursor");
+    // Not a cursor this server wrote; refused below.
   }
+  throw new ToolError("The cursor isn't one this listing gave.", "bad-cursor");
 }

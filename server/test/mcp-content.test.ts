@@ -13,6 +13,7 @@ describe("sniffing a file's type", () => {
     { name: "PDF", head: [...utf8("%PDF-1.7")], want: { kind: "binary", type: "application/pdf" } },
     { name: "an Office document", head: [0x50, 0x4b, 0x03, 0x04, 0x14], want: { kind: "binary", type: "application/zip" } },
     { name: "text", head: [...utf8("hello")], want: { kind: "maybe-text" } },
+    { name: "text that starts like a DOS executable", head: [...utf8("MZ notes")], want: { kind: "maybe-text" } },
   ])("tells $name", ({ head, want }) => {
     expect(sniff(new Uint8Array(head))).toEqual(want);
   });
@@ -35,12 +36,19 @@ describe("decoding a window of text", () => {
 
   it("skips a character the window's start cuts", () => {
     // From byte 2, inside the é, of "aéb".
-    expect(decodeText(utf8("aéb").subarray(2), 2, true)).toEqual({ text: "b", start: 3, end: 4 });
+    const bytes = utf8("aéb");
+    expect(decodeText(bytes.subarray(2), 2, true, bytes.subarray(0, 2))).toEqual({ text: "b", start: 3, end: 4 });
+  });
+
+  it("refuses a window starting with a continuation byte no character before it begins", () => {
+    // "ab" then a stray continuation byte at offset 2.
+    expect(decodeText(new Uint8Array([0x80, 0x63]), 2, true, utf8("ab"))).toBeNull();
   });
 
   it.each([
     { name: "invalid UTF-8", bytes: new Uint8Array([0x61, 0xff, 0x62]) },
     { name: "a NUL", bytes: new Uint8Array([0x61, 0x00, 0x62]) },
+    { name: "a continuation byte at the file's start", bytes: new Uint8Array([0x80, 0x4f, 0x4b]) },
   ])("refuses $name", ({ bytes }) => {
     expect(decodeText(bytes, 0, true)).toBeNull();
   });

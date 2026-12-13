@@ -19,7 +19,12 @@ export type Sniffed =
   | { readonly kind: "binary"; readonly type: string }
   | { readonly kind: "maybe-text" };
 
-/** Signatures of types a call refuses, so the refusal can name them. */
+/**
+ * Signatures of types a call refuses, so the refusal can name them. Each is
+ * long enough, or holds bytes text doesn't, that no text starts with it.
+ * Executables have no such signature (a DOS header starts with "MZ"), but
+ * hold NULs within their first bytes, so decoding refuses them as binary.
+ */
 const BINARY: readonly { readonly magic: readonly number[]; readonly type: string }[] = [
   { magic: [0x25, 0x50, 0x44, 0x46, 0x2d], type: "application/pdf" },
   // Office documents (docx, xlsx, pptx) are ZIP archives too.
@@ -30,7 +35,6 @@ const BINARY: readonly { readonly magic: readonly number[]; readonly type: strin
   { magic: [0x1f, 0x8b], type: "application/gzip" },
   { magic: [0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c], type: "application/x-7z-compressed" },
   { magic: [0x52, 0x61, 0x72, 0x21, 0x1a, 0x07], type: "application/vnd.rar" },
-  { magic: [0x4d, 0x5a], type: "application/x-msdownload" },
   { magic: [0x7f, 0x45, 0x4c, 0x46], type: "application/x-elf" },
 ];
 
@@ -76,17 +80,23 @@ function continuation(b: number | undefined): boolean {
 
 /**
  * Decodes `bytes`, the file's bytes from offset `at`, as UTF-8 text. A
- * character cut by the window's start is skipped, and one cut by its end is
- * left for the next window, unless the window ends at the file's end
- * (`last`).
+ * character cut by the window's start is skipped, if `before`, the up to 3
+ * bytes before the window, show it's a whole character. One cut by the
+ * window's end is left for the next window, unless the window ends at the
+ * file's end (`last`).
  *
  * @returns the text, or `null` if the bytes aren't valid UTF-8, or hold a
  * NUL, which text doesn't.
  */
-export function decodeText(bytes: Uint8Array, at: number, last: boolean): TextWindow | null {
+export function decodeText(bytes: Uint8Array, at: number, last: boolean, before: Uint8Array = new Uint8Array(0)): TextWindow | null {
   let from = 0;
-  while (from < bytes.length && from < 3 && continuation(bytes[from])) {
+  // No character starts before the file's first byte, so a continuation
+  // byte there is invalid, and the decoder refuses it.
+  while (at > 0 && from < bytes.length && from < 3 && continuation(bytes[from])) {
     from++;
+  }
+  if (from > 0 && !cutCharacter(before, bytes.subarray(0, from))) {
+    return null;
   }
   let to = bytes.length;
   if (!last) {
@@ -112,6 +122,29 @@ export function decodeText(bytes: Uint8Array, at: number, last: boolean): TextWi
     return { text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(window), start: at + from, end: at + to };
   } catch {
     return null;
+  }
+}
+
+/**
+ * Reports whether `head`, the continuation bytes a window starts with, end
+ * a valid character whose start is in `before`, the bytes before the window.
+ */
+function cutCharacter(before: Uint8Array, head: Uint8Array): boolean {
+  let lead = before.length - 1;
+  while (lead >= 0 && continuation(before[lead])) {
+    lead--;
+  }
+  if (lead < 0) {
+    return false;
+  }
+  const character = new Uint8Array([...before.subarray(lead), ...head]);
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(character);
+    const point = text.codePointAt(0);
+    // One code point, which is what one UTF-8 sequence decodes to.
+    return point !== undefined && String.fromCodePoint(point).length === text.length;
+  } catch {
+    return false;
   }
 }
 

@@ -62,7 +62,9 @@ async function call(tool: Tool, principal: Principal, context: ToolContext, args
   try {
     outcome = await tool.run(context, args);
   } catch (err) {
-    console.error({ message: "an MCP tool call failed", tool: tool.name, error: err instanceof Error ? err.message : String(err) });
+    // Only the error's kind: a message can carry what the log line leaves
+    // out, such as a chunk's hash.
+    console.error({ message: "an MCP tool call failed", tool: tool.name, error: err instanceof Error ? err.name : "unknown" });
     outcome = {
       content: [{ type: "text", text: "The call failed; try again shortly." }],
       isError: true,
