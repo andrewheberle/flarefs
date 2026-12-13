@@ -2,8 +2,10 @@ package data
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -91,7 +93,7 @@ func (h *Healer) heal(ctx context.Context, hashes [][]byte) {
 		}
 		if uerr := h.up.Upload(ctx, hash, b); uerr != nil {
 			failed++
-			h.log.WarnContext(ctx, "uploading a lost chunk", slog.Any("err", uerr))
+			h.log.WarnContext(ctx, "uploading a lost chunk", slog.String("err", withoutHash(uerr, hash)))
 			continue
 		}
 		uploaded++
@@ -102,4 +104,11 @@ func (h *Healer) heal(ctx context.Context, hashes [][]byte) {
 	}
 	h.log.InfoContext(ctx, "the server asked for lost chunks",
 		slog.Int("lost", len(hashes)), slog.Int("held", held), slog.Int("uploaded", uploaded), slog.Int("failed", failed))
+}
+
+// withoutHash is err's text with the chunk's hash taken out, as an upload's
+// error can name it, in its own text or its URL, and a hash in the log
+// would confirm a known file.
+func withoutHash(err error, hash [32]byte) string {
+	return strings.ReplaceAll(err.Error(), hex.EncodeToString(hash[:]), "<chunk>")
 }

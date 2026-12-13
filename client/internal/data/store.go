@@ -496,7 +496,9 @@ func (s *Store) Cached(ctx context.Context, hash [32]byte) ([]byte, error) {
 	case err == nil && sha256.Sum256(b) == hash:
 		return b, nil
 	case errors.Is(err, fs.ErrNotExist):
-		// Evicted meanwhile.
+		// Evicted meanwhile, or removed behind the Store's back: drop
+		// checks that the entry is still this one.
+		s.drop(el)
 		return nil, ErrNotCached
 	case err == nil || errors.Is(err, errUnsealed):
 		s.log.Warn("dropping a damaged cached chunk", slog.String("cache_entry", hex.EncodeToString(name[:])))

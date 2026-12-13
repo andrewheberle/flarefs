@@ -603,12 +603,15 @@ class Names {
   /**
    * Notes that an upload has just recorded the chunk named `name`, whose
    * object R2 now holds whole: a name already held is marked found, and
-   * not damaged, as the upload may have stored it afresh (ADR 0030).
+   * not damaged, as the upload may have stored it afresh (ADR 0030), and a
+   * name not held is added if `add`.
    */
-  recorded(name: string): void {
+  recorded(name: string, add = true): void {
     const i = this.find(name);
     if (i < 0) {
-      this.add(name, null, false);
+      if (add) {
+        this.add(name, null, false);
+      }
       return;
     }
     this.flags[i] = ((this.flags[i] ?? 0) | SEEN) & ~DAMAGED;
@@ -722,6 +725,12 @@ export class Listing {
   /** The slot of the names to look for lost chunks from, or `null` while R2 is still being listed. */
   private marking: number | null = null;
 
+  /**
+   * When the first page of R2 was listed, or `null` before: a chunk stored
+   * since may have an object the listing missed, so it isn't marked lost.
+   */
+  private started: bigint | null = null;
+
   private listed = 0;
   private orphansDeleted = 0;
   private orphansKept = 0;
@@ -744,7 +753,9 @@ export class Listing {
    * in R2, so the listing doesn't take it for an object without a row.
    */
   note(name: string): void {
-    this.names.recorded(name);
+    // Once R2 is listed, a name new to the listing can't be lost, and adding
+    // it could move the names the marking hasn't reached behind it.
+    this.names.recorded(name, this.marking === null);
   }
 
   /** Names a batch of the chunk rows after the last named. */
@@ -826,7 +837,7 @@ export class Listing {
       const at = now();
       storage.transactionSync(() => {
         for (const { hash } of lost) {
-          markLost(sql, hash, at);
+          markLost(sql, hash, at, this.started ?? 0n);
         }
       });
     }
@@ -844,6 +855,7 @@ export class Listing {
     const prefix = sealedChunkKey(store.volume, "");
     const end = this.names.end < TOP ? hex8(this.names.end) : null;
     const fenced: string[] = [];
+    this.started ??= now();
     let finished = false;
     for (let page = 0; page < limits.listPages && !finished; page++) {
       const options: R2ListOptions = { prefix, limit: 1000 };

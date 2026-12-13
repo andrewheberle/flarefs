@@ -135,7 +135,7 @@ async function serveNative(request: Request, env: Env, ctx: ExecutionContext, co
           cache: caches.default,
           keys: volumeKeys(env, volume),
           store: (hash, body) => volumeObject(env, volume).storeChunk(volume.id, hash, body),
-          lost: (hash) => volumeObject(env, volume).chunkLost(hash),
+          lost: (hash, began) => volumeObject(env, volume).chunkLost(hash, began),
           waitUntil: (promise) => {
             ctx.waitUntil(promise);
           },
@@ -341,16 +341,17 @@ function routeOf(pathname: string): Route | null {
  * Volume's object if its object is missing or damaged (ADR 0030).
  */
 async function readForDownload(env: Env, ctx: ExecutionContext, volume: VolumeConfig, hash: string): Promise<Uint8Array | null> {
-  const lost = (h: string): Promise<void> => volumeObject(env, volume).chunkLost(h);
+  const lost = (h: string, began: number): Promise<void> => volumeObject(env, volume).chunkLost(h, began);
+  const began = Date.now();
   try {
     const read = await readChunk({ bucket: env.CHUNKS, keys: volumeKeys(env, volume) }, volume.id, hash);
     if (read === null) {
-      ctx.waitUntil(reportLost(lost, volume.id, hash));
+      ctx.waitUntil(reportLost(lost, volume.id, hash, began));
     }
     return read?.bytes ?? null;
   } catch (err) {
     if (err instanceof CorruptChunkError) {
-      ctx.waitUntil(reportLost(lost, volume.id, hash));
+      ctx.waitUntil(reportLost(lost, volume.id, hash, began));
     }
     throw err;
   }

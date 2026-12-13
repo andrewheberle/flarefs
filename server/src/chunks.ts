@@ -17,9 +17,10 @@ export interface ChunkStore {
   readonly store: (hash: string, body: ArrayBuffer) => Promise<Stored>;
   /**
    * Tells the Volume's object that a download found the chunk's object
-   * missing or damaged, so it marks the chunk lost (ADR 0030).
+   * missing or damaged, so it marks the chunk lost (ADR 0030). `began` is
+   * when the download began, as {@link Date.now} gives it.
    */
-  readonly lost: (hash: string) => Promise<void>;
+  readonly lost: (hash: string, began: number) => Promise<void>;
   /** Keeps the Worker running until `promise` settles, after the response. */
   readonly waitUntil: (promise: Promise<unknown>) => void;
 }
@@ -150,6 +151,7 @@ async function download(
   hash: string,
 ): Promise<Response> {
   let read: ChunkRead | null;
+  const began = Date.now();
   try {
     read = await readChunk(
       { bucket: store.bucket, keys: store.keys, cache: { cache: store.cache, origin: new URL(request.url).origin, waitUntil: store.waitUntil } },
@@ -160,7 +162,7 @@ async function download(
     if (err instanceof CorruptChunkError) {
       // The chunk's hash stays out of the log, as it would confirm a known file.
       console.error({ message: "a chunk failed its integrity check", volume, key: err.keyId });
-      store.waitUntil(reportLost(store.lost, volume, hash));
+      store.waitUntil(reportLost(store.lost, volume, hash, began));
       return new Response("The chunk failed its integrity check", {
         status: 500,
         headers: { [CHUNK_STATUS_HEADER]: "corrupt" },
@@ -171,7 +173,7 @@ async function download(
   }
   if (read === null) {
     // A chunk the Volume has no row for is left as it is.
-    store.waitUntil(reportLost(store.lost, volume, hash));
+    store.waitUntil(reportLost(store.lost, volume, hash, began));
     return text(404, "No such chunk");
   }
   return new Response(read.bytes, {
@@ -186,13 +188,19 @@ async function download(
 
 /**
  * Tells the Volume's object, through `lost`, that the chunk `hash` of
- * `volume` is missing or damaged (ADR 0030), after the response, logging
+ * `volume` was missing or damaged when a download that began at `began`
+ * read it (ADR 0030), after the response, logging
  * rather than throwing if it can't: the next download or listing reports it
  * again.
  */
-export async function reportLost(lost: (hash: string) => Promise<void>, volume: string, hash: string): Promise<void> {
+export async function reportLost(
+  lost: (hash: string, began: number) => Promise<void>,
+  volume: string,
+  hash: string,
+  began: number,
+): Promise<void> {
   try {
-    await lost(hash);
+    await lost(hash, began);
   } catch (err) {
     console.error({ message: "reporting a lost chunk", volume, error: err instanceof Error ? err.message : String(err) });
   }

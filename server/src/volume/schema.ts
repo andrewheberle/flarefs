@@ -315,8 +315,13 @@ export const MIGRATIONS: readonly Migration[] = [
   // lost chunks, so finding them reads no others, and costs a write only
   // when a chunk is lost or healed. `healed` counts the lost chunks uploads
   // stored afresh since the last garbage collection run finished.
+  // `stored_ns` is when an upload last wrote the object of a chunk whose
+  // row it already had, as it does only for a lost or missing one, or NULL,
+  // when `first_seen` says when it was stored. A report of the chunk lost
+  // from a look at R2 that began before then is out of date, and ignored.
   (sql: SqlStorage): void => {
     sql.exec("ALTER TABLE chunks ADD COLUMN lost_ns INTEGER");
+    sql.exec("ALTER TABLE chunks ADD COLUMN stored_ns INTEGER");
     sql.exec("CREATE INDEX chunks_lost ON chunks (lost_ns) WHERE lost_ns IS NOT NULL");
     sql.exec("ALTER TABLE gc ADD COLUMN healed INTEGER NOT NULL DEFAULT 0");
   },

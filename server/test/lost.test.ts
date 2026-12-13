@@ -90,9 +90,14 @@ async function stored(length = 100): Promise<Chunk> {
   return chunk;
 }
 
+/** A time after anything a test stores, for a finding of a chunk lost to be up to date. */
+function later(): bigint {
+  return BigInt(Date.now() + 60_000) * 1_000_000n;
+}
+
 /** Marks the dev Volume's chunk lost, as a download or a listing would. */
 function lose(hash: string): Promise<boolean> {
-  return runInDurableObject(dev(), (_, state) => markLost(state.storage.sql, hash, 7n));
+  return runInDurableObject(dev(), (_, state) => markLost(state.storage.sql, hash, 7n, later()));
 }
 
 /** `env.CHUNKS`, with some of its methods replaced; the cast is because R2Bucket has no smaller interface to implement. */
@@ -155,10 +160,25 @@ describe("finding a chunk lost", () => {
   it("is told of a damaged chunk a file's download meets", async () => {
     const chunk = await stored();
     await env.CHUNKS.delete(await sealedKeyOf(chunk.hash));
-    await dev().chunkLost(chunk.hash);
+    await dev().chunkLost(chunk.hash, Date.now() + 1);
     expect((await row(chunk.hash))?.lost).not.toBeNull();
-    // A name that isn't a chunk's is ignored.
-    await dev().chunkLost("not a hash");
+    // A name that isn't a chunk's is ignored, as is a time that isn't one.
+    await dev().chunkLost("not a hash", Date.now());
+    await dev().chunkLost(chunk.hash, Number.NaN);
+  });
+
+  it("ignores a download's report from before an upload stored the chunk", async () => {
+    const chunk = await stored();
+    await env.CHUNKS.delete(await sealedKeyOf(chunk.hash));
+    await dev().chunkLost(chunk.hash, Date.now() - 60_000);
+    expect((await row(chunk.hash))?.lost).toBeNull();
+
+    // Nor, once it's lost and healed, a report from before the healing.
+    await lose(chunk.hash);
+    const began = Date.now() - 1_000;
+    expect((await put(chunk.hash, chunk.bytes)).status).toBe(201);
+    await dev().chunkLost(chunk.hash, began);
+    expect((await row(chunk.hash))?.lost).toBeNull();
   });
 });
 
@@ -198,12 +218,34 @@ describe("a lost chunk", () => {
     const chunk = await newChunk();
     await runInDurableObject(dev(), (_, state) => {
       recordChunk(state.storage.sql, chunk.hash, chunk.bytes.byteLength, 1n, false);
-      markLost(state.storage.sql, chunk.hash, 7n);
+      markLost(state.storage.sql, chunk.hash, 7n, later());
     });
     expect((await put(chunk.hash, chunk.bytes)).status).toBe(201);
     expect(await row(chunk.hash)).toEqual({ state: ChunkState.LIVE, encrypted: 1, lost: null });
     expect(await env.CHUNKS.head(await sealedKeyOf(chunk.hash))).not.toBeNull();
     expect(await env.CHUNKS.head(chunkKey("dev", chunk.hash))).toBeNull();
+  });
+
+  it("is made live again by an upload that writes its missing object while it's found lost", async () => {
+    const chunk = await stored();
+    await env.CHUNKS.delete(await sealedKeyOf(chunk.hash));
+    const healed = (): Promise<number> =>
+      runInDurableObject(dev(), (_, state) => state.storage.sql.exec<{ healed: number }>("SELECT healed FROM gc").one().healed);
+    const before = await healed();
+    const result = await runInDurableObject(dev(), async (_, state) => {
+      const { sql } = state.storage;
+      // A download finds it lost while the upload's put is out.
+      const losing = bucketWith({
+        put: (key: string, value: ArrayBuffer, options?: R2PutOptions) => {
+          markLost(sql, chunk.hash, 7n, later());
+          return env.CHUNKS.put(key, value, options);
+        },
+      });
+      return storeChunk(losing, sql, async () => cipherOf(), "dev", chunk.hash, chunk.bytes.buffer, () => later());
+    });
+    expect(result).toBe("created");
+    expect((await row(chunk.hash))?.lost).toBeNull();
+    expect(await healed()).toBe(before + 1);
   });
 
   it("stays lost when the bucket lock refuses the write, for a later upload", async () => {
@@ -283,7 +325,7 @@ describe("asking Sessions to heal lost chunks", () => {
       if (lost) {
         for (const hash of hashes) {
           recordChunk(sql, hash, 100, 1n, true);
-          markLost(sql, hash, 7n);
+          markLost(sql, hash, 7n, later());
         }
       }
       writeExtents(

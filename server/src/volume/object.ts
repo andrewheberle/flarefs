@@ -341,14 +341,17 @@ export class VolumeObject extends DurableObject<Env> {
    * Called over RPC by the Worker when a download found the chunk's object
    * missing from R2, or failing its integrity check, under the Volume's
    * current key as well as the one it had. Writes the row only if it wasn't
-   * lost already. The next upload of the chunk stores it afresh.
+   * lost already. The next upload of the chunk stores it afresh. `began`
+   * is when the download began, in milliseconds since the epoch on the
+   * Worker's clock: a chunk an upload stored since is left as it is, as the
+   * download may have looked before its object was written.
    */
-  chunkLost(hash: string): void {
+  chunkLost(hash: string, began: number): void {
     this.collect();
-    if (!isChunkHash(hash)) {
+    if (!isChunkHash(hash) || !Number.isSafeInteger(began) || began < 0) {
       return;
     }
-    if (markLost(this.ctx.storage.sql, hash, nowNs())) {
+    if (markLost(this.ctx.storage.sql, hash, nowNs(), BigInt(began) * 1_000_000n)) {
       // The chunk's hash stays out of the log, as it would confirm a known file.
       console.error({ message: "a chunk was found lost", volume: this.ctx.id.name });
     }

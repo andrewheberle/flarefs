@@ -4,9 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
+	"log/slog"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -33,7 +37,8 @@ func (f *fakeUploader) Upload(_ context.Context, hash [32]byte, chunk []byte) er
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.fail[hash] {
-		return ErrTransferFailed
+		// As HTTPFetcher.Upload words a refusal.
+		return fmt.Errorf("uploading chunk %x: 403 Forbidden", hash)
 	}
 	if f.uploaded == nil {
 		f.uploaded = map[[32]byte][]byte{}
@@ -72,6 +77,22 @@ func TestHealerUploadsTheLostChunksItHolds(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestHealerKeepsHashesOutOfItsLog(t *testing.T) {
+	failing := []byte("a chunk whose upload fails")
+	hash := sha256.Sum256(failing)
+	var log bytes.Buffer
+	up := &fakeUploader{fail: map[[32]byte]bool{hash: true}}
+	h := NewHealer(fakeHolder{hash: failing}, up, slog.New(slog.NewTextHandler(&log, nil)))
+	h.Heal(t.Context(), [][]byte{hash[:]})
+	h.Wait()
+	if strings.Contains(log.String(), hex.EncodeToString(hash[:])) {
+		t.Errorf("the log names the chunk:\n%s", log.String())
+	}
+	if !strings.Contains(log.String(), "403 Forbidden") {
+		t.Errorf("the log doesn't say why the upload failed:\n%s", log.String())
 	}
 }
 
@@ -129,6 +150,25 @@ func TestStoreCached(t *testing.T) {
 		}
 		if s.Has(hash) {
 			t.Error("the damaged copy is still cached")
+		}
+	})
+	t.Run("forgets a copy removed behind its back", func(t *testing.T) {
+		s := openStore(t, t.TempDir(), 1<<20, newFakeFetcher())
+		if err := s.Put(hash, chunk); err != nil {
+			t.Fatal(err)
+		}
+		k, err := s.key()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(s.path(k.name(hash))); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Cached(t.Context(), hash); !errors.Is(err, ErrNotCached) {
+			t.Fatalf("Cached err = %v, want ErrNotCached", err)
+		}
+		if s.Has(hash) {
+			t.Error("the removed copy is still cached")
 		}
 	})
 }

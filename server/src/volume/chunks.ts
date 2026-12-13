@@ -170,12 +170,15 @@ function chunkRow(
  * Marks the live chunk `hash` lost at `now` (ADR 0030): its object is
  * missing from R2, or damaged there. `hash` is its SHA-256, as 32 bytes or
  * in lowercase hex. A chunk that isn't live, or is lost already, is left as
- * it is, so the row is written only when its state changes.
+ * it is, so the row is written only when its state changes. So is one
+ * stored after `lookedAt`, when the look at R2 that found it so began:
+ * an upload may have written its object since, so the finding is out of
+ * date.
  *
  * @returns whether this marked it.
  * @throws Error if `hash` isn't a chunk's name: the Worker checks it, so it's a bug.
  */
-export function markLost(sql: SqlStorage, hash: string | ArrayBuffer, now: bigint): boolean {
+export function markLost(sql: SqlStorage, hash: string | ArrayBuffer, now: bigint, lookedAt: bigint): boolean {
   if (typeof hash === "string" && !isChunkHash(hash)) {
     throw new Error(`not a chunk hash: ${JSON.stringify(hash)}`);
   }
@@ -183,10 +186,13 @@ export function markLost(sql: SqlStorage, hash: string | ArrayBuffer, now: bigin
   return (
     sql
       .exec(
-        "UPDATE chunks SET lost_ns = CAST(? AS INTEGER) WHERE hash = ? AND state = ? AND lost_ns IS NULL RETURNING hash",
+        `UPDATE chunks SET lost_ns = CAST(? AS INTEGER)
+         WHERE hash = ? AND state = ? AND lost_ns IS NULL AND COALESCE(stored_ns, first_seen) <= CAST(? AS INTEGER)
+         RETURNING hash`,
         now.toString(),
         key,
         ChunkState.LIVE,
+        lookedAt.toString(),
       )
       .toArray().length > 0
   );
@@ -315,8 +321,27 @@ export async function storeChunk(
   if (!recordChunk(sql, hash, body.byteLength, now(), true)) {
     return "deleting";
   }
+  if (created && row !== null) {
+    // The chunk had a row but R2 had no object, so a download or a listing
+    // may have found it lost while the put was out (ADR 0030).
+    restored(sql, key, now());
+  }
   recorded?.(name);
   return created ? "created" : "existed";
+}
+
+/**
+ * Records that an upload has just written the object of the chunk whose
+ * SHA-256 is `key`, which already had a row, sealed under its keyed name:
+ * it's live again if it was lost, counted for the next garbage collection run's report, and a report
+ * of it lost from before now is out of date (ADR 0030).
+ */
+function restored(sql: SqlStorage, key: ArrayBuffer, now: bigint): void {
+  const lost = chunkRow(sql, key)?.lost === true;
+  sql.exec("UPDATE chunks SET lost_ns = NULL, encrypted = 1, stored_ns = CAST(? AS INTEGER) WHERE hash = ?", now.toString(), key);
+  if (lost) {
+    sql.exec("UPDATE gc SET healed = healed + 1");
+  }
 }
 
 /**
@@ -360,12 +385,7 @@ async function healChunk(
   if (!recordChunk(sql, hash, body.byteLength, now(), true)) {
     return "deleting";
   }
-  const healed = sql
-    .exec("UPDATE chunks SET lost_ns = NULL, encrypted = 1 WHERE hash = ? AND lost_ns IS NOT NULL RETURNING hash", key)
-    .toArray().length;
-  if (healed > 0) {
-    sql.exec("UPDATE gc SET healed = healed + 1");
-  }
+  restored(sql, key, now());
   recorded?.(name);
   return "created";
 }
