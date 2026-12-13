@@ -124,6 +124,34 @@ export function otherHasHandleInside(sql: SqlStorage, session: string, folder: n
   );
 }
 
+/** A Handle on a file, with who holds it. */
+export interface Holder {
+  /** The Principal whose Session holds it. */
+  readonly principal: string;
+  /** The machine its Session's Hello named. */
+  readonly machine: string;
+  /** Its access, as the bits of share.ts: read, {@link WRITE} and {@link DELETE}. */
+  readonly access: number;
+  /** Its Share mode, as bits like `access`. */
+  readonly share: number;
+}
+
+/**
+ * Lists the Handles every Session holds on file `ino`, oldest first, with
+ * the Principal and machine of the Session holding each.
+ */
+export function holders(sql: SqlStorage, ino: number): Holder[] {
+  return sql
+    .exec<{ principal: string; machine: string; access: number; share: number }>(
+      `SELECT s.principal, s.machine, h.access, h.share
+       FROM handles h JOIN sessions s ON s.session = h.session
+       WHERE h.ino = ? ORDER BY h.handle`,
+      ino,
+    )
+    .toArray()
+    .map((row) => ({ principal: row.principal, machine: row.machine, access: row.access, share: row.share }));
+}
+
 /** A change made through a Handle (ADR 0010). */
 export interface HandleUse {
   readonly session: string;

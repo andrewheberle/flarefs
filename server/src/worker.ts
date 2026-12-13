@@ -17,9 +17,10 @@ import {
 } from "./config";
 import { serveDownload } from "./download";
 import { keyring, type Keyring } from "./keyring";
-import { authenticateToken, challenge, grantStore, serveOAuth } from "./oauth";
+import { MCP_PATH, serveMcp } from "./mcp/server";
+import { authenticateToken, challenge, grantStore, resourcesOf, serveOAuth } from "./oauth";
 
-import { DEVICE_HEADER, EXPIRES_HEADER, GRANT_HEADER, PRINCIPAL_HEADER, VOLUME_LABEL_HEADER } from "./volume/object";
+import { openWorkerSession, setSessionHeaders } from "./mcp/session";
 import { volumeObject } from "./volumes";
 
 export { VolumeObject } from "./volume/object";
@@ -105,6 +106,9 @@ async function serveNative(request: Request, env: Env, ctx: ExecutionContext, co
     if (answer !== null) {
       return answer;
     }
+  }
+  if (new URL(request.url).pathname === MCP_PATH) {
+    return config.oauth === null ? new Response("Not found", { status: 404 }) : serveMcpRoute(request, env, ctx, config, config.oauth);
   }
   // Authenticate before anything else, so the responses reveal nothing
   // about which Volumes exist. Opening a Session checks the token afresh,
@@ -282,6 +286,36 @@ async function serveApp(request: Request, env: Env, url: URL): Promise<Response>
   return copy;
 }
 
+/**
+ * Authenticates a request to the MCP server by an OAuth token issued for
+ * `/mcp`, never one for `/v1` or the clients' shared token, and serves it
+ * with the Volumes whose list includes the Principal (ADR 0035).
+ */
+async function serveMcpRoute(request: Request, env: Env, ctx: ExecutionContext, config: Config, oauth: OAuthConfig): Promise<Response> {
+  const token = bearerToken(request);
+  const principal = token === null ? null : await authenticateToken(token, env, oauth, false, resourcesOf(oauth).mcp);
+  if (principal === null) {
+    return new Response("Unauthorized", { status: 401, headers: { "WWW-Authenticate": challenge(oauth.origin, "mcp") } });
+  }
+  const volumes = config.volumes.filter((v) => allowed(v, principal.name));
+  const configOf = (id: string): VolumeConfig => {
+    const volume = volumes.find((v) => v.id === id);
+    if (volume === undefined) {
+      // The tools take Volumes only from the list they're given.
+      throw new Error("a tool asked for a Volume it wasn't given");
+    }
+    return volume;
+  };
+  return serveMcp(request, principal, {
+    volumes,
+    open: (v) => {
+      const volume = configOf(v.id);
+      return openWorkerSession((r) => volumeObject(env, volume).fetch(r), principal, volume.label);
+    },
+    read: (v, hash) => readForDownload(env, ctx, configOf(v.id), hash),
+  });
+}
+
 /** Hands a Session's WebSocket to `volume`'s object, telling it who connected. */
 function openSession(request: Request, env: Env, volume: VolumeConfig, principal: Principal): Promise<Response> | Response {
   if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
@@ -289,20 +323,8 @@ function openSession(request: Request, env: Env, volume: VolumeConfig, principal
   }
   // Overwrite anything the client sent under the same names.
   const headers = new Headers(request.headers);
-  headers.set(PRINCIPAL_HEADER, principal.name);
-  headers.set(VOLUME_LABEL_HEADER, volume.label);
-  setOrDelete(headers, GRANT_HEADER, principal.grant ?? null);
-  setOrDelete(headers, DEVICE_HEADER, principal.device ?? null);
-  setOrDelete(headers, EXPIRES_HEADER, principal.expires === undefined ? null : String(principal.expires));
+  setSessionHeaders(headers, principal, volume.label);
   return volumeObject(env, volume).fetch(new Request(request, { headers }));
-}
-
-function setOrDelete(headers: Headers, name: string, value: string | null): void {
-  if (value === null) {
-    headers.delete(name);
-  } else {
-    headers.set(name, value);
-  }
 }
 
 /**

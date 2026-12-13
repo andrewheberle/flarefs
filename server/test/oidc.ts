@@ -359,3 +359,45 @@ export async function s256(verifier: string): Promise<string> {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
   return btoa(String.fromCharCode(...digest)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
+
+/** Registers an MCP client dynamically (RFC 7591), redirecting to a hosted callback. */
+export async function registerMcpClient(name = "An agent"): Promise<ClientRequest> {
+  const response = await send(
+    new Request(`${ORIGIN}/oauth/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        client_name: name,
+        redirect_uris: ["https://agent.example/callback"],
+        token_endpoint_auth_method: "none",
+        grant_types: ["authorization_code", "refresh_token"],
+        response_types: ["code"],
+      }),
+    }),
+    oauthEnv(),
+  );
+  expect(response.status).toBe(201);
+  const body: unknown = await response.json();
+  const clientId: unknown = typeof body === "object" && body !== null ? Reflect.get(body, "client_id") : undefined;
+  return { clientId: String(clientId), redirectUri: "https://agent.example/callback", resource: `${ORIGIN}/mcp` };
+}
+
+/**
+ * Signs in through a newly registered MCP client, start to finish,
+ * consenting on the Worker's page, and returns its tokens, for `/mcp`.
+ */
+export async function signInMcp(provider: Provider, claims?: Claims): Promise<Tokens> {
+  const client = await registerMcpClient();
+  const browser = new Browser();
+  const html = await (await authorize(browser, client)).text();
+  const handle = /name="handle" value="([^"]+)"/.exec(html)?.[1] ?? "";
+  const allow = await browser.fetch(`${ORIGIN}/authorize`, {
+    method: "POST",
+    body: new URLSearchParams({ handle, decision: "allow" }),
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+  });
+  const back = location(await returnFromProvider(browser, provider, location(allow), claims));
+  const response = await exchange(client, back);
+  expect(response.status).toBe(200);
+  return response.json<Tokens>();
+}

@@ -29,7 +29,7 @@ Agents can reach a mounted **Volume** with any filesystem MCP server, but an age
 
 ## Consequences
 
-- **A new call in `flarefs.v1`** answers which **Principals** hold **Handles** on a file, for `get_info`.
+- **A new call in `flarefs.v1`** answers which **Principals** hold **Handles** on a file, for `get_info`. And `GetExtents` can name an earlier **Generation** from a file's history, for `read_generation`, as before only a `Restore`, which needs a **Handle** with write access, could reach one.
 - **Cost:** each call is a Worker request, a DO request for the WebSocket upgrade and its messages at 20:1. An agent making 1,000 calls a day adds about 22k Worker requests and 25k DO requests a month. DO requests, the meter closest to its included amount, go from about 85% to 88%.
 - **`@modelcontextprotocol/server` is a new dependency,** and `@modelcontextprotocol/client` a development one, for the tests.
 - **Built in #337,** under #275.

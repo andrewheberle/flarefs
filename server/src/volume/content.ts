@@ -69,6 +69,25 @@ export function getExtents(sql: SqlStorage, id: number): Content {
 }
 
 /**
+ * Returns Generation `generation` of file `from`, with its size and extents,
+ * if file `id`'s history keeps it. `id` can be a deleted file's last ID,
+ * as for {@link generations}. Needs no Handle, as {@link getExtents} doesn't.
+ *
+ * @throws {@link Refusal} if there's no such file or deleted file, it's a
+ * folder, or its history doesn't keep the Generation ({@link Code.NOT_FOUND}).
+ */
+export function getKeptExtents(sql: SqlStorage, id: number, from: number, generation: number): Content {
+  const kept = keptGeneration(sql, historyOf(sql, id).lineage, from, generation);
+  if (kept === null) {
+    throw new Refusal(
+      Code.NOT_FOUND,
+      `file ${String(id)}'s history doesn't keep Generation ${String(generation)} of file ${String(from)}`,
+    );
+  }
+  return { generation, size: kept.size, extents: readExtents(sql, from, generation) };
+}
+
+/**
  * Returns the earlier Generations file `id`'s history keeps, newest first,
  * for a file or a deleted file's last ID. Needs no Handle, as
  * {@link getExtents} doesn't.

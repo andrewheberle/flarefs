@@ -31,10 +31,14 @@ export interface TestClient {
 
 /**
  * Opens a WebSocket to the dev Volume through the Worker. `headers` are added
- * to the upgrade request.
+ * to the upgrade request, which `send` sends: by default, to the Worker
+ * with the tests' usual environment.
  */
-export async function connect(headers: Record<string, string> = {}): Promise<TestClient> {
-  const response = await exports.default.fetch(
+export async function connect(
+  headers: Record<string, string> = {},
+  send: (request: Request) => Promise<Response> = (request) => exports.default.fetch(request),
+): Promise<TestClient> {
+  const response = await send(
     new Request("https://flarefs.test/v1/volumes/dev/session", {
       headers: { Upgrade: "websocket", Authorization: `Bearer ${TEST_TOKEN}`, ...headers },
     }),

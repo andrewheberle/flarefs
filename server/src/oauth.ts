@@ -867,7 +867,14 @@ export async function authenticateToken(
   const principal: Principal | null =
     props === null || validated === null
       ? null
-      : { name: props.email, grant: props.key, device: props.device, signedIn: true, expires: validated.expiresAt * 1000 };
+      : {
+          name: props.email,
+          grant: props.key,
+          device: props.device,
+          signedIn: true,
+          expires: validated.expiresAt * 1000,
+          client: validated.clientId,
+        };
   const until = Math.min(now + TOKEN_CACHE_MS, validated === null ? Infinity : validated.expiresAt * 1000);
   if (checked.size >= TOKEN_CACHE_LIMIT) {
     checked.clear();
