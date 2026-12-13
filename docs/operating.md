@@ -81,7 +81,7 @@ curl -X DELETE -H "$ADMIN" "https://$API_HOST/v1/admin/service-accounts/ci/keys/
 curl -X DELETE -H "$ADMIN" "https://$API_HOST/v1/admin/service-accounts/ci"
 ```
 
-Revoking closes the **Sessions** the keys opened at once, and every **Volume** refuses new ones with them, as for a **Grant**. A revoked key can still fetch chunks for up to a minute. Each issue, new key and revocation writes one line to the Worker's logs, without the key. Nothing records when a key was last used; the Worker's logs show its requests.
+Revoking closes the **Sessions** the keys opened at once, and every **Volume** refuses new ones with them, as for a **Grant**. A revoked key can still fetch chunks for a minute or two: KV can take a minute or more to show the deletion everywhere, and each Worker trusts a key it has checked for up to a minute more. Each issue, new key and revocation writes one line to the Worker's logs, without the key. Nothing records when a key was last used; the Worker's logs show its requests.
 
 Until #338, the shared `FLAREFS_TOKEN` reaches every **Volume**, whatever its `users` list says. Anyone who has had it keeps that access until it's replaced with a new value (`wrangler secret put FLAREFS_TOKEN`, as in deploying.md step 7).
 

@@ -41,10 +41,14 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const accountKey = (name: string): string => `flarefs:sa:account:${name}`;
 const ACCOUNT_KEY_PREFIX = accountKey("");
 
+/** The prefix of the KV keys recording an account's keys, one each, with the key as metadata. */
+const accountKeysPrefix = (name: string): string => `flarefs:sa:account-key:${name}:`;
+const accountKeyRecord = (name: string, id: string): string => `${accountKeysPrefix(name)}${id}`;
+
 /** The KV key of a key's entry, by the key's hash. */
 const keyEntryKey = (hash: string): string => `flarefs:sa:key:${hash}`;
 
-/** One of an account's keys, as its record keeps it. */
+/** One of an account's keys, as its record's metadata keeps it. */
 interface StoredKey {
   readonly id: string;
   /** The hex SHA-256 of the key, which names its entry. */
@@ -60,7 +64,6 @@ interface StoredAccount {
   readonly scopes: readonly Scope[];
   readonly device: string;
   readonly created: number;
-  readonly keys: readonly StoredKey[];
 }
 
 /** What a key's entry in KV holds: all a check needs, in one read. */
@@ -98,7 +101,9 @@ export interface IssuedKey extends KeyView {
 export type Refused =
   | { readonly kind: "exists" }
   | { readonly kind: "missing" }
-  | { readonly kind: "too-many-keys" };
+  | { readonly kind: "too-many-keys" }
+  /** Another change to the account at the same time overtook this one. */
+  | { readonly kind: "conflict" };
 
 /** What revoking keys left to do: the Sessions to close first, and the revocation itself. */
 export interface Revocation {
@@ -158,15 +163,56 @@ export function parseScopes(value: unknown): readonly Scope[] | string {
 /** The {@link ServiceAccountStore} in `kv`. */
 export function serviceAccounts(kv: KVNamespace): ServiceAccountStore {
   const read = async (name: string): Promise<StoredAccount | null> => readAccount(await kv.get(accountKey(name), "json"));
-  // Issues a key on `account`, writing its entry, which expires with it, before the record that lists it.
-  const addKey = async (account: StoredAccount, days: number, now: number): Promise<{ account: AccountView; key: IssuedKey }> => {
+  // An account's live keys, from their records, oldest first.
+  const keysOf = async (name: string, now: number): Promise<StoredKey[]> => {
+    const prefix = accountKeysPrefix(name);
+    const keys: StoredKey[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await kv.list(cursor === undefined ? { prefix } : { prefix, cursor });
+      for (const k of page.keys) {
+        const stored = readKey(k.metadata);
+        if (stored !== null && stored.expires > now) {
+          keys.push(stored);
+        }
+      }
+      cursor = page.list_complete ? undefined : page.cursor;
+    } while (cursor !== undefined);
+    return keys.sort(byAge);
+  };
+  const deleteKey = async (name: string, key: StoredKey): Promise<void> => {
+    await Promise.all([kv.delete(keyEntryKey(key.hash)), kv.delete(accountKeyRecord(name, key.id))]);
+  };
+  // Issues a key on `account`: its entry, which checks read, and its record
+  // under the account, which listing and revocation read. Each key has
+  // records of its own, so two issued at once can't lose each other's, and
+  // both expire with the key.
+  const addKey = async (account: StoredAccount, days: number, now: number): Promise<{ stored: StoredKey; key: string }> => {
     const key = `${KEY_PREFIX}${base64url(crypto.getRandomValues(new Uint8Array(32)))}`;
     const stored: StoredKey = { id: hex(crypto.getRandomValues(new Uint8Array(8))), hash: await sha256Hex(key), created: now, expires: now + days * DAY_MS };
     const entry: KeyEntry = { account: account.name, id: stored.id, scopes: account.scopes, device: account.device, expires: stored.expires };
-    await kv.put(keyEntryKey(stored.hash), JSON.stringify(entry), { expiration: Math.ceil(stored.expires / 1000) });
-    const updated: StoredAccount = { ...account, keys: [...account.keys.filter((k) => k.expires > now), stored] };
-    await kv.put(accountKey(account.name), JSON.stringify(updated));
-    return { account: view(updated), key: { ...keyView(stored), key } };
+    const expiration = Math.ceil(stored.expires / 1000);
+    await kv.put(keyEntryKey(stored.hash), JSON.stringify(entry), { expiration });
+    await kv.put(accountKeyRecord(account.name, stored.id), "", { expiration, metadata: stored });
+    return { stored, key };
+  };
+  // KV can't compare and swap, so a change checks afterwards that it wasn't
+  // overtaken: that the account is still the one it issued the key on, and
+  // that the key is one of the oldest {@link MAX_LIVE_KEYS}, so of two keys
+  // issued at once, both agree which stays. A key that lost goes again.
+  const settle = async (
+    account: StoredAccount,
+    issued: { stored: StoredKey; key: string },
+  ): Promise<{ account: AccountView; key: IssuedKey } | Refused> => {
+    const now = Date.now();
+    const [current, live] = await Promise.all([read(account.name), keysOf(account.name, now)]);
+    const keys = live.some((k) => k.id === issued.stored.id) ? live : [...live, issued.stored].sort(byAge);
+    const kept = keys.slice(0, MAX_LIVE_KEYS).some((k) => k.id === issued.stored.id);
+    if (current?.device !== account.device || !kept) {
+      await deleteKey(account.name, issued.stored);
+      return { kind: "conflict" };
+    }
+    return { account: view(current, keys), key: { ...keyView(issued.stored), key: issued.key } };
   };
   return {
     list: async () => {
@@ -177,32 +223,42 @@ export function serviceAccounts(kv: KVNamespace): ServiceAccountStore {
         names.push(...page.keys.map((k) => k.name.slice(ACCOUNT_KEY_PREFIX.length)));
         cursor = page.list_complete ? undefined : page.cursor;
       } while (cursor !== undefined);
-      const accounts = await Promise.all(names.map(read));
-      return accounts.filter((a): a is StoredAccount => a !== null).map(view);
+      const now = Date.now();
+      const accounts = await Promise.all(
+        names.map(async (name) => {
+          const [account, keys] = await Promise.all([read(name), keysOf(name, now)]);
+          return account === null ? null : view(account, keys);
+        }),
+      );
+      return accounts.filter((a): a is AccountView => a !== null);
     },
     issue: async (name, scopes, days) => {
       if ((await read(name)) !== null) {
         return { kind: "exists" };
       }
       const now = Date.now();
-      const device = hex(crypto.getRandomValues(new Uint8Array(16)));
-      return addKey({ name, scopes, device, created: now, keys: [] }, days, now);
+      const account: StoredAccount = { name, scopes, device: hex(crypto.getRandomValues(new Uint8Array(16))), created: now };
+      await kv.put(accountKey(name), JSON.stringify(account));
+      return settle(account, await addKey(account, days, now));
     },
     renew: async (name, days) => {
-      const account = await read(name);
+      const now = Date.now();
+      const [account, live] = await Promise.all([read(name), keysOf(name, now)]);
       if (account === null) {
         return { kind: "missing" };
       }
-      const now = Date.now();
-      if (account.keys.filter((k) => k.expires > now).length >= MAX_LIVE_KEYS) {
+      if (live.length >= MAX_LIVE_KEYS) {
         return { kind: "too-many-keys" };
       }
-      return addKey(account, days, now);
+      return settle(account, await addKey(account, days, now));
     },
     revoke: async (name, keyId) => {
-      const account = await read(name);
-      const chosen = account?.keys.filter((k) => keyId === null || k.id === keyId) ?? [];
-      if (account === null || (keyId !== null && chosen.length === 0)) {
+      // Every key recorded under the name goes with the account, even one a
+      // change at the same time left without its account record, so
+      // revoking again finds whatever is left.
+      const [account, keys] = await Promise.all([read(name), keysOf(name, 0)]);
+      const chosen = keys.filter((k) => keyId === null || k.id === keyId);
+      if (keyId === null ? account === null && chosen.length === 0 : chosen.length === 0) {
         return { kind: "missing" };
       }
       return {
@@ -210,18 +266,21 @@ export function serviceAccounts(kv: KVNamespace): ServiceAccountStore {
         keys: chosen.map((k) => k.id),
         sessionKeys: chosen.map((k) => sessionKeyOf(k.id)),
         commit: async () => {
-          // The entries go first, so a failure partway leaves the record
-          // listing what's left, and a retry finds it.
-          await Promise.all(chosen.map((k) => kv.delete(keyEntryKey(k.hash))));
+          // The keys go first, so a failure partway leaves the account to
+          // revoke again.
+          await Promise.all(chosen.map((k) => deleteKey(name, k)));
           if (keyId === null) {
             await kv.delete(accountKey(name));
-          } else {
-            await kv.put(accountKey(name), JSON.stringify({ ...account, keys: account.keys.filter((k) => k.id !== keyId) }));
           }
         },
       };
     },
   };
+}
+
+/** Orders keys oldest first, then by ID, so every reader agrees. */
+function byAge(a: StoredKey, b: StoredKey): number {
+  return a.created - b.created || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
 
 /** A checked key's entry, or `null` if it isn't one, and until when it's trusted without asking KV. */
@@ -267,14 +326,14 @@ export async function authenticateServiceKey(token: string, kv: KVNamespace, sco
   };
 }
 
-function view(account: StoredAccount): AccountView {
+function view(account: StoredAccount, keys: readonly StoredKey[]): AccountView {
   return {
     name: account.name,
     principal: `${SERVICE_PREFIX}${account.name}`,
     scopes: account.scopes,
     device: account.device,
     created: new Date(account.created).toISOString(),
-    keys: account.keys.map(keyView),
+    keys: keys.map(keyView),
   };
 }
 
@@ -297,15 +356,10 @@ function readAccount(value: unknown): StoredAccount | null {
   const scopes = readScopes(Reflect.get(value, "scopes"));
   const device: unknown = Reflect.get(value, "device");
   const created: unknown = Reflect.get(value, "created");
-  const keys: unknown = Reflect.get(value, "keys");
-  if (typeof name !== "string" || scopes === null || typeof device !== "string" || typeof created !== "number" || !Array.isArray(keys)) {
+  if (typeof name !== "string" || scopes === null || typeof device !== "string" || typeof created !== "number") {
     return null;
   }
-  const stored = keys.map(readKey);
-  if (stored.some((k) => k === null)) {
-    return null;
-  }
-  return { name, scopes, device, created, keys: stored.filter((k): k is StoredKey => k !== null) };
+  return { name, scopes, device, created };
 }
 
 function readKey(value: unknown): StoredKey | null {

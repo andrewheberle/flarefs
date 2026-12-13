@@ -243,6 +243,8 @@ function refused(why: Refused, name: string): Response {
       return new Response(`the service account ${name} already exists: issue it another key, or revoke it first`, { status: 409 });
     case "missing":
       return new Response("Not found", { status: 404 });
+    case "conflict":
+      return new Response(`the service account ${name} changed at the same time: try again`, { status: 409 });
     case "too-many-keys":
       return new Response(
         `the service account ${name} already has ${String(MAX_LIVE_KEYS)} live keys: revoke one first`,

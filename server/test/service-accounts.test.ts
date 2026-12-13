@@ -173,7 +173,7 @@ describe("the service account routes", () => {
     const third = await admin("/renewed/keys", "POST");
     expect(third.status).toBe(409);
     const listed = (await list()).find((a) => a.name === "renewed");
-    expect(listed?.keys.map((k) => k.id)).toEqual([first.key.id, second.key.id]);
+    expect(listed?.keys.map((k) => k.id).sort()).toEqual([first.key.id, second.key.id].sort());
 
     // Both keys work until one is revoked; then there's room for another.
     for (const issued of [first, second]) {
@@ -227,12 +227,46 @@ describe("the service account routes", () => {
     const { key } = await issue("logged");
     await admin("/logged/keys", "POST");
     await admin("/logged", "DELETE");
-    expect(lines.map((l) => (l as { message: string }).message)).toEqual([
+    const messageOf = (line: unknown): unknown => (typeof line === "object" && line !== null ? Reflect.get(line, "message") : undefined);
+    expect(lines.map(messageOf)).toEqual([
       "issued a service account",
       "issued a service account key",
       "revoked a service account",
     ]);
     expect(JSON.stringify(lines)).not.toContain(key.key);
+  });
+});
+
+describe("changes to a service account at the same time", () => {
+  it("keep at most two live keys, every one listed, and revoking the account refuses them all", async () => {
+    const first = await issue("racing");
+    const renewals = await Promise.all([1, 2, 3].map(() => admin("/racing/keys", "POST")));
+    expect(renewals.every((r) => r.status === 201 || r.status === 409)).toBe(true);
+    const renewed = await Promise.all(renewals.filter((r) => r.status === 201).map((r) => r.json<Issued>()));
+    expect(renewed.length).toBeLessThanOrEqual(1);
+
+    const issuedKeys = [first.key, ...renewed.map((r) => r.key)];
+    const listed = (await list()).find((a) => a.name === "racing")?.keys.map((k) => k.id) ?? [];
+    expect(listed.length).toBeLessThanOrEqual(2);
+    expect(listed.sort()).toEqual(issuedKeys.map((k) => k.id).sort());
+
+    const report = await (await admin("/racing", "DELETE")).json<KeyRevocationReport>();
+    expect([...report.keys].sort()).toEqual(issuedKeys.map((k) => k.id).sort());
+    for (const key of issuedKeys) {
+      expect((await openSession(key.key)).status).toBe(401);
+    }
+  });
+
+  it("keep one account of two issued at once, and only its key", async () => {
+    const responses = await Promise.all([1, 2].map(() => admin("", "POST", { name: "twice", scopes: ["client"] })));
+    const issued = await Promise.all(responses.filter((r) => r.status === 201).map((r) => r.json<Issued>()));
+    expect(issued.length).toBeGreaterThanOrEqual(1);
+    const listed = (await list()).find((a) => a.name === "twice");
+    // Only a key on the account as it stands is kept; any other was taken back.
+    expect(listed?.keys.map((k) => k.id)).toEqual(issued.filter((i) => i.account.device === listed?.device).map((i) => i.key.id));
+    for (const other of issued.filter((i) => i.account.device !== listed?.device)) {
+      expect((await openSession(other.key.key)).status).toBe(401);
+    }
   });
 });
 
@@ -249,10 +283,11 @@ describe("a service account's key", () => {
     const issued = await issue("device");
     for (const device of ["b".repeat(32), ""]) {
       const reply = await helloOver(socket(await openSession(issued.key.key)), device);
-      expect(reply.result).toMatchObject({
-        case: "error",
-        value: { code: Code.ACCESS_DENIED, detail: expect.stringContaining("service account") as unknown },
-      });
+      if (reply.result.case !== "error") {
+        throw new Error(`expected a refusal, got ${String(reply.result.case)}`);
+      }
+      expect(reply.result.value.code).toBe(Code.ACCESS_DENIED);
+      expect(reply.result.value.detail).toContain("service account");
     }
   });
 
