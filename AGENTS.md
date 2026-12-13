@@ -66,7 +66,7 @@ Weigh every change on its running cost, as well as its technical merit and need.
 
 ## TypeScript conventions (`server/`, `web/`)
 
-These apply to both packages, except where they name the Worker or workerd. In `web/`, packages bundled into the app go in `dependencies`, and tools in `devDependencies`. Node's types are only for its config, the end-to-end tests and their stand-in for Access (`web/e2e/access.ts`); the app itself runs in the browser.
+These apply to both packages, except where they name the Worker or workerd. In `web/`, packages bundled into the app go in `dependencies`, and tools in `devDependencies`. Node's types are only for its config, the end-to-end tests and their stand-in identity provider (`web/e2e/provider.ts`); the app itself runs in the browser.
 
 - Use npm only, with one `package-lock.json` per package.
 - Node version: 26, for tooling only, as workerd runs the Worker. Change it only when asked.

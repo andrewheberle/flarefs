@@ -21,7 +21,7 @@ Chunks are encrypted at rest (ADR 0023). The **Volume**'s object seals each chun
 
 Garbage collection runs once a day in each **Volume**'s object, in batches of alarms, and only while the object is awake (ADR 0022). Its mark finds which chunks nothing references, and since when. At the run's end it condemns them: they count as missing for a new reference until uploaded again. A chunk condemned for more than 30 days and a day's margin is deleted from R2, then its row. Counting from the condemnation, rather than from when the chunk lost its last reference, means a point-in-time restore never brings back a deleted chunk's row as live. A failed delete is tried again by the next run. At most once every 7 days, a run also lists the **Volume**'s chunk prefix in R2. It deletes objects without a row once they're more than 8 days old, past the bucket lock below. It also counts rows whose object is missing and objects of the wrong size, and logs each wrong-sized object as a `garbage collection listing` error. Each run also trims the `changes` log to 30 days. Each run logs a `garbage collection` line with its number, what the mark found, the chunks condemned, revived by uploads and deleted, the objects listed, deleted and kept, the missing and wrong-sized ones, the deletes that failed and the `changes` rows trimmed.
 
-The Worker also serves the web app (`../web`) from `../web/dist` through Workers Static Assets, but only on the web hostname, and the web routes are off until `FLAREFS_WEB` is set (see "Web access" below). `../web/README.md` runs the app locally, with a stand-in for Cloudflare Access.
+The Worker also serves the web app (`../web`) from `../web/dist` through Workers Static Assets, but only on the web hostname, and the web routes are off until `FLAREFS_WEB` is set (see "Web access" below). `../web/README.md` runs the app locally, with a stand-in identity provider.
 
 ## Deploy
 
@@ -75,27 +75,30 @@ FlareFS uses one of the account's 100 secrets, or two during a rotation.
 
 ## Web access
 
-Browsers use a file manager on a hostname of its own, signed in through Cloudflare Access (ADRs 0025 and 0026). It's read-only for now: a start page of the user's **Volumes**, folders that update as other **Sessions** change them, and downloads. Native clients keep the bearer token on the existing hostname, which stays outside Access.
+Browsers use a file manager on a hostname of its own, signed in through the Worker's own OAuth server (ADRs 0025, 0026 and 0034; see "Signing in" below). It's read-only for now: a start page of the user's **Volumes**, folders that update as other **Sessions** change them, and downloads. Native clients keep the API hostname.
 
-On the web hostname, the Worker checks the Access JWT on every request: its signature against the team's published keys, its audience, issuer and expiry. It reads it from the `Cf-Access-Jwt-Assertion` header, or else the `CF_Authorization` cookie, which carries the same token, so a request that reaches the Worker without the header, such as a WebSocket upgrade, still works. The JWT's email names the user. Each **Volume** is on the web only for the emails in its `users` list, or for everyone Access lets in if the list holds `"*"`; a **Volume** without a list isn't on the web at all. The same list applies to everyone who signs in (see "Signing in" below). A WebSocket upgrade, or any request other than `GET` or `HEAD`, must come with the web hostname as its `Origin`. The web hostname serves:
+The Worker plays the web app's side of signing in: it's a first-party client of its own OAuth server, made the first time someone signs in, with no consent page. `/login` sends the browser to `/authorize` on the API hostname, then to the identity provider, and back to `/login/callback` on the web hostname, which exchanges the code for the **Grant**'s tokens. It keeps them in `__Host-` cookies, `HttpOnly`, `Secure` and `SameSite=Lax`, where the app's script can't read them: the access token for its hour, and the refresh token for 30 days. Their tokens are only for the web hostname, so they can't open a **Session** on the API hostname, nor a native client's on the web hostname. When the access token has gone, the next request that isn't a WebSocket upgrade renews both, asking the identity provider again as every refresh does, so the app asks for `/api/volumes` before each **Session** it opens. A sign-in the provider refuses to renew is signed out. `POST /logout` closes the **Sessions** the **Grant** opened, revokes it, and clears the cookies; the app's "Sign out" button posts it. Each sign-in in another browser is a **Grant** of its own, and the admin routes below list and revoke them like any other.
 
-- `GET /api/volumes`: the signed-in email and the **Volumes** it may use;
+Each **Volume** is on the web only for the emails in its `users` list, or for everyone who signs in if the list holds `"*"`; a **Volume** without a list isn't on the web at all. A WebSocket upgrade, or any request other than `GET` or `HEAD`, must come with the web hostname as its `Origin`. The web hostname serves:
+
+- `/login`, `/login/callback` and `POST /logout`: signing in and out;
+- `GET /api/volumes`: the signed-in email and the **Volumes** it may use, or 401 if the browser isn't signed in;
 - `/v1/volumes/<volume ID>/session`: a **Session**, as for native clients, with the email as its principal;
-- `GET /v1/volumes/<volume ID>/files/<file ID>`: a file's current **Generation**, with `Range` and an `ETag`, never cached, and as an attachment unless it's a PDF, a raster image, audio, video or plain text;
-- everything else: the app.
+- `GET /v1/volumes/<volume ID>/files/<file ID>`: a file's current **Generation**, with `Range` and an `ETag`, never cached, and as an attachment unless it's a PDF, a raster image, audio, video or plain text. Without a sign-in, it sends the browser to sign in and back;
+- everything else: the app, without a sign-in, as its files hold nothing of the user's and browsers fetch its manifest without cookies. The app sends a browser that isn't signed in to `/login`.
 
 To turn it on for a deploy:
 
-1. Choose a hostname in a zone on the same account, such as `flarefs-web.example.com`, and add it to `routes` in `wrangler.production.jsonc` as a second custom domain, as the example shows.
-2. In the Zero Trust dashboard, add a self-hosted Access application covering the whole hostname, with a policy for who may sign in and any identity provider, such as Entra ID or a one-time PIN. Copy its Application Audience (AUD) tag. The team domain is `https://<team>.cloudflareaccess.com`, under the Zero Trust settings.
-3. Set `FLAREFS_WEB` in `wrangler.production.jsonc` to `{ "hostname": "<hostname>", "teamDomain": "https://<team>.cloudflareaccess.com", "audience": "<AUD tag>" }`, and give each **Volume** to put on the web a `users` list of emails, or `["*"]`. Add the `assets` block from the example too.
+1. Turn signing in on, as "Signing in" below describes. The web app needs nothing more at the identity provider: it signs in through the Worker's own callback.
+2. Choose a hostname in a zone on the same account, such as `flarefs-web.example.com`, and add it to `routes` in `wrangler.production.jsonc` as a second custom domain, as the example shows.
+3. Set `FLAREFS_WEB` in `wrangler.production.jsonc` to `{ "hostname": "<hostname>" }`, and give each **Volume** to put on the web a `users` list of emails, or `["*"]`. Add the `assets` block from the example too. The web hostname's origin takes the scheme and port of `FLAREFS_OIDC`'s `origin`.
 4. Build the app (`npm ci && npm run build` in `../web`) and deploy as in step 4 above.
 
-The Access application must cover the web hostname before the deploy that sets `FLAREFS_WEB`: until then, the Worker refuses every request there, as none carries a JWT.
+The web hostname refuses every request while `FLAREFS_WEB` is set without `FLAREFS_OIDC`, though native clients carry on, so turn signing in on first. A deployment that used Cloudflare Access for the web hostname (ADR 0026) can remove its Access application once this is deployed, and drop `teamDomain` and `audience` from `FLAREFS_WEB`, which are now ignored.
 
 ## Signing in
 
-Users sign in through the Worker's own OAuth server, which takes who they are from one identity provider the deployment names (ADR 0034). Native clients (#335) and MCP clients (ADR 0035) use its tokens; until #338, native clients may still send the shared token instead. Signing in is off until `FLAREFS_OIDC` is set.
+Users sign in through the Worker's own OAuth server, which takes who they are from one identity provider the deployment names (ADR 0034). Native clients (#335), the web app (see "Web access" above) and MCP clients (ADR 0035) use its tokens; until #338, native clients may still send the shared token instead. Signing in is off until `FLAREFS_OIDC` is set.
 
 - **The provider.** Any OpenID Connect provider will do, such as Entra ID, Google, Okta, or Cloudflare Access acting as one. The Worker signs users in with the authorization code flow, PKCE and a nonce, and checks the ID token's signature, issuer, audience and expiry. The Principal is its `email`, in lower case. A token saying `email_verified: false` is refused; one without the claim is accepted, as Access's are. **The provider's email field must be one its admins control, not its users**: whoever can set an email there can sign in as that person. So Entra ID must be a single-tenant app, and its `common`, `organizations` and `consumers` issuers are refused.
 - **Who may use a Volume.** Each **Volume**'s `users` list names the emails that may use it, or `"*"` for everyone who signs in, and applies to every client that signs in and to browsers. A **Volume** without one is used by no one who signs in; the shared token reaches every **Volume** until #338. `web` is the list's earlier name, read the same way, with a warning, until #338.

@@ -1,4 +1,4 @@
-import { expect, test, type BrowserContext } from "@playwright/test";
+import { expect, request, test, type Page } from "@playwright/test";
 import { E2E_TOKEN } from "../playwright.config";
 import { Writer } from "./writer";
 
@@ -7,39 +7,78 @@ const NATIVE = "http://127.0.0.1:8788";
 
 const HELLO = "Hello from FlareFS\n";
 
-/** Signs `context` in, as Access does: a JWT from the stand-in team, in Access's cookie. */
-async function signIn(context: BrowserContext, email = "alice@example.com"): Promise<void> {
-  const response = await fetch(`http://127.0.0.1:8790/sign?email=${encodeURIComponent(email)}`);
-  await context.addCookies([
-    { name: "CF_Authorization", value: await response.text(), domain: "localhost", path: "/", httpOnly: true },
-  ]);
+/** The stand-in identity provider (e2e/provider.ts). */
+const PROVIDER = "http://127.0.0.1:8790";
+
+/**
+ * Signs `page`'s browser in as `email`: the provider is told who signs in
+ * next, and `/login` goes through the Worker's OAuth server and the provider
+ * and back, leaving the sign-in's cookies on the web hostname.
+ */
+async function signIn(page: Page, email = "alice@example.com"): Promise<void> {
+  await fetch(`${PROVIDER}/as?email=${encodeURIComponent(email)}`);
+  await page.goto("/login?next=/");
+  await expect(page).toHaveURL("/");
+  await expect(page.getByRole("heading", { name: "Your Volumes" })).toBeVisible();
 }
 
-test("without signing in, the Worker sends the browser to Access", async ({ page }) => {
-  const response = await page.goto("/");
-  expect(response?.status()).toBe(403);
-  await expect(page.getByText("Sign in through Cloudflare Access")).toBeVisible();
+test("without signing in, the app sends the browser to sign in, and back", async ({ page }) => {
+  await fetch(`${PROVIDER}/as?email=${encodeURIComponent("bob@example.com")}`);
+  await page.goto("/v/dev/");
+  await expect(page).toHaveURL("/v/dev/");
+  await expect(page.getByRole("navigation", { name: "Folders" })).toContainText("FlareFS dev");
+  await page.goto("/");
+  await expect(page.getByText("bob@example.com")).toBeVisible();
 });
 
-test("the app links its icons, and the Worker serves them", async ({ context, page }) => {
-  await signIn(context);
-  await page.goto("/");
+test("signing out revokes the sign-in", async ({ page }) => {
+  await signIn(page);
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(page.getByRole("heading", { name: "You've signed out" })).toBeVisible();
+  const cookies = await page.context().cookies();
+  expect(cookies.filter((c) => c.name.startsWith("__Host-flarefs"))).toEqual([]);
+  expect((await page.request.get("/api/volumes")).status()).toBe(401);
+});
+
+test("the sign-in's cookies are the Worker's alone", async ({ page }) => {
+  await signIn(page);
+  const cookies = (await page.context().cookies()).filter((c) => c.name.startsWith("__Host-flarefs"));
+  expect(cookies.map((c) => c.name).sort()).toEqual(["__Host-flarefs-access", "__Host-flarefs-refresh"]);
+  for (const c of cookies) {
+    expect(c, c.name).toMatchObject({ domain: "localhost", path: "/", httpOnly: true, secure: true, sameSite: "Lax" });
+  }
+});
+
+test("the app links its icons and manifest, and the Worker serves them without a sign-in", async ({ page }) => {
+  await signIn(page);
+  // A browser fetches the manifest without cookies, so the files are fetched
+  // here by a client that has none.
+  const anonymous = await request.newContext({ baseURL: page.url() });
   const icons: [string, string][] = [
     ['link[rel="icon"][href="/favicon.ico"]', "image/"],
     ['link[rel="icon"][href="/favicon.svg"]', "image/svg+xml"],
     ['link[rel="apple-touch-icon"][href="/apple-touch-icon.png"]', "image/png"],
+    ['link[rel="manifest"][href="/site.webmanifest"]', "manifest+json"],
   ];
   for (const [selector, type] of icons) {
     await expect(page.locator(selector)).toHaveCount(1);
     const href = await page.locator(selector).getAttribute("href");
-    const response = await page.request.get(href ?? "");
+    const response = await anonymous.get(href ?? "");
     expect(response.status(), href ?? "").toBe(200);
     expect(response.headers()["content-type"], href ?? "").toContain(type);
   }
+  const manifest: unknown = await (await anonymous.get("/site.webmanifest")).json();
+  const listed: unknown = typeof manifest === "object" && manifest !== null ? Reflect.get(manifest, "icons") : null;
+  const sources = Array.isArray(listed) ? listed.map((i: unknown) => (typeof i === "object" && i !== null ? String(Reflect.get(i, "src")) : "")) : [];
+  expect(sources.length).toBeGreaterThan(0);
+  for (const src of sources) {
+    expect((await anonymous.get(src)).status(), src).toBe(200);
+  }
+  await anonymous.dispose();
 });
 
 test("browses a Volume, follows another Session's changes, and downloads a file", async ({ context, page }) => {
-  await signIn(context);
+  await signIn(page);
   const writerPage = await context.newPage();
   await writerPage.goto("/");
   const writer = await Writer.open(writerPage, "dev", NATIVE, E2E_TOKEN);
@@ -106,7 +145,7 @@ test("browses a Volume, follows another Session's changes, and downloads a file"
 });
 
 test("a phone shows the date and size under the name", async ({ context, page }) => {
-  await signIn(context);
+  await signIn(page);
   const writerPage = await context.newPage();
   await writerPage.goto("/");
   const writer = await Writer.open(writerPage, "dev", NATIVE, E2E_TOKEN);
@@ -122,14 +161,14 @@ test("a phone shows the date and size under the name", async ({ context, page })
   await expect(page.getByRole("button", { name: "Size" })).toBeVisible();
 });
 
-test("a path that names nothing says so", async ({ context, page }) => {
-  await signIn(context);
+test("a path that names nothing says so", async ({ page }) => {
+  await signIn(page);
   await page.goto("/v/dev/Nowhere/");
   await expect(page.getByRole("alert")).toHaveText(/doesn't exist/);
 });
 
-test("a Volume off the web can't be opened", async ({ context, page }) => {
-  await signIn(context);
+test("a Volume off the web can't be opened", async ({ page }) => {
+  await signIn(page);
   await page.goto("/v/hidden/");
   await expect(page.getByRole("alert")).toHaveText(/isn't on the web for you/);
 });

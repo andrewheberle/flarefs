@@ -22,19 +22,12 @@ export const EVERYONE = "*";
 
 /**
  * The web hostname's settings, from `FLAREFS_WEB` (ADR 0026). Without them the
- * web routes are off.
+ * web routes are off. Browsers sign in through the Worker's OAuth server
+ * (ADR 0034), so they need {@link OAuthConfig} too.
  */
 export interface WebConfig {
-  /** The hostname browsers use, bound to the Worker and covered by an Access application. */
+  /** The hostname browsers use, bound to the Worker beside the API hostname. */
   readonly hostname: string;
-  /**
-   * The Access team domain, as an origin such as
-   * `https://<team>.cloudflareaccess.com`: the JWT's issuer, and where its
-   * signing keys are published.
-   */
-  readonly teamDomain: string;
-  /** The Access application's audience tag: the JWT's `aud`. */
-  readonly audience: string;
 }
 
 /** Thrown when `FLAREFS_VOLUMES`, `FLAREFS_TOKEN` or `FLAREFS_WEB` is missing or malformed. */
@@ -183,9 +176,9 @@ export function allowed(volume: VolumeConfig, email: string): boolean {
 
 /**
  * Validates the optional `FLAREFS_WEB` setting: an object, or the same as
- * JSON text, giving the web hostname, the Access team domain and the
- * application's audience tag. The team domain is an `https` origin, or an
- * `http` one on a loopback address for local testing.
+ * JSON text, giving the web hostname. The `teamDomain` and `audience` that
+ * Cloudflare Access needed (ADR 0026) are ignored, as browsers now sign in
+ * through the Worker (ADR 0034).
  *
  * @returns the settings, or `null` if they're absent and the web is off.
  * @throws {@link ConfigError} if they're present but malformed.
@@ -199,22 +192,22 @@ export function parseWeb(setting: unknown): WebConfig | null {
     throw new ConfigError("FLAREFS_WEB must be an object");
   }
   const hostname: unknown = Reflect.get(value, "hostname");
-  const teamDomain: unknown = Reflect.get(value, "teamDomain");
-  const audience: unknown = Reflect.get(value, "audience");
   if (typeof hostname !== "string" || !HOSTNAME.test(hostname)) {
     throw new ConfigError("FLAREFS_WEB.hostname must be a lower-case hostname, without a port");
   }
-  if (typeof audience !== "string" || audience.length === 0) {
-    throw new ConfigError("FLAREFS_WEB.audience must be the Access application's audience tag");
-  }
-  return { hostname, teamDomain: parseTeamDomain(teamDomain), audience };
+  return { hostname };
+}
+
+/**
+ * The web hostname's origin: its hostname, with the API hostname's scheme
+ * and port, as one Worker serves both.
+ */
+export function webOriginOf(oauth: OAuthConfig, web: WebConfig): string {
+  const api = new URL(oauth.origin);
+  return `${api.protocol}//${web.hostname}${api.port === "" ? "" : `:${api.port}`}`;
 }
 
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
-
-function parseTeamDomain(value: unknown): string {
-  return parseOrigin(value, "FLAREFS_WEB.teamDomain must be an origin such as https://<team>.cloudflareaccess.com");
-}
 
 /** Whether `url` is `https`, or `http` on a loopback address for local testing. */
 function isSecure(url: URL): boolean {
@@ -251,6 +244,11 @@ export interface OAuthConfig {
    */
   readonly origin: string;
   readonly provider: ProviderConfig;
+  /**
+   * The web hostname's origin ({@link webOriginOf}), when the web app is on:
+   * the resource its tokens are for, and where its sign-ins return.
+   */
+  readonly web?: string;
 }
 
 /**

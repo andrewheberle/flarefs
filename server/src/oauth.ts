@@ -41,7 +41,7 @@ const RESOURCE_METADATA_PREFIX = "/.well-known/oauth-protected-resource";
 const ACCESS_TOKEN_TTL_S = 60 * 60;
 
 /** How long a Grant lasts unused: 30 days, renewed by each refresh. */
-const GRANT_IDLE_TTL_S = 30 * 24 * 60 * 60;
+export const GRANT_IDLE_TTL_S = 30 * 24 * 60 * 60;
 
 /** How long a checked token is trusted without asking KV again. */
 const TOKEN_CACHE_MS = 60_000;
@@ -49,14 +49,24 @@ const TOKEN_CACHE_MS = 60_000;
 /** The most checked tokens an isolate keeps, so a flood of them can't grow it without bound. */
 const TOKEN_CACHE_LIMIT = 10_000;
 
-/** The KV key holding the `flarefs` command line's client ID, which `/v1/login` hands out. */
-const CLI_CLIENT_KEY = "flarefs:client:cli";
+/** Where the web hostname's sign-ins return, with the code for its OAuth client. */
+export const WEB_CALLBACK_PATH = "/login/callback";
 
 /**
- * The KV keys marking each client ID that is the command line's, one key
+ * The Worker's own clients (ADR 0034): the `flarefs` command line, and the
+ * web app, whose side the Worker plays on the web hostname. Every other
+ * client is an MCP client that registered itself.
+ */
+type FirstParty = "cli" | "web";
+
+/**
+ * The KV key holding each first-party client's ID (`flarefs:client:<kind>`),
+ * and the prefix of the keys marking each ID that is that client's, one key
  * each, so two isolates making it at once leave both IDs working.
  */
-const CLI_CLIENT_PREFIX = "flarefs:client:cli:";
+function clientKey(kind: FirstParty): string {
+  return `flarefs:client:${kind}`;
+}
 
 /**
  * The KV keys recording who has signed in on a Device, one key per Device
@@ -108,24 +118,27 @@ export interface Resources {
   readonly native: string;
   /** The MCP server (ADR 0035). */
   readonly mcp: string;
+  /** The web hostname's routes, named by its origin, or `null` if the web app is off. */
+  readonly web: string | null;
 }
 
-/** The resources under `origin`. */
-export function resourcesOf(origin: string): Resources {
-  return { native: `${origin}/v1`, mcp: `${origin}/mcp` };
+/** The resources of `config`'s OAuth server. */
+export function resourcesOf(config: OAuthConfig): Resources {
+  return { native: `${config.origin}/v1`, mcp: `${config.origin}/mcp`, web: config.web ?? null };
 }
 
-/** The OAuth server for each origin, made once an isolate. */
+/** The OAuth server for each origin and web origin, made once an isolate. */
 const servers = new Map<string, OAuthAuthorizationServer<Env>>();
 
 /** The OAuth server for `config`. */
 export function oauthServer(config: OAuthConfig): OAuthAuthorizationServer<Env> {
-  let server = servers.get(config.origin);
+  const id = `${config.origin} ${config.web ?? ""}`;
+  let server = servers.get(id);
   if (server === undefined) {
-    const resources = resourcesOf(config.origin);
+    const resources = resourcesOf(config);
     server = new OAuthAuthorizationServer<Env>({
       issuer: config.origin,
-      resources: [resources.native, resources.mcp],
+      resources: [resources.native, resources.mcp, ...(resources.web === null ? [] : [resources.web])],
       authorizeEndpoint: `${config.origin}${AUTHORIZE_PATH}`,
       clientRegistrationEndpoint: `${config.origin}${REGISTER_PATH}`,
       clientIdMetadataDocumentEnabled: true,
@@ -138,7 +151,7 @@ export function oauthServer(config: OAuthConfig): OAuthAuthorizationServer<Env> 
         console.warn({ message: "refusing an OAuth request", code, status, category: internal.category, reason: internal.reason });
       },
     });
-    servers.set(config.origin, server);
+    servers.set(id, server);
   }
   return server;
 }
@@ -155,7 +168,7 @@ export async function serveOAuth(request: Request, env: Env, ctx: ExecutionConte
   const url = new URL(request.url);
   const server = oauthServer(config);
   const oauth = server.getOAuthApi(env);
-  const resources = resourcesOf(config.origin);
+  const resources = resourcesOf(config);
   switch (url.pathname) {
     case AUTHORIZE_PATH:
       return request.method === "POST" ? decideConsent(request, oauth, config) : authorize(request, env, oauth, config);
@@ -163,7 +176,7 @@ export async function serveOAuth(request: Request, env: Env, ctx: ExecutionConte
       return callback(request, env, oauth, config);
     case LOGIN_PATH:
       return Response.json(
-        { issuer: config.origin, client_id: await cliClientId(env, oauth, config), resource: resources.native },
+        { issuer: config.origin, client_id: await firstPartyClientId(env, oauth, config, "cli"), resource: resources.native },
         { headers: { "Cache-Control": "no-store" } },
       );
     case `${RESOURCE_METADATA_PREFIX}/v1`:
@@ -193,8 +206,23 @@ export function challenge(origin: string, resource: "v1" | "mcp"): string {
 }
 
 /**
- * Starts a sign-in. The command line goes straight to the provider; any other
- * client is first shown the consent page, unless this browser has approved it.
+ * Sends a form to the OAuth server's token endpoint, as a client would, but
+ * within the Worker: the web hostname's side of the web app exchanges its
+ * codes, refreshes and revokes its tokens this way.
+ */
+export function requestTokens(env: Env, ctx: ExecutionContext, config: OAuthConfig, form: URLSearchParams): Promise<Response> {
+  const request = new Request(`${config.origin}/oauth/token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: form,
+  });
+  return oauthServer(config).fetch(request, env, ctx);
+}
+
+/**
+ * Starts a sign-in. The Worker's own clients go straight to the provider; any
+ * other client is first shown the consent page, unless this browser has
+ * approved it.
  */
 async function authorize(request: Request, env: Env, oauth: OAuthHelpers, config: OAuthConfig): Promise<Response> {
   let authRequest: AuthRequest;
@@ -203,20 +231,24 @@ async function authorize(request: Request, env: Env, oauth: OAuthHelpers, config
   } catch (err) {
     return refuseRequest(err);
   }
-  const resources = resourcesOf(config.origin);
-  const cli = await isCliClient(env, authRequest.clientId);
-  // The command line's tokens are for native clients' routes, and every other
-  // client's for MCP's, so an MCP token can't open a Session (ADR 0034).
-  if (authRequest.resource !== (cli ? resources.native : resources.mcp)) {
+  const resources = resourcesOf(config);
+  const kind = await clientKindOf(env, authRequest.clientId);
+  // The command line's tokens are for native clients' routes, the web app's
+  // for the web hostname's, and every other client's for MCP's, so an MCP
+  // token can't open a Session (ADR 0034).
+  const resource = kind === "cli" ? resources.native : kind === "web" ? resources.web : resources.mcp;
+  if (resource === null || authRequest.resource !== resource) {
     return redirect(authorizationErrorRedirect(authRequest, "invalid_target", "this client can't ask for that resource"));
   }
-  let device: string | null = null;
-  if (cli) {
-    device = new URL(request.url).searchParams.get("device_id");
+  if (kind === "cli") {
+    const device = new URL(request.url).searchParams.get("device_id");
     if (device === null || !isDeviceId(device)) {
       return redirect(authorizationErrorRedirect(authRequest, "invalid_request", "the command line must give its device_id"));
     }
     return startSignIn(oauth, config, authRequest, device, new Headers());
+  }
+  if (kind === "web") {
+    return startSignIn(oauth, config, authRequest, null, new Headers());
   }
   if (await oauth.isConsentRemembered(request, authRequest, { secret: await consentSecret(config) })) {
     return startSignIn(oauth, config, authRequest, null, new Headers());
@@ -310,7 +342,9 @@ async function callback(request: Request, env: Env, oauth: OAuthHelpers, config:
   } catch (err) {
     return refuseSignIn(err, authRequest, headers);
   }
-  const cli = pending.device !== null;
+  // The Worker's own clients are shared by all of a user's Devices and
+  // browsers, so a sign-in through one keeps the user's other Grants.
+  const firstParty = (await clientKindOf(env, authRequest.clientId)) !== "mcp";
   const userId = userIdOf(identity.email);
   // A command line sign-in on a Device the Principal already uses keeps its
   // Grant's key, so the Sessions the replaced Grant opened can still be
@@ -326,9 +360,8 @@ async function callback(request: Request, env: Env, oauth: OAuthHelpers, config:
     metadata,
     scope: authRequest.scope,
     props: state,
-    // The command line's client is shared by all of a user's Devices, so a
-    // sign-in replaces only this Device's earlier Grant, below.
-    ...(cli ? { revokeExistingGrants: false } : {}),
+    // A command line sign-in replaces only this Device's earlier Grant, below.
+    ...(firstParty ? { revokeExistingGrants: false } : {}),
   });
   if (pending.device !== null) {
     await replaceDeviceGrants(env, oauth, userId, authRequest.clientId, pending.device, signIn, key);
@@ -491,45 +524,70 @@ export function userIdOf(email: string): string {
   return encodeURIComponent(email);
 }
 
+/** How each first-party client is registered: a public client, as neither keeps a secret it could be asked for. */
+function firstPartyInfo(config: OAuthConfig, kind: FirstParty): { readonly name: string; readonly redirect: string } | null {
+  switch (kind) {
+    case "cli":
+      return { name: "FlareFS command line", redirect: "http://127.0.0.1/callback" };
+    case "web":
+      return config.web === undefined ? null : { name: "FlareFS web app", redirect: `${config.web}${WEB_CALLBACK_PATH}` };
+    default: {
+      const unhandled: never = kind;
+      throw new Error(`unhandled client ${String(unhandled)}`);
+    }
+  }
+}
+
 /**
- * The `flarefs` command line's client ID, a public client with loopback
- * redirects, made the first time it's needed. Two isolates making it at once
- * each make one, and both stay the command line's ({@link isCliClient}),
- * though `/v1/login` hands out only the one stored last.
+ * A first-party client's ID: the command line's, which `/v1/login` hands
+ * out, with loopback redirects, or the web app's, which returns to the web
+ * hostname. It's made the first time it's needed, and again if the web
+ * hostname has moved. Two isolates making it at once each make one, and both
+ * stay that client's ({@link clientKindOf}), though only the one stored last
+ * is used.
+ *
+ * @throws Error for the web app's client when the web app is off.
  */
-async function cliClientId(env: Env, oauth: OAuthHelpers, config: OAuthConfig): Promise<string> {
-  const stored = await env.OAUTH_KV.get(CLI_CLIENT_KEY);
-  if (stored !== null && (await oauth.lookupClient(stored)) !== null) {
+export async function firstPartyClientId(env: Env, oauth: OAuthHelpers, config: OAuthConfig, kind: FirstParty): Promise<string> {
+  const info = firstPartyInfo(config, kind);
+  if (info === null) {
+    throw new Error(`no ${kind} client: the web app is off`);
+  }
+  const stored = await env.OAUTH_KV.get(clientKey(kind));
+  if (stored !== null && (await oauth.lookupClient(stored))?.redirectUris.includes(info.redirect) === true) {
     return stored;
   }
   const client = await oauth.createClient({
-    clientName: "FlareFS command line",
-    redirectUris: ["http://127.0.0.1/callback"],
+    clientName: info.name,
+    redirectUris: [info.redirect],
     tokenEndpointAuthMethod: "none",
     grantTypes: ["authorization_code", "refresh_token"],
     responseTypes: ["code"],
     clientUri: config.origin,
   });
-  // Marked before it's handed out, so it's never taken for an MCP client.
-  await env.OAUTH_KV.put(`${CLI_CLIENT_PREFIX}${client.clientId}`, "1");
-  await env.OAUTH_KV.put(CLI_CLIENT_KEY, client.clientId);
-  console.log({ message: "made the command line's OAuth client", client: client.clientId });
+  // Marked before it's used, so it's never taken for an MCP client.
+  await env.OAUTH_KV.put(`${clientKey(kind)}:${client.clientId}`, "1");
+  await env.OAUTH_KV.put(clientKey(kind), client.clientId);
+  console.log({ message: "made a first-party OAuth client", kind, client: client.clientId });
   return client.clientId;
 }
 
-/** The command line's client IDs this isolate has seen marked. A mark is never removed, so only these are kept. */
-const cliClients = new Set<string>();
+/** The first-party client IDs this isolate has seen marked. A mark is never removed, so only these are kept. */
+const firstPartyClients = new Map<string, FirstParty>();
 
-/** Whether `clientId` is one the Worker made for the command line, rather than one an MCP client registered. */
-async function isCliClient(env: Env, clientId: string): Promise<boolean> {
-  if (cliClients.has(clientId)) {
-    return true;
+/** Which of the Worker's own clients `clientId` is, or `"mcp"` for one an MCP client registered. */
+async function clientKindOf(env: Env, clientId: string): Promise<FirstParty | "mcp"> {
+  const seen = firstPartyClients.get(clientId);
+  if (seen !== undefined) {
+    return seen;
   }
-  if ((await env.OAUTH_KV.get(`${CLI_CLIENT_PREFIX}${clientId}`)) === null) {
-    return false;
+  for (const kind of ["cli", "web"] as const) {
+    if ((await env.OAUTH_KV.get(`${clientKey(kind)}:${clientId}`)) !== null) {
+      firstPartyClients.set(clientId, kind);
+      return kind;
+    }
   }
-  cliClients.add(clientId);
-  return true;
+  return "mcp";
 }
 
 /**
@@ -607,22 +665,28 @@ interface Checked {
 const checked = new Map<string, Checked>();
 
 /**
- * Checks an OAuth access token for native clients' routes (ADR 0034). A
- * checked token, valid or not, is trusted for up to a minute, so a mount's
- * chunk requests don't each read KV; a revoked token works for at most that
- * long. A `fresh` check, for opening a Session, which outlives that minute,
- * always reads KV.
+ * Checks an OAuth access token for `resource` (ADR 0034): native clients'
+ * routes unless it says otherwise. A checked token, valid or not, is trusted
+ * for up to a minute, so a mount's chunk requests don't each read KV; a
+ * revoked token works for at most that long. A `fresh` check, for opening a
+ * Session, which outlives that minute, always reads KV.
  *
- * @returns the Principal, with its Grant, Device and expiry, or `null` if the token isn't valid for `/v1`.
+ * @returns the Principal, with its Grant, Device and expiry, or `null` if the token isn't valid for `resource`.
  */
-export async function authenticateToken(token: string, env: Env, config: OAuthConfig, fresh = false): Promise<Principal | null> {
-  const hash = await sha256(token);
+export async function authenticateToken(
+  token: string,
+  env: Env,
+  config: OAuthConfig,
+  fresh = false,
+  resource: string = resourcesOf(config).native,
+): Promise<Principal | null> {
+  const hash = `${resource} ${await sha256(token)}`;
   const now = Date.now();
   const hit = checked.get(hash);
   if (!fresh && hit !== undefined && hit.until > now) {
     return hit.principal;
   }
-  const validated = await oauthServer(config).validateToken<unknown>(resourcesOf(config.origin).native, token, env);
+  const validated = await oauthServer(config).validateToken<unknown>(resource, token, env);
   const props = validated === null ? null : readMetadata(validated.props);
   const principal: Principal | null =
     props === null || validated === null

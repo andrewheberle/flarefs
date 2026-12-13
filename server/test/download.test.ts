@@ -5,15 +5,20 @@ import { Disposition, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
 import { connect, hello, type TestClient } from "./client";
 import { sealedKeyOf } from "./sealed";
 import { TEST_TOKEN } from "./token";
-import { WEB_ORIGIN, jwt, send, standInForAccess, web, type Access } from "./web";
+import { standInForProvider, type Browser } from "./oidc";
+import { WEB_ORIGIN, send, signInWeb } from "./web";
 
-let access: Access;
-let token: string;
+/** A browser signed in on the web hostname, as everyone may use Volume `dev` there. */
+let browser: Browser;
 
 beforeAll(async () => {
-  access = await standInForAccess();
-  token = await jwt(access.key);
+  ({ browser } = await signInWeb(await standInForProvider()));
 });
+
+/** The signed-in browser's request to `path` on the web hostname. */
+function web(path: string, init: RequestInit = {}): Promise<Response> {
+  return browser.fetch(`${WEB_ORIGIN}${path}`, init);
+}
 
 function randomBytes(length: number): Uint8Array<ArrayBuffer> {
   const bytes = new Uint8Array(length);
@@ -116,7 +121,7 @@ describe("the download route", () => {
   });
 
   it("sends a whole file, with headers that keep it from being cached, sniffed or run", async () => {
-    const response = await web(fileUrl(pdf.id), token);
+    const response = await web(fileUrl(pdf.id));
     expect(response.status).toBe(200);
     expect(new Uint8Array(await response.arrayBuffer())).toEqual(pdf.content);
     expect(Object.fromEntries(response.headers)).toMatchObject({
@@ -139,7 +144,7 @@ describe("the download route", () => {
     { name: "a range past the end", range: "bytes=340-1000", start: 340, end: 349 },
     { name: "the first byte", range: "bytes=0-0", start: 0, end: 0 },
   ])("sends $name", async ({ range, start, end }) => {
-    const response = await web(fileUrl(pdf.id), token, { headers: { Range: range } });
+    const response = await web(fileUrl(pdf.id), { headers: { Range: range } });
     expect(response.status).toBe(206);
     expect(response.headers.get("Content-Range")).toBe(`bytes ${String(start)}-${String(end)}/350`);
     expect(response.headers.get("Content-Length")).toBe(String(end - start + 1));
@@ -147,21 +152,21 @@ describe("the download route", () => {
   });
 
   it("answers 416 to a range starting past the end", async () => {
-    const response = await web(fileUrl(pdf.id), token, { headers: { Range: "bytes=350-" } });
+    const response = await web(fileUrl(pdf.id), { headers: { Range: "bytes=350-" } });
     expect(response.status).toBe(416);
     expect(response.headers.get("Content-Range")).toBe("bytes */350");
   });
 
   it("sends the whole file for several ranges", async () => {
-    const response = await web(fileUrl(pdf.id), token, { headers: { Range: "bytes=0-1,5-6" } });
+    const response = await web(fileUrl(pdf.id), { headers: { Range: "bytes=0-1,5-6" } });
     expect(response.status).toBe(200);
     expect((await response.arrayBuffer()).byteLength).toBe(350);
   });
 
   it("honours a range only for the Generation the client has", async () => {
     const etag = `"${String(pdf.id)}.${String(pdf.generation)}"`;
-    const same = await web(fileUrl(pdf.id), token, { headers: { Range: "bytes=0-9", "If-Range": etag } });
-    const other = await web(fileUrl(pdf.id), token, { headers: { Range: "bytes=0-9", "If-Range": `"${String(pdf.id)}.0"` } });
+    const same = await web(fileUrl(pdf.id), { headers: { Range: "bytes=0-9", "If-Range": etag } });
+    const other = await web(fileUrl(pdf.id), { headers: { Range: "bytes=0-9", "If-Range": `"${String(pdf.id)}.0"` } });
     expect([same.status, other.status]).toEqual([206, 200]);
     await same.arrayBuffer();
     expect((await other.arrayBuffer()).byteLength).toBe(350);
@@ -169,14 +174,14 @@ describe("the download route", () => {
 
   it("answers 304 when the client has the current Generation", async () => {
     const etag = `"${String(pdf.id)}.${String(pdf.generation)}"`;
-    const response = await web(fileUrl(pdf.id), token, { headers: { "If-None-Match": etag } });
+    const response = await web(fileUrl(pdf.id), { headers: { "If-None-Match": etag } });
     expect(response.status).toBe(304);
     expect(response.headers.get("ETag")).toBe(etag);
   });
 
   it("ignores a Range on a HEAD", async () => {
-    const past = await web(fileUrl(pdf.id), token, { method: "HEAD", headers: { Range: "bytes=350-" } });
-    const within = await web(fileUrl(pdf.id), token, { method: "HEAD", headers: { Range: "bytes=0-9" } });
+    const past = await web(fileUrl(pdf.id), { method: "HEAD", headers: { Range: "bytes=350-" } });
+    const within = await web(fileUrl(pdf.id), { method: "HEAD", headers: { Range: "bytes=0-9" } });
     expect([past.status, within.status]).toEqual([200, 200]);
     expect(within.headers.get("Content-Length")).toBe("350");
     expect(within.headers.get("Content-Range")).toBeNull();
@@ -189,13 +194,13 @@ describe("the download route", () => {
     { name: "an ETag holding a comma and a star", header: () => `"unrelated,*,tag"`, status: 200 },
   ])("answers $status to If-None-Match with $name", async ({ header, status }) => {
     const etag = `"${String(pdf.id)}.${String(pdf.generation)}"`;
-    const response = await web(fileUrl(pdf.id), token, { headers: { "If-None-Match": header(etag) } });
+    const response = await web(fileUrl(pdf.id), { headers: { "If-None-Match": header(etag) } });
     await response.arrayBuffer();
     expect(response.status).toBe(status);
   });
 
   it("answers a HEAD without a body", async () => {
-    const response = await web(fileUrl(pdf.id), token, { method: "HEAD" });
+    const response = await web(fileUrl(pdf.id), { method: "HEAD" });
     expect(response.status).toBe(200);
     expect(response.headers.get("Content-Length")).toBe("350");
     expect(await response.text()).toBe("");
@@ -203,7 +208,7 @@ describe("the download route", () => {
 
   it("names a new ETag after a Commit", async () => {
     const file = await write(client, `etag-${crypto.randomUUID()}.txt`, [10]);
-    const before = (await web(fileUrl(file.id), token)).headers.get("ETag");
+    const before = (await web(fileUrl(file.id))).headers.get("ETag");
     const opened = resultOf(await client.call({ case: "open", value: { path: [(await nameOf(file.id)) ?? ""], disposition: Disposition.OPEN, access: { write: true }, share: { read: true, write: true, delete: true } } }), "open");
     resultOf(
       await client.call({
@@ -213,7 +218,7 @@ describe("the download route", () => {
       "commit",
     );
     await client.call({ case: "release", value: { handle: opened.handle } });
-    const after = await web(fileUrl(file.id), token);
+    const after = await web(fileUrl(file.id));
     expect(after.headers.get("ETag")).not.toBe(before);
     expect(after.headers.get("Content-Length")).toBe("0");
     expect(await after.text()).toBe("");
@@ -230,7 +235,7 @@ describe("the download route", () => {
     { name: "a Word document", ext: "docx", type: "application/octet-stream", kind: "attachment" },
   ])("sends $name as $kind", async ({ ext, type, kind }) => {
     const file = await write(client, `file-${crypto.randomUUID()}.${ext}`, [5]);
-    const response = await web(fileUrl(file.id), token);
+    const response = await web(fileUrl(file.id));
     await response.arrayBuffer();
     expect(response.headers.get("Content-Type")).toBe(type);
     expect(response.headers.get("Content-Disposition")?.split(";")[0]).toBe(kind);
@@ -238,7 +243,7 @@ describe("the download route", () => {
 
   it("sends a file without an extension as an attachment", async () => {
     const file = await write(client, `Makefile-${crypto.randomUUID()}`, [5]);
-    const response = await web(fileUrl(file.id), token);
+    const response = await web(fileUrl(file.id));
     await response.arrayBuffer();
     expect(response.headers.get("Content-Disposition")?.split(";")[0]).toBe("attachment");
   });
@@ -250,7 +255,7 @@ describe("the download route", () => {
     { name: "an ID with a leading zero", id: "01" },
     { name: "an ID beyond a safe number", id: "9999999999999999" },
   ])("answers 404 for $name", async ({ id }) => {
-    const response = await web(fileUrl(id), token);
+    const response = await web(fileUrl(id));
     expect(response.status).toBe(404);
   });
 
@@ -262,13 +267,13 @@ describe("the download route", () => {
       "open",
     );
     resultOf(await client.call({ case: "setDelete", value: { id: file.id, handle: opened.handle, deletePending: true } }), "setDelete");
-    const response = await web(fileUrl(file.id), token);
+    const response = await web(fileUrl(file.id));
     await client.call({ case: "release", value: { handle: opened.handle } });
     expect(response.status).toBe(404);
   });
 
   it("refuses methods other than GET and HEAD", async () => {
-    const response = await web(fileUrl(pdf.id), token, { method: "POST", headers: { Origin: WEB_ORIGIN } });
+    const response = await web(fileUrl(pdf.id), { method: "POST", headers: { Origin: WEB_ORIGIN } });
     expect(response.status).toBe(405);
     expect(response.headers.get("Allow")).toBe("GET, HEAD");
   });
@@ -276,7 +281,7 @@ describe("the download route", () => {
   it("cuts a download short when a chunk is missing", async () => {
     const file = await write(client, `broken-${crypto.randomUUID()}.bin`, [10, 10]);
     await env.CHUNKS.delete(await sealedKeyOf(file.hashes[1] ?? ""));
-    const response = await web(fileUrl(file.id), token);
+    const response = await web(fileUrl(file.id));
     expect(response.status).toBe(200);
     await expect(response.arrayBuffer()).rejects.toThrow();
   });
