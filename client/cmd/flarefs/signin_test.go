@@ -248,8 +248,8 @@ func TestMountReadsStoredSignIn(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if cfg.signIn == nil || cfg.token != "" || cfg.signIn.cred.RefreshToken != "refresh-stored" {
-				t.Errorf("token %q, sign-in %+v; want the stored sign-in", cfg.token, cfg.signIn)
+			if cfg.signIn == nil || cfg.signIn.cred.RefreshToken != "refresh-stored" {
+				t.Errorf("sign-in %+v; want the stored sign-in", cfg.signIn)
 			}
 		})
 	}

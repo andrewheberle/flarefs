@@ -62,9 +62,10 @@ func TestParseRemoteName(t *testing.T) {
 func TestRunMountFromLauncher(t *testing.T) {
 	const config = `{"server": "https://flarefs.example.com", "volumes": {"home": {"cache-size": "1Gi"}}}`
 	tests := []struct {
-		name  string
-		token string
-		args  []string
+		name string
+		// signIn is whether a sign-in is stored.
+		signIn bool
+		args   []string
 		// logFile is --log-file under the test's folder, or "" for none.
 		logFile string
 		// logName is the default log file's name, if not home.log.
@@ -78,9 +79,9 @@ func TestRunMountFromLauncher(t *testing.T) {
 		wantErr string
 	}{
 		{
-			name:  "mounts the Volume under the instance name, logging under the cache folder",
-			token: envToken,
-			args:  []string{`\flarefs\Home`, "X:"},
+			name:   "mounts the Volume under the instance name, logging under the cache folder",
+			signIn: true,
+			args:   []string{`\flarefs\Home`, "X:"},
 			check: func(t *testing.T, cfg mountConfig, cacheDir string) {
 				t.Helper()
 				if cfg.server.String() != "https://flarefs.example.com" || cfg.volume != "home" || cfg.mountpoint != "X:" {
@@ -99,14 +100,14 @@ func TestRunMountFromLauncher(t *testing.T) {
 		},
 		{
 			name:    "logs to --log-file if it's given",
-			token:   envToken,
+			signIn:  true,
 			args:    []string{`\flarefs\home`, "X:"},
 			logFile: "given.log",
 		},
 		{
-			name:  "takes a --unc-name that matches",
-			token: envToken,
-			args:  []string{`\flarefs\home`, "X:", "--unc-name", "HOME"},
+			name:   "takes a --unc-name that matches",
+			signIn: true,
+			args:   []string{`\flarefs\home`, "X:", "--unc-name", "HOME"},
 			check: func(t *testing.T, cfg mountConfig, _ string) {
 				t.Helper()
 				if cfg.uncName != "home" {
@@ -116,38 +117,38 @@ func TestRunMountFromLauncher(t *testing.T) {
 		},
 		{
 			name:    "refuses a --unc-name that doesn't",
-			token:   envToken,
+			signIn:  true,
 			args:    []string{`\flarefs\home`, "X:", "--unc-name", "home-2"},
 			wantErr: "which it can't change",
 		},
 		{
 			name:    "no drive letter",
-			token:   envToken,
+			signIn:  true,
 			args:    []string{`\flarefs\home`, ""},
 			wantErr: "no drive letter",
 		},
 		{
 			name:    "a remote name that names no Volume",
-			token:   envToken,
+			signIn:  true,
 			args:    []string{`\flarefs\my_home`, "X:"},
 			logName: "flarefs.log",
 			wantErr: "the Volume in the remote name",
 		},
 		{
-			name:    "no stored token",
+			name:    "no stored sign-in",
 			args:    []string{`\flarefs\home`, "X:"},
 			wantErr: "flarefs login",
 		},
 		{
 			name:    "no server, logging where the config file says",
-			token:   envToken,
+			signIn:  true,
 			args:    []string{`\flarefs\home`, "X:"},
 			config:  `{"volumes": {"home": {"log-file": "LOG"}}}`,
 			logFile: "configured.log",
 			wantErr: "no server",
 		},
 		{
-			name:    "no stored token, with --log-file",
+			name:    "no stored sign-in, with --log-file",
 			args:    []string{`\flarefs\home`, "X:"},
 			logFile: "given.log",
 			wantErr: "flarefs login",
@@ -181,7 +182,7 @@ func TestRunMountFromLauncher(t *testing.T) {
 				t.Fatal(err)
 			}
 			var stderr bytes.Buffer
-			env := fakeEnv(tt.token, "", &stderr)
+			env := fakeEnv(tt.signIn, &stderr)
 			env.userCacheDir = func() (string, error) { return cacheDir, nil }
 			env.userConfigDir = func() (string, error) { return configDir, nil }
 			var got mountConfig

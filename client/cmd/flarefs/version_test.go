@@ -21,7 +21,7 @@ func TestRunVersion(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			env := fakeEnv("", "", &stderr)
+			env := fakeEnv(false, &stderr)
 			env.stdout = &stdout
 			err := run(t.Context(), tt.args, env)
 			if tt.wantErr != "" {

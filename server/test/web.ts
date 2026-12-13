@@ -12,9 +12,12 @@ export const REFRESH_COOKIE = "__Host-flarefs-refresh";
 export const SIGN_IN_COOKIE = "__Host-flarefs-signin";
 export const CLIENT_COOKIE = "__Host-flarefs-client";
 
-/** The Volumes the web tests' Worker serves: one for everyone, one for a list, and one for no one. */
+/**
+ * The Volumes the web tests' Worker serves: one for everyone, one for a
+ * list, and one for no one. The dev account's key writes to the first.
+ */
 export const WEB_VOLUMES = [
-  { id: "dev", label: "FlareFS dev", users: ["*"] },
+  { id: "dev", label: "FlareFS dev", users: ["*", "svc:dev"] },
   { id: "listed", label: "Listed", users: ["alice@example.com"] },
   { id: "native", label: "Native only" },
 ];

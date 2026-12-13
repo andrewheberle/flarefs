@@ -15,9 +15,9 @@ import (
 )
 
 // mountWithConfig runs the mount command with args, the config file holding
-// content ("" for none), FLAREFS_TOKEN set to envValue and store as the
+// content ("" for none), these environment variables, and store as the
 // stored credentials. It returns the configuration the mount got.
-func mountWithConfig(t *testing.T, content, envValue string, store memStore, args ...string) (mountConfig, error) {
+func mountWithConfig(t *testing.T, content string, vars map[string]string, store credentialStore, args ...string) (mountConfig, error) {
 	t.Helper()
 	dir := t.TempDir()
 	if content != "" {
@@ -29,7 +29,8 @@ func mountWithConfig(t *testing.T, content, envValue string, store memStore, arg
 			t.Fatal(err)
 		}
 	}
-	env := fakeEnv(envValue, fileToken, &bytes.Buffer{})
+	env := fakeEnv(false, &bytes.Buffer{})
+	env.getenv = func(key string) string { return vars[key] }
 	env.userCacheDir = func() (string, error) { return t.TempDir(), nil }
 	env.userConfigDir = func() (string, error) { return dir, nil }
 	env.credentials = func(string) credentialStore { return store }
@@ -187,7 +188,7 @@ func TestMountConfigFile(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cfg, err := mountWithConfig(t, tt.config, envToken, memStore{}, tt.args...)
+			cfg, err := mountWithConfig(t, tt.config, nil, signedIn(), tt.args...)
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("err = %v, want one containing %q", err, tt.wantErr)
@@ -203,21 +204,23 @@ func TestMountConfigFile(t *testing.T) {
 }
 
 // TestMountWithoutAConfigFolder checks that a mount named in full, with a
-// token, needs no config folder, as before there was a config file.
+// service key, needs no config folder, as before there was a config file.
 func TestMountWithoutAConfigFolder(t *testing.T) {
+	key := map[string]string{serviceKeyEnv: testKey}
 	tests := []struct {
 		name    string
-		env     string
+		vars    map[string]string
 		args    []string
 		wantErr string
 	}{
-		{name: "named in full, with a token", env: envToken, args: []string{"https://flarefs.example.com", "home", "/mnt"}},
-		{name: "no server", env: envToken, args: []string{"home", "/mnt"}, wantErr: "finding the user config folder"},
-		{name: "no token", args: []string{"https://flarefs.example.com", "home", "/mnt"}, wantErr: "no token: set FLAREFS_TOKEN or use --token-file (no stored one, finding the user config folder"},
+		{name: "named in full, with a service key", vars: key, args: []string{"https://flarefs.example.com", "home", "/mnt"}},
+		{name: "no server", vars: key, args: []string{"home", "/mnt"}, wantErr: "finding the user config folder"},
+		{name: "no sign-in", args: []string{"https://flarefs.example.com", "home", "/mnt"}, wantErr: "no sign-in: finding the user config folder"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			env := fakeEnv(tt.env, "", &bytes.Buffer{})
+			env := fakeEnv(false, &bytes.Buffer{})
+			env.getenv = func(key string) string { return tt.vars[key] }
 			env.userCacheDir = func() (string, error) { return t.TempDir(), nil }
 			env.userConfigDir = func() (string, error) { return "", errors.New("neither $XDG_CONFIG_HOME nor $HOME are defined") }
 			err := run(t.Context(), append([]string{"mount"}, tt.args...), env)
@@ -234,40 +237,48 @@ func TestMountWithoutAConfigFolder(t *testing.T) {
 	}
 }
 
-func TestMountToken(t *testing.T) {
-	const (
-		server      = "https://flarefs.example.com"
-		storedToken = "stored-token-0123456789abcdef0123456"
-	)
-	stored := memStore{server: storedToken}
+func TestMountSignIn(t *testing.T) {
+	const server = "https://flarefs.example.com"
+	stored := signedIn().(everyServer).value
 	tests := []struct {
 		name    string
-		env     string
+		vars    map[string]string
 		store   memStore
 		args    []string
-		want    string
 		wantErr string
 	}{
-		{name: "the stored token", store: stored, args: []string{server, "home", "/mnt"}, want: storedToken},
-		{name: "stored by the server's lower-case host", store: stored, args: []string{"https://FlareFS.example.com", "home", "/mnt"}, want: storedToken},
-		{name: "the environment before the stored token", env: envToken, store: stored, args: []string{server, "home", "/mnt"}, want: envToken},
-		{name: "the token file before both", env: envToken, store: stored, args: []string{server, "home", "/mnt", "--token-file", "/token"}, want: fileToken},
+		{name: "the stored sign-in", store: memStore{server: stored}, args: []string{server, "home", "/mnt"}},
+		{name: "stored by the server's lower-case host", store: memStore{server: stored}, args: []string{"https://FlareFS.example.com", "home", "/mnt"}},
+		{name: "the stored sign-in, whatever FLAREFS_TOKEN holds", vars: map[string]string{"FLAREFS_TOKEN": oldToken}, store: memStore{server: stored}, args: []string{server, "home", "/mnt"}},
 		{
 			name:    "none stored for the server",
-			store:   memStore{"https://other.example.com": storedToken},
+			store:   memStore{"https://other.example.com": stored},
 			args:    []string{server, "home", "/mnt"},
-			wantErr: `no token for https://flarefs.example.com: run "flarefs login https://flarefs.example.com"`,
+			wantErr: `no sign-in for https://flarefs.example.com: run "flarefs login https://flarefs.example.com", or give a service key`,
 		},
 		{
-			name:    "a stored token too short",
-			store:   memStore{server: "short"},
+			name:    "none stored, and FLAREFS_TOKEN set (#338)",
+			vars:    map[string]string{"FLAREFS_TOKEN": oldToken},
+			store:   memStore{},
 			args:    []string{server, "home", "/mnt"},
-			wantErr: "shorter than 32",
+			wantErr: "FLAREFS_TOKEN is set, but the shared token is no longer taken",
+		},
+		{
+			name:    "a shared token an earlier version stored (#338)",
+			store:   memStore{server: oldToken},
+			args:    []string{server, "home", "/mnt"},
+			wantErr: `a shared token, which the server no longer takes: run "flarefs login https://flarefs.example.com"`,
+		},
+		{
+			name:    "the shared token's file, which is no longer read (#338)",
+			store:   memStore{server: stored},
+			args:    []string{server, "home", "/mnt", "--token-file", "/token"},
+			wantErr: "unknown flag: --token-file",
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cfg, err := mountWithConfig(t, "", tt.env, tt.store, tt.args...)
+			cfg, err := mountWithConfig(t, "", tt.vars, tt.store, tt.args...)
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("err = %v, want one containing %q", err, tt.wantErr)
@@ -277,8 +288,8 @@ func TestMountToken(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if cfg.token != tt.want {
-				t.Errorf("token = %q, want %q", cfg.token, tt.want)
+			if cfg.signIn == nil || cfg.signIn.cred.AccessToken != testAccess {
+				t.Errorf("sign-in %+v, want the stored one", cfg.signIn)
 			}
 		})
 	}

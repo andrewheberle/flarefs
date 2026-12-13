@@ -14,8 +14,8 @@ import (
 )
 
 // serviceKeyEnv names the environment variable that holds a service
-// account's key (ADR 0036). Like the token, the key is never a flag's
-// value, which would show in the process list.
+// account's key (ADR 0036). The key is never a flag's value, which would
+// show in the process list.
 const serviceKeyEnv = "FLAREFS_SERVICE_KEY"
 
 // serviceKeyPrefix starts every service account's key, so secret scanners
@@ -33,11 +33,6 @@ var serviceKeyForm = regexp.MustCompile(`^flarefs_sa_([0-9a-f]{32})_[A-Za-z0-9_-
 // to restart it.
 const exitKeyRefused = 77
 
-// errKeyAsToken is a service account's key given where a token goes, as a
-// token it would be sent with the wrong Device, and `flarefs login` must
-// never store one (ADR 0036).
-var errKeyAsToken = errors.New("that's a service account's key, not a token: give it in " + serviceKeyEnv + " or with --service-key-file")
-
 // errServiceKeyRefused is the server refusing a service key.
 var errServiceKeyRefused = errors.New("the server refused the service key: it may be revoked or expired, or lack the client scope, so ask the operator for a new one")
 
@@ -48,45 +43,36 @@ type serviceKey struct {
 }
 
 // credentials are what a command calls the server with: a service key, or
-// else a token given as it is, or else the sign-in `flarefs login` stored.
+// else the sign-in `flarefs login` stored.
 type credentials struct {
 	service *serviceKey
-	token   string
 	signIn  *signIn
 }
 
 // kind names the credentials for the log, without their value.
 func (c credentials) kind() string {
-	switch {
-	case c.service != nil:
+	if c.service != nil {
 		return "service key"
-	case c.signIn != nil:
-		return "sign-in"
-	default:
-		return "token"
 	}
+	return "sign-in"
 }
 
 // readCredentials reads the credentials for server: a service key from
 // serviceKeyFile or the environment if there's one, and otherwise the
-// token, as readToken does. A service key and --token-file together are
-// refused, as one of them would be ignored.
-func readCredentials(serviceKeyFile, tokenFile string, server *url.URL, env environment) (credentials, error) {
+// sign-in `flarefs login` stored.
+func readCredentials(serviceKeyFile string, server *url.URL, env environment) (credentials, error) {
 	key, err := readServiceKey(serviceKeyFile, env)
 	if err != nil {
 		return credentials{}, err
 	}
 	if key != nil {
-		if tokenFile != "" {
-			return credentials{}, fmt.Errorf("give a service key (--service-key-file or %s) or --token-file, not both", serviceKeyEnv)
-		}
 		return credentials{service: key}, nil
 	}
-	token, stored, err := readToken(tokenFile, server, env)
+	stored, err := loadSignIn(server, env)
 	if err != nil {
 		return credentials{}, err
 	}
-	return credentials{token: token, signIn: stored}, nil
+	return credentials{signIn: stored}, nil
 }
 
 // readServiceKey reads a service account's key from file if it's given,

@@ -141,21 +141,17 @@ Leave everything else as the example has it. It matches the release's `wrangler.
 
 ## 7. Set the secrets
 
-Set the Worker's three secrets before its first deploy, so that the deploy comes up working. Each is read from its file, through a pipe because wrangler can't read a secret from a `<` redirect.
-
-The shared token is required for now. Clients sign in with `flarefs login` instead, so don't hand it out. It goes away in #338.
+Set the Worker's two secrets before its first deploy, so that the deploy comes up working. Each is read from its file, through a pipe because wrangler can't read a secret from a `<` redirect.
 
 ```sh
-openssl rand -hex 32 | tr -d '\n' > "$SECRETS_DIR/token"
 openssl rand -hex 32 | tr -d '\n' > "$SECRETS_DIR/admin-token"
-cat "$SECRETS_DIR/token" | npx wrangler secret put FLAREFS_TOKEN --config wrangler.production.jsonc
 cat "$SECRETS_DIR/admin-token" | npx wrangler secret put FLAREFS_ADMIN_TOKEN --config wrangler.production.jsonc
 cat "$SECRETS_DIR/oidc-client-secret" | npx wrangler secret put FLAREFS_OIDC_CLIENT_SECRET --config wrangler.production.jsonc
 ```
 
 The first `secret put` finds no Worker yet, and asks to create one: answer yes. It makes an empty Worker with no routes, which step 8 replaces.
 
-The admin token opens the operator's routes (ADR 0027), which answer 404 without it. Clients' tokens can't reach them, and the two tokens must differ.
+The admin token opens the operator's routes (ADR 0027), which answer 404 without it. Clients' tokens and keys can't reach them.
 
 ## 8. Deploy
 
@@ -173,8 +169,8 @@ A new custom domain answers within a minute or two. A machine that looked the na
 ```sh
 # Signing in is on: this names your provider's issuer.
 curl "https://$API_HOST/v1/login"
-# The shared token is accepted: 404 means yes, 401 means no.
-curl -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $(cat "$SECRETS_DIR/token")" "https://$API_HOST/v1/"
+# A request without a sign-in is refused: this prints 401.
+curl -o /dev/null -w '%{http_code}\n' "https://$API_HOST/v1/"
 # The admin token works: each Volume shows "none" until its first chunk.
 curl -X POST -H "Authorization: Bearer $(cat "$SECRETS_DIR/admin-token")" "https://$API_HOST/v1/admin/master-keys"
 ```
@@ -214,7 +210,7 @@ The web hostname refuses every request while `FLAREFS_WEB` is set without `FLARE
 | What you see | What it means |
 |---|---|
 | `wrangler deploy` fails on the KV namespace or the Secrets Store | An ID in `wrangler.production.jsonc` is still the example's placeholder (step 6). |
-| Every request answers 500, "Server misconfigured" | The config or a secret is wrong. `wrangler tail` shows a `refusing requests: bad configuration` line that names it, such as a missing `FLAREFS_TOKEN` or `FLAREFS_OIDC_CLIENT_SECRET`. |
+| Every request answers 500, "Server misconfigured" | The config or a secret is wrong. `wrangler tail` shows a `refusing requests: bad configuration` line that names it, such as a missing `FLAREFS_OIDC_CLIENT_SECRET`, or a **Volume** that still gives a `web` list. |
 | Only the web hostname answers 500 | `FLAREFS_WEB` is set without `FLAREFS_OIDC`. |
 | The hostname doesn't resolve | Wait out the negative DNS cache, or use `curl --resolve` (step 8). |
 | `/v1/admin/...` answers 404 | `FLAREFS_ADMIN_TOKEN` isn't set. |

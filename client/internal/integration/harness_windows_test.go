@@ -5,6 +5,7 @@ package integration
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/andrewheberle/flarefs/client/internal/credential"
+	"github.com/andrewheberle/flarefs/client/internal/userdir"
 	"golang.org/x/sys/windows"
 )
 
@@ -21,6 +24,26 @@ const exeSuffix = ".exe"
 // node_modules\.bin holds only scripts for cmd.exe.
 func wranglerCommand(server string, args ...string) *exec.Cmd {
 	return exec.Command("node", append([]string{filepath.Join(server, "node_modules", "wrangler", "bin", "wrangler.js")}, args...)...)
+}
+
+// storeSignIn stores signIn for the server at addr where a mount reads it,
+// as flarefs login would: in Credential Manager, which holds one sign-in a
+// server for this user, so it replaces another Device's. A running mount
+// reads it again only to renew its sign-in, which signedIn's margin keeps
+// from happening during a test. It's removed when the test ends.
+func storeSignIn(t *testing.T, addr, signIn string) []string {
+	t.Helper()
+	dir, err := userdir.ConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := credential.KeyringStore{Service: "flarefs", LockPath: filepath.Join(dir, "flarefs", "credentials.lock")}
+	key := credential.Key(&url.URL{Scheme: "http", Host: addr})
+	if err := store.Set(key, signIn); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Delete(key) })
+	return nil
 }
 
 // newProcessGroup starts cmd in a process group of its own, which a

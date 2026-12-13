@@ -91,7 +91,7 @@ export async function serveAdmin(
   if (adminToken === null) {
     return new Response("Not found", { status: 404 });
   }
-  if ((await authenticate(request, adminToken)) === null) {
+  if (!(await authenticate(request, adminToken))) {
     return new Response("Unauthorized", { status: 401, headers: { "WWW-Authenticate": 'Bearer realm="flarefs-admin"' } });
   }
   const { pathname } = new URL(request.url);

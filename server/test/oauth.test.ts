@@ -24,7 +24,7 @@ import {
   type Provider,
   type Tokens,
 } from "./oidc";
-import { TEST_ADMIN_TOKEN, TEST_TOKEN } from "./token";
+import { RETIRED_TOKEN, TEST_ADMIN_TOKEN } from "./token";
 import { send } from "./web";
 
 /** Devices only the revocation tests use. */
@@ -197,9 +197,15 @@ describe("signing in from the command line", () => {
     expect(chunk.status).toBe(404);
   });
 
-  it("still takes the shared token, on every Volume", async () => {
-    for (const volume of ["dev", "bobs"]) {
-      expect((await openSession(TEST_TOKEN, volume)).status).toBe(101);
+  it("refuses the clients' retired shared token, on every Volume (#338)", async () => {
+    // Configured, as a deployment that hasn't deleted the secret is.
+    const environment = oauthEnv({ FLAREFS_TOKEN: RETIRED_TOKEN });
+    for (const volume of ["dev", "open", "bobs"]) {
+      const response = await send(
+        new Request(`${ORIGIN}/v1/volumes/${volume}/session`, { headers: { Upgrade: "websocket", Authorization: `Bearer ${RETIRED_TOKEN}` } }),
+        environment,
+      );
+      expect(response.status).toBe(401);
     }
   });
 
@@ -559,8 +565,9 @@ describe("revoking Grants", () => {
   });
 
   it("refuses clients' tokens", async () => {
+    const { access_token } = await signInCli(provider);
     const response = await send(
-      new Request(`${ORIGIN}/v1/admin/grants?principal=a@example.com`, { headers: { Authorization: `Bearer ${TEST_TOKEN}` } }),
+      new Request(`${ORIGIN}/v1/admin/grants?principal=a@example.com`, { headers: { Authorization: `Bearer ${access_token}` } }),
       oauthEnv(),
     );
     expect(response.status).toBe(401);

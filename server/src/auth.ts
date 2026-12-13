@@ -2,16 +2,10 @@
 export interface Principal {
   /**
    * The email of whoever signed in, through the identity provider (ADR 0034),
-   * in lower case, or a service account's `svc:<name>` (ADR 0036). For the
-   * clients' shared token it's always the same, for diagnostics.
+   * in lower case, or a service account's `svc:<name>` (ADR 0036). Each
+   * Volume's `users` list names who may use it.
    */
   readonly name: string;
-  /**
-   * Whether the request comes from someone who signed in, so each Volume's
-   * `users` list applies. The clients' shared token reaches every Volume
-   * until it goes (#338).
-   */
-  readonly signedIn: boolean;
   /**
    * For an OAuth token, its Grant's own key, which its Sessions carry so
    * revoking the Grant can close them; for a service account's key, the
@@ -34,14 +28,15 @@ export interface Principal {
 const BEARER = "Bearer ";
 
 /**
- * Checks the request's bearer token against `token` in constant time.
+ * Checks the request's bearer token against `token`, the operator's (ADR
+ * 0027), in constant time.
  *
- * @returns The {@link Principal}, or `null` if the request isn't authenticated.
+ * @returns whether the request carries `token`.
  */
-export async function authenticate(request: Request, token: string): Promise<Principal | null> {
+export async function authenticate(request: Request, token: string): Promise<boolean> {
   const header = request.headers.get("Authorization");
   if (header?.startsWith(BEARER) !== true) {
-    return null;
+    return false;
   }
   // Compare digests, which are always the same length, so the comparison
   // can't reveal the token's length either.
@@ -49,7 +44,7 @@ export async function authenticate(request: Request, token: string): Promise<Pri
     digest(header.slice(BEARER.length)),
     digest(token),
   ]);
-  return crypto.subtle.timingSafeEqual(given, expected) ? { name: "shared-token", signedIn: false } : null;
+  return crypto.subtle.timingSafeEqual(given, expected);
 }
 
 /** The bearer token a request carries, or `null` if it has none. */

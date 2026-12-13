@@ -23,7 +23,8 @@ Copy `flarefs.exe` to the Windows machine. It needs WinFsp: if it's missing, run
 
 ```sh
 mkdir -p ~/flarefs
-FLAREFS_TOKEN=<token> ./flarefs mount https://<worker> cross-test ~/flarefs --log-level debug 2> flarefs-linux.log
+./flarefs login https://<worker>
+./flarefs mount https://<worker> cross-test ~/flarefs --log-level debug 2> flarefs-linux.log
 ```
 
 In the second terminal, run `mkdir ~/flarefs/cross; cd ~/flarefs/cross`. The Linux commands below assume you're in that folder.
@@ -31,7 +32,7 @@ In the second terminal, run `mkdir ~/flarefs/cross; cd ~/flarefs/cross`. The Lin
 **Mount on Windows.** In PowerShell, leave this window running, and open a second one for the checks:
 
 ```powershell
-$env:FLAREFS_TOKEN = "<token>"
+.\flarefs.exe login https://<worker>
 .\flarefs.exe mount https://<worker> cross-test X: --log-level debug 2> flarefs-windows.log
 ```
 

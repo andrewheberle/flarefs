@@ -34,16 +34,14 @@ const volume = "dev"
 var env struct {
 	tmp string
 	bin string
-	// token is the clients' shared token, which flarefs login --token
-	// stores, and adminToken the admin routes' token.
-	token      string
+	// adminToken is the admin routes' token.
 	adminToken string
 	// provider is the identity provider the server signs users in through
 	// (ADR 0034).
 	provider *provider
 	// signIns are the sign-ins the mounts use, by Device ID.
 	mu      sync.Mutex
-	signIns map[string]*oauth.Source
+	signIns map[string]*harnessSignIn
 	// server is wrangler dev's address, and proxy is in front of it, adding
 	// latency and injecting faults.
 	server string
@@ -110,8 +108,6 @@ func setUp(tmp string) error {
 
 	b := make([]byte, 32)
 	_, _ = rand.Read(b)
-	env.token = hex.EncodeToString(b)
-	_, _ = rand.Read(b)
 	env.adminToken = hex.EncodeToString(b)
 	port, err := freePort()
 	if err != nil {
@@ -149,7 +145,6 @@ func setUp(tmp string) error {
 	w := wranglerCommand(server, "dev",
 		"--ip", "127.0.0.1", "--port", fmt.Sprint(port),
 		"--persist-to", state,
-		"--var", "FLAREFS_TOKEN:"+env.token,
 		"--var", "FLAREFS_ADMIN_TOKEN:"+env.adminToken,
 		"--var", "FLAREFS_VOLUMES:"+volumes,
 		"--var", "FLAREFS_OIDC:"+oidc,
@@ -171,9 +166,21 @@ func setUp(tmp string) error {
 	return err
 }
 
-// signedIn returns an access token for the Device whose ID is kept in
-// cache, signing in for it the first time, as flarefs login does, through
-// the stand-in provider. A sign-in works only on its Device (ADR 0034), so
+// signInMargin is the least time a sign-in the harness hands a mount has
+// left, so the mount doesn't renew it during a test. The Worker's access
+// tokens last an hour, and a mount renews one 5 minutes before it expires.
+const signInMargin = 40 * time.Minute
+
+// harnessSignIn is a sign-in of the harness's, kept in store.
+type harnessSignIn struct {
+	src   *oauth.Source
+	store *memStore
+}
+
+// signedIn returns the sign-in for the Device whose ID is kept in cache,
+// as flarefs login stores it, signing in for it the first time, as flarefs
+// login does, through the stand-in provider, and renewing it if it has less
+// than signInMargin left. A sign-in works only on its Device (ADR 0034), so
 // each cache has its own.
 func signedIn(t *testing.T, cache string) string {
 	t.Helper()
@@ -184,7 +191,7 @@ func signedIn(t *testing.T, cache string) string {
 	}
 	env.mu.Lock()
 	defer env.mu.Unlock()
-	src, ok := env.signIns[id]
+	si, ok := env.signIns[id]
 	if !ok {
 		server, err := url.Parse("http://" + env.server)
 		if err != nil {
@@ -198,17 +205,34 @@ func signedIn(t *testing.T, cache string) string {
 		if err != nil {
 			t.Fatalf("signing in: %v", err)
 		}
-		src = oauth.NewSource(cred, &memStore{value: cred.Encode()}, oauth.SourceOptions{})
+		store := &memStore{value: cred.Encode()}
+		si = &harnessSignIn{src: oauth.NewSource(cred, store, oauth.SourceOptions{}), store: store}
 		if env.signIns == nil {
-			env.signIns = map[string]*oauth.Source{}
+			env.signIns = map[string]*harnessSignIn{}
 		}
-		env.signIns[id] = src
+		env.signIns[id] = si
 	}
-	token, err := src.Token(ctx)
+	token, err := si.src.Token(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return token
+	stored, err := si.store.Get()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred, err := oauth.Decode(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if time.Until(cred.Expiry) < signInMargin {
+		if _, err := si.src.Refresh(ctx, token); err != nil {
+			t.Fatal(err)
+		}
+		if stored, err = si.store.Get(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return stored
 }
 
 // memStore keeps a sign-in in memory.
@@ -337,7 +361,7 @@ func mountOn(t *testing.T, addr, cache, dir, point string, extra, environ, flags
 	if environ == nil {
 		// A config folder of its own on Linux, so a developer's config
 		// file can't change the mount.
-		m.cmd.Env = append(os.Environ(), "FLAREFS_TOKEN="+signedIn(t, cache), "XDG_CONFIG_HOME="+t.TempDir())
+		m.cmd.Env = append(os.Environ(), storeSignIn(t, addr, signedIn(t, cache))...)
 	}
 	m.cmd.Stdout, m.cmd.Stderr = logFile, logFile
 	// Its own process group, so unmount can signal it alone.

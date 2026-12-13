@@ -1,9 +1,10 @@
-import { env } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import { Code, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
 import { closeSessionsExcept, isValidMachine } from "../src/volume/sessions";
-import { connect, hello } from "./client";
+import { TEST_PRINCIPAL, connect, hello } from "./client";
+import { devKey } from "./key";
 
 const dev = (): DurableObjectStub => env.VOLUMES.get(env.VOLUMES.idFromName("dev"));
 
@@ -37,18 +38,24 @@ describe("Hello", () => {
     const session = sessionOf(reply);
     expect(session).toMatch(/^[0-9a-f-]{36}$/);
     expect(reply.result.value).toMatchObject({ volumeLabel: "FlareFS dev" });
-    expect(await sessionRow(session)).toEqual({ principal: "shared-token", machine: "DESKTOP-1" });
+    expect(await sessionRow(session)).toEqual({ principal: TEST_PRINCIPAL, machine: "DESKTOP-1" });
     client.close();
   });
 
   it("ignores identity headers sent by the client", async () => {
-    const client = await connect({
-      "X-FlareFS-Principal": "someone-else",
-      "X-FlareFS-Volume-Label": "Forged",
-    });
-    const reply = await client.call(hello());
+    // Through the Worker, which sets them.
+    const { key, device } = await devKey();
+    const client = await connect(
+      {
+        Authorization: `Bearer ${key}`,
+        "X-FlareFS-Principal": "someone-else",
+        "X-FlareFS-Volume-Label": "Forged",
+      },
+      (request) => exports.default.fetch(request),
+    );
+    const reply = await client.call({ case: "hello", value: { protocolVersion: 1, machine: "test-machine", deviceId: device } });
     expect(reply.result.value).toMatchObject({ volumeLabel: "FlareFS dev" });
-    expect(await sessionRow(sessionOf(reply))).toMatchObject({ principal: "shared-token" });
+    expect(await sessionRow(sessionOf(reply))).toMatchObject({ principal: "svc:dev" });
     client.close();
   });
 

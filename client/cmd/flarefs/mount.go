@@ -34,14 +34,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// tokenEnv names the environment variable that holds the bearer token. The
-// token is never a flag's value, which would show in the process list.
-const tokenEnv = "FLAREFS_TOKEN"
-
-// minTokenLength is the shortest token the Worker accepts as its secret, so a
-// shorter one can never authenticate.
-const minTokenLength = 32
-
 // defaultReconnectTimeout is how long calls wait for a dropped Session to
 // reconnect before failing (milestone 3 grilling, #64).
 const defaultReconnectTimeout = 30 * time.Second
@@ -92,7 +84,6 @@ type mountCommand struct {
 // mountFlags holds the mount command's flags as given.
 type mountFlags struct {
 	serviceKeyFile string
-	tokenFile      string
 	cacheDir       string
 	// cacheDirFromConfig says cacheDir came from the config file, not the
 	// command line.
@@ -118,12 +109,10 @@ type mountConfig struct {
 	volume     string
 	mountpoint string
 	// service is a service account's key, and keys its source once the
-	// mount has made it. Without one, token is a token given as it is, or
-	// else signIn is the stored sign-in, and tokens its Source once the
-	// mount has made it.
+	// mount has made it. Without one, signIn is the stored sign-in, and
+	// tokens its Source once the mount has made it.
 	service   *serviceKey
 	keys      *serviceKeySource
-	token     string
 	signIn    *signIn
 	tokens    *oauth.Source
 	cacheDir  string
@@ -174,7 +163,6 @@ func (c *mountCommand) Init(cd *simplecobra.Commandeer) error {
 	cd.CobraCommand.Use = "mount [<server-url>] <volume-id> <mountpoint> [flags]"
 	flags := cd.CobraCommand.Flags()
 	flags.StringVar(&c.flags.serviceKeyFile, "service-key-file", "", "read a service account's key from this file instead of "+serviceKeyEnv)
-	flags.StringVar(&c.flags.tokenFile, "token-file", "", "read the bearer token from this file instead of "+tokenEnv)
 	flags.StringVar(&c.flags.cacheDir, "cache-dir", "", "where to keep cached chunks and Working copies (default: the user cache directory, or a folder in it for a service key's Device)")
 	c.flags.cacheSize = iecbyte.NewFlag(defaultCacheSize)
 	flags.Var(&c.flags.cacheSize, "cache-size", "the most cached file content to keep on disk for each Volume, in bytes or with a Ki, Mi, Gi or Ti suffix")
@@ -409,7 +397,7 @@ func mountDevice(ctx context.Context, cfg mountConfig) (string, error) {
 
 // credentials returns what the mount calls the server with.
 func (cfg mountConfig) credentials() credentials {
-	return credentials{service: cfg.service, token: cfg.token, signIn: cfg.signIn}
+	return credentials{service: cfg.service, signIn: cfg.signIn}
 }
 
 // serveMetrics listens at cfg.metricsAddr, failing if it can't, and serves
@@ -489,7 +477,7 @@ func webSocketDialer(cfg mountConfig) session.Dialer {
 	if cfg.tokens != nil {
 		return session.WebSocketDialer{Server: cfg.server, Volume: cfg.volume, Tokens: sessionTokens{cfg.tokens}}
 	}
-	return session.WebSocketDialer{Server: cfg.server, Volume: cfg.volume, Token: cfg.token}
+	return session.WebSocketDialer{Server: cfg.server, Volume: cfg.volume}
 }
 
 // httpFetcher downloads and uploads chunks at the server the configuration
@@ -497,7 +485,7 @@ func webSocketDialer(cfg mountConfig) session.Dialer {
 func httpFetcher(cfg mountConfig, onRetry func(upload bool)) chunkClient {
 	// A transfer is retried for as long as a call waits for the Session to
 	// reconnect.
-	f := data.HTTPFetcher{Server: cfg.server, Volume: cfg.volume, Token: cfg.token, RetryFor: cfg.reconnectTimeout, OnRetry: onRetry}
+	f := data.HTTPFetcher{Server: cfg.server, Volume: cfg.volume, RetryFor: cfg.reconnectTimeout, OnRetry: onRetry}
 	switch {
 	case cfg.keys != nil:
 		f.Tokens = cfg.keys
@@ -523,7 +511,7 @@ func newMountConfig(args []string, flags mountFlags, env environment) (mountConf
 	if args[2] == "" {
 		return mountConfig{}, errors.New("the mountpoint is empty")
 	}
-	creds, err := readCredentials(flags.serviceKeyFile, flags.tokenFile, server, env)
+	creds, err := readCredentials(flags.serviceKeyFile, server, env)
 	if err != nil {
 		return mountConfig{}, err
 	}
@@ -572,7 +560,6 @@ func newMountConfig(args []string, flags mountFlags, env environment) (mountConf
 		volume:           args[1],
 		mountpoint:       args[2],
 		service:          creds.service,
-		token:            creds.token,
 		signIn:           creds.signIn,
 		cacheDir:         cacheDir,
 		cacheSize:        int64(cacheSize),
@@ -622,66 +609,48 @@ func parseServerURL(raw string) (*url.URL, error) {
 	return u, nil
 }
 
-// tokenHelp says where the commands that call the server find its token.
+// tokenHelp says where the commands that call the server find their credential.
 const tokenHelp = "A service account's key, from --service-key-file or else the " + serviceKeyEnv + " environment variable, " +
-	"comes first, and names the Device the command uses. Without one, the bearer token comes from --token-file, " +
-	"or else from the " + tokenEnv + " environment variable, " +
-	"or else from the sign-in \"flarefs login\" stored for the server, which is renewed as it expires."
+	"comes first, and names the Device the command uses. Without one, the command uses the sign-in \"flarefs login\" stored for the server, " +
+	"which is renewed as it expires."
 
-// readToken reads the bearer token for server: from tokenFile if it's given,
-// from the environment if it's set, and otherwise as `flarefs login` stored
-// it. A stored sign-in is returned as such, rather than as a token.
-func readToken(tokenFile string, server *url.URL, env environment) (string, *signIn, error) {
-	var token string
-	if tokenFile != "" {
-		b, err := env.readFile(tokenFile)
-		if err != nil {
-			return "", nil, fmt.Errorf("reading the token file: %w", err)
-		}
-		token = strings.TrimSpace(string(b))
-		if token == "" {
-			return "", nil, fmt.Errorf("the token file %s is empty", tokenFile)
-		}
-	} else if token = strings.TrimSpace(env.getenv(tokenEnv)); token == "" {
-		stored, s, err := storedToken(server, env)
-		if err != nil || s != nil {
-			return "", s, err
-		}
-		token = stored
-	}
-	if strings.HasPrefix(token, serviceKeyPrefix) {
-		return "", nil, errKeyAsToken
-	}
-	if len(token) < minTokenLength {
-		return "", nil, fmt.Errorf("the token is shorter than %d characters, so the server can't accept it", minTokenLength)
-	}
-	return token, nil, nil
-}
+// retiredTokenEnv names the environment variable that once held the
+// clients' shared token, which the server no longer takes (#338). It's
+// read only to say so.
+const retiredTokenEnv = "FLAREFS_TOKEN"
 
-// storedToken returns what `flarefs login` stored for server: a sign-in,
-// or a token it was given as it is.
-func storedToken(server *url.URL, env environment) (string, *signIn, error) {
+// loadSignIn returns the sign-in `flarefs login` stored for server.
+func loadSignIn(server *url.URL, env environment) (*signIn, error) {
 	dir, err := configFolder(env)
 	if err != nil {
-		return "", nil, fmt.Errorf("no token: set %s or use --token-file (no stored one, %w)", tokenEnv, err)
+		return nil, fmt.Errorf("no sign-in: %w%s", err, retiredTokenHint(env))
 	}
 	store := env.credentials(dir)
 	key := credential.Key(server)
 	stored, err := store.Get(key)
 	if errors.Is(err, credential.ErrNotFound) {
-		return "", nil, fmt.Errorf("no token for %s: run \"flarefs login %s\", or set %s or use --token-file", server, server, tokenEnv)
+		return nil, fmt.Errorf("no sign-in for %s: run \"flarefs login %s\", or give a service key%s", server, server, retiredTokenHint(env))
 	}
 	if err != nil {
-		return "", nil, fmt.Errorf("reading the token flarefs login stored: %w", err)
+		return nil, fmt.Errorf("reading the sign-in flarefs login stored: %w", err)
 	}
 	cred, err := oauth.Decode(stored)
 	switch {
 	case errors.Is(err, oauth.ErrNotOAuth):
-		return strings.TrimSpace(stored), nil, nil
+		return nil, fmt.Errorf("what's stored for %s is a shared token, which the server no longer takes: run \"flarefs login %s\" to sign in instead", server, server)
 	case err != nil:
-		return "", nil, fmt.Errorf("the sign-in stored for %s: %w: run \"flarefs login %s\" again", server, err, server)
+		return nil, fmt.Errorf("the sign-in stored for %s: %w: run \"flarefs login %s\" again", server, err, server)
 	}
-	return "", &signIn{cred: cred, store: boundStore{store: store, key: key}}, nil
+	return &signIn{cred: cred, store: boundStore{store: store, key: key}}, nil
+}
+
+// retiredTokenHint says, if `retiredTokenEnv` is set, that it's no longer
+// read, so a script that sets it learns why it's ignored.
+func retiredTokenHint(env environment) string {
+	if strings.TrimSpace(env.getenv(retiredTokenEnv)) == "" {
+		return ""
+	}
+	return " (" + retiredTokenEnv + " is set, but the shared token is no longer taken)"
 }
 
 // resolveCacheDir returns dir, or flarefs under the user cache directory if

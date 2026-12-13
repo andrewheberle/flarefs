@@ -317,7 +317,7 @@ func TestNewHistoryConfig(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := newHistoryConfig(tt.args, tt.flags, fakeEnv(envToken, "", &bytes.Buffer{}))
+			got, err := newHistoryConfig(tt.args, tt.flags, fakeEnv(true, &bytes.Buffer{}))
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("err = %v, want one mentioning %q", err, tt.wantErr)
@@ -327,7 +327,7 @@ func TestNewHistoryConfig(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.volume != tt.want.volume || !slices.Equal(got.path, tt.want.path) || got.beside != tt.want.beside || got.creds.token != envToken {
+			if got.volume != tt.want.volume || !slices.Equal(got.path, tt.want.path) || got.beside != tt.want.beside || got.creds.signIn == nil {
 				t.Errorf("got %+v, want %+v", got, tt.want)
 			}
 			if (got.restore == nil) != (tt.want.restore == nil) || (got.restore != nil && *got.restore != *tt.want.restore) {
@@ -501,7 +501,7 @@ func TestNewHistoryConfigDeleted(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := newHistoryConfig(tt.args, tt.flags, fakeEnv(envToken, "", &bytes.Buffer{}))
+			got, err := newHistoryConfig(tt.args, tt.flags, fakeEnv(true, &bytes.Buffer{}))
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("err = %v, want one mentioning %q", err, tt.wantErr)
@@ -511,7 +511,7 @@ func TestNewHistoryConfigDeleted(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.deleted == nil || !slices.Equal(got.deleted.prefix, tt.want.prefix) || got.deleted.restore != tt.want.restore || got.beside != tt.beside || got.creds.token != envToken {
+			if got.deleted == nil || !slices.Equal(got.deleted.prefix, tt.want.prefix) || got.deleted.restore != tt.want.restore || got.beside != tt.beside || got.creds.signIn == nil {
 				t.Errorf("got %+v with %+v, want %+v", got, got.deleted, tt.want)
 			}
 		})

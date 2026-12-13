@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { ConfigError, allowed, parseAdminToken, parseOAuth, parseToken, parseVolumes, parseWeb, webOriginOf } from "../src/config";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ConfigError, allowed, parseAdminToken, parseOAuth, parseVolumes, parseWeb, warnRetiredToken, webOriginOf } from "../src/config";
 
 describe("parseVolumes", () => {
   it.each([
@@ -21,11 +21,6 @@ describe("parseVolumes", () => {
       ],
     },
     {
-      name: "a web list, lower-casing its emails",
-      value: [{ id: "dev", label: "Dev", web: ["Alice@Example.com", "*"] }],
-      want: [{ id: "dev", label: "Dev", users: ["alice@example.com", "*"] }],
-    },
-    {
       name: "a users list, lower-casing its emails",
       value: [{ id: "dev", label: "Dev", users: ["Alice@Example.com", "*"] }],
       want: [{ id: "dev", label: "Dev", users: ["alice@example.com", "*"] }],
@@ -36,18 +31,18 @@ describe("parseVolumes", () => {
       want: [{ id: "dev", label: "Dev", users: ["svc:ci", "svc:nightly-backup", "alice@example.com"] }],
     },
     {
-      name: "an empty web list",
-      value: [{ id: "dev", label: "Dev", web: [] }],
+      name: "an empty users list",
+      value: [{ id: "dev", label: "Dev", users: [] }],
       want: [{ id: "dev", label: "Dev", users: [] }],
     },
     {
-      name: "a web list and a location hint",
-      value: [{ id: "dev", label: "Dev", locationHint: "oc", web: ["*"] }],
+      name: "a users list and a location hint",
+      value: [{ id: "dev", label: "Dev", locationHint: "oc", users: ["*"] }],
       want: [{ id: "dev", label: "Dev", users: ["*"], locationHint: "oc" }],
     },
     {
       name: "the list as JSON text, as wrangler dev --var gives it",
-      value: '[{"id":"dev","label":"Dev","web":["*"]}]',
+      value: '[{"id":"dev","label":"Dev","users":["*"]}]',
       want: [{ id: "dev", label: "Dev", users: ["*"] }],
     },
   ])("accepts $name", ({ value, want }) => {
@@ -68,11 +63,12 @@ describe("parseVolumes", () => {
     { name: "an empty label", value: [{ id: "dev", label: "" }] },
     { name: "a 33-character label", value: [{ id: "dev", label: "x".repeat(33) }] },
     { name: "an unknown location hint", value: [{ id: "dev", label: "Dev", locationHint: "mars" }] },
-    { name: "a web setting that isn't a list", value: [{ id: "dev", label: "Dev", web: "*" }] },
-    { name: "a web entry that isn't an email", value: [{ id: "dev", label: "Dev", web: ["alice"] }] },
-    { name: "a web entry with a space", value: [{ id: "dev", label: "Dev", web: ["a b@example.com"] }] },
-    { name: "a web entry that isn't a string", value: [{ id: "dev", label: "Dev", web: [1] }] },
+    { name: "a web list, the users list's retired name (#338)", value: [{ id: "dev", label: "Dev", web: ["*"] }] },
+    { name: "an empty web list", value: [{ id: "dev", label: "Dev", web: [] }] },
+    { name: "a users setting that isn't a list", value: [{ id: "dev", label: "Dev", users: "*" }] },
     { name: "a users entry that isn't an email", value: [{ id: "dev", label: "Dev", users: ["alice"] }] },
+    { name: "a users entry with a space", value: [{ id: "dev", label: "Dev", users: ["a b@example.com"] }] },
+    { name: "a users entry that isn't a string", value: [{ id: "dev", label: "Dev", users: [1] }] },
     { name: "both a users and a web list", value: [{ id: "dev", label: "Dev", users: ["*"], web: ["*"] }] },
     { name: "a service account without a name", value: [{ id: "dev", label: "Dev", users: ["svc:"] }] },
     { name: "a service account in upper case", value: [{ id: "dev", label: "Dev", users: ["svc:CI"] }] },
@@ -91,37 +87,36 @@ describe("parseVolumes", () => {
   });
 });
 
-describe("parseToken", () => {
-  it("accepts a token of 32 characters or more", () => {
-    expect(parseToken("t".repeat(32))).toBe("t".repeat(32));
+describe("warnRetiredToken", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
-  it.each([
-    { name: "a missing token", value: undefined },
-    { name: "a number", value: 42 },
-    { name: "a 31-character token", value: "t".repeat(31) },
-  ])("refuses $name", ({ value }) => {
-    expect(() => parseToken(value)).toThrow(ConfigError);
+  it("warns once an isolate that the clients' shared token is still set (#338)", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    warnRetiredToken(undefined);
+    expect(warn).not.toHaveBeenCalled();
+    warnRetiredToken("t".repeat(32));
+    warnRetiredToken("t".repeat(32));
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(warn.mock.calls[0])).toContain("wrangler secret delete FLAREFS_TOKEN");
   });
 });
 
 describe("parseAdminToken", () => {
-  const client = "c".repeat(32);
-
   it("turns the admin routes off when it isn't set", () => {
-    expect(parseAdminToken(undefined, client)).toBeNull();
+    expect(parseAdminToken(undefined)).toBeNull();
   });
 
-  it("accepts a token of 32 characters or more that differs from clients'", () => {
-    expect(parseAdminToken("a".repeat(32), client)).toBe("a".repeat(32));
+  it("accepts a token of 32 characters or more", () => {
+    expect(parseAdminToken("a".repeat(32))).toBe("a".repeat(32));
   });
 
   it.each([
     { name: "a number", value: 42 },
     { name: "a 31-character token", value: "a".repeat(31) },
-    { name: "clients' token", value: client },
   ])("refuses $name", ({ value }) => {
-    expect(() => parseAdminToken(value, client)).toThrow(ConfigError);
+    expect(() => parseAdminToken(value)).toThrow(ConfigError);
   });
 });
 

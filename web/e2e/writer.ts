@@ -1,5 +1,6 @@
 import { create, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import type { Page } from "@playwright/test";
+import { E2E_ADMIN_TOKEN, WRITER_ACCOUNT } from "../playwright.config";
 import {
   ClientMessageSchema,
   Disposition,
@@ -10,6 +11,32 @@ import {
 } from "../src/gen/flarefs/v1/flarefs_pb";
 
 type Call = MessageInitShape<typeof ClientMessageSchema>["call"];
+
+let issued: Promise<string> | undefined;
+
+/**
+ * A key of the writer's service account, issued with the operator's token
+ * once a run of this file: any account an earlier attempt issued goes
+ * first.
+ */
+export function writerKey(nativeOrigin: string): Promise<string> {
+  issued ??= (async (): Promise<string> => {
+    const accounts = `${nativeOrigin}/v1/admin/service-accounts`;
+    const headers = { Authorization: `Bearer ${E2E_ADMIN_TOKEN}` };
+    await fetch(`${accounts}/${WRITER_ACCOUNT}`, { method: "DELETE", headers });
+    const response = await fetch(accounts, { method: "POST", headers, body: JSON.stringify({ name: WRITER_ACCOUNT, scopes: ["client"], days: 1 }) });
+    if (response.status !== 201) {
+      throw new Error(`issuing the writer's service account: HTTP ${String(response.status)} ${await response.text()}`);
+    }
+    const body: unknown = await response.json();
+    const key: unknown = typeof body === "object" && body !== null ? Reflect.get(Reflect.get(body, "key") ?? {}, "key") : undefined;
+    if (typeof key !== "string") {
+      throw new Error("issuing the writer's service account: no key in the answer");
+    }
+    return key;
+  })();
+  return issued;
+}
 
 /** What the writer keeps in its page between calls. */
 interface WriterState {
@@ -23,8 +50,8 @@ interface WriterState {
  * should see pushed. It's a WebSocket opened from a second page on the web
  * hostname, so it carries Access's cookie and the app's Origin as a browser
  * would; the messages are encoded here and sent from the page. Content goes
- * up through the native hostname's chunk route with the bearer token, as
- * the web has no uploads yet.
+ * up through the native hostname's chunk route with a service account's
+ * key, from {@link writerKey}, as the web has no uploads yet.
  */
 export class Writer {
   private nextId = 1n;

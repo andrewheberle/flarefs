@@ -5,9 +5,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"net/http"
-	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +13,7 @@ import (
 
 	"github.com/andrewheberle/flarefs/client/internal/config"
 	"github.com/andrewheberle/flarefs/client/internal/credential"
+	"github.com/andrewheberle/flarefs/client/internal/oauth/oauthtest"
 )
 
 // memStore is a credential store in memory.
@@ -55,10 +53,9 @@ func (m memStore) Delete(server string) error {
 }
 
 // loginEnv returns an environment whose config folder is dir and whose
-// credentials are store, with stdin holding input. Its server accepts
-// envToken alone.
+// credentials are store, with stdin holding input.
 func loginEnv(dir string, store memStore, input string, stdout, stderr *bytes.Buffer) environment {
-	env := fakeEnv("", "", stderr)
+	env := fakeEnv(false, stderr)
 	env.stdout = stdout
 	env.userConfigDir = func() (string, error) { return dir, nil }
 	env.credentials = func(got string) credentialStore {
@@ -68,126 +65,61 @@ func loginEnv(dir string, store memStore, input string, stdout, stderr *bytes.Bu
 		return store
 	}
 	env.stdin = strings.NewReader(input)
-	env.checkToken = func(_ context.Context, _ *url.URL, token string) error {
-		if token != envToken {
-			return errors.New("refused")
-		}
-		return nil
-	}
 	return env
 }
 
+// TestLogin checks what login stores, and where, around the sign-in
+// TestLoginSignsIn covers.
 func TestLogin(t *testing.T) {
-	const server = "https://flarefs.example.com"
+	const other = "https://other.example.com"
 	tests := []struct {
-		name        string
-		args        []string
-		input       string
-		terminal    bool
-		stored      memStore
-		config      string // "" for no config file
-		wantErr     string
-		wantStored  memStore
+		name   string
+		args   []string
+		stored memStore
+		config string // "" for no config file
+		// server is the server to sign in to, "" for the stand-in's.
+		server  string
+		wantErr string
+		// wantStored is how many servers have something stored afterwards.
+		wantStored int
+		// wantDefault is the default server afterwards: "" for the
+		// stand-in's, "-" for no config file.
 		wantDefault string
 	}{
 		{
-			name:        "stores the token and makes the server the default",
-			args:        []string{"login", "--token", server},
-			input:       envToken + "\n",
-			wantStored:  memStore{server: envToken},
-			wantDefault: server,
-		},
-		{
-			name:        "replaces a stored token",
-			args:        []string{"login", "--token", server},
-			input:       envToken,
-			stored:      memStore{server: "old-token-0123456789abcdef0123456789", "https://other.example.com": "other-token-0123456789abcdef012345678"},
-			wantStored:  memStore{server: envToken, "https://other.example.com": "other-token-0123456789abcdef012345678"},
-			wantDefault: server,
-		},
-		{
-			name:        "keys the server by its lower-case host",
-			args:        []string{"login", "--token", "https://FlareFS.Example.com/"},
-			input:       envToken,
-			wantStored:  memStore{server: envToken},
-			wantDefault: "https://FlareFS.Example.com",
-		},
-		{
-			name:        "prompts on a terminal",
-			args:        []string{"login", "--token", server},
-			terminal:    true,
-			wantStored:  memStore{server: envToken},
-			wantDefault: server,
+			name:       "replaces what's stored for the server, and leaves the others",
+			stored:     memStore{other: oldToken},
+			wantStored: 2,
 		},
 		{
 			name:        "--no-default leaves the default",
-			args:        []string{"login", "--token", server, "--no-default"},
-			input:       envToken,
-			config:      `{"server": "https://other.example.com"}`,
-			wantStored:  memStore{server: envToken},
-			wantDefault: "https://other.example.com",
-		},
-		{
-			name:       "a token the server refuses",
-			args:       []string{"login", "--token", server},
-			input:      fileToken,
-			wantErr:    "refused",
-			wantStored: memStore{},
-		},
-		{
-			name:       "no token",
-			args:       []string{"login", "--token", server},
-			input:      "\n",
-			wantErr:    "no token given",
-			wantStored: memStore{},
-		},
-		{
-			name:       "a service account's key",
-			args:       []string{"login", "--token", server},
-			input:      testKey + "\n",
-			wantErr:    "not a token",
-			wantStored: memStore{},
-		},
-		{
-			name:       "a short token",
-			args:       []string{"login", "--token", server},
-			input:      "short",
-			wantErr:    "shorter than 32",
-			wantStored: memStore{},
-		},
-		{
-			name:       "a token with a space",
-			args:       []string{"login", "--token", server},
-			input:      "half-a-token-0123456789 other-half-0123456789",
-			wantErr:    "spaces or control characters",
-			wantStored: memStore{},
-		},
-		{
-			name:       "a token too long to store",
-			args:       []string{"login", "--token", server},
-			input:      strings.Repeat("t", maxTokenLength+1),
-			wantErr:    "longer than 2560",
-			wantStored: memStore{},
-		},
-		{
-			name:       "a server URL that isn't one",
-			args:       []string{"login", "--token", "flarefs.example.com"},
-			input:      envToken,
-			wantErr:    "must start with https://",
-			wantStored: memStore{},
+			args:        []string{"--no-default"},
+			config:      `{"server": "` + other + `"}`,
+			wantStored:  1,
+			wantDefault: other,
 		},
 		{
 			name:        "a config file it can't read",
-			args:        []string{"login", "--token", server},
-			input:       envToken,
 			config:      `{"servers": "x"}`,
 			wantErr:     `unknown key "servers"`,
-			wantStored:  memStore{},
+			wantDefault: "-",
+		},
+		{
+			name:        "a server URL that isn't one",
+			server:      "flarefs.example.com",
+			wantErr:     "must start with https://",
+			wantDefault: "-",
+		},
+		{
+			name:        "the shared token, which is no longer taken (#338)",
+			args:        []string{"--token"},
+			wantErr:     "unknown flag: --token",
 			wantDefault: "-",
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			f := oauthtest.NewServer(t)
 			dir := t.TempDir()
 			path := filepath.Join(dir, "flarefs", configFileName)
 			if tt.config != "" {
@@ -202,59 +134,63 @@ func TestLogin(t *testing.T) {
 			for k, v := range tt.stored {
 				store[k] = v
 			}
-			var stdout, stderr bytes.Buffer
-			env := loginEnv(dir, store, tt.input, &stdout, &stderr)
-			env.isTerminal = func() bool { return tt.terminal }
-			env.readPassword = func(context.Context) ([]byte, error) { return []byte(envToken), nil }
-			err := run(t.Context(), tt.args, env)
+			server := tt.server
+			if server == "" {
+				server = f.URL
+			}
+			var stdout bytes.Buffer
+			env := signInEnv(t, dir, store, &stdout, &bytes.Buffer{})
+			err := run(t.Context(), append([]string{"login", server}, tt.args...), env)
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("err = %v, want one containing %q", err, tt.wantErr)
 				}
 			} else if err != nil {
 				t.Fatal(err)
-			} else if !strings.Contains(stdout.String(), "Logged in to") {
-				t.Errorf("stdout = %q, want it to say it logged in", stdout.String())
 			}
-			if len(store) != len(tt.wantStored) {
-				t.Errorf("stored %v, want %v", store, tt.wantStored)
+			if len(store) != tt.wantStored {
+				t.Errorf("stored %v, want %d", store, tt.wantStored)
 			}
-			for k, v := range tt.wantStored {
+			for k, v := range tt.stored {
 				if store[k] != v {
-					t.Errorf("stored %v, want %v", store, tt.wantStored)
+					t.Errorf("stored %v, want %s left as it was", store, k)
 				}
 			}
-			if tt.wantDefault != "-" {
+			switch tt.wantDefault {
+			case "-":
+				if _, err := os.Stat(path); tt.config == "" && !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("made a config file: %v", err)
+				}
+			default:
+				want := tt.wantDefault
+				if want == "" {
+					want = f.URL
+				}
 				file, err := config.Load(path)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if file.Server != tt.wantDefault {
-					t.Errorf("the default server = %q, want %q", file.Server, tt.wantDefault)
+				if file.Server != want {
+					t.Errorf("the default server = %q, want %q", file.Server, want)
 				}
-			}
-			if tt.terminal && !strings.Contains(stderr.String(), "Token for "+server+": ") {
-				t.Errorf("stderr = %q, want a prompt", stderr.String())
-			}
-			if strings.Contains(stdout.String()+stderr.String(), envToken) {
-				t.Errorf("the token was printed")
 			}
 		})
 	}
 }
 
 // TestLoginCancelled checks that login returns once its context is
-// cancelled, as by Ctrl-C, while standard input is still open.
+// cancelled, as by Ctrl-C, while it waits for an address to be pasted.
 func TestLoginCancelled(t *testing.T) {
+	f := oauthtest.NewServer(t)
 	store := memStore{}
-	env := loginEnv(t.TempDir(), store, "", &bytes.Buffer{}, &bytes.Buffer{})
+	env := signInEnv(t, t.TempDir(), store, &bytes.Buffer{}, &bytes.Buffer{})
 	r, w := io.Pipe()
 	defer func() { _ = w.Close() }()
 	env.stdin = r
 	ctx, cancel := context.WithCancel(t.Context())
 	time.AfterFunc(50*time.Millisecond, cancel)
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, []string{"login", "--token", "https://flarefs.example.com"}, env) }()
+	go func() { done <- run(ctx, []string{"login", f.URL, "--no-browser"}, env) }()
 	select {
 	case err := <-done:
 		if !errors.Is(err, context.Canceled) {
@@ -268,9 +204,14 @@ func TestLoginCancelled(t *testing.T) {
 	}
 }
 
+// oldToken is a shared token an earlier version's `flarefs login --token`
+// stored, which the server no longer takes (#338).
+const oldToken = "old-token-0123456789abcdef0123456789"
+
 func TestLogout(t *testing.T) {
 	const server = "https://flarefs.example.com"
-	store := memStore{server: envToken, "https://other.example.com": fileToken}
+	// A shared token an earlier version stored is removed as a sign-in is.
+	store := memStore{server: oldToken, "https://other.example.com": oldToken}
 	var stdout bytes.Buffer
 	env := loginEnv(t.TempDir(), store, "", &stdout, &bytes.Buffer{})
 	if err := run(t.Context(), []string{"logout", "https://FLAREFS.example.com"}, env); err != nil {
@@ -285,46 +226,5 @@ func TestLogout(t *testing.T) {
 	err := run(t.Context(), []string{"logout", server}, env)
 	if err == nil || !strings.Contains(err.Error(), "no token is stored for "+server) {
 		t.Errorf("a second logout = %v, want no token stored", err)
-	}
-}
-
-func TestHTTPTokenCheck(t *testing.T) {
-	tests := []struct {
-		name    string
-		status  int
-		wantErr string
-	}{
-		{"accepted", http.StatusNotFound, ""},
-		{"refused", http.StatusUnauthorized, "refused the token"},
-		{"forbidden", http.StatusForbidden, "refused the token"},
-		{"a redirect to a sign-in page", http.StatusFound, "answered 302 Found"},
-		{"a page", http.StatusOK, "answered 200 OK"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var gotPath, gotAuth string
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				gotPath, gotAuth = r.URL.Path, r.Header.Get("Authorization")
-				if tt.status == http.StatusFound {
-					w.Header().Set("Location", "/sign-in")
-				}
-				w.WriteHeader(tt.status)
-			}))
-			defer srv.Close()
-			u, err := url.Parse(srv.URL)
-			if err != nil {
-				t.Fatal(err)
-			}
-			err = httpTokenCheck(t.Context(), u, envToken)
-			if tt.wantErr == "" && err != nil {
-				t.Fatalf("err = %v, want none", err)
-			}
-			if tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)) {
-				t.Fatalf("err = %v, want one containing %q", err, tt.wantErr)
-			}
-			if gotPath != tokenCheckPath || gotAuth != "Bearer "+envToken {
-				t.Errorf("request to %q with %q, want %q with the token", gotPath, gotAuth, tokenCheckPath)
-			}
-		})
 	}
 }

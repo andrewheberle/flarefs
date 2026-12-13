@@ -3,8 +3,14 @@ import { defineConfig, devices } from "@playwright/test";
 /** Where `wrangler dev` listens. `localhost` is the web hostname, and `127.0.0.1` the native one. */
 const PORT = 8788;
 
-/** The bearer token native clients use, for the tests' writes. Not a secret: it's for this run only. */
-export const E2E_TOKEN = "e2e-token-0123456789abcdef0123456789";
+/**
+ * The operator's token, which issues the service account the tests' writes
+ * use (ADR 0036). Not a secret: it's for this run only.
+ */
+export const E2E_ADMIN_TOKEN = "e2e-admin-token-0123456789abcdef01234";
+
+/** The service account the tests' writer uploads chunks as. */
+export const WRITER_ACCOUNT = "e2e-writer";
 
 /** The native hostname's origin, which is also the Worker's OAuth server's. */
 const NATIVE_ORIGIN = `http://127.0.0.1:${String(PORT)}`;
@@ -25,9 +31,9 @@ const OIDC_CLIENT_SECRET = "e2e-provider-secret";
  */
 const E2E_MASTER_KEY = "ZTJlLW1hc3Rlci1rZXktMDEyMzQ1Njc4OWFiY2RlZjA=";
 
-/** One Volume for everyone who signs in, and one for no one. */
+/** One Volume for everyone who signs in, and the writer, and one for no one. */
 const VOLUMES = [
-  { id: "dev", label: "FlareFS dev", users: ["*"] },
+  { id: "dev", label: "FlareFS dev", users: ["*", `svc:${WRITER_ACCOUNT}`] },
   { id: "hidden", label: "Hidden" },
 ];
 
@@ -63,7 +69,7 @@ export default defineConfig({
         "node_modules/.bin/wrangler dev",
         `--port ${String(PORT)} --ip 127.0.0.1`,
         "--persist-to ../web/.e2e-state",
-        `--var ${arg(`FLAREFS_TOKEN:${E2E_TOKEN}`)}`,
+        `--var ${arg(`FLAREFS_ADMIN_TOKEN:${E2E_ADMIN_TOKEN}`)}`,
         `--var ${arg(`FLAREFS_WEB:${JSON.stringify(WEB)}`)}`,
         `--var ${arg(`FLAREFS_OIDC:${JSON.stringify(OIDC)}`)}`,
         `--var ${arg(`FLAREFS_OIDC_CLIENT_SECRET:${OIDC_CLIENT_SECRET}`)}`,

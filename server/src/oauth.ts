@@ -871,7 +871,6 @@ export async function authenticateToken(
           name: props.email,
           grant: props.key,
           device: props.device,
-          signedIn: true,
           expires: validated.expiresAt * 1000,
           client: validated.clientId,
         };

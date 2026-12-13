@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net/url"
 	"os"
 	"os/signal"
 	"syscall"
@@ -18,7 +17,6 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/volume"
 	"github.com/andrewheberle/simplecommand"
 	"github.com/bep/simplecobra"
-	"golang.org/x/term"
 )
 
 func main() {
@@ -31,15 +29,12 @@ func main() {
 		userCacheDir:  userdir.CacheDir,
 		userConfigDir: userdir.ConfigDir,
 		credentials:   openCredentials,
-		checkToken:    httpTokenCheck,
 		openBrowser:   openBrowser,
 		hostname:      os.Hostname,
 		newDialer:     webSocketDialer,
 		newFetcher:    httpFetcher,
 		serve:         serve,
 		stdin:         os.Stdin,
-		isTerminal:    func() bool { return term.IsTerminal(int(os.Stdin.Fd())) }, //nolint:gosec // a file descriptor or handle fits in an int.
-		readPassword:  terminalPassword,
 		stdout:        os.Stdout,
 		stderr:        os.Stderr,
 	}
@@ -62,8 +57,6 @@ type environment struct {
 	// credentials opens the store `flarefs login` keeps credentials in,
 	// given the client's config folder.
 	credentials func(dir string) credentialStore
-	// checkToken checks a token with the server before login stores it.
-	checkToken func(ctx context.Context, server *url.URL, token string) error
 	// openBrowser opens an address in the user's browser, for login.
 	openBrowser func(ctx context.Context, address string) error
 	hostname    func() (string, error)
@@ -73,14 +66,10 @@ type environment struct {
 	newFetcher func(cfg mountConfig, onRetry func(upload bool)) chunkClient
 	// serve mounts the Volume and returns once it's unmounted, telling obs
 	// how long each file system callback took.
-	serve func(ctx context.Context, cfg mountConfig, fsys *volume.FS, logger *slog.Logger, obs opObserver) error
-	stdin io.Reader
-	// isTerminal reports whether stdin is a terminal, and readPassword reads
-	// a line from it without echo, returning once ctx is cancelled.
-	isTerminal   func() bool
-	readPassword func(ctx context.Context) ([]byte, error)
-	stdout       io.Writer
-	stderr       io.Writer
+	serve  func(ctx context.Context, cfg mountConfig, fsys *volume.FS, logger *slog.Logger, obs opObserver) error
+	stdin  io.Reader
+	stdout io.Writer
+	stderr io.Writer
 }
 
 // opObserver is told how long each file system callback took, as the

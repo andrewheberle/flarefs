@@ -9,7 +9,7 @@ import (
 )
 
 // credentialType marks a stored credential as an OAuth one, rather than the
-// shared token `flarefs login --token` stores as it is.
+// shared token an earlier version's `flarefs login --token` stored as it is.
 const credentialType = "oauth"
 
 // Credential is what a sign-in leaves for mounts to use: the tokens, and
@@ -54,7 +54,8 @@ func (c Credential) Encode() string {
 	return string(b)
 }
 
-// ErrNotOAuth is returned by [Decode] for a stored shared token.
+// ErrNotOAuth is returned by [Decode] for a shared token an earlier version
+// stored, which the server no longer takes (#338).
 var ErrNotOAuth = errors.New("not an OAuth credential")
 
 // Decode reads a stored credential, which is a trust boundary: the store may

@@ -1,6 +1,7 @@
-// The FlareFS Worker and its Volume Durable Object. Locally, put the client
-// token in .dev.vars as FLAREFS_TOKEN (never committed); in production it is
-// a secret set with `wrangler secret put FLAREFS_TOKEN`.
+// The FlareFS Worker and its Volume Durable Object. Locally, put the
+// operator's token in .dev.vars as FLAREFS_ADMIN_TOKEN (never committed), to
+// issue the service account the dev Volume lets in; in production it is a
+// secret set with `wrangler secret put FLAREFS_ADMIN_TOKEN`.
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "flarefs",
@@ -38,7 +39,8 @@
     // The Volumes this Worker serves. A Volume's object is created where its
     // first request comes from (ADR 0003), so make the first mount from near
     // its users, or give it a locationHint.
-    "FLAREFS_VOLUMES": [{ "id": "dev", "label": "FlareFS dev" }]
+    // Locally, the dev Volume lets in the service account dev (ADR 0036).
+    "FLAREFS_VOLUMES": [{ "id": "dev", "label": "FlareFS dev", "users": ["svc:dev"] }]
   },
   // The web app (web/), built with `npm run build` there. The Worker runs
   // first on every request, so the app is served only on the web hostname,

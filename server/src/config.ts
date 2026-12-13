@@ -12,10 +12,7 @@ export interface VolumeConfig {
    * Who may use the Volume (ADR 0034): lower-cased emails, service
    * accounts' Principals (`svc:<name>`, ADR 0036), or {@link EVERYONE} for
    * everyone who signs in, which doesn't include service accounts. It applies to every client
-   * that signs in, and to browsers (ADR 0026), but not to the clients'
-   * shared token, which reaches every Volume until it goes (#338). Without
-   * a list, no one who signs in may use the Volume. Configured as `users`,
-   * or as `web`, its earlier name, until #338.
+   * and to browsers (ADR 0026). Without a list, no one may use the Volume.
    */
   readonly users?: readonly string[];
 }
@@ -33,7 +30,7 @@ export interface WebConfig {
   readonly hostname: string;
 }
 
-/** Thrown when `FLAREFS_VOLUMES`, `FLAREFS_TOKEN` or `FLAREFS_WEB` is missing or malformed. */
+/** Thrown when a setting, such as `FLAREFS_VOLUMES` or `FLAREFS_WEB`, is missing or malformed. */
 export class ConfigError extends Error {
   override readonly name = "ConfigError";
 }
@@ -125,30 +122,16 @@ function parseVolume(entry: unknown, i: number): VolumeConfig {
 }
 
 /**
- * Validates a Volume's `users` list, or its `web` list, the same list under
- * its earlier name, lower-casing its emails as a provider's may differ in case.
+ * Validates a Volume's `users` list, lower-casing its emails as a
+ * provider's may differ in case. A `web` list, its earlier name, is refused
+ * rather than ignored, as ignoring it would shut out everyone it named.
  */
 function parseUsers(entry: object, i: number): readonly string[] | undefined {
   const users: unknown = Reflect.get(entry, "users");
-  const web: unknown = Reflect.get(entry, "web");
-  if (users !== undefined && web !== undefined) {
-    throw new ConfigError(`FLAREFS_VOLUMES[${String(i)}] must give "users" or "web", not both`);
-  }
-  if (web !== undefined) {
-    warnWebOnce();
-    return parseEmailList(web, `FLAREFS_VOLUMES[${String(i)}].web`);
+  if (Reflect.get(entry, "web") !== undefined) {
+    throw new ConfigError(`FLAREFS_VOLUMES[${String(i)}] gives a "web" list, which is now called "users"`);
   }
   return users === undefined ? undefined : parseEmailList(users, `FLAREFS_VOLUMES[${String(i)}].users`);
-}
-
-/** Whether this isolate has warned of a `web` list, so a request's config doesn't log each time. */
-let warnedWeb = false;
-
-function warnWebOnce(): void {
-  if (!warnedWeb) {
-    warnedWeb = true;
-    console.warn({ message: 'a Volume\'s "web" list is now called "users", and applies to every client that signs in' });
-  }
 }
 
 /** Validates a list of emails, service accounts' Principals, or {@link EVERYONE}, lower-casing the emails. */
@@ -343,37 +326,33 @@ function fromJSON(setting: unknown, name: string): unknown {
 }
 
 /**
- * Validates the `FLAREFS_TOKEN` secret: the bearer token clients send until
- * Cloudflare Access replaces it in Phase 3.
- *
- * @throws {@link ConfigError} if the token is missing or shorter than 32 characters.
- */
-export function parseToken(value: unknown): string {
-  if (typeof value !== "string" || value.length < MIN_TOKEN_LENGTH) {
-    throw new ConfigError(
-      `FLAREFS_TOKEN must be set to at least ${String(MIN_TOKEN_LENGTH)} characters`,
-    );
-  }
-  return value;
-}
-
-/**
  * Validates the optional `FLAREFS_ADMIN_TOKEN` secret: the bearer token the
- * operator's routes take (ADR 0027), which clients' token can't stand in for.
+ * operator's routes take (ADR 0027), which no client's credential can stand
+ * in for.
  *
  * @returns the token, or `null` if it isn't set, which turns those routes off.
- * @throws {@link ConfigError} if it's shorter than 32 characters, or the same
- * as clients' token.
+ * @throws {@link ConfigError} if it's shorter than 32 characters.
  */
-export function parseAdminToken(value: unknown, clientToken: string): string | null {
+export function parseAdminToken(value: unknown): string | null {
   if (value === undefined) {
     return null;
   }
   if (typeof value !== "string" || value.length < MIN_TOKEN_LENGTH) {
     throw new ConfigError(`FLAREFS_ADMIN_TOKEN must be at least ${String(MIN_TOKEN_LENGTH)} characters, if set`);
   }
-  if (value === clientToken) {
-    throw new ConfigError("FLAREFS_ADMIN_TOKEN must differ from FLAREFS_TOKEN");
-  }
   return value;
+}
+
+/** Whether this isolate has warned of a leftover `FLAREFS_TOKEN`, so a request's config doesn't log each time. */
+let warnedToken = false;
+
+/**
+ * Warns, once an isolate, if the clients' shared token, which the Worker
+ * no longer takes (#338), is still set, so the operator deletes the secret.
+ */
+export function warnRetiredToken(value: unknown): void {
+  if (value !== undefined && !warnedToken) {
+    warnedToken = true;
+    console.warn({ message: "FLAREFS_TOKEN is set, but clients' shared token is no longer accepted: delete it with wrangler secret delete FLAREFS_TOKEN" });
+  }
 }

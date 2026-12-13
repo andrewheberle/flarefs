@@ -1,6 +1,6 @@
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
-import { TEST_ADMIN_TOKEN, TEST_TOKEN } from "./test/token.ts";
+import { RETIRED_TOKEN, TEST_ADMIN_TOKEN } from "./test/token.ts";
 
 export default defineConfig({
   test: {
@@ -17,7 +17,8 @@ export default defineConfig({
   plugins: [
     cloudflareTest({
       wrangler: { configPath: "./wrangler.jsonc" },
-      miniflare: { bindings: { FLAREFS_TOKEN: TEST_TOKEN, FLAREFS_ADMIN_TOKEN: TEST_ADMIN_TOKEN } },
+      // FLAREFS_TOKEN as a deployment may still have it, which the Worker refuses (#338).
+      miniflare: { bindings: { FLAREFS_TOKEN: RETIRED_TOKEN, FLAREFS_ADMIN_TOKEN: TEST_ADMIN_TOKEN } },
     }),
   ],
 });
