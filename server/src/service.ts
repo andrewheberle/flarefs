@@ -135,6 +135,28 @@ export function sessionKeyOf(keyId: string): string {
   return `svc-key:${keyId}`;
 }
 
+/**
+ * The Session key that stands for every key an account holds, by the
+ * account's Device, which is new each time an account is issued. Revoking
+ * the account records it, so it closes the Sessions of keys a listing
+ * missed, and a later account of the same name isn't refused.
+ */
+export function accountSessionKeyOf(device: string): string {
+  return `svc-account:${device}`;
+}
+
+/**
+ * The Session keys whose revocation ends a Session: its Grant's or key's
+ * own, and for a service account's, its account's too.
+ */
+export function revocationKeysOf(principal: string, grant: string | null, device: string | null): string[] {
+  const keys = grant === null ? [] : [grant];
+  if (principal.startsWith(SERVICE_PREFIX) && device !== null) {
+    keys.push(accountSessionKeyOf(device));
+  }
+  return keys;
+}
+
 /** Whether `token` is a service account's key, rather than an OAuth token. */
 export function isServiceKey(token: string): boolean {
   return token.startsWith(KEY_PREFIX);
@@ -253,9 +275,11 @@ export function serviceAccounts(kv: KVNamespace): ServiceAccountStore {
       return settle(account, await addKey(account, days, now));
     },
     revoke: async (name, keyId) => {
-      // Every key recorded under the name goes with the account, even one a
-      // change at the same time left without its account record, so
-      // revoking again finds whatever is left.
+      // Revoking the account doesn't rely on finding its keys: a listing can
+      // miss one issued at the same time, or not yet shown. Its Sessions are
+      // closed by the account's Session key, and its checks need the account
+      // record, which goes. The keys a listing finds go too, as do any left
+      // from an account record that has already gone.
       const [account, keys] = await Promise.all([read(name), keysOf(name, 0)]);
       const chosen = keys.filter((k) => keyId === null || k.id === keyId);
       if (keyId === null ? account === null && chosen.length === 0 : chosen.length === 0) {
@@ -264,14 +288,18 @@ export function serviceAccounts(kv: KVNamespace): ServiceAccountStore {
       return {
         account: name,
         keys: chosen.map((k) => k.id),
-        sessionKeys: chosen.map((k) => sessionKeyOf(k.id)),
+        sessionKeys: [
+          ...(keyId === null && account !== null ? [accountSessionKeyOf(account.device)] : []),
+          ...chosen.map((k) => sessionKeyOf(k.id)),
+        ],
         commit: async () => {
-          // The keys go first, so a failure partway leaves the account to
-          // revoke again.
-          await Promise.all(chosen.map((k) => deleteKey(name, k)));
+          // The account goes first, which stops every key it holds; a
+          // failure after that leaves keys that no longer work, which
+          // revoking the account again removes.
           if (keyId === null) {
             await kv.delete(accountKey(name));
           }
+          await Promise.all(chosen.map((k) => deleteKey(name, k)));
         },
       };
     },
@@ -283,7 +311,10 @@ function byAge(a: StoredKey, b: StoredKey): number {
   return a.created - b.created || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
 
-/** A checked key's entry, or `null` if it isn't one, and until when it's trusted without asking KV. */
+/**
+ * A checked key's entry, or `null` if it isn't one or its account has gone,
+ * and until when it's trusted without asking KV.
+ */
 interface Checked {
   readonly entry: KeyEntry | null;
   readonly until: number;
@@ -294,9 +325,11 @@ const checked = new Map<string, Checked>();
 
 /**
  * Checks a service account's key for `scope`, as an OAuth token is checked
- * (ADR 0036): a KV read, trusted for up to a minute, so a mount's chunk
- * requests don't each read KV, and a revoked key works for at most that
- * long. A `fresh` check, for opening a Session, which outlives that minute,
+ * (ADR 0036): KV reads of the key's entry, then its account's record, which
+ * must still be the account that issued the key, so revoking the account
+ * stops every key it holds, even one its listing missed. The result is
+ * trusted for up to a minute, so a mount's chunk requests don't each read
+ * KV. A `fresh` check, for opening a Session, which outlives that minute,
  * always reads KV.
  *
  * @returns the account's Principal, with its Device, its key's Session key and expiry, or `null` if the key isn't valid for `scope`.
@@ -306,7 +339,9 @@ export async function authenticateServiceKey(token: string, kv: KVNamespace, sco
   const now = Date.now();
   let hit = checked.get(hash);
   if (fresh || hit === undefined || hit.until <= now) {
-    const entry = readEntry(await kv.get(keyEntryKey(hash), "json"));
+    const found = readEntry(await kv.get(keyEntryKey(hash), "json"));
+    const account = found === null ? null : readAccount(await kv.get(accountKey(found.account), "json"));
+    const entry = account?.device === found?.device ? found : null;
     hit = { entry, until: Math.min(now + KEY_CACHE_MS, entry?.expires ?? Infinity) };
     if (checked.size >= KEY_CACHE_LIMIT) {
       checked.clear();

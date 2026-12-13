@@ -4,14 +4,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { KeyRevocationReport } from "../src/admin";
 import { ClientMessageSchema, Code, ServerMessageSchema, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
 import { EXPIRED_CLOSE } from "../src/volume/object";
-import type { AccountView, IssuedKey } from "../src/service";
+import { serviceAccounts, type AccountView, type IssuedKey } from "../src/service";
 import { TEST_ADMIN_TOKEN, TEST_TOKEN } from "./token";
 import { send } from "./web";
 
 const ORIGIN = "https://flarefs.test";
 
 // KV outlives each test, so each issues accounts of its own, which these Volumes name.
-const ACCOUNTS = ["ci", "client-one", "device", "expiring", "revoke-one", "revoke-all", "renewed", "mcp-only", "backup-only", "ci-cache"];
+const ACCOUNTS = ["revoking", "unlisted", "revoking-reissued", "ci", "client-one", "device", "expiring", "revoke-one", "revoke-all", "renewed", "mcp-only", "backup-only", "ci-cache"];
 
 /**
  * The tests' Volumes: one that names the accounts, one for everyone who
@@ -267,6 +267,59 @@ describe("changes to a service account at the same time", () => {
     for (const other of issued.filter((i) => i.account.device !== listed?.device)) {
       expect((await openSession(other.key.key)).status).toBe(401);
     }
+  });
+});
+
+describe("revoking an account while it changes", () => {
+  it("stops a key renewed while the revocation was under way, closing its Sessions", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    const store = serviceAccounts(env.OAUTH_KV);
+    await issue("revoking");
+    // The revocation lists the account's keys, then a renewal lands before it finishes.
+    const revocation = await store.revoke("revoking", null);
+    const renewed = await store.renew("revoking", 30);
+    if ("kind" in revocation || "kind" in renewed) {
+      throw new Error("expected the revocation and the renewal to go ahead");
+    }
+    expect(revocation.keys).not.toContain(renewed.key.id);
+    const ws = await mount(renewed);
+    const closed = closeCode(ws);
+
+    const robots = env.VOLUMES.get(env.VOLUMES.idFromName("robots"));
+    expect(await robots.closeSessions(revocation.sessionKeys)).toBe(1);
+    await revocation.commit();
+    expect(await closed).toBe(1008);
+    expect((await openSession(renewed.key.key)).status).toBe(401);
+    vi.setSystemTime(Date.now() + 61_000);
+    expect((await chunk(renewed.key.key)).status).toBe(401);
+  });
+
+  it("stops a key the listing of its keys missed, closing its Sessions", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    const first = await issue("unlisted");
+    const missed = await (await admin("/unlisted/keys", "POST")).json<Issued>();
+    const ws = await mount(missed);
+    const closed = closeCode(ws);
+    // KV's listing may not show a key issued moments ago yet.
+    const list = env.OAUTH_KV.list.bind(env.OAUTH_KV);
+    vi.spyOn(env.OAUTH_KV, "list").mockImplementation(async (options?: KVNamespaceListOptions) => {
+      const page = await list(options);
+      return { ...page, keys: page.keys.filter((k) => !k.name.endsWith(missed.key.id)) };
+    });
+
+    const report = await (await admin("/unlisted", "DELETE")).json<KeyRevocationReport>();
+    expect(report).toEqual({ account: "unlisted", keys: [first.key.id], sessionsClosed: 1 });
+    expect(await closed).toBe(1008);
+    expect((await openSession(missed.key.key)).status).toBe(401);
+    vi.setSystemTime(Date.now() + 61_000);
+    expect((await chunk(missed.key.key)).status).toBe(401);
+  });
+
+  it("doesn't refuse a new account of the same name", async () => {
+    await issue("revoking-reissued");
+    expect((await admin("/revoking-reissued", "DELETE")).status).toBe(200);
+    const again = await issue("revoking-reissued");
+    (await mount(again)).close();
   });
 });
 
