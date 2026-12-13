@@ -5,7 +5,7 @@ Agents can reach a mounted **Volume** with any filesystem MCP server, but an age
 - **A client like the others.**
   - Each tool call opens a short-lived **Session** to the **Volume**'s object over its WebSocket: `Hello`, its calls, then close. So **Share modes**, the **Generation** check and each **Volume**'s list of users apply exactly as for a mount, and there's no second way into the **Volume** (ADR 0025).
   - It isn't a **Device**, so it gets no cache key (ADR 0024), like the browser.
-  - It takes only tokens issued for `/mcp`, and those open no **Session** on `/v1`.
+  - It takes only tokens issued for `/mcp`, and those open no **Session** on `/v1`. It also takes the keys of **Service accounts** with the `mcp` scope (ADR 0036).
 - **Streamable HTTP only,** on the official `@modelcontextprotocol/server` v2, which implements the 2026-07-28 spec. The deprecated SSE transport isn't offered.
 - **Read-only.** No write tool is registered, and each tool is annotated `readOnlyHint`:
   - `list_volumes`, `list_folder`, `get_info` (including whether a file is **Locked**, and by whose email), `read_file`;
