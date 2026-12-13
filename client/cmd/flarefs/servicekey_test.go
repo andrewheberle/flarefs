@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -54,11 +55,14 @@ func TestReadCredentials(t *testing.T) {
 		{name: "a key from the environment", vars: map[string]string{serviceKeyEnv: testKey}, wantDevice: testDevice, wantKey: testKey},
 		{name: "a key from the environment, with spaces around it", vars: map[string]string{serviceKeyEnv: " " + testKey + "\n"}, wantDevice: testDevice, wantKey: testKey},
 		{name: "a key from a file, with a line break after it", files: map[string]string{"/key": testKey + "\r\n"}, serviceKeyFile: "/key", wantDevice: testDevice, wantKey: testKey},
+		{name: "a key from a file with a byte order mark", files: map[string]string{"/key": "\uFEFF" + testKey + "\n"}, serviceKeyFile: "/key", wantDevice: testDevice, wantKey: testKey},
 		{name: "the file comes before the environment", vars: map[string]string{serviceKeyEnv: otherKey}, files: map[string]string{"/key": testKey}, serviceKeyFile: "/key", wantDevice: testDevice, wantKey: testKey},
 		{name: "a key comes before the shared token", vars: map[string]string{serviceKeyEnv: testKey, tokenEnv: envToken}, wantDevice: testDevice, wantKey: testKey},
 		{name: "without a key, the shared token", vars: map[string]string{tokenEnv: envToken}, wantToken: envToken},
 		{name: "a key file and a token file", files: map[string]string{"/key": testKey, "/token": envToken}, serviceKeyFile: "/key", tokenFile: "/token", wantErr: "not both"},
 		{name: "a key in the environment and a token file", vars: map[string]string{serviceKeyEnv: testKey}, files: map[string]string{"/token": envToken}, tokenFile: "/token", wantErr: "not both"},
+		{name: "a key where the shared token goes", vars: map[string]string{tokenEnv: testKey}, wantErr: "not a token"},
+		{name: "a key in the token file", files: map[string]string{"/token": testKey}, tokenFile: "/token", wantErr: "not a token"},
 		{name: "a missing key file", serviceKeyFile: "/key", wantErr: "reading the service key file"},
 		{name: "an empty key file", files: map[string]string{"/key": " \n"}, serviceKeyFile: "/key", wantErr: "is empty"},
 		{name: "a token where the key goes", vars: map[string]string{serviceKeyEnv: envToken}, wantErr: "doesn't hold a service key"},
@@ -108,18 +112,21 @@ func TestCacheDirFor(t *testing.T) {
 	env := fakeEnv("", "", &bytes.Buffer{})
 	key := credentials{service: &serviceKey{key: testKey, device: testDevice}}
 	tests := []struct {
-		name  string
-		dir   string
-		creds credentials
-		want  string
+		name       string
+		dir        string
+		fromConfig bool
+		creds      credentials
+		want       string
 	}{
 		{name: "a person's mounts", creds: credentials{token: envToken}, want: filepath.Join("/home/u/.cache", "flarefs")},
+		{name: "a person's mounts, with the config file's folder", dir: "/data/cache", fromConfig: true, creds: credentials{token: envToken}, want: "/data/cache"},
 		{name: "a service key's Device has a folder of its own", creds: key, want: filepath.Join("/home/u/.cache", "flarefs", "service", testDevice)},
 		{name: "--cache-dir is used as it is", dir: "/var/cache/ci", creds: key, want: "/var/cache/ci"},
+		{name: "the config file's folder, a person's, isn't used for a key", dir: "/data/cache", fromConfig: true, creds: key, want: filepath.Join("/home/u/.cache", "flarefs", "service", testDevice)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := cacheDirFor(tt.dir, tt.creds, env)
+			got, err := cacheDirFor(tt.dir, tt.fromConfig, tt.creds, env)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -221,6 +228,75 @@ func TestRunMountServiceKeyRefused(t *testing.T) {
 				t.Errorf("exit status = %d, want %d", got, exitKeyRefused)
 			}
 		})
+	}
+}
+
+// TestRunMountServiceKeyIgnoresConfigCacheDir checks that a mount with a
+// service key keeps its caches apart even when the config file, which is
+// a person's, names a cache folder for the Volume, and that --cache-dir on
+// the command line is still used.
+func TestRunMountServiceKeyIgnoresConfigCacheDir(t *testing.T) {
+	tests := []struct {
+		name        string
+		commandLine bool
+	}{
+		{name: "from the config file"},
+		{name: "on the command line", commandLine: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := keyEnv(map[string]string{serviceKeyEnv: testKey}, nil, &bytes.Buffer{})
+			cacheRoot, configRoot := t.TempDir(), t.TempDir()
+			configured := filepath.Join(t.TempDir(), "person")
+			env.userCacheDir = func() (string, error) { return cacheRoot, nil }
+			env.userConfigDir = func() (string, error) { return configRoot, nil }
+			if err := os.MkdirAll(filepath.Join(configRoot, "flarefs"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			config := `{"volumes":{"home":{"cache-dir":` + strconv.Quote(configured) + `}}}`
+			if err := os.WriteFile(filepath.Join(configRoot, "flarefs", configFileName), []byte(config), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var got string
+			env.newDialer = func(cfg mountConfig) session.Dialer {
+				got = cfg.cacheDir
+				return &helloDialer{}
+			}
+			args := []string{"mount"}
+			want := filepath.Join(cacheRoot, "flarefs", "service", testDevice)
+			if tt.commandLine {
+				want = filepath.Join(t.TempDir(), "ci")
+				args = append(args, "--cache-dir", want)
+			}
+			args = append(args, "https://flarefs.example.com", "home", "/mnt")
+			if err := run(t.Context(), args, env); !errors.Is(err, errNotImplemented) {
+				t.Fatalf("err = %v, want the mount reached", err)
+			}
+			if got != want {
+				t.Errorf("cache folder = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// TestRunHistoryServiceKeyRefused checks that history exits with
+// exitKeyRefused when the server refuses its service key.
+func TestRunHistoryServiceKeyRefused(t *testing.T) {
+	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "The sign-in was revoked", http.StatusUnauthorized)
+	}))
+	defer refusing.Close()
+	env := keyEnv(map[string]string{serviceKeyEnv: testKey}, nil, &bytes.Buffer{})
+	env.newDialer = func(cfg mountConfig) session.Dialer {
+		cfg.server, _ = url.Parse(refusing.URL)
+		return webSocketDialer(cfg)
+	}
+	err := run(t.Context(), []string{"history", "https://flarefs.example.com", "home", "a.txt"}, env)
+	if !errors.Is(err, errServiceKeyRefused) {
+		t.Fatalf("err = %v, want errServiceKeyRefused", err)
+	}
+	if got := exitStatus(err); got != exitKeyRefused {
+		t.Errorf("exit status = %d, want %d", got, exitKeyRefused)
 	}
 }
 

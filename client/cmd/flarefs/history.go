@@ -115,7 +115,7 @@ func (c *historyCommand) Init(cd *simplecobra.Commandeer) error {
 	flags := cd.CobraCommand.Flags()
 	flags.StringVar(&c.flags.serviceKeyFile, "service-key-file", "", "read a service account's key from this file instead of "+serviceKeyEnv)
 	flags.StringVar(&c.flags.tokenFile, "token-file", "", "read the bearer token from this file instead of "+tokenEnv)
-	flags.StringVar(&c.flags.cacheDir, "cache-dir", "", "the cache folder of the mounts the sign-in was made for, which holds the Device's ID (default: the user cache directory)")
+	flags.StringVar(&c.flags.cacheDir, "cache-dir", "", "the cache folder of the mounts the sign-in was made for, which holds the Device's ID (default: the user cache directory); unused with a service key, which names its Device")
 	flags.StringVar(&c.flags.restore, "restore", "", "restore this Generation, as <id>:<generation> from the listing, or <generation> for one of the file's own; with --deleted, the deleted file with this <id>")
 	flags.BoolVar(&c.flags.beside, "beside", false, "with --restore, restore into a new file beside the file, leaving it as it is")
 	flags.StringVar(&c.flags.deleted, "deleted", "", "list the deleted files at or under this folder, or / for the whole Volume, instead of a file's Generations")

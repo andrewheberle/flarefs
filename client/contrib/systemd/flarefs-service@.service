@@ -20,8 +20,10 @@
 #
 # systemd reads the key with LoadCredential=, and hands the mount a copy
 # only it can read, so the key is never in the unit or its environment.
-# The mount runs as root, so only root can use it; to share it, add
-# user_allow_other to /etc/fuse.conf and mount with a User= of your own.
+# The mount runs as root, and only the user a mount runs as can use it.
+#
+# A key just issued can be refused for a minute or so while Cloudflare's
+# network catches up, which exits with 77 below: start the unit again then.
 #
 # Logs: journalctl -u flarefs-service@builds -f
 

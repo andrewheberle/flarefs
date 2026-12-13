@@ -53,9 +53,10 @@ Changes made on other machines show within about a second.
 A job with no person to sign in, such as a CI run or a script, mounts with a **Service account**'s key instead, which your operator issues ([operating.md](operating.md#service-accounts)). The key starts `flarefs_sa_` and names the account's **Device**, so every run, on any machine, is that **Device**, and a fresh CI runner doesn't make a new one each time.
 
 - Give the key in the `FLAREFS_SERVICE_KEY` environment variable, or in a file with `--service-key-file`. Never give it as an option's value on the command line, where other users can see it. `flarefs login` doesn't store keys.
-- `mount` and `history` both take it, before `FLAREFS_TOKEN` or a sign-in `flarefs login` stored. A key together with `--token-file` is refused.
-- Its cache goes in `flarefs/service/<device ID>` under the user cache folder, apart from a person's, unless `--cache-dir` names another.
-- When the server refuses the key, because it was revoked or has expired, or the account lacks the `client` scope, the command exits with status 77 and says to ask for a new key. A mount that's running ends within seconds of its key being revoked.
+- `mount` and `history` both take it, before `FLAREFS_TOKEN` or a sign-in `flarefs login` stored. A key together with `--token-file` is refused, and so is a key given where a token goes.
+- Its cache goes in `flarefs/service/<device ID>` under the user cache folder, apart from a person's, unless `--cache-dir` on the command line names another. A `cache-dir` in the config file, which is a person's, doesn't apply.
+- When the server refuses the key, because it was revoked or has expired, or the account lacks the `client` scope, the command exits with status 77 and says to ask for a new key. A running mount unmounts within seconds of its key being revoked, unless files on it are in use on Linux: then, as when a sign-in ends, it keeps running until they're closed and `fusermount3 -u` unmounts it, and only then exits.
+- A key just issued can be refused for a minute or so in other parts of Cloudflare's network, until they see it. A mount that starts in that time exits with status 77: start it again a minute later.
 
 In a CI job, with the key in the CI system's secrets:
 
@@ -63,10 +64,17 @@ In a CI job, with the key in the CI system's secrets:
 export FLAREFS_SERVICE_KEY="$FLAREFS_SERVICE_KEY_SECRET"
 mkdir -p /tmp/builds
 flarefs mount https://flarefs.example.com builds /tmp/builds &
-until mountpoint -q /tmp/builds; do sleep 1; done
+mount_pid=$!
+# Wait up to a minute for the Volume, giving up if the mount exits.
+for _ in $(seq 60); do
+  mountpoint -q /tmp/builds && break
+  kill -0 "$mount_pid" 2>/dev/null || { wait "$mount_pid"; exit; }
+  sleep 1
+done
+mountpoint -q /tmp/builds || { echo "not mounted after 60 s" >&2; exit 1; }
 cp -r dist /tmp/builds/
 fusermount3 -u /tmp/builds
-wait
+wait "$mount_pid"
 ```
 
 To keep a **Volume** mounted on a server, use the example system unit in [client/contrib/systemd](../client/contrib/systemd/flarefs-service@.service). It reads the key with systemd's `LoadCredential=`, so the key stays out of the unit and its environment, and doesn't restart a mount whose key was refused.

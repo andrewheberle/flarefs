@@ -1142,7 +1142,7 @@ export class VolumeObject extends DurableObject<Env> {
         id,
         Code.ACCESS_DENIED,
         attachment.principal.startsWith(SERVICE_PREFIX)
-          ? "this service account's key works only from the account's own Device: give its Device ID, as the admin routes list it"
+          ? "this service account's key works only as the Device it names: give it in FLAREFS_SERVICE_KEY or with --service-key-file, not as a token"
           : "this sign-in belongs to another Device: run flarefs login on this one",
       );
     }

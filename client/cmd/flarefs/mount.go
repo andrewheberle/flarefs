@@ -91,22 +91,25 @@ type mountCommand struct {
 
 // mountFlags holds the mount command's flags as given.
 type mountFlags struct {
-	serviceKeyFile   string
-	tokenFile        string
-	cacheDir         string
-	logLevel         string
-	logFile          string
-	reconnectTimeout time.Duration
-	cacheSize        iecbyte.Flag
-	uncName          string
-	fileInfoTimeout  time.Duration
-	trace            bool
-	traceFile        string
-	traceNames       bool
-	traceMinDuration time.Duration
-	metricsAddr      string
-	metricsPath      string
-	exemplarLabel    string
+	serviceKeyFile string
+	tokenFile      string
+	cacheDir       string
+	// cacheDirFromConfig says cacheDir came from the config file, not the
+	// command line.
+	cacheDirFromConfig bool
+	logLevel           string
+	logFile            string
+	reconnectTimeout   time.Duration
+	cacheSize          iecbyte.Flag
+	uncName            string
+	fileInfoTimeout    time.Duration
+	trace              bool
+	traceFile          string
+	traceNames         bool
+	traceMinDuration   time.Duration
+	metricsAddr        string
+	metricsPath        string
+	exemplarLabel      string
 }
 
 // mountConfig is a validated mount request.
@@ -197,9 +200,11 @@ func (c *mountCommand) Init(cd *simplecobra.Commandeer) error {
 // it's unmounted.
 func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args []string) (err error) {
 	args, launched, err := fromLauncher(args)
+	cacheDirGiven := cd.CobraCommand.Flags().Changed("cache-dir")
 	if err == nil {
 		args, err = applyConfig(args, cd.CobraCommand.Flags(), c.env)
 	}
+	c.flags.cacheDirFromConfig = !cacheDirGiven && cd.CobraCommand.Flags().Changed("cache-dir")
 	var cfg mountConfig
 	if err == nil {
 		cfg, err = newMountConfig(args, c.flags, c.env)
@@ -352,7 +357,7 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 		OnReconnect:      fsys.Reconnected,
 	})
 	if err != nil {
-		if cause := refusedSignIn(ctx); cause != nil {
+		if cause := refusedCredentials(ctx); cause != nil {
 			return cause
 		}
 		return fmt.Errorf("opening a session: %w", err)
@@ -379,12 +384,12 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 	if err := c.env.serve(ctx, cfg, fsys, logger, m); err != nil {
 		return err
 	}
-	return refusedSignIn(ctx)
+	return refusedCredentials(ctx)
 }
 
-// refusedSignIn returns why ctx ended, if it was because the server refused
-// to renew the sign-in, or refused the service key.
-func refusedSignIn(ctx context.Context) error {
+// refusedCredentials returns why ctx ended, if it was because the server
+// refused to renew the sign-in, or refused the service key.
+func refusedCredentials(ctx context.Context) error {
 	if cause := context.Cause(ctx); errors.Is(cause, oauth.ErrRefused) || errors.Is(cause, errServiceKeyRefused) {
 		return cause
 	}
@@ -522,7 +527,7 @@ func newMountConfig(args []string, flags mountFlags, env environment) (mountConf
 	if err != nil {
 		return mountConfig{}, err
 	}
-	cacheDir, err := cacheDirFor(flags.cacheDir, creds, env)
+	cacheDir, err := cacheDirFor(flags.cacheDir, flags.cacheDirFromConfig, creds, env)
 	if err != nil {
 		return mountConfig{}, err
 	}
@@ -643,6 +648,9 @@ func readToken(tokenFile string, server *url.URL, env environment) (string, *sig
 			return "", s, err
 		}
 		token = stored
+	}
+	if strings.HasPrefix(token, serviceKeyPrefix) {
+		return "", nil, errKeyAsToken
 	}
 	if len(token) < minTokenLength {
 		return "", nil, fmt.Errorf("the token is shorter than %d characters, so the server can't accept it", minTokenLength)

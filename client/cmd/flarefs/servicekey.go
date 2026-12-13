@@ -33,6 +33,11 @@ var serviceKeyForm = regexp.MustCompile(`^flarefs_sa_([0-9a-f]{32})_[A-Za-z0-9_-
 // to restart it.
 const exitKeyRefused = 77
 
+// errKeyAsToken is a service account's key given where a token goes, as a
+// token it would be sent with the wrong Device, and `flarefs login` must
+// never store one (ADR 0036).
+var errKeyAsToken = errors.New("that's a service account's key, not a token: give it in " + serviceKeyEnv + " or with --service-key-file")
+
 // errServiceKeyRefused is the server refusing a service key.
 var errServiceKeyRefused = errors.New("the server refused the service key: it may be revoked or expired, or lack the client scope, so ask the operator for a new one")
 
@@ -92,7 +97,8 @@ func readServiceKey(file string, env environment) (*serviceKey, error) {
 		if err != nil {
 			return nil, fmt.Errorf("reading the service key file: %w", err)
 		}
-		key := strings.TrimSpace(string(b))
+		// A byte order mark, as Windows Notepad may write, isn't part of it.
+		key := strings.TrimSpace(strings.TrimPrefix(string(b), "\uFEFF"))
 		if key == "" {
 			return nil, fmt.Errorf("the service key file %s is empty", file)
 		}
@@ -122,8 +128,13 @@ func parseServiceKey(key, where string) (*serviceKey, error) {
 // cacheDirFor returns dir, or the default cache folder for creds. A
 // service key's Device has its own, under service/<Device ID>, as a
 // Device's caches are sealed with a key of its own (ADR 0024), so they
-// can't share a folder with a person's mounts.
-func cacheDirFor(dir string, creds credentials, env environment) (string, error) {
+// can't share a folder with a person's mounts. So with a service key, a
+// dir from the config file, which is a person's, is ignored: fromConfig
+// says it came from there rather than the command line.
+func cacheDirFor(dir string, fromConfig bool, creds credentials, env environment) (string, error) {
+	if creds.service != nil && fromConfig {
+		dir = ""
+	}
 	base, err := resolveCacheDir(dir, env)
 	if err != nil || dir != "" || creds.service == nil {
 		return base, err
