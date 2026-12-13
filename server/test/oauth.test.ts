@@ -16,6 +16,7 @@ import {
   location,
   oauthEnv,
   refresh,
+  registerMcpClient,
   returnFromProvider,
   signInCli,
   standInForProvider,
@@ -105,28 +106,6 @@ function callAfterExpiry(ws: WebSocket, closed: Promise<number>): Promise<number
 /** Calls an admin route with the admin token. */
 function admin(path: string, method = "GET"): Promise<Response> {
   return send(new Request(`${ORIGIN}/v1/admin/${path}`, { method, headers: { Authorization: `Bearer ${TEST_ADMIN_TOKEN}` } }), oauthEnv());
-}
-
-/** Registers an MCP client dynamically (RFC 7591), redirecting to a hosted callback. */
-async function registerMcpClient(name = "An agent"): Promise<ClientRequest> {
-  const response = await send(
-    new Request(`${ORIGIN}/oauth/register`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        client_name: name,
-        redirect_uris: ["https://agent.example/callback"],
-        token_endpoint_auth_method: "none",
-        grant_types: ["authorization_code", "refresh_token"],
-        response_types: ["code"],
-      }),
-    }),
-    oauthEnv(),
-  );
-  expect(response.status).toBe(201);
-  const body: unknown = await response.json();
-  const clientId: unknown = typeof body === "object" && body !== null ? Reflect.get(body, "client_id") : undefined;
-  return { clientId: String(clientId), redirectUri: "https://agent.example/callback", resource: `${ORIGIN}/mcp` };
 }
 
 describe("discovery", () => {

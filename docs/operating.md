@@ -98,6 +98,7 @@ The Worker logs to Workers Logs (`"observability"` in the config), and `npx wran
 - `garbage collection listing` errors: an object in R2 of the wrong size, found by the listing of the bucket at most once a week. That's a damaged chunk (ADR 0030).
 - `chunk migration`: chunks stored before encryption (v0.2.0) being sealed, with how many remain.
 - `re-wrapped the Volume's key`: a rotation reaching a **Volume**.
+- `mcp tool call`: one per agent's call to the MCP server, with the **Principal**, the OAuth client, the tool, the **Volume**, the file's ID, the result and how long it took, and no file names (ADR 0035). An agent's **Grant** is listed and revoked like any other.
 
 ## Backups and rollback
 

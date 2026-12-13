@@ -22,6 +22,8 @@ export interface Principal {
    * the identity provider has renewed (ADR 0034).
    */
   readonly expires?: number;
+  /** For an OAuth token, the OAuth client it was issued to, for logs. */
+  readonly client?: string;
 }
 
 const BEARER = "Bearer ";

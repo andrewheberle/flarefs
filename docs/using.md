@@ -154,6 +154,30 @@ The machine's identity is `device-id` in `--cache-dir`. It isn't secret, but kee
 | The log warns that a **Working copy** was kept unread | It couldn't be opened, often because it was sealed with another machine identity's key. It's tried again at each mount. If its file was written meanwhile, it's set aside as `kept-<id>-<time>` and `kept-<id>-<time>.json` in `work/<volume ID>/` under `--cache-dir`. To try one again, stop the client and rename the pair back to `<id>` and `<id>.json`, if no files have those names. |
 | A **Recovered copy**'s log line says blocks were lost | A crash tore part of the **Working copy**. Those blocks are recovered as zeros, or the copy ends early if the last block was cut short. |
 
+## Agents: the MCP server
+
+Agents that can't mount a **Volume**, such as Claude in the browser or ChatGPT, can read it through the server's MCP server at `https://<server>/mcp`, the same address as `flarefs login` with `/mcp` after it. It's read-only: it changes nothing, and no tool can write. An agent sees the **Volumes** your email is on, as a mount does, and also what a mount doesn't show: earlier **Generations**, deleted files, and who has a file **Locked**.
+
+Connecting asks you to sign in through your organisation's identity provider, then shows a FlareFS page asking whether to let the agent read your files. The agent registers itself, so there's nothing to set up first. To stop an agent, remove the connector, or ask your operator to revoke its **Grant**.
+
+- **Claude (claude.ai and the desktop app):** in Settings, under Connectors, add a custom connector with the `/mcp` address, then connect it.
+- **Claude Code:** `claude mcp add --transport http flarefs https://<server>/mcp`, then run `/mcp` in Claude Code and choose to authenticate `flarefs`.
+- **ChatGPT:** in Settings, under Apps & Connectors, turn on developer mode in the advanced settings, then create a connector with the `/mcp` address and OAuth.
+
+These menus move between releases of each app; any client that speaks MCP over Streamable HTTP with OAuth works. The server speaks the 2026-07-28 protocol, and the 2025 ones, such as 2025-11-25, without sessions. Its tools are:
+
+| Tool | What it does |
+|---|---|
+| `list_volumes` | The **Volumes** you can read. |
+| `list_folder` | A folder's files and folders, 200 a call, without going into subfolders. |
+| `get_info` | A file's size, times and **Generation**, and whether it's **Locked**, and by whose email. |
+| `read_file` | A file's content. |
+| `list_history` | A file's earlier **Generations**, as `flarefs history` lists them. |
+| `read_generation` | One earlier **Generation**'s content. |
+| `list_deleted` | Deleted files whose history is still kept. |
+
+Content comes back as text if it's UTF-8, up to 256 KiB a call, which the agent pages through, or as an image for PNG, JPEG, GIF and WebP up to 5 MiB. Anything else, such as Office documents, PDFs and archives, is refused with its type and size: mount the **Volume** to work with those.
+
 ## Until #338: the shared token
 
 Some servers still accept a shared token instead of a sign-in. Prefer `flarefs login`. If your operator gives you the token:

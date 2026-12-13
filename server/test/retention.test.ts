@@ -3,7 +3,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import { ChangeKind, Code, Disposition, Want, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
 import { recordChunk } from "../src/volume/chunks";
-import { commit, type CommitRequest } from "../src/volume/content";
+import { commit, getKeptExtents, type CommitRequest } from "../src/volume/content";
 import { readExtents, type Extent } from "../src/volume/extents";
 import { DELETED_KEPT_NS, KEEP_NEWEST, expireBatch, expired } from "../src/volume/history";
 import { ALL, DELETE, READ, WRITE } from "../src/volume/share";
@@ -468,5 +468,20 @@ describe("listing and restoring Generations", () => {
     expect(resultOf(await a.call({ case: "listGenerations", value: { id: 1n } }), "error").code).toBe(Code.IS_A_FOLDER);
     expect(resultOf(await a.call({ case: "listGenerations", value: { id: 1n << 40n } }), "error").code).toBe(Code.NOT_FOUND);
     a.close();
+  });
+});
+
+describe("reading an earlier Generation", () => {
+  it("returns a kept Generation's size and extents, and refuses one the history doesn't keep", async () => {
+    await inVolume((sql) => {
+      const file = openAt(sql, "read.txt", NOW);
+      save(sql, file, 1, NOW + NS_PER_SECOND);
+      save(sql, file, 2, NOW + 2n * NS_PER_SECOND);
+      const id = file.entry.id;
+      const first = getKeptExtents(sql, id, id, 1);
+      expect(first).toMatchObject({ generation: 1, size: 100 });
+      expect(first.extents.map((e) => toHex(e.sha256))).toEqual([toHex(chunk(sql, 1).sha256)]);
+      expect(() => getKeptExtents(sql, id, id, 2)).toThrow(expect.objectContaining({ code: Code.NOT_FOUND }));
+    });
   });
 });

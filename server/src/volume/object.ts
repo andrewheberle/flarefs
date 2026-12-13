@@ -29,6 +29,7 @@ import {
   download,
   generations,
   getExtents,
+  getKeptExtents,
   missingChunks,
   restore,
   type CommitRequest,
@@ -47,6 +48,7 @@ import {
 } from "./keys";
 import { MIGRATION_LIMITS, endPass, migrateBatch, needsPass, passInProgress, startPass, type MigrationLimits } from "./migrate";
 import { MIGRATIONS, migrate } from "./schema";
+import { holders } from "./handles";
 import { closeSession, closeSessionsExcept, isValidMachine, openSession } from "./sessions";
 import { Refusal } from "./refusal";
 import { DELETE, READ, WRITE } from "./share";
@@ -61,6 +63,7 @@ import {
   type SweepLimits,
 } from "./sweep";
 import {
+  entryById,
   lookup,
   namedEntry,
   open,
@@ -995,7 +998,10 @@ export class VolumeObject extends DurableObject<Env> {
             return create(ReplySchema, { id, result: { case: "unlink", value: {} } });
           }
           case "getExtents": {
-            const content = getExtents(sql, toId(c.value.id));
+            const content =
+              c.value.fromGeneration === 0n && c.value.fromId === 0n
+                ? getExtents(sql, toId(c.value.id))
+                : getKeptExtents(sql, toId(c.value.id), toId(c.value.fromId), toCount(c.value.fromGeneration, "Generation"));
             return create(ReplySchema, {
               id,
               result: {
@@ -1051,6 +1057,23 @@ export class VolumeObject extends DurableObject<Env> {
                     }),
                   ),
                   more: page.more,
+                },
+              },
+            });
+          }
+          case "listHolders": {
+            const file = entryById(sql, toId(c.value.id));
+            return create(ReplySchema, {
+              id,
+              result: {
+                case: "listHolders",
+                value: {
+                  holders: holders(sql, file.id).map((h) => ({
+                    principal: h.principal,
+                    machine: h.machine,
+                    access: fromBits(h.access),
+                    share: fromBits(h.share),
+                  })),
                 },
               },
             });
@@ -1298,6 +1321,11 @@ function nowNs(): bigint {
 }
 
 /** Converts an {@link Access} to share.ts's bits. Unset is none. */
+/** The Access message for `bits`, the inverse of {@link toBits}. */
+function fromBits(bits: number): { read: boolean; write: boolean; delete: boolean } {
+  return { read: (bits & READ) !== 0, write: (bits & WRITE) !== 0, delete: (bits & DELETE) !== 0 };
+}
+
 function toBits(access: Access | undefined): number {
   return (
     (access?.read === true ? READ : 0) |

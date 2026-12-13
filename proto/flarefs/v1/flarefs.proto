@@ -28,6 +28,7 @@ message ClientMessage {
     ListGenerations list_generations = 15;
     Restore restore = 16;
     ListDeleted list_deleted = 17;
+    ListHolders list_holders = 18;
   }
 }
 
@@ -124,6 +125,7 @@ message Reply {
     ListGenerationsResult list_generations = 16;
     Entry restore = 17;
     ListDeletedResult list_deleted = 18;
+    ListHoldersResult list_holders = 19;
   }
 }
 
@@ -425,7 +427,16 @@ message Extent {
 // knows which chunks to read. Needs no Handle, since an open that only reads
 // and shares everything registers none (ADR 0006).
 message GetExtents {
+  // The file, or with from_generation, the file whose Generation history
+  // keeps the Generation, as ListGenerations takes it: it can be a deleted
+  // file's ID.
   uint64 id = 1;
+  // To read an earlier Generation instead of the current one: the file
+  // whose Generation it was and the Generation, as ListGenerations gives
+  // them. Both 0 for the current Generation. Refused with CODE_NOT_FOUND if
+  // the history doesn't keep it.
+  uint64 from_id = 2;
+  uint64 from_generation = 3;
 }
 
 message GetExtentsResult {
@@ -583,4 +594,32 @@ message DeletedFile {
   int64 deleted_ns = 3;
   // The newest Generation its history keeps.
   HistoricGeneration newest = 4;
+}
+
+// Lists the Handles every Session holds on a file, with who holds each, so a
+// client can say who has it Locked: an open that a Handle's Share mode or
+// access conflicts with meets a Sharing violation (ADR 0006). Needs no
+// Handle, as GetExtents doesn't. Refused with CODE_NOT_FOUND if no file or
+// folder has the ID.
+message ListHolders {
+  uint64 id = 1;
+}
+
+message ListHoldersResult {
+  // One per Handle, oldest first. The calling Session's own Handles are
+  // listed too.
+  repeated Holder holders = 1;
+}
+
+// One Handle on a file, and who holds it.
+message Holder {
+  // The Principal whose Session holds the Handle: for someone who signed in,
+  // their email in lower case.
+  string principal = 1;
+  // The machine the Session's Hello named.
+  string machine = 2;
+  // The access the Handle was opened with.
+  Access access = 3;
+  // The Handle's Share mode.
+  Access share = 4;
 }
