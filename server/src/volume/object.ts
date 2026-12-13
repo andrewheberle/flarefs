@@ -19,7 +19,7 @@ import {
 } from "../gen/flarefs/v1/flarefs_pb";
 import { changesSince, lastSeq, type Change } from "./changes";
 import { chunkCipher, type ChunkCipher, type VolumeKey } from "./cipher";
-import { storeChunk, type Stored } from "./chunks";
+import { isChunkHash, markLost, storeChunk, type Stored } from "./chunks";
 import {
   MAX_EXTENTS,
   awaitedChunks,
@@ -50,7 +50,16 @@ import { MIGRATIONS, migrate } from "./schema";
 import { closeSession, closeSessionsExcept, isValidMachine, openSession } from "./sessions";
 import { Refusal } from "./refusal";
 import { DELETE, READ, WRITE } from "./share";
-import { SWEEP_LIMITS, listingFor, sweepBatch, type Listing, type RunReport, type SweepLimits } from "./sweep";
+import {
+  MAX_LOST_PUSHED,
+  SWEEP_LIMITS,
+  listingFor,
+  lostChunks,
+  sweepBatch,
+  type Listing,
+  type RunReport,
+  type SweepLimits,
+} from "./sweep";
 import {
   lookup,
   namedEntry,
@@ -328,6 +337,24 @@ export class VolumeObject extends DurableObject<Env> {
   }
 
   /**
+   * Marks the chunk `hash` (lowercase hex) lost, if it's live (ADR 0030).
+   * Called over RPC by the Worker when a download found the chunk's object
+   * missing from R2, or failing its integrity check, under the Volume's
+   * current key as well as the one it had. Writes the row only if it wasn't
+   * lost already. The next upload of the chunk stores it afresh.
+   */
+  chunkLost(hash: string): void {
+    this.collect();
+    if (!isChunkHash(hash)) {
+      return;
+    }
+    if (markLost(this.ctx.storage.sql, hash, nowNs())) {
+      // The chunk's hash stays out of the log, as it would confirm a known file.
+      console.error({ message: "a chunk was found lost", volume: this.ctx.id.name });
+    }
+  }
+
+  /**
    * Returns the Volume's key, creating it if the Volume has none, for the
    * Worker to open the chunks it downloads (ADR 0023). Called over RPC by
    * the Worker, once an isolate, and again when a chunk can't be found or
@@ -436,6 +463,7 @@ export class VolumeObject extends DurableObject<Env> {
       return;
     }
     console.log({ message: "garbage collection", volume: this.ctx.id.name ?? this.ctx.id.toString(), ...report });
+    this.pushLost(report);
     const { run } = report;
     const migrating = this.ctx.storage.transactionSync(() => {
       if (!needsPass(sql)) {
@@ -632,6 +660,51 @@ export class VolumeObject extends DurableObject<Env> {
         // The WebSocket is closing; its close handler ends its Session.
       }
     }
+  }
+
+  /**
+   * Sends every Session the chunks that are lost after a garbage collection
+   * run, so a client that holds any uploads them (ADR 0030). Nothing is sent
+   * if none are, nor if more are than {@link MAX_LOST_PUSHED}, when the
+   * Volume needs a restore from a Backup instead, which it logs. Nothing
+   * records which Sessions were sent the list: the next run sends it again.
+   */
+  private pushLost(report: RunReport): void {
+    if (report.lost === 0) {
+      return;
+    }
+    const volume = this.ctx.id.name ?? this.ctx.id.toString();
+    const hashes = lostChunks(this.ctx.storage.sql);
+    if (hashes === null) {
+      console.error({
+        message: "too many chunks are lost to heal from clients: restore them from a Backup",
+        volume,
+        lost: report.lost,
+        limit: MAX_LOST_PUSHED,
+      });
+      return;
+    }
+    if (hashes.length === 0) {
+      return;
+    }
+    const message = toBinary(
+      ServerMessageSchema,
+      create(ServerMessageSchema, { kind: { case: "lostChunks", value: { hashes } } }),
+    );
+    let sessions = 0;
+    for (const ws of this.ctx.getWebSockets()) {
+      const attachment = readAttachment(ws);
+      if (attachment?.session == null || expired(attachment)) {
+        continue;
+      }
+      try {
+        ws.send(message);
+        sessions++;
+      } catch {
+        // The WebSocket is closing; its close handler ends its Session.
+      }
+    }
+    console.log({ message: "asked Sessions to upload lost chunks", volume, chunks: hashes.length, sessions });
   }
 
   /**

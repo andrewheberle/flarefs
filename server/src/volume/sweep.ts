@@ -1,5 +1,5 @@
 import { SEAL_OVERHEAD, toHex, type ChunkCipher } from "./cipher";
-import { ChunkState, chunkKey, sealedChunkKey } from "./chunks";
+import { ChunkState, LOCKED, chunkKey, markLost, sealedChunkKey } from "./chunks";
 import { GRACE_NS, MARGIN_NS, Phase, type Report } from "./gc";
 import { expireBatch, type ExpiryLimits } from "./history";
 
@@ -27,8 +27,9 @@ import { expireBatch, type ExpiryLimits } from "./history";
  *   (ADR 0023), so the run computes every row's name and holds them in
  *   memory, in a {@link Listing}, for one slice of the name space at a time.
  *   It reports rows whose object is missing, and objects whose size doesn't
- *   match their row (ADR 0030), and deletes objects without a row more than
- *   {@link ORPHAN_AGE_NS} old, past the bucket lock.
+ *   match their row, and marks those chunks lost if they're live (ADR 0030),
+ *   and deletes objects without a row more than {@link ORPHAN_AGE_NS} old,
+ *   past the bucket lock.
  * - **Trimming.** Rows of `changes` more than {@link CHANGES_KEPT_NS} old go.
  *   Then each file's history loses the earlier Generations its schedule no
  *   longer keeps (history.ts's expireBatch), with their extent pages. The
@@ -57,9 +58,6 @@ export const ORPHAN_AGE_NS = 8n * NS_PER_DAY;
 /** How long the `changes` log keeps a row: the 30 days of point-in-time recovery. */
 export const CHANGES_KEPT_NS = GRACE_NS;
 
-/** R2's code for a change a bucket lock refuses, ObjectLockedByBucketPolicy, which the binding ends its message with. */
-const LOCKED = /\(10069\)\s*$/;
-
 /** One past the largest first 4 bytes of a name: a slice that ends here runs to the end of the name space. */
 const TOP = 2 ** 32;
 
@@ -75,7 +73,7 @@ export interface SweepLimits extends ExpiryLimits {
   readonly deleteRows: number;
   /** The most chunks one batch deletes, in one call to R2 of two names each. */
   readonly deleteChunks: number;
-  /** The most chunk rows one batch of a listing names. */
+  /** The most chunk rows one batch of a listing names, and the most lost chunks it looks up. */
   readonly listRows: number;
   /** The most calls one batch makes to R2's list, each of up to 1,000 objects. */
   readonly listPages: number;
@@ -89,7 +87,7 @@ export interface SweepLimits extends ExpiryLimits {
 
 /**
  * The limits a run works with. R2 deletes up to 1,000 objects a call, and
- * each chunk has two names. A slice of 1.5M names takes about 26 MB of the
+ * each chunk has two names. A slice of 1.5M names takes about 36 MB of the
  * object's 128 MB, so the README's office of 5M chunks lists in 4 slices.
  */
 export const SWEEP_LIMITS: SweepLimits = {
@@ -135,6 +133,13 @@ export interface RunReport extends Report {
   readonly missing: number;
   /** Objects whose size doesn't match their row. */
   readonly mismatched: number;
+  /**
+   * Live chunks lost when the run finished, whose object a download or a
+   * listing found missing or damaged (ADR 0030).
+   */
+  readonly lost: number;
+  /** Lost chunks uploads stored afresh since the last run finished. */
+  readonly healed: number;
   /** `changes` rows the run removed. */
   readonly trimmed: number;
   /** Earlier Generations the run expired from Generation history. */
@@ -506,6 +511,13 @@ function sliceStart(slice: number, slices: number): number {
   return Math.floor((slice * TOP) / slices);
 }
 
+/** The first 4 bytes of a hash, as the 4-byte big-endian key that sorts before every hash it starts. */
+function prefixKey(prefix: number): ArrayBuffer {
+  const key = new ArrayBuffer(4);
+  new DataView(key).setUint32(0, prefix);
+  return key;
+}
+
 /** The first 4 bytes of a name, as 8 lowercase hex characters. */
 function hex8(n: number): string {
   return n.toString(16).padStart(8, "0");
@@ -519,18 +531,22 @@ const REQUIRED = 2;
 const SEEN = 4;
 /** The name's object should be the size the {@link Names} holds. */
 const SIZED = 8;
+/** The listing found the name's object, required, at the wrong size. */
+const DAMAGED = 16;
 
 /**
  * The names a slice of a listing expects in R2, by their first 8 bytes, with
- * the size of each one's object: a hash table with linear probing, which
- * doubles when three quarters full. Two names sharing their first 8 bytes
- * only makes the listing miss an object without a row, or report a missing
- * object as found, for one of them.
+ * the size of each one's object and the first 4 bytes of its chunk's
+ * SHA-256, which lead back to the chunk's row: a hash table with linear
+ * probing, which doubles when three quarters full. Two names sharing their
+ * first 8 bytes only makes the listing miss an object without a row, or
+ * report a missing object as found, for one of them.
  */
 class Names {
   private highs = new Uint32Array(1024);
   private lows = new Uint32Array(1024);
   private sizes = new Uint32Array(1024);
+  private hashes = new Uint32Array(1024);
   private flags = new Uint8Array(1024);
   private size = 0;
 
@@ -543,9 +559,11 @@ class Names {
 
   /**
    * Adds `name` if it's in the slice. `bytes` is its object's size, or
-   * `null` if it isn't known. A name already held keeps what it has.
+   * `null` if it isn't known, and `hash` the first 4 bytes of its chunk's
+   * SHA-256, for a name that's `required`. A name already held keeps what
+   * it has.
    */
-  add(name: string, bytes: number | null, required: boolean): void {
+  add(name: string, bytes: number | null, required: boolean, hash = 0): void {
     const high = Number.parseInt(name.slice(0, 8), 16);
     if (high < this.start || high >= this.end || this.find(name) >= 0) {
       return;
@@ -562,6 +580,7 @@ class Names {
     this.highs[i] = high;
     this.lows[i] = low;
     this.sizes[i] = bytes ?? 0;
+    this.hashes[i] = hash;
     this.flags[i] = USED | (required ? REQUIRED : 0) | (bytes === null ? 0 : SIZED);
     this.size++;
   }
@@ -576,8 +595,42 @@ class Names {
       return null;
     }
     const flags = this.flags[i] ?? 0;
-    this.flags[i] = flags | SEEN;
-    return (flags & SIZED) === 0 || this.sizes[i] === bytes;
+    const sized = (flags & SIZED) === 0 || this.sizes[i] === bytes;
+    this.flags[i] = flags | SEEN | (!sized && (flags & REQUIRED) !== 0 ? DAMAGED : 0);
+    return sized;
+  }
+
+  /**
+   * Notes that an upload has just recorded the chunk named `name`, whose
+   * object R2 now holds whole: a name already held is marked found, and
+   * not damaged, as the upload may have stored it afresh (ADR 0030).
+   */
+  recorded(name: string): void {
+    const i = this.find(name);
+    if (i < 0) {
+      this.add(name, null, false);
+      return;
+    }
+    this.flags[i] = ((this.flags[i] ?? 0) | SEEN) & ~DAMAGED;
+  }
+
+  /**
+   * The required names from slot `from` on whose object the listing didn't
+   * find, or found damaged, up to `limit` of them, with the slot to go on
+   * from, or `null` past the last.
+   */
+  lost(from: number, limit: number): { names: LostName[]; next: number | null } {
+    const names: LostName[] = [];
+    for (let i = from; i < this.flags.length; i++) {
+      if (names.length === limit) {
+        return { names, next: i };
+      }
+      const flags = this.flags[i] ?? 0;
+      if ((flags & (USED | REQUIRED)) === (USED | REQUIRED) && ((flags & SEEN) === 0 || (flags & DAMAGED) !== 0)) {
+        names.push({ high: this.highs[i] ?? 0, low: this.lows[i] ?? 0, hash: this.hashes[i] ?? 0 });
+      }
+    }
+    return { names, next: null };
   }
 
   /** Reports whether a row expects an object named `name`. */
@@ -609,11 +662,12 @@ class Names {
   }
 
   private grow(): void {
-    const { highs, lows, sizes, flags } = this;
+    const { highs, lows, sizes, hashes, flags } = this;
     const slots = flags.length * 2;
     this.highs = new Uint32Array(slots);
     this.lows = new Uint32Array(slots);
     this.sizes = new Uint32Array(slots);
+    this.hashes = new Uint32Array(slots);
     this.flags = new Uint8Array(slots);
     const mask = slots - 1;
     for (let j = 0; j < flags.length; j++) {
@@ -630,6 +684,7 @@ class Names {
       this.highs[i] = high;
       this.lows[i] = low;
       this.sizes[i] = sizes[j] ?? 0;
+      this.hashes[i] = hashes[j] ?? 0;
       this.flags[i] = f;
     }
   }
@@ -640,12 +695,20 @@ function slotOf(high: number, low: number, mask: number): number {
   return Math.imul(high ^ Math.imul(low, 0x85ebca6b), 0x9e3779b1) & mask;
 }
 
+/** A name whose object a listing didn't find, or found damaged: its first 8 bytes, and its chunk's first 4. */
+interface LostName {
+  readonly high: number;
+  readonly low: number;
+  readonly hash: number;
+}
+
 /**
  * The part of a listing that lives in the object's memory: the names one
  * slice expects in R2, and how far the slice has got: naming the chunk rows,
- * then listing R2. The object keeps it between batches, and an upload tells
- * it of each name it records. When the object restarts it's lost, and the
- * slice starts again.
+ * listing R2, then marking lost the chunks whose object it didn't find, or
+ * found damaged (ADR 0030). The object keeps it between batches, and an
+ * upload tells it of each name it records. When the object restarts it's
+ * lost, and the slice starts again.
  */
 export class Listing {
   private readonly names: Names;
@@ -655,6 +718,9 @@ export class Listing {
 
   /** R2's cursor for the next page, or `undefined` before the first. */
   private cursor: string | undefined;
+
+  /** The slot of the names to look for lost chunks from, or `null` while R2 is still being listed. */
+  private marking: number | null = null;
 
   private listed = 0;
   private orphansDeleted = 0;
@@ -678,7 +744,7 @@ export class Listing {
    * in R2, so the listing doesn't take it for an object without a row.
    */
   note(name: string): void {
-    this.names.add(name, null, false);
+    this.names.recorded(name);
   }
 
   /** Names a batch of the chunk rows after the last named. */
@@ -698,14 +764,15 @@ export class Listing {
     );
     for (const [i, row] of rows.entries()) {
       const present = row.state !== ChunkState.DELETING;
+      const hash = new DataView(row.hash).getUint32(0);
       const sealed = sealedNames[i];
       if (sealed != null) {
-        this.names.add(sealed, row.len + SEAL_OVERHEAD, present);
+        this.names.add(sealed, row.len + SEAL_OVERHEAD, present, hash);
       }
       if (row.encrypted === 0 || row.migrated === 1) {
         // A plaintext object: the chunk's, or one kept after migration
         // sealed it, which isn't needed.
-        this.names.add(toHex(row.hash), row.len, present && row.encrypted === 0);
+        this.names.add(toHex(row.hash), row.len, present && row.encrypted === 0, hash);
       }
     }
     this.row = rows.length < limits.listRows ? null : (rows.at(-1)?.hash ?? null);
@@ -714,6 +781,57 @@ export class Listing {
   /** Whether every chunk row has been named, so R2 is being listed. */
   get named(): boolean {
     return this.row === null;
+  }
+
+  /** Whether R2 has been listed to the end of the slice, so lost chunks are being marked. */
+  get markingLost(): boolean {
+    return this.marking !== null;
+  }
+
+  /**
+   * Marks lost up to `limits.listRows` of the live chunks whose required
+   * object the listing didn't find, or found at the wrong size, at `now`,
+   * each looked up by the first 4 bytes of its SHA-256 and matched by its
+   * name. A chunk lost already, or no longer live, is left as it is. Returns
+   * whether it reached the last of them.
+   */
+  async markLost(store: SweepStore, storage: DurableObjectStorage, now: () => bigint, limits: SweepLimits): Promise<boolean> {
+    const { sql } = storage;
+    const { names, next } = this.names.lost(this.marking ?? 0, limits.listRows);
+    const rows: { hash: ArrayBuffer; encrypted: number; high: number; low: number }[] = [];
+    for (const { high, low, hash } of names) {
+      const bounds = hash < TOP - 1 ? "hash >= ? AND hash < ?" : "hash >= ?";
+      const params = hash < TOP - 1 ? [prefixKey(hash), prefixKey(hash + 1)] : [prefixKey(hash)];
+      for (const row of sql
+        .exec<{ hash: ArrayBuffer; encrypted: number }>(
+          `SELECT hash, encrypted FROM chunks WHERE ${bounds} AND state = ? AND lost_ns IS NULL`,
+          ...params,
+          ChunkState.LIVE,
+        )
+        .toArray()) {
+        rows.push({ ...row, high, low });
+      }
+    }
+    const cipher = rows.some((row) => row.encrypted === 1) ? await store.cipher() : null;
+    const objectNames = await Promise.all(
+      rows.map((row) =>
+        row.encrypted === 1 && cipher !== null ? cipher.name(toHex(row.hash)) : Promise.resolve(toHex(row.hash)),
+      ),
+    );
+    const lost = rows.filter((row, i) => {
+      const name = objectNames[i] ?? "";
+      return Number.parseInt(name.slice(0, 8), 16) === row.high && Number.parseInt(name.slice(8, 16), 16) === row.low;
+    });
+    if (lost.length > 0) {
+      const at = now();
+      storage.transactionSync(() => {
+        for (const { hash } of lost) {
+          markLost(sql, hash, at);
+        }
+      });
+    }
+    this.marking = next;
+    return next === null;
   }
 
   /**
@@ -777,6 +895,9 @@ export class Listing {
         finished = true;
       }
     }
+    if (finished) {
+      this.marking = 0;
+    }
 
     if (fenced.length > 0) {
       const outcomes = await deleteOrphans(store, fenced, limits);
@@ -827,7 +948,18 @@ async function listBatch(
     });
     return listing;
   }
-  const finished = await listing.list(store, storage, now, limits);
+  if (!listing.markingLost) {
+    const listed = await listing.list(store, storage, now, limits);
+    if (!listed) {
+      storage.transactionSync(() => {
+        sql.exec("UPDATE gc SET batches = batches + 1");
+      });
+      return listing;
+    }
+    // The same batch starts marking lost chunks, which a Volume without
+    // many finishes at once, saving an alarm.
+  }
+  const finished = await listing.markLost(store, storage, now, limits);
   storage.transactionSync(() => {
     sql.exec("UPDATE gc SET batches = batches + 1");
     if (finished) {
@@ -908,16 +1040,21 @@ function finishRun(sql: SqlStorage, now: bigint): RunReport {
       mismatched: number;
       trimmed: number;
       generations_expired: number;
+      healed: number;
     }>(
       `SELECT run, CAST(started_ns AS TEXT) AS started, batches, slices, referenced, referenced_bytes,
          unreferenced, unreferenced_bytes, expired, expired_bytes, written, condemned, revived, deleted,
          deleted_bytes, failed, list_slices, listed, orphans_deleted, orphans_kept, missing, mismatched, trimmed,
-         generations_expired
+         generations_expired, healed
        FROM gc`,
     )
     .one();
+  // Through the partial index, which holds only lost chunks.
+  const { lost } = sql
+    .exec<{ lost: number }>("SELECT COUNT(*) AS lost FROM chunks WHERE lost_ns IS NOT NULL AND state = ?", ChunkState.LIVE)
+    .one();
   sql.exec(
-    "UPDATE gc SET finished_ns = CAST(? AS INTEGER), started_ns = NULL, phase = ?, revived = 0",
+    "UPDATE gc SET finished_ns = CAST(? AS INTEGER), started_ns = NULL, phase = ?, revived = 0, healed = 0",
     now.toString(),
     Phase.MARK,
   );
@@ -946,5 +1083,30 @@ function finishRun(sql: SqlStorage, now: bigint): RunReport {
     mismatched: row.mismatched,
     trimmed: row.trimmed,
     generationsExpired: row.generations_expired,
+    lost,
+    healed: row.healed,
   };
+}
+
+/**
+ * The most lost chunks a run's push lists (ADR 0030). Past it, healing
+ * from clients is no longer the way back, and the object logs that the
+ * Volume needs a restore from a Backup instead.
+ */
+export const MAX_LOST_PUSHED = 1000;
+
+/**
+ * The live chunks that are lost, as their SHA-256, if there are any and at
+ * most {@link MAX_LOST_PUSHED}; `null` if there are more. Read through the
+ * partial index, which holds only lost chunks.
+ */
+export function lostChunks(sql: SqlStorage): Uint8Array[] | null {
+  const rows = sql
+    .exec<{ hash: ArrayBuffer }>(
+      "SELECT hash FROM chunks WHERE lost_ns IS NOT NULL AND state = ? LIMIT ?",
+      ChunkState.LIVE,
+      MAX_LOST_PUSHED + 1,
+    )
+    .toArray();
+  return rows.length > MAX_LOST_PUSHED ? null : rows.map((row) => new Uint8Array(row.hash));
 }

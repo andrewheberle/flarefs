@@ -130,6 +130,11 @@ type Config struct {
 	// OnChanges receives each push of changes made by other Sessions, in
 	// order, on one goroutine. It must not block for long or make calls.
 	OnChanges func(changes []*flarefsv1.Change)
+	// OnLostChunks receives each list of the chunks the Volume has lost, as
+	// their SHA-256, which the server pushes after a garbage collection run
+	// (ADR 0030), on the same goroutine as OnChanges. It must not block for
+	// long or make calls.
+	OnLostChunks func(hashes [][]byte)
 	// OnReconnect is called after the Session has connected again, before
 	// any call is sent on the new connection. Everything cached from the
 	// old connection may be stale.
@@ -447,7 +452,7 @@ func (s *Session) connect(ctx context.Context) (*connection, Info, error) {
 	if err != nil {
 		return nil, Info{}, fmt.Errorf("connecting: %w", err)
 	}
-	conn := newConnection(t, s.cfg.OnChanges, s.markDown, s.cfg.ReplyTimeout, s.cfg.SlowReply, s.log)
+	conn := newConnection(t, pushes{changes: s.cfg.OnChanges, lost: s.cfg.OnLostChunks}, s.markDown, s.cfg.ReplyTimeout, s.cfg.SlowReply, s.log)
 	hello := &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Hello{Hello: &flarefsv1.Hello{
 		ProtocolVersion: ProtocolVersion,
 		Machine:         s.cfg.Machine,

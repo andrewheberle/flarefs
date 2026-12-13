@@ -182,6 +182,9 @@ export class WebSocketSession implements VolumeSession {
           listener(message.kind.value.changes);
         }
         break;
+      case "lostChunks":
+        // The browser keeps no chunk cache to heal them from (ADR 0030).
+        break;
       case undefined:
         break;
       default: {

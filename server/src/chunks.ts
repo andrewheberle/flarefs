@@ -15,6 +15,11 @@ export interface ChunkStore {
    * (ADR 0020). Resolves to what it did.
    */
   readonly store: (hash: string, body: ArrayBuffer) => Promise<Stored>;
+  /**
+   * Tells the Volume's object that a download found the chunk's object
+   * missing or damaged, so it marks the chunk lost (ADR 0030).
+   */
+  readonly lost: (hash: string) => Promise<void>;
   /** Keeps the Worker running until `promise` settles, after the response. */
   readonly waitUntil: (promise: Promise<unknown>) => void;
 }
@@ -155,6 +160,7 @@ async function download(
     if (err instanceof CorruptChunkError) {
       // The chunk's hash stays out of the log, as it would confirm a known file.
       console.error({ message: "a chunk failed its integrity check", volume, key: err.keyId });
+      store.waitUntil(reportLost(store.lost, volume, hash));
       return new Response("The chunk failed its integrity check", {
         status: 500,
         headers: { [CHUNK_STATUS_HEADER]: "corrupt" },
@@ -164,6 +170,8 @@ async function download(
     return text(503, "Couldn't read the chunk; try again");
   }
   if (read === null) {
+    // A chunk the Volume has no row for is left as it is.
+    store.waitUntil(reportLost(store.lost, volume, hash));
     return text(404, "No such chunk");
   }
   return new Response(read.bytes, {
@@ -174,6 +182,20 @@ async function download(
       [CACHE_STATUS_HEADER]: read.from,
     },
   });
+}
+
+/**
+ * Tells the Volume's object, through `lost`, that the chunk `hash` of
+ * `volume` is missing or damaged (ADR 0030), after the response, logging
+ * rather than throwing if it can't: the next download or listing reports it
+ * again.
+ */
+export async function reportLost(lost: (hash: string) => Promise<void>, volume: string, hash: string): Promise<void> {
+  try {
+    await lost(hash);
+  } catch (err) {
+    console.error({ message: "reporting a lost chunk", volume, error: err instanceof Error ? err.message : String(err) });
+  }
 }
 
 /** Where {@link readChunk} reads chunks. */
