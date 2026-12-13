@@ -11,7 +11,7 @@ import { send } from "./web";
 const ORIGIN = "https://flarefs.test";
 
 // KV outlives each test, so each issues accounts of its own, which these Volumes name.
-const ACCOUNTS = ["revoking", "unlisted", "revoking-reissued", "ci", "client-one", "device", "expiring", "revoke-one", "revoke-all", "renewed", "mcp-only", "backup-only", "ci-cache"];
+const ACCOUNTS = ["revoking", "unlisted", "revoking-reissued", "unseen", "replaced", "ci", "client-one", "device", "expiring", "revoke-one", "revoke-all", "renewed", "mcp-only", "backup-only", "ci-cache"];
 
 /**
  * The tests' Volumes: one that names the accounts, one for everyone who
@@ -313,6 +313,64 @@ describe("revoking an account while it changes", () => {
     expect((await openSession(missed.key.key)).status).toBe(401);
     vi.setSystemTime(Date.now() + 61_000);
     expect((await chunk(missed.key.key)).status).toBe(401);
+  });
+
+  it("refuses to go ahead while KV doesn't show the account, so the operator tries again", async () => {
+    const first = await issue("unseen");
+    const missed = await (await admin("/unseen/keys", "POST")).json<Issued>();
+    const ws = await mount(missed);
+    const closed = closeCode(ws);
+    // KV may answer that the account record doesn't exist, as it cached that
+    // before the account was issued elsewhere, and the listing may miss a key.
+    const get = env.OAUTH_KV.get.bind(env.OAUTH_KV);
+    const listKeys = env.OAUTH_KV.list.bind(env.OAUTH_KV);
+    const reads = vi.spyOn(env.OAUTH_KV, "get").mockImplementation(((key: string, type: "json") =>
+      key === "flarefs:sa:account:unseen" ? Promise.resolve(null) : get(key, type)) as typeof env.OAUTH_KV.get);
+    vi.spyOn(env.OAUTH_KV, "list").mockImplementation(async (options?: KVNamespaceListOptions) => {
+      const page = await listKeys(options);
+      return { ...page, keys: page.keys.filter((k) => !k.name.endsWith(missed.key.id)) };
+    });
+
+    expect((await admin("/unseen", "DELETE")).status).toBe(404);
+    expect((await list()).find((a) => a.name === "unseen")).toBeUndefined();
+
+    // Once KV shows it, the revocation goes ahead and stops the missed key too.
+    reads.mockRestore();
+    const report = await (await admin("/unseen", "DELETE")).json<KeyRevocationReport>();
+    expect(report).toEqual({ account: "unseen", keys: [first.key.id], sessionsClosed: 1 });
+    expect(await closed).toBe(1008);
+    expect((await openSession(missed.key.key)).status).toBe(401);
+  });
+
+  it("closes the Sessions of an account that one issued under its name at the same time replaced", async () => {
+    const earlier = await issue("replaced");
+    const missed = await (await admin("/replaced/keys", "POST")).json<Issued>();
+    const ws = await mount(missed);
+    const closed = closeCode(ws);
+    // Issued elsewhere while KV there didn't show the account yet, so it
+    // replaced the record, and KV now shows only the later account.
+    const get = env.OAUTH_KV.get.bind(env.OAUTH_KV);
+    let hidden = false;
+    const reads = vi.spyOn(env.OAUTH_KV, "get").mockImplementation(((key: string, type: "json") => {
+      if (key === "flarefs:sa:account:replaced" && !hidden) {
+        hidden = true;
+        return Promise.resolve(null);
+      }
+      return get(key, type);
+    }) as typeof env.OAUTH_KV.get);
+    const later = await issue("replaced");
+    reads.mockRestore();
+    expect(later.account.device).not.toBe(earlier.account.device);
+    // The listing finds the earlier account's first key, but misses its second.
+    const listKeys = env.OAUTH_KV.list.bind(env.OAUTH_KV);
+    vi.spyOn(env.OAUTH_KV, "list").mockImplementation(async (options?: KVNamespaceListOptions) => {
+      const page = await listKeys(options);
+      return { ...page, keys: page.keys.filter((k) => !k.name.endsWith(missed.key.id)) };
+    });
+
+    const report = await (await admin("/replaced", "DELETE")).json<KeyRevocationReport>();
+    expect([...report.keys].sort()).toEqual([earlier.key.id, later.key.id].sort());
+    expect(await closed).toBe(1008);
   });
 
   it("doesn't refuse a new account of the same name", async () => {

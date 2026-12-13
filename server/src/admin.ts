@@ -242,7 +242,8 @@ function refused(why: Refused, name: string): Response {
     case "exists":
       return new Response(`the service account ${name} already exists: issue it another key, or revoke it first`, { status: 409 });
     case "missing":
-      return new Response("Not found", { status: 404 });
+      // KV may not show an account, or a key, issued moments ago elsewhere yet.
+      return new Response("Not found: if it was issued moments ago, try again shortly", { status: 404 });
     case "conflict":
       return new Response(`the service account ${name} changed at the same time: try again`, { status: 409 });
     case "too-many-keys":

@@ -56,6 +56,12 @@ interface StoredKey {
   /** Milliseconds since the epoch. */
   readonly created: number;
   readonly expires: number;
+  /**
+   * The Device of the account the key was issued on, so revoking an account
+   * closes the Sessions of every account under its name that a listing
+   * finds a key of, even when KV shows a different account record.
+   */
+  readonly device: string;
 }
 
 /** An account's record in KV. */
@@ -185,8 +191,10 @@ export function parseScopes(value: unknown): readonly Scope[] | string {
 /** The {@link ServiceAccountStore} in `kv`. */
 export function serviceAccounts(kv: KVNamespace): ServiceAccountStore {
   const read = async (name: string): Promise<StoredAccount | null> => readAccount(await kv.get(accountKey(name), "json"));
-  // An account's live keys, from their records, oldest first.
-  const keysOf = async (name: string, now: number): Promise<StoredKey[]> => {
+  // The live keys recorded under an account's name, from their records,
+  // oldest first: with `device`, only those of the account with that Device,
+  // as keys of an earlier account under the name no longer work.
+  const keysOf = async (name: string, now: number, device: string | null = null): Promise<StoredKey[]> => {
     const prefix = accountKeysPrefix(name);
     const keys: StoredKey[] = [];
     let cursor: string | undefined;
@@ -194,7 +202,7 @@ export function serviceAccounts(kv: KVNamespace): ServiceAccountStore {
       const page = await kv.list(cursor === undefined ? { prefix } : { prefix, cursor });
       for (const k of page.keys) {
         const stored = readKey(k.metadata);
-        if (stored !== null && stored.expires > now) {
+        if (stored !== null && stored.expires > now && (device === null || stored.device === device)) {
           keys.push(stored);
         }
       }
@@ -211,7 +219,7 @@ export function serviceAccounts(kv: KVNamespace): ServiceAccountStore {
   // both expire with the key.
   const addKey = async (account: StoredAccount, days: number, now: number): Promise<{ stored: StoredKey; key: string }> => {
     const key = `${KEY_PREFIX}${base64url(crypto.getRandomValues(new Uint8Array(32)))}`;
-    const stored: StoredKey = { id: hex(crypto.getRandomValues(new Uint8Array(8))), hash: await sha256Hex(key), created: now, expires: now + days * DAY_MS };
+    const stored: StoredKey = { id: hex(crypto.getRandomValues(new Uint8Array(8))), hash: await sha256Hex(key), created: now, expires: now + days * DAY_MS, device: account.device };
     const entry: KeyEntry = { account: account.name, id: stored.id, scopes: account.scopes, device: account.device, expires: stored.expires };
     const expiration = Math.ceil(stored.expires / 1000);
     await kv.put(keyEntryKey(stored.hash), JSON.stringify(entry), { expiration });
@@ -227,7 +235,7 @@ export function serviceAccounts(kv: KVNamespace): ServiceAccountStore {
     issued: { stored: StoredKey; key: string },
   ): Promise<{ account: AccountView; key: IssuedKey } | Refused> => {
     const now = Date.now();
-    const [current, live] = await Promise.all([read(account.name), keysOf(account.name, now)]);
+    const [current, live] = await Promise.all([read(account.name), keysOf(account.name, now, account.device)]);
     const keys = live.some((k) => k.id === issued.stored.id) ? live : [...live, issued.stored].sort(byAge);
     const kept = keys.slice(0, MAX_LIVE_KEYS).some((k) => k.id === issued.stored.id);
     if (current?.device !== account.device || !kept) {
@@ -248,8 +256,8 @@ export function serviceAccounts(kv: KVNamespace): ServiceAccountStore {
       const now = Date.now();
       const accounts = await Promise.all(
         names.map(async (name) => {
-          const [account, keys] = await Promise.all([read(name), keysOf(name, now)]);
-          return account === null ? null : view(account, keys);
+          const account = await read(name);
+          return account === null ? null : view(account, await keysOf(name, now, account.device));
         }),
       );
       return accounts.filter((a): a is AccountView => a !== null);
@@ -265,11 +273,11 @@ export function serviceAccounts(kv: KVNamespace): ServiceAccountStore {
     },
     renew: async (name, days) => {
       const now = Date.now();
-      const [account, live] = await Promise.all([read(name), keysOf(name, now)]);
+      const account = await read(name);
       if (account === null) {
         return { kind: "missing" };
       }
-      if (live.length >= MAX_LIVE_KEYS) {
+      if ((await keysOf(name, now, account.device)).length >= MAX_LIVE_KEYS) {
         return { kind: "too-many-keys" };
       }
       return settle(account, await addKey(account, days, now));
@@ -278,24 +286,27 @@ export function serviceAccounts(kv: KVNamespace): ServiceAccountStore {
       // Revoking the account doesn't rely on finding its keys: a listing can
       // miss one issued at the same time, or not yet shown. Its Sessions are
       // closed by the account's Session key, and its checks need the account
-      // record, which goes. The keys a listing finds go too, as do any left
-      // from an account record that has already gone.
+      // record, which goes. So revoking an account needs its record: when KV
+      // doesn't show one, which it may for a moment after the account is
+      // issued elsewhere, the revocation is refused, to be tried again,
+      // rather than go ahead without the account's Session key. The Devices
+      // of the keys a listing finds are revoked too, in case KV shows an
+      // account record other than the one they were issued on.
       const [account, keys] = await Promise.all([read(name), keysOf(name, 0)]);
       const chosen = keys.filter((k) => keyId === null || k.id === keyId);
-      if (keyId === null ? account === null && chosen.length === 0 : chosen.length === 0) {
+      if (keyId === null ? account === null : chosen.length === 0) {
         return { kind: "missing" };
       }
+      const devices = keyId === null ? new Set([account?.device ?? "", ...chosen.map((k) => k.device)]) : new Set<string>();
+      devices.delete("");
       return {
         account: name,
         keys: chosen.map((k) => k.id),
-        sessionKeys: [
-          ...(keyId === null && account !== null ? [accountSessionKeyOf(account.device)] : []),
-          ...chosen.map((k) => sessionKeyOf(k.id)),
-        ],
+        sessionKeys: [...[...devices].map(accountSessionKeyOf), ...chosen.map((k) => sessionKeyOf(k.id))],
         commit: async () => {
           // The account goes first, which stops every key it holds; a
-          // failure after that leaves keys that no longer work, which
-          // revoking the account again removes.
+          // failure after that leaves key records that no longer work, which
+          // expire with their keys.
           if (keyId === null) {
             await kv.delete(accountKey(name));
           }
@@ -405,10 +416,11 @@ function readKey(value: unknown): StoredKey | null {
   const hash: unknown = Reflect.get(value, "hash");
   const created: unknown = Reflect.get(value, "created");
   const expires: unknown = Reflect.get(value, "expires");
-  if (typeof id !== "string" || typeof hash !== "string" || typeof created !== "number" || typeof expires !== "number") {
+  const device: unknown = Reflect.get(value, "device");
+  if (typeof id !== "string" || typeof hash !== "string" || typeof created !== "number" || typeof expires !== "number" || typeof device !== "string") {
     return null;
   }
-  return { id, hash, created, expires };
+  return { id, hash, created, expires, device };
 }
 
 /** Validates a key's entry, as it comes back from KV. */
