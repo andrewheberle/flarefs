@@ -64,6 +64,11 @@ export interface Provider {
   disable(email: string): void;
   /** Makes the token endpoint answer 503, or work again. */
   setDown(down: boolean): void;
+  /**
+   * Holds the next refresh token request until `release` is called, as a
+   * slow provider would; `reached` resolves once the request arrives.
+   */
+  holdNextRefresh(): { readonly reached: Promise<unknown>; readonly release: () => void };
 }
 
 /**
@@ -83,6 +88,7 @@ export async function standInForProvider(): Promise<Provider> {
   let tokenRequests = 0;
   let refreshRequests = 0;
   let down = false;
+  let hold: { readonly arrived: () => void; readonly released: Promise<unknown> } | null = null;
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const request = new Request(input, init);
     switch (request.url) {
@@ -105,6 +111,12 @@ export async function standInForProvider(): Promise<Provider> {
         const basic = `Basic ${btoa(`${encodeURIComponent(IDP_CLIENT_ID)}:${encodeURIComponent(IDP_CLIENT_SECRET)}`)}`;
         if (form.get("grant_type") === "refresh_token") {
           refreshRequests++;
+          if (hold !== null) {
+            const held = hold;
+            hold = null;
+            held.arrived();
+            await held.released;
+          }
           const old = form.get("refresh_token") ?? "";
           const email = refreshTokens.get(old);
           refreshTokens.delete(old);
@@ -170,6 +182,22 @@ export async function standInForProvider(): Promise<Provider> {
     disable: (email) => disabled.add(email),
     setDown: (value) => {
       down = value;
+    },
+    holdNextRefresh: () => {
+      const reached = Promise.withResolvers<undefined>();
+      const released = Promise.withResolvers<undefined>();
+      hold = {
+        arrived: () => {
+          reached.resolve(undefined);
+        },
+        released: released.promise,
+      };
+      return {
+        reached: reached.promise,
+        release: () => {
+          released.resolve(undefined);
+        },
+      };
     },
   };
 }

@@ -659,3 +659,104 @@ describe("asking the identity provider again at each refresh", () => {
     expect(upstream.searchParams.get("scope")).toBe("openid email offline_access");
   });
 });
+
+describe("revoking a Grant while it's being refreshed", () => {
+  // KV outlives each test, so each signs in someone of its own.
+  const DEVICE_F = "f".repeat(32);
+
+  /** Revokes `token` at the token endpoint (RFC 7009), as `flarefs logout` does. */
+  function revokeToken(clientId: string, token: string, hint = "refresh_token"): Promise<Response> {
+    return send(
+      new Request(`${ORIGIN}/oauth/token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ token, token_type_hint: hint, client_id: clientId }),
+      }),
+      oauthEnv(),
+    );
+  }
+
+  /** The user and Grant IDs a token names. */
+  function idsOf(token: string): { readonly userId: string; readonly grantId: string } {
+    const [userId = "", grantId = ""] = token.split(":");
+    return { userId, grantId };
+  }
+
+  /** Whether the Grant `token` names is marked revoked. */
+  async function marked(token: string): Promise<boolean> {
+    const { userId, grantId } = idsOf(token);
+    return (await oauthEnv().OAUTH_KV.get(`flarefs:revoked:${userId}:${grantId}`)) !== null;
+  }
+
+  /** How many Grants `email` has. */
+  async function grantsOf(email: string): Promise<number> {
+    return (await (await admin(`grants?principal=${email}`)).json<{ grants: unknown[] }>()).grants.length;
+  }
+
+  it.each([
+    { name: "the command line's logout", email: "olivia.inflight@example.com" },
+    { name: "an operator", email: "pablo.inflight@example.com" },
+  ])("doesn't let a refresh in flight bring back a Grant $name revoked", async ({ name, email }) => {
+    const tokens = await signInCli(provider, DEVICE_F, { email });
+    const { clientId } = await cliClient();
+    const held = provider.holdNextRefresh();
+    const inFlight = refresh(clientId, tokens.refresh_token);
+    await held.reached;
+    if (name === "an operator") {
+      expect(await (await admin(`grants?principal=${email}`, "DELETE")).json()).toMatchObject({ revoked: 1 });
+    } else {
+      expect((await revokeToken(clientId, tokens.refresh_token)).status).toBe(200);
+    }
+    held.release();
+    const answer = await inFlight;
+    expect(answer.status).toBe(400);
+    expect(await answer.json()).toMatchObject({ error: "invalid_grant" });
+    expect(await grantsOf(email)).toBe(0);
+  });
+
+  it("refuses a refresh of a Grant marked revoked, and revokes the Grant again", async () => {
+    // As a Grant a refresh brought back after the marker was checked.
+    const tokens = await signInCli(provider, DEVICE_F, { email: "rosa.inflight@example.com" });
+    const { clientId } = await cliClient();
+    const { userId, grantId } = idsOf(tokens.refresh_token);
+    await oauthEnv().OAUTH_KV.put(`flarefs:revoked:${userId}:${grantId}`, "1");
+    const answer = await refresh(clientId, tokens.refresh_token);
+    expect(answer.status).toBe(400);
+    expect(await answer.json()).toMatchObject({ error: "invalid_grant" });
+    expect(await grantsOf("rosa.inflight@example.com")).toBe(0);
+  });
+
+  it("marks a Grant the command line's logout revokes, with its rotated refresh token too", async () => {
+    const tokens = await signInCli(provider, DEVICE_F, { email: "sam.inflight@example.com" });
+    const { clientId } = await cliClient();
+    const rotated = (await (await refresh(clientId, tokens.refresh_token)).json<Tokens>()).refresh_token;
+    expect((await revokeToken(clientId, rotated)).status).toBe(200);
+    expect(await marked(rotated)).toBe(true);
+    expect(await grantsOf("sam.inflight@example.com")).toBe(0);
+  });
+
+  it("marks a Grant an operator revokes", async () => {
+    const tokens = await signInCli(provider, DEVICE_F, { email: "tara.inflight@example.com" });
+    await admin("grants?principal=tara.inflight@example.com", "DELETE");
+    expect(await marked(tokens.refresh_token)).toBe(true);
+  });
+
+  it("marks a Grant a later sign-in on the same Device replaces", async () => {
+    const first = await signInCli(provider, DEVICE_F, { email: "uma.inflight@example.com" });
+    await signInCli(provider, DEVICE_F, { email: "uma.inflight@example.com" });
+    expect(await marked(first.refresh_token)).toBe(true);
+    expect(await grantsOf("uma.inflight@example.com")).toBe(1);
+  });
+
+  it.each([
+    { name: "a token that only names the Grant", token: (t: Tokens) => `${idsOf(t.refresh_token).userId}:${idsOf(t.refresh_token).grantId}:not-its-token`, hint: "refresh_token" },
+    { name: "the Grant's access token", token: (t: Tokens) => t.access_token, hint: "access_token" },
+  ])("marks nothing, and keeps the Grant, for a revocation of $name", async ({ token, hint }) => {
+    const email = `victor.inflight-${hint}@example.com`;
+    const tokens = await signInCli(provider, DEVICE_F, { email });
+    const { clientId } = await cliClient();
+    expect((await revokeToken(clientId, token(tokens), hint)).status).toBe(200);
+    expect(await marked(tokens.refresh_token)).toBe(false);
+    expect((await refresh(clientId, tokens.refresh_token)).status).toBe(200);
+  });
+});

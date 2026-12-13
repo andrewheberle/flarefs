@@ -262,6 +262,13 @@ describe("signing out", () => {
     expect((await web(again, "/api/volumes")).status).toBe(401);
   });
 
+  it("marks the Grant revoked, so a refresh in flight can't bring it back", async () => {
+    const { browser } = await signInWeb(provider);
+    const [userId = "", grantId = ""] = (browser.cookie(REFRESH_COOKIE) ?? "").split(":");
+    await web(browser, "/logout", { method: "POST", headers: { Origin: WEB_ORIGIN } });
+    expect(await webEnv().OAUTH_KV.get(`flarefs:revoked:${userId}:${grantId}`)).not.toBeNull();
+  });
+
   it("closes the Sessions the Grant opened", async () => {
     const { browser } = await signInWeb(provider);
     const opened = await web(browser, "/v1/volumes/dev/session", { headers: UPGRADE });
