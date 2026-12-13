@@ -185,7 +185,7 @@ To watch the Worker's logs while you try things, run `npx wrangler tail --config
 
 A **Volume**'s Durable Object is created where its first request comes from, and stays there (ADR 0003). So make each new **Volume**'s first mount from near its users, or give it a `locationHint`, such as `"oc"`, in `FLAREFS_VOLUMES` before its first request.
 
-Install the client (the repo's [README.md](../README.md#installing)), then sign in and mount, as [client/README.md](../client/README.md) describes:
+Install the client (the repo's [README.md](../README.md#installing)), then sign in and mount, as [using.md](using.md) describes:
 
 ```sh
 flarefs login https://<API_HOST>

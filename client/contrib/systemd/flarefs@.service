@@ -2,7 +2,7 @@
 # one instance per Volume: flarefs@home.service mounts the Volume "home" on
 # ~/FlareFS/home. The server and sign-in come from "flarefs login", and other
 # flags from the Volume's section in ~/.config/flarefs/config.json, if it has
-# one (client/README.md, "Signing in and the config file").
+# one (docs/using.md, "Options and the config file").
 #
 # Install:
 #   flarefs login https://flarefs.example.com  # signs in in a browser
@@ -24,7 +24,7 @@
 
 [Unit]
 Description=FlareFS Volume %i
-Documentation=https://github.com/andrewheberle/flarefs/blob/main/client/README.md
+Documentation=https://github.com/andrewheberle/flarefs/blob/main/docs/using.md
 # A user manager has no network-online.target. The client waits for the
 # server for up to --reconnect-timeout when it starts, which covers a boot or
 # login before the network is up, then fails. Restart= below covers a network

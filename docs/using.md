@@ -1,0 +1,164 @@
+# Using FlareFS
+
+How to mount a **Volume** from a FlareFS server and work with its files, on Linux and Windows. Your operator runs the server, as [deploying.md](deploying.md) describes, and gives you its address and the **Volume** IDs you may use. Terms in bold are in the repo's [GLOSSARY.md](../GLOSSARY.md).
+
+FlareFS is an experimental prototype, released as 0.x pre-releases.
+
+## Installing
+
+Install the client from a release, as the repo's [README.md](../README.md#installing) describes:
+
+- **Linux:** the `.deb` or `.rpm`, which installs `/usr/bin/flarefs` and FUSE 3, or the `.tar.gz` with FUSE 3 installed yourself (`/dev/fuse` and `fusermount3`).
+- **Windows:** [WinFsp](https://winfsp.dev) first, then the `.msi`.
+
+`flarefs version` prints the version you have.
+
+## Signing in
+
+Sign in once on each machine:
+
+```sh
+flarefs login https://flarefs.example.com
+```
+
+Use the server's address, not the web app's hostname, which only browsers sign in on. `login` opens your browser at the server's sign-in, which goes on to your organisation's identity provider. When the page says the sign-in is done, `login` stores it and makes that server your default. With `--no-default`, it isn't made the default.
+
+- **No browser on this machine** (on Linux, no `DISPLAY` or `WAYLAND_DISPLAY`), or with `--no-browser`: `login` prints an address. Open it in a browser elsewhere, sign in, and paste back the address the browser ends on, even if that page says it can't connect. The same works if no browser appeared when one should have.
+- **Where it's kept:** in Windows Credential Manager, as `flarefs:<server-url>`. On Linux, it's in `credentials.json` in the config folder, readable only by you.
+- **It belongs to this machine:** a sign-in works only for mounts with the same `--cache-dir`. If your mounts set one, give `login` the same `--cache-dir`.
+
+Mounts renew the sign-in by themselves while you have access. If the server stops renewing it, because the operator revoked it or your account was disabled, the mount unmounts and exits with an error saying to run `flarefs login` again.
+
+`flarefs logout <server-url>` revokes the sign-in at the server and removes it. Mounts on this machine that use it stop within the hour. If the server can't be reached, the sign-in is still removed, with an error saying it wasn't revoked.
+
+## Mounting
+
+```sh
+flarefs mount <volume ID> <mountpoint>
+flarefs mount <server-url> <volume ID> <mountpoint>    # a server other than the default
+```
+
+On **Linux**, the mountpoint is a folder. The mount runs until Ctrl-C or `fusermount -u <mountpoint>`. Ctrl-C can't unmount while files on the **Volume** are in use.
+
+To keep a **Volume** mounted as a systemd user service, use the example unit in [client/contrib/systemd](../client/contrib/systemd/flarefs@.service). It runs one instance per **Volume**, mounted on `~/FlareFS/<volume ID>`, with the server and sign-in from `flarefs login` and other options from the config file.
+
+On **Windows**, the mountpoint is a free drive letter, such as `X:`. The **Volume** shows there and as `\\flarefs\<volume ID>`. The mount runs until Ctrl-C, which unmounts it even while files are open. Each process mounts one **Volume**, so run the client again for another.
+
+To map **Volumes** with "Map network drive" instead, and have them come back at each sign-in, see [client/contrib/windows](../client/contrib/windows/README.md). The MSI already registers the client for it. Such a mount logs to `logs\<volume ID>.log` under the cache folder. Each mount on a machine needs its own UNC name, so a second mount of the same **Volume** takes `--unc-name <name>` and shows as `\\flarefs\<name>`.
+
+Changes made on other machines show within about a second.
+
+## Options and the config file
+
+| Option | What it does |
+|---|---|
+| `--cache-dir` | Where the cache, **Working copies** and the machine's device ID live. The default is `flarefs` under your user cache folder. |
+| `--cache-size` | The most file content kept on disk for each **Volume**. The default is `10Gi`. The least recently read content goes first. |
+| `--log-level` | How much to log. |
+| `--log-file <path>` | Append the log to a file instead of standard error. At 10 MiB, the file moves to `<path>.1`, replacing any older one. |
+| `--reconnect-timeout` | How long to wait for the server after the connection drops, or when a mount starts. The default is 30 s. |
+| `--unc-name` | On Windows, the name the mount shows under `\\flarefs\`. |
+| `--trace`, `--trace-file`, `--metrics-addr` | Diagnostics: see "Diagnostics" below. |
+
+`flarefs mount --help` lists every option.
+
+The config file saves you from repeating them. It's `config.json` in the config folder: `%AppData%\flarefs` on Windows, and `~/.config/flarefs` on Linux (`$XDG_CONFIG_HOME/flarefs` if that's set). It holds the default server, and an optional section per **Volume** ID, with that **Volume**'s server and any of the options `cache-dir`, `cache-size`, `log-level`, `log-file`, `reconnect-timeout`, `unc-name`, `trace`, `trace-file`, `trace-names`, `trace-min-duration`, `metrics-addr`, `metrics-path` and `metrics-exemplar-label`. Each value is a string, or `true` or `false`:
+
+```json
+{
+  "server": "https://flarefs.example.com",
+  "volumes": {
+    "home": {"cache-size": "20Gi", "metrics-addr": "127.0.0.1:9464"},
+    "work": {"server": "https://flarefs.work.example.com", "trace": true}
+  }
+}
+```
+
+Options on the command line override the file. A key the client doesn't know, or a value it refuses, fails the mount, naming the file.
+
+## Saving, conflicts and recovered copies
+
+A file you write is kept on this machine, in a **Working copy**, until it's closed or flushed (`fsync`, or `FlushFileBuffers` on Windows). Each close or flush is a **Commit**, which uploads the changes and makes them the file's new version for everyone.
+
+- **Conflicted copy:** if another machine saved the file first, your changes go to `<name> (<host>'s conflicted copy <YYYY-MM-DD HHMMSS>).<ext>` in the same folder, and the log warns about it. Compare the two and keep what you need. The same happens if the connection dropped while you had the file open, and the file was renamed, deleted or opened on another machine before it came back.
+- **Recovered copy:** if the client stopped before saving your changes, as after a crash or `kill -9`, the next mount saves them beside the file as `<name> (<host>'s unsaved changes <YYYY-MM-DD HHMMSS>).<ext>`. The file itself keeps its last complete save (ADR 0014).
+
+On Windows, files are locked between machines as Office expects: a document open on one machine shows as locked for editing on another (**Share modes**).
+
+## History and restoring files
+
+The server keeps earlier versions of each file, its **Generations**:
+
+- every version for a day, then one an hour for 7 days, one a day for 30 days and one a week for 180 days;
+- always the 10 newest;
+- a deleted file's history for 30 days after the delete.
+
+Empty versions aren't kept.
+
+```sh
+flarefs history <server-url> <volume ID> <path>
+```
+
+lists the file's earlier versions, newest first, each with its size, when it was written and replaced, the machine that saved it, and an ID of the form `<id>:<generation>`. The path starts from the **Volume**'s root, with `/` or `\` between names. History follows the file's name: a file saved the way Office saves, by writing a new file and renaming it over the old one within 15 seconds, keeps its history.
+
+- `--restore <id>:<generation>` makes that version the file's newest. The content it replaces joins the history, so a restore can be undone. It's refused while someone else has the file open in a way that denies writing.
+- `--restore <id>:<generation> --beside` puts that version in a new file beside it instead, named `<name> (restored <id>-<generation>)<extension>`, and leaves the file as it is.
+
+To find and restore deleted files:
+
+```sh
+flarefs history <server-url> <volume ID> --deleted <folder>
+```
+
+lists the deleted files at or under that folder (`/` for the whole **Volume**) whose history is still kept, newest first. `--restore <id>` as well restores a file's newest kept version to the path it had, recreating any folders that have gone, and is refused if that name is taken. The file gets its history back. With `--beside` too, it goes into a new file beside that path instead.
+
+`history` signs in the same way `mount` does, and takes `--cache-dir` for the machine's sign-in.
+
+## Files FlareFS isn't suited for
+
+FlareFS is built for documents. Some large files that applications rewrite in place work correctly, but slowly. Each close or flush **Commits** the whole file, and until #89 the client reads and hashes all of it every time, even after a small change. Use them from one machine at a time (ADR 0009):
+
+- **Disk images** (VM disks and the like): here be dragons. Every flush re-reads the whole image, which can be tens of GiB. Keep them off a **Volume**.
+- **Databases used in place**, such as SQLite, Access, or MYOB and QuickBooks company files in single-user mode: they work from one machine, and a busy one commits often.
+- **Large PST files**: they work, but each change to the PST commits all of it. Outlook's OST cache belongs on the local disk, not on a **Volume**.
+
+**Volume** names follow Windows rules on every machine (ADR 0011). So on Linux, `chmod` only sets or clears the Windows read-only attribute, from the owner's write bit. `chown` to another user, links, device nodes, FIFOs and extended attributes are refused.
+
+## When the connection drops
+
+- **At start:** if the server can't be reached, the mount waits for it for up to `--reconnect-timeout`, as at a sign-in before the network is up. The **Volume** appears once it connects.
+- **While mounted:** a dropped connection is noticed within about 10 s, and the client reconnects. Meanwhile, what it has cached keeps answering, possibly a little out of date.
+- **If the server stays away past `--reconnect-timeout`:** changes fail, as EIO on Linux or `ERROR_UNEXP_NET_ERR` on Windows, but they stay in the **Working copy**, and the next save sends them.
+
+## Your machine's cache and device ID
+
+The client keeps file content it has read in `--cache-dir`, so it survives restarts, and **Working copies** of files being written. Both are encrypted with a key the server gives this machine for each **Volume** at each connection, so they can't be read without access to the **Volume** (ADR 0024).
+
+The machine's identity is `device-id` in `--cache-dir`. It isn't secret, but keep it. Deleting it gives the machine a new identity: what's cached can no longer be opened, and every sign-in on the machine has to be made again.
+
+## Diagnostics
+
+- **Logs:** standard error, or the file `--log-file` names. Each mount's `mounted` line names the client's version.
+- **Tracing:** `--trace` exports OpenTelemetry traces over OTLP/HTTP, configured by the standard `OTEL_EXPORTER_OTLP_*` variables. `--trace-file <path>` appends them to a file instead, one JSON span a line (`-` for standard output). Each file system call is a trace. Calls that finish within `--trace-min-duration` (default 5 ms) without touching the server are dropped.
+- **Metrics:** `--metrics-addr <host:port>` serves Prometheus metrics at `--metrics-path` (default `/metrics`), without authentication. Use `127.0.0.1:<port>` unless other machines should reach them. They cover how long calls and transfers take, the caches, the connection and the process. With tracing on as well, they carry trace IDs as exemplars, under the label `trace_id`, or the one `--metrics-exemplar-label` names (Grafana Cloud's data source looks for `traceID`).
+- **File names:** traces, logs and error text name a file only by its extension, as `*.docx`, unless `--trace-names` is given. Metrics never name files.
+
+## Troubleshooting
+
+| What you see | What it means |
+|---|---|
+| A mount or `history` says to run `flarefs login` | There's no sign-in for that server on this machine, or the server stopped renewing it. Run `flarefs login <server-url>`, with the mounts' `--cache-dir` if they set one. |
+| The mount fails saying access is refused (403) or the **Volume** isn't found (404) | Your email isn't on that **Volume**'s list, or the ID is wrong. Ask your operator. |
+| The mount fails saying the server needs upgrading | The server is older than the client. Ask your operator. |
+| A sign-in stopped working after `device-id` was deleted, or `--cache-dir` changed | Sign-ins belong to the machine's identity. Sign in again. |
+| The log warns that a **Working copy** was kept unread | It couldn't be opened, often because it was sealed with another machine identity's key. It's tried again at each mount. If its file was written meanwhile, it's set aside as `kept-<id>-<time>` and `kept-<id>-<time>.json` in `work/<volume ID>/` under `--cache-dir`. To try one again, stop the client and rename the pair back to `<id>` and `<id>.json`, if no files have those names. |
+| A **Recovered copy**'s log line says blocks were lost | A crash tore part of the **Working copy**. Those blocks are recovered as zeros, or the copy ends early if the last block was cut short. |
+
+## Until #338: the shared token
+
+Some servers still accept a shared token instead of a sign-in. Prefer `flarefs login`. If your operator gives you the token:
+
+- `flarefs login --token <server-url>` stores it, reading it from standard input or prompting for it without echo. It checks the token with one request first.
+- Or give it in the `FLAREFS_TOKEN` environment variable, or in a file with `--token-file`. Never give it as an option's value on the command line.
+
+A mount takes `--token-file` first, then `FLAREFS_TOKEN`, then what `login` stored. `logout` only removes a stored token, and mounts already running keep it.

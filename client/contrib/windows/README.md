@@ -16,7 +16,7 @@ The MSI from a release does steps 1 and 2: it installs `flarefs.exe` in `C:\Prog
    ```
 
    Without `-Executable`, it uses `flarefs.exe` beside the script, or else the one on `PATH`. Running it again replaces the registration. It writes `HKLM\SOFTWARE\WOW6432Node\WinFsp\Services\flarefs`, with the values ADR 0032 lists.
-3. As the user, not as an administrator, store the token for the server, which also makes it the default server (`../../README.md`, "Signing in and the config file"):
+3. As the user, not as an administrator, store the token for the server, which also makes it the default server (`docs/using.md` at the repo's root, "Signing in"):
 
    ```powershell
    & 'C:\Program Files\FlareFS\flarefs.exe' login https://flarefs.example.com
