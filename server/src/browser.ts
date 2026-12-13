@@ -21,8 +21,17 @@ export const WEB_LOGOUT_PATH = "/logout";
  */
 const ACCESS_COOKIE = "__Host-flarefs-access";
 const REFRESH_COOKIE = "__Host-flarefs-refresh";
-/** What the callback needs to finish a sign-in this browser started: its state, PKCE verifier and where to go next. */
+/** What the callback needs to finish a sign-in this browser started: its state, PKCE verifier, client and where to go next. */
 const SIGN_IN_COOKIE = "__Host-flarefs-signin";
+/**
+ * The web app's client ID the tokens were issued to, which renewing and
+ * revoking them must name. Two isolates making the client at once leave two
+ * IDs, and the one KV names may change, so a sign-in keeps its own.
+ */
+const CLIENT_COOKIE = "__Host-flarefs-client";
+
+/** How long a refresh's answer is shared with other requests that bring the same refresh token. */
+const SHARED_REFRESH_MS = 30_000;
 
 /** How long a sign-in may take at the provider before the callback refuses it. */
 const SIGN_IN_TTL_S = 10 * 60;
@@ -70,15 +79,22 @@ interface Pending {
   readonly state: string;
   readonly verifier: string;
   readonly next: string;
+  /** The client ID `/authorize` was given, which the exchange must name. */
+  readonly clientId: string;
 }
 
 /** Sends the browser to the OAuth server's `/authorize` as the web app's client, remembering the sign-in in a cookie. */
 async function startSignIn(request: Request, env: Env, config: OAuthConfig): Promise<Response> {
   const web = webOrigin(config);
-  const pending: Pending = { state: randomToken(), verifier: randomToken(), next: safeNext(new URL(request.url).searchParams.get("next")) };
+  const pending: Pending = {
+    state: randomToken(),
+    verifier: randomToken(),
+    next: safeNext(new URL(request.url).searchParams.get("next")),
+    clientId: await webClientId(env, config),
+  };
   const authorize = new URL(`${config.origin}/authorize`);
   authorize.searchParams.set("response_type", "code");
-  authorize.searchParams.set("client_id", await webClientId(env, config));
+  authorize.searchParams.set("client_id", pending.clientId);
   authorize.searchParams.set("redirect_uri", `${web}${WEB_CALLBACK_PATH}`);
   authorize.searchParams.set("state", pending.state);
   authorize.searchParams.set("code_challenge", await challenge(pending.verifier));
@@ -115,7 +131,7 @@ async function finishSignIn(request: Request, env: Env, ctx: ExecutionContext, c
       grant_type: "authorization_code",
       code,
       redirect_uri: `${web}${WEB_CALLBACK_PATH}`,
-      client_id: await webClientId(env, config),
+      client_id: pending.clientId,
       code_verifier: pending.verifier,
       resource: web,
     }),
@@ -128,7 +144,7 @@ async function finishSignIn(request: Request, env: Env, ctx: ExecutionContext, c
   const headers = new Headers(clear);
   headers.set("Location", pending.next);
   headers.set("Cache-Control", "no-store");
-  for (const c of tokenCookies(tokens)) {
+  for (const c of tokenCookies(tokens, pending.clientId)) {
     headers.append("Set-Cookie", c);
   }
   return new Response(null, { status: 302, headers });
@@ -150,7 +166,7 @@ async function signOutOf(request: Request, env: Env, ctx: ExecutionContext, conf
   // Revoking the refresh token revokes its Grant, and with it every token.
   const refresh = cookie(request, REFRESH_COOKIE);
   if (refresh !== null && refresh !== "") {
-    const form = new URLSearchParams({ token: refresh, token_type_hint: "refresh_token", client_id: await webClientId(env, config) });
+    const form = new URLSearchParams({ token: refresh, token_type_hint: "refresh_token", client_id: await clientIdOf(request, env, config) });
     const answer = await requestTokens(env, ctx, config, form);
     if (!answer.ok) {
       console.warn({ message: "revoking a web sign-in", status: answer.status });
@@ -195,24 +211,74 @@ export async function authenticateBrowser(
   if (!refresh || refreshToken === null || refreshToken === "") {
     return { kind: "signed-out", cookies: [] };
   }
-  const clientId = await webClientId(env, config);
-  const form = new URLSearchParams({ grant_type: "refresh_token", refresh_token: refreshToken, client_id: clientId });
-  let answer = await requestTokens(env, ctx, config, form);
-  // A refusal may come from two refreshes of the Grant racing at the
-  // provider, which a second try settles (ADR 0034).
-  if (!answer.ok && (await errorCode(answer)) === "access_denied") {
-    answer = await requestTokens(env, ctx, config, form);
+  const clientId = await clientIdOf(request, env, config);
+  return sharedRefresh(refreshToken, async () => {
+    const form = new URLSearchParams({ grant_type: "refresh_token", refresh_token: refreshToken, client_id: clientId });
+    let answer = await requestTokens(env, ctx, config, form);
+    // A refusal may come from two refreshes of the Grant racing at the
+    // provider, which a second try settles (ADR 0034).
+    if (!answer.ok && (await errorCode(answer)) === "access_denied") {
+      answer = await requestTokens(env, ctx, config, form);
+    }
+    // The provider couldn't be asked, or the token store is throttled: the
+    // refresh token is still good, so the cookies stay for the next try.
+    if (answer.status === 503 || answer.status === 429) {
+      return { kind: "unavailable" };
+    }
+    const tokens = answer.ok ? readTokens(await answer.json()) : null;
+    const principal = tokens === null ? null : await authenticateToken(tokens.access_token, env, config, true, web);
+    if (tokens === null || principal === null) {
+      console.log({ message: "a web sign-in wasn't renewed", status: answer.status });
+      return { kind: "signed-out", cookies: clearCookies() };
+    }
+    return { kind: "signed-in", principal, cookies: tokenCookies(tokens, clientId) };
+  });
+}
+
+/** Refreshes in this isolate, by their refresh token's hash, with when their answer stops being shared. */
+const refreshes = new Map<string, { readonly answer: Promise<BrowserAuth>; until: number }>();
+
+/**
+ * Runs `refresh` once for requests that bring the same refresh token, such
+ * as a page's requests, or two tabs', once its access token has gone, and
+ * gives each the same answer. Each refresh rotates the token, so separate
+ * refreshes would each set a different one, and the browser would keep
+ * whichever arrived last, which the Grant may no longer accept. Requests
+ * that reach other isolates still refresh separately.
+ */
+async function sharedRefresh(refreshToken: string, refresh: () => Promise<BrowserAuth>): Promise<BrowserAuth> {
+  const key = await sha256(refreshToken);
+  const now = Date.now();
+  for (const [k, v] of refreshes) {
+    if (v.until <= now) {
+      refreshes.delete(k);
+    }
   }
-  if (answer.status === 503) {
-    return { kind: "unavailable" };
+  const running = refreshes.get(key);
+  if (running !== undefined) {
+    return running.answer;
   }
-  const tokens = answer.ok ? readTokens(await answer.json()) : null;
-  const principal = tokens === null ? null : await authenticateToken(tokens.access_token, env, config, true, web);
-  if (tokens === null || principal === null) {
-    console.log({ message: "a web sign-in wasn't renewed", status: answer.status });
-    return { kind: "signed-out", cookies: clearCookies() };
+  const entry = { answer: refresh(), until: Infinity };
+  refreshes.set(key, entry);
+  try {
+    const answer = await entry.answer;
+    // Only a renewal is worth sharing; anything else is tried afresh.
+    if (answer.kind === "signed-in") {
+      entry.until = Date.now() + SHARED_REFRESH_MS;
+    } else {
+      refreshes.delete(key);
+    }
+    return answer;
+  } catch (err) {
+    refreshes.delete(key);
+    throw err;
   }
-  return { kind: "signed-in", principal, cookies: tokenCookies(tokens) };
+}
+
+/** The client ID the browser's tokens were issued to, or the web app's current one for a sign-in from before it was kept. */
+async function clientIdOf(request: Request, env: Env, config: OAuthConfig): Promise<string> {
+  const kept = cookie(request, CLIENT_COOKIE);
+  return kept !== null && kept !== "" ? decodeURIComponent(kept) : webClientId(env, config);
 }
 
 /** `response` with `cookies` set, copied so its headers can change. */
@@ -264,17 +330,18 @@ async function errorCode(response: Response): Promise<string | null> {
   }
 }
 
-/** The cookies keeping a Grant's tokens: each lasts as long as its token. */
-function tokenCookies(tokens: Tokens): string[] {
+/** The cookies keeping a Grant's tokens, and the client they were issued to: each lasts as long as its token. */
+function tokenCookies(tokens: Tokens, clientId: string): string[] {
   return [
     setCookie(ACCESS_COOKIE, tokens.access_token, Math.floor(tokens.expires_in)),
     setCookie(REFRESH_COOKIE, tokens.refresh_token, GRANT_IDLE_TTL_S),
+    setCookie(CLIENT_COOKIE, encodeURIComponent(clientId), GRANT_IDLE_TTL_S),
   ];
 }
 
-/** Cookies that clear the tokens'. */
+/** Cookies that clear the tokens' and their client's. */
 function clearCookies(): string[] {
-  return [setCookie(ACCESS_COOKIE, "", 0), setCookie(REFRESH_COOKIE, "", 0)];
+  return [setCookie(ACCESS_COOKIE, "", 0), setCookie(REFRESH_COOKIE, "", 0), setCookie(CLIENT_COOKIE, "", 0)];
 }
 
 /**
@@ -312,10 +379,18 @@ function decodePending(value: string | null): Pending | null {
     const state: unknown = Reflect.get(parsed, "state");
     const verifier: unknown = Reflect.get(parsed, "verifier");
     const next: unknown = Reflect.get(parsed, "next");
-    if (typeof state !== "string" || state === "" || typeof verifier !== "string" || typeof next !== "string") {
+    const clientId: unknown = Reflect.get(parsed, "clientId");
+    if (
+      typeof state !== "string" ||
+      state === "" ||
+      typeof verifier !== "string" ||
+      typeof next !== "string" ||
+      typeof clientId !== "string" ||
+      clientId === ""
+    ) {
       return null;
     }
-    return { state, verifier, next: safeNext(next) };
+    return { state, verifier, next: safeNext(next), clientId };
   } catch {
     return null;
   }
@@ -337,6 +412,10 @@ function webOrigin(config: OAuthConfig): string {
 /** The S256 PKCE challenge for a verifier. */
 async function challenge(verifier: string): Promise<string> {
   return base64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
+}
+
+async function sha256(text: string): Promise<string> {
+  return base64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))));
 }
 
 function randomToken(): string {

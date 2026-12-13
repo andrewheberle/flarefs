@@ -43,7 +43,7 @@ test("signing out revokes the sign-in", async ({ page }) => {
 test("the sign-in's cookies are the Worker's alone", async ({ page }) => {
   await signIn(page);
   const cookies = (await page.context().cookies()).filter((c) => c.name.startsWith("__Host-flarefs"));
-  expect(cookies.map((c) => c.name).sort()).toEqual(["__Host-flarefs-access", "__Host-flarefs-refresh"]);
+  expect(cookies.map((c) => c.name).sort()).toEqual(["__Host-flarefs-access", "__Host-flarefs-client", "__Host-flarefs-refresh"]);
   for (const c of cookies) {
     expect(c, c.name).toMatchObject({ domain: "localhost", path: "/", httpOnly: true, secure: true, sameSite: "Lax" });
   }

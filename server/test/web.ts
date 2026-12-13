@@ -10,6 +10,7 @@ export const WEB_ORIGIN = `https://${WEB_HOSTNAME}`;
 export const ACCESS_COOKIE = "__Host-flarefs-access";
 export const REFRESH_COOKIE = "__Host-flarefs-refresh";
 export const SIGN_IN_COOKIE = "__Host-flarefs-signin";
+export const CLIENT_COOKIE = "__Host-flarefs-client";
 
 /** The Volumes the web tests' Worker serves: one for everyone, one for a list, and one for no one. */
 export const WEB_VOLUMES = [

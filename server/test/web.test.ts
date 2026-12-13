@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ClientMessageSchema, ServerMessageSchema, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
 import { Browser, ORIGIN, location, signInCli, standInForProvider, type Provider } from "./oidc";
 import { TEST_TOKEN } from "./token";
-import { ACCESS_COOKIE, REFRESH_COOKIE, SIGN_IN_COOKIE, WEB_ORIGIN, send, setCookie, signInWeb, webEnv } from "./web";
+import { ACCESS_COOKIE, CLIENT_COOKIE, REFRESH_COOKIE, SIGN_IN_COOKIE, WEB_ORIGIN, send, setCookie, signInWeb, webEnv } from "./web";
 
 let provider: Provider;
 
@@ -161,6 +161,64 @@ describe("renewing a web sign-in", () => {
     const response = await web(browser, "/api/volumes");
     expect(response.status).toBe(401);
     expect(setCookie(response, REFRESH_COOKIE)).toContain("Max-Age=0");
+  });
+
+  it("shares one refresh between requests that bring the same refresh token", async () => {
+    const { browser } = await signInWeb(provider);
+    const cookies = `${REFRESH_COOKIE}=${browser.cookie(REFRESH_COOKIE) ?? ""}; ${CLIENT_COOKIE}=${browser.cookie(CLIENT_COOKIE) ?? ""}`;
+    const before = provider.refreshRequests();
+    const [a, b] = await Promise.all(
+      [1, 2].map(() => send(new Request(`${WEB_ORIGIN}/api/volumes`, { headers: { Cookie: cookies } }))),
+    );
+    expect([a?.status, b?.status]).toEqual([200, 200]);
+    // Both set the same refresh token, so whichever the browser keeps works.
+    expect(setCookie(a ?? new Response(), REFRESH_COOKIE)).toBe(setCookie(b ?? new Response(), REFRESH_COOKIE));
+    expect(provider.refreshRequests() - before).toBe(1);
+  });
+
+  it("keeps using the client it signed in with after the web app's client is made again", async () => {
+    const environment = webEnv();
+    const browser = new Browser(environment);
+    const toAuthorize = location(await browser.fetch(`${WEB_ORIGIN}/login`));
+    // Another isolate makes the client at the same time, and KV names its ID instead.
+    await environment.OAUTH_KV.delete("flarefs:client:web");
+    const upstream = location(await browser.fetch(toAuthorize.toString()));
+    const code = provider.issue(upstream);
+    const back = location(
+      await browser.fetch(`${ORIGIN}/oauth/callback?code=${code}&state=${encodeURIComponent(upstream.searchParams.get("state") ?? "")}`),
+    );
+    await environment.OAUTH_KV.delete("flarefs:client:web");
+    const signedIn = await browser.fetch(back.toString());
+    expect(signedIn.status).toBe(302);
+    expect(browser.cookie(CLIENT_COOKIE)).toBe(encodeURIComponent(toAuthorize.searchParams.get("client_id") ?? ""));
+
+    // Renewing names the same client, wherever KV's pointer has moved.
+    await environment.OAUTH_KV.delete("flarefs:client:web");
+    browser.setCookie(ACCESS_COOKIE);
+    expect((await web(browser, "/api/volumes")).status).toBe(200);
+  });
+
+  it("keeps the cookies while the token store is throttled", async () => {
+    const { browser } = await signInWeb(provider);
+    let throttled = false;
+    const kv = env.OAUTH_KV;
+    const environment = webEnv({
+      OAUTH_KV: {
+        get: kv.get.bind(kv),
+        list: kv.list.bind(kv),
+        delete: kv.delete.bind(kv),
+        getWithMetadata: kv.getWithMetadata.bind(kv),
+        put: (...args: Parameters<KVNamespace["put"]>) =>
+          throttled ? Promise.reject(new Error("KV PUT failed: 429 Too Many Requests")) : kv.put(...args),
+      },
+    });
+    const throttledBrowser = new Browser(environment);
+    throttledBrowser.setCookie(REFRESH_COOKIE, browser.cookie(REFRESH_COOKIE));
+    throttledBrowser.setCookie(CLIENT_COOKIE, browser.cookie(CLIENT_COOKIE));
+    throttled = true;
+    const response = await throttledBrowser.fetch(`${WEB_ORIGIN}/api/volumes`);
+    expect(response.status).toBe(503);
+    expect(response.headers.getSetCookie()).toEqual([]);
   });
 
   it("answers 503 while the provider can't be reached, keeping the cookies", async () => {
