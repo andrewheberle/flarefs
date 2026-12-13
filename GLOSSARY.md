@@ -8,6 +8,14 @@ A distributed file system for knowledge workers: many machines mount the same **
 A self-contained tree of files and folders that clients mount.
 _Avoid_: Share, drive, bucket
 
+**Volume size**:
+The most **Used space** a **Volume** may hold, set by the operator. A **Volume** without one is unlimited.
+_Avoid_: Quota, capacity, disk size
+
+**Used space**:
+The sum of the sizes of a **Volume**'s live files, including any that are **Delete pending**, but not their **Generation history**, deleted files still kept, or what deduplication saves.
+_Avoid_: Storage used, R2 usage, disk usage
+
 **Session**:
 One running client's connection to a **Volume**; it owns that client's **Handles**.
 _Avoid_: Client, mount, connection
