@@ -43,6 +43,12 @@ const ACCESS_TOKEN_TTL_S = 60 * 60;
 /** How long a Grant lasts unused: 30 days, renewed by each refresh. */
 export const GRANT_IDLE_TTL_S = 30 * 24 * 60 * 60;
 
+/**
+ * How long a revoked Grant's marker is kept: a Grant's idle lifetime, which a
+ * refresh that brings it back renews, and a day's margin.
+ */
+const REVOKED_TTL_S = GRANT_IDLE_TTL_S + 24 * 60 * 60;
+
 /** How long a checked token is trusted without asking KV again. */
 const TOKEN_CACHE_MS = 60_000;
 
@@ -146,7 +152,7 @@ export function oauthServer(config: OAuthConfig): OAuthAuthorizationServer<Env> 
       refreshTokenTTL: GRANT_IDLE_TTL_S,
       refreshTokenIdleTTL: GRANT_IDLE_TTL_S,
       scopesSupported: ["offline_access"],
-      tokenExchangeCallback: ({ grantType, props, env }) => checkWithProvider(grantType, props, env, config),
+      tokenExchangeCallback: ({ grantType, props, env, userId, grantId }) => checkWithProvider(grantType, props, env, config, { userId, grantId }),
       onError: ({ code, status, internal }) => {
         console.warn({ message: "refusing an OAuth request", code, status, category: internal.category, reason: internal.reason });
       },
@@ -183,8 +189,9 @@ export async function serveOAuth(request: Request, env: Env, ctx: ExecutionConte
       return resourceMetadata(resources.native, config.origin);
     case `${RESOURCE_METADATA_PREFIX}/mcp`:
       return resourceMetadata(resources.mcp, config.origin);
-    case "/.well-known/oauth-authorization-server":
     case "/oauth/token":
+      return tokenEndpoint(server, request, env, ctx);
+    case "/.well-known/oauth-authorization-server":
     case REGISTER_PATH:
       return server.fetch(request, env, ctx);
     default:
@@ -216,7 +223,151 @@ export function requestTokens(env: Env, ctx: ExecutionContext, config: OAuthConf
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: form,
   });
-  return oauthServer(config).fetch(request, env, ctx);
+  return tokenEndpoint(oauthServer(config), request, env, ctx);
+}
+
+/**
+ * Passes a request to the library's token endpoint. A revocation (RFC 7009)
+ * of a Grant's refresh token, by the Grant's own client, also marks the
+ * Grant revoked (see {@link revokedKey}), so a refresh in flight can't bring
+ * it back. A public client proves nothing but its ID, which the refresh
+ * token's holder knows anyway, so its Grant is marked first, as
+ * {@link revokeGrant} does. Any other client is authenticated by the
+ * library, so its Grant is marked once the library has accepted the
+ * revocation: a wrong secret marks nothing. That's whether or not the Grant
+ * is still gone, so one a refresh in flight brought back meanwhile is
+ * refused all the same.
+ */
+async function tokenEndpoint(server: OAuthAuthorizationServer<Env>, request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  const revoking = await revocationOf(server, request, env);
+  if (revoking?.publicClient === true) {
+    await markRevoked(env, revoking.userId, revoking.grantId);
+  }
+  const response = await server.fetch(request, env, ctx);
+  if (revoking?.publicClient === false && response.ok) {
+    await markRevoked(env, revoking.userId, revoking.grantId);
+  }
+  return response;
+}
+
+/** A revocation of a Grant's own refresh token, by its own client. */
+interface Revocation {
+  readonly userId: string;
+  readonly grantId: string;
+  /** Whether the request is from a public client, sending only its ID. */
+  readonly publicClient: boolean;
+}
+
+/**
+ * The Grant `request` revokes with its refresh token, current or previous,
+ * if it's one, naming the Grant's own client. A token that merely names a
+ * Grant, or another client, revokes nothing, as the library checks too.
+ */
+async function revocationOf(server: OAuthAuthorizationServer<Env>, request: Request, env: Env): Promise<Revocation | null> {
+  // The library's own tests for a form, and for a revocation.
+  const type = (request.headers.get("Content-Type") ?? "").split(";")[0]?.trim().toLowerCase();
+  if (request.method !== "POST" || type !== "application/x-www-form-urlencoded") {
+    return null;
+  }
+  const form = new URLSearchParams(await request.clone().text());
+  const token = form.get("token");
+  if (form.get("grant_type") || token === null || token === "") {
+    return null;
+  }
+  const parts = token.split(":");
+  if (parts.length !== 3) {
+    return null;
+  }
+  const [userId = "", grantId = ""] = parts;
+  const grant: unknown = await env.OAUTH_KV.get(`grant:${userId}:${grantId}`, "json");
+  if (typeof grant !== "object" || grant === null) {
+    return null;
+  }
+  // The library keys a refresh token by the hex SHA-256 of the whole token.
+  const id = await sha256Hex(token);
+  const clientId: unknown = Reflect.get(grant, "clientId");
+  if (
+    (Reflect.get(grant, "refreshTokenId") !== id && Reflect.get(grant, "previousRefreshTokenId") !== id) ||
+    typeof clientId !== "string" ||
+    clientIdOf(request, form) !== clientId
+  ) {
+    return null;
+  }
+  const bare =
+    request.headers.get("Authorization") === null && !form.get("client_secret") && !form.get("client_assertion") && !form.get("client_assertion_type");
+  const client = bare ? await server.getOAuthApi(env).lookupClient(clientId) : null;
+  return { userId, grantId, publicClient: client?.tokenEndpointAuthMethod === "none" };
+}
+
+/**
+ * The client ID a token endpoint request names, read as the library reads
+ * it: from HTTP Basic credentials, else the form's `client_id`, else the
+ * issuer of its client assertion. It's only a claim: the library
+ * authenticates the client, and {@link tokenEndpoint} marks a Grant for a
+ * client that proves more than its ID only once the library has accepted it.
+ *
+ * @returns the client ID, or `null` if the request names none.
+ */
+function clientIdOf(request: Request, form: URLSearchParams): string | null {
+  const header = request.headers.get("Authorization");
+  const basic = header === null ? null : /^basic[ \t]+(\S+)\s*$/i.exec(header);
+  if (header !== null && basic === null) {
+    return null;
+  }
+  if (basic?.[1] !== undefined) {
+    try {
+      const credentials = atob(basic[1]);
+      const at = credentials.indexOf(":");
+      return at === -1 ? null : decodeURIComponent(credentials.slice(0, at).replace(/\+/g, " "));
+    } catch {
+      return null;
+    }
+  }
+  const named = form.get("client_id");
+  if (named !== null && named !== "") {
+    return named;
+  }
+  return assertionIssuer(form.get("client_assertion"));
+}
+
+/** The `iss` claim of a client assertion, a JWT, read without verifying it, or `null` if it has none. */
+function assertionIssuer(assertion: string | null): string | null {
+  const payload = assertion?.split(".")[1];
+  if (payload === undefined) {
+    return null;
+  }
+  try {
+    const claims: unknown = JSON.parse(atob(payload.replace(/-/g, "+").replace(/_/g, "/")));
+    const iss: unknown = typeof claims === "object" && claims !== null ? Reflect.get(claims, "iss") : undefined;
+    return typeof iss === "string" && iss !== "" ? iss : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The KV key of a revoked Grant's marker. A refresh that was waiting on the
+ * identity provider when its Grant was revoked writes the Grant back, as the
+ * library doesn't check that it's still there (#344), and so does a sign-in's
+ * code exchange; the marker lets {@link checkWithProvider} refuse the Grant
+ * any further token.
+ */
+function revokedKey(userId: string, grantId: string): string {
+  return `flarefs:revoked:${userId}:${grantId}`;
+}
+
+/** Records that a Grant was revoked, for as long as a Grant brought back could live. */
+async function markRevoked(env: Env, userId: string, grantId: string): Promise<void> {
+  await env.OAUTH_KV.put(revokedKey(userId, grantId), "1", { expirationTtl: REVOKED_TTL_S });
+}
+
+/**
+ * Revokes a Grant, marking it first, so a refresh in flight that brings it
+ * back is refused at the next refresh (see {@link revokedKey}).
+ */
+async function revokeGrant(env: Env, oauth: OAuthHelpers, grantId: string, userId: string): Promise<void> {
+  await markRevoked(env, userId, grantId);
+  await oauth.revokeGrant(grantId, userId);
 }
 
 /**
@@ -378,33 +529,58 @@ async function callback(request: Request, env: Env, oauth: OAuthHelpers, config:
  * Grant rotated the provider's token first, which a retry then uses. A user
  * the provider really refuses gets no new token, so their Sessions end when
  * the last one expires, and the Grant when it goes unused.
+ *
+ * Last, any token is refused with `invalid_grant`, which makes the library
+ * revoke the Grant again, if the Grant has been revoked: a refresh, or the
+ * code exchange that finishes a sign-in, was in flight then and brought it
+ * back (see {@link revokedKey}). It's checked after asking the provider, the
+ * slow part, so a revocation made meanwhile is seen.
  */
 async function checkWithProvider(
   grantType: string,
   props: unknown,
   env: Env,
   config: OAuthConfig,
+  grant: { readonly userId: string; readonly grantId: string },
 ): Promise<{ newProps?: GrantState; accessTokenProps: GrantProps } | undefined> {
   const state = readState(props);
+  const held = state?.upstream ?? null;
+  const upstream = grantType !== "refresh_token" || state === null || held === null ? null : await renewUpstream(config, state.email, held);
+  if ((await env.OAUTH_KV.get(revokedKey(grant.userId, grant.grantId))) !== null) {
+    console.warn({ message: "refusing tokens for a revoked Grant", principal: state?.email ?? null, grantType });
+    throw new OAuthError("invalid_grant", { description: "this sign-in was revoked; sign in again" });
+  }
   if (state === null) {
     return undefined;
   }
-  const forToken: GrantProps = { email: state.email, device: state.device, key: state.key };
-  if (grantType !== "refresh_token" || state.upstream === null) {
-    return { accessTokenProps: forToken };
-  }
-  const result = await recheck(config.provider, state.upstream);
+  return upstream === null ? { accessTokenProps: forToken(state) } : { newProps: { ...state, upstream }, accessTokenProps: forToken(state) };
+}
+
+/** What an access token carries of a Grant's state: never the provider's refresh token. */
+function forToken(state: GrantState): GrantProps {
+  return { email: state.email, device: state.device, key: state.key };
+}
+
+/**
+ * Asks the provider whether the user may still sign in, with its refresh
+ * token `upstream`.
+ *
+ * @returns the provider's rotated refresh token.
+ * @throws OAuthError if the provider refuses or can't answer.
+ */
+async function renewUpstream(config: OAuthConfig, email: string, upstream: string): Promise<string> {
+  const result = await recheck(config.provider, upstream);
   switch (result.kind) {
     case "current":
-      return { newProps: { ...state, upstream: result.refreshToken }, accessTokenProps: forToken };
+      return result.refreshToken;
     case "revoked":
       // Not invalid_grant, which would make the library revoke the Grant.
-      console.warn({ message: "the identity provider refused a refresh", principal: state.email, reason: result.reason });
+      console.warn({ message: "the identity provider refused a refresh", principal: email, reason: result.reason });
       throw new OAuthError("access_denied", {
         description: "the identity provider refused to renew this sign-in; try again shortly, and sign in again if it's refused again",
       });
     case "unavailable":
-      console.warn({ message: "couldn't ask the identity provider at a refresh", principal: state.email, reason: result.reason });
+      console.warn({ message: "couldn't ask the identity provider at a refresh", principal: email, reason: result.reason });
       throw new OAuthError("temporarily_unavailable", {
         description: "the identity provider couldn't be reached; try again shortly",
         statusCode: 503,
@@ -466,7 +642,7 @@ async function replaceDeviceGrants(
     await Promise.all(volumes.map((v) => volumeObject(env, v).closeSessions(lost)));
   }
   for (const { grant } of replaced) {
-    await oauth.revokeGrant(grant.id, userId);
+    await revokeGrant(env, oauth, grant.id, userId);
   }
   const member = `${DEVICE_KEY_PREFIX}${device}:${userId}`;
   if ((await env.OAUTH_KV.get(member)) === null) {
@@ -700,6 +876,12 @@ export async function authenticateToken(
   return principal;
 }
 
+/** The hex SHA-256 of `text`, as the library names tokens by. */
+async function sha256Hex(text: string): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
+  return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 async function sha256(text: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return btoa(String.fromCharCode(...new Uint8Array(digest)));
@@ -757,6 +939,6 @@ export function grantStore(env: Env, config: OAuthConfig): GrantStore {
       const grants = await Promise.all(users.map((u) => byPrincipal(decodeURIComponent(u))));
       return grants.flat().filter((g) => g.device === device);
     },
-    revoke: (grant) => oauth.revokeGrant(grant.id, userIdOf(grant.principal)),
+    revoke: (grant) => revokeGrant(env, oauth, grant.id, userIdOf(grant.principal)),
   };
 }

@@ -64,6 +64,11 @@ export interface Provider {
   disable(email: string): void;
   /** Makes the token endpoint answer 503, or work again. */
   setDown(down: boolean): void;
+  /**
+   * Holds the next refresh token request until `release` is called, as a
+   * slow provider would; `reached` resolves once the request arrives.
+   */
+  holdNextRefresh(): { readonly reached: Promise<unknown>; readonly release: () => void };
 }
 
 /**
@@ -83,6 +88,7 @@ export async function standInForProvider(): Promise<Provider> {
   let tokenRequests = 0;
   let refreshRequests = 0;
   let down = false;
+  let hold: { readonly arrived: () => void; readonly released: Promise<unknown> } | null = null;
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const request = new Request(input, init);
     switch (request.url) {
@@ -105,6 +111,12 @@ export async function standInForProvider(): Promise<Provider> {
         const basic = `Basic ${btoa(`${encodeURIComponent(IDP_CLIENT_ID)}:${encodeURIComponent(IDP_CLIENT_SECRET)}`)}`;
         if (form.get("grant_type") === "refresh_token") {
           refreshRequests++;
+          if (hold !== null) {
+            const held = hold;
+            hold = null;
+            held.arrived();
+            await held.released;
+          }
           const old = form.get("refresh_token") ?? "";
           const email = refreshTokens.get(old);
           refreshTokens.delete(old);
@@ -170,6 +182,22 @@ export async function standInForProvider(): Promise<Provider> {
     disable: (email) => disabled.add(email),
     setDown: (value) => {
       down = value;
+    },
+    holdNextRefresh: () => {
+      const reached = Promise.withResolvers<undefined>();
+      const released = Promise.withResolvers<undefined>();
+      hold = {
+        arrived: () => {
+          reached.resolve(undefined);
+        },
+        released: released.promise,
+      };
+      return {
+        reached: reached.promise,
+        release: () => {
+          released.resolve(undefined);
+        },
+      };
     },
   };
 }
@@ -260,25 +288,37 @@ export interface Tokens {
   readonly expires_in: number;
 }
 
-/** Exchanges the client's code for tokens. */
-export async function exchange(client: ClientRequest, back: URL, environment: Env = oauthEnv()): Promise<Response> {
+/** How a confidential client authenticates: with its secret, by HTTP Basic, or with a client assertion (RFC 7523). */
+export type Credentials = { readonly secret: string } | { readonly assertion: string };
+
+/** Exchanges the client's code for tokens, authenticating with `credentials` if the client has any. */
+export async function exchange(client: ClientRequest, back: URL, environment: Env = oauthEnv(), credentials?: Credentials): Promise<Response> {
   expect(back.searchParams.get("state")).toBe("client-state");
   const form = new URLSearchParams({
     grant_type: "authorization_code",
     code: back.searchParams.get("code") ?? "",
     redirect_uri: client.redirectUri,
-    client_id: client.clientId,
     code_verifier: VERIFIER,
     resource: client.resource,
   });
-  return send(
-    new Request(`${ORIGIN}/oauth/token`, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: form,
-    }),
-    environment,
-  );
+  const headers = new Headers({ "Content-Type": "application/x-www-form-urlencoded" });
+  if (credentials === undefined) {
+    form.set("client_id", client.clientId);
+  } else if ("secret" in credentials) {
+    headers.set("Authorization", basicAuth(client.clientId, credentials.secret));
+  } else {
+    form.set("client_assertion_type", JWT_BEARER);
+    form.set("client_assertion", credentials.assertion);
+  }
+  return send(new Request(`${ORIGIN}/oauth/token`, { method: "POST", headers, body: form }), environment);
+}
+
+/** A client assertion's type (RFC 7523). */
+export const JWT_BEARER = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
+
+/** An HTTP Basic `Authorization` value for a client's ID and secret (RFC 6749 section 2.3.1). */
+export function basicAuth(clientId: string, secret: string): string {
+  return `Basic ${btoa(`${encodeURIComponent(clientId)}:${encodeURIComponent(secret)}`)}`;
 }
 
 /** The command line's client, read from /v1/login, on a loopback port. */
