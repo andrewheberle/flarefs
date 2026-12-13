@@ -286,6 +286,8 @@ func readLoginToken(ctx context.Context, server *url.URL, env environment) (stri
 	switch {
 	case token == "":
 		return "", errors.New("no token given: type it at the prompt, or pipe it to standard input")
+	case strings.HasPrefix(token, serviceKeyPrefix):
+		return "", errKeyAsToken
 	case len(token) < minTokenLength:
 		return "", fmt.Errorf("the token is shorter than %d characters, so the server can't accept it", minTokenLength)
 	case len(token) > maxTokenLength:

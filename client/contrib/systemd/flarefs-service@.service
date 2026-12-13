@@ -1,0 +1,65 @@
+# An example system unit that keeps a FlareFS Volume mounted on a server
+# with a service account's key (ADR 0036), with no person signed in, one
+# instance per Volume: flarefs-service@builds.service mounts the Volume
+# "builds" on /srv/flarefs/builds. Your operator issues the key (docs/
+# operating.md, "Service accounts"), and names the account in the Volume's
+# users list.
+#
+# Install, as root:
+#   install -d -m 700 /etc/flarefs
+#   install -m 600 /dev/stdin /etc/flarefs/service-key   # paste the key, then Ctrl-D
+#   cp client/contrib/systemd/flarefs-service@.service /etc/systemd/system/
+#   systemctl edit flarefs-service@builds   # set FLAREFS_SERVER, as below
+#   systemctl enable --now flarefs-service@builds
+#
+# The override, with "systemctl edit":
+#   [Service]
+#   Environment=FLAREFS_SERVER=https://flarefs.example.com
+#   # To mount somewhere else:
+#   Environment=FLAREFS_MOUNTPOINT=/data/builds
+#
+# systemd reads the key with LoadCredential=, and hands the mount a copy
+# only it can read, so the key is never in the unit or its environment.
+# The mount runs as root, and only the user a mount runs as can use it.
+#
+# A key just issued can be refused for a minute or so while Cloudflare's
+# network catches up, which exits with 77 below: start the unit again then.
+#
+# Logs: journalctl -u flarefs-service@builds -f
+
+[Unit]
+Description=FlareFS Volume %i, with a service key
+Documentation=https://github.com/andrewheberle/flarefs/blob/main/docs/using.md
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=10min
+StartLimitBurst=10
+
+[Service]
+Type=exec
+Environment=FLAREFS_SERVER=https://flarefs.example.com
+# An absolute path, with no spaces.
+Environment=FLAREFS_MOUNTPOINT=/srv/flarefs/%i
+LoadCredential=flarefs-service-key:/etc/flarefs/service-key
+# /var/cache/flarefs, for the chunk cache and Working copies.
+CacheDirectory=flarefs
+# Clear a mount left behind by a crash or a kill, then make sure the
+# mountpoint exists. "-" ignores the error when nothing is mounted.
+ExecStartPre=-/usr/bin/fusermount3 -u -z ${FLAREFS_MOUNTPOINT}
+ExecStartPre=/usr/bin/mkdir -p ${FLAREFS_MOUNTPOINT}
+ExecStart=/usr/bin/flarefs mount --service-key-file ${CREDENTIALS_DIRECTORY}/flarefs-service-key --cache-dir ${CACHE_DIRECTORY} ${FLAREFS_SERVER} %i ${FLAREFS_MOUNTPOINT}
+# On SIGTERM the client unmounts and exits, committing nothing further: a
+# file is committed when it's closed. Past the timeout systemd kills it,
+# and changes not yet committed are saved as a Recovered copy at the next
+# mount (ADR 0014).
+TimeoutStopSec=30s
+ExecStopPost=-/usr/bin/fusermount3 -u -z ${FLAREFS_MOUNTPOINT}
+Restart=on-failure
+RestartSec=15s
+# 77 is a key the server refused: revoked, expired, or without the client
+# scope. Restarting can't mend it, so the unit stays stopped until the key
+# is replaced and the unit restarted.
+RestartPreventExitStatus=77
+
+[Install]
+WantedBy=multi-user.target

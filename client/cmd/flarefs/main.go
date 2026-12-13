@@ -46,7 +46,7 @@ func main() {
 	if err := run(ctx, os.Args[1:], env); err != nil {
 		fmt.Fprintf(os.Stderr, "flarefs: %v\n", err)
 		stop()
-		os.Exit(1)
+		os.Exit(exitStatus(err))
 	}
 }
 

@@ -17,7 +17,11 @@ export const SCOPES: readonly Scope[] = ["client", "mcp", "backup"];
 /** Starts every service account's Principal, which an email never does. */
 export const SERVICE_PREFIX = "svc:";
 
-/** Starts every key, so secret scanners can recognise one. */
+/**
+ * Starts every key, so secret scanners can recognise one. A key is
+ * `flarefs_sa_<Device ID>_<secret>`: it names its account's Device, which
+ * the client gives in its Hello, and 32 random bytes in base64url.
+ */
 export const KEY_PREFIX = "flarefs_sa_";
 
 /** A service account's name: 1-32 lower-case letters, digits or dashes, starting and ending with a letter or digit. */
@@ -218,7 +222,7 @@ export function serviceAccounts(kv: KVNamespace): ServiceAccountStore {
   // records of its own, so two issued at once can't lose each other's, and
   // both expire with the key.
   const addKey = async (account: StoredAccount, days: number, now: number): Promise<{ stored: StoredKey; key: string }> => {
-    const key = `${KEY_PREFIX}${base64url(crypto.getRandomValues(new Uint8Array(32)))}`;
+    const key = `${KEY_PREFIX}${account.device}_${base64url(crypto.getRandomValues(new Uint8Array(32)))}`;
     const stored: StoredKey = { id: hex(crypto.getRandomValues(new Uint8Array(8))), hash: await sha256Hex(key), created: now, expires: now + days * DAY_MS, device: account.device };
     const entry: KeyEntry = { account: account.name, id: stored.id, scopes: account.scopes, device: account.device, expires: stored.expires };
     const expiration = Math.ceil(stored.expires / 1000);

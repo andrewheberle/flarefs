@@ -142,6 +142,13 @@ func TestLogin(t *testing.T) {
 			wantStored: memStore{},
 		},
 		{
+			name:       "a service account's key",
+			args:       []string{"login", "--token", server},
+			input:      testKey + "\n",
+			wantErr:    "not a token",
+			wantStored: memStore{},
+		},
+		{
 			name:       "a short token",
 			args:       []string{"login", "--token", server},
 			input:      "short",

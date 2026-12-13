@@ -35,11 +35,12 @@ type historyCommand struct {
 
 // historyFlags holds the history command's flags as given.
 type historyFlags struct {
-	tokenFile string
-	cacheDir  string
-	restore   string
-	beside    bool
-	deleted   string
+	serviceKeyFile string
+	tokenFile      string
+	cacheDir       string
+	restore        string
+	beside         bool
+	deleted        string
 	// deletedSet is whether --deleted was given, as "" lists the whole Volume.
 	deletedSet bool
 }
@@ -48,10 +49,10 @@ type historyFlags struct {
 type historyConfig struct {
 	server *url.URL
 	volume string
-	// token is a token given as it is, or else signIn is the stored
-	// sign-in, which is tied to the Device whose ID is kept in cacheDir.
-	token    string
-	signIn   *signIn
+	// creds are what the command calls the server with. A stored sign-in
+	// is tied to the Device whose ID is kept in cacheDir, and a service key
+	// to the Device it names.
+	creds    credentials
 	cacheDir string
 	// path is the file's path from the Volume's root, one name per level.
 	path []string
@@ -112,8 +113,9 @@ func (c *historyCommand) Init(cd *simplecobra.Commandeer) error {
 	}
 	cd.CobraCommand.Use = "history <server-url> <volume-id> (<path> | --deleted <path-prefix>) [flags]"
 	flags := cd.CobraCommand.Flags()
+	flags.StringVar(&c.flags.serviceKeyFile, "service-key-file", "", "read a service account's key from this file instead of "+serviceKeyEnv)
 	flags.StringVar(&c.flags.tokenFile, "token-file", "", "read the bearer token from this file instead of "+tokenEnv)
-	flags.StringVar(&c.flags.cacheDir, "cache-dir", "", "the cache folder of the mounts the sign-in was made for, which holds the Device's ID (default: the user cache directory)")
+	flags.StringVar(&c.flags.cacheDir, "cache-dir", "", "the cache folder of the mounts the sign-in was made for, which holds the Device's ID (default: the user cache directory); unused with a service key, which names its Device")
 	flags.StringVar(&c.flags.restore, "restore", "", "restore this Generation, as <id>:<generation> from the listing, or <generation> for one of the file's own; with --deleted, the deleted file with this <id>")
 	flags.BoolVar(&c.flags.beside, "beside", false, "with --restore, restore into a new file beside the file, leaving it as it is")
 	flags.StringVar(&c.flags.deleted, "deleted", "", "list the deleted files at or under this folder, or / for the whole Volume, instead of a file's Generations")
@@ -130,11 +132,16 @@ func (c *historyCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, ar
 	}
 	// The person asking knows the file's name, so refusals may quote it.
 	tracing.SetNames(true)
-	dialCfg := mountConfig{server: cfg.server, volume: cfg.volume, token: cfg.token}
-	// A sign-in works only on its Device, which the Hello names (ADR 0034).
+	dialCfg := mountConfig{server: cfg.server, volume: cfg.volume, token: cfg.creds.token}
+	// A sign-in works only on its Device, which the Hello names (ADR 0034),
+	// and a service key only on the Device it names (ADR 0036).
 	var deviceID string
-	if cfg.signIn != nil {
-		dialCfg.tokens = cfg.signIn.source(nil, nil)
+	switch {
+	case cfg.creds.service != nil:
+		dialCfg.keys = &serviceKeySource{key: cfg.creds.service.key}
+		deviceID = cfg.creds.service.device
+	case cfg.creds.signIn != nil:
+		dialCfg.tokens = cfg.creds.signIn.source(nil, nil)
 		dir, err := resolveCacheDir(cfg.cacheDir, c.env)
 		if err != nil {
 			return err
@@ -192,11 +199,11 @@ func newHistoryConfig(args []string, flags historyFlags, env environment) (histo
 	} else if flags.beside {
 		return historyConfig{}, errors.New("--beside needs --restore")
 	}
-	token, stored, err := readToken(flags.tokenFile, server, env)
+	creds, err := readCredentials(flags.serviceKeyFile, flags.tokenFile, server, env)
 	if err != nil {
 		return historyConfig{}, err
 	}
-	return historyConfig{server: server, volume: args[1], token: token, signIn: stored, cacheDir: flags.cacheDir, path: p, restore: ref, beside: flags.beside}, nil
+	return historyConfig{server: server, volume: args[1], creds: creds, cacheDir: flags.cacheDir, path: p, restore: ref, beside: flags.beside}, nil
 }
 
 // newDeletedConfig validates a request about deleted files, and reads
@@ -212,11 +219,11 @@ func newDeletedConfig(server *url.URL, volume string, flags historyFlags, env en
 	} else if flags.beside {
 		return historyConfig{}, errors.New("--beside needs --restore")
 	}
-	token, stored, err := readToken(flags.tokenFile, server, env)
+	creds, err := readCredentials(flags.serviceKeyFile, flags.tokenFile, server, env)
 	if err != nil {
 		return historyConfig{}, err
 	}
-	return historyConfig{server: server, volume: volume, token: token, signIn: stored, cacheDir: flags.cacheDir, beside: flags.beside, deleted: d}, nil
+	return historyConfig{server: server, volume: volume, creds: creds, cacheDir: flags.cacheDir, beside: flags.beside, deleted: d}, nil
 }
 
 // splitPath splits a path from the Volume's root into its names, with / or

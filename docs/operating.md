@@ -60,7 +60,7 @@ An account holds one or more scopes:
 - `mcp`: reads them through the MCP server. It's accepted now, and takes effect with #349.
 - `backup`: reads a **Backup**'s export (#222). It's always an account's only scope.
 
-Names are 1-32 lower-case letters, digits or dashes. Each account gets a **Device** ID when it's issued, and its key works only from that **Device**. A key expires after `days`, a year at most and by default, and is shown only once, in the answer that issues it:
+Names are 1-32 lower-case letters, digits or dashes. Each account gets a **Device** ID when it's issued, and its keys name it, as `flarefs_sa_<device ID>_<secret>`, so a client takes its **Device** from the key and the key works only as that **Device**. A client gives the key in `FLAREFS_SERVICE_KEY` or a file named by `--service-key-file` (using.md, "Scripts, CI and servers: a service key"). A new key can be refused for a minute or so in other locations, until KV shows it there, and a client exits at once when its key is refused, so wait a minute before relying on it. A key expires after `days`, a year at most and by default, and is shown only once, in the answer that issues it:
 
 ```sh
 ADMIN="Authorization: Bearer $(cat "$SECRETS_DIR/admin-token")"
@@ -71,7 +71,7 @@ curl -X POST -H "$ADMIN" "https://$API_HOST/v1/admin/service-accounts" \
 curl -H "$ADMIN" "https://$API_HOST/v1/admin/service-accounts"
 ```
 
-To renew a key before it expires, issue the account a second key, which has the same name and **Device**, swap it in wherever the old one is kept, then revoke the old one. An account holds at most two live keys, so a third is refused until one is revoked or expires.
+To renew a key before it expires, issue the account a second key, which has the same name and **Device**, and swap it in wherever the old one is kept. A running mount keeps the key it started with, so restart each one that uses the key, such as with `systemctl restart flarefs-service@<volume ID>`, and check that it mounts with the new key. Only then revoke the old one, which ends any mount still using it, with status 77, which the example unit doesn't restart. An account holds at most two live keys, so a third is refused until one is revoked or expires.
 
 ```sh
 # Issue another key on the account
