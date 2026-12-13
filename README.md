@@ -44,6 +44,7 @@ A multi-user, distributed file system built on Cloudflare's developer platform. 
 | Encryption at rest, in R2 and on each machine | ✅ | Keys per **Volume**, rotatable master key |
 | Space reclaimed from deleted files | ✅ | Chunks are deleted at least 31 days after their last reference, and history keeps earlier **Generations** on a schedule |
 | Earlier versions of files, listed and restored | ✅ | `flarefs history`, in place or beside the file, and deleted files for 30 days; not Explorer's Previous Versions tab |
+| Lost chunks healed | ✅ | From clients whose chunk cache still holds them (ADR 0030); from Backups in [#311](https://github.com/andrewheberle/flarefs/issues/311) |
 | Backups outside Cloudflare, and rollback | 🚧 | [#177](https://github.com/andrewheberle/flarefs/issues/177) |
 | **Access** | | |
 | Per-user sign-in through one identity provider | ✅ | The Worker's own OAuth server (ADR 0034), for `flarefs login` and the web app |
