@@ -171,9 +171,11 @@ function chunkRow(
  * missing from R2, or damaged there. `hash` is its SHA-256, as 32 bytes or
  * in lowercase hex. A chunk that isn't live, or is lost already, is left as
  * it is, so the row is written only when its state changes. So is one
- * stored after `lookedAt`, when the look at R2 that found it so began:
- * an upload may have written its object since, so the finding is out of
- * date.
+ * stored at or after `lookedAt`, when the look at R2 that found it so
+ * began: an upload may have written its object since, so the finding is
+ * out of date. The clocks count milliseconds, so a chunk stored in the
+ * millisecond the look began may have been stored after it, and is left
+ * too, for the next download or listing to find.
  *
  * @returns whether this marked it.
  * @throws Error if `hash` isn't a chunk's name: the Worker checks it, so it's a bug.
@@ -187,7 +189,7 @@ export function markLost(sql: SqlStorage, hash: string | ArrayBuffer, now: bigin
     sql
       .exec(
         `UPDATE chunks SET lost_ns = CAST(? AS INTEGER)
-         WHERE hash = ? AND state = ? AND lost_ns IS NULL AND COALESCE(stored_ns, first_seen) <= CAST(? AS INTEGER)
+         WHERE hash = ? AND state = ? AND lost_ns IS NULL AND COALESCE(stored_ns, first_seen) < CAST(? AS INTEGER)
          RETURNING hash`,
         now.toString(),
         key,

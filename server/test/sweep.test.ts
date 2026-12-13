@@ -820,8 +820,9 @@ describe("listing R2", () => {
       const now = nowNs() + ORPHAN_AGE_NS + 1n;
       const [old, recent] = [await newChunk(), await newChunk()];
       recordChunk(v.sql, old.hash, old.bytes.byteLength, 1n, true);
-      // Its upload's put may have come after the listing looked for it.
-      recordChunk(v.sql, recent.hash, recent.bytes.byteLength, now + 1n, true);
+      // Stored in the millisecond the listing began, so its upload's put
+      // may have come after the listing looked for it.
+      recordChunk(v.sql, recent.hash, recent.bytes.byteLength, now, true);
       reference(v, 10, [old, recent]);
       const report = await wholeRun(v, now, v.store());
       expect(report).toMatchObject({ missing: 2, lost: 1 });

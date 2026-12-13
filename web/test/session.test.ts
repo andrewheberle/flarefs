@@ -128,10 +128,10 @@ describe("WebSocketSession", () => {
       ),
     );
     const session = await opened(socket);
-    const seen: unknown[] = [];
-    session.subscribe((changes) => seen.push(...changes));
+    let calls = 0;
+    session.subscribe(() => calls++);
     socket.deliver({ case: "lostChunks", value: create(LostChunksSchema, { hashes: [new Uint8Array(32).fill(9)] }) });
-    expect(seen).toEqual([]);
+    expect(calls).toBe(0);
     expect((await session.readDir(2n)).map((e) => e.name)).toEqual(["a.txt"]);
   });
 

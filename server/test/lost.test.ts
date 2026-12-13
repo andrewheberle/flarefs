@@ -167,6 +167,22 @@ describe("finding a chunk lost", () => {
     await dev().chunkLost(chunk.hash, Number.NaN);
   });
 
+  it("marks a chunk lost only if it was stored before the millisecond the look at R2 began", async () => {
+    const chunk = await newChunk();
+    const storedAt = BigInt(Date.now() - 60_000) * 1_000_000n;
+    const marked = (lookedAt: bigint): Promise<boolean> =>
+      runInDurableObject(dev(), (_, state) => markLost(state.storage.sql, chunk.hash, 7n, lookedAt));
+    await runInDurableObject(dev(), (_, state) => {
+      recordChunk(state.storage.sql, chunk.hash, chunk.bytes.byteLength, storedAt, true);
+    });
+    // Stored in the millisecond the look began: perhaps after it.
+    expect(await marked(storedAt)).toBe(false);
+    expect((await row(chunk.hash))?.lost).toBeNull();
+    // Stored a millisecond before: a loss the look really found.
+    expect(await marked(storedAt + 1_000_000n)).toBe(true);
+    expect((await row(chunk.hash))?.lost).not.toBeNull();
+  });
+
   it("ignores a download's report from before an upload stored the chunk", async () => {
     const chunk = await stored();
     await env.CHUNKS.delete(await sealedKeyOf(chunk.hash));

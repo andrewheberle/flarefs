@@ -343,8 +343,9 @@ export class VolumeObject extends DurableObject<Env> {
    * current key as well as the one it had. Writes the row only if it wasn't
    * lost already. The next upload of the chunk stores it afresh. `began`
    * is when the download began, in milliseconds since the epoch on the
-   * Worker's clock: a chunk an upload stored since is left as it is, as the
-   * download may have looked before its object was written.
+   * Worker's clock: a chunk an upload stored since, or in that millisecond,
+   * is left as it is, as the download may have looked before its object was
+   * written.
    */
   chunkLost(hash: string, began: number): void {
     this.collect();
