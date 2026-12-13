@@ -144,12 +144,12 @@ describe("the service account routes", () => {
     expect((await admin("", "GET", undefined, key.key)).status).toBe(401);
   });
 
-  it("issue an account with a key, shown once, that expires in a year by default, and a Device of its own", async () => {
+  it("issue an account with a key, shown once, that expires in a year by default, and a Device of its own, which the key names", async () => {
     const before = Date.now();
     const { account, key } = await issue("ci");
     expect(account).toMatchObject({ name: "ci", principal: "svc:ci", scopes: ["client"], keys: [{ id: key.id, expires: key.expires }] });
     expect(account.device).toMatch(/^[0-9a-f]{32}$/);
-    expect(key.key).toMatch(/^flarefs_sa_[A-Za-z0-9_-]{43}$/);
+    expect(key.key).toMatch(new RegExp(`^flarefs_sa_${account.device}_[A-Za-z0-9_-]{43}$`));
     const expires = Date.parse(key.expires);
     expect(expires).toBeGreaterThanOrEqual(before + 365 * 24 * 60 * 60 * 1000);
     expect(expires).toBeLessThanOrEqual(Date.now() + 365 * 24 * 60 * 60 * 1000);
@@ -168,6 +168,7 @@ describe("the service account routes", () => {
     const second = await renew.json<Issued>();
     expect(second.account.device).toBe(first.account.device);
     expect(second.key.key).not.toBe(first.key.key);
+    expect(second.key.key.startsWith(`flarefs_sa_${first.account.device}_`)).toBe(true);
     expect(Date.parse(second.key.expires) - Date.parse(second.key.created)).toBe(90 * 24 * 60 * 60 * 1000);
 
     const third = await admin("/renewed/keys", "POST");

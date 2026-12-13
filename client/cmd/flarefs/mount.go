@@ -91,6 +91,7 @@ type mountCommand struct {
 
 // mountFlags holds the mount command's flags as given.
 type mountFlags struct {
+	serviceKeyFile   string
 	tokenFile        string
 	cacheDir         string
 	logLevel         string
@@ -113,8 +114,12 @@ type mountConfig struct {
 	server     *url.URL
 	volume     string
 	mountpoint string
-	// token is a token given as it is, or else signIn is the stored
-	// sign-in, and tokens its Source once the mount has made it.
+	// service is a service account's key, and keys its source once the
+	// mount has made it. Without one, token is a token given as it is, or
+	// else signIn is the stored sign-in, and tokens its Source once the
+	// mount has made it.
+	service   *serviceKey
+	keys      *serviceKeySource
 	token     string
 	signIn    *signIn
 	tokens    *oauth.Source
@@ -165,8 +170,9 @@ func (c *mountCommand) Init(cd *simplecobra.Commandeer) error {
 	}
 	cd.CobraCommand.Use = "mount [<server-url>] <volume-id> <mountpoint> [flags]"
 	flags := cd.CobraCommand.Flags()
+	flags.StringVar(&c.flags.serviceKeyFile, "service-key-file", "", "read a service account's key from this file instead of "+serviceKeyEnv)
 	flags.StringVar(&c.flags.tokenFile, "token-file", "", "read the bearer token from this file instead of "+tokenEnv)
-	flags.StringVar(&c.flags.cacheDir, "cache-dir", "", "where to keep cached chunks and Working copies (default: the user cache directory)")
+	flags.StringVar(&c.flags.cacheDir, "cache-dir", "", "where to keep cached chunks and Working copies (default: the user cache directory, or a folder in it for a service key's Device)")
 	c.flags.cacheSize = iecbyte.NewFlag(defaultCacheSize)
 	flags.Var(&c.flags.cacheSize, "cache-size", "the most cached file content to keep on disk for each Volume, in bytes or with a Ki, Mi, Gi or Ti suffix")
 	flags.StringVar(&c.flags.logLevel, "log-level", "info", "debug, info, warn or error")
@@ -238,6 +244,7 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 		slog.Int64("cache_size", cfg.cacheSize),
 		slog.Duration("reconnect_timeout", cfg.reconnectTimeout),
 		slog.Bool("names", cfg.names),
+		slog.String("credential", cfg.credentials().kind()),
 	)
 	if cfg.trace != nil {
 		opts := *cfg.trace
@@ -270,6 +277,13 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 			logger.Error("unmounting: the sign-in has ended", slog.Any("err", err))
 			cancel(err)
 		})
+	}
+	// So does a service key the server refuses, as it can't be renewed.
+	if cfg.service != nil {
+		cfg.keys = &serviceKeySource{key: cfg.service.key, onRefused: func(err error) {
+			logger.Error("unmounting: the service key was refused", slog.Any("err", err))
+			cancel(err)
+		}}
 	}
 	m := metrics.New(metrics.WithExemplarLabel(cfg.exemplarLabel))
 	m.Mount(cfg.volume)
@@ -315,9 +329,10 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 	})
 	m.WatchMetadata(fsys.Cache)
 	m.WatchVolume(fsys)
-	// The Device's ID, kept beside its caches, for the cache key each Hello
-	// is answered with (ADR 0024).
-	deviceID, err := device.ID(ctx, cfg.cacheDir)
+	// The Device's ID, for the cache key each Hello is answered with (ADR
+	// 0024): a service account's, which its key names (ADR 0036), or else
+	// the one kept beside the caches.
+	deviceID, err := mountDevice(ctx, cfg)
 	if err != nil {
 		return err
 	}
@@ -368,12 +383,28 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 }
 
 // refusedSignIn returns why ctx ended, if it was because the server refused
-// to renew the sign-in.
+// to renew the sign-in, or refused the service key.
 func refusedSignIn(ctx context.Context) error {
-	if cause := context.Cause(ctx); errors.Is(cause, oauth.ErrRefused) {
+	if cause := context.Cause(ctx); errors.Is(cause, oauth.ErrRefused) || errors.Is(cause, errServiceKeyRefused) {
 		return cause
 	}
 	return nil
+}
+
+// mountDevice returns the Device ID the mount's Hello names: the one its
+// service key names, or else the one kept in its cache folder, made the
+// first time.
+func mountDevice(ctx context.Context, cfg mountConfig) (string, error) {
+	if cfg.service != nil {
+		return cfg.service.device, nil
+	}
+	// device.ID's errors say what it was doing, as when this was inline.
+	return device.ID(ctx, cfg.cacheDir)
+}
+
+// credentials returns what the mount calls the server with.
+func (cfg mountConfig) credentials() credentials {
+	return credentials{service: cfg.service, token: cfg.token, signIn: cfg.signIn}
 }
 
 // serveMetrics listens at cfg.metricsAddr, failing if it can't, and serves
@@ -447,6 +478,9 @@ func machineName(hostname func() (string, error)) string {
 
 // webSocketDialer dials the Session endpoint the configuration names.
 func webSocketDialer(cfg mountConfig) session.Dialer {
+	if cfg.keys != nil {
+		return session.WebSocketDialer{Server: cfg.server, Volume: cfg.volume, Tokens: cfg.keys}
+	}
 	if cfg.tokens != nil {
 		return session.WebSocketDialer{Server: cfg.server, Volume: cfg.volume, Tokens: sessionTokens{cfg.tokens}}
 	}
@@ -459,7 +493,10 @@ func httpFetcher(cfg mountConfig, onRetry func(upload bool)) chunkClient {
 	// A transfer is retried for as long as a call waits for the Session to
 	// reconnect.
 	f := data.HTTPFetcher{Server: cfg.server, Volume: cfg.volume, Token: cfg.token, RetryFor: cfg.reconnectTimeout, OnRetry: onRetry}
-	if cfg.tokens != nil {
+	switch {
+	case cfg.keys != nil:
+		f.Tokens = cfg.keys
+	case cfg.tokens != nil:
 		f.Tokens = cfg.tokens
 	}
 	return f
@@ -481,11 +518,11 @@ func newMountConfig(args []string, flags mountFlags, env environment) (mountConf
 	if args[2] == "" {
 		return mountConfig{}, errors.New("the mountpoint is empty")
 	}
-	token, stored, err := readToken(flags.tokenFile, server, env)
+	creds, err := readCredentials(flags.serviceKeyFile, flags.tokenFile, server, env)
 	if err != nil {
 		return mountConfig{}, err
 	}
-	cacheDir, err := resolveCacheDir(flags.cacheDir, env)
+	cacheDir, err := cacheDirFor(flags.cacheDir, creds, env)
 	if err != nil {
 		return mountConfig{}, err
 	}
@@ -529,8 +566,9 @@ func newMountConfig(args []string, flags mountFlags, env environment) (mountConf
 		server:           server,
 		volume:           args[1],
 		mountpoint:       args[2],
-		token:            token,
-		signIn:           stored,
+		service:          creds.service,
+		token:            creds.token,
+		signIn:           creds.signIn,
 		cacheDir:         cacheDir,
 		cacheSize:        int64(cacheSize),
 		logLevel:         level,
@@ -580,7 +618,9 @@ func parseServerURL(raw string) (*url.URL, error) {
 }
 
 // tokenHelp says where the commands that call the server find its token.
-const tokenHelp = "The bearer token comes from --token-file, or else from the " + tokenEnv + " environment variable, " +
+const tokenHelp = "A service account's key, from --service-key-file or else the " + serviceKeyEnv + " environment variable, " +
+	"comes first, and names the Device the command uses. Without one, the bearer token comes from --token-file, " +
+	"or else from the " + tokenEnv + " environment variable, " +
 	"or else from the sign-in \"flarefs login\" stored for the server, which is renewed as it expires."
 
 // readToken reads the bearer token for server: from tokenFile if it's given,

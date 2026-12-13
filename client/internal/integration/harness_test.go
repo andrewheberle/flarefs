@@ -35,8 +35,9 @@ var env struct {
 	tmp string
 	bin string
 	// token is the clients' shared token, which flarefs login --token
-	// stores.
-	token string
+	// stores, and adminToken the admin routes' token.
+	token      string
+	adminToken string
 	// provider is the identity provider the server signs users in through
 	// (ADR 0034).
 	provider *provider
@@ -110,6 +111,8 @@ func setUp(tmp string) error {
 	b := make([]byte, 32)
 	_, _ = rand.Read(b)
 	env.token = hex.EncodeToString(b)
+	_, _ = rand.Read(b)
+	env.adminToken = hex.EncodeToString(b)
 	port, err := freePort()
 	if err != nil {
 		return err
@@ -142,11 +145,12 @@ func setUp(tmp string) error {
 		return err
 	}
 	oidc := fmt.Sprintf(`{"origin":"http://127.0.0.1:%d","provider":{"issuer":%q,"clientId":%q}}`, port, env.provider.issuer, providerClientID)
-	volumes := fmt.Sprintf(`[{"id":%q,"label":"FlareFS dev","users":[%q]}]`, volume, testUser)
+	volumes := fmt.Sprintf(`[{"id":%q,"label":"FlareFS dev","users":[%q,%q]}]`, volume, testUser, "svc:"+serviceAccount)
 	w := wranglerCommand(server, "dev",
 		"--ip", "127.0.0.1", "--port", fmt.Sprint(port),
 		"--persist-to", state,
 		"--var", "FLAREFS_TOKEN:"+env.token,
+		"--var", "FLAREFS_ADMIN_TOKEN:"+env.adminToken,
 		"--var", "FLAREFS_VOLUMES:"+volumes,
 		"--var", "FLAREFS_OIDC:"+oidc,
 		"--var", "FLAREFS_OIDC_CLIENT_SECRET:"+providerSecret)

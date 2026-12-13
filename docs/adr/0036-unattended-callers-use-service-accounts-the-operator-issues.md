@@ -6,7 +6,7 @@ ADR 0034 signs every person in through the Worker's OAuth server, and the client
   - `/v1/admin/service-accounts`, behind the admin token, issues an account, lists accounts, issues a new key on one, and revokes one or one of its keys. Nothing needs a redeploy or `wrangler secret put`.
   - Each issue, new key and revocation writes one structured line to the Worker's logs. Nothing records when a key was last used, as that would cost a KV write per use.
 - **A key is a long-lived, opaque bearer token.**
-  - It starts `flarefs_sa_`, so secret scanners can recognise it, and is shown once, when it's issued. KV keeps only its hash, beside the OAuth server's tokens.
+  - It starts `flarefs_sa_`, so secret scanners can recognise it, then names its account's **Device**, as `flarefs_sa_<Device ID>_<secret>`, so a client needs only the key. It's shown once, when it's issued. KV keeps only its hash, beside the OAuth server's tokens.
   - The Worker checks it as it checks an OAuth token: KV reads of the key and its account, cached in the isolate for up to 60 seconds, except when it opens a **Session**. Reading the account means revoking it stops every key it holds, even one issued at the same time.
   - The OAuth library has no `client_credentials` grant, and a key held in a CI secret can't follow a refresh token as it rotates. A static key suits both.
 - **Named apart from people.** An account is the **Principal** `svc:<name>`, which can't be mistaken for an email. A **Volume**'s `users` list names it as it is, and the list's wildcard for everyone who signs in doesn't include it, so a new account reaches only the **Volumes** that name it.

@@ -48,6 +48,29 @@ To map **Volumes** with "Map network drive" instead, and have them come back at 
 
 Changes made on other machines show within about a second.
 
+## Scripts, CI and servers: a service key
+
+A job with no person to sign in, such as a CI run or a script, mounts with a **Service account**'s key instead, which your operator issues ([operating.md](operating.md#service-accounts)). The key starts `flarefs_sa_` and names the account's **Device**, so every run, on any machine, is that **Device**, and a fresh CI runner doesn't make a new one each time.
+
+- Give the key in the `FLAREFS_SERVICE_KEY` environment variable, or in a file with `--service-key-file`. Never give it as an option's value on the command line, where other users can see it. `flarefs login` doesn't store keys.
+- `mount` and `history` both take it, before `FLAREFS_TOKEN` or a sign-in `flarefs login` stored. A key together with `--token-file` is refused.
+- Its cache goes in `flarefs/service/<device ID>` under the user cache folder, apart from a person's, unless `--cache-dir` names another.
+- When the server refuses the key, because it was revoked or has expired, or the account lacks the `client` scope, the command exits with status 77 and says to ask for a new key. A mount that's running ends within seconds of its key being revoked.
+
+In a CI job, with the key in the CI system's secrets:
+
+```sh
+export FLAREFS_SERVICE_KEY="$FLAREFS_SERVICE_KEY_SECRET"
+mkdir -p /tmp/builds
+flarefs mount https://flarefs.example.com builds /tmp/builds &
+until mountpoint -q /tmp/builds; do sleep 1; done
+cp -r dist /tmp/builds/
+fusermount3 -u /tmp/builds
+wait
+```
+
+To keep a **Volume** mounted on a server, use the example system unit in [client/contrib/systemd](../client/contrib/systemd/flarefs-service@.service). It reads the key with systemd's `LoadCredential=`, so the key stays out of the unit and its environment, and doesn't restart a mount whose key was refused.
+
 ## Options and the config file
 
 | Option | What it does |
@@ -147,6 +170,7 @@ The machine's identity is `device-id` in `--cache-dir`. It isn't secret, but kee
 
 | What you see | What it means |
 |---|---|
+| A mount or `history` exits with status 77, saying the service key was refused | The key was revoked or has expired, or its account lacks the `client` scope. Ask your operator for a new key. |
 | A mount or `history` says to run `flarefs login` | There's no sign-in for that server on this machine, or the server stopped renewing it. Run `flarefs login <server-url>`, with the mounts' `--cache-dir` if they set one. |
 | The mount fails saying access is refused (403) or the **Volume** isn't found (404) | Your email isn't on that **Volume**'s list, or the ID is wrong. Ask your operator. |
 | The mount fails saying the server needs upgrading | The server is older than the client. Ask your operator. |
@@ -185,4 +209,4 @@ Some servers still accept a shared token instead of a sign-in. Prefer `flarefs l
 - `flarefs login --token <server-url>` stores it, reading it from standard input or prompting for it without echo. It checks the token with one request first.
 - Or give it in the `FLAREFS_TOKEN` environment variable, or in a file with `--token-file`. Never give it as an option's value on the command line.
 
-A mount takes `--token-file` first, then `FLAREFS_TOKEN`, then what `login` stored. `logout` only removes a stored token, and mounts already running keep it.
+A mount takes a service key first, then `--token-file`, then `FLAREFS_TOKEN`, then what `login` stored. `logout` only removes a stored token, and mounts already running keep it.
