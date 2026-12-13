@@ -39,7 +39,21 @@ message ServerMessage {
     // client can bring what it has cached up to date. Never in reply to a
     // call.
     Changes changes = 2;
+    // Pushed to every Session after a garbage collection run that found
+    // chunks lost, so a client that still holds any uploads them (ADR 0030).
+    // Never in reply to a call.
+    LostChunks lost_chunks = 3;
   }
+}
+
+// Chunks whose object the Volume has lost: missing from R2, or damaged
+// there. A client uploads each it holds in its chunk cache, which the
+// server stores afresh, and ignores the rest. The server sends the list
+// again after its next run if any are still lost, and nothing when more
+// are lost than it lists.
+message LostChunks {
+  // Each lost chunk's SHA-256: 32 bytes.
+  repeated bytes hashes = 1;
 }
 
 // The changes one transaction made, in order. The Session whose call made

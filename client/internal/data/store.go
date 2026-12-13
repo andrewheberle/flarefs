@@ -472,6 +472,43 @@ func (s *Store) Has(hash [32]byte) bool {
 	return ok
 }
 
+// ErrNotCached says the chunk cache doesn't hold a chunk.
+var ErrNotCached = errors.New("the chunk isn't cached")
+
+// Cached returns a chunk the cache holds, opened and checked against its
+// hash, without fetching it: ErrNotCached if it isn't cached. A cached copy
+// that no longer opens, or doesn't match its hash, is dropped, and counts
+// as not cached. It doesn't count as a read.
+func (s *Store) Cached(ctx context.Context, hash [32]byte) ([]byte, error) {
+	k, err := s.key()
+	if err != nil {
+		return nil, err
+	}
+	name := k.name(hash)
+	s.mu.Lock()
+	el, ok := s.byName[name]
+	s.mu.Unlock()
+	if !ok {
+		return nil, ErrNotCached
+	}
+	b, err := s.openFile(ctx, k, name)
+	switch {
+	case err == nil && sha256.Sum256(b) == hash:
+		return b, nil
+	case errors.Is(err, fs.ErrNotExist):
+		// Evicted meanwhile, or removed behind the Store's back: drop
+		// checks that the entry is still this one.
+		s.drop(el)
+		return nil, ErrNotCached
+	case err == nil || errors.Is(err, errUnsealed):
+		s.log.Warn("dropping a damaged cached chunk", slog.String("cache_entry", hex.EncodeToString(name[:])))
+		s.drop(el)
+		return nil, ErrNotCached
+	default:
+		return nil, fmt.Errorf("reading a cached chunk: %w", err)
+	}
+}
+
 // Put adds a chunk this client already has, such as one it uploaded, so it
 // needn't be downloaded to be read. The caller vouches for its hash.
 func (s *Store) Put(hash [32]byte, b []byte) error {

@@ -5,6 +5,13 @@ import { SEAL_OVERHEAD, type ChunkCipher } from "./cipher";
  * R2 has the chunk's object, so a Commit can trust any hash with a live row.
  * Garbage collection condemns a row, then deletes it (ADR 0022): both count
  * as missing for a new reference.
+ *
+ * A live chunk whose object turns out missing or damaged is marked lost
+ * (ADR 0030): by the Worker, when a download finds it so, or by garbage
+ * collection's listing. A lost chunk counts as missing too, and the next
+ * upload of it is the one upload that overwrites an object, which makes it
+ * live again. It's marked by `lost_ns` rather than a {@link ChunkState}, as
+ * the column's CHECK admits only three (schema.ts, step 17).
  */
 
 /**
@@ -41,6 +48,12 @@ export const MAX_CHUNK_LENGTH = 4 * 1024 * 1024;
  * everything it does shares (ADR 0020).
  */
 export const MAX_UPLOAD_LENGTH = 1024 * 1024;
+
+/**
+ * R2's code for a change a bucket lock refuses, ObjectLockedByBucketPolicy,
+ * which the binding ends its message with (ADR 0030).
+ */
+export const LOCKED = /\(10069\)\s*$/;
 
 /** A chunk's SHA-256, as 64 lowercase hex characters: its name in URLs and R2 keys. */
 const CHUNK_HASH = /^[0-9a-f]{64}$/;
@@ -132,12 +145,17 @@ function chunkState(sql: SqlStorage, key: ArrayBuffer): ChunkState | null {
 }
 
 /** How the chunk whose SHA-256 is `key` is held, or `null` if it has no row. */
-function chunkRow(sql: SqlStorage, key: ArrayBuffer): { state: ChunkState; len: number; encrypted: boolean } | null {
-  const row = sql.exec("SELECT state, len, encrypted FROM chunks WHERE hash = ?", key).toArray()[0];
+function chunkRow(
+  sql: SqlStorage,
+  key: ArrayBuffer,
+): { state: ChunkState; len: number; encrypted: boolean; lost: boolean } | null {
+  const row = sql
+    .exec("SELECT state, len, encrypted, lost_ns IS NOT NULL AS lost FROM chunks WHERE hash = ?", key)
+    .toArray()[0];
   if (row === undefined) {
     return null;
   }
-  const { state, len, encrypted } = row;
+  const { state, len, encrypted, lost } = row;
   if (
     (state !== ChunkState.LIVE && state !== ChunkState.CONDEMNED && state !== ChunkState.DELETING) ||
     typeof len !== "number" ||
@@ -145,7 +163,41 @@ function chunkRow(sql: SqlStorage, key: ArrayBuffer): { state: ChunkState; len: 
   ) {
     throw new Error(`malformed chunks row: ${JSON.stringify(row)}`);
   }
-  return { state, len, encrypted: encrypted === 1 };
+  return { state, len, encrypted: encrypted === 1, lost: lost === 1 };
+}
+
+/**
+ * Marks the live chunk `hash` lost at `now` (ADR 0030): its object is
+ * missing from R2, or damaged there. `hash` is its SHA-256, as 32 bytes or
+ * in lowercase hex. A chunk that isn't live, or is lost already, is left as
+ * it is, so the row is written only when its state changes. So is one
+ * stored at or after `lookedAt`, when the look at R2 that found it so
+ * began: an upload may have written its object since, so the finding is
+ * out of date. The clocks count milliseconds, so a chunk stored in the
+ * millisecond the look began may have been stored after it, and is left
+ * too, for the next download or listing to find.
+ *
+ * @returns whether this marked it.
+ * @throws Error if `hash` isn't a chunk's name: the Worker checks it, so it's a bug.
+ */
+export function markLost(sql: SqlStorage, hash: string | ArrayBuffer, now: bigint, lookedAt: bigint): boolean {
+  if (typeof hash === "string" && !isChunkHash(hash)) {
+    throw new Error(`not a chunk hash: ${JSON.stringify(hash)}`);
+  }
+  const key = typeof hash === "string" ? hexToBytes(hash).buffer : hash;
+  return (
+    sql
+      .exec(
+        `UPDATE chunks SET lost_ns = CAST(? AS INTEGER)
+         WHERE hash = ? AND state = ? AND lost_ns IS NULL AND COALESCE(stored_ns, first_seen) < CAST(? AS INTEGER)
+         RETURNING hash`,
+        now.toString(),
+        key,
+        ChunkState.LIVE,
+        lookedAt.toString(),
+      )
+      .toArray().length > 0
+  );
 }
 
 /** Decodes lowercase hex, which {@link isChunkHash} has already checked. */
@@ -160,11 +212,16 @@ function hexToBytes(hex: string): Uint8Array<ArrayBuffer> {
 /**
  * The length of the chunk whose SHA-256 is `sha256` (32 bytes), or `null`
  * if the Volume doesn't have it live: it has no row, or is condemned or
- * deleting, which count as missing for a new reference (ADR 0022).
+ * deleting, which count as missing for a new reference (ADR 0022), or is
+ * lost, so a client that has it uploads it (ADR 0030).
  */
 export function chunkLength(sql: SqlStorage, sha256: Uint8Array): number | null {
   const row = sql
-    .exec("SELECT len FROM chunks WHERE hash = ? AND state = ?", sha256.slice().buffer, ChunkState.LIVE)
+    .exec(
+      "SELECT len FROM chunks WHERE hash = ? AND state = ? AND lost_ns IS NULL",
+      sha256.slice().buffer,
+      ChunkState.LIVE,
+    )
     .toArray()[0];
   if (row === undefined) {
     return null;
@@ -180,6 +237,9 @@ export function chunkLength(sql: SqlStorage, sha256: Uint8Array): number | null 
  * its keyed name unless R2 already has it there, then records it (ADR 0013,
  * ADR 0023). The Volume's object calls this, so the put and the row happen
  * in one place (ADR 0020).
+ *
+ * A lost chunk (ADR 0030) is stored afresh, overwriting whatever R2 holds
+ * under its keyed name: see {@link healChunk}.
  *
  * A chunk whose row says it's stored in plaintext, from before ADR 0023,
  * keeps that object, which migration seals (migrate.ts): this only records it
@@ -223,6 +283,9 @@ export async function storeChunk(
   if (row?.state === ChunkState.DELETING) {
     return "deleting";
   }
+  if (row?.lost === true) {
+    return healChunk(bucket, sql, cipher, volume, hash, key, body, now, recorded);
+  }
   if (row !== null && !row.encrypted) {
     if (row.state === ChunkState.LIVE) {
       return "existed";
@@ -260,16 +323,83 @@ export async function storeChunk(
   if (!recordChunk(sql, hash, body.byteLength, now(), true)) {
     return "deleting";
   }
+  if (created && row !== null) {
+    // The chunk had a row but R2 had no object, so a download or a listing
+    // may have found it lost while the put was out (ADR 0030).
+    restored(sql, key, now());
+  }
   recorded?.(name);
   return created ? "created" : "existed";
 }
 
 /**
+ * Records that an upload has just written the object of the chunk whose
+ * SHA-256 is `key`, which already had a row, sealed under its keyed name:
+ * it's live again if it was lost, counted for the next garbage collection run's report, and a report
+ * of it lost from before now is out of date (ADR 0030).
+ */
+function restored(sql: SqlStorage, key: ArrayBuffer, now: bigint): void {
+  const lost = chunkRow(sql, key)?.lost === true;
+  sql.exec("UPDATE chunks SET lost_ns = NULL, encrypted = 1, stored_ns = CAST(? AS INTEGER) WHERE hash = ?", now.toString(), key);
+  if (lost) {
+    sql.exec("UPDATE gc SET healed = healed + 1");
+  }
+}
+
+/**
+ * Stores afresh the lost chunk `hash`, whose SHA-256 is `key` (ADR 0030):
+ * seals it and puts it under its keyed name, overwriting whatever R2 holds
+ * there, the one upload that does, then makes it live, marks it sealed, and
+ * counts it for the next garbage collection run's report. A chunk stored in
+ * plaintext before ADR 0023 is sealed too, as its plaintext object is gone or
+ * damaged. A write the bucket lock refuses, as it does for 7 days after a
+ * damaged object was written, leaves the chunk lost, for a later upload.
+ *
+ * @throws Error if R2 fails or refuses the write.
+ */
+async function healChunk(
+  bucket: R2Bucket,
+  sql: SqlStorage,
+  cipher: () => Promise<ChunkCipher>,
+  volume: string,
+  hash: string,
+  key: ArrayBuffer,
+  body: ArrayBuffer,
+  now: () => bigint,
+  recorded?: (name: string) => void,
+): Promise<Stored> {
+  const sealer = await cipher();
+  const name = await sealer.name(hash);
+  try {
+    await putSealed(bucket, sealer, volume, hash, body, true);
+  } catch (err) {
+    if (err instanceof Error && LOCKED.test(err.message)) {
+      throw new Error(`the bucket lock keeps a lost chunk's damaged object, so it stays lost: ${err.message}`);
+    }
+    throw err;
+  }
+  // Garbage collection may have moved the row on to deleting, or deleted
+  // it, while the put was out, and its delete may follow the put.
+  const state = chunkState(sql, key);
+  if (state === null || state === ChunkState.DELETING) {
+    return "deleting";
+  }
+  if (!recordChunk(sql, hash, body.byteLength, now(), true)) {
+    return "deleting";
+  }
+  restored(sql, key, now());
+  recorded?.(name);
+  return "created";
+}
+
+/**
  * Seals the chunk `hash` of `volume`, whose plaintext is `body`, with
  * `cipher`, and puts it to R2 under its keyed name unless R2 already has
- * it there (ADR 0023). It records nothing: the caller does.
+ * it there (ADR 0023), or whatever R2 has there if `overwrite`, as only a
+ * lost chunk's upload asks (ADR 0030). It records nothing: the caller does.
  *
- * @returns `true` if this call created the object, `false` if R2 had it.
+ * @returns `true` if this call created or overwrote the object, `false`
+ * if R2 had it.
  * @throws Error if R2 fails, or holds an object there that isn't the size
  * of this chunk's seal.
  */
@@ -279,15 +409,16 @@ export async function putSealed(
   volume: string,
   hash: string,
   body: ArrayBuffer,
+  overwrite = false,
 ): Promise<boolean> {
   const key = sealedChunkKey(volume, await cipher.name(hash));
   const sealed = await cipher.seal(hash, body);
   // R2 checks the sealed bytes' hash too, and If-None-Match: * never
   // overwrites a chunk, though two seals of one chunk differ.
-  const created = await bucket.put(key, sealed, {
-    sha256: await crypto.subtle.digest("SHA-256", sealed),
-    onlyIf: new Headers({ "If-None-Match": "*" }),
-  });
+  const sha256 = await crypto.subtle.digest("SHA-256", sealed);
+  const created = overwrite
+    ? await bucket.put(key, sealed, { sha256 })
+    : await bucket.put(key, sealed, { sha256, onlyIf: new Headers({ "If-None-Match": "*" }) });
   // A put that finds the chunk there returns null.
   const stored = created ?? (await bucket.head(key));
   if (stored === null) {

@@ -157,6 +157,21 @@ function reference(v: Volume, ino: number, chunks: readonly Chunk[]): void {
   );
 }
 
+/** Whether the chunk's row is marked lost (ADR 0030). */
+/** The slot a name starts from in a listing's table of `slots`, as sweep.ts finds it, which keeps it private. */
+function slotOf(name: string, slots: number): number {
+  const high = Number.parseInt(name.slice(0, 8), 16);
+  const low = Number.parseInt(name.slice(8, 16), 16);
+  return Math.imul(high ^ Math.imul(low, 0x85ebca6b), 0x9e3779b1) & (slots - 1);
+}
+
+function lostOf(v: Volume, chunk: Chunk): boolean {
+  return (
+    v.sql.exec<{ lost: number }>("SELECT lost_ns IS NOT NULL AS lost FROM chunks WHERE hash = ?", hashBytes(chunk.hash)).one()
+      .lost === 1
+  );
+}
+
 /** The days, in nanoseconds. */
 function days(n: number): bigint {
   return BigInt(n) * NS_PER_DAY;
@@ -754,13 +769,161 @@ describe("listing R2", () => {
       reference(v, 10, [missing, wrong, plainWrong, fine, fineInPlaintext]);
 
       const report = await wholeRun(v, nowNs() + ORPHAN_AGE_NS + 1n);
-      expect(report).toMatchObject({ listed: 4, missing: 1, mismatched: 2, orphansDeleted: 0, orphansKept: 0 });
+      expect(report).toMatchObject({ listed: 4, missing: 1, mismatched: 2, orphansDeleted: 0, orphansKept: 0, lost: 3 });
       expect(error).toHaveBeenCalledWith(expect.objectContaining({ message: "garbage collection listing", problem: "wrong size" }));
       for (const chunk of [missing, wrong, plainWrong, fine, fineInPlaintext]) {
         expect(v.row(chunk)?.state).toBe(ChunkState.LIVE);
       }
+      // Lost, so the next upload of each stores it afresh (ADR 0030).
+      expect([missing, wrong, plainWrong, fine, fineInPlaintext].map((chunk) => lostOf(v, chunk))).toEqual([
+        true,
+        true,
+        true,
+        false,
+        false,
+      ]);
       expect((await env.CHUNKS.head(await v.key(wrong)))?.size).toBe(150);
       expect((await env.CHUNKS.head(await v.key(fine)))?.size).toBe(fine.bytes.byteLength + SEAL_OVERHEAD);
+    });
+  });
+
+  it("marks lost over many batches only the live chunks whose object is missing", async () => {
+    const { volume, stub } = fresh();
+    await inVolume(stub, volume, async (v) => {
+      const missing = await Promise.all(Array.from({ length: 5 }, () => newChunk()));
+      const kept = await Promise.all(Array.from({ length: 3 }, () => newChunk()));
+      for (const chunk of missing) {
+        recordChunk(v.sql, chunk.hash, chunk.bytes.byteLength, 1n, true);
+      }
+      for (const chunk of kept) {
+        await v.put(chunk);
+      }
+      reference(v, 10, [...missing, ...kept]);
+      // Condemned, so not lost: it counts as missing already.
+      const condemned = await newChunk();
+      recordChunk(v.sql, condemned.hash, condemned.bytes.byteLength, 1n, true);
+      v.sql.exec("UPDATE chunks SET state = ? WHERE hash = ?", ChunkState.CONDEMNED, hashBytes(condemned.hash));
+      reference(v, 11, [condemned]);
+
+      const limits = { ...SWEEP_LIMITS, listRows: 2 };
+      const report = await wholeRun(v, nowNs() + ORPHAN_AGE_NS + 1n, v.store(), limits);
+      expect(report).toMatchObject({ missing: 6, lost: 5 });
+      expect(missing.map((chunk) => lostOf(v, chunk))).toEqual([true, true, true, true, true]);
+      expect(kept.map((chunk) => lostOf(v, chunk))).toEqual([false, false, false]);
+      expect(lostOf(v, condemned)).toBe(false);
+    });
+  });
+
+  it("doesn't mark lost a chunk stored after the listing began", async () => {
+    const { volume, stub } = fresh();
+    await inVolume(stub, volume, async (v) => {
+      const now = nowNs() + ORPHAN_AGE_NS + 1n;
+      const [old, recent] = [await newChunk(), await newChunk()];
+      recordChunk(v.sql, old.hash, old.bytes.byteLength, 1n, true);
+      // Stored in the millisecond the listing began, so its upload's put
+      // may have come after the listing looked for it.
+      recordChunk(v.sql, recent.hash, recent.bytes.byteLength, now, true);
+      reference(v, 10, [old, recent]);
+      const report = await wholeRun(v, now, v.store());
+      expect(report).toMatchObject({ missing: 2, lost: 1 });
+      expect([lostOf(v, old), lostOf(v, recent)]).toEqual([true, false]);
+    });
+  });
+
+  it("marks every lost chunk though uploads add names while it marks them", async () => {
+    const { volume, stub } = fresh();
+    await inVolume(stub, volume, async (v) => {
+      // Two lost chunks whose names start from one slot of the listing's
+      // table, so the second sits in the next. Doubled, the table puts the
+      // first 1,024 slots on, and the second back in the slot both start
+      // from, behind where marking goes on from.
+      const named = async (): Promise<{ chunk: Chunk; name: string }> => {
+        const chunk = await newChunk();
+        return { chunk, name: await v.cipher.name(chunk.hash) };
+      };
+      const bySlot = new Map<number, { chunk: Chunk; name: string }[]>();
+      let found: { first: Chunk; second: Chunk; slot: number } | null = null;
+      while (found === null) {
+        const one = await named();
+        const slot = slotOf(one.name, 1024);
+        for (const other of bySlot.get(slot) ?? []) {
+          // The rows are named in order of hash, so the lower takes the slot.
+          const [first, second] = other.chunk.hash < one.chunk.hash ? [other, one] : [one, other];
+          if (slot < 1023 && slotOf(first.name, 2048) === slot + 1024 && slotOf(second.name, 2048) === slot) {
+            found = { first: first.chunk, second: second.chunk, slot };
+          }
+        }
+        bySlot.set(slot, [...(bySlot.get(slot) ?? []), one]);
+      }
+      const { first, second, slot } = found;
+      for (const chunk of [first, second]) {
+        recordChunk(v.sql, chunk.hash, chunk.bytes.byteLength, 1n, true);
+      }
+      reference(v, 10, [first, second]);
+      startRun(v.sql, nowNs());
+      mark(v, nowNs());
+      const limits = { ...SWEEP_LIMITS, listRows: 1 };
+      let listing: Listing | null = null;
+      // Through the listing of R2, which finds neither chunk's object, and
+      // the first marked.
+      while (!(listingFor(v.sql, listing)?.markingLost ?? false)) {
+        const result = await sweepBatch(v.store(), v.storage, listingFor(v.sql, listing), nowNs, limits);
+        listing = result.listing;
+      }
+      expect([lostOf(v, first), lostOf(v, second)]).toEqual([true, false]);
+      // Enough names new to the listing to double its table, if it kept
+      // them, none of them near the two chunks' slots.
+      for (let added = 0; added < 800; ) {
+        const name = toHex(crypto.getRandomValues(new Uint8Array(32)));
+        const at = slotOf(name, 2048);
+        if (Math.abs(at - slot) > 64 && Math.abs(at - slot - 1024) > 64) {
+          listing?.note(name);
+          added++;
+        }
+      }
+      for (;;) {
+        const result = await sweepBatch(v.store(), v.storage, listingFor(v.sql, listing), nowNs, limits);
+        listing = result.listing;
+        if (result.report !== undefined) {
+          break;
+        }
+      }
+      expect(lostOf(v, second)).toBe(true);
+    });
+  });
+
+  it("doesn't mark lost a chunk an upload stores afresh while the listing marks them", async () => {
+    const { volume, stub } = fresh();
+    await inVolume(stub, volume, async (v) => {
+      const chunks = [await newChunk(), await newChunk()];
+      for (const chunk of chunks) {
+        recordChunk(v.sql, chunk.hash, chunk.bytes.byteLength, 1n, true);
+      }
+      reference(v, 10, chunks);
+      startRun(v.sql, nowNs());
+      mark(v, nowNs());
+      // A batch marks one chunk lost at a time.
+      const limits = { ...SWEEP_LIMITS, listRows: 1 };
+      let listing: Listing | null = null;
+      // Through the deletion phase, the naming of the rows, the listing of
+      // R2, which finds neither chunk's object, and the first chunk marked.
+      while (!(listingFor(v.sql, listing)?.markingLost ?? false)) {
+        const result = await sweepBatch(v.store(), v.storage, listingFor(v.sql, listing), nowNs, limits);
+        listing = result.listing;
+      }
+      // Uploads record both chunks' names, as the object tells the listing.
+      for (const chunk of chunks) {
+        await v.put(chunk);
+        listing?.note(await v.cipher.name(chunk.hash));
+      }
+      for (;;) {
+        const result = await sweepBatch(v.store(), v.storage, listingFor(v.sql, listing), nowNs, limits);
+        listing = result.listing;
+        if (result.report !== undefined) {
+          break;
+        }
+      }
+      expect(chunks.filter((chunk) => lostOf(v, chunk))).toHaveLength(1);
     });
   });
 

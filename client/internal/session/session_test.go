@@ -450,6 +450,27 @@ func TestRepliesMatchedOutOfOrder(t *testing.T) {
 	}
 }
 
+func TestLostChunksDelivered(t *testing.T) {
+	f := newFakeServer()
+	got := make(chan [][]byte, 1)
+	cfg := testConfig(f)
+	cfg.OnLostChunks = func(hashes [][]byte) { got <- hashes }
+	open(t, cfg)
+	c := nextConn(t, f)
+	hash := bytes.Repeat([]byte{9}, 32)
+	c.send(&flarefsv1.ServerMessage{Kind: &flarefsv1.ServerMessage_LostChunks{LostChunks: &flarefsv1.LostChunks{
+		Hashes: [][]byte{hash},
+	}}})
+	select {
+	case hashes := <-got:
+		if len(hashes) != 1 || !bytes.Equal(hashes[0], hash) {
+			t.Errorf("hashes = %x", hashes)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no push")
+	}
+}
+
 func TestPushDelivered(t *testing.T) {
 	f := newFakeServer()
 	got := make(chan []*flarefsv1.Change, 1)

@@ -1,7 +1,7 @@
 import { ADMIN_PREFIX, serveAdmin } from "./admin";
 import { authenticate, bearerToken, type Principal } from "./auth";
 import { authenticateBrowser, serveSignIn, signInHref, withCookies } from "./browser";
-import { readChunk, serveChunk } from "./chunks";
+import { CorruptChunkError, readChunk, reportLost, serveChunk } from "./chunks";
 import {
   ConfigError,
   allowed,
@@ -135,6 +135,7 @@ async function serveNative(request: Request, env: Env, ctx: ExecutionContext, co
           cache: caches.default,
           keys: volumeKeys(env, volume),
           store: (hash, body) => volumeObject(env, volume).storeChunk(volume.id, hash, body),
+          lost: (hash, began) => volumeObject(env, volume).chunkLost(hash, began),
           waitUntil: (promise) => {
             ctx.waitUntil(promise);
           },
@@ -190,7 +191,7 @@ async function serveWeb(request: Request, env: Env, ctx: ExecutionContext, confi
   });
   switch (auth.kind) {
     case "signed-in":
-      return withCookies(await serveSignedIn(request, env, config, auth.principal, url, route), auth.cookies);
+      return withCookies(await serveSignedIn(request, env, ctx, config, auth.principal, url, route), auth.cookies);
     case "signed-out":
       // A download is a link the user followed, so it goes to sign in and
       // comes back; the app's own requests get a 401 and do the same.
@@ -217,6 +218,7 @@ async function serveWeb(request: Request, env: Env, ctx: ExecutionContext, confi
 async function serveSignedIn(
   request: Request,
   env: Env,
+  ctx: ExecutionContext,
   config: Config,
   principal: Principal,
   url: URL,
@@ -243,8 +245,7 @@ async function serveSignedIn(
       return serveDownload(
         request,
         {
-          read: async (hash) =>
-            (await readChunk({ bucket: env.CHUNKS, keys: volumeKeys(env, volume) }, volume.id, hash))?.bytes ?? null,
+          read: (hash) => readForDownload(env, ctx, volume, hash),
           lookup: (id) => volumeObject(env, volume).download(id),
         },
         volume.id,
@@ -333,6 +334,27 @@ function routeOf(pathname: string): Route | null {
     return { kind: "file", volume: file[1], file: file[2] };
   }
   return null;
+}
+
+/**
+ * Reads the chunk `hash` of `volume` for a file's download, telling the
+ * Volume's object if its object is missing or damaged (ADR 0030).
+ */
+async function readForDownload(env: Env, ctx: ExecutionContext, volume: VolumeConfig, hash: string): Promise<Uint8Array | null> {
+  const lost = (h: string, began: number): Promise<void> => volumeObject(env, volume).chunkLost(h, began);
+  const began = Date.now();
+  try {
+    const read = await readChunk({ bucket: env.CHUNKS, keys: volumeKeys(env, volume) }, volume.id, hash);
+    if (read === null) {
+      ctx.waitUntil(reportLost(lost, volume.id, hash, began));
+    }
+    return read?.bytes ?? null;
+  } catch (err) {
+    if (err instanceof CorruptChunkError) {
+      ctx.waitUntil(reportLost(lost, volume.id, hash, began));
+    }
+    throw err;
+  }
 }
 
 /** `volume`'s keys, which the isolate gets from the Volume's object once (ADR 0023). */

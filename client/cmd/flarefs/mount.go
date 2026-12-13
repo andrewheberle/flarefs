@@ -321,6 +321,11 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 	if err != nil {
 		return err
 	}
+	// Uploads the chunks the Volume has lost that the chunk cache holds,
+	// when the server asks (ADR 0030), until the mount ends.
+	healer := data.NewHealer(chunks, transfer, logger)
+	healCtx, stopHealing := context.WithCancel(ctx)
+	defer stopHealing()
 	s, err := session.Open(ctx, session.Config{
 		Dialer:           c.env.newDialer(cfg),
 		Machine:          machine,
@@ -328,6 +333,7 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 		ReconnectTimeout: cfg.reconnectTimeout,
 		Logger:           logger,
 		OnChanges:        fsys.Apply,
+		OnLostChunks:     func(hashes [][]byte) { healer.Heal(healCtx, hashes) },
 		OnReconnect:      fsys.Reconnected,
 	})
 	if err != nil {
@@ -337,6 +343,10 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 		return fmt.Errorf("opening a session: %w", err)
 	}
 	defer func() { _ = s.Close() }()
+	defer func() {
+		stopHealing()
+		healer.Wait()
+	}()
 	// The chunk cache and the Working copies are sealed with the Device's
 	// cache key, which only the Hello gives (ADR 0024). Recover opens
 	// leftovers only after this.

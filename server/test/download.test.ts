@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
-import { beforeAll, describe, expect, it } from "vitest";
+import { runInDurableObject } from "cloudflare:test";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { disposition, parseRange } from "../src/download";
 import { Disposition, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
 import { connect, hello, type TestClient } from "./client";
@@ -278,12 +279,29 @@ describe("the download route", () => {
     expect(response.headers.get("Allow")).toBe("GET, HEAD");
   });
 
-  it("cuts a download short when a chunk is missing", async () => {
+  it("cuts a download short when a chunk is missing, and tells the Volume it's lost", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
     const file = await write(client, `broken-${crypto.randomUUID()}.bin`, [10, 10]);
-    await env.CHUNKS.delete(await sealedKeyOf(file.hashes[1] ?? ""));
+    const missing = file.hashes[1] ?? "";
+    await env.CHUNKS.delete(await sealedKeyOf(missing));
     const response = await web(fileUrl(file.id));
     expect(response.status).toBe(200);
     await expect(response.arrayBuffer()).rejects.toThrow();
+    // Reported after the response, so it's awaited here (ADR 0030).
+    const lost = (hash: string): Promise<boolean> =>
+      runInDurableObject(env.VOLUMES.get(env.VOLUMES.idFromName("dev")), (_, state) =>
+        state.storage.sql
+          .exec<{ lost: number }>(
+            "SELECT lost_ns IS NOT NULL AS lost FROM chunks WHERE hash = ?",
+            Uint8Array.from(hash.match(/../g) ?? [], (h) => Number.parseInt(h, 16)).buffer,
+          )
+          .one().lost === 1,
+      );
+    await vi.waitFor(async () => {
+      expect(await lost(missing)).toBe(true);
+    });
+    expect(await lost(file.hashes[0] ?? "")).toBe(false);
+    vi.restoreAllMocks();
   });
 
   /** The name of file `id` in the dev Volume's root, from a listing. */

@@ -4,6 +4,7 @@ import {
   ChangeKind,
   ChangesSchema,
   ClientMessageSchema,
+  LostChunksSchema,
   Code,
   ReplySchema,
   ServerMessageSchema,
@@ -116,6 +117,22 @@ describe("WebSocketSession", () => {
     unsubscribe();
     socket.deliver({ case: "changes", value: create(ChangesSchema, { changes: [change(ChangeKind.UNLINKED, 4, 2)] }) });
     expect(seen).toEqual([ChangeKind.UNLINKED]);
+  });
+
+  it("ignores a push of lost chunks, as it keeps no chunks to heal them from", async () => {
+    const socket = new FakeSocket(
+      server((m) =>
+        m.call.case === "readDir"
+          ? { case: "reply", value: create(ReplySchema, { id: m.id, result: { case: "readDir", value: { entries: [entry(3, 2, "a.txt")] } } }) }
+          : null,
+      ),
+    );
+    const session = await opened(socket);
+    let calls = 0;
+    session.subscribe(() => calls++);
+    socket.deliver({ case: "lostChunks", value: create(LostChunksSchema, { hashes: [new Uint8Array(32).fill(9)] }) });
+    expect(calls).toBe(0);
+    expect((await session.readDir(2n)).map((e) => e.name)).toEqual(["a.txt"]);
   });
 
   it("fails waiting calls when the connection drops, and tells its close listeners", async () => {

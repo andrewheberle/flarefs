@@ -306,6 +306,25 @@ export const MIGRATIONS: readonly Migration[] = [
       until_ms  INTEGER NOT NULL
     ) WITHOUT ROWID`);
   },
+
+  // 17: Lost chunks (ADR 0030, chunks.ts). A live chunk whose object is
+  // missing from R2, or damaged there, is lost: `lost_ns` is when it was
+  // found so, on the object's clock, or NULL. It's a column rather than a
+  // fourth `state`, as step 7's CHECK admits only three, and rebuilding the
+  // table to change it would write every row. The partial index holds only
+  // lost chunks, so finding them reads no others, and costs a write only
+  // when a chunk is lost or healed. `healed` counts the lost chunks uploads
+  // stored afresh since the last garbage collection run finished.
+  // `stored_ns` is when an upload last wrote the object of a chunk whose
+  // row it already had, as it does only for a lost or missing one, or NULL,
+  // when `first_seen` says when it was stored. A report of the chunk lost
+  // from a look at R2 that began before then is out of date, and ignored.
+  (sql: SqlStorage): void => {
+    sql.exec("ALTER TABLE chunks ADD COLUMN lost_ns INTEGER");
+    sql.exec("ALTER TABLE chunks ADD COLUMN stored_ns INTEGER");
+    sql.exec("CREATE INDEX chunks_lost ON chunks (lost_ns) WHERE lost_ns IS NOT NULL");
+    sql.exec("ALTER TABLE gc ADD COLUMN healed INTEGER NOT NULL DEFAULT 0");
+  },
 ];
 
 /**

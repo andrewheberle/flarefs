@@ -16,10 +16,17 @@ import (
 // gone before the call was written, so the call can safely go on the next.
 var errNotSent = errors.New("the connection is gone")
 
+// pushes receives what the server pushes, each kind with its own function,
+// which may be nil.
+type pushes struct {
+	changes func([]*flarefsv1.Change)
+	lost    func([][]byte)
+}
+
 // connection is one Transport, with the calls waiting for replies on it.
 type connection struct {
-	t         Transport
-	onChanges func([]*flarefsv1.Change)
+	t      Transport
+	pushes pushes
 	// onFail is called once, as the connection fails, before any call can
 	// see that it has.
 	onFail func(*connection)
@@ -38,10 +45,10 @@ type connection struct {
 	done chan struct{}
 }
 
-func newConnection(t Transport, onChanges func([]*flarefsv1.Change), onFail func(*connection), replyTimeout, slowReply time.Duration, log *slog.Logger) *connection {
+func newConnection(t Transport, p pushes, onFail func(*connection), replyTimeout, slowReply time.Duration, log *slog.Logger) *connection {
 	c := &connection{
 		t:            t,
-		onChanges:    onChanges,
+		pushes:       p,
 		onFail:       onFail,
 		replyTimeout: replyTimeout,
 		slowReply:    slowReply,
@@ -181,8 +188,12 @@ func (c *connection) read() {
 		case *flarefsv1.ServerMessage_Reply:
 			c.deliver(kind.Reply)
 		case *flarefsv1.ServerMessage_Changes:
-			if c.onChanges != nil {
-				c.onChanges(kind.Changes.GetChanges())
+			if c.pushes.changes != nil {
+				c.pushes.changes(kind.Changes.GetChanges())
+			}
+		case *flarefsv1.ServerMessage_LostChunks:
+			if c.pushes.lost != nil {
+				c.pushes.lost(kind.LostChunks.GetHashes())
 			}
 		default:
 			c.log.Warn("ignoring a server message of an unknown kind")
