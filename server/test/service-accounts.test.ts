@@ -249,7 +249,10 @@ describe("a service account's key", () => {
     const issued = await issue("device");
     for (const device of ["b".repeat(32), ""]) {
       const reply = await helloOver(socket(await openSession(issued.key.key)), device);
-      expect(reply.result).toMatchObject({ case: "error", value: { code: Code.ACCESS_DENIED } });
+      expect(reply.result).toMatchObject({
+        case: "error",
+        value: { code: Code.ACCESS_DENIED, detail: expect.stringContaining("service account") as unknown },
+      });
     }
   });
 

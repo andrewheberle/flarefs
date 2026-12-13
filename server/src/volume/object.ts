@@ -51,6 +51,7 @@ import { MIGRATIONS, migrate } from "./schema";
 import { holders } from "./handles";
 import { closeSession, closeSessionsExcept, isValidMachine, openSession } from "./sessions";
 import { Refusal } from "./refusal";
+import { SERVICE_PREFIX } from "../service";
 import { DELETE, READ, WRITE } from "./share";
 import {
   MAX_LOST_PUSHED,
@@ -1133,9 +1134,16 @@ export class VolumeObject extends DurableObject<Env> {
       return refusal(id, Code.INVALID_ARGUMENT, "the machine name must be 1-255 characters, with no control characters");
     }
     const { deviceId } = hello;
-    // A `flarefs login` Grant works only on the Device that signed in (ADR 0034).
+    // A `flarefs login` Grant works only on the Device that signed in (ADR 0034),
+    // and a service account's key only on the account's Device (ADR 0036).
     if (attachment.device !== null && deviceId !== attachment.device) {
-      return refusal(id, Code.ACCESS_DENIED, "this sign-in belongs to another Device: run flarefs login on this one");
+      return refusal(
+        id,
+        Code.ACCESS_DENIED,
+        attachment.principal.startsWith(SERVICE_PREFIX)
+          ? "this service account's key works only from the account's own Device: give its Device ID, as the admin routes list it"
+          : "this sign-in belongs to another Device: run flarefs login on this one",
+      );
     }
     if (deviceId === "") {
       return this.startSession(ws, id, hello, attachment, new Uint8Array(0));
