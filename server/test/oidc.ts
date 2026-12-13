@@ -288,8 +288,11 @@ export interface Tokens {
   readonly expires_in: number;
 }
 
-/** Exchanges the client's code for tokens, authenticating with `secret` (HTTP Basic) if the client has one. */
-export async function exchange(client: ClientRequest, back: URL, environment: Env = oauthEnv(), secret?: string): Promise<Response> {
+/** How a confidential client authenticates: with its secret, by HTTP Basic, or with a client assertion (RFC 7523). */
+export type Credentials = { readonly secret: string } | { readonly assertion: string };
+
+/** Exchanges the client's code for tokens, authenticating with `credentials` if the client has any. */
+export async function exchange(client: ClientRequest, back: URL, environment: Env = oauthEnv(), credentials?: Credentials): Promise<Response> {
   expect(back.searchParams.get("state")).toBe("client-state");
   const form = new URLSearchParams({
     grant_type: "authorization_code",
@@ -299,13 +302,19 @@ export async function exchange(client: ClientRequest, back: URL, environment: En
     resource: client.resource,
   });
   const headers = new Headers({ "Content-Type": "application/x-www-form-urlencoded" });
-  if (secret === undefined) {
+  if (credentials === undefined) {
     form.set("client_id", client.clientId);
+  } else if ("secret" in credentials) {
+    headers.set("Authorization", basicAuth(client.clientId, credentials.secret));
   } else {
-    headers.set("Authorization", basicAuth(client.clientId, secret));
+    form.set("client_assertion_type", JWT_BEARER);
+    form.set("client_assertion", credentials.assertion);
   }
   return send(new Request(`${ORIGIN}/oauth/token`, { method: "POST", headers, body: form }), environment);
 }
+
+/** A client assertion's type (RFC 7523). */
+export const JWT_BEARER = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 
 /** An HTTP Basic `Authorization` value for a client's ID and secret (RFC 6749 section 2.3.1). */
 export function basicAuth(clientId: string, secret: string): string {

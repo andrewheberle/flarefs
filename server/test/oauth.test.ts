@@ -1,4 +1,5 @@
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import { SignJWT, exportJWK, generateKeyPair } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ClientMessageSchema, Code, ServerMessageSchema, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
 import {
@@ -6,6 +7,7 @@ import {
   DEVICE_A,
   DEVICE_B,
   IDP,
+  JWT_BEARER,
   ORIGIN,
   authorize,
   basicAuth,
@@ -792,7 +794,7 @@ describe("revoking a Grant while it's being refreshed", () => {
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
     });
     const back = location(await returnFromProvider(browser, provider, location(allow), { email }));
-    const exchanged = await exchange(client, back, oauthEnv(), secret);
+    const exchanged = await exchange(client, back, oauthEnv(), { secret });
     expect(exchanged.status).toBe(200);
     return { clientId, secret, tokens: await exchanged.json<Tokens>() };
   }
@@ -854,6 +856,86 @@ describe("revoking a Grant while it's being refreshed", () => {
     expect(answer.status).toBe(400);
     expect(await answer.json()).toMatchObject({ error: "invalid_grant" });
     expect(await grantsOf("cy.inflight@example.com")).toBe(0);
+  });
+
+  /** A key a client assertion is signed with. */
+  type SigningKey = Parameters<SignJWT["sign"]>[0];
+
+  /** Signs `email` in through a client named by its metadata document, which authenticates with signed assertions (RFC 7523). */
+  async function signInWithAssertions(
+    email: string,
+  ): Promise<{ readonly clientId: string; readonly assertion: (signedBy?: SigningKey) => Promise<string>; readonly stranger: SigningKey; readonly tokens: Tokens }> {
+    const clientId = `https://agent.example/clients/${crypto.randomUUID()}.json`;
+    const { publicKey, privateKey } = await generateKeyPair("ES256", { extractable: true });
+    const stranger = (await generateKeyPair("ES256")).privateKey;
+    const jwk = { ...(await exportJWK(publicKey)), kid: "agent-key", alg: "ES256", use: "sig" };
+    const fetches = vi.mocked(globalThis.fetch);
+    const forward = fetches.getMockImplementation();
+    fetches.mockImplementation(async (input, init) => {
+      const request = new Request(input, init);
+      if (request.url === clientId) {
+        return Response.json({
+          client_id: clientId,
+          client_name: "An agent with keys",
+          redirect_uris: ["https://agent.example/callback"],
+          token_endpoint_auth_method: "private_key_jwt",
+          token_endpoint_auth_signing_alg: "ES256",
+          jwks: { keys: [jwk] },
+          grant_types: ["authorization_code", "refresh_token"],
+          response_types: ["code"],
+        });
+      }
+      if (forward === undefined) {
+        throw new Error(`unexpected fetch of ${request.url}`);
+      }
+      return forward(input, init);
+    });
+    const assertion = (signedBy: SigningKey = privateKey): Promise<string> =>
+      new SignJWT({})
+        .setProtectedHeader({ alg: "ES256", kid: "agent-key" })
+        .setIssuer(clientId)
+        .setSubject(clientId)
+        .setAudience(ORIGIN)
+        .setJti(crypto.randomUUID())
+        .setIssuedAt()
+        .setExpirationTime("2m")
+        .sign(signedBy);
+    const client: ClientRequest = { clientId, redirectUri: "https://agent.example/callback", resource: `${ORIGIN}/mcp` };
+    const browser = new Browser();
+    const handle = /name="handle" value="([^"]+)"/.exec(await (await authorize(browser, client)).text())?.[1] ?? "";
+    const allow = await browser.fetch(`${ORIGIN}/authorize`, {
+      method: "POST",
+      body: new URLSearchParams({ handle, decision: "allow" }),
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    });
+    const back = location(await returnFromProvider(browser, provider, location(allow), { email }));
+    const exchanged = await exchange(client, back, oauthEnv(), { assertion: await assertion() });
+    expect(exchanged.status).toBe(200);
+    return { clientId, assertion, stranger, tokens: await exchanged.json<Tokens>() };
+  }
+
+  it("marks a Grant its client revokes with an assertion that names no client_id, only once the assertion is verified", async () => {
+    const { assertion, stranger, tokens } = await signInWithAssertions("cal.inflight@example.com");
+    const revoke = async (signedBy?: SigningKey): Promise<Response> =>
+      send(
+        new Request(`${ORIGIN}/oauth/token`, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({
+            token: tokens.refresh_token,
+            token_type_hint: "refresh_token",
+            client_assertion_type: JWT_BEARER,
+            client_assertion: await assertion(signedBy),
+          }),
+        }),
+        oauthEnv(),
+      );
+    expect((await revoke(stranger)).status).toBe(401);
+    expect(await marked(tokens.refresh_token)).toBe(false);
+    expect(await grantsOf("cal.inflight@example.com")).toBe(1);
+    expect((await revoke()).status).toBe(200);
+    expect(await marked(tokens.refresh_token)).toBe(true);
+    expect(await grantsOf("cal.inflight@example.com")).toBe(0);
   });
 
   it("marks nothing for a revocation naming another client than the Grant's", async () => {

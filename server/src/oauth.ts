@@ -300,9 +300,13 @@ async function revocationOf(server: OAuthAuthorizationServer<Env>, request: Requ
 }
 
 /**
- * The client ID a token endpoint request names, from HTTP Basic credentials
- * or else the form, read as the library reads them, or `null` if it names
- * none this way (a client assertion without `client_id`).
+ * The client ID a token endpoint request names, read as the library reads
+ * it: from HTTP Basic credentials, else the form's `client_id`, else the
+ * issuer of its client assertion. It's only a claim: the library
+ * authenticates the client, and {@link tokenEndpoint} marks a Grant for a
+ * client that proves more than its ID only once the library has accepted it.
+ *
+ * @returns the client ID, or `null` if the request names none.
  */
 function clientIdOf(request: Request, form: URLSearchParams): string | null {
   const header = request.headers.get("Authorization");
@@ -320,7 +324,25 @@ function clientIdOf(request: Request, form: URLSearchParams): string | null {
     }
   }
   const named = form.get("client_id");
-  return named === "" ? null : named;
+  if (named !== null && named !== "") {
+    return named;
+  }
+  return assertionIssuer(form.get("client_assertion"));
+}
+
+/** The `iss` claim of a client assertion, a JWT, read without verifying it, or `null` if it has none. */
+function assertionIssuer(assertion: string | null): string | null {
+  const payload = assertion?.split(".")[1];
+  if (payload === undefined) {
+    return null;
+  }
+  try {
+    const claims: unknown = JSON.parse(atob(payload.replace(/-/g, "+").replace(/_/g, "/")));
+    const iss: unknown = typeof claims === "object" && claims !== null ? Reflect.get(claims, "iss") : undefined;
+    return typeof iss === "string" && iss !== "" ? iss : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
