@@ -228,40 +228,73 @@ export function requestTokens(env: Env, ctx: ExecutionContext, config: OAuthConf
 
 /**
  * Passes a request to the library's token endpoint. A revocation (RFC 7009)
- * of a Grant's refresh token first marks the Grant revoked, as
- * {@link revokeGrant} does, so a refresh in flight can't bring it back. Only
- * the Grant's own refresh token marks it, since anyone holding that could
- * revoke the Grant anyway: a token that merely names a Grant marks nothing.
+ * of a Grant's refresh token also marks the Grant revoked (see
+ * {@link revokedKey}), so a refresh in flight can't bring it back. A public
+ * client proves nothing but its ID, which the refresh token's holder knows
+ * anyway, so its Grant is marked first, as {@link revokeGrant} does. Any
+ * other client is authenticated by the library, so its Grant is marked only
+ * once the library has revoked it: a wrong secret marks nothing, though a
+ * refresh in flight may then still bring the Grant back.
  */
 async function tokenEndpoint(server: OAuthAuthorizationServer<Env>, request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-  const type = request.headers.get("Content-Type") ?? "";
-  if (request.method === "POST" && type.startsWith("application/x-www-form-urlencoded")) {
-    const form = new URLSearchParams(await request.clone().text());
-    const token = form.get("token");
-    // The library's own test for a revocation.
-    if (!form.get("grant_type") && token !== null && token !== "") {
-      await markIfRefreshToken(env, token);
-    }
+  const revoking = await revocationOf(server, request, env);
+  if (revoking?.publicClient === true) {
+    await markRevoked(env, revoking.userId, revoking.grantId);
   }
-  return server.fetch(request, env, ctx);
+  const response = await server.fetch(request, env, ctx);
+  if (revoking?.publicClient === false && response.ok && (await env.OAUTH_KV.get(`grant:${revoking.userId}:${revoking.grantId}`)) === null) {
+    await markRevoked(env, revoking.userId, revoking.grantId);
+  }
+  return response;
 }
 
-/** Marks the Grant `token` names revoked, if `token` is its refresh token, current or previous. */
-async function markIfRefreshToken(env: Env, token: string): Promise<void> {
+/** A revocation of a Grant's own refresh token, by its own client. */
+interface Revocation {
+  readonly userId: string;
+  readonly grantId: string;
+  /** Whether the request is from a public client, sending only its ID. */
+  readonly publicClient: boolean;
+}
+
+/**
+ * The Grant `request` revokes with its refresh token, current or previous,
+ * if it's one. A token that merely names a Grant, or a client other than the
+ * Grant's, revokes nothing, as the library checks too.
+ */
+async function revocationOf(server: OAuthAuthorizationServer<Env>, request: Request, env: Env): Promise<Revocation | null> {
+  // The library's own tests for a form, and for a revocation.
+  const type = (request.headers.get("Content-Type") ?? "").split(";")[0]?.trim().toLowerCase();
+  if (request.method !== "POST" || type !== "application/x-www-form-urlencoded") {
+    return null;
+  }
+  const form = new URLSearchParams(await request.clone().text());
+  const token = form.get("token");
+  if (form.get("grant_type") || token === null || token === "") {
+    return null;
+  }
   const parts = token.split(":");
   if (parts.length !== 3) {
-    return;
+    return null;
   }
   const [userId = "", grantId = ""] = parts;
   const grant: unknown = await env.OAUTH_KV.get(`grant:${userId}:${grantId}`, "json");
   if (typeof grant !== "object" || grant === null) {
-    return;
+    return null;
   }
   // The library keys a refresh token by the hex SHA-256 of the whole token.
   const id = await sha256Hex(token);
-  if (Reflect.get(grant, "refreshTokenId") === id || Reflect.get(grant, "previousRefreshTokenId") === id) {
-    await markRevoked(env, userId, grantId);
+  const clientId: unknown = Reflect.get(grant, "clientId");
+  if ((Reflect.get(grant, "refreshTokenId") !== id && Reflect.get(grant, "previousRefreshTokenId") !== id) || typeof clientId !== "string") {
+    return null;
   }
+  const bare =
+    request.headers.get("Authorization") === null &&
+    !form.get("client_secret") &&
+    !form.get("client_assertion") &&
+    !form.get("client_assertion_type") &&
+    form.get("client_id") === clientId;
+  const client = bare ? await server.getOAuthApi(env).lookupClient(clientId) : null;
+  return { userId, grantId, publicClient: client?.tokenEndpointAuthMethod === "none" };
 }
 
 /**

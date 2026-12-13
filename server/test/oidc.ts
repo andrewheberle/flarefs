@@ -288,25 +288,28 @@ export interface Tokens {
   readonly expires_in: number;
 }
 
-/** Exchanges the client's code for tokens. */
-export async function exchange(client: ClientRequest, back: URL, environment: Env = oauthEnv()): Promise<Response> {
+/** Exchanges the client's code for tokens, authenticating with `secret` (HTTP Basic) if the client has one. */
+export async function exchange(client: ClientRequest, back: URL, environment: Env = oauthEnv(), secret?: string): Promise<Response> {
   expect(back.searchParams.get("state")).toBe("client-state");
   const form = new URLSearchParams({
     grant_type: "authorization_code",
     code: back.searchParams.get("code") ?? "",
     redirect_uri: client.redirectUri,
-    client_id: client.clientId,
     code_verifier: VERIFIER,
     resource: client.resource,
   });
-  return send(
-    new Request(`${ORIGIN}/oauth/token`, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: form,
-    }),
-    environment,
-  );
+  const headers = new Headers({ "Content-Type": "application/x-www-form-urlencoded" });
+  if (secret === undefined) {
+    form.set("client_id", client.clientId);
+  } else {
+    headers.set("Authorization", basicAuth(client.clientId, secret));
+  }
+  return send(new Request(`${ORIGIN}/oauth/token`, { method: "POST", headers, body: form }), environment);
+}
+
+/** An HTTP Basic `Authorization` value for a client's ID and secret (RFC 6749 section 2.3.1). */
+export function basicAuth(clientId: string, secret: string): string {
+  return `Basic ${btoa(`${encodeURIComponent(clientId)}:${encodeURIComponent(secret)}`)}`;
 }
 
 /** The command line's client, read from /v1/login, on a loopback port. */

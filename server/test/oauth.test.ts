@@ -8,6 +8,7 @@ import {
   IDP,
   ORIGIN,
   authorize,
+  basicAuth,
   cliClient,
   exchange,
   location,
@@ -746,6 +747,86 @@ describe("revoking a Grant while it's being refreshed", () => {
     await signInCli(provider, DEVICE_F, { email: "uma.inflight@example.com" });
     expect(await marked(first.refresh_token)).toBe(true);
     expect(await grantsOf("uma.inflight@example.com")).toBe(1);
+  });
+
+  it("marks a Grant revoked with a form whose media type is in mixed case", async () => {
+    const tokens = await signInCli(provider, DEVICE_F, { email: "xena.inflight@example.com" });
+    const { clientId } = await cliClient();
+    const response = await send(
+      new Request(`${ORIGIN}/oauth/token`, {
+        method: "POST",
+        headers: { "Content-Type": "Application/X-WWW-Form-Urlencoded; charset=UTF-8" },
+        body: new URLSearchParams({ token: tokens.refresh_token, token_type_hint: "refresh_token", client_id: clientId }),
+      }),
+      oauthEnv(),
+    );
+    expect(response.status).toBe(200);
+    expect(await marked(tokens.refresh_token)).toBe(true);
+    expect(await grantsOf("xena.inflight@example.com")).toBe(0);
+  });
+
+  it("marks a confidential client's Grant only once it has authenticated and the Grant is revoked", async () => {
+    const registered = await send(
+      new Request(`${ORIGIN}/oauth/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          client_name: "A confidential agent",
+          redirect_uris: ["https://agent.example/callback"],
+          token_endpoint_auth_method: "client_secret_basic",
+          grant_types: ["authorization_code", "refresh_token"],
+          response_types: ["code"],
+        }),
+      }),
+      oauthEnv(),
+    );
+    expect(registered.status).toBe(201);
+    const { client_id: clientId, client_secret: secret } = await registered.json<{ client_id: string; client_secret: string }>();
+    const client: ClientRequest = { clientId, redirectUri: "https://agent.example/callback", resource: `${ORIGIN}/mcp` };
+    const browser = new Browser();
+    const handle = /name="handle" value="([^"]+)"/.exec(await (await authorize(browser, client)).text())?.[1] ?? "";
+    const allow = await browser.fetch(`${ORIGIN}/authorize`, {
+      method: "POST",
+      body: new URLSearchParams({ handle, decision: "allow" }),
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    });
+    const back = location(await returnFromProvider(browser, provider, location(allow), { email: "yara.inflight@example.com" }));
+    const exchanged = await exchange(client, back, oauthEnv(), secret);
+    expect(exchanged.status).toBe(200);
+    const tokens = await exchanged.json<Tokens>();
+    const revokeWith = (s: string): Promise<Response> =>
+      send(
+        new Request(`${ORIGIN}/oauth/token`, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded", Authorization: basicAuth(clientId, s) },
+          body: new URLSearchParams({ token: tokens.refresh_token, token_type_hint: "refresh_token" }),
+        }),
+        oauthEnv(),
+      );
+
+    expect((await revokeWith("not-its-secret")).status).toBe(401);
+    expect(await marked(tokens.refresh_token)).toBe(false);
+    expect(await grantsOf("yara.inflight@example.com")).toBe(1);
+
+    expect((await revokeWith(secret)).status).toBe(200);
+    expect(await marked(tokens.refresh_token)).toBe(true);
+    expect(await grantsOf("yara.inflight@example.com")).toBe(0);
+  });
+
+  it("refuses the code exchange of a sign-in whose Grant was revoked meanwhile", async () => {
+    const browser = new Browser();
+    const client = await cliClient(DEVICE_F);
+    const upstream = location(await authorize(browser, client));
+    const back = location(await returnFromProvider(browser, provider, upstream, { email: "zoe.inflight@example.com" }));
+    // As a revocation that came between the sign-in and its exchange, and was undone.
+    const { userId, grantId } = idsOf(back.searchParams.get("code") ?? "");
+    await oauthEnv().OAUTH_KV.put(`flarefs:revoked:${userId}:${grantId}`, "1");
+    const answer = await exchange(client, back);
+    expect(answer.status).toBe(400);
+    const body = await answer.json<Record<string, unknown>>();
+    expect(body).toMatchObject({ error: "invalid_grant" });
+    expect(body).not.toHaveProperty("access_token");
+    expect(await grantsOf("zoe.inflight@example.com")).toBe(0);
   });
 
   it.each([
