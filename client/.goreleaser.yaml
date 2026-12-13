@@ -67,6 +67,9 @@ archives:
       - src: ../LICENSE
         strip_parent: true
       - README.md
+      # The user guide, beside the contributor README.
+      - src: ../docs/using.md
+        strip_parent: true
 
 nfpms:
   - ids:

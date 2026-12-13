@@ -230,7 +230,7 @@ Releases are on [GitHub Releases](https://github.com/andrewheberle/flarefs/relea
 - **Linux:** install the `.deb` or `.rpm`, which puts `flarefs` in `/usr/bin` and pulls in `fuse3`, or unpack the `.tar.gz` and install FUSE 3 yourself.
 - **Windows:** install [WinFsp](https://winfsp.dev) first, such as with `winget install WinFsp.WinFsp`, then the `.msi` (amd64), which refuses to install without WinFsp. It puts `flarefs.exe` in `C:\Program Files\FlareFS`, adds that to the machine's `PATH`, and registers the client with the WinFsp Launcher, so "Map network drive" mounts **Volumes** and "Reconnect at sign-in" mounts them at each sign-in, as [client/contrib/windows](client/contrib/windows/README.md) describes from its step 3. An upgrade while **Volumes** are mounted replaces `flarefs.exe` at the next restart, so disconnect the drives first or restart afterwards. Uninstalling leaves each user's cache, config and stored token. On arm64, or without an installer, unpack the `.zip` instead and register the Launcher with the script in `client/contrib/windows`. `flarefs.exe` and the MSI are Authenticode-signed (ADR 0033).
 
-`flarefs version` prints the version, and [client/README.md](client/README.md) covers mounting. To check a download, verify the signature on `checksums.txt`, then the file against it, or verify the file's build provenance with the GitHub CLI:
+`flarefs version` prints the version, and [docs/using.md](docs/using.md) covers signing in and mounting. To check a download, verify the signature on `checksums.txt`, then the file against it, or verify the file's build provenance with the GitHub CLI:
 
 ```sh
 cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
