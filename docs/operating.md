@@ -1,0 +1,112 @@
+# Operating FlareFS
+
+Running a FlareFS server once it's deployed: new releases, **Volumes** and access, rotating the master key, and the logs to watch. [deploying.md](deploying.md) sets the server up, and the commands here take the same variables (`API_HOST`, `BUCKET`, `SECRETS_DIR`) and run from `server/` in the same way. Terms in bold are in the repo's [GLOSSARY.md](../GLOSSARY.md).
+
+## Deploying a new release
+
+1. Read the release's `CHANGELOG.md` entry, and "Upgrading from older versions" below, for anything to do before it deploys.
+2. Check out the tag, and see what changed in the Worker's config since the release you run:
+   ```sh
+   git fetch --tags && git switch --detach v<version>
+   git diff v<old version> v<version> -- wrangler.jsonc wrangler.production.example.jsonc
+   ```
+   Carry any change besides the account config into `wrangler.production.jsonc`.
+3. Install the packages, build the web app if you serve it, and deploy:
+   ```sh
+   npm ci
+   (cd ../web && npm ci && npm run build)    # only with the web app
+   npx wrangler deploy --config wrangler.production.jsonc --dry-run
+   npx wrangler deploy --config wrangler.production.jsonc
+   ```
+
+## Adding a Volume
+
+Add it to `FLAREFS_VOLUMES` in `wrangler.production.jsonc`, with its `id`, `label` and `users` list, and deploy. Its Durable Object is created where its first request comes from (ADR 0003), so make the first mount from near its users, or give it a `locationHint` first.
+
+## Access and offboarding
+
+Who may use a **Volume** is its `users` list: emails, or `"*"` for everyone who signs in. Change the list and deploy.
+
+Signing in gives each client a **Grant**. Access tokens last an hour and refresh tokens 30 days, renewed while in use. Each renewal asks the identity provider again, so a user the provider has disabled or removed loses access within the hour. A provider that gives no refresh token isn't asked again, and its users keep access until their **Grants** expire unused, 30 days after their last renewal.
+
+To offboard someone:
+
+1. Disable them at the provider.
+2. Take them off every **Volume**'s `users` list, and deploy.
+3. Revoke their **Grants**, which closes the **Sessions** they opened at once. Without step 1, they could sign in again.
+
+The operator lists and revokes **Grants** with the admin token:
+
+```sh
+ADMIN="Authorization: Bearer $(cat "$SECRETS_DIR/admin-token")"
+# A Principal's Grants, or those made on a Device
+curl -H "$ADMIN" "https://$API_HOST/v1/admin/grants?principal=alice@example.com"
+curl -H "$ADMIN" "https://$API_HOST/v1/admin/grants?device=<device ID>"
+# Revoke one Grant, all of a Principal's, or all made on a Device
+curl -X DELETE -H "$ADMIN" "https://$API_HOST/v1/admin/grants?principal=alice@example.com&grant=<grant ID>"
+curl -X DELETE -H "$ADMIN" "https://$API_HOST/v1/admin/grants?principal=alice@example.com"
+curl -X DELETE -H "$ADMIN" "https://$API_HOST/v1/admin/grants?device=<device ID>"
+```
+
+Every **Volume** refuses new **Sessions** with a revoked **Grant** from then on, even while KV, which is only eventually consistent, still shows its tokens. A revoked token can still fetch chunks for up to a minute.
+
+Until #338, the shared `FLAREFS_TOKEN` reaches every **Volume**, whatever its `users` list says. Anyone who has had it keeps that access until it's replaced with a new value (`wrangler secret put FLAREFS_TOKEN`, as in deploying.md step 7).
+
+## Rotating the master key
+
+Rotating the master key re-wraps each **Volume**'s key with a new master key. It never re-encrypts a chunk, so it takes one call per **Volume** however much they hold (ADR 0023). Each master key is a new secret: editing a secret's value would change it in every Worker at once, and strand the **Volume** keys the old value wraps.
+
+1. Make the new key, and keep a copy outside Cloudflare, as for the first:
+   ```sh
+   openssl rand -base64 32 | tr -d '\n' > "$SECRETS_DIR/master-key-2"
+   ```
+2. Create it as a new secret, with the next number in its name, and paste the file's line at the prompt:
+   ```sh
+   npx wrangler secrets-store secret create <store ID> --name flarefs-master-key-2 --scopes workers --remote
+   ```
+3. In `wrangler.production.jsonc`, bind the new secret as `FLAREFS_MASTER_KEY`, and the old one as `FLAREFS_MASTER_KEY_PREVIOUS`, then deploy:
+   ```jsonc
+   "secrets_store_secrets": [
+     { "binding": "FLAREFS_MASTER_KEY", "store_id": "<store ID>", "secret_name": "flarefs-master-key-2" },
+     { "binding": "FLAREFS_MASTER_KEY_PREVIOUS", "store_id": "<store ID>", "secret_name": "flarefs-master-key-1" }
+   ],
+   ```
+   A **Volume**'s object that finds its key wrapped by the previous master key re-wraps it with the current one the first time it needs it, and logs a line saying so. Clients notice nothing.
+4. Finish the rotation for every **Volume**, including those nobody is using, with the master key report:
+   ```sh
+   curl -X POST -H "Authorization: Bearer $(cat "$SECRETS_DIR/admin-token")" "https://$API_HOST/v1/admin/master-keys"
+   ```
+   It wakes each **Volume** the Worker serves, which re-wraps its key if it needs to, and answers with each one's state:
+   - `current`: wrapped by the current master key. `rewrappedFrom` names the old key if this call re-wrapped it.
+   - `none`: the **Volume** has no key yet. Its first chunk will make one, under the current master key.
+   - `error`: neither bound master key wraps it, or its object couldn't be reached. `master` is the ID of the master key that wraps it, or empty if the object couldn't be reached, and `error` says what went wrong. Nothing about it is changed.
+
+   `remaining` counts the errors. Run it again until it's 0. A master key's ID is the first 8 bytes of an HMAC under it, in hex, so a `master` that matches neither bound key means a **Volume** was wrapped by an older key still. Bind that one as `FLAREFS_MASTER_KEY_PREVIOUS` and run the report again. An empty `master` says nothing about keys: run the report again once the object can be reached.
+5. Once `remaining` is 0, remove the `FLAREFS_MASTER_KEY_PREVIOUS` binding and deploy. Then delete the old secret:
+   ```sh
+   npx wrangler secrets-store secret list <store ID> --remote      # for the old secret's ID
+   npx wrangler secrets-store secret delete <store ID> --secret-id <secret ID> --remote
+   ```
+   Keep the old key's copy outside Cloudflare as long as any **Backup** taken before the rotation (ADR 0028) is kept, as those need it.
+
+## Logs to watch
+
+The Worker logs to Workers Logs (`"observability"` in the config), and `npx wrangler tail --config wrangler.production.jsonc` follows them live. These lines are worth watching:
+
+- `refusing requests: bad configuration`: the config or a secret is wrong, and every request answers 500 until it's fixed. The line says which.
+- `garbage collection`: one per **Volume** a day, with what the run found and deleted (ADR 0022). A delete that failed is logged as a `garbage collection delete` error, and tried again by the next run. A `garbage collection batch` error is tried again a minute later.
+- `garbage collection listing` errors: an object in R2 of the wrong size, found by the listing of the bucket at most once a week. That's a damaged chunk (ADR 0030).
+- `chunk migration`: chunks stored before encryption (v0.2.0) being sealed, with how many remain.
+- `re-wrapped the Volume's key`: a rotation reaching a **Volume**.
+
+## Backups and rollback
+
+The operator's **Rollback** of a **Volume** (ADR 0027) and **Backups** outside the account (ADR 0028) are designed but not built yet (#177). Until then, the bucket lock (deploying.md step 2) keeps each chunk for 7 days after it's written, and each file's **Generation history** keeps earlier versions that users restore themselves with `flarefs history`.
+
+## Upgrading from older versions
+
+What a deployment does before it deploys a release newer than the one it runs, oldest first.
+
+- **To v0.2.0:** chunks are encrypted. Make and bind the master key (deploying.md step 4, and `secrets_store_secrets` in the config) before deploying, or every chunk upload and download fails with 503. Chunks stored before then still download, and garbage collection seals them in the background, logging `chunk migration`.
+- **To v0.4.0:** users sign in through the Worker. Create the KV namespace (deploying.md step 3), which the Worker binds whether or not signing in is on, and set `kv_namespaces`. A deployment with the web app must also turn signing in on (deploying.md step 5, `FLAREFS_OIDC` and `FLAREFS_OIDC_CLIENT_SECRET`), as the web hostname refuses every request without it. Then remove the Cloudflare Access application, and drop `teamDomain` and `audience` from `FLAREFS_WEB`. A **Volume**'s `web` list is now called `users`: the old name still works, with a warning, until #338.
+- **Any version:** a deployment made before the bucket lock was documented adds it as in deploying.md step 2.
