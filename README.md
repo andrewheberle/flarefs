@@ -46,8 +46,11 @@ A multi-user, distributed file system built on Cloudflare's developer platform. 
 | Earlier versions of files, listed and restored | ✅ | `flarefs history`, in place or beside the file, and deleted files for 30 days; not Explorer's Previous Versions tab |
 | Backups outside Cloudflare, and rollback | 🚧 | [#177](https://github.com/andrewheberle/flarefs/issues/177) |
 | **Access** | | |
-| One shared token for every client | ✅ | Every client reaches every **Volume** |
-| Per-user sign-in and per-**Volume** permissions | 🚧 | Phase 3 |
+| Per-user sign-in through one identity provider | ✅ | The Worker's own OAuth server (ADR 0034), for `flarefs login` and the web app |
+| Per-**Volume** lists of who may use it | ✅ | Each **Volume**'s `users` list, for every client that signs in |
+| One shared token for native clients | ✅ | Reaches every **Volume**; going in [#338](https://github.com/andrewheberle/flarefs/issues/338) |
+| Agents signing in over OAuth | 🚧 | [#337](https://github.com/andrewheberle/flarefs/issues/337) |
+| Roles, such as read-only users | 🚧 | Phase 3 |
 | Permissions finer than per **Volume** | ❌ | |
 | **Operations** | | |
 | Traces and Prometheus metrics from the client | ✅ | File names kept out unless asked for |
@@ -113,7 +116,7 @@ The terms in bold are defined in [GLOSSARY.md](GLOSSARY.md).
 
 ## Known limitations
 
-- **Authentication** is one shared bearer token for every client, and every client can reach every **Volume** the Worker lists. Cloudflare Access and per-**Volume** permissions are Phase 3.
+- **Authentication:** until [#338](https://github.com/andrewheberle/flarefs/issues/338), native clients may still use the one shared bearer token, which reaches every **Volume** the Worker lists, whatever its `users` list says. Everyone who signs in can read and write every **Volume** that lists them: roles, such as read-only users, are Phase 3.
 - **A dropped connection releases its Session's Handles** at once, so another machine can open a document mid-edit. The client registers them again when it reconnects, and a save that can't becomes a **Conflicted copy**. A grace period that keeps them through a blip is Phase 3.
 - **Not supported, by design** (ADR 0009 and design review §5.5):
   - the same file open for writing on two machines at once with byte-range locks, which fails safe as a **Conflicted copy**;
