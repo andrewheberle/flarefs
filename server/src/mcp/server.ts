@@ -1,6 +1,6 @@
 import { McpServer, createMcpHandler, fromJsonSchema } from "@modelcontextprotocol/server";
 import type { Principal } from "../auth";
-import { TOOLS, type Tool, type ToolContext, type ToolOutcome } from "./tools";
+import { InFile, TOOLS, type Tool, type ToolContext, type ToolOutcome } from "./tools";
 
 /** Where the MCP server is, on the API hostname (ADR 0035). */
 export const MCP_PATH = "/mcp";
@@ -61,14 +61,16 @@ async function call(tool: Tool, principal: Principal, context: ToolContext, args
   let outcome: ToolOutcome;
   try {
     outcome = await tool.run(context, args);
-  } catch (err) {
+  } catch (thrown) {
+    // A call that had found its file before it failed still names it.
+    const err = thrown instanceof InFile ? thrown.cause : thrown;
     // Only the error's kind: a message can carry what the log line leaves
     // out, such as a chunk's hash.
     console.error({ message: "an MCP tool call failed", tool: tool.name, error: err instanceof Error ? err.name : "unknown" });
     outcome = {
       content: [{ type: "text", text: "The call failed; try again shortly." }],
       isError: true,
-      file: null,
+      file: thrown instanceof InFile ? String(thrown.file) : null,
       result: "failed",
     };
   }

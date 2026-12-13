@@ -1,7 +1,9 @@
 import { Client, StreamableHTTPClientTransport, type CallToolResult } from "@modelcontextprotocol/client";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Disposition, Want, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
+import { env } from "cloudflare:workers";
 import { connect, hello, type TestClient } from "./client";
+import { sealedKeyOf } from "./sealed";
 import { DEVICE_A, ORIGIN, oauthEnv, signInCli, signInMcp, standInForProvider, type Tokens } from "./oidc";
 import { TEST_TOKEN } from "./token";
 import { send } from "./web";
@@ -290,6 +292,17 @@ describe("the MCP server", () => {
     expect(result.content).toEqual([{ type: "image", mimeType: "image/png", data: image.toBase64() }]);
   });
 
+  it("refuses an executable read at an offset into text after its header", async () => {
+    // A DOS header, with its NULs, then plain text from offset 64.
+    const exe = new Uint8Array(200);
+    exe.set([0x4d, 0x5a, 0x90, 0x00, 0x03, 0x00, 0x00, 0x00]);
+    exe.set(utf8("This program cannot be run in DOS mode.".padEnd(136, " ")), 64);
+    await writeFile("tool.exe", exe);
+    const result = await callTool("read_file", { volume: "dev", path: `/${FOLDER}/tool.exe`, offset: 64 });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain("application/octet-stream");
+  });
+
   it("refuses to read a file that's being deleted", async () => {
     await writeFile("leaving.txt", utf8("bye"));
     const opened = resultOf(
@@ -401,6 +414,24 @@ describe("the MCP server", () => {
     logs.mockRestore();
     expect(lines).toHaveLength(1);
     expect(lines[0]).toMatchObject({ tool: "read_file", file: id.toString(), result: "refused-type" });
+  });
+
+  it("logs the file a call was about when reading it fails unexpectedly", async () => {
+    const content = utf8("about to be damaged");
+    const id = await writeFile("damaged.txt", content);
+    // Damage the chunk in R2, so opening it fails (ADR 0030).
+    await env.CHUNKS.put(await sealedKeyOf(toHex(await sha256(content))), new Uint8Array(64));
+    const logs = vi.spyOn(console, "log");
+    const errors = vi.spyOn(console, "error");
+    const result = await callTool("read_file", { volume: "dev", path: `/${FOLDER}/damaged.txt` });
+    const lines = logs.mock.calls.map(([line]: unknown[]) => line).filter((line) => JSON.stringify(line).includes("mcp tool call"));
+    const failures = errors.mock.calls.map(([line]: unknown[]) => line).filter((line) => JSON.stringify(line).includes("an MCP tool call failed"));
+    logs.mockRestore();
+    errors.mockRestore();
+    expect(result.isError).toBe(true);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ tool: "read_file", file: id.toString(), result: "failed" });
+    expect(JSON.stringify(failures)).not.toMatch(/[0-9a-f]{64}/);
   });
 
   it("pages history from the last Generation listed, whatever a save adds meanwhile", async () => {

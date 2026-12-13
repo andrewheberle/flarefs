@@ -1,4 +1,4 @@
-import { Code, Kind, type Entry, type Extent, type HistoricGeneration } from "../gen/flarefs/v1/flarefs_pb";
+import { Code, Disposition, Kind, Want, type Entry, type Extent, type HistoricGeneration } from "../gen/flarefs/v1/flarefs_pb";
 import { nameKey } from "../volume/names";
 import { Refusal } from "../volume/refusal";
 import { MAX_IMAGE_BYTES, MAX_TEXT_BYTES, decodeText, formatSize, sniff } from "./content";
@@ -187,16 +187,21 @@ export const TOOLS: readonly Tool[] = [
       outcome(() =>
         withSession(context, args, async (session, a, volume) => {
           const path = requiredString(a, "path");
-          const { entry } = await ask(session, { case: "lookup", value: { path: splitPath(path) } });
+          // Opened as a mount opens a file only to read it: in one
+          // transaction that refuses a file being deleted, registering no
+          // Handle, as it reads and shares everything (ADR 0006).
+          const { entry } = await ask(session, {
+            case: "open",
+            value: {
+              path: splitPath(path),
+              disposition: Disposition.OPEN,
+              want: Want.FILE,
+              access: { read: true },
+              share: { read: true, write: true, delete: true },
+            },
+          });
           const file = requireEntry(entry);
-          if (file.kind !== Kind.FILE) {
-            throw new ToolError(`${path} is a folder: list it with list_folder`, "is-a-folder");
-          }
           return aboutFile(file.id, async () => {
-            // A mount can't open a file that's being deleted either.
-            if (file.deletePending) {
-              throw new ToolError("The file is being deleted, so it can't be read. Its earlier Generations can, with list_history.", "delete-pending");
-            }
             const content = await ask(session, { case: "getExtents", value: { id: file.id } });
             return { content: await readContent(context, volume, content.extents, Number(content.size), a), file: file.id };
           });
@@ -334,7 +339,8 @@ async function outcome(body: () => Promise<Answer>): Promise<ToolOutcome> {
     if (err instanceof Refusal) {
       return failed(refusalMessage(err.code), Code[err.code].toLowerCase().replaceAll("_", "-"), file);
     }
-    throw err;
+    // Still wrapped, so the caller's log line names the file.
+    throw thrown;
   }
 }
 
@@ -343,7 +349,7 @@ function failed(message: string, result: string, file: string | null): ToolOutco
 }
 
 /** A failure of a call that had found its file, which the log line still names. */
-class InFile extends Error {
+export class InFile extends Error {
   override readonly name = "InFile";
 
   constructor(
@@ -373,7 +379,8 @@ const REFUSALS: ReadonlyMap<Code, string> = new Map([
   [Code.NOT_FOUND, "No such file or folder."],
   [Code.PATH_NOT_FOUND, "A folder on the path doesn't exist."],
   [Code.NOT_A_FOLDER, "A name on the path is a file, not a folder."],
-  [Code.IS_A_FOLDER, "That's a folder, not a file."],
+  [Code.IS_A_FOLDER, "That's a folder, not a file: list it with list_folder."],
+  [Code.DELETE_PENDING, "The file is being deleted, so it can't be read. Its earlier Generations can, with list_history."],
   [Code.INVALID_NAME, "A name on the path isn't valid."],
   [Code.INVALID_ARGUMENT, "A name or value isn't valid."],
 ]);
@@ -456,6 +463,11 @@ async function readContent(
     case "binary":
       throw new ToolError(refusedType(sniffed.type, size), "refused-type");
     case "maybe-text": {
+      // The file's start says whether it's text, whatever window is asked
+      // for: an executable's header holds NULs, though text may follow it.
+      if (decodeText(head, 0, head.length === size) === null) {
+        throw new ToolError(refusedType("application/octet-stream", size), "refused-type");
+      }
       const offset = optionalInteger(a, "offset", 0) ?? 0;
       const length = optionalInteger(a, "length", 4, MAX_TEXT_BYTES) ?? MAX_TEXT_BYTES;
       if (offset >= size) {
