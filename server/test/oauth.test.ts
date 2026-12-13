@@ -765,7 +765,8 @@ describe("revoking a Grant while it's being refreshed", () => {
     expect(await grantsOf("xena.inflight@example.com")).toBe(0);
   });
 
-  it("marks a confidential client's Grant only once it has authenticated and the Grant is revoked", async () => {
+  /** Signs `email` in through a newly registered confidential MCP client, and returns its ID, secret and tokens. */
+  async function signInConfidential(email: string): Promise<{ readonly clientId: string; readonly secret: string; readonly tokens: Tokens }> {
     const registered = await send(
       new Request(`${ORIGIN}/oauth/register`, {
         method: "POST",
@@ -790,27 +791,86 @@ describe("revoking a Grant while it's being refreshed", () => {
       body: new URLSearchParams({ handle, decision: "allow" }),
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
     });
-    const back = location(await returnFromProvider(browser, provider, location(allow), { email: "yara.inflight@example.com" }));
+    const back = location(await returnFromProvider(browser, provider, location(allow), { email }));
     const exchanged = await exchange(client, back, oauthEnv(), secret);
     expect(exchanged.status).toBe(200);
-    const tokens = await exchanged.json<Tokens>();
-    const revokeWith = (s: string): Promise<Response> =>
-      send(
-        new Request(`${ORIGIN}/oauth/token`, {
-          method: "POST",
-          headers: { "Content-Type": "application/x-www-form-urlencoded", Authorization: basicAuth(clientId, s) },
-          body: new URLSearchParams({ token: tokens.refresh_token, token_type_hint: "refresh_token" }),
-        }),
-        oauthEnv(),
-      );
+    return { clientId, secret, tokens: await exchanged.json<Tokens>() };
+  }
 
-    expect((await revokeWith("not-its-secret")).status).toBe(401);
+  /** Sends a confidential client's form to the token endpoint, authenticated with `secret`. */
+  function asConfidential(clientId: string, secret: string, form: Record<string, string>): Promise<Response> {
+    return send(
+      new Request(`${ORIGIN}/oauth/token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded", Authorization: basicAuth(clientId, secret) },
+        body: new URLSearchParams(form),
+      }),
+      oauthEnv(),
+    );
+  }
+
+  it("marks nothing when a confidential client's revocation has the wrong secret", async () => {
+    const { clientId, secret, tokens } = await signInConfidential("yara.inflight@example.com");
+    const revoke = (s: string): Promise<Response> => asConfidential(clientId, s, { token: tokens.refresh_token, token_type_hint: "refresh_token" });
+    expect((await revoke("not-its-secret")).status).toBe(401);
     expect(await marked(tokens.refresh_token)).toBe(false);
     expect(await grantsOf("yara.inflight@example.com")).toBe(1);
-
-    expect((await revokeWith(secret)).status).toBe(200);
+    expect((await revoke(secret)).status).toBe(200);
     expect(await marked(tokens.refresh_token)).toBe(true);
     expect(await grantsOf("yara.inflight@example.com")).toBe(0);
+  });
+
+  it("doesn't let a refresh in flight bring back a Grant its confidential client revoked", async () => {
+    const { clientId, secret, tokens } = await signInConfidential("abe.inflight@example.com");
+    const held = provider.holdNextRefresh();
+    const inFlight = asConfidential(clientId, secret, { grant_type: "refresh_token", refresh_token: tokens.refresh_token });
+    await held.reached;
+    expect((await asConfidential(clientId, secret, { token: tokens.refresh_token, token_type_hint: "refresh_token" })).status).toBe(200);
+    held.release();
+    const answer = await inFlight;
+    expect(answer.status).toBe(400);
+    expect(await answer.json()).toMatchObject({ error: "invalid_grant" });
+    expect(await grantsOf("abe.inflight@example.com")).toBe(0);
+  });
+
+  it("keeps a confidential client's Grant revoked when a refresh writes it back as soon as it's deleted", async () => {
+    const { clientId, secret, tokens } = await signInConfidential("cy.inflight@example.com");
+    const { userId, grantId } = idsOf(tokens.refresh_token);
+    const kv = oauthEnv().OAUTH_KV;
+    const key = `grant:${userId}:${grantId}`;
+    const saved = await kv.get(key);
+    const remove = kv.delete.bind(kv);
+    // As a refresh in flight that writes the Grant back the moment the revocation deletes it.
+    const restoring = vi.spyOn(kv, "delete").mockImplementation(async (name: string) => {
+      await remove(name);
+      if (name === key && saved !== null) {
+        await kv.put(name, saved);
+      }
+    });
+    expect((await asConfidential(clientId, secret, { token: tokens.refresh_token, token_type_hint: "refresh_token" })).status).toBe(200);
+    restoring.mockRestore();
+    expect(await grantsOf("cy.inflight@example.com")).toBe(1);
+    const answer = await asConfidential(clientId, secret, { grant_type: "refresh_token", refresh_token: tokens.refresh_token });
+    expect(answer.status).toBe(400);
+    expect(await answer.json()).toMatchObject({ error: "invalid_grant" });
+    expect(await grantsOf("cy.inflight@example.com")).toBe(0);
+  });
+
+  it("marks nothing for a revocation naming another client than the Grant's", async () => {
+    const tokens = await signInCli(provider, DEVICE_F, { email: "bea.inflight@example.com" });
+    const other = await registerMcpClient();
+    const { clientId } = await cliClient();
+    const response = await send(
+      new Request(`${ORIGIN}/oauth/token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ token: tokens.refresh_token, token_type_hint: "refresh_token", client_id: other.clientId }),
+      }),
+      oauthEnv(),
+    );
+    expect(response.status).toBe(200);
+    expect(await marked(tokens.refresh_token)).toBe(false);
+    expect((await refresh(clientId, tokens.refresh_token)).status).toBe(200);
   });
 
   it("refuses the code exchange of a sign-in whose Grant was revoked meanwhile", async () => {
