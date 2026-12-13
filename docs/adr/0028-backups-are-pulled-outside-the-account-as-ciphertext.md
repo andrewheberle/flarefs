@@ -3,7 +3,7 @@
 A **Backup** is a copy of a **Volume** outside the Cloudflare account, for the threats nothing inside it survives: losing the account or the bucket, or an admin deleting the **Volume**. A **Rollback** (ADR 0027) and **Generation history** (ADR 0022) cover the rest. `flarefs backup` takes it, run on a schedule from a machine outside Cloudflare.
 
 - **Pulled from outside, not pushed from the account.**
-  - `flarefs backup` signs in with a read-only backup token, a Worker secret of its own set with `wrangler secret put`. It can read the export and chunks, and change nothing. Once identity exists (design review §3.2.5), it becomes a role.
+  - `flarefs backup` signs in with the key of a **Service account** with the `backup` scope (ADR 0036). It can read the export and chunks, and change nothing. ADR 0036 replaced the read-only backup token, a Worker secret of its own, planned here first.
   - The destination is a local folder, or later any S3-compatible store. Its credentials never enter the account, so whoever takes over the account can't delete the **Backups**.
 - **What a Backup holds:**
   - chunks exactly as R2 stores them: ciphertext, under their keyed names (ADR 0023);

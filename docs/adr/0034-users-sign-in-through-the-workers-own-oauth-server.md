@@ -50,5 +50,5 @@ Native clients share one bearer token, browsers sign in through Cloudflare Acces
 - **Workers KV is a new meter:** about 70k writes and 0.4M reads a month for the README's office, mostly refreshes and token checks, and under 1 MB, all within the included amounts. The Access row leaves the cost table.
 - **Each refresh is a call to the provider,** about 36k a month for the README's office. They're outbound requests, which Cloudflare doesn't bill, and a refresh waits on the provider, so it's slower and fails while the provider is down.
 - **`@cloudflare/workers-oauth-provider` is a new dependency,** and the Worker gains the `global_fetch_strictly_public` compatibility flag, which it needs for client ID metadata documents. Its only outbound `fetch` calls are to other sites.
-- **Credentials for unattended use,** such as scheduled **Backups**, are left to #340.
+- **Credentials for unattended use,** such as scheduled **Backups**, are **Service accounts** (ADR 0036), built in #340 before the shared token goes.
 - **Built in #334 to #338,** under #275.

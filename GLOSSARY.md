@@ -24,6 +24,10 @@ _Avoid_: Remote config, policy
 The person a request acts for, named by the email their identity provider signed in.
 _Avoid_: User account, identity, login
 
+**Service account**:
+A **Principal** for a caller with no person to sign in, such as a scheduled **Backup**, a CI job or an agent, issued by the operator with a key and named `svc:<name>`.
+_Avoid_: Bot, robot user, API user
+
 **Grant**:
 A **Principal**'s permission for one client (a **Device**, the web app or an MCP client) to act for them, which outlives that client's **Sessions** until it expires or is revoked.
 _Avoid_: Login, token, Session
