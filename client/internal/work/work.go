@@ -513,20 +513,30 @@ type Copy struct {
 	// dmu guards base, dirty and forgets. It's taken while holding mu,
 	// for reading or writing.
 	dmu sync.Mutex
-	// base is the content's pieces as a Commit last cut them, and dirty
-	// the bytes written since, so that the next Commit cuts again only
-	// those (#370). base is nil when the next Commit must cut the whole
-	// file. Neither is saved: after a restart, a Commit cuts it all.
+	// base is the content's pieces as a Commit last cut them, or as the
+	// Copy was filled from, and dirty the bytes written since, so that the
+	// next Commit cuts again only those (#370). base is nil when the next
+	// Commit must cut the whole file. Neither is saved, so a Recovered
+	// copy is cut whole.
 	base  *chunked
 	dirty spans
 	// forgets counts the times base was dropped, so that a Commit, which
 	// cuts without holding mu, keeps its pieces only if nothing made them
 	// useless meanwhile.
 	forgets uint64
+	// lastCut is what the last cut did, for tests.
+	lastCut cutStats
 
 	// afterSnapshot, if not nil, is called once a Commit's first snapshot
 	// is taken: a test's way to write while the Commit cuts.
 	afterSnapshot func()
+}
+
+// cutStats is what a Commit's cut did: whether it cut only what changed,
+// how many bytes it cut, and how many its snapshot copied.
+type cutStats struct {
+	partly        bool
+	bytes, copied int64
 }
 
 // Observer is told how long each Commit took to cut a Working copy into
@@ -554,8 +564,8 @@ func (c *Copy) HasContent() bool { return c.hasContent() }
 
 // Fill gives the Copy content if it has none: fill writes the current
 // Generation's content, or with fill nil the Copy starts empty, as after an
-// overwrite. It does nothing if the Copy already has content. The Copy's
-// first Commit cuts the whole file, unless it started empty: see FillFrom.
+// overwrite. It does nothing if the Copy already has content. Filled with
+// content, the Copy's first Commit cuts the whole file: see FillFrom.
 func (c *Copy) Fill(st State, fill func(w io.Writer) error) error {
 	return c.FillFrom(st, nil, fill)
 }
@@ -743,12 +753,25 @@ func (c *Copy) TakeTimes() (Times, bool) {
 //
 // The pieces are those a full cut of the snapshot gives, but once the
 // Copy has a base, the pieces of its last Commit or of the content it was
-// filled from, the snapshot holds, and Commit cuts again, only what was
-// written since, and the chunks around it, unless more than half the file
-// was (#370). obs, if not nil, is told how long the cut took.
+// filled from, Commit cuts again only the chunks around what was written
+// since, unless more than half the file was (#370). The snapshot then
+// holds only those chunks, unless with the room the chunker needs to read
+// ahead they're more than half the file. A cut that needs more of the
+// content than the snapshot holds copies it, if it hasn't been written
+// since; if it has, Commit cuts the whole file from a new snapshot. So
+// does commit returning an error that wraps errMoved, which a read of
+// such content gives: once, as commit may have saved something already,
+// such as a Conflicted copy. If the content was replaced by then, Commit
+// commits nothing. obs, if not nil, is told how long the cuts took.
 func (c *Copy) Commit(ctx context.Context, obs Observer, commit func(content io.ReaderAt, size int64, pieces []Piece, st State) (uint64, error)) error {
 	c.committing.Lock()
 	defer c.committing.Unlock()
+	var took time.Duration
+	defer func() {
+		if obs != nil && took > 0 {
+			obs.ObserveChunking(ctx, took)
+		}
+	}()
 	snap, err := c.snapshot(ctx, false)
 	if err != nil || snap == nil {
 		return err
@@ -756,20 +779,28 @@ func (c *Copy) Commit(ctx context.Context, obs Observer, commit func(content io.
 	if c.afterSnapshot != nil {
 		c.afterSnapshot()
 	}
-	pieces, err := c.cut(ctx, obs, snap)
-	if errors.Is(err, errMoved) {
-		// Written where the cut had to read past the snapshot: cut it all.
+	start := time.Now()
+	pieces, err := c.cut(ctx, snap)
+	took += time.Since(start)
+	var gen uint64
+	if err == nil {
+		gen, err = commit(snap.content, snap.size, pieces, snap.st)
+	}
+	if errors.Is(err, errMoved) && snap.base != nil {
+		// Written where the cut, or commit, had to read past the snapshot:
+		// cut it all.
 		snap.close()
 		if snap, err = c.snapshot(ctx, true); err != nil || snap == nil {
 			return err
 		}
-		pieces, err = c.cut(ctx, obs, snap)
+		start := time.Now()
+		pieces, err = c.cut(ctx, snap)
+		took += time.Since(start)
+		if err == nil {
+			gen, err = commit(snap.content, snap.size, pieces, snap.st)
+		}
 	}
 	defer snap.close()
-	if err != nil {
-		return err
-	}
-	gen, err := commit(snap.content, snap.size, pieces, snap.st)
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -804,11 +835,13 @@ type snapshot struct {
 	name string
 	size int64
 	st   State
-	// base and changed are what a Commit cutting only what changed needs,
-	// and part is the content then; base is nil for a full snapshot.
+	// base and changed are what a Commit cutting only what changed needs;
+	// base is nil if it cuts the whole file. part is the content if it's a
+	// partial snapshot, and copied how many bytes of content it copied.
 	base    *chunked
 	changed spans
 	part    *partial
+	copied  int64
 
 	writes, replaced, holds, forgets uint64
 }
@@ -823,14 +856,10 @@ func (s *snapshot) close() {
 // again, and the base's elsewhere, or with no base, those of all of it.
 // The Copy keeps them as its base for the next Commit, unless the content
 // was replaced or the base dropped meanwhile.
-func (c *Copy) cut(ctx context.Context, obs Observer, s *snapshot) (pieces []Piece, err error) {
-	ctx, span := tracing.Start(ctx, "chunking")
-	start := time.Now()
+func (c *Copy) cut(ctx context.Context, s *snapshot) (pieces []Piece, err error) {
+	_, span := tracing.Start(ctx, "chunking")
 	cut := s.size
 	defer func() {
-		if obs != nil {
-			obs.ObserveChunking(ctx, time.Since(start))
-		}
 		if span.IsRecording() {
 			span.SetAttributes(attribute.Int64("flarefs.bytes", cut), attribute.Int64("flarefs.size", s.size),
 				attribute.Int("flarefs.pieces", len(pieces)), attribute.Bool("flarefs.partial", s.base != nil))
@@ -849,10 +878,15 @@ func (c *Copy) cut(ctx context.Context, obs Observer, s *snapshot) (pieces []Pie
 	if err != nil {
 		return nil, err
 	}
+	copied := s.copied
+	if s.part != nil {
+		copied = s.part.copied
+	}
 	c.dmu.Lock()
 	if c.forgets == s.forgets {
 		c.base = &chunked{pieces: pieces, size: s.size}
 	}
+	c.lastCut = cutStats{partly: s.base != nil, bytes: cut, copied: copied}
 	c.dmu.Unlock()
 	return pieces, nil
 }
@@ -861,10 +895,11 @@ func (c *Copy) cut(ctx context.Context, obs Observer, s *snapshot) (pieces []Pie
 // the State and counts it was taken at. It returns nil if there's nothing
 // to commit. Writes wait for the copy, but reads go on. The snapshot is
 // the sealed file copied as it is, so it opens under the same key. Unless
-// whole is set, and if the Copy has a base, it copies only the blocks a
-// Commit that cuts only what changed reads, and more if it reads further,
-// while that's still the content of the snapshot. Either way the bytes
-// written are no longer dirty: the snapshot's cut is the new base.
+// whole is set, and if the Copy has a base, it's for a cut of only what
+// changed, and copies only the blocks that cut reads, unless they're more
+// than half the file, and more if a read needs them, while that's still
+// the content of the snapshot. Either way the bytes written are no longer
+// dirty: the snapshot's cut is the new base.
 func (c *Copy) snapshot(ctx context.Context, whole bool) (s *snapshot, err error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -874,11 +909,11 @@ func (c *Copy) snapshot(ctx context.Context, whole bool) (s *snapshot, err error
 	_, span := tracing.Start(ctx, "snapshot")
 	defer func() {
 		if span.IsRecording() && s != nil {
-			copied := s.size
+			copied := s.copied
 			if s.part != nil {
 				copied = s.part.copied
 			}
-			span.SetAttributes(attribute.Int64("flarefs.bytes", copied), attribute.Bool("flarefs.partial", s.base != nil))
+			span.SetAttributes(attribute.Int64("flarefs.bytes", copied), attribute.Bool("flarefs.partial", s.part != nil))
 		}
 		tracing.End(span, &err)
 	}()
@@ -904,10 +939,14 @@ func (c *Copy) snapshot(ctx context.Context, whole bool) (s *snapshot, err error
 		return nil, fmt.Errorf("creating a snapshot of Working copy %d: %w", c.id, err)
 	}
 	s.name = f.Name()
-	if s.base == nil {
+	var regions spans
+	if s.base != nil {
+		regions = s.base.regions(size, s.changed)
+	}
+	if s.base == nil || 2*regions.total() > size {
 		err = c.copyAll(f, k, s)
 	} else {
-		err = c.copyPart(f, s)
+		err = c.copyPart(f, s, regions)
 	}
 	if err != nil {
 		_ = f.Close()
@@ -933,12 +972,13 @@ func (c *Copy) copyAll(f *os.File, k *keys, s *snapshot) error {
 		return err
 	}
 	s.content = content
+	s.copied = s.size
 	return nil
 }
 
-// copyPart copies to f the header, and the blocks of the ranges a Commit
-// that cuts only what changed reads. c.mu is held for reading.
-func (c *Copy) copyPart(f *os.File, s *snapshot) error {
+// copyPart copies to f the header, and the blocks of regions, the ranges
+// a Commit that cuts only what changed reads. c.mu is held for reading.
+func (c *Copy) copyPart(f *os.File, s *snapshot, regions spans) error {
 	header := make([]byte, headerSize)
 	if _, err := c.content.f.ReadAt(header, 0); err != nil {
 		return err
@@ -950,8 +990,13 @@ func (c *Copy) copyPart(f *os.File, s *snapshot) error {
 	p.more = func(f *os.File, at, first, last int64) (int64, error) {
 		return copySlots(c.content.f, f, at, first, last, s.size)
 	}
-	for _, r := range s.base.regions(s.size, s.changed) {
-		if err := p.add(r.start/blockSize, (r.end-1)/blockSize); err != nil {
+	// Ranges a block apart would share it.
+	var blocks spans
+	for _, r := range regions {
+		blocks = blocks.add(r.start/blockSize, (r.end-1)/blockSize+1)
+	}
+	for _, b := range blocks {
+		if err := p.add(b.start, b.end-1); err != nil {
 			return err
 		}
 	}

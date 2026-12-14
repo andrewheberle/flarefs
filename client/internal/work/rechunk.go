@@ -64,27 +64,39 @@ func fits(pieces []Piece, size int64) bool {
 	return off == size
 }
 
+// rechunkBuffer is the buffer rechunk's chunker reads into: the least the
+// chunker takes, so it reads ahead of a cut by at most ChunkMax.
+const rechunkBuffer = ChunkMax
+
 // snapshotSlack is how far past a changed range a partial snapshot copies
-// to start with: room for the chunker to read ahead, which it does by up
-// to chunkBuffer, and to find the old cuts again, which it usually does
+// to start with: room for the chunker to read ahead, by up to
+// rechunkBuffer, and to find the old cuts again, which it usually does
 // within a chunk or two.
-const snapshotSlack = 2 * chunkBuffer
+const snapshotSlack = rechunkBuffer + ChunkMax
+
+// from returns where cutting again for a range changed from off starts:
+// the start of the piece holding the byte before off. A cut falls where
+// the chunker's hash, which takes in the byte at the cut, first matches,
+// so the cut at the end of that piece depends on the byte at off.
+func (base *chunked) from(off int64) int64 {
+	return base.start(max(off-1, 0))
+}
 
 // regions returns the ranges of content of size bytes a Commit cutting
-// only changed will read: from the start of the piece holding each one's
-// first byte, to snapshotSlack past its end.
+// only changed will read: from where cutting each one again starts, to
+// snapshotSlack past its end.
 func (base *chunked) regions(size int64, changed spans) spans {
 	var out spans
 	for _, r := range changed {
-		out = out.add(base.start(r.start), min(r.end+snapshotSlack, size))
+		out = out.add(base.from(r.start), min(r.end+snapshotSlack, size))
 	}
 	return out
 }
 
 // rechunk returns the pieces of content, size bytes, given base, its
 // pieces when last cut, and changed, the ranges changed since as changed
-// returns them. It cuts from the start of the piece holding each range's
-// first byte until a cut past the range falls where one of base's did:
+// returns them. It cuts from the start of the piece holding the byte before
+// each range until a cut past the range falls where one of base's did:
 // from there the content is as it was, so base's pieces hold again. It
 // returns the pieces a full cut would, and how many bytes it cut.
 func rechunk(content io.ReaderAt, size int64, base *chunked, changed spans) (pieces []Piece, cut int64, err error) {
@@ -94,11 +106,12 @@ func rechunk(content io.ReaderAt, size int64, base *chunked, changed spans) (pie
 			pieces = append(pieces, base.pieces[i])
 		}
 	}
-	buf := make([]byte, chunkBuffer)
+	buf := make([]byte, rechunkBuffer)
 	var pos int64 // where base's pieces hold from
 	for k := 0; k < len(changed); {
 		end := changed[k].end
-		from := base.start(changed[k].start)
+		// A range starting where the last cut again stopped starts there.
+		from := max(base.from(changed[k].start), pos)
 		k++
 		keep(pos, from)
 		pos = size // unless the cuts agree again before the end

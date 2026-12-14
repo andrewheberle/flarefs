@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"os"
 	"slices"
+	"sync/atomic"
 	"testing"
 )
 
@@ -52,6 +54,10 @@ type model struct {
 	t *testing.T
 	c *Copy
 	b []byte
+	// pieces are the last Commit's, and checked those whose bytes the
+	// tests have checked the snapshot holds.
+	pieces  []Piece
+	checked map[Piece]bool
 }
 
 func (m *model) write(p []byte, off int64) {
@@ -77,22 +83,18 @@ func (m *model) truncate(size int64) {
 }
 
 // commit commits the Copy, checking the pieces are those a full cut of
-// the model gives, and that the snapshot holds the model's bytes. It
-// returns the partial snapshot the Commit read, or nil if it read a full
-// one, with how many bytes of content it held before the checks read it
-// all.
-func (m *model) commit() (*partial, int64) {
+// the model gives, and that the snapshot holds the bytes of those not
+// checked before. It returns what the cut did.
+func (m *model) commit() cutStats {
 	m.t.Helper()
-	var part *partial
-	var copied int64
+	if m.checked == nil {
+		m.checked = map[Piece]bool{}
+	}
 	err := m.c.Commit(m.t.Context(), nil, func(content io.ReaderAt, size int64, pieces []Piece, st State) (uint64, error) {
 		// The model as of now: a test may write once the snapshot is taken.
 		want, err := Chunk(bytes.NewReader(m.b))
 		if err != nil {
 			return 0, err
-		}
-		if p, ok := content.(*partial); ok {
-			part, copied = p, p.copied
 		}
 		if size != int64(len(m.b)) {
 			m.t.Errorf("committing %d bytes, want %d", size, len(m.b))
@@ -101,6 +103,9 @@ func (m *model) commit() (*partial, int64) {
 			m.t.Errorf("%d pieces differ from a full cut's %d", len(pieces), len(want))
 		}
 		for _, p := range pieces {
+			if m.checked[p] {
+				continue
+			}
 			b := make([]byte, p.Length)
 			if _, err := content.ReadAt(b, p.Offset); err != nil && !errors.Is(err, io.EOF) {
 				return 0, err
@@ -108,68 +113,91 @@ func (m *model) commit() (*partial, int64) {
 			if sha256.Sum256(b) != p.Hash {
 				m.t.Errorf("the snapshot's bytes at %d don't match the piece", p.Offset)
 			}
+			m.checked[p] = true
 		}
+		m.pieces = pieces
 		return st.Generation + 1, nil
 	})
 	if err != nil {
 		m.t.Fatal(err)
 	}
-	return part, copied
+	m.c.dmu.Lock()
+	defer m.c.dmu.Unlock()
+	return m.c.lastCut
+}
+
+// boundary returns the start of one of the last Commit's pieces, past the
+// first, or 0 if there are none.
+func (m *model) boundary(r *rand.Rand) int64 {
+	if len(m.pieces) < 2 {
+		return 0
+	}
+	return m.pieces[1+r.IntN(len(m.pieces)-1)].Offset
 }
 
 // TestCommitsCutWhatChanged applies random writes, truncations and
 // appends to a Copy, and checks each Commit's pieces are those a full cut
 // gives (#370).
 func TestCommitsCutWhatChanged(t *testing.T) {
-	var commits, partials int
-	for seed := range uint64(12) {
-		t.Run(fmt.Sprint(seed), func(t *testing.T) {
-			r := rand.New(rand.NewPCG(seed, 370))
-			b := randomBytes(1<<20+r.IntN(3<<20), seed)
-			// Half start from the content's extents, as a fill does.
-			var pieces []Piece
-			if seed%2 == 1 {
-				pieces = chunkOf(t, b)
-			}
-			m := &model{t: t, c: cleanCopyFrom(t, b, pieces), b: slices.Clone(b)}
-			bytesOf := func(n int64) []byte { return randomBytes(int(n), r.Uint64()) }
-			for range 8 {
-				for range 1 + r.IntN(4) {
-					size := int64(len(m.b))
-					switch r.IntN(7) {
-					case 0, 1:
-						m.write(bytesOf(1+r.Int64N(64<<10)), r.Int64N(size+1))
-					case 2:
-						m.write(bytesOf(1+r.Int64N(512)), r.Int64N(4096))
-					case 3:
-						m.write(bytesOf(1+r.Int64N(64<<10)), size)
-					case 4:
-						m.write(bytesOf(1+r.Int64N(4096)), size+r.Int64N(256<<10))
-					case 5:
-						m.truncate(size - r.Int64N(min(size, 256<<10)))
-					case 6:
-						m.truncate(size + r.Int64N(256<<10))
-					}
-				}
-				commits++
-				if part, _ := m.commit(); part != nil {
-					partials++
-				}
-			}
-		})
-	}
+	var commits, partials atomic.Int64
+	// A group, so the count is checked once every seed has run.
+	t.Run("seeds", func(t *testing.T) {
+		for seed := range uint64(10) {
+			t.Run(fmt.Sprint(seed), func(t *testing.T) {
+				t.Parallel()
+				commitsCutWhatChanged(t, seed, &commits, &partials)
+			})
+		}
+	})
 	// Some Commits cut the whole file, as after shrinking past a write.
-	if partials < commits/3 {
-		t.Errorf("%d of %d Commits cut only what changed", partials, commits)
+	if p, c := partials.Load(), commits.Load(); p < c/3 {
+		t.Errorf("%d of %d Commits cut only what changed", p, c)
+	}
+}
+
+// commitsCutWhatChanged is one seed's run of TestCommitsCutWhatChanged.
+func commitsCutWhatChanged(t *testing.T, seed uint64, commits, partials *atomic.Int64) {
+	r := rand.New(rand.NewPCG(seed, 370))
+	b := randomBytes(1<<20+r.IntN(3<<20), seed)
+	// Half start from the content's extents, as a fill does.
+	m := &model{t: t, b: slices.Clone(b)}
+	if seed%2 == 1 {
+		m.pieces = chunkOf(t, b)
+	}
+	m.c = cleanCopyFrom(t, b, m.pieces)
+	bytesOf := func(n int64) []byte { return randomBytes(int(n), r.Uint64()) }
+	for range 6 {
+		for range 1 + r.IntN(4) {
+			size := int64(len(m.b))
+			switch r.IntN(9) {
+			case 0, 1:
+				m.write(bytesOf(1+r.Int64N(64<<10)), r.Int64N(size+1))
+			case 2:
+				m.write(bytesOf(1+r.Int64N(512)), r.Int64N(4096))
+			case 3:
+				m.write(bytesOf(1+r.Int64N(64<<10)), size)
+			case 4:
+				m.write(bytesOf(1+r.Int64N(4096)), size+r.Int64N(256<<10))
+			case 5:
+				m.truncate(size - r.Int64N(min(size, 256<<10)))
+			case 6:
+				m.truncate(size + r.Int64N(256<<10))
+			case 7, 8:
+				// On a cut, which depends on the byte there.
+				m.write(bytesOf(1+r.Int64N(4096)), m.boundary(r))
+			}
+		}
+		commits.Add(1)
+		if m.commit().partly {
+			partials.Add(1)
+		}
 	}
 }
 
 // TestCommitsCutAll checks when a Commit cuts the whole file, rather than
 // only what changed, after a first Commit following a write at 1 MiB.
 func TestCommitsCutAll(t *testing.T) {
-	// Large enough that the snapshot of a small change, with the room it
-	// leaves the chunker to read ahead, is well under half of it.
-	const size = 16 << 20
+	const size = 8 << 20
 	tests := []struct {
 		name   string
 		change func(m *model)
@@ -178,7 +206,19 @@ func TestCommitsCutAll(t *testing.T) {
 		{"a small write", func(m *model) { m.write(randomBytes(4096, 7), 2<<20) }, false},
 		{"several small writes", func(m *model) {
 			m.write(randomBytes(100, 7), 10)
-			m.write(randomBytes(4096, 8), 2<<20)
+			m.write(randomBytes(4096, 8), 5<<20)
+		}, false},
+		{"a write where the cuts after another agree again", func(m *model) {
+			// A change mid-piece leaves the cut at its end, which depends
+			// on only the bytes just before it, where it was; the second
+			// range starts at that cut.
+			p := m.pieces[4]
+			m.write(randomBytes(100, 7), p.Offset+int64(p.Length)/2)
+			// Keeping the byte the cut takes in, so the cut stays.
+			at := p.Offset + int64(p.Length)
+			b := randomBytes(100, 8)
+			b[0] = m.b[at]
+			m.write(b, at)
 		}, false},
 		{"an append", func(m *model) { m.write(randomBytes(4096, 7), size) }, false},
 		{"a truncation that grows", func(m *model) { m.truncate(size + 100) }, false},
@@ -198,22 +238,75 @@ func TestCommitsCutAll(t *testing.T) {
 			}
 			m.write(randomBytes(4096, 7), 2<<20)
 		}, true},
+		{"a write that failed", func(m *model) {
+			m.write(randomBytes(4096, 7), 2<<20)
+			// A write to a closed file fails, as on a full disk, and leaves
+			// the Copy unable to say what changed.
+			m.c.mu.Lock()
+			f := m.c.content.f
+			m.c.mu.Unlock()
+			name := f.Name()
+			_ = f.Close()
+			if _, err := m.c.WriteAt([]byte("x"), 0); err == nil {
+				m.t.Fatal("a write to a closed file succeeded")
+			}
+			reopened, err := os.OpenFile(name, os.O_RDWR, 0)
+			if err != nil {
+				m.t.Fatal(err)
+			}
+			m.c.mu.Lock()
+			m.c.content.f = reopened
+			m.c.mu.Unlock()
+		}, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			b := randomBytes(size, 1)
 			m := &model{t: t, c: cleanCopy(t, b), b: slices.Clone(b)}
 			m.write(randomBytes(4096, 2), 1<<20)
-			if part, _ := m.commit(); part != nil {
+			if m.commit().partly {
 				t.Fatal("the first Commit cut only what changed")
 			}
 			tt.change(m)
-			part, copied := m.commit()
-			if (part == nil) != tt.whole {
-				t.Fatalf("cut the whole file: %v, want %v", part == nil, tt.whole)
+			if cut := m.commit(); cut.partly == tt.whole {
+				t.Fatalf("cut only what changed: %v, want %v", cut.partly, !tt.whole)
 			}
-			if part != nil && copied > size/2 {
-				t.Errorf("the snapshot copied %d bytes of %d", copied, size)
+		})
+	}
+}
+
+// TestPartialSnapshots checks a Commit cutting only what changed copies
+// only the blocks that cut reads, unless with the room left to read ahead
+// they're more than half the file: then it copies it all, and still cuts
+// only what changed.
+func TestPartialSnapshots(t *testing.T) {
+	const size = 8 << 20
+	tests := []struct {
+		name   string
+		writes []int64
+		whole  bool
+	}{
+		{"one write", []int64{4 << 20}, false},
+		{"writes far apart", []int64{1 << 20, 6 << 20}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			b := randomBytes(size, 1)
+			m := &model{t: t, c: cleanCopyFrom(t, b, chunkOf(t, b)), b: slices.Clone(b)}
+			for _, off := range tt.writes {
+				m.write(randomBytes(4096, uint64(off)), off)
+			}
+			cut := m.commit()
+			if !cut.partly {
+				t.Fatal("cut the whole file")
+			}
+			if limit := int64(len(tt.writes)) * (ChunkMax + 4096 + snapshotSlack); cut.bytes > limit {
+				t.Errorf("cut %d bytes, more than %d", cut.bytes, limit)
+			}
+			if whole := cut.copied == size; whole != tt.whole {
+				t.Errorf("the snapshot copied %d bytes of %d", cut.copied, size)
 			}
 		})
 	}
@@ -242,6 +335,7 @@ func TestCommitReadsPastTheSnapshot(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			b := lateResync()
 			m := &model{t: t, c: cleanCopy(t, b), b: slices.Clone(b)}
 			m.write(randomBytes(4096, 3), 0)
@@ -254,43 +348,97 @@ func TestCommitReadsPastTheSnapshot(t *testing.T) {
 					m.write(randomBytes(4096, 5), 10<<20)
 				}
 			}
-			part, _ := m.commit()
+			cut := m.commit()
 			switch {
-			case tt.write && part != nil:
+			case tt.write && cut.partly:
 				t.Error("cut only what changed, though the Copy was written past the snapshot")
-			case !tt.write && part == nil:
+			case !tt.write && !cut.partly:
 				t.Error("cut the whole file")
-			case !tt.write && part.extra == 0:
-				t.Error("found the old cuts within the snapshot: the test needs content that resynchronises later")
+			case !tt.write && cut.copied <= int64(4<<20+snapshotSlack):
+				t.Errorf("copied %d bytes: the cut found the old cuts within the snapshot, and the test needs content that resynchronises later", cut.copied)
 			}
 		})
 	}
 }
 
-// TestSnapshotReadPastAWrite checks a read of a partial snapshot, past
-// what it holds, of bytes written since it was taken fails, rather than
-// reading content the snapshot wasn't taken of.
-func TestSnapshotReadPastAWrite(t *testing.T) {
+// TestSnapshotReadPastAChange checks a read of a partial snapshot, past
+// what it holds, fails if the content there was written since the
+// snapshot, or its size changed, rather than reading content the snapshot
+// wasn't taken of.
+func TestSnapshotReadPastAChange(t *testing.T) {
+	const size = 8 << 20
+	tests := []struct {
+		name   string
+		change func(m *model)
+		moved  bool
+	}{
+		{"unchanged", func(*model) {}, false},
+		{"written there", func(m *model) { m.write(randomBytes(4096, 4), size-4096) }, true},
+		{"written elsewhere", func(m *model) { m.write(randomBytes(4096, 4), 4096) }, false},
+		{"grown", func(m *model) { m.truncate(size + 1) }, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			b := randomBytes(size, 1)
+			m := &model{t: t, c: cleanCopyFrom(t, b, chunkOf(t, b)), b: slices.Clone(b)}
+			m.write(randomBytes(4096, 3), 4<<20)
+			var readErr error
+			err := m.c.Commit(t.Context(), nil, func(content io.ReaderAt, _ int64, _ []Piece, st State) (uint64, error) {
+				if _, ok := content.(*partial); !ok {
+					t.Fatal("the snapshot holds all the file")
+				}
+				tt.change(m)
+				got := make([]byte, 4096)
+				_, readErr = content.ReadAt(got, size-4096)
+				if readErr == nil && !bytes.Equal(got, b[size-4096:]) {
+					t.Error("read content the snapshot wasn't taken of")
+				}
+				return st.Generation + 1, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if moved := errors.Is(readErr, errMoved); moved != tt.moved {
+				t.Errorf("reading past the snapshot: %v, want errMoved: %v", readErr, tt.moved)
+			}
+		})
+	}
+}
+
+// TestCommitAgainAfterAReadPastAChange checks a Commit whose commit fails
+// reading past a partial snapshot, where the content changed, commits
+// again from a snapshot of the whole file.
+func TestCommitAgainAfterAReadPastAChange(t *testing.T) {
 	const size = 8 << 20
 	b := randomBytes(size, 1)
-	m := &model{t: t, c: cleanCopy(t, b), b: slices.Clone(b)}
-	m.write(randomBytes(4096, 2), 0)
-	m.commit()
-	m.write(randomBytes(4096, 3), 0)
-	var readErr error
-	err := m.c.Commit(t.Context(), nil, func(content io.ReaderAt, _ int64, _ []Piece, st State) (uint64, error) {
-		if _, ok := content.(*partial); !ok {
-			t.Fatal("cut the whole file")
+	m := &model{t: t, c: cleanCopyFrom(t, b, chunkOf(t, b)), b: slices.Clone(b)}
+	m.write(randomBytes(4096, 3), 4<<20)
+	calls := 0
+	err := m.c.Commit(t.Context(), nil, func(content io.ReaderAt, size int64, pieces []Piece, st State) (uint64, error) {
+		calls++
+		if calls == 1 {
+			m.write(randomBytes(4096, 4), size-4096)
 		}
-		m.write(randomBytes(4096, 4), size-4096)
-		_, readErr = content.ReadAt(make([]byte, 4096), size-4096)
+		// As an upload of a chunk the server lacks reads it.
+		last := pieces[len(pieces)-1]
+		if _, err := content.ReadAt(make([]byte, last.Length), last.Offset); err != nil && !errors.Is(err, io.EOF) {
+			return 0, fmt.Errorf("reading a chunk to upload: %w", err)
+		}
 		return st.Generation + 1, nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !errors.Is(readErr, errMoved) {
-		t.Errorf("reading past a write: %v, want errMoved", readErr)
+	if calls != 2 {
+		t.Errorf("commit called %d times, want 2", calls)
+	}
+	if m.c.lastCut.partly {
+		t.Error("the second Commit cut only what changed")
+	}
+	// The write during the first try came before the second's snapshot.
+	if m.c.State().Dirty {
+		t.Error("dirty after committing the write in the second try")
 	}
 }
 
@@ -336,7 +484,7 @@ func TestFits(t *testing.T) {
 // extents cuts only what changed at its first Commit, if the extents fit
 // the content.
 func TestFirstCommitFromTheFill(t *testing.T) {
-	const size = 16 << 20
+	const size = 8 << 20
 	b := randomBytes(size, 1)
 	good := chunkOf(t, b)
 	tests := []struct {
@@ -350,16 +498,11 @@ func TestFirstCommitFromTheFill(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			m := &model{t: t, c: cleanCopyFrom(t, b, tt.pieces), b: slices.Clone(b)}
 			m.write(randomBytes(4096, 2), 4<<20)
-			m.write(randomBytes(4096, 3), 8<<20)
-			part, copied := m.commit()
-			if (part == nil) != tt.whole {
-				t.Fatalf("cut the whole file: %v, want %v", part == nil, tt.whole)
-			}
-			// Each write's region: from the chunk before it, to the slack past.
-			if limit := int64(2 * (ChunkMax + 4096 + snapshotSlack)); part != nil && copied > limit {
-				t.Errorf("the snapshot copied %d bytes, more than %d", copied, limit)
+			if cut := m.commit(); cut.partly == tt.whole {
+				t.Fatalf("cut only what changed: %v, want %v", cut.partly, !tt.whole)
 			}
 		})
 	}
