@@ -1,0 +1,29 @@
+# The first write to a 256 MiB file whose chunks are all in the cache, as
+# when Outlook reopens a PST it read the day before (#371). The fill copies
+# the whole file into the Working copy from the chunk cache, with no
+# downloads. This is the warm baseline for a first write that copies less;
+# write-large-file is the cold one.
+#
+# The cache starts cold, and the read action fills it, so that on Windows
+# no Working copy is left from the setup's seed when the fill starts: the
+# cache manager can hold a file this large open after its last CloseHandle.
+# A read-only open makes no Working copy, so the Handle it may leave open
+# doesn't matter. The content is fixed, so the counts are the same every run.
+cache cold
+content fixed
+repeat 3
+
+setup
+seed large.bin 268435456 ok
+
+action read
+open r large.bin open r rwd file ok
+read r 0 268435456 ok
+close r ok
+
+action fill
+open h large.bin open rw rwd file ok
+write h 134217728 4096 ok
+
+action close
+close h ok
