@@ -161,14 +161,15 @@ func (m *mountsTarget) Counts(ctx context.Context, session string) (scenario.Cou
 	return scenario.Scrape(ctx, http.DefaultClient, "http://"+addr+"/metrics")
 }
 
-// Restart remounts every Session's mount with an empty cache, then looks
+// Restart remounts every Session's mount, with an empty cache unless keep
+// is set, then looks
 // up the scenario's folder, so the cache holds the root's listing before
 // the run is counted. A desktop's file services look in the root of every
 // new mount (GNOME's trash looks up .Trash-UID there), which fetches the
 // root's listing at a time of their choosing. Fetching it here first
 // makes the counts the same with or without them, so a cold run counts
 // the calls below the root.
-func (m *mountsTarget) Restart(context.Context) error {
+func (m *mountsTarget) Restart(_ context.Context, keep bool) error {
 	m.mu.Lock()
 	mounts := make(map[string]*mount, len(m.mounts))
 	for s, mnt := range m.mounts {
@@ -176,7 +177,7 @@ func (m *mountsTarget) Restart(context.Context) error {
 	}
 	m.mu.Unlock()
 	for s, mnt := range mounts {
-		mnt = mnt.remount()
+		mnt = mnt.remount(keep)
 		m.mount(s, mnt)
 		if _, err := os.Stat(mnt.path(m.folder)); err != nil {
 			return fmt.Errorf("looking up the scenario's folder after remounting: %w", err)

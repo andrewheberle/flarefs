@@ -23,9 +23,10 @@ type Target interface {
 	// Counts returns session's running totals, or nil if the target has
 	// no metrics, as a plain folder hasn't.
 	Counts(ctx context.Context, session string) (Counts, error)
-	// Restart starts every Session again with an empty cache, for a cold
-	// run, keeping their folders. A target that can't does nothing.
-	Restart(ctx context.Context) error
+	// Restart starts every Session again, keeping their folders: with an
+	// empty cache for a cold run, or with the cache it had if keep is set,
+	// for a kept one. A target that can't does nothing.
+	Restart(ctx context.Context, keep bool) error
 }
 
 // Options adjust a Run.
@@ -143,8 +144,8 @@ func Run(ctx context.Context, sc *Scenario, tgt Target, opt Options) (*Result, e
 		if err != nil {
 			return nil, err
 		}
-		if sc.Cache == Cold {
-			if err := tgt.Restart(ctx); err != nil {
+		if sc.Cache != Warm {
+			if err := tgt.Restart(ctx, sc.Cache == Kept); err != nil {
 				return nil, fmt.Errorf("restarting for run %d: %w", r.n, err)
 			}
 			if counts, err = settle(ctx, tgt, sc.Sessions, opt.Quiet); err != nil {
@@ -411,7 +412,7 @@ func (f Folder) Dir(string) string { return string(f) }
 func (Folder) Counts(context.Context, string) (Counts, error) { return nil, nil }
 
 // Restart does nothing: a plain folder has no cache to empty.
-func (Folder) Restart(context.Context) error { return nil }
+func (Folder) Restart(context.Context, bool) error { return nil }
 
 // resultOf maps an error onto a Status: first by the platform's own
 // codes, as fs.ErrExist also matches a folder that isn't empty.

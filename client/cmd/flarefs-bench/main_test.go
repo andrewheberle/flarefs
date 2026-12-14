@@ -94,6 +94,7 @@ func TestRunSkipsWhatItCantRun(t *testing.T) {
 	for _, want := range []string{
 		"skipping list-folder: it needs a cold cache, which needs -restart",
 		"skipping lookup-missing: it needs a cold cache, which needs -restart",
+		"skipping write-large-file-warm: it needs a restart that keeps the cache, which flarefs-bench can't make",
 		"skipping save-seen: it needs Session b's mount (-b)",
 		sharing,
 		"create-rename-delete (warm cache",

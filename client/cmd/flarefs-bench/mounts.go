@@ -39,7 +39,10 @@ func (m *mounts) Counts(ctx context.Context, session string) (scenario.Counts, e
 // up also caches the listings above it before the run is counted, as the
 // integration harness does after a remount, so a desktop's file services
 // looking in the root of the new mount don't change the counts.
-func (m *mounts) Restart(ctx context.Context) error {
+func (m *mounts) Restart(ctx context.Context, keep bool) error {
+	if keep {
+		return errors.New("a restart that keeps the cache needs a restart command that does, which -restart isn't")
+	}
 	cmd := shellCommand(ctx, m.cfg.restart)
 	cmd.Stdout, cmd.Stderr = m.stderr, m.stderr
 	if err := cmd.Run(); err != nil {

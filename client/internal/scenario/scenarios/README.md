@@ -14,7 +14,7 @@ The header comes first, with these lines, all optional:
 | `office VERSION` | The Office version a captured scenario came from. | |
 | `platforms linux windows` | Where it runs. | Both |
 | `sessions 1` or `2` | How many **Sessions** it goes through, `a` and `b`. Against a plain folder both are the same folder. | 1 |
-| `cache warm` or `cold` | `warm` leaves the caches as the setup left them. `cold` restarts every mount with an empty cache after the setup, and looks up the scenario's folder, so only the root's listing is cached, as a desktop's file services would leave it. A cold scenario's setup must close every Handle it opens. | `warm` |
+| `cache warm`, `cold` or `kept` | `warm` leaves the caches as the setup left them. `cold` restarts every mount with an empty cache after the setup, and looks up the scenario's folder, so only the root's listing is cached, as a desktop's file services would leave it. `kept` restarts every mount the same way, but keeps the cache, so what earlier runs cached is still there while no Handle or **Working copy** outlives the setup. `flarefs-bench` can't restart that way, so it skips `kept` scenarios. A cold or kept scenario's setup must close every Handle it opens. | `warm` |
 | `content fixed` or `random` | `fixed` has `seed` and `seeds` write the same content in every run and every time the suite runs, so files over 64 KiB are cut into the same chunks and their counts can have a budget. `random` writes new content each run. | `random` |
 | `repeat N` | How many runs. | 1 |
 | `warmup N` | How many of the first runs aren't measured, for a steady state. | 0 |

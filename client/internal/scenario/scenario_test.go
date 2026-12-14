@@ -113,6 +113,8 @@ func TestParseRefuses(t *testing.T) {
 		{"seeds in an action", "action a\nseeds d 10 1 ok\n", "seeds belongs in setup"},
 		{"duplicate action", "action a\nstat x ok\naction a\nstat x ok\n", "second action named a"},
 		{"cold with a Handle open", "cache cold\nsetup\nopen h x openif rw - ok\naction a\nstat x ok\n", "still open after setup"},
+		{"kept with a Handle open", "cache kept\nsetup\nopen h x openif rw - ok\naction a\nstat x ok\n", "kept scenario's restart"},
+		{"unknown cache", "cache tepid\naction a\nstat x ok\n", "isn't warm, cold or kept"},
 		{"content neither fixed nor random", "content same\naction a\nstat x ok\n", "isn't fixed or random"},
 		{"warmup leaves nothing", "repeat 2\nwarmup 2\naction a\nstat x ok\n", "leaves none"},
 		{"bad platform", "platforms darwin\naction a\nstat x ok\n", "isn't linux or windows"},

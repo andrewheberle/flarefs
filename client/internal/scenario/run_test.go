@@ -42,19 +42,22 @@ func TestScenariosMatchTheLocalFileSystem(t *testing.T) {
 
 // filesTarget is a plain folder with a fake metrics endpoint, which
 // serves the number of files in the folder as the count of open calls,
-// and counts restarts.
+// and counts restarts, and those that kept the cache.
 type filesTarget struct {
 	Folder
-	url      string
-	restarts int
+	url             string
+	restarts, kepts int
 }
 
 func (f *filesTarget) Counts(ctx context.Context, _ string) (Counts, error) {
 	return Scrape(ctx, http.DefaultClient, f.url)
 }
 
-func (f *filesTarget) Restart(context.Context) error {
+func (f *filesTarget) Restart(_ context.Context, keep bool) error {
 	f.restarts++
+	if keep {
+		f.kepts++
+	}
 	return nil
 }
 
@@ -99,8 +102,8 @@ close h ok
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Runs != 2 || tgt.restarts != 3 {
-		t.Errorf("%d measured runs and %d restarts, want 2 and 3", r.Runs, tgt.restarts)
+	if r.Runs != 2 || tgt.restarts != 3 || tgt.kepts != 0 {
+		t.Errorf("%d measured runs and %d restarts, %d keeping the cache, want 2, 3 and 0", r.Runs, tgt.restarts, tgt.kepts)
 	}
 	want := map[string]Counts{
 		"two":     {"open": 2, "fs/Create": 2},
@@ -121,6 +124,27 @@ close h ok
 	}
 	if !strings.Contains(report.String(), "a: open 2, fs/Create 2") {
 		t.Errorf("the report lacks the counts:\n%s", report.String())
+	}
+}
+
+func TestRunKeepsTheCache(t *testing.T) {
+	sc, err := Parse(strings.NewReader(`cache kept
+repeat 2
+setup
+seed setup.txt 10 ok
+action none
+stat setup.txt ok
+`), "kept")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tgt := newFilesTarget(t)
+	r, err := Run(context.Background(), sc, tgt, Options{Quiet: 10 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Cache != "kept" || tgt.restarts != 2 || tgt.kepts != 2 {
+		t.Errorf("cache %q, %d restarts, %d keeping the cache, want kept, 2 and 2", r.Cache, tgt.restarts, tgt.kepts)
 	}
 }
 
