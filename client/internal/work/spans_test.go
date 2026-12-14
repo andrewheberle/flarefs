@@ -35,39 +35,45 @@ func TestSpansAdd(t *testing.T) {
 func TestSpansOverlaps(t *testing.T) {
 	s := spans{{5, 10}, {20, 30}}
 	tests := []struct {
+		name       string
 		start, end int64
 		want       bool
 	}{
-		{0, 5, false},
-		{0, 6, true},
-		{9, 20, true},
-		{10, 20, false},
-		{25, 26, true},
-		{30, 40, false},
-		{7, 7, false},
+		{"touching the first's start", 0, 5, false},
+		{"into the first", 0, 6, true},
+		{"from the first to the second", 9, 20, true},
+		{"between, touching both", 10, 20, false},
+		{"inside the second", 25, 26, true},
+		{"after", 30, 40, false},
+		{"empty, inside the first", 7, 7, false},
 	}
 	for _, tt := range tests {
-		if got := s.overlaps(tt.start, tt.end); got != tt.want {
-			t.Errorf("overlaps(%d, %d) = %v, want %v", tt.start, tt.end, got, tt.want)
-		}
+		t.Run(tt.name, func(t *testing.T) {
+			if got := s.overlaps(tt.start, tt.end); got != tt.want {
+				t.Errorf("overlaps(%d, %d) = %v, want %v", tt.start, tt.end, got, tt.want)
+			}
+		})
 	}
 }
 
 func TestSpansCut(t *testing.T) {
 	s := spans{{5, 10}, {20, 30}}
 	tests := []struct {
+		name string
 		size int64
 		want spans
 	}{
-		{40, spans{{5, 10}, {20, 30}}},
-		{25, spans{{5, 10}, {20, 25}}},
-		{20, spans{{5, 10}}},
-		{5, nil},
+		{"past both", 40, spans{{5, 10}, {20, 30}}},
+		{"inside the second", 25, spans{{5, 10}, {20, 25}}},
+		{"at the second's start", 20, spans{{5, 10}}},
+		{"at the first's start", 5, nil},
 	}
 	for _, tt := range tests {
-		if got := s.cut(tt.size); !slices.Equal(got, tt.want) {
-			t.Errorf("cut(%d) = %v, want %v", tt.size, got, tt.want)
-		}
+		t.Run(tt.name, func(t *testing.T) {
+			if got := s.cut(tt.size); !slices.Equal(got, tt.want) {
+				t.Errorf("cut(%d) = %v, want %v", tt.size, got, tt.want)
+			}
+		})
 	}
 	if s.end() != 30 || s.total() != 15 || (spans{}).end() != 0 {
 		t.Errorf("end %d, total %d", s.end(), s.total())

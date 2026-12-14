@@ -50,6 +50,19 @@ func (base *chunked) isCut(off int64) bool {
 	return i < len(base.pieces) && base.pieces[i].Offset == off
 }
 
+// covers says whether pieces cover content of size bytes exactly, in
+// order.
+func covers(pieces []Piece, size int64) bool {
+	var off int64
+	for _, p := range pieces {
+		if p.Offset != off {
+			return false
+		}
+		off += int64(p.Length)
+	}
+	return off == size
+}
+
 // fits says whether pieces could be Chunk's of content of size bytes:
 // they cover it exactly, in order, none longer than ChunkMax, and all but
 // the last at least ChunkMin.

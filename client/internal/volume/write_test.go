@@ -1387,6 +1387,36 @@ func TestFirstCommitAfterAFill(t *testing.T) {
 	}
 }
 
+// unreadable is content whose every read fails.
+type unreadable struct{}
+
+func (unreadable) ReadAt([]byte, int64) (int, error) { return 0, errors.New("unreadable") }
+
+// TestSaveBesideUploadsFirst checks a Conflicted copy uploads what the
+// Volume lacks before it's made, so content that can't be read, as a
+// partial snapshot's past a change can't be (#370), leaves no empty file.
+func TestSaveBesideUploadsFirst(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	b := randomBytes(2, 100_000)
+	pieces, err := work.Chunk(bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	before := len(s.files)
+	s.mu.Unlock()
+	st := work.State{ID: 3, Path: []string{"Docs", "a.txt"}}
+	if _, err := fsys.saveBeside(t.Context(), st, work.ConflictName, unreadable{}, int64(len(b)), pieces); err == nil {
+		t.Fatal("saved a Conflicted copy of content that can't be read")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.files) != before {
+		t.Errorf("%d files after the failed save, want %d: it left one behind", len(s.files), before)
+	}
+}
+
 // commitObserver records the errors of the Commits it's told of, and
 // counts the chunkings.
 type commitObserver struct {

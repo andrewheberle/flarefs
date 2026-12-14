@@ -39,6 +39,25 @@ func cleanCopyFrom(t *testing.T, content []byte, pieces []Piece) *Copy {
 	return c
 }
 
+// failing runs do while the Copy's file is closed, so its reads and writes
+// fail, as on a full disk, then opens it again.
+func (m *model) failing(do func()) {
+	m.t.Helper()
+	m.c.mu.Lock()
+	f := m.c.content.f
+	m.c.mu.Unlock()
+	name := f.Name()
+	_ = f.Close()
+	do()
+	reopened, err := os.OpenFile(name, os.O_RDWR, 0)
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	m.c.mu.Lock()
+	m.c.content.f = reopened
+	m.c.mu.Unlock()
+}
+
 // chunkOf returns Chunk's pieces of b.
 func chunkOf(t *testing.T, b []byte) []Piece {
 	t.Helper()
@@ -240,23 +259,22 @@ func TestCommitsCutAll(t *testing.T) {
 		}, true},
 		{"a write that failed", func(m *model) {
 			m.write(randomBytes(4096, 7), 2<<20)
-			// A write to a closed file fails, as on a full disk, and leaves
-			// the Copy unable to say what changed.
-			m.c.mu.Lock()
-			f := m.c.content.f
-			m.c.mu.Unlock()
-			name := f.Name()
-			_ = f.Close()
-			if _, err := m.c.WriteAt([]byte("x"), 0); err == nil {
-				m.t.Fatal("a write to a closed file succeeded")
-			}
-			reopened, err := os.OpenFile(name, os.O_RDWR, 0)
-			if err != nil {
-				m.t.Fatal(err)
-			}
-			m.c.mu.Lock()
-			m.c.content.f = reopened
-			m.c.mu.Unlock()
+			// A failed write leaves the Copy unable to say what changed.
+			m.failing(func() {
+				if _, err := m.c.WriteAt([]byte("x"), 0); err == nil {
+					m.t.Fatal("a write to a closed file succeeded")
+				}
+			})
+		}, true},
+		{"a truncation that failed", func(m *model) {
+			m.write(randomBytes(4096, 7), 2<<20)
+			// Mid-block, so it fails reading the block it cuts short,
+			// before changing anything.
+			m.failing(func() {
+				if err := m.c.Truncate(3<<20 + 100); err == nil {
+					m.t.Fatal("truncating a closed file succeeded")
+				}
+			})
 		}, true},
 	}
 	for _, tt := range tests {
@@ -390,17 +408,18 @@ func TestSnapshotReadPastAChange(t *testing.T) {
 				}
 				tt.change(m)
 				got := make([]byte, 4096)
-				_, readErr = content.ReadAt(got, size-4096)
-				if readErr == nil && !bytes.Equal(got, b[size-4096:]) {
-					t.Error("read content the snapshot wasn't taken of")
+				var n int
+				n, readErr = content.ReadAt(got, size-4096)
+				if !tt.moved && (readErr != nil || n != len(got) || !bytes.Equal(got, b[size-4096:])) {
+					t.Errorf("read %d bytes past the snapshot, %v, and not the content it was taken of: %v", n, readErr, !bytes.Equal(got, b[size-4096:]))
 				}
 				return st.Generation + 1, nil
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if moved := errors.Is(readErr, errMoved); moved != tt.moved {
-				t.Errorf("reading past the snapshot: %v, want errMoved: %v", readErr, tt.moved)
+			if tt.moved && !errors.Is(readErr, errMoved) {
+				t.Errorf("reading past the snapshot: %v, want errMoved", readErr)
 			}
 		})
 	}
@@ -419,11 +438,17 @@ func TestCommitAgainAfterAReadPastAChange(t *testing.T) {
 		calls++
 		if calls == 1 {
 			m.write(randomBytes(4096, 4), size-4096)
+		} else if want := chunkOf(t, m.b); !slices.Equal(pieces, want) {
+			t.Errorf("the second try's %d pieces differ from a full cut's %d", len(pieces), len(want))
 		}
 		// As an upload of a chunk the server lacks reads it.
 		last := pieces[len(pieces)-1]
-		if _, err := content.ReadAt(make([]byte, last.Length), last.Offset); err != nil && !errors.Is(err, io.EOF) {
+		got := make([]byte, last.Length)
+		if _, err := content.ReadAt(got, last.Offset); err != nil {
 			return 0, fmt.Errorf("reading a chunk to upload: %w", err)
+		}
+		if calls == 2 && !bytes.Equal(got, m.b[last.Offset:]) {
+			t.Error("the second try's snapshot lacks the write made during the first")
 		}
 		return st.Generation + 1, nil
 	})
@@ -439,6 +464,91 @@ func TestCommitAgainAfterAReadPastAChange(t *testing.T) {
 	// The write during the first try came before the second's snapshot.
 	if m.c.State().Dirty {
 		t.Error("dirty after committing the write in the second try")
+	}
+}
+
+// TestNoCommitAgainAfterAReplacement checks a Commit whose read past a
+// partial snapshot fails because the content was replaced, as by an
+// overwrite, doesn't commit the replacement: it fails, and leaves the
+// replacement dirty for its own Commit.
+func TestNoCommitAgainAfterAReplacement(t *testing.T) {
+	const size = 8 << 20
+	b := randomBytes(size, 1)
+	m := &model{t: t, c: cleanCopyFrom(t, b, chunkOf(t, b)), b: slices.Clone(b)}
+	m.write(randomBytes(4096, 3), 4<<20)
+	calls := 0
+	err := m.c.Commit(t.Context(), nil, func(content io.ReaderAt, size int64, _ []Piece, st State) (uint64, error) {
+		calls++
+		m.c.Discard()
+		if err := m.c.Fill(State{Generation: 9}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.c.WriteAt([]byte("replacement"), 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := content.ReadAt(make([]byte, 4096), size-4096); err != nil {
+			return 0, fmt.Errorf("reading a chunk to upload: %w", err)
+		}
+		return st.Generation + 1, nil
+	})
+	if !errors.Is(err, errMoved) {
+		t.Errorf("Commit = %v, want errMoved", err)
+	}
+	if calls != 1 {
+		t.Errorf("commit called %d times, want once", calls)
+	}
+	if st := m.c.State(); !st.Dirty || st.Generation != 9 {
+		t.Errorf("the replacement's State is %+v, want it dirty at Generation 9", st)
+	}
+}
+
+// TestSnapshotOfAShortFile checks a partial snapshot's read past what it
+// holds, of a Copy whose file is shorter than its content, as damage can
+// leave it, fails rather than ending the content early.
+func TestSnapshotOfAShortFile(t *testing.T) {
+	const size = 8 << 20
+	b := randomBytes(size, 1)
+	m := &model{t: t, c: cleanCopyFrom(t, b, chunkOf(t, b)), b: slices.Clone(b)}
+	m.write(randomBytes(4096, 3), 1<<20)
+	var readErr error
+	err := m.c.Commit(t.Context(), nil, func(content io.ReaderAt, size int64, _ []Piece, st State) (uint64, error) {
+		m.c.mu.Lock()
+		err := m.c.content.f.Truncate(int64(headerSize) + (size/2)/blockSize*slotSize)
+		m.c.mu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, readErr = content.ReadAt(make([]byte, 4096), size-4096)
+		return st.Generation + 1, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(readErr, io.ErrUnexpectedEOF) {
+		t.Errorf("reading past the end of the file: %v, want io.ErrUnexpectedEOF", readErr)
+	}
+}
+
+func TestCovers(t *testing.T) {
+	pieces := []Piece{{Offset: 0, Length: 10}, {Offset: 10, Length: 5}}
+	tests := []struct {
+		name   string
+		pieces []Piece
+		size   int64
+		want   bool
+	}{
+		{"all", pieces, 15, true},
+		{"short", pieces[:1], 15, false},
+		{"long", pieces, 12, false},
+		{"a gap", []Piece{{Offset: 0, Length: 10}, {Offset: 11, Length: 4}}, 15, false},
+		{"none of nothing", nil, 0, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := covers(tt.pieces, tt.size); got != tt.want {
+				t.Errorf("covers = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 

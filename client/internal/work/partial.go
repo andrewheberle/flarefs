@@ -125,7 +125,7 @@ func (p *partial) ReadAt(b []byte, off int64) (int, error) {
 		_, err = p.f.ReadAt(raw, r.at+(i-r.first)*slotSize)
 		if err != nil {
 			done()
-			return n, fmt.Errorf("reading blocks %d to %d of a snapshot: %w", i, stop, err)
+			return n, fmt.Errorf("reading blocks %d to %d of a snapshot: %w", i, stop, unexpectedEOF(err))
 		}
 		nonce := p.aead.NonceSize()
 		for j := i; j <= stop; j++ {
@@ -163,7 +163,17 @@ func copySlots(src, dst *os.File, at, first, last, size int64) (int64, error) {
 		return 0, err
 	}
 	if _, err := io.CopyN(dst, src, n); err != nil {
-		return 0, fmt.Errorf("copying blocks %d to %d: %w", first, last, err)
+		return 0, fmt.Errorf("copying blocks %d to %d: %w", first, last, unexpectedEOF(err))
 	}
 	return n, nil
+}
+
+// unexpectedEOF returns err, or io.ErrUnexpectedEOF if it's io.EOF: a file
+// shorter than the content it holds, which a reader mustn't take for the
+// end of the content.
+func unexpectedEOF(err error) error {
+	if errors.Is(err, io.EOF) {
+		return io.ErrUnexpectedEOF
+	}
+	return err
 }
