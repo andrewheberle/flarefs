@@ -50,6 +50,20 @@ func (base *chunked) isCut(off int64) bool {
 	return i < len(base.pieces) && base.pieces[i].Offset == off
 }
 
+// fits says whether pieces could be Chunk's of content of size bytes:
+// they cover it exactly, in order, none longer than ChunkMax, and all but
+// the last at least ChunkMin.
+func fits(pieces []Piece, size int64) bool {
+	var off int64
+	for i, p := range pieces {
+		if p.Offset != off || p.Length == 0 || p.Length > ChunkMax || (i < len(pieces)-1 && p.Length < ChunkMin) {
+			return false
+		}
+		off += int64(p.Length)
+	}
+	return off == size
+}
+
 // snapshotSlack is how far past a changed range a partial snapshot copies
 // to start with: room for the chunker to read ahead, which it does by up
 // to chunkBuffer, and to find the old cuts again, which it usually does

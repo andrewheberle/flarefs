@@ -185,7 +185,13 @@ func (h *handle) fill(ctx context.Context, empty bool) (err error) {
 		span.SetAttributes(attribute.Int64("flarefs.bytes", c.Size))
 	}
 	src := data.NewFile(h.fs.chunks, c)
-	return h.copy.Fill(st, func(w io.Writer) error {
+	// The extents become the Working copy's base, so even its first Commit
+	// cuts only what changed (#370).
+	pieces := make([]work.Piece, len(c.Extents))
+	for i, e := range c.Extents {
+		pieces[i] = work.Piece{Hash: e.Hash, Offset: e.Offset, Length: e.Length}
+	}
+	return h.copy.FillFrom(st, pieces, func(w io.Writer) error {
 		_, err := io.Copy(w, io.NewSectionReader(readerAt{ctx, src}, 0, c.Size))
 		return err // Fill wraps it
 	})

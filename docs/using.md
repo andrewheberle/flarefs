@@ -158,11 +158,11 @@ lists the deleted files at or under that folder (`/` for the whole **Volume**) w
 
 ## Files FlareFS isn't suited for
 
-FlareFS is built for documents. Some large files that applications rewrite in place work correctly, but slowly. The first write after a file is opened fetches all of it, and its first **Commit** reads and hashes all of it. Later **Commits**, while the file stays open, read and hash only what changed (#89). Use them from one machine at a time (ADR 0009):
+FlareFS is built for documents. Some large files that applications rewrite in place work correctly, but slowly. The first write after a file is opened fetches all of it. Each **Commit** after that reads and hashes only what changed (#89). Use them from one machine at a time (ADR 0009):
 
-- **Disk images** (VM disks and the like): here be dragons. Each time one is opened, the client fetches and re-reads the whole image, which can be tens of GiB. Keep them off a **Volume**.
+- **Disk images** (VM disks and the like): here be dragons. Each time one is opened, the client fetches the whole image, which can be tens of GiB. Keep them off a **Volume**.
 - **Databases used in place**, such as SQLite, Access, or MYOB and QuickBooks company files in single-user mode: they work from one machine, and a busy one commits often.
-- **Large PST files**: they work, but the first change after Outlook opens one fetches and reads all of it. Outlook's OST cache belongs on the local disk, not on a **Volume**.
+- **Large PST files**: they work, but the first change after Outlook opens one fetches all of it. Outlook's OST cache belongs on the local disk, not on a **Volume**.
 
 **Volume** names follow Windows rules on every machine (ADR 0011). So on Linux, `chmod` only sets or clears the Windows read-only attribute, from the owner's write bit. `chown` to another user, links, device nodes, FIFOs and extended attributes are refused.
 

@@ -554,8 +554,19 @@ func (c *Copy) HasContent() bool { return c.hasContent() }
 
 // Fill gives the Copy content if it has none: fill writes the current
 // Generation's content, or with fill nil the Copy starts empty, as after an
-// overwrite. It does nothing if the Copy already has content.
+// overwrite. It does nothing if the Copy already has content. The Copy's
+// first Commit cuts the whole file, unless it started empty: see FillFrom.
 func (c *Copy) Fill(st State, fill func(w io.Writer) error) error {
+	return c.FillFrom(st, nil, fill)
+}
+
+// FillFrom is Fill, given pieces, the extents of the content fill writes,
+// so that even the Copy's first Commit cuts only what changed (#370). They
+// are used only if they cover exactly the content fill wrote, in pieces
+// of the sizes Chunk cuts. Pieces another chunker cut would only make a
+// Commit's pieces differ from a full cut's, which costs some
+// deduplication, not content: each piece is still its bytes' hash.
+func (c *Copy) FillFrom(st State, pieces []Piece, fill func(w io.Writer) error) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.content != nil {
@@ -587,6 +598,14 @@ func (c *Copy) Fill(st State, fill func(w io.Writer) error) error {
 	c.state = st
 	c.replaced++
 	c.forget()
+	if fill == nil {
+		pieces = nil
+	}
+	if fill == nil || fits(pieces, s.Size()) {
+		c.dmu.Lock()
+		c.base = &chunked{pieces: pieces, size: s.Size()}
+		c.dmu.Unlock()
+	}
 	if err := c.saveLocked(); err != nil {
 		c.closeLocked()
 		c.dir.remove(c.id)
@@ -722,11 +741,11 @@ func (c *Copy) TakeTimes() (Times, bool) {
 // forgotten once committed or saved elsewhere, unless more were held
 // meanwhile. A clean Copy commits nothing.
 //
-// The pieces are those a full cut of the snapshot gives, but after the
-// Copy's first Commit, the snapshot holds, and Commit cuts again, only
-// what was written since the last, and the chunks around it, unless more
-// than half the file was (#370). obs, if not nil, is told how long the
-// cut took.
+// The pieces are those a full cut of the snapshot gives, but once the
+// Copy has a base, the pieces of its last Commit or of the content it was
+// filled from, the snapshot holds, and Commit cuts again, only what was
+// written since, and the chunks around it, unless more than half the file
+// was (#370). obs, if not nil, is told how long the cut took.
 func (c *Copy) Commit(ctx context.Context, obs Observer, commit func(content io.ReaderAt, size int64, pieces []Piece, st State) (uint64, error)) error {
 	c.committing.Lock()
 	defer c.committing.Unlock()

@@ -15,6 +15,12 @@ import (
 // clean.
 func cleanCopy(t *testing.T, content []byte) *Copy {
 	t.Helper()
+	return cleanCopyFrom(t, content, nil)
+}
+
+// cleanCopyFrom is cleanCopy, filled from pieces.
+func cleanCopyFrom(t *testing.T, content []byte, pieces []Piece) *Copy {
+	t.Helper()
 	d, err := openKeyed(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -22,13 +28,23 @@ func cleanCopy(t *testing.T, content []byte) *Copy {
 	// Windows can't remove the folder while the copy is open.
 	t.Cleanup(d.Close)
 	c := d.Acquire(1)
-	if err := c.Fill(State{Generation: 3}, func(w io.Writer) error {
+	if err := c.FillFrom(State{Generation: 3}, pieces, func(w io.Writer) error {
 		_, err := w.Write(content)
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
 	return c
+}
+
+// chunkOf returns Chunk's pieces of b.
+func chunkOf(t *testing.T, b []byte) []Piece {
+	t.Helper()
+	pieces, err := Chunk(bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pieces
 }
 
 // model is what a Copy should hold, changed alongside it.
@@ -110,7 +126,12 @@ func TestCommitsCutWhatChanged(t *testing.T) {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			r := rand.New(rand.NewPCG(seed, 370))
 			b := randomBytes(1<<20+r.IntN(3<<20), seed)
-			m := &model{t: t, c: cleanCopy(t, b), b: slices.Clone(b)}
+			// Half start from the content's extents, as a fill does.
+			var pieces []Piece
+			if seed%2 == 1 {
+				pieces = chunkOf(t, b)
+			}
+			m := &model{t: t, c: cleanCopyFrom(t, b, pieces), b: slices.Clone(b)}
 			bytesOf := func(n int64) []byte { return randomBytes(int(n), r.Uint64()) }
 			for range 8 {
 				for range 1 + r.IntN(4) {
@@ -270,5 +291,108 @@ func TestSnapshotReadPastAWrite(t *testing.T) {
 	}
 	if !errors.Is(readErr, errMoved) {
 		t.Errorf("reading past a write: %v, want errMoved", readErr)
+	}
+}
+
+func TestFits(t *testing.T) {
+	const size = 3 * ChunkTarget
+	whole := func(lengths ...uint32) []Piece {
+		var pieces []Piece
+		var off int64
+		for _, n := range lengths {
+			pieces = append(pieces, Piece{Offset: off, Length: n})
+			off += int64(n)
+		}
+		return pieces
+	}
+	tests := []struct {
+		name   string
+		pieces []Piece
+		want   bool
+	}{
+		{"Chunk's sizes", whole(ChunkTarget, ChunkTarget, ChunkTarget), true},
+		{"a short last piece", whole(ChunkTarget, 2*ChunkTarget-100, 100), true},
+		{"none", nil, false},
+		{"short of the end", whole(ChunkTarget, ChunkTarget), false},
+		{"past the end", whole(ChunkTarget, ChunkTarget, ChunkTarget, 1), false},
+		{"a gap", []Piece{{Offset: 0, Length: ChunkTarget}, {Offset: ChunkTarget + 1, Length: 2*ChunkTarget - 1}}, false},
+		{"a piece too long", whole(ChunkTarget/2, ChunkMax+ChunkTarget/2), false},
+		{"a piece too short, not last", whole(ChunkMin-1, size-ChunkMin+1), false},
+		{"an empty piece", whole(ChunkTarget, 0, 2*ChunkTarget), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := fits(tt.pieces, size); got != tt.want {
+				t.Errorf("fits = %v, want %v", got, tt.want)
+			}
+		})
+	}
+	if !fits(nil, 0) {
+		t.Error("no pieces don't fit empty content")
+	}
+}
+
+// TestFirstCommitFromTheFill checks a Copy filled from its content's
+// extents cuts only what changed at its first Commit, if the extents fit
+// the content.
+func TestFirstCommitFromTheFill(t *testing.T) {
+	const size = 16 << 20
+	b := randomBytes(size, 1)
+	good := chunkOf(t, b)
+	tests := []struct {
+		name   string
+		pieces []Piece
+		whole  bool
+	}{
+		{"the content's extents", good, false},
+		{"no extents", nil, true},
+		{"extents of other content", chunkOf(t, b[:size/2]), true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := &model{t: t, c: cleanCopyFrom(t, b, tt.pieces), b: slices.Clone(b)}
+			m.write(randomBytes(4096, 2), 4<<20)
+			m.write(randomBytes(4096, 3), 8<<20)
+			part, copied := m.commit()
+			if (part == nil) != tt.whole {
+				t.Fatalf("cut the whole file: %v, want %v", part == nil, tt.whole)
+			}
+			// Each write's region: from the chunk before it, to the slack past.
+			if limit := int64(2 * (ChunkMax + 4096 + snapshotSlack)); part != nil && copied > limit {
+				t.Errorf("the snapshot copied %d bytes, more than %d", copied, limit)
+			}
+		})
+	}
+}
+
+// TestFillFromAnotherChunker checks a Copy filled from extents another
+// chunker cut, fixed at ChunkTarget, commits pieces that cover the content
+// and hash its bytes, though they may not be a full cut's.
+func TestFillFromAnotherChunker(t *testing.T) {
+	const size = 8 << 20
+	b := randomBytes(size, 1)
+	var pieces []Piece
+	for off := int64(0); off < size; off += ChunkTarget {
+		pieces = append(pieces, Piece{Hash: sha256.Sum256(b[off : off+ChunkTarget]), Offset: off, Length: ChunkTarget})
+	}
+	c := cleanCopyFrom(t, b, pieces)
+	if _, err := c.WriteAt(randomBytes(4096, 2), 4<<20); err != nil {
+		t.Fatal(err)
+	}
+	content := slices.Clone(b)
+	copy(content[4<<20:], randomBytes(4096, 2))
+	err := c.Commit(t.Context(), nil, func(_ io.ReaderAt, size int64, got []Piece, st State) (uint64, error) {
+		if !fits(got, size) {
+			t.Errorf("the pieces don't cover the %d bytes", size)
+		}
+		for _, p := range got {
+			if sha256.Sum256(content[p.Offset:p.Offset+int64(p.Length)]) != p.Hash {
+				t.Errorf("the piece at %d doesn't hash its bytes", p.Offset)
+			}
+		}
+		return st.Generation + 1, nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

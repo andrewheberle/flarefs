@@ -1329,6 +1329,64 @@ func TestCommitIsTraced(t *testing.T) {
 	}
 }
 
+// TestFirstCommitAfterAFill checks a Working copy filled from the server
+// takes the file's extents as its base, so its first Commit cuts only
+// what changed (#370).
+func TestFirstCommitAfterAFill(t *testing.T) {
+	const size = 8 << 20
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	id := saveNew(t, fsys, "large.pst", randomBytes(1, size))
+
+	var out bytes.Buffer
+	shutdown, err := tracing.Setup(t.Context(), tracing.Options{File: "-", Stdout: &out})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := fsys.OpenWrite(t.Context(), id, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, h, "a small change", size/2)
+	if err := h.Flush(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	_ = h.Close()
+	if err := shutdown(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	// span is the part of the exporter's JSON this test reads.
+	type span struct {
+		Name       string
+		Attributes []map[string]any
+	}
+	var cuts []map[string]any
+	for line := range strings.Lines(out.String()) {
+		var sp span
+		if err := json.Unmarshal([]byte(line), &sp); err != nil {
+			t.Fatalf("decoding %q: %v", line, err)
+		}
+		if sp.Name == "chunking" {
+			cut := map[string]any{}
+			for _, a := range sp.Attributes {
+				maps.Copy(cut, a)
+			}
+			cuts = append(cuts, cut)
+		}
+	}
+	if len(cuts) != 1 {
+		t.Fatalf("%d chunking spans, want 1", len(cuts))
+	}
+	// JSON numbers decode as float64.
+	if cut := cuts[0]; cut["flarefs.partial"] != true || cut["flarefs.bytes"].(float64) >= size/2 {
+		t.Errorf("the first Commit after the fill cut %v", cut)
+	}
+	if got := s.files[id].content; len(got) != size || string(got[size/2:size/2+14]) != "a small change" {
+		t.Errorf("the server holds %d bytes, without the change", len(got))
+	}
+}
+
 // commitObserver records the errors of the Commits it's told of, and
 // counts the chunkings.
 type commitObserver struct {
