@@ -77,7 +77,7 @@ func (h *handle) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 		return 0, vfs.ErrIsFolder
 	}
 	if h.copy.HasContent() {
-		n, err := h.copy.ReadAt(p, off)
+		n, err := h.copy.ReadAt(ctx, p, off)
 		if !errors.Is(err, work.ErrNoContent) {
 			return n, err // io.EOF stays bare, as io.ReaderAt says
 		}
@@ -123,7 +123,7 @@ func (h *handle) WriteAt(ctx context.Context, p []byte, off int64) (int, error) 
 	if err := h.fill(ctx, false); err != nil {
 		return 0, err
 	}
-	return h.copy.WriteAt(p, off)
+	return h.copy.WriteAt(ctx, p, off)
 }
 
 // Truncate implements vfs.File. Truncating to zero starts the Working copy
@@ -135,7 +135,7 @@ func (h *handle) Truncate(ctx context.Context, size int64) error {
 	if err := h.fill(ctx, size == 0); err != nil {
 		return err
 	}
-	return h.copy.Truncate(size)
+	return h.copy.Truncate(ctx, size)
 }
 
 func (h *handle) canWrite() error {
@@ -149,7 +149,9 @@ func (h *handle) canWrite() error {
 }
 
 // fill gives the Working copy content if it has none yet: the server's
-// content, fetched whole, or nothing if empty is set.
+// content, or nothing if empty is set. The server's content isn't fetched:
+// the Working copy is sparse, and reads what hasn't been written from the
+// content's chunks (#371). It's fetched whole only if it can't be sparse.
 func (h *handle) fill(ctx context.Context, empty bool) (err error) {
 	if h.copy.HasContent() {
 		return nil
@@ -184,13 +186,21 @@ func (h *handle) fill(ctx context.Context, empty bool) (err error) {
 	if span.IsRecording() {
 		span.SetAttributes(attribute.Int64("flarefs.bytes", c.Size))
 	}
-	src := data.NewFile(h.fs.chunks, c)
 	// The extents become the Working copy's base, so even its first Commit
 	// cuts only what changed (#370).
 	pieces := make([]work.Piece, len(c.Extents))
 	for i, e := range c.Extents {
 		pieces[i] = work.Piece{Hash: e.Hash, Offset: e.Offset, Length: e.Length}
 	}
+	err = h.copy.FillSparse(st, pieces, c.Size)
+	sparse := !errors.Is(err, work.ErrNotSparse)
+	if span.IsRecording() {
+		span.SetAttributes(attribute.Bool("flarefs.sparse", sparse))
+	}
+	if sparse {
+		return err
+	}
+	src := data.NewFile(h.fs.chunks, c)
 	return h.copy.FillFrom(st, pieces, func(w io.Writer) error {
 		_, err := io.Copy(w, io.NewSectionReader(readerAt{ctx, src}, 0, c.Size))
 		return err // Fill wraps it
@@ -745,7 +755,7 @@ func (f *FS) removeLeftover(st work.State) {
 }
 
 func (f *FS) recover(ctx context.Context, st work.State) error {
-	content, err := f.work.OpenLeftover(st.ID)
+	content, err := f.work.OpenLeftover(ctx, st.ID)
 	if err != nil {
 		return err
 	}
@@ -794,6 +804,33 @@ func code(err error) flarefsv1.Code {
 	}
 	return flarefsv1.Code_CODE_UNSPECIFIED
 }
+
+// source is what a sparse Working copy reads its blocks never written from:
+// content of size bytes in pieces, through the chunk cache (#371).
+func (f *FS) source(pieces []work.Piece, size int64, readahead bool) work.Source {
+	c := data.Content{Size: size, Extents: make([]data.Extent, len(pieces))}
+	for i, p := range pieces {
+		c.Extents[i] = data.Extent{Hash: p.Hash, Offset: p.Offset, Length: p.Length}
+	}
+	if !readahead {
+		return chunkSource{data.NewExactFile(f.chunks, c)}
+	}
+	return chunkSource{data.NewFile(f.chunks, c)}
+}
+
+// chunkSource reads a Generation's content for a sparse Working copy, and
+// says when a chunk it needs is gone from the Volume.
+type chunkSource struct{ f *data.File }
+
+func (s chunkSource) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
+	n, err := s.f.ReadAt(ctx, p, off)
+	if errors.Is(err, data.ErrNoChunk) || errors.Is(err, data.ErrCorruptChunk) {
+		err = fmt.Errorf("%w: %w", work.ErrLostChunk, err)
+	}
+	return n, err
+}
+
+func (s chunkSource) Prefetch(ctx context.Context, off, n int64) { s.f.Prefetch(ctx, off, n) }
 
 // readerAt adapts a data.File to io.ReaderAt with a fixed context.
 type readerAt struct {

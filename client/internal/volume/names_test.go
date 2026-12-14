@@ -178,7 +178,7 @@ func TestLogsNameFilesOnlyWithNames(t *testing.T) {
 			if err := c.Fill(work.State{Generation: 1, Path: []string{"Docs", "Q3 report.docx"}}, nil); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := c.WriteAt([]byte("unsaved"), 0); err != nil {
+			if _, err := c.WriteAt(t.Context(), []byte("unsaved"), 0); err != nil {
 				t.Fatal(err)
 			}
 			wd.Close()

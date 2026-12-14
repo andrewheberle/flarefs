@@ -627,6 +627,53 @@ func TestReadahead(t *testing.T) {
 	}
 }
 
+// TestExactFile checks an exact File fetches only what's read or
+// prefetched, however its reads run.
+func TestExactFile(t *testing.T) {
+	tests := []struct {
+		name     string
+		reads    []int // extents read in order, a byte at each's start
+		prefetch [2]int64
+		want     []int // chunks fetched
+	}{
+		{"sequential reads fetch nothing ahead", []int{0, 1, 2, 3}, [2]int64{}, []int{0, 1, 2, 3}},
+		{"a prefetch fetches the chunks of its bytes", nil, [2]int64{6, 9}, []int{1, 2, 3}},
+		{"a prefetch past the end fetches what's there", nil, [2]int64{78, 10}, []int{19}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			lengths := slices.Repeat([]int{4}, 20)
+			c, chunks := contentOf(pattern(80), lengths...)
+			f := newFakeFetcher(chunks...)
+			file := NewExactFile(openStore(t, t.TempDir(), 1<<20, f), c)
+			for _, i := range tt.reads {
+				if _, err := file.ReadAt(t.Context(), make([]byte, 1), c.Extents[i].Offset); err != nil {
+					t.Fatal(err)
+				}
+			}
+			file.Prefetch(t.Context(), tt.prefetch[0], tt.prefetch[1])
+			fetched := func() []int {
+				var got []int
+				for i, e := range c.Extents {
+					if f.count(e.Hash) > 0 {
+						got = append(got, i)
+					}
+				}
+				return got
+			}
+			deadline := time.Now().Add(5 * time.Second)
+			for !slices.Equal(fetched(), tt.want) && time.Now().Before(deadline) {
+				time.Sleep(5 * time.Millisecond)
+			}
+			// Let any stray prefetch land before checking there wasn't one.
+			time.Sleep(20 * time.Millisecond)
+			if got := fetched(); !slices.Equal(got, tt.want) {
+				t.Errorf("fetched chunks %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestReadaheadLeavesTransfersForReads(t *testing.T) {
 	lengths := slices.Repeat([]int{4}, 21)
 	c, chunks := contentOf(pattern(84), lengths...)

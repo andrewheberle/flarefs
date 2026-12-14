@@ -59,7 +59,7 @@ func TestCopyHoldsNoPlaintext(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.WriteAt([]byte(secretContent), 5000); err != nil {
+	if _, err := c.WriteAt(t.Context(), []byte(secretContent), 5000); err != nil {
 		t.Fatal(err)
 	}
 	checkNoPlaintext(t, root)
@@ -102,7 +102,7 @@ func plantLegacy(t *testing.T, root string, st State, content string) {
 // readLeftover returns a leftover's content.
 func readLeftover(t *testing.T, d *Dir, id uint64) string {
 	t.Helper()
-	l, err := d.OpenLeftover(id)
+	l, err := d.OpenLeftover(t.Context(), id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +181,7 @@ func TestNoKey(t *testing.T) {
 	if _, _, err := d.Leftovers(t.Context()); !errors.Is(err, ErrNoKey) {
 		t.Errorf("Leftovers() error = %v, want ErrNoKey", err)
 	}
-	if _, err := d.OpenLeftover(4); !errors.Is(err, ErrNoKey) {
+	if _, err := d.OpenLeftover(t.Context(), 4); !errors.Is(err, ErrNoKey) {
 		t.Errorf("OpenLeftover() error = %v, want ErrNoKey", err)
 	}
 	if err := d.Acquire(5).Fill(State{}, nil); !errors.Is(err, ErrNoKey) {
@@ -209,7 +209,7 @@ func TestLeftoverUnderAnotherKey(t *testing.T) {
 	if err := c.Fill(State{}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.WriteAt([]byte(secretContent), 0); err != nil {
+	if _, err := c.WriteAt(t.Context(), []byte(secretContent), 0); err != nil {
 		t.Fatal(err)
 	}
 	d.Close()
@@ -256,7 +256,7 @@ func TestCopyAlteredBlock(t *testing.T) {
 	if err := c.Fill(State{}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.WriteAt(fill(1, 3*blockSize), 0); err != nil {
+	if _, err := c.WriteAt(t.Context(), fill(1, 3*blockSize), 0); err != nil {
 		t.Fatal(err)
 	}
 	path := d.contentPath(3)
@@ -268,10 +268,10 @@ func TestCopyAlteredBlock(t *testing.T) {
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.ReadAt(make([]byte, 10), blockSize+40); !errors.Is(err, errUnsealed) {
+	if _, err := c.ReadAt(t.Context(), make([]byte, 10), blockSize+40); !errors.Is(err, errUnsealed) {
 		t.Errorf("ReadAt the altered block: err = %v, want errUnsealed", err)
 	}
-	if _, err := c.ReadAt(make([]byte, 10), 0); err != nil {
+	if _, err := c.ReadAt(t.Context(), make([]byte, 10), 0); err != nil {
 		t.Errorf("ReadAt another block: %v", err)
 	}
 }
@@ -288,7 +288,7 @@ func TestCopyStat(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, size := range []int64{0, 10, blockSize, 3*blockSize + 5, 7} {
-		if err := c.Truncate(size); err != nil {
+		if err := c.Truncate(t.Context(), size); err != nil {
 			t.Fatal(err)
 		}
 		if got, _, err := c.Stat(); err != nil || got != size {
@@ -309,7 +309,7 @@ func leaveCopy(t *testing.T, root string, id uint64, content []byte) {
 	if err := c.Fill(State{}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.WriteAt(content, 0); err != nil {
+	if _, err := c.WriteAt(t.Context(), content, 0); err != nil {
 		t.Fatal(err)
 	}
 	d.Close()
@@ -358,7 +358,7 @@ func TestTornLeftover(t *testing.T) {
 			if left, unreadable, err := d.Leftovers(t.Context()); err != nil || len(left) != 1 || unreadable != 0 {
 				t.Fatalf("Leftovers() = %+v, %d, %v", left, unreadable, err)
 			}
-			l, err := d.OpenLeftover(6)
+			l, err := d.OpenLeftover(t.Context(), 6)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -429,7 +429,7 @@ func TestLegacyStateSealedContentKept(t *testing.T) {
 	if err := c.Fill(State{}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.WriteAt([]byte(secretContent), 0); err != nil {
+	if _, err := c.WriteAt(t.Context(), []byte(secretContent), 0); err != nil {
 		t.Fatal(err)
 	}
 	other.Close()
@@ -539,7 +539,7 @@ func TestKeptLeftoverOutlivesItsFile(t *testing.T) {
 	if err := c.Fill(State{}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.WriteAt([]byte(secretContent), 0); err != nil {
+	if _, err := c.WriteAt(t.Context(), []byte(secretContent), 0); err != nil {
 		t.Fatal(err)
 	}
 	other.Close()
@@ -570,7 +570,7 @@ func TestKeptLeftoverOutlivesItsFile(t *testing.T) {
 	if err := c.Fill(State{}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.WriteAt([]byte("new"), 0); err != nil {
+	if _, err := c.WriteAt(t.Context(), []byte("new"), 0); err != nil {
 		t.Fatal(err)
 	}
 	kept, err := filepath.Glob(filepath.Join(root, keptPrefix+"2-*"))

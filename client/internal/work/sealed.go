@@ -1,6 +1,8 @@
 package work
 
 import (
+	"bytes"
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hkdf"
@@ -49,8 +51,8 @@ var errUnsealed = errors.New("doesn't open")
 // keys are a Dir's keys, derived from the Device's cache key.
 type keys struct {
 	cacheKey []byte
-	// state seals State files.
-	state cipher.AEAD
+	// state seals State files, and base sparse Working copies' bases.
+	state, base cipher.AEAD
 }
 
 func newKeys(cacheKey []byte) (*keys, error) {
@@ -61,7 +63,11 @@ func newKeys(cacheKey []byte) (*keys, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &keys{cacheKey: cacheKey, state: state}, nil
+	base, err := newAEAD(cacheKey, nil, "flarefs working copy base v1")
+	if err != nil {
+		return nil, err
+	}
+	return &keys{cacheKey: cacheKey, state: state, base: base}, nil
 }
 
 // newAEAD derives a key from the cache key, with salt and info, and makes
@@ -90,21 +96,31 @@ func (k *keys) fileAEAD(salt []byte) (cipher.AEAD, error) {
 
 // sealState seals the State of Working copy id, which it's bound to.
 func (k *keys) sealState(id uint64, b []byte) []byte {
-	out := make([]byte, len(stateMagic)+k.state.NonceSize(), len(stateMagic)+len(b)+sealOverhead)
-	copy(out, stateMagic)
-	nonce := out[len(stateMagic):]
-	_, _ = rand.Read(nonce) // never fails
-	return k.state.Seal(out, nonce, b, stateAAD(id))
+	return k.seal(stateMagic, k.state, b, stateAAD(id))
 }
 
 // openState opens Working copy id's sealed State.
 func (k *keys) openState(id uint64, b []byte) ([]byte, error) {
-	b, ok := cutPrefix(b, stateMagic)
-	n := k.state.NonceSize()
+	return k.open(stateMagic, k.state, b, stateAAD(id))
+}
+
+// seal seals b whole with aead, bound to aad, after magic.
+func (k *keys) seal(magic []byte, aead cipher.AEAD, b, aad []byte) []byte {
+	out := make([]byte, len(magic)+aead.NonceSize(), len(magic)+len(b)+sealOverhead)
+	copy(out, magic)
+	nonce := out[len(magic):]
+	_, _ = rand.Read(nonce) // never fails
+	return aead.Seal(out, nonce, b, aad)
+}
+
+// open opens what seal sealed.
+func (k *keys) open(magic []byte, aead cipher.AEAD, b, aad []byte) ([]byte, error) {
+	b, ok := cutPrefix(b, magic)
+	n := aead.NonceSize()
 	if !ok || len(b) < sealOverhead {
 		return nil, errUnsealed
 	}
-	out, err := k.state.Open(nil, b[:n], b[n:], stateAAD(id))
+	out, err := aead.Open(nil, b[:n], b[n:], aad)
 	if err != nil {
 		return nil, errUnsealed
 	}
@@ -124,11 +140,31 @@ func cutPrefix(b, prefix []byte) ([]byte, bool) {
 
 // sealedFile is a Working copy's content, or a snapshot of it, sealed in
 // blocks. Reads may run at once, but not with a write or truncation.
+//
+// One with a src is sparse (#371): a block never written since it was
+// filled from src is a slot of zeros, a hole where the file system makes
+// one, which no sealed block can be, as its nonce is random. Such a block
+// reads from src up to horizon, and as zeros past it. Growing leaves holes
+// too.
 type sealedFile struct {
 	f    *os.File
 	aead cipher.AEAD
 	// size is the content's size, which the file's size gives.
 	size int64
+
+	src     Source
+	horizon int64
+	// present holds the blocks written since the file was filled, by
+	// index, which a snapshot copies: every other block is a hole.
+	present spans
+
+	// pending, in a snapshot of a sparse Working copy, holds the blocks
+	// written in the copy that the snapshot hasn't copied yet, by index,
+	// and fetch copies them, failing with errMoved if they've been written
+	// since.
+	pmu     sync.Mutex
+	pending spans
+	fetch   func(first, last int64) error
 }
 
 // createSealed makes f, which must be empty, a sealed file with a key of
@@ -268,8 +304,13 @@ var zeros = make([]byte, 1<<20)
 // readBlocks reads and opens blocks first to last, which must be within
 // the content, and calls each with the block's index and content, which is
 // valid only during the call. A block that doesn't open fails the read,
-// unless lost isn't nil: then it reads as zeros, and lost is told.
-func (s *sealedFile) readBlocks(first, last int64, each func(i int64, b []byte), lost func(i int64)) error {
+// unless lost isn't nil: then it reads as zeros, and lost is told. A sparse
+// file's holes read from its src, through ctx; a block whose chunk is lost
+// fails the read, or with lost not nil, reads as zeros.
+func (s *sealedFile) readBlocks(ctx context.Context, first, last int64, each func(i int64, b []byte), lost func(i int64)) error {
+	if err := s.ensure(first, last); err != nil {
+		return err
+	}
 	raw, done := buffer(int((last-first)*slotSize) + slotLen(last, s.size))
 	defer done()
 	if _, err := s.f.ReadAt(raw, int64(headerSize)+first*slotSize); err != nil {
@@ -278,10 +319,29 @@ func (s *sealedFile) readBlocks(first, last int64, each func(i int64, b []byte),
 		}
 		return fmt.Errorf("reading blocks %d to %d: %w", first, last, err)
 	}
+	slotOf := func(i int64) []byte {
+		slot := raw[(i-first)*slotSize:]
+		return slot[:min(len(slot), slotSize)]
+	}
 	n := s.aead.NonceSize()
 	for i := first; i <= last; i++ {
-		slot := raw[(i-first)*slotSize:]
-		slot = slot[:min(len(slot), slotSize)]
+		slot := slotOf(i)
+		if s.src != nil && isZero(slot) {
+			// A run of holes reads from the source at once.
+			j := i
+			for j < last && isZero(slotOf(j+1)) {
+				j++
+			}
+			b, err := readSource(ctx, s.src, i, j, s.size, s.horizon, lost)
+			if err != nil {
+				return err
+			}
+			for k := i; k <= j; k++ {
+				each(k, b[(k-i)*blockSize:min((k-i+1)*blockSize, int64(len(b)))])
+			}
+			i = j
+			continue
+		}
 		aad := blockAAD(i)
 		// Opened in place, over the slot's ciphertext.
 		b, err := s.aead.Open(slot[n:n], slot[:n], slot[n:], aad[:])
@@ -297,14 +357,40 @@ func (s *sealedFile) readBlocks(first, last int64, each func(i int64, b []byte),
 	return nil
 }
 
-// ReadAt reads as io.ReaderAt does.
+// ensure has a snapshot of a sparse Working copy copy the blocks from
+// first to last it hasn't yet, a megabyte at least, so they aren't taken
+// for holes.
+func (s *sealedFile) ensure(first, last int64) error {
+	if s.fetch == nil {
+		return nil
+	}
+	s.pmu.Lock()
+	defer s.pmu.Unlock()
+	for _, r := range s.pending.within(first, last+1) {
+		if !s.pending.overlaps(r.start, r.end) {
+			continue // copied with the run before
+		}
+		runs := s.pending.within(r.start, max(r.end, r.start+moreBlocks))
+		for _, run := range runs {
+			if err := s.fetch(run.start, run.end-1); err != nil {
+				return err
+			}
+		}
+		s.pending = s.pending.without(runs)
+	}
+	return nil
+}
+
+// ReadAt reads as io.ReaderAt does. A sparse file's reads of blocks never
+// written aren't cancelled: see readAt.
 func (s *sealedFile) ReadAt(p []byte, off int64) (int, error) {
-	return s.readAt(p, off, nil)
+	return s.readAt(context.Background(), p, off, nil)
 }
 
 // readAt reads as ReadAt does, but blocks that don't open read as zeros,
-// and lost is told of each, if lost isn't nil.
-func (s *sealedFile) readAt(p []byte, off int64, lost func(i int64)) (int, error) {
+// and lost is told of each, if lost isn't nil. ctx is for reading blocks
+// never written from a sparse file's src.
+func (s *sealedFile) readAt(ctx context.Context, p []byte, off int64, lost func(i int64)) (int, error) {
 	if off < 0 {
 		return 0, fmt.Errorf("reading at %d: negative offset", off)
 	}
@@ -316,7 +402,7 @@ func (s *sealedFile) readAt(p []byte, off int64, lost func(i int64)) (int, error
 		return 0, nil
 	}
 	n := 0
-	err := s.readBlocks(off/blockSize, (end-1)/blockSize, func(i int64, b []byte) {
+	err := s.readBlocks(ctx, off/blockSize, (end-1)/blockSize, func(i int64, b []byte) {
 		start := max(off-i*blockSize, 0)
 		stop := min(end-i*blockSize, int64(len(b)))
 		n += copy(p[n:], b[start:stop])
@@ -331,17 +417,24 @@ func (s *sealedFile) readAt(p []byte, off int64, lost func(i int64)) (int, error
 }
 
 // readInto reads block i's content into b, if it's within the content.
-func (s *sealedFile) readInto(i int64, b []byte) error {
+func (s *sealedFile) readInto(ctx context.Context, i int64, b []byte) error {
 	if i*blockSize >= s.size {
 		return nil
 	}
-	return s.readBlocks(i, i, func(_ int64, old []byte) { copy(b, old) }, nil)
+	return s.readBlocks(ctx, i, i, func(_ int64, old []byte) { copy(b, old) }, nil)
 }
 
 // WriteAt writes p at off, as io.WriterAt does. Writing past the end fills
 // the gap with zeros. Each block written is sealed again whole, so a write
-// covering only part of a block reads it first.
+// covering only part of a block reads it first. A sparse file's reads of
+// blocks never written aren't cancelled: see writeAt.
 func (s *sealedFile) WriteAt(p []byte, off int64) (int, error) {
+	return s.writeAt(context.Background(), p, off)
+}
+
+// writeAt is WriteAt, with ctx for reading blocks never written from a
+// sparse file's src.
+func (s *sealedFile) writeAt(ctx context.Context, p []byte, off int64) (int, error) {
 	if off < 0 {
 		return 0, fmt.Errorf("writing at %d: negative offset", off)
 	}
@@ -349,7 +442,7 @@ func (s *sealedFile) WriteAt(p []byte, off int64) (int, error) {
 		return 0, nil
 	}
 	if off > s.size {
-		if err := s.grow(off); err != nil {
+		if err := s.grow(ctx, off); err != nil {
 			return 0, err
 		}
 	}
@@ -368,7 +461,7 @@ func (s *sealedFile) WriteAt(p []byte, off int64) (int, error) {
 		// and is zeros past its old end.
 		if off > start || end < start+int64(len(b)) {
 			clear(b)
-			if err := s.readInto(i, b); err != nil {
+			if err := s.readInto(ctx, i, b); err != nil {
 				return 0, err
 			}
 		}
@@ -380,6 +473,9 @@ func (s *sealedFile) WriteAt(p []byte, off int64) (int, error) {
 		return 0, fmt.Errorf("writing blocks %d to %d: %w", first, last, err)
 	}
 	s.size = size
+	if s.src != nil {
+		s.present = s.present.add(first, last+1)
+	}
 	return len(p), nil
 }
 
@@ -420,24 +516,85 @@ func (s *sealedFile) sealBlock(out []byte, i int64, b []byte) []byte {
 
 // grow fills the content with zeros up to size, a megabyte at a time.
 // Unlike a plaintext file's, the gap isn't sparse: each block of it is
-// written, sealed.
-func (s *sealedFile) grow(size int64) error {
+// written, sealed. A sparse file's is: see growSparse.
+func (s *sealedFile) grow(ctx context.Context, size int64) error {
+	if s.src != nil {
+		return s.growSparse(ctx, size)
+	}
 	for s.size < size {
-		if _, err := s.WriteAt(zeros[:min(int64(len(zeros)), size-s.size)], s.size); err != nil {
+		if _, err := s.writeAt(ctx, zeros[:min(int64(len(zeros)), size-s.size)], s.size); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+// growSparse grows a sparse file to size, leaving the new blocks holes,
+// which read as zeros as they're past horizon. Only a last block cut short
+// that was written is sealed again, with zeros to its new end.
+func (s *sealedFile) growSparse(ctx context.Context, size int64) error {
+	if part := s.size % blockSize; part > 0 {
+		i := s.size / blockSize
+		hole, err := s.isHole(i)
+		if err != nil {
+			return err
+		}
+		if !hole {
+			stop := min((i+1)*blockSize, size)
+			if _, err := s.writeAt(ctx, zeros[:stop-s.size], s.size); err != nil {
+				return err
+			}
+		}
+	}
+	if size <= s.size {
+		return nil
+	}
+	if err := s.f.Truncate(storedSize(size)); err != nil {
+		s.resync()
+		return fmt.Errorf("growing to %d: %w", size, err)
+	}
+	s.size = size
+	return nil
+}
+
+// isHole says whether block i, within the content, is a hole: a sparse
+// file's block never written.
+func (s *sealedFile) isHole(i int64) (bool, error) {
+	raw, done := buffer(slotLen(i, s.size))
+	defer done()
+	if _, err := s.f.ReadAt(raw, int64(headerSize)+i*slotSize); err != nil {
+		return false, fmt.Errorf("reading block %d: %w", i, unexpectedEOF(err))
+	}
+	return isZero(raw), nil
+}
+
+// isZero says whether b is all zeros.
+func isZero(b []byte) bool {
+	for len(b) > 0 {
+		n := min(len(b), len(zeros))
+		if !bytes.Equal(b[:n], zeros[:n]) {
+			return false
+		}
+		b = b[n:]
+	}
+	return true
+}
+
 // Truncate changes the content's size. Growing fills with zeros, and
-// shrinking to inside a block seals that block again, shorter.
+// shrinking to inside a block seals that block again, shorter. A sparse
+// file's reads of blocks never written aren't cancelled: see truncate.
 func (s *sealedFile) Truncate(size int64) error {
+	return s.truncate(context.Background(), size)
+}
+
+// truncate is Truncate, with ctx for reading blocks never written from a
+// sparse file's src. Shrinking a sparse file lowers its horizon.
+func (s *sealedFile) truncate(ctx context.Context, size int64) error {
 	switch {
 	case size < 0:
 		return fmt.Errorf("truncating to %d: negative size", size)
 	case size > s.size:
-		return s.grow(size)
+		return s.grow(ctx, size)
 	case size == s.size:
 		return nil
 	}
@@ -448,7 +605,7 @@ func (s *sealedFile) Truncate(size int64) error {
 	b, done := buffer(blockSize)
 	defer done()
 	if last > 0 {
-		if err := s.readInto(i, b); err != nil {
+		if err := s.readInto(ctx, i, b); err != nil {
 			return err
 		}
 	}
@@ -457,10 +614,17 @@ func (s *sealedFile) Truncate(size int64) error {
 		return fmt.Errorf("truncating: %w", err)
 	}
 	s.size = i * blockSize
+	if s.src != nil {
+		s.horizon = min(s.horizon, size)
+		s.present = s.present.cut(i)
+	}
 	if last > 0 {
 		if _, err := s.f.WriteAt(s.sealBlock(nil, i, b[:last]), int64(headerSize)+i*slotSize); err != nil {
 			s.undoGrowth()
 			return fmt.Errorf("writing block %d: %w", i, err)
+		}
+		if s.src != nil {
+			s.present = s.present.add(i, i+1)
 		}
 	}
 	s.size = size

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -75,6 +76,9 @@ type Dir struct {
 
 	mu     sync.Mutex
 	copies map[uint64]*Copy
+	// sources, if not nil, makes Working copies sparse: see SetSources.
+	sources Sources
+	log     *slog.Logger
 }
 
 // ErrNoKey is a Working copy filled, or leftovers listed, before SetKey.
@@ -294,7 +298,7 @@ func checkKey(f *os.File, k *keys) error {
 	defer done()
 	blocks := (s.size + blockSize - 1) / blockSize
 	for i := range blocks {
-		err := s.readInto(i, b[:min(blockSize, s.size-i*blockSize)])
+		err := s.readInto(context.Background(), i, b[:min(blockSize, s.size-i*blockSize)])
 		if err == nil {
 			return nil
 		}
@@ -324,7 +328,8 @@ func isSealed(f *os.File) (bool, error) {
 // reads each block that doesn't open as zeros, and counts it as lost
 // (ADR 0014 accepts that a Recovered copy may be torn).
 type Leftover struct {
-	s *sealedFile
+	ctx context.Context
+	s   *sealedFile
 
 	mu sync.Mutex
 	// lost holds the blocks that didn't open, and torn is set if the last
@@ -333,9 +338,11 @@ type Leftover struct {
 	torn bool
 }
 
-// ReadAt reads as io.ReaderAt does.
+// ReadAt reads as io.ReaderAt does. A sparse leftover's blocks never
+// written read from its base, and those whose chunks are lost read as
+// zeros, and count as lost too.
 func (l *Leftover) ReadAt(p []byte, off int64) (int, error) {
-	return l.s.readAt(p, off, func(i int64) {
+	return l.s.readAt(l.ctx, p, off, func(i int64) {
 		l.mu.Lock()
 		l.lost[i] = true
 		l.mu.Unlock()
@@ -360,11 +367,22 @@ func (l *Leftover) Size() int64 { return l.s.Size() }
 func (l *Leftover) Close() error { return l.s.Close() }
 
 // OpenLeftover opens the content of a leftover Working copy, which
-// Leftovers has listed.
-func (d *Dir) OpenLeftover(id uint64) (*Leftover, error) {
+// Leftovers has listed. A sparse one reads its blocks never written from
+// its saved base, through ctx.
+func (d *Dir) OpenLeftover(ctx context.Context, id uint64) (*Leftover, error) {
 	k, err := d.key()
 	if err != nil {
 		return nil, err
+	}
+	b, err := d.loadBase(k, id)
+	if err != nil {
+		return nil, err
+	}
+	d.mu.Lock()
+	sources := d.sources
+	d.mu.Unlock()
+	if b != nil && sources == nil {
+		return nil, fmt.Errorf("opening Working copy %d: it's sparse, and there's nothing to read its base from", id)
 	}
 	f, err := os.Open(d.contentPath(id))
 	if err != nil {
@@ -375,17 +393,19 @@ func (d *Dir) OpenLeftover(id uint64) (*Leftover, error) {
 		_ = f.Close()
 		return nil, fmt.Errorf("opening Working copy %d: %w", id, err)
 	}
-	return &Leftover{s: s, lost: map[int64]bool{}, torn: torn}, nil
+	if b != nil {
+		s.src, s.horizon = sources(b.pieces, b.size, true), min(b.horizon, s.size)
+	}
+	return &Leftover{ctx: ctx, s: s, lost: map[int64]bool{}, torn: torn}, nil
 }
 
 // RemoveLeftover deletes a leftover Working copy. It deletes the state
 // first, so a copy whose content can't be deleted isn't recovered again.
 func (d *Dir) RemoveLeftover(id uint64) error {
-	if err := os.Remove(d.statePath(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("removing Working copy %d: %w", id, err)
-	}
-	if err := os.Remove(d.contentPath(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("removing Working copy %d: %w", id, err)
+	for _, p := range []string{d.statePath(id), d.contentPath(id), d.basePath(id)} {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("removing Working copy %d: %w", id, err)
+		}
 	}
 	return nil
 }
@@ -419,7 +439,7 @@ func (d *Dir) statePath(id uint64) string {
 // the README says; nothing reads them again.
 func (d *Dir) setAside(id uint64) error {
 	kept := filepath.Join(d.root, fmt.Sprintf("%s%d-%d", keptPrefix, id, time.Now().UnixNano()))
-	for _, p := range [][2]string{{d.contentPath(id), kept}, {d.statePath(id), kept + ".json"}} {
+	for _, p := range [][2]string{{d.contentPath(id), kept}, {d.statePath(id), kept + ".json"}, {d.basePath(id), kept + baseSuffix}} {
 		if err := os.Rename(p[0], p[1]); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("setting aside the leftover of Working copy %d: %w", id, err)
 		}
@@ -430,6 +450,7 @@ func (d *Dir) setAside(id uint64) error {
 func (d *Dir) remove(id uint64) {
 	_ = os.Remove(d.contentPath(id))
 	_ = os.Remove(d.statePath(id))
+	_ = os.Remove(d.basePath(id))
 }
 
 // Len returns how many Working copies the Dir holds: open, or dirty and
@@ -503,7 +524,9 @@ type Copy struct {
 
 	mu      sync.RWMutex
 	content *sealedFile
-	state   State
+	// based is a sparse Copy's base, as saved beside it, or nil.
+	based *base
+	state State
 	// writes counts writes and truncations, replaced counts the times the
 	// content was replaced, and holds counts calls to HoldTimes, so that a
 	// Commit, which doesn't hold mu while it runs, can tell what happened
@@ -570,6 +593,69 @@ func (c *Copy) Fill(st State, fill func(w io.Writer) error) error {
 	return c.FillFrom(st, nil, fill)
 }
 
+// FillSparse gives the Copy content if it has none, as Fill does, but
+// copies none of it (#371): the content is size bytes in pieces, as of
+// st's Generation, and blocks not yet written read from the Dir's Sources.
+// The pieces are saved beside the copy, for recovery. With them as its
+// base, the Copy's first Commit cuts only what changed, as FillFrom's
+// does. It returns ErrNotSparse if the Dir has no Sources, or the pieces
+// don't cover the content: the caller can fill it whole instead.
+func (c *Copy) FillSparse(st State, pieces []Piece, size int64) error {
+	c.dir.mu.Lock()
+	sources, log := c.dir.sources, c.dir.log
+	c.dir.mu.Unlock()
+	if sources == nil || size <= 0 || !covers(pieces, size) {
+		return ErrNotSparse
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.content != nil {
+		return nil
+	}
+	k, err := c.dir.key()
+	if err != nil {
+		return err
+	}
+	if err := c.dir.setAside(c.id); err != nil {
+		return err
+	}
+	b := &base{generation: st.Generation, size: size, horizon: size, pieces: pieces}
+	f, err := os.OpenFile(c.dir.contentPath(c.id), os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return fmt.Errorf("creating Working copy %d: %w", c.id, err)
+	}
+	s, err := createSealed(f, k)
+	if err == nil {
+		makeSparse(f, log)
+		if err = f.Truncate(storedSize(size)); err == nil {
+			err = c.dir.saveBase(k, c.id, b)
+		}
+	}
+	if err != nil {
+		_ = f.Close()
+		c.dir.remove(c.id)
+		return fmt.Errorf("filling Working copy %d: %w", c.id, err)
+	}
+	s.size, s.src, s.horizon = size, sources(pieces, size, true), size
+	st.ID = c.id
+	st.Dirty = false
+	c.content, c.based = s, b
+	c.state = st
+	c.replaced++
+	c.forget()
+	if fits(pieces, size) {
+		c.dmu.Lock()
+		c.base = &chunked{pieces: pieces, size: size}
+		c.dmu.Unlock()
+	}
+	if err := c.saveLocked(); err != nil {
+		c.closeLocked()
+		c.dir.remove(c.id)
+		return err
+	}
+	return nil
+}
+
 // FillFrom is Fill, given pieces, the extents of the content fill writes,
 // so that even the Copy's first Commit cuts only what changed (#370). They
 // are used only if they cover exactly the content fill wrote, in pieces
@@ -624,8 +710,9 @@ func (c *Copy) FillFrom(st State, pieces []Piece, fill func(w io.Writer) error) 
 	return nil
 }
 
-// WriteAt writes p at off, and marks the Copy dirty.
-func (c *Copy) WriteAt(p []byte, off int64) (int, error) {
+// WriteAt writes p at off, and marks the Copy dirty. ctx is for reading
+// what a sparse Copy's partly written blocks held.
+func (c *Copy) WriteAt(ctx context.Context, p []byte, off int64) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.content == nil {
@@ -636,7 +723,7 @@ func (c *Copy) WriteAt(p []byte, off int64) (int, error) {
 	}
 	c.writes++
 	size := c.content.Size()
-	n, err := c.content.WriteAt(p, off)
+	n, err := c.content.writeAt(ctx, p, off)
 	if err != nil {
 		c.forget()
 		return n, fmt.Errorf("writing Working copy %d: %w", c.id, err)
@@ -648,8 +735,11 @@ func (c *Copy) WriteAt(p []byte, off int64) (int, error) {
 	return n, nil
 }
 
-// Truncate changes the size, and marks the Copy dirty.
-func (c *Copy) Truncate(size int64) error {
+// Truncate changes the size, and marks the Copy dirty. ctx is for reading
+// what a sparse Copy's block cut short held. Shrinking a sparse Copy below
+// its horizon saves the lower horizon first, so the blocks a later growth
+// leaves as holes read as zeros after a crash too.
+func (c *Copy) Truncate(ctx context.Context, size int64) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.content == nil {
@@ -660,7 +750,23 @@ func (c *Copy) Truncate(size int64) error {
 	}
 	c.writes++
 	old := c.content.Size()
-	if err := c.content.Truncate(size); err != nil {
+	if b := c.based; b != nil && size >= 0 && size < b.horizon {
+		k, err := c.dir.key()
+		if err != nil {
+			return err
+		}
+		lower := *b
+		lower.horizon = size
+		if err := c.dir.saveBase(k, c.id, &lower); err != nil {
+			c.forget()
+			return fmt.Errorf("truncating Working copy %d: %w", c.id, err)
+		}
+		c.based = &lower
+	}
+	if err := c.content.truncate(ctx, size); err != nil {
+		if c.based != nil {
+			c.content.horizon = min(c.content.horizon, c.based.horizon)
+		}
 		c.forget()
 		return fmt.Errorf("truncating Working copy %d: %w", c.id, err)
 	}
@@ -677,14 +783,15 @@ func (c *Copy) Truncate(size int64) error {
 	return nil
 }
 
-// ReadAt reads as io.ReaderAt does.
-func (c *Copy) ReadAt(p []byte, off int64) (int, error) {
+// ReadAt reads as io.ReaderAt does. ctx is for reading a sparse Copy's
+// blocks never written.
+func (c *Copy) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	if c.content == nil {
 		return 0, ErrNoContent
 	}
-	n, err := c.content.ReadAt(p, off)
+	n, err := c.content.readAt(ctx, p, off, nil)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return n, fmt.Errorf("reading Working copy %d: %w", c.id, err)
 	}
@@ -832,7 +939,34 @@ func (c *Copy) Commit(ctx context.Context, obs Observer, commit func(content io.
 	}
 	c.state.Generation = gen
 	c.state.Dirty = c.writes != snap.writes
+	c.rebaseLocked(gen, snap.size, pieces)
 	return c.saveLocked()
+}
+
+// rebaseLocked makes a sparse Copy's blocks never written read from the
+// Generation just committed, of size bytes in pieces, rather than the one
+// it was filled from. Those blocks hold the same bytes in both, and the
+// new one's chunks are those the Volume keeps, while the old one's may be
+// deleted 31 days after a Commit replaced them (ADR 0022), long before a
+// mail client closes its mailbox. If the new base can't be saved, the old
+// one, still saved, stays. c.mu is held.
+func (c *Copy) rebaseLocked(gen uint64, size int64, pieces []Piece) {
+	if c.based == nil || c.content == nil {
+		return
+	}
+	c.dir.mu.Lock()
+	sources := c.dir.sources
+	c.dir.mu.Unlock()
+	k, err := c.dir.key()
+	if err != nil || sources == nil {
+		return
+	}
+	b := &base{generation: gen, size: size, horizon: min(c.content.horizon, size), pieces: pieces}
+	if err := c.dir.saveBase(k, c.id, b); err != nil {
+		return
+	}
+	c.based = b
+	c.content.src, c.content.horizon = sources(pieces, size, true), b.horizon
 }
 
 // snapshot is a copy of a Working copy's content for a Commit to read
@@ -957,9 +1091,12 @@ func (c *Copy) snapshot(ctx context.Context, whole bool, replaced *uint64) (s *s
 	if s.base != nil {
 		regions = s.base.regions(size, s.changed)
 	}
-	if s.base == nil || 2*regions.total() > size {
+	switch {
+	case c.content.src != nil:
+		err = c.copySparse(ctx, f, s, regions)
+	case s.base == nil || 2*regions.total() > size:
 		err = c.copyAll(f, k, s)
-	} else {
+	default:
 		err = c.copyPart(f, s, regions)
 	}
 	if err != nil {
@@ -968,6 +1105,81 @@ func (c *Copy) snapshot(ctx context.Context, whole bool, replaced *uint64) (s *s
 		return nil, fmt.Errorf("taking a snapshot of Working copy %d: %w", c.id, err)
 	}
 	return s, nil
+}
+
+// copySparse copies to f the header and the blocks written, each where it
+// is in the content, leaving the rest holes, which read from the same
+// source as the Copy's, through ctx (#371). The source is immutable, so
+// only written blocks can change meanwhile. For a cut of only what
+// changed, it copies just the written blocks of regions, and copies others
+// when a read needs them, as a partial snapshot does: while they're still
+// as they were, or failing with errMoved. c.mu is held for reading.
+func (c *Copy) copySparse(ctx context.Context, f *os.File, s *snapshot, regions spans) error {
+	c.dir.mu.Lock()
+	log := c.dir.log
+	c.dir.mu.Unlock()
+	makeSparse(f, log)
+	header := make([]byte, headerSize)
+	if _, err := c.content.f.ReadAt(header, 0); err != nil {
+		return err
+	}
+	if _, err := f.WriteAt(header, 0); err != nil {
+		return err
+	}
+	blocks := (s.size + blockSize - 1) / blockSize
+	written := c.content.present.cut(blocks)
+	now := written
+	if s.base != nil {
+		now = nil
+		for _, r := range regions {
+			for _, w := range written.within(r.start/blockSize, (r.end-1)/blockSize+1) {
+				now = now.add(w.start, w.end)
+			}
+		}
+	}
+	var copied int64
+	for _, r := range now {
+		if _, err := copySlots(c.content.f, f, int64(headerSize)+r.start*slotSize, r.start, r.end-1, s.size); err != nil {
+			return err
+		}
+		copied += min(r.end*blockSize, s.size) - r.start*blockSize
+	}
+	if err := f.Truncate(storedSize(s.size)); err != nil {
+		return err
+	}
+	snap := &sealedFile{f: f, aead: c.content.aead, size: s.size, src: c.content.src, horizon: c.content.horizon}
+	if s.base != nil {
+		// The cut reads around each change, which a source of its own
+		// fetches at once, and nothing more: the Copy's source would fetch
+		// ahead of the reads, by as much as their order, with the uploads',
+		// happened to suggest.
+		c.dir.mu.Lock()
+		sources := c.dir.sources
+		c.dir.mu.Unlock()
+		snap.src = sources(c.based.pieces, c.based.size, false)
+		for _, r := range regions {
+			first, end := r.start/blockSize, (r.end+blockSize-1)/blockSize
+			for _, h := range (spans{{first, end}}).without(written) {
+				start, stop := h.start*blockSize, min(h.end*blockSize, snap.horizon, s.size)
+				snap.src.Prefetch(ctx, start, stop-start)
+			}
+		}
+	}
+	snap.pending = written.without(now)
+	snap.fetch = func(first, last int64) error {
+		c.mu.RLock()
+		defer c.mu.RUnlock()
+		c.dmu.Lock()
+		moved := c.forgets != s.forgets || c.dirty.overlaps(first*blockSize, (last+1)*blockSize)
+		c.dmu.Unlock()
+		if moved || c.replaced != s.replaced || c.content == nil || c.content.Size() != s.size {
+			return errMoved
+		}
+		_, err := copySlots(c.content.f, f, int64(headerSize)+first*slotSize, first, last, s.size)
+		return err
+	}
+	s.content, s.copied = bound{ctx: ctx, s: snap}, copied
+	return nil
 }
 
 // copyAll copies all of the content to f. c.mu is held for reading.
@@ -1041,6 +1253,7 @@ func (c *Copy) Discard() {
 // discardLocked drops the content. c.mu is held.
 func (c *Copy) discardLocked() {
 	c.closeLocked()
+	c.based = nil
 	c.state = State{}
 	c.replaced++
 	c.forget()

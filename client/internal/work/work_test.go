@@ -198,11 +198,11 @@ func TestCopies(t *testing.T) {
 	if a.State().Dirty {
 		t.Error("dirty before any write")
 	}
-	if _, err := b.WriteAt([]byte("J"), 0); err != nil {
+	if _, err := b.WriteAt(t.Context(), []byte("J"), 0); err != nil {
 		t.Fatal(err)
 	}
 	p := make([]byte, 5)
-	if n, err := a.ReadAt(p, 0); n != 5 || string(p) != "Jello" || err != nil {
+	if n, err := a.ReadAt(t.Context(), p, 0); n != 5 || string(p) != "Jello" || err != nil {
 		t.Errorf("read %q, %v through the other Handle", p[:n], err)
 	}
 	if !a.State().Dirty || a.State().Generation != 3 {
@@ -268,7 +268,7 @@ func TestFailedCommitStaysDirty(t *testing.T) {
 	if err := c.Fill(State{}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Truncate(10); err != nil {
+	if err := c.Truncate(t.Context(), 10); err != nil {
 		t.Fatal(err)
 	}
 	boom := errors.New("boom")
@@ -282,7 +282,7 @@ func TestFailedCommitStaysDirty(t *testing.T) {
 	if c.HasContent() || c.State().Dirty {
 		t.Error("Discard kept the content")
 	}
-	if _, err := c.WriteAt([]byte("x"), 0); !errors.Is(err, ErrNoContent) {
+	if _, err := c.WriteAt(t.Context(), []byte("x"), 0); !errors.Is(err, ErrNoContent) {
 		t.Errorf("write after Discard: %v", err)
 	}
 }
@@ -297,11 +297,11 @@ func TestCloseKeepsDirtyCopiesForRecovery(t *testing.T) {
 	if err := c.Fill(State{Path: []string{"a.txt"}}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.WriteAt([]byte("unsaved"), 0); err != nil {
+	if _, err := c.WriteAt(t.Context(), []byte("unsaved"), 0); err != nil {
 		t.Fatal(err)
 	}
 	d.Close()
-	if _, err := c.WriteAt([]byte("x"), 0); !errors.Is(err, ErrNoContent) {
+	if _, err := c.WriteAt(t.Context(), []byte("x"), 0); !errors.Is(err, ErrNoContent) {
 		t.Errorf("write after Close: %v", err)
 	}
 
@@ -313,7 +313,7 @@ func TestCloseKeepsDirtyCopiesForRecovery(t *testing.T) {
 	if err != nil || len(left) != 1 || !left[0].Dirty {
 		t.Fatalf("leftovers %+v, %v", left, err)
 	}
-	f, err := again.OpenLeftover(5)
+	f, err := again.OpenLeftover(t.Context(), 5)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -361,7 +361,7 @@ func filledCopy(t *testing.T, content string) (*Dir, *Copy) {
 	if err := c.Fill(State{Generation: 3}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.WriteAt([]byte(content), 0); err != nil {
+	if _, err := c.WriteAt(t.Context(), []byte(content), 0); err != nil {
 		t.Fatal(err)
 	}
 	return d, c
@@ -374,7 +374,7 @@ func readCopy(t *testing.T, c *Copy) string {
 		t.Fatal(err)
 	}
 	b := make([]byte, size)
-	if _, err := c.ReadAt(b, 0); err != nil && !errors.Is(err, io.EOF) {
+	if _, err := c.ReadAt(t.Context(), b, 0); err != nil && !errors.Is(err, io.EOF) {
 		t.Fatal(err)
 	}
 	return string(b)
@@ -387,17 +387,17 @@ func TestCommitFromASnapshot(t *testing.T) {
 		// Another Handle reads and writes while the Commit uploads.
 		within(t, "a read", func() {
 			b := make([]byte, 5)
-			if n, err := c.ReadAt(b, 0); n != 5 || string(b) != "hello" || err != nil {
+			if n, err := c.ReadAt(t.Context(), b, 0); n != 5 || string(b) != "hello" || err != nil {
 				t.Errorf("read %q, %v during the Commit", b[:n], err)
 			}
 		})
 		within(t, "a write", func() {
-			if _, err := c.WriteAt([]byte("J"), 0); err != nil {
+			if _, err := c.WriteAt(t.Context(), []byte("J"), 0); err != nil {
 				t.Error(err)
 			}
 		})
 		within(t, "a truncation", func() {
-			if err := c.Truncate(6); err != nil {
+			if err := c.Truncate(t.Context(), 6); err != nil {
 				t.Error(err)
 			}
 		})
@@ -446,7 +446,7 @@ func TestCommitsAreOneAtATime(t *testing.T) {
 		})
 	}()
 	<-started
-	if _, err := c.WriteAt([]byte("two"), 0); err != nil {
+	if _, err := c.WriteAt(t.Context(), []byte("two"), 0); err != nil {
 		t.Fatal(err)
 	}
 	second := make(chan error, 1)
@@ -490,7 +490,7 @@ func TestCommitSavedElsewhere(t *testing.T) {
 			err := c.Commit(t.Context(), nil, func(io.ReaderAt, int64, []Piece, State) (uint64, error) {
 				if tt.write {
 					within(t, "a write", func() {
-						if _, err := c.WriteAt([]byte("!"), 4); err != nil {
+						if _, err := c.WriteAt(t.Context(), []byte("!"), 4); err != nil {
 							t.Error(err)
 						}
 					})
@@ -557,7 +557,7 @@ func TestSnapshotsAreRemoved(t *testing.T) {
 	if err := c.Fill(State{}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.WriteAt([]byte("x"), 0); err != nil {
+	if _, err := c.WriteAt(t.Context(), []byte("x"), 0); err != nil {
 		t.Fatal(err)
 	}
 	snapshots := func() []string {
@@ -601,7 +601,7 @@ func TestLen(t *testing.T) {
 	if err := dirty.Fill(State{ID: 2}, func(io.Writer) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := dirty.WriteAt([]byte("x"), 0); err != nil {
+	if _, err := dirty.WriteAt(t.Context(), []byte("x"), 0); err != nil {
 		t.Fatal(err)
 	}
 	if got := d.Len(); got != 2 {

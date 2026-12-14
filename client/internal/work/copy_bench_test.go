@@ -38,13 +38,13 @@ func BenchmarkCopy(b *testing.B) {
 					for off := int64(0); off+int64(piece) <= size; off += int64(piece) {
 						switch op {
 						case "write":
-							_, err = c.WriteAt(p, off)
+							_, err = c.WriteAt(b.Context(), p, off)
 						case "read":
-							_, err = c.ReadAt(p, off)
+							_, err = c.ReadAt(b.Context(), p, off)
 						case "overwrite":
 							// Every fourth piece, as an edit in place.
 							if off/int64(piece)%4 == 0 {
-								_, err = c.WriteAt(p, off+100)
+								_, err = c.WriteAt(b.Context(), p, off+100)
 							}
 						}
 						if err != nil {

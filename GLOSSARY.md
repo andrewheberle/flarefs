@@ -45,7 +45,7 @@ One open of a file that the **Volume** knows about, held by a **Session**, carry
 _Avoid_: Lease, lock
 
 **Working copy**:
-A **Session**'s local copy of an open file's content, shared by all of that **Session**'s **Handles** on the file.
+A **Session**'s local copy of an open file's content, shared by all of that **Session**'s **Handles** on the file. It holds what's been written, and reads the rest from the **Generation** it was filled from or last committed (ADR 0038).
 _Avoid_: Cache, buffer
 
 **Commit**:

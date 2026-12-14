@@ -115,7 +115,7 @@ func New(c Caller, opts Options) *FS {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	return &FS{
+	f := &FS{
 		Cache:   meta.New(c),
 		call:    c,
 		extents: data.NewExtentCache(c),
@@ -130,6 +130,10 @@ func New(c Caller, opts Options) *FS {
 
 		holdsCommits: opts.HoldsCommits,
 	}
+	if f.work != nil && f.chunks != nil {
+		f.work.SetSources(f.source, f.log)
+	}
+	return f
 }
 
 // Lookup implements vfs.FileSystem, with the size of a file being written.
@@ -292,8 +296,8 @@ type copyReader struct {
 	c  *work.Copy
 }
 
-func (r *copyReader) ReadAt(_ context.Context, p []byte, off int64) (int, error) {
-	n, err := r.c.ReadAt(p, off)
+func (r *copyReader) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
+	n, err := r.c.ReadAt(ctx, p, off)
 	if errors.Is(err, work.ErrNoContent) {
 		// Its changes went to a Conflicted copy, so there's nothing here to
 		// read now.

@@ -42,6 +42,7 @@ type server struct {
 	hideMissing bool
 	commits     int
 	uploads     int
+	fetches     int
 	releases    int
 	calls       int
 	opens       []*flarefsv1.Open
@@ -526,6 +527,7 @@ func (s *server) stats() (calls int, opens []*flarefsv1.Open) {
 func (s *server) Fetch(_ context.Context, hash [32]byte) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.fetches++
 	b, ok := s.chunks[hash]
 	if !ok {
 		return nil, data.ErrNoChunk
@@ -1387,6 +1389,41 @@ func TestFirstCommitAfterAFill(t *testing.T) {
 	}
 }
 
+// TestFirstWriteFetchesWhatItTouches checks the first write to a file the
+// cache doesn't hold fetches only the chunk it writes into, not the whole
+// file, and reads and saves the rest as it was (#371).
+func TestFirstWriteFetchesWhatItTouches(t *testing.T) {
+	const size = 8 << 20
+	s := newServer()
+	content := randomBytes(1, size)
+	id := saveNew(t, newWriteFS(t, s, t.TempDir()), "large.pst", content)
+	// Another machine, whose cache holds none of it.
+	fsys := newWriteFS(t, s, t.TempDir())
+	h, err := fsys.OpenWrite(t.Context(), id, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = h.Close() }()
+	mustWrite(t, h, "a small change", size/2)
+	s.mu.Lock()
+	fetched := s.fetches
+	s.mu.Unlock()
+	if fetched > 2 {
+		t.Errorf("the first write fetched %d chunks", fetched)
+	}
+	want := slices.Clone(content)
+	copy(want[size/2:], "a small change")
+	if got := readAll(t, h); got != string(want) {
+		t.Errorf("the Working copy reads %d bytes, as the file with the change: %v", len(got), got == string(want))
+	}
+	if err := h.Flush(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.content(id); got != string(want) {
+		t.Errorf("the server holds %d bytes, as the file with the change: %v", len(got), got == string(want))
+	}
+}
+
 // unreadable is content whose every read fails.
 type unreadable struct{}
 
@@ -1648,7 +1685,7 @@ func TestRecoverLeftovers(t *testing.T) {
 					t.Fatal(err)
 				}
 				if tt.dirty {
-					if _, err := c.WriteAt([]byte("unsaved"), 0); err != nil {
+					if _, err := c.WriteAt(t.Context(), []byte("unsaved"), 0); err != nil {
 						t.Fatal(err)
 					}
 				}
