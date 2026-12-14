@@ -233,7 +233,7 @@ func TestCopies(t *testing.T) {
 	// Committing makes it clean, and the last close then removes it.
 	c := d.Acquire(7)
 	var committed string
-	if err := c.Commit(func(content io.ReaderAt, size int64, st State) (uint64, error) {
+	if err := c.Commit(t.Context(), func(content io.ReaderAt, size int64, st State) (uint64, error) {
 		b := make([]byte, size)
 		if _, err := content.ReadAt(b, 0); err != nil {
 			return 0, err
@@ -247,7 +247,7 @@ func TestCopies(t *testing.T) {
 		t.Errorf("committed %q, state %+v", committed, c.State())
 	}
 	calls := 0
-	if err := c.Commit(func(io.ReaderAt, int64, State) (uint64, error) { calls++; return 0, nil }); err != nil || calls != 0 {
+	if err := c.Commit(t.Context(), func(io.ReaderAt, int64, State) (uint64, error) { calls++; return 0, nil }); err != nil || calls != 0 {
 		t.Errorf("a clean copy committed: %d calls, %v", calls, err)
 	}
 	d.Release(c)
@@ -272,7 +272,7 @@ func TestFailedCommitStaysDirty(t *testing.T) {
 		t.Fatal(err)
 	}
 	boom := errors.New("boom")
-	if err := c.Commit(func(io.ReaderAt, int64, State) (uint64, error) { return 0, boom }); !errors.Is(err, boom) {
+	if err := c.Commit(t.Context(), func(io.ReaderAt, int64, State) (uint64, error) { return 0, boom }); !errors.Is(err, boom) {
 		t.Fatalf("err = %v", err)
 	}
 	if !c.State().Dirty {
@@ -383,7 +383,7 @@ func readCopy(t *testing.T, c *Copy) string {
 func TestCommitFromASnapshot(t *testing.T) {
 	_, c := filledCopy(t, "hello")
 	var committed string
-	err := c.Commit(func(content io.ReaderAt, size int64, st State) (uint64, error) {
+	err := c.Commit(t.Context(), func(content io.ReaderAt, size int64, st State) (uint64, error) {
 		// Another Handle reads and writes while the Commit uploads.
 		within(t, "a read", func() {
 			b := make([]byte, 5)
@@ -419,7 +419,7 @@ func TestCommitFromASnapshot(t *testing.T) {
 	if st := c.State(); !st.Dirty || st.Generation != 4 {
 		t.Errorf("state %+v, want dirty at Generation 4", st)
 	}
-	if err := c.Commit(func(content io.ReaderAt, size int64, st State) (uint64, error) {
+	if err := c.Commit(t.Context(), func(content io.ReaderAt, size int64, st State) (uint64, error) {
 		b := make([]byte, size)
 		if _, err := content.ReadAt(b, 0); err != nil {
 			return 0, err
@@ -439,7 +439,7 @@ func TestCommitsAreOneAtATime(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	first := make(chan error, 1)
 	go func() {
-		first <- c.Commit(func(_ io.ReaderAt, _ int64, st State) (uint64, error) {
+		first <- c.Commit(t.Context(), func(_ io.ReaderAt, _ int64, st State) (uint64, error) {
 			close(started)
 			<-release
 			return st.Generation + 1, nil
@@ -452,7 +452,7 @@ func TestCommitsAreOneAtATime(t *testing.T) {
 	second := make(chan error, 1)
 	var base uint64
 	go func() {
-		second <- c.Commit(func(_ io.ReaderAt, _ int64, st State) (uint64, error) {
+		second <- c.Commit(t.Context(), func(_ io.ReaderAt, _ int64, st State) (uint64, error) {
 			base = st.Generation
 			return st.Generation + 1, nil
 		})
@@ -487,7 +487,7 @@ func TestCommitSavedElsewhere(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			_, c := filledCopy(t, "mine")
 			conflicted := fmt.Errorf("conflicted: %w", ErrSavedElsewhere)
-			err := c.Commit(func(io.ReaderAt, int64, State) (uint64, error) {
+			err := c.Commit(t.Context(), func(io.ReaderAt, int64, State) (uint64, error) {
 				if tt.write {
 					within(t, "a write", func() {
 						if _, err := c.WriteAt([]byte("!"), 4); err != nil {
@@ -522,7 +522,7 @@ func TestCommitAfterTheContentWasReplaced(t *testing.T) {
 	for _, fail := range []bool{false, true} {
 		t.Run(fmt.Sprintf("failed=%v", fail), func(t *testing.T) {
 			_, c := filledCopy(t, "old")
-			err := c.Commit(func(_ io.ReaderAt, _ int64, st State) (uint64, error) {
+			err := c.Commit(t.Context(), func(_ io.ReaderAt, _ int64, st State) (uint64, error) {
 				// An overwrite meanwhile.
 				within(t, "an overwrite", func() {
 					c.Discard()
@@ -567,7 +567,7 @@ func TestSnapshotsAreRemoved(t *testing.T) {
 		}
 		return names
 	}
-	if err := c.Commit(func(_ io.ReaderAt, _ int64, st State) (uint64, error) {
+	if err := c.Commit(t.Context(), func(_ io.ReaderAt, _ int64, st State) (uint64, error) {
 		if n := len(snapshots()); n != 1 {
 			t.Errorf("%d snapshots during the Commit", n)
 		}
@@ -665,7 +665,7 @@ func TestHeldTimes(t *testing.T) {
 				}
 			}
 			var committed Times
-			err := c.Commit(func(_ io.ReaderAt, _ int64, st State) (uint64, error) {
+			err := c.Commit(t.Context(), func(_ io.ReaderAt, _ int64, st State) (uint64, error) {
 				committed = st.Times
 				if !tt.during.IsZero() && !c.HoldTimes(tt.during) {
 					t.Error("a copy being committed didn't hold times")
@@ -694,7 +694,7 @@ func TestHeldTimes(t *testing.T) {
 
 func TestCleanCopyHoldsNoTimes(t *testing.T) {
 	_, c := filledCopy(t, "content")
-	if err := c.Commit(func(_ io.ReaderAt, _ int64, st State) (uint64, error) { return st.Generation + 1, nil }); err != nil {
+	if err := c.Commit(t.Context(), func(_ io.ReaderAt, _ int64, st State) (uint64, error) { return st.Generation + 1, nil }); err != nil {
 		t.Fatal(err)
 	}
 	if c.HoldTimes(Times{Written: time.Unix(1, 0)}) {

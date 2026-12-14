@@ -1280,7 +1280,12 @@ func TestCommitIsTraced(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mustWrite(t, h, "new content", 0)
+	wctx, write := tracing.Start(t.Context(), "Write")
+	_, err = h.WriteAt(wctx, []byte("new content"), 0)
+	write.End()
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx, root := tracing.Start(t.Context(), "Flush")
 	err = h.Flush(ctx)
 	root.End()
@@ -1312,7 +1317,9 @@ func TestCommitIsTraced(t *testing.T) {
 		parents[sp.Name] = byID[sp.Parent.SpanID]
 	}
 	for name, parent := range map[string]string{
+		"fill":                  "Write",
 		"commit":                "Flush",
+		"snapshot":              "commit",
 		"chunking":              "commit",
 		"upload missing chunks": "commit",
 	} {
@@ -1322,10 +1329,20 @@ func TestCommitIsTraced(t *testing.T) {
 	}
 }
 
-// commitObserver records the errors of the Commits it's told of.
+// commitObserver records the errors of the Commits it's told of, and
+// counts the chunkings.
 type commitObserver struct {
-	mu   sync.Mutex
-	errs []error
+	mu       sync.Mutex
+	errs     []error
+	chunking int
+}
+
+func (o *commitObserver) ObserveChunking(_ context.Context, d time.Duration) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if d >= 0 {
+		o.chunking++
+	}
 }
 
 func (o *commitObserver) ObserveCommit(_ context.Context, d time.Duration, err error) {
@@ -1371,6 +1388,9 @@ func TestCommitsAreCountedAndObserved(t *testing.T) {
 	defer obs.mu.Unlock()
 	if len(obs.errs) != 3 {
 		t.Fatalf("told of %d Commits, want 3", len(obs.errs))
+	}
+	if obs.chunking != 3 {
+		t.Errorf("told of %d chunkings, want 3, one for each Commit", obs.chunking)
 	}
 	for i, err := range obs.errs[:2] {
 		if err != nil {

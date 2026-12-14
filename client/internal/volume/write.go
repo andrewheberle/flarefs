@@ -150,7 +150,7 @@ func (h *handle) canWrite() error {
 
 // fill gives the Working copy content if it has none yet: the server's
 // content, fetched whole, or nothing if empty is set.
-func (h *handle) fill(ctx context.Context, empty bool) error {
+func (h *handle) fill(ctx context.Context, empty bool) (err error) {
 	if h.copy.HasContent() {
 		return nil
 	}
@@ -170,20 +170,25 @@ func (h *handle) fill(ctx context.Context, empty bool) error {
 		}
 		st.Generation = e.Generation
 	}
-	var fill func(w io.Writer) error
-	if !empty && !created {
-		c, err := h.fs.extents.Get(ctx, h.id)
-		if err != nil {
-			return err
-		}
-		st.Generation = c.Generation
-		src := data.NewFile(h.fs.chunks, c)
-		fill = func(w io.Writer) error {
-			_, err := io.Copy(w, io.NewSectionReader(readerAt{ctx, src}, 0, c.Size))
-			return err // Fill wraps it
-		}
+	if empty || created {
+		return h.copy.Fill(st, nil)
 	}
-	return h.copy.Fill(st, fill)
+	ctx, span := tracing.Start(ctx, "fill")
+	defer tracing.End(span, &err)
+	tracing.SetID(span, h.id)
+	c, err := h.fs.extents.Get(ctx, h.id)
+	if err != nil {
+		return err
+	}
+	st.Generation = c.Generation
+	if span.IsRecording() {
+		span.SetAttributes(attribute.Int64("flarefs.bytes", c.Size))
+	}
+	src := data.NewFile(h.fs.chunks, c)
+	return h.copy.Fill(st, func(w io.Writer) error {
+		_, err := io.Copy(w, io.NewSectionReader(readerAt{ctx, src}, 0, c.Size))
+		return err // Fill wraps it
+	})
 }
 
 // Flush implements vfs.File: it commits the Working copy if it's dirty
@@ -318,8 +323,8 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 		tracing.End(span, &traced)
 	}()
 	tracing.SetID(span, id)
-	err = c.Commit(func(content io.ReaderAt, size int64, st work.State) (uint64, error) {
-		pieces, err := chunk(ctx, content, size)
+	err = c.Commit(ctx, func(content io.ReaderAt, size int64, st work.State) (uint64, error) {
+		pieces, err := f.chunk(ctx, content, size)
 		if err != nil {
 			return 0, err
 		}
@@ -727,7 +732,7 @@ func (f *FS) recover(ctx context.Context, st work.State) error {
 		return err
 	}
 	defer func() { _ = content.Close() }()
-	pieces, err := chunk(ctx, content, content.Size())
+	pieces, err := f.chunk(ctx, content, content.Size())
 	if err != nil {
 		return err
 	}
@@ -745,10 +750,17 @@ func (f *FS) recover(ctx context.Context, st work.State) error {
 	return nil
 }
 
-// chunk cuts the first size bytes of content into chunks.
-func chunk(ctx context.Context, content io.ReaderAt, size int64) (pieces []work.Piece, err error) {
-	_, span := tracing.Start(ctx, "chunking")
-	defer tracing.End(span, &err)
+// chunk cuts the first size bytes of content into chunks, and tells the
+// Observer how long that took.
+func (f *FS) chunk(ctx context.Context, content io.ReaderAt, size int64) (pieces []work.Piece, err error) {
+	ctx, span := tracing.Start(ctx, "chunking")
+	start := time.Now()
+	defer func() {
+		if f.obs != nil {
+			f.obs.ObserveChunking(ctx, time.Since(start))
+		}
+		tracing.End(span, &err)
+	}()
 	pieces, err = work.Chunk(io.NewSectionReader(content, 0, size))
 	if span.IsRecording() {
 		span.SetAttributes(attribute.Int64("flarefs.bytes", size), attribute.Int("flarefs.pieces", len(pieces)))

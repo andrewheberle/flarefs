@@ -1,0 +1,30 @@
+# Small writes to a 256 MiB file, as a PST or a database gets (#89). The
+# first write fills the Working copy with the whole file, and each flush
+# then snapshots, reads and hashes all of it again, whatever the size of the
+# change. The content is fixed, so every run writes the same chunks: the
+# warmup run uploads them, and the measured runs find the server has them
+# already, which keeps their counts the same. Their times are the local work,
+# the fill and each flush's snapshot and chunking, and the Commit's round
+# trip. This is the baseline for Commits that chunk only what changed (#370)
+# and for a first write that fetches less (#371).
+content fixed
+repeat 4
+warmup 1
+
+setup
+seed large.bin 268435456 ok
+
+action fill
+open h large.bin open rw rwd file ok
+write h 134217728 4096 ok
+
+action flush-middle
+write h 67108864 4096 ok
+flush h ok
+
+action flush-append
+write h 268435456 4096 ok
+flush h ok
+
+action close
+close h ok

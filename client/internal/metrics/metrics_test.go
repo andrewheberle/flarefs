@@ -218,6 +218,13 @@ func TestObserveCommit(t *testing.T) {
 	}
 }
 
+func TestObserveChunking(t *testing.T) {
+	m := New()
+	m.ObserveChunking(t.Context(), time.Second)
+	m.ObserveChunking(t.Context(), 2*time.Second)
+	wantValue(t, m, "flarefs_commit_chunking_duration_seconds", map[string]string{}, 2)
+}
+
 func TestWatch(t *testing.T) {
 	m := New()
 	m.Mount("home")
