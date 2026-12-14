@@ -82,8 +82,9 @@ func run(m *testing.M) int {
 	return code
 }
 
-// tearDown stops what setUp started.
+// tearDown stops what setUp started, and what the mounts left behind.
 func tearDown() {
+	tearDownSignIns()
 	if env.proxy != nil {
 		env.proxy.close()
 	}
@@ -355,13 +356,17 @@ func mountOn(t *testing.T, addr, cache, dir, point string, extra, environ, flags
 	m.log = logFile.Name()
 	args := append([]string{"mount", "--cache-dir", cache, "--log-level", "debug"}, extra...)
 	args = append(args, flags...)
-	args = append(args, "http://"+addr, volume, m.point)
+	// With a sign-in of the harness's, the mount dials the server where
+	// its Device's sign-in is stored for it.
+	dial := addr
+	if environ == nil {
+		dial = mountServer(t, addr, cache)
+	}
+	args = append(args, "http://"+dial, volume, m.point)
 	m.cmd = exec.Command(env.bin, args...)
 	m.cmd.Env = environ
 	if environ == nil {
-		// A config folder of its own on Linux, so a developer's config
-		// file can't change the mount.
-		m.cmd.Env = append(os.Environ(), storeSignIn(t, addr, signedIn(t, cache))...)
+		m.cmd.Env = append(os.Environ(), storeSignIn(t, dial, signedIn(t, cache))...)
 	}
 	m.cmd.Stdout, m.cmd.Stderr = logFile, logFile
 	// Its own process group, so unmount can signal it alone.

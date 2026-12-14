@@ -37,7 +37,7 @@ A **Device** sends traces, and soon metrics (#232) and logs (#233), over OTLP on
 
 ## Consequences
 
-- **The credentials are as safe as the clients' token.** While every native client shares `FLAREFS_TOKEN` (Phase 2), anyone holding it can get the OTLP credentials by saying `Hello` with any **Device** ID, whether or not that **Device** exists. Give the endpoint a token that can only write telemetry. Phase 3 identity narrows this.
+- **The credentials are as safe as the clients' token.** While every native client shares `FLAREFS_TOKEN` (Phase 2), anyone holding it can get the OTLP credentials by saying `Hello` with any **Device** ID, whether or not that **Device** exists. Give the endpoint a token that can only write telemetry. Phase 3 identity narrows this. (Note: #338 retired the shared token, so a `Hello` now needs a sign-in or a **Service account**'s key, whose Device it must name.)
 - **The server now directs where a Device's telemetry goes.** With `--trace-names` local only, what it can see is what the **Device** would send anyway: file extensions, timings and counts, not names or content.
 - **Costs almost nothing.** Each `Hello` reads at most two more rows: the **Volume**'s settings, and the **Device**'s own. The README's office of 25 people says `Hello` perhaps 100 times a day, which is about 6k more rows read a month against 25B included. Rows are written only when an operator changes something, and a fleet of 50 **Devices** with settings of their own stores 51 small rows.
 - **Not in v0.2.0.** It changes `proto/`, and is built first with traces only. #232 and #233 then add their switches.

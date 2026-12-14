@@ -94,10 +94,12 @@ describe("warnRetiredToken", () => {
 
   it("warns once an isolate that the clients' shared token is still set (#338)", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    // A value no earlier test or request in this isolate has used.
+    const token = crypto.randomUUID().repeat(2);
     warnRetiredToken(undefined);
     expect(warn).not.toHaveBeenCalled();
-    warnRetiredToken("t".repeat(32));
-    warnRetiredToken("t".repeat(32));
+    warnRetiredToken(token);
+    warnRetiredToken(token);
     expect(warn).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(warn.mock.calls[0])).toContain("wrangler secret delete FLAREFS_TOKEN");
   });
@@ -108,15 +110,18 @@ describe("parseAdminToken", () => {
     expect(parseAdminToken(undefined)).toBeNull();
   });
 
-  it("accepts a token of 32 characters or more", () => {
+  it("accepts a token of 32 characters or more, beside a different retired one", () => {
     expect(parseAdminToken("a".repeat(32))).toBe("a".repeat(32));
+    expect(parseAdminToken("a".repeat(32), "b".repeat(32))).toBe("a".repeat(32));
   });
 
   it.each([
-    { name: "a number", value: 42 },
-    { name: "a 31-character token", value: "a".repeat(31) },
-  ])("refuses $name", ({ value }) => {
-    expect(() => parseAdminToken(value)).toThrow(ConfigError);
+    { name: "a number", value: 42, retired: undefined },
+    { name: "a 31-character token", value: "a".repeat(31), retired: undefined },
+    // Machines that held the clients' shared token may still have it (#338).
+    { name: "the clients' retired shared token", value: "a".repeat(32), retired: "a".repeat(32) },
+  ])("refuses $name", ({ value, retired }) => {
+    expect(() => parseAdminToken(value, retired)).toThrow(ConfigError);
   });
 });
 

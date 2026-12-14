@@ -103,7 +103,7 @@ func TestWebSocketDialer(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			d := WebSocketDialer{Server: server, Volume: tt.volume, Token: tt.token}
+			d := WebSocketDialer{Server: server, Volume: tt.volume, Tokens: staticTokens(tt.token)}
 			tr, err := d.Dial(context.Background())
 			tt.check(t, tr, err)
 		})
@@ -138,7 +138,7 @@ func TestOpenOverWebSocket(t *testing.T) {
 				t.Fatal(err)
 			}
 			s, err := Open(t.Context(), Config{
-				Dialer:           WebSocketDialer{Server: server, Volume: "home", Token: "t"},
+				Dialer:           WebSocketDialer{Server: server, Volume: "home", Tokens: staticTokens("t")},
 				ReconnectTimeout: 200 * time.Millisecond,
 				MinBackoff:       time.Millisecond,
 				MaxBackoff:       5 * time.Millisecond,
@@ -151,8 +151,13 @@ func TestOpenOverWebSocket(t *testing.T) {
 				t.Errorf("err = %v, want rejected %v, saying %q", err, tt.rejected, tt.want)
 			}
 			n := requests.Load()
-			if tt.rejected && n != 1 {
-				t.Errorf("%d requests, want 1", n)
+			// A 401 is tried once more, with the token renewed.
+			want := int32(1)
+			if tt.status == http.StatusUnauthorized {
+				want = 2
+			}
+			if tt.rejected && n != want {
+				t.Errorf("%d requests, want %d", n, want)
 			}
 			if !tt.rejected && n < 2 {
 				t.Errorf("%d requests, want retries", n)
@@ -165,7 +170,7 @@ func TestWebSocketDialerUnreachable(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	server, _ := url.Parse(srv.URL)
 	srv.Close() // nothing listens there now
-	_, err := WebSocketDialer{Server: server, Volume: "home", Token: "t"}.Dial(context.Background())
+	_, err := WebSocketDialer{Server: server, Volume: "home", Tokens: staticTokens("t")}.Dial(context.Background())
 	if err == nil || errors.Is(err, ErrRejected) {
 		t.Fatalf("err = %v, want a retryable error", err)
 	}
@@ -238,3 +243,11 @@ func TestWebSocketDialerRenewsARefusedToken(t *testing.T) {
 		})
 	}
 }
+
+// staticTokens hands out one token, and the same one again when it's
+// refused, as a credential that can't be renewed.
+type staticTokens string
+
+func (s staticTokens) Token(context.Context) (string, error) { return string(s), nil }
+
+func (s staticTokens) Refresh(context.Context, string) (string, error) { return string(s), nil }

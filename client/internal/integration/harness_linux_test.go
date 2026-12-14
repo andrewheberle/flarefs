@@ -21,6 +21,17 @@ func wranglerCommand(server string, args ...string) *exec.Cmd {
 	return exec.Command(filepath.Join(server, "node_modules", ".bin", "wrangler"), args...)
 }
 
+// mountServer returns the address a mount of the Device whose ID is kept
+// in cache dials for the server at addr: addr itself, as each mount on
+// Linux has a credentials file of its own.
+func mountServer(_ *testing.T, addr, _ string) string {
+	return addr
+}
+
+// tearDownSignIns removes what storeSignIn stored: nothing, as each mount's
+// credentials file is in a temporary folder of the test's.
+func tearDownSignIns() {}
+
 // storeSignIn stores signIn for the server at addr where a mount reads it,
 // as flarefs login would: in credentials.json in a config folder of its
 // own, which the environment it returns names, so a developer's config

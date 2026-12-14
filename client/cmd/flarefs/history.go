@@ -98,7 +98,7 @@ func newHistoryCommand(env environment) *historyCommand {
 				"and refuses if the name is taken. The restored file gets the deleted file's history back, so its earlier Generations can then be listed and restored as above. "+
 				"With --beside as well, restores it into a new file beside that path instead, leaving the history with the deleted file.\n\n"+
 				"<path> and <path-prefix> are from the Volume's root, with / or \\ between names. "+
-				tokenHelp),
+				credentialHelp),
 			simplecommand.WithArgs(cobra.RangeArgs(2, 3)),
 		),
 		env: env,

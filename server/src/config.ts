@@ -330,29 +330,36 @@ function fromJSON(setting: unknown, name: string): unknown {
  * operator's routes take (ADR 0027), which no client's credential can stand
  * in for.
  *
+ * @param retired - `FLAREFS_TOKEN`, the clients' shared token, if a
+ *   deployment still has it (#338). Machines that held it may still have it,
+ *   so the admin token mustn't be the same.
  * @returns the token, or `null` if it isn't set, which turns those routes off.
- * @throws {@link ConfigError} if it's shorter than 32 characters.
+ * @throws {@link ConfigError} if it's shorter than 32 characters, or the same as `retired`.
  */
-export function parseAdminToken(value: unknown): string | null {
+export function parseAdminToken(value: unknown, retired?: unknown): string | null {
   if (value === undefined) {
     return null;
   }
   if (typeof value !== "string" || value.length < MIN_TOKEN_LENGTH) {
     throw new ConfigError(`FLAREFS_ADMIN_TOKEN must be at least ${String(MIN_TOKEN_LENGTH)} characters, if set`);
   }
+  if (value === retired) {
+    throw new ConfigError("FLAREFS_ADMIN_TOKEN must differ from FLAREFS_TOKEN, the clients' retired shared token");
+  }
   return value;
 }
 
-/** Whether this isolate has warned of a leftover `FLAREFS_TOKEN`, so a request's config doesn't log each time. */
-let warnedToken = false;
+/** The leftover `FLAREFS_TOKEN` this isolate last warned of, so a request's config doesn't log each time. */
+let warnedToken: unknown = undefined;
 
 /**
- * Warns, once an isolate, if the clients' shared token, which the Worker
- * no longer takes (#338), is still set, so the operator deletes the secret.
+ * Warns, once an isolate for each value, if the clients' shared token,
+ * which the Worker no longer takes (#338), is still set, so the operator
+ * deletes the secret.
  */
 export function warnRetiredToken(value: unknown): void {
-  if (value !== undefined && !warnedToken) {
-    warnedToken = true;
+  if (value !== undefined && value !== warnedToken) {
+    warnedToken = value;
     console.warn({ message: "FLAREFS_TOKEN is set, but clients' shared token is no longer accepted: delete it with wrangler secret delete FLAREFS_TOKEN" });
   }
 }

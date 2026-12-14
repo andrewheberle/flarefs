@@ -65,9 +65,8 @@ type HTTPFetcher struct {
 	// Server is the Worker's root URL.
 	Server *url.URL
 	Volume string
-	// Tokens hands out the token. If it's nil, Token is the token.
+	// Tokens hands out the token.
 	Tokens TokenSource
-	Token  string
 	// Client makes the requests; nil means http.DefaultClient.
 	Client *http.Client
 	// RetryFor is how long a request that fails from the network, or with
@@ -152,12 +151,9 @@ func (f HTTPFetcher) do(ctx context.Context, method string, hash [32]byte, body 
 	}
 	deadline := time.Now().Add(f.RetryFor)
 	span := trace.SpanFromContext(ctx)
-	token := f.Token
-	if f.Tokens != nil {
-		var err error
-		if token, err = f.Tokens.Token(ctx); err != nil {
-			return nil, fmt.Errorf("%w: getting the token: %v", ErrTransferFailed, err)
-		}
+	token, err := f.Tokens.Token(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: getting the token: %v", ErrTransferFailed, err)
 	}
 	renewed := false
 	for attempt := 1; ; attempt++ {

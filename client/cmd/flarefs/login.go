@@ -18,9 +18,9 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// maxTokenLength is the longest sign-in login stores: the most a generic
+// maxSignInLength is the longest sign-in login stores: the most a generic
 // credential in Windows Credential Manager holds, in bytes.
-const maxTokenLength = 2560
+const maxSignInLength = 2560
 
 // credentialStore keeps one credential for each server, by its
 // [credential.Key].
@@ -132,8 +132,8 @@ func (c *loginCommand) signIn(ctx context.Context, server *url.URL) (string, err
 		return "", err
 	}
 	stored := cred.Encode()
-	if len(stored) > maxTokenLength {
-		return "", fmt.Errorf("the sign-in is %d bytes, more than the %d that can be stored", len(stored), maxTokenLength)
+	if len(stored) > maxSignInLength {
+		return "", fmt.Errorf("the sign-in is %d bytes, more than the %d that can be stored", len(stored), maxSignInLength)
 	}
 	return stored, nil
 }

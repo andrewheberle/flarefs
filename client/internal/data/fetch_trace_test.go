@@ -61,7 +61,7 @@ func TestChunkSpansRecordTheConnectionAndRayID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := HTTPFetcher{Server: u, Volume: "vol", Token: "secret", Client: srv.Client()}
+	f := HTTPFetcher{Server: u, Volume: "vol", Tokens: staticTokens("secret"), Client: srv.Client()}
 	for _, st := range steps {
 		mu.Lock()
 		ray = st.ray

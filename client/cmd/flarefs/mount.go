@@ -148,7 +148,7 @@ func newMountCommand(env environment) *mountCommand {
 				"Started by the WinFsp Launcher, <volume-id> is the remote name \\flarefs\\<volume-id> and <mountpoint> the drive letter, "+
 				"and the log goes to logs\\<volume-id>.log under the cache folder unless --log-file is given.\n\n"+
 				"Flags the command line doesn't give come from the Volume's section in the config file, if it sets them.\n\n"+
-				tokenHelp),
+				credentialHelp),
 			simplecommand.WithArgs(cobra.RangeArgs(2, 3)),
 		),
 		env: env,
@@ -609,8 +609,8 @@ func parseServerURL(raw string) (*url.URL, error) {
 	return u, nil
 }
 
-// tokenHelp says where the commands that call the server find their credential.
-const tokenHelp = "A service account's key, from --service-key-file or else the " + serviceKeyEnv + " environment variable, " +
+// credentialHelp says where the commands that call the server find their credential.
+const credentialHelp = "A service account's key, from --service-key-file or else the " + serviceKeyEnv + " environment variable, " +
 	"comes first, and names the Device the command uses. Without one, the command uses the sign-in \"flarefs login\" stored for the server, " +
 	"which is renewed as it expires."
 

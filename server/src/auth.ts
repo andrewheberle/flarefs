@@ -33,7 +33,7 @@ const BEARER = "Bearer ";
  *
  * @returns whether the request carries `token`.
  */
-export async function authenticate(request: Request, token: string): Promise<boolean> {
+export async function authenticateAdmin(request: Request, token: string): Promise<boolean> {
   const header = request.headers.get("Authorization");
   if (header?.startsWith(BEARER) !== true) {
     return false;

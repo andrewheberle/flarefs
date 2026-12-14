@@ -394,11 +394,12 @@ function loadConfig(env: Env): Config | null {
     // FLAREFS_ADMIN_TOKEN and FLAREFS_OIDC_CLIENT_SECRET are secrets, and
     // FLAREFS_WEB and FLAREFS_OIDC are optional, so none is in the generated
     // Env type, nor is FLAREFS_TOKEN, which a deployment may still have.
-    warnRetiredToken(Reflect.get(env, "FLAREFS_TOKEN"));
+    const retired: unknown = Reflect.get(env, "FLAREFS_TOKEN");
+    warnRetiredToken(retired);
     const web = parseWeb(Reflect.get(env, "FLAREFS_WEB"));
     const oauth = parseOAuth(Reflect.get(env, "FLAREFS_OIDC"), Reflect.get(env, "FLAREFS_OIDC_CLIENT_SECRET"));
     return {
-      adminToken: parseAdminToken(Reflect.get(env, "FLAREFS_ADMIN_TOKEN")),
+      adminToken: parseAdminToken(Reflect.get(env, "FLAREFS_ADMIN_TOKEN"), retired),
       volumes: parseVolumes(env.FLAREFS_VOLUMES),
       web,
       oauth: oauth === null || web === null ? oauth : { ...oauth, web: webOriginOf(oauth, web) },

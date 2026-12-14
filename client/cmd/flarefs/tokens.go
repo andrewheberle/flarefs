@@ -24,7 +24,7 @@ type signIn struct {
 // to renew it.
 func (s *signIn) source(logger *slog.Logger, onRefused func(error)) *oauth.Source {
 	return oauth.NewSource(s.cred, s.store, oauth.SourceOptions{
-		MaxLength: maxTokenLength,
+		MaxLength: maxSignInLength,
 		OnRefused: onRefused,
 		Logger:    logger,
 	})

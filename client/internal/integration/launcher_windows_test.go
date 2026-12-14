@@ -52,8 +52,14 @@ func TestLauncher(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	storeSignIn(t, env.server, signedIn(t, filepath.Join(cacheDir, "flarefs")))
-	t.Cleanup(func() { flarefs(t, "", "logout", server) })
+	// The Launcher's child dials the server the config file names, so its
+	// sign-in is stored for that address rather than a passthrough's.
+	userCache := filepath.Join(cacheDir, "flarefs")
+	storeSignIn(t, env.server, signedIn(t, userCache))
+	t.Cleanup(func() {
+		flarefs(t, "", "logout", server)
+		forgetSignIn(t, userCache)
+	})
 	logPath := filepath.Join(cacheDir, "flarefs", "logs", volume+".log")
 	var logStart int64
 	if info, err := os.Stat(logPath); err == nil {
