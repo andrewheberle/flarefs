@@ -1,17 +1,22 @@
-# An example user unit that mounts a FlareFS Volume with the Linux client,
-# one instance per Volume: flarefs@home.service mounts the Volume "home" on
+# A user unit that mounts a FlareFS Volume with the Linux client, one
+# instance per Volume: flarefs@home.service mounts the Volume "home" on
 # ~/FlareFS/home. The server and sign-in come from "flarefs login", and other
 # flags from the Volume's section in ~/.config/flarefs/config.json, if it has
 # one (docs/using.md, "Options and the config file").
 #
-# Install:
+# The .deb and .rpm install it as /usr/lib/systemd/user/flarefs@.service.
+# From the .tar.gz, which has it in contrib/systemd, copy it to
+# ~/.config/systemd/user/ and run "systemctl --user daemon-reload"; with
+# flarefs anywhere but /usr/bin, override ExecStart= as below.
+#
+# Start it:
 #   flarefs login https://flarefs.example.com  # signs in in a browser
 #   (on a machine without one, add --no-browser, open the address it prints
 #   in a browser elsewhere, and paste back the address that browser ends on)
-#   mkdir -p ~/.config/systemd/user
-#   cp client/contrib/systemd/flarefs@.service ~/.config/systemd/user/
-#   systemctl --user daemon-reload
 #   systemctl --user enable --now flarefs@home
+#
+# After upgrading the package, run "systemctl --user daemon-reload" and
+# restart each instance, which goes on running the old client until then.
 #
 # A Volume on a server other than the default names it in its section of
 # config.json, as "server". To mount somewhere else, override

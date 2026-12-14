@@ -8,7 +8,7 @@ FlareFS is an experimental prototype, released as 0.x pre-releases.
 
 Install the client from a release, as the repo's [README.md](../README.md#installing) describes:
 
-- **Linux:** the `.deb` or `.rpm`, which installs `/usr/bin/flarefs` and FUSE 3, or the `.tar.gz` with FUSE 3 installed yourself (`/dev/fuse` and `fusermount3`).
+- **Linux:** the `.deb` or `.rpm`, which installs `/usr/bin/flarefs`, FUSE 3 and the systemd units below, or the `.tar.gz` with FUSE 3 installed yourself (`/dev/fuse` and `fusermount3`), which has the units in `contrib/systemd`.
 - **Windows:** [WinFsp](https://winfsp.dev) first, then the `.msi`.
 
 `flarefs version` prints the version you have.
@@ -40,7 +40,7 @@ flarefs mount <server-url> <volume ID> <mountpoint>    # a server other than the
 
 On **Linux**, the mountpoint is a folder. The mount runs until Ctrl-C or `fusermount -u <mountpoint>`. Ctrl-C can't unmount while files on the **Volume** are in use.
 
-To keep a **Volume** mounted as a systemd user service, use the example unit in [client/contrib/systemd](../client/contrib/systemd/flarefs@.service). It runs one instance per **Volume**, mounted on `~/FlareFS/<volume ID>`, with the server and sign-in from `flarefs login` and other options from the config file.
+To keep a **Volume** mounted as a systemd user service, use the `flarefs@` user unit, which the `.deb` and `.rpm` install ([client/contrib/systemd](../client/contrib/systemd/flarefs@.service) has its source and install steps): `systemctl --user enable --now flarefs@<volume ID>`. It runs one instance per **Volume**, mounted on `~/FlareFS/<volume ID>`, with the server and sign-in from `flarefs login` and other options from the config file. Change it with `systemctl --user edit`, not by editing the file. An upgrade doesn't restart a running instance: run `systemctl --user daemon-reload`, then restart it.
 
 On **Windows**, the mountpoint is a free drive letter, such as `X:`. The **Volume** shows there and as `\\flarefs\<volume ID>`. The mount runs until Ctrl-C, which unmounts it even while files are open. Each process mounts one **Volume**, so run the client again for another.
 
@@ -88,7 +88,7 @@ fi
 exit "$status"
 ```
 
-To keep a **Volume** mounted on a server, use the example system unit in [client/contrib/systemd](../client/contrib/systemd/flarefs-service@.service). It reads the key with systemd's `LoadCredential=`, so the key stays out of the unit and its environment, and doesn't restart a mount whose key was refused.
+To keep a **Volume** mounted on a server, use the `flarefs-service@` system unit, which the `.deb` and `.rpm` install ([client/contrib/systemd](../client/contrib/systemd/flarefs-service@.service) has its source and install steps). It reads the key with systemd's `LoadCredential=`, so the key stays out of the unit and its environment, and doesn't restart a mount whose key was refused. Set the server with `systemctl edit`, as `FLAREFS_SERVER`: the unit has no default, and fails at once without one.
 
 ## Options and the config file
 

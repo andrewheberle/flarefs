@@ -1,18 +1,24 @@
-# An example system unit that keeps a FlareFS Volume mounted on a server
-# with a service account's key (ADR 0036), with no person signed in, one
+# A system unit that keeps a FlareFS Volume mounted on a server with a
+# service account's key (ADR 0036), with no person signed in, one
 # instance per Volume: flarefs-service@builds.service mounts the Volume
 # "builds" on /srv/flarefs/builds. Your operator issues the key (docs/
 # operating.md, "Service accounts"), and names the account in the Volume's
 # users list.
 #
-# Install, as root:
+# The .deb and .rpm install it as
+# /usr/lib/systemd/system/flarefs-service@.service. From the .tar.gz, which
+# has it in contrib/systemd, copy it to /etc/systemd/system/ and run
+# "systemctl daemon-reload"; with flarefs anywhere but /usr/bin, change the
+# path in ExecStart=.
+#
+# Start it, as root:
 #   install -d -m 700 /etc/flarefs
 #   install -m 600 /dev/stdin /etc/flarefs/service-key   # paste the key, then Ctrl-D
-#   cp client/contrib/systemd/flarefs-service@.service /etc/systemd/system/
 #   systemctl edit flarefs-service@builds   # set FLAREFS_SERVER, as below
 #   systemctl enable --now flarefs-service@builds
 #
-# The override, with "systemctl edit":
+# The override, with "systemctl edit". FLAREFS_SERVER has no default: without
+# it, the unit fails at once with exit status 78 and doesn't restart.
 #   [Service]
 #   Environment=FLAREFS_SERVER=https://flarefs.example.com
 #   # To mount somewhere else:
@@ -26,6 +32,9 @@
 # network catches up, which exits with 77 below: start the unit again then.
 #
 # Logs: journalctl -u flarefs-service@builds -f
+#
+# An upgrade of the package doesn't restart a running instance, which goes
+# on running the old client until it's restarted.
 
 [Unit]
 Description=FlareFS Volume %i, with a service key
@@ -37,7 +46,6 @@ StartLimitBurst=10
 
 [Service]
 Type=exec
-Environment=FLAREFS_SERVER=https://flarefs.example.com
 # An absolute path, with no spaces.
 Environment=FLAREFS_MOUNTPOINT=/srv/flarefs/%i
 LoadCredential=flarefs-service-key:/etc/flarefs/service-key
@@ -47,7 +55,10 @@ CacheDirectory=flarefs
 # mountpoint exists. "-" ignores the error when nothing is mounted.
 ExecStartPre=-/usr/bin/fusermount3 -u -z ${FLAREFS_MOUNTPOINT}
 ExecStartPre=/usr/bin/mkdir -p ${FLAREFS_MOUNTPOINT}
-ExecStart=/usr/bin/flarefs mount --service-key-file ${CREDENTIALS_DIRECTORY}/flarefs-service-key --cache-dir ${CACHE_DIRECTORY} ${FLAREFS_SERVER} %i ${FLAREFS_MOUNTPOINT}
+# The check is in the main process, not ExecStartPre=, as only the main
+# process's exit status reaches RestartPreventExitStatus=. "$$" is a "$"
+# that systemd passes on to the shell.
+ExecStart=/bin/sh -c 'if [ -z "$$FLAREFS_SERVER" ]; then echo "FLAREFS_SERVER is not set: set it with systemctl edit %n" >&2; exit 78; fi; exec /usr/bin/flarefs mount --service-key-file "$$CREDENTIALS_DIRECTORY/flarefs-service-key" --cache-dir "$$CACHE_DIRECTORY" "$$FLAREFS_SERVER" "$$1" "$$FLAREFS_MOUNTPOINT"' sh %i
 # On SIGTERM the client unmounts and exits, committing nothing further: a
 # file is committed when it's closed. Past the timeout systemd kills it,
 # and changes not yet committed are saved as a Recovered copy at the next
@@ -57,9 +68,10 @@ ExecStopPost=-/usr/bin/fusermount3 -u -z ${FLAREFS_MOUNTPOINT}
 Restart=on-failure
 RestartSec=15s
 # 77 is a key the server refused: revoked, expired, or without the client
-# scope. Restarting can't mend it, so the unit stays stopped until the key
-# is replaced and the unit restarted.
-RestartPreventExitStatus=77
+# scope, and 78 is FLAREFS_SERVER not set. Restarting can't mend either, so
+# the unit stays stopped until the key or the override is fixed and the
+# unit restarted.
+RestartPreventExitStatus=77 78
 
 [Install]
 WantedBy=multi-user.target

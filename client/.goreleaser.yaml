@@ -70,6 +70,8 @@ archives:
       # The user guide, beside the contributor README.
       - src: ../docs/using.md
         strip_parent: true
+      # The systemd units, which the .deb and .rpm install, for Linux only.
+      - src: '{{ if eq .Os "linux" }}contrib/systemd/*.service{{ end }}'
 
 nfpms:
   - ids:
@@ -90,6 +92,20 @@ nfpms:
     bindir: /usr/bin
     dependencies:
       - fuse3
+    # The systemd units (contrib/systemd), at the vendor paths, which an
+    # administrator overrides with "systemctl edit" rather than editing.
+    contents:
+      - src: contrib/systemd/flarefs@.service
+        dst: /usr/lib/systemd/user/flarefs@.service
+        file_info:
+          mode: 0644
+      - src: contrib/systemd/flarefs-service@.service
+        dst: /usr/lib/systemd/system/flarefs-service@.service
+        file_info:
+          mode: 0644
+    scripts:
+      postinstall: packaging/linux/systemd-reload.sh
+      postremove: packaging/linux/systemd-reload.sh
 
 checksum:
   name_template: checksums.txt
