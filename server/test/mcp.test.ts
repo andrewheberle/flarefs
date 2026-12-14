@@ -105,6 +105,12 @@ function utf8(text: string): Uint8Array<ArrayBuffer> {
   return new TextEncoder().encode(text);
 }
 
+/** `text` in little-endian UTF-16, after a byte order mark, as Windows writes it. */
+function utf16le(text: string): Uint8Array<ArrayBuffer> {
+  const units = [0xfeff, ...Array.from({ length: text.length }, (_, i) => text.charCodeAt(i))];
+  return new Uint8Array(units.flatMap((u) => [u & 0xff, u >> 8]));
+}
+
 function randomBytes(length: number): Uint8Array<ArrayBuffer> {
   const bytes = new Uint8Array(length);
   for (let at = 0; at < length; at += 65_536) {
@@ -171,7 +177,7 @@ describe("the MCP server", () => {
     await client.close();
     expect(negotiated).toBe(version);
     expect(tools.map((t) => t.name).sort()).toEqual(
-      ["get_info", "list_deleted", "list_folder", "list_history", "list_volumes", "read_file", "read_generation"].sort(),
+      ["diff_generations", "get_info", "list_deleted", "list_folder", "list_history", "list_volumes", "read_file", "read_generation"].sort(),
     );
     for (const tool of tools) {
       expect(tool.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false });
@@ -489,6 +495,174 @@ describe("the MCP server", () => {
     expect(second.next_cursor).toBeUndefined();
   }, 60_000);
 });
+
+describe("comparing Generations", () => {
+  /** diff_generations on `name` in the test folder. */
+  function diff(name: string, args: Record<string, unknown> = {}): Promise<CallToolResult> {
+    return callTool("diff_generations", { volume: "dev", path: `/${FOLDER}/${name}`, ...args });
+  }
+
+  it("compares the current content with the Generation before, as a unified diff", async () => {
+    await writeFile("diff.txt", utf8("one\ntwo\nthree\n"));
+    await writeFile("diff.txt", utf8("one\nTWO\nthree\n"));
+    const result = await diff("diff.txt");
+    expect(result.isError).not.toBe(true);
+    const text = textOf(result);
+    expect(text).toMatch(/^--- generation 1 of file \d+, modified \S+Z, saved on writer\n\+\+\+ current content, generation 2 of file \d+, modified \S+Z\n/);
+    expect(text).toContain("@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n");
+  });
+
+  it("compares two earlier Generations, with the context asked for", async () => {
+    await writeFile("diff3.txt", utf8("a\nb\nc\nd\n"));
+    await writeFile("diff3.txt", utf8("a\nB\nc\nd\n"));
+    await writeFile("diff3.txt", utf8("a\nB\nc\nD\n"));
+    await writeFile("diff3.txt", utf8("x\n"));
+    const result = await diff("diff3.txt", { from_generation: 1, to_generation: 3, context: 0 });
+    const text = textOf(result);
+    expect(text).toContain("--- generation 1 of file");
+    expect(text).toContain("+++ generation 3 of file");
+    expect(text).toContain("@@ -2 +2 @@\n-b\n+B\n@@ -4 +4 @@\n-d\n+D\n");
+    // Without from_generation, the Generation before to_generation.
+    expect(textOf(await diff("diff3.txt", { to_generation: 3, context: 0 }))).toContain("@@ -4 +4 @@\n-d\n+D\n");
+  });
+
+  it("says so when the file has no earlier Generation", async () => {
+    await writeFile("diff-new.txt", utf8("only\n"));
+    const result = await diff("diff-new.txt");
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain("no earlier Generation");
+  });
+
+  it("answers identical, without reading R2, when both sides are the same chunks", async () => {
+    const content = utf8(`same ${crypto.randomUUID()}\n`);
+    await writeFile("diff-same.txt", content);
+    await writeFile("diff-same.txt", content);
+    // Gone from R2, so the answer can't have come from reading it.
+    await env.CHUNKS.delete(await sealedKeyOf(toHex(await sha256(content))));
+    expect(textOf(await diff("diff-same.txt"))).toMatch(/^The two sides are identical\./);
+  });
+
+  it("answers the same text when the same bytes are chunked differently", async () => {
+    const content = utf8("abcdef\n".repeat(20));
+    await writeFile("diff-rechunked.txt", content, 64);
+    await writeFile("diff-rechunked.txt", content, 32);
+    expect(textOf(await diff("diff-rechunked.txt"))).toMatch(/^The two sides hold the same text\./);
+  });
+
+  it("reports a change of line endings alone in one line", async () => {
+    await writeFile("diff-crlf.txt", utf8("one\r\ntwo\r\n"));
+    await writeFile("diff-crlf.txt", utf8("one\ntwo\n"));
+    expect(textOf(await diff("diff-crlf.txt"))).toMatch(/^The two sides differ only in line endings, CRLF and LF\./);
+  });
+
+  it("reports a change of encoding alone in one line", async () => {
+    await writeFile("diff-utf16.txt", utf16le("one\ntwo\n"));
+    await writeFile("diff-utf16.txt", utf8("one\ntwo\n"));
+    expect(textOf(await diff("diff-utf16.txt"))).toMatch(/^The two sides hold the same text, in UTF-16LE and UTF-8\./);
+  });
+
+  it("reports UTF-8 with a byte order mark against UTF-16 of the same text as a change of encoding alone", async () => {
+    await writeFile("diff-bom.txt", new Uint8Array([0xef, 0xbb, 0xbf, ...utf8("one\ntwo\n")]));
+    await writeFile("diff-bom.txt", utf16le("one\ntwo\n"));
+    expect(textOf(await diff("diff-bom.txt"))).toMatch(/^The two sides hold the same text, in UTF-8 with a byte order mark and UTF-16LE\./);
+  });
+
+  it("refuses a side that isn't text, with its type and size", async () => {
+    await writeFile("diff-image.txt", png(2048));
+    await writeFile("diff-image.txt", utf8("now text\n"));
+    const result = await diff("diff-image.txt");
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toMatch(/^Generation 1 of file \d+ is image\/png, 2\.0 KiB\./);
+  });
+
+  it("refuses a side over 1 MiB, with both sizes", async () => {
+    await writeFile("diff-big.txt", utf8("x\n".repeat(600 * 1024)));
+    await writeFile("diff-big.txt", utf8("small\n"));
+    const result = await diff("diff-big.txt");
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain("generation 1 of file");
+    expect(textOf(result)).toContain("is 1.2 MiB while the current content is 6 bytes");
+  });
+
+  it("stops after 5,000 changed lines", async () => {
+    const lines = (prefix: string): string => Array.from({ length: 2600 }, (_, i) => `${prefix}${String(i)}\n`).join("");
+    await writeFile("diff-many.txt", utf8(lines("a")));
+    await writeFile("diff-many.txt", utf8(lines("b")));
+    const result = await diff("diff-many.txt");
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain("More than 5000 lines changed");
+  });
+
+  it("cuts a diff over 256 KiB at a hunk boundary, and counts the hunks left out", async () => {
+    // 5,000 lines of 200 bytes, with every fifth replaced: 1,000 hunks without context.
+    const before = Array.from({ length: 5000 }, (_, i) => `${String(i).padStart(199, "a")}\n`);
+    const after = before.map((l, i) => (i % 5 === 0 ? l.replace("a", "b") : l));
+    await writeFile("diff-long.txt", utf8(before.join("")));
+    await writeFile("diff-long.txt", utf8(after.join("")));
+    const result = await diff("diff-long.txt", { context: 0 });
+    expect(result.isError).not.toBe(true);
+    const text = textOf(result);
+    expect(returnedBytes(result)).toBeLessThanOrEqual(256 * 1024);
+    expect(text.endsWith("\n")).toBe(true);
+    const shown = text.split("\n@@ ").length - 1;
+    expect(textOf(result, 1)).toBe(
+      `[FlareFS: ${String(1000 - shown)} of 1000 hunks left out, past the 256.0 KiB a call returns; read both sides with read_generation or read_file for the rest]`,
+    );
+  });
+
+  it("keeps the notes within 256 KiB, with the encoding's too", async () => {
+    // Two replaced lines far apart, without context: the first hunk alone
+    // nearly fills a call, leaving too little room for the notes.
+    const long = (c: string): string => `${c.repeat(130_900)}\n`;
+    const before = [long("a"), ..."x\n".repeat(100).split(/(?<=\n)/), "end\n"];
+    const after = [long("b"), ...before.slice(1, -1), "END\n"];
+    await writeFile("diff-notes.txt", utf8(before.join("")));
+    await writeFile("diff-notes.txt", utf16le(after.join("")));
+    const result = await diff("diff-notes.txt", { context: 0 });
+    expect(result.isError).not.toBe(true);
+    expect(result.content).toHaveLength(3);
+    expect(textOf(result, 1)).toMatch(/^\[FlareFS: the encoding changed too/);
+    expect(textOf(result, 2)).toMatch(/^\[FlareFS: \d of 2 hunks left out/);
+    expect(returnedBytes(result)).toBeLessThanOrEqual(256 * 1024);
+  });
+
+  it("compares Generations of an earlier file that held the name", async () => {
+    const oldId = await writeFile("diff-swap.txt", utf8("old one\n"));
+    await writeFile("diff-swap.txt", utf8("old two\n"));
+    await writer.call({ case: "unlink", value: { folder: await folderId(), name: "diff-swap.txt", isFolder: false } });
+    const newId = await writeFile("diff-swap.txt", utf8("new one\n"));
+    await writeFile("diff-swap.txt", utf8("new two\n"));
+    expect(newId).not.toBe(oldId);
+    const old = oldId.toString();
+    // Generation 2 of the earlier file against the current content.
+    expect(textOf(await diff("diff-swap.txt", { from_generation: 2, from_file_id: old }))).toContain("-old two\n+new two\n");
+    // Generation 1 of this file against Generation 1 of the earlier one, which share a number.
+    const swapped = textOf(await diff("diff-swap.txt", { from_generation: 1, to_generation: 1, to_file_id: old }));
+    expect(swapped).toContain(`+++ generation 1 of file ${old}`);
+    expect(swapped).toContain("-new one\n+old one\n");
+  });
+
+  it("compares a deleted file's newest Generations by its file ID", async () => {
+    const id = await writeFile("diff-gone.txt", utf8("first\n"));
+    await writeFile("diff-gone.txt", utf8("second\n"));
+    await writer.call({ case: "unlink", value: { folder: await folderId(), name: "diff-gone.txt", isFolder: false } });
+    const result = await callTool("diff_generations", { volume: "dev", file_id: id.toString() });
+    expect(result.isError).not.toBe(true);
+    expect(textOf(result)).toContain("-first\n+second\n");
+  });
+
+  it("refuses from_file_id without from_generation", async () => {
+    await writeFile("diff-args.txt", utf8("x\n"));
+    const result = await diff("diff-args.txt", { from_file_id: "5" });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe("from_file_id needs from_generation.");
+  });
+});
+
+/** How many bytes of text a result returns, over all its content. */
+function returnedBytes(result: CallToolResult): number {
+  return result.content.reduce((sum, c) => sum + (c.type === "text" ? new TextEncoder().encode(c.text).length : 0), 0);
+}
 
 /** The test folder's ID. */
 async function folderId(): Promise<bigint> {

@@ -217,6 +217,9 @@ These menus move between releases of each app; any client that speaks MCP over S
 | `read_file` | A file's content. |
 | `list_history` | A file's earlier **Generations**, as `flarefs history` lists them. |
 | `read_generation` | One earlier **Generation**'s content. |
+| `diff_generations` | What changed between two **Generations** of a text file, as a unified diff: by default the current content against the **Generation** before. |
 | `list_deleted` | Deleted files whose history is still kept. |
 
 Content comes back as text if it's UTF-8, or UTF-16 with a byte order mark as Windows often writes it (regedit's exports, Windows PowerShell's output), up to 256 KiB a call, which the agent pages through, or as an image for PNG, JPEG, GIF and WebP up to 5 MiB. Anything else, such as Office documents, PDFs and archives, is refused with its type and size: mount the **Volume** to work with those.
+
+`diff_generations` compares text up to 1 MiB a side, line by line, and shows at most 5,000 changed lines and 256 KiB of diff, so an agent can see what changed without reading both versions. A change only to line endings (CRLF and LF) or to the encoding is reported in one line rather than as a diff of every line.

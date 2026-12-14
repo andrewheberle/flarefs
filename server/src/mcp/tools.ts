@@ -1,8 +1,9 @@
 import { Code, Disposition, Kind, Want, type Entry, type Extent, type HistoricGeneration } from "../gen/flarefs/v1/flarefs_pb";
 import { nameKey } from "../volume/names";
 import { Refusal } from "../volume/refusal";
-import { MAX_IMAGE_BYTES, MAX_TEXT_BYTES, decodeText, formatSize, sniff } from "./content";
-import { ask, type WorkerSession } from "./session";
+import { MAX_IMAGE_BYTES, MAX_TEXT_BYTES, decodeText, formatSize, sniff, type TextEncoding } from "./content";
+import { diffLines, hunks, splitLines } from "./diff";
+import { ask, type ResultOf, type WorkerSession } from "./session";
 
 /**
  * The read-only MCP tools (ADR 0035), apart from the protocol: each takes
@@ -14,6 +15,15 @@ import { ask, type WorkerSession } from "./session";
 
 /** The most entries a listing returns a call. */
 export const PAGE_SIZE = 200;
+
+/** The most text each side of a diff_generations call can hold: 1 MiB. */
+export const MAX_DIFF_BYTES = 1024 * 1024;
+
+/** The most changed lines, deleted and inserted, a diff_generations call shows. */
+export const MAX_DIFF_CHANGES = 5000;
+
+/** The most unchanged lines a diff_generations call shows around a change. */
+const MAX_DIFF_CONTEXT = 20;
 
 /** A Volume as a tool call sees it. */
 export interface ToolVolume {
@@ -318,6 +328,25 @@ export const TOOLS: readonly Tool[] = [
         }),
       ),
   },
+  {
+    name: "diff_generations",
+    title: "Compare two Generations",
+    description: `Compares two Generations of a file's text and returns a unified diff, so you see what changed without reading both sides. Name the file as for list_history. Name each side as a Generation list_history gives, by its generation and file_id there (from_generation and from_file_id, or to_generation and to_file_id). Leave out to_generation to compare with the current content, and from_generation to compare with the Generation before. Both sides must be UTF-8 text, or UTF-16 text with a byte order mark, of at most ${formatSize(MAX_DIFF_BYTES)} each. Stops after ${String(MAX_DIFF_CHANGES)} changed lines, and returns at most ${formatSize(MAX_TEXT_BYTES)}.`,
+    inputSchema: schema(
+      {
+        volume: VOLUME,
+        path: PATH,
+        file_id: FILE_ID,
+        from_generation: { type: "integer", minimum: 1, description: "The earlier side's Generation, as list_history gives it. The Generation before the later side if not given." },
+        from_file_id: { type: "string", description: "The file_id list_history gives with from_generation, if it isn't the file's own." },
+        to_generation: { type: "integer", minimum: 1, description: "The later side's Generation, as list_history gives it. The current content if not given." },
+        to_file_id: { type: "string", description: "The file_id list_history gives with to_generation, if it isn't the file's own." },
+        context: { type: "integer", minimum: 0, maximum: MAX_DIFF_CONTEXT, description: `How many unchanged lines to show around each change: 3 if not given.` },
+      },
+      ["volume"],
+    ),
+    run: (context, args) => outcome(() => withSession(context, args, (session, a, volume) => diffGenerations(context, session, a, volume))),
+  },
 ];
 
 /** A JSON Schema for an object with `properties`. */
@@ -411,16 +440,319 @@ async function withSession(
 
 /** The file a call names by `path` or `file_id`. */
 async function fileIdOf(session: WorkerSession, a: Readonly<Record<string, unknown>>): Promise<bigint> {
+  return (await fileOf(session, a)).id;
+}
+
+/** The file a call names by `path` or `file_id`, with its entry if it was named by path. */
+async function fileOf(session: WorkerSession, a: Readonly<Record<string, unknown>>): Promise<{ id: bigint; entry: Entry | null }> {
   const path = optionalString(a, "path");
   const fileId = optionalString(a, "file_id");
   if ((path === undefined) === (fileId === undefined)) {
     throw new ToolError("Give either path or file_id.", "bad-arguments");
   }
   if (fileId !== undefined) {
-    return parseId(fileId, "file_id");
+    return { id: parseId(fileId, "file_id"), entry: null };
   }
   const { entry } = await ask(session, { case: "lookup", value: { path: splitPath(path ?? "") } });
-  return requireEntry(entry).id;
+  const found = requireEntry(entry);
+  return { id: found.id, entry: found };
+}
+
+/** A Generation in a file's history, by the file whose Generation it was. */
+interface KeptRef {
+  readonly id: bigint;
+  readonly generation: bigint;
+}
+
+/** One side of a comparison: its content, and how the diff names it. */
+interface Side {
+  /** The Generation from the file's history, or `null` for the current content. */
+  readonly kept: KeptRef | null;
+  readonly content: ResultOf<"getExtents">;
+  /** For the diff's header: the Generation, its time and the machine that saved it, where known. */
+  readonly label: string;
+  /** For messages: "generation 3 of file 12", or "the current content". */
+  readonly name: string;
+}
+
+/** A side's text, without a byte order mark, and the encoding it was read in, by name. */
+interface SideText {
+  readonly text: string;
+  readonly encoding: string;
+}
+
+/**
+ * Compares two Generations of a file for diff_generations: a unified diff
+ * of their text, or one line when they're the same, or differ only in line
+ * endings or encoding.
+ */
+async function diffGenerations(
+  context: ToolContext,
+  session: WorkerSession,
+  a: Readonly<Record<string, unknown>>,
+  volume: ToolVolume,
+): Promise<Answer> {
+  const file = await fileOf(session, a);
+  const id = file.id;
+  const fromRef = sideArgument(a, "from", id);
+  const toRef = sideArgument(a, "to", id);
+  const lines = optionalInteger(a, "context", 0, MAX_DIFF_CONTEXT) ?? 3;
+  return aboutFile(id, async () => {
+    let listed: readonly HistoricGeneration[] | null = null;
+    const listHistory = async (): Promise<readonly HistoricGeneration[]> =>
+      (listed ??= (await ask(session, { case: "listGenerations", value: { id } })).generations);
+    // The later side is read before the history, so a Commit between the
+    // two adds a Generation to the history, which generationBefore skips,
+    // rather than leaving out the one the current content replaced.
+    let to: Side;
+    if (toRef === null) {
+      to = await currentSide(session, id, file.entry, listHistory);
+    } else {
+      const content = await readKept(session, id, toRef);
+      to = keptSide(toRef, content, await listHistory());
+    }
+    const history = await listHistory();
+    const before = fromRef ?? generationBefore(to, id, history);
+    if (before === null) {
+      throw new ToolError(
+        to.kept === null
+          ? "The file has no earlier Generation to compare with: list_history lists none."
+          : `There's no Generation before ${to.name} to compare with: give from_generation.`,
+        "no-earlier-generation",
+      );
+    }
+    const from = keptSide(before, await readKept(session, id, before), history);
+    const fromSize = Number(from.content.size);
+    const toSize = Number(to.content.size);
+    if (fromSize > MAX_DIFF_BYTES || toSize > MAX_DIFF_BYTES) {
+      throw new ToolError(
+        `Each side can be at most ${formatSize(MAX_DIFF_BYTES)} to compare, and ${from.name} is ${formatSize(fromSize)} while ${to.name} is ${formatSize(toSize)}. Read them with read_generation or read_file instead.`,
+        "too-large",
+      );
+    }
+    const header = `--- ${from.label}\n+++ ${to.label}\n`;
+    if (sameExtents(from.content.extents, to.content.extents)) {
+      return { content: [{ type: "text", text: `The two sides are identical.\n${header}` }], file: id };
+    }
+    // Both sides often share chunks, so each is read from R2 once a call.
+    const chunks = new Map<string, Promise<Uint8Array | null>>();
+    const readChunk = (hash: string): Promise<Uint8Array | null> => {
+      let chunk = chunks.get(hash);
+      if (chunk === undefined) {
+        chunk = context.read(volume, hash);
+        chunks.set(hash, chunk);
+      }
+      return chunk;
+    };
+    const [x, y] = await Promise.all([sideText(readChunk, from), sideText(readChunk, to)]);
+    return { content: compareText(x, y, header, lines), file: id };
+  });
+}
+
+/**
+ * A side a call names by `<prefix>_generation` and `<prefix>_file_id`,
+ * whose file defaults to `id`.
+ *
+ * @returns the side, or `null` if the call doesn't name one.
+ */
+function sideArgument(a: Readonly<Record<string, unknown>>, prefix: "from" | "to", id: bigint): KeptRef | null {
+  const generation = optionalInteger(a, `${prefix}_generation`, 1);
+  const fileText = optionalString(a, `${prefix}_file_id`);
+  if (generation === undefined) {
+    if (fileText !== undefined) {
+      throw new ToolError(`${prefix}_file_id needs ${prefix}_generation.`, "bad-arguments");
+    }
+    return null;
+  }
+  return { id: fileText === undefined ? id : parseId(fileText, `${prefix}_file_id`), generation: BigInt(generation) };
+}
+
+/**
+ * The file's current content, as a side. A deleted file has none, so its
+ * newest kept Generation stands in for it.
+ */
+async function currentSide(
+  session: WorkerSession,
+  id: bigint,
+  entry: Entry | null,
+  listHistory: () => Promise<readonly HistoricGeneration[]>,
+): Promise<Side> {
+  let content: ResultOf<"getExtents">;
+  try {
+    content = await ask(session, { case: "getExtents", value: { id } });
+  } catch (err) {
+    if (err instanceof Refusal && err.code === Code.NOT_FOUND) {
+      const history = await listHistory();
+      const newest = history[0];
+      if (newest !== undefined) {
+        const ref = { id: newest.id, generation: newest.generation };
+        return keptSide(ref, await readKept(session, id, ref), history);
+      }
+    }
+    throw err;
+  }
+  // The entry the path's lookup gave is the current Generation's only if
+  // no Commit came between the two.
+  const time = entry?.generation === content.generation ? `, modified ${isoTime(entry.writtenNs)}` : "";
+  return {
+    kept: null,
+    content,
+    label: `current content, generation ${content.generation.toString()} of file ${id.toString()}${time}`,
+    name: "the current content",
+  };
+}
+
+/** Reads the extents of a Generation file `id`'s history keeps. */
+function readKept(session: WorkerSession, id: bigint, ref: KeptRef): Promise<ResultOf<"getExtents">> {
+  return ask(session, { case: "getExtents", value: { id, fromId: ref.id, fromGeneration: ref.generation } });
+}
+
+/** A Generation file `id`'s history keeps, as a side, labelled from `history`. */
+function keptSide(ref: KeptRef, content: ResultOf<"getExtents">, history: readonly HistoricGeneration[]): Side {
+  const kept = history.find((g) => g.id === ref.id && g.generation === ref.generation);
+  const name = `generation ${ref.generation.toString()} of file ${ref.id.toString()}`;
+  const time = kept === undefined ? "" : `, modified ${isoTime(kept.writtenNs)}`;
+  const machine = kept?.machine === undefined ? "" : `, saved on ${kept.machine}`;
+  return { kept: { id: ref.id, generation: ref.generation }, content, label: `${name}${time}${machine}`, name };
+}
+
+/**
+ * The Generation before side `to` in file `id`'s history, which lists
+ * them newest first. For the current content, that's the newest, unless a
+ * Commit after it was read put the Generation it read in the history, when
+ * it's the one after that.
+ */
+function generationBefore(to: Side, id: bigint, history: readonly HistoricGeneration[]): KeptRef | null {
+  const target = to.kept ?? { id, generation: to.content.generation };
+  const at = history.findIndex((g) => g.id === target.id && g.generation === target.generation);
+  if (to.kept !== null && at < 0) {
+    return null;
+  }
+  const before = history[at + 1];
+  return before === undefined ? null : { id: before.id, generation: before.generation };
+}
+
+/** Reports whether two contents are made of the same chunks, so hold the same bytes. */
+function sameExtents(a: readonly Extent[], b: readonly Extent[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every((e, i) => {
+      const other = b[i];
+      return e.length === other?.length && e.sha256.length === other.sha256.length && e.sha256.every((v, j) => v === other.sha256[j]);
+    })
+  );
+}
+
+/** Reads a side whole and decodes it as text, refusing anything that isn't text. */
+async function sideText(readChunk: (hash: string) => Promise<Uint8Array | null>, side: Side): Promise<SideText> {
+  const size = Number(side.content.size);
+  if (size === 0) {
+    return { text: "", encoding: ENCODING_NAMES["utf-8"] };
+  }
+  const bytes = await readRange(readChunk, side.content.extents, 0, size);
+  const sniffed = sniff(bytes.subarray(0, 16));
+  const refused = (type: string): ToolError =>
+    new ToolError(
+      `${capitalise(side.name)} is ${type}, ${formatSize(size)}. Only UTF-8 text and UTF-16 text with a byte order mark can be compared.`,
+      "refused-type",
+    );
+  switch (sniffed.kind) {
+    case "image":
+    case "binary":
+      throw refused(sniffed.type);
+    case "maybe-text": {
+      const decoded = decodeText(bytes, 0, true, undefined, sniffed.encoding);
+      if (decoded === null) {
+        throw refused("application/octet-stream");
+      }
+      // UTF-16's byte order mark is left out as it's decoded; UTF-8's is
+      // kept, so it's taken off here and named with the encoding instead.
+      if (sniffed.encoding === "utf-8" && decoded.text.charCodeAt(0) === 0xfeff) {
+        return { text: decoded.text.slice(1), encoding: "UTF-8 with a byte order mark" };
+      }
+      return { text: decoded.text, encoding: ENCODING_NAMES[sniffed.encoding] };
+    }
+    default: {
+      const unhandled: never = sniffed;
+      throw new Error(`unhandled type ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
+/**
+ * Compares two sides' text: one line if it's the same, or differs only in
+ * line endings, and otherwise a unified diff under `header`, cut at a hunk
+ * boundary to the most a call returns.
+ */
+function compareText(x: SideText, y: SideText, header: string, context: number): ToolContent[] {
+  const encodings = x.encoding === y.encoding ? "" : `, in ${x.encoding} and ${y.encoding}`;
+  if (x.text === y.text) {
+    return [{ type: "text", text: `The two sides hold the same text${encodings}.\n${header}` }];
+  }
+  if (x.text.replaceAll("\r\n", "\n") === y.text.replaceAll("\r\n", "\n")) {
+    return [
+      {
+        type: "text",
+        text: `The two sides differ only in line endings, ${lineEndings(x.text)} and ${lineEndings(y.text)}${encodings}.\n${header}`,
+      },
+    ];
+  }
+  const a = splitLines(x.text);
+  const b = splitLines(y.text);
+  const changes = diffLines(a, b, MAX_DIFF_CHANGES);
+  if (changes === null) {
+    throw new ToolError(
+      `More than ${String(MAX_DIFF_CHANGES)} lines changed, too many to show. Read both sides with read_generation or read_file instead.`,
+      "too-many-changes",
+    );
+  }
+  const all = hunks(a, b, changes, context);
+  const encoder = new TextEncoder();
+  const notes: ToolContent[] = [];
+  let budget = MAX_TEXT_BYTES;
+  if (encodings !== "") {
+    const note = `[FlareFS: the encoding changed too, from ${x.encoding} to ${y.encoding}]`;
+    notes.push({ type: "text", text: note });
+    budget -= encoder.encode(note).length;
+  }
+  // The notes count towards what a call returns, so room is kept for the
+  // one about hunks left out, unless every hunk fits.
+  let text = header;
+  let bytes = encoder.encode(header).length;
+  let shown = 0;
+  for (const hunk of all) {
+    const length = encoder.encode(hunk).length;
+    const room = shown === all.length - 1 ? budget : budget - OMITTED_NOTE_BYTES;
+    if (bytes + length > room) {
+      break;
+    }
+    text += hunk;
+    bytes += length;
+    shown++;
+  }
+  if (shown < all.length) {
+    notes.push({
+      type: "text",
+      text: `[FlareFS: ${String(all.length - shown)} of ${String(all.length)} hunks left out, past the ${formatSize(MAX_TEXT_BYTES)} a call returns; read both sides with read_generation or read_file for the rest]`,
+    });
+  }
+  return [{ type: "text", text }, ...notes];
+}
+
+/** Room kept in a diff for the note counting the hunks left out, which is well under this. */
+const OMITTED_NOTE_BYTES = 256;
+
+const ENCODING_NAMES: Readonly<Record<TextEncoding, string>> = { "utf-8": "UTF-8", "utf-16le": "UTF-16LE", "utf-16be": "UTF-16BE" };
+
+/** Which line endings `text` uses. */
+function lineEndings(text: string): string {
+  const crlf = text.includes("\r\n");
+  const lf = /(^|[^\r])\n/.test(text);
+  return crlf && lf ? "mixed CRLF and LF" : crlf ? "CRLF" : lf ? "LF" : "none";
+}
+
+function capitalise(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 /**
