@@ -1445,7 +1445,7 @@ func TestLostChunksFetchedOnce(t *testing.T) {
 	clear(s.chunks)
 	s.fetches = 0
 	s.mu.Unlock()
-	src := fsys.source(pieces, size, true)
+	src := fsys.source(pieces, size, work.ForCopy)
 	for off := int64(0); off < size; off += 4096 {
 		if _, err := src.ReadAt(t.Context(), make([]byte, 4096), off); !errors.Is(err, work.ErrLostChunk) {
 			t.Fatalf("reading at %d = %v, want ErrLostChunk", off, err)
@@ -1468,6 +1468,41 @@ func TestLostChunksFetchedOnce(t *testing.T) {
 	src.(*chunkSource).ttl = 0
 	if _, err := src.ReadAt(t.Context(), make([]byte, 4096), 0); err != nil {
 		t.Errorf("reading a restored chunk = %v", err)
+	}
+}
+
+// TestRecoveryLostChunksStayLost checks a recovery's source, unlike a
+// Working copy's, goes on reading a chunk it found lost as lost after it's
+// restored: a recovery cuts the leftover and then uploads its chunks, and
+// the two reads must agree, or the upload fails its hash check.
+func TestRecoveryLostChunksStayLost(t *testing.T) {
+	const size = 1 << 20
+	s := newServer()
+	id := saveNew(t, newWriteFS(t, s, t.TempDir()), "large.pst", randomBytes(1, size))
+	fsys := newWriteFS(t, s, t.TempDir())
+	c, err := fsys.extents.Get(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pieces := make([]work.Piece, len(c.Extents))
+	for i, e := range c.Extents {
+		pieces[i] = work.Piece{Hash: e.Hash, Offset: e.Offset, Length: e.Length}
+	}
+	s.mu.Lock()
+	saved := maps.Clone(s.chunks)
+	clear(s.chunks)
+	s.mu.Unlock()
+	src := fsys.source(pieces, size, work.ForRecovery)
+	if _, err := src.ReadAt(t.Context(), make([]byte, 4096), 0); !errors.Is(err, work.ErrLostChunk) {
+		t.Fatalf("reading a lost chunk = %v, want ErrLostChunk", err)
+	}
+	s.mu.Lock()
+	maps.Copy(s.chunks, saved)
+	s.mu.Unlock()
+	// However long the recovery takes.
+	src.(*chunkSource).lost[pieces[0].Hash] = time.Now().Add(-time.Hour)
+	if _, err := src.ReadAt(t.Context(), make([]byte, 4096), 0); !errors.Is(err, work.ErrLostChunk) {
+		t.Errorf("reading a restored chunk during a recovery = %v, want ErrLostChunk", err)
 	}
 }
 

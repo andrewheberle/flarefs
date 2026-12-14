@@ -401,7 +401,7 @@ func (d *Dir) OpenLeftover(ctx context.Context, id uint64) (*Leftover, error) {
 		return nil, fmt.Errorf("opening Working copy %d: %w", id, err)
 	}
 	if b != nil {
-		s.src, s.horizon = sources(b.pieces, b.size, true), min(b.horizon, s.size)
+		s.src, s.horizon = sources(b.pieces, b.size, ForRecovery), min(b.horizon, s.size)
 	}
 	return &Leftover{ctx: ctx, s: s, lost: map[int64]bool{}, torn: torn}, nil
 }
@@ -652,7 +652,7 @@ func (c *Copy) FillSparse(ctx context.Context, st State, pieces []Piece, size in
 		c.dir.remove(c.id)
 		return fmt.Errorf("filling Working copy %d: %w", c.id, err)
 	}
-	s.size, s.src, s.horizon = size, sources(pieces, size, true), size
+	s.size, s.src, s.horizon = size, sources(pieces, size, ForCopy), size
 	st.ID = c.id
 	st.Dirty = false
 	c.content, c.based = s, b
@@ -991,7 +991,7 @@ func (c *Copy) rebaseLocked(ctx context.Context, gen uint64, size int64, pieces 
 		return
 	}
 	c.based, c.unsaved = b, false
-	c.content.src, c.content.horizon = sources(pieces, size, true), b.horizon
+	c.content.src, c.content.horizon = sources(pieces, size, ForCopy), b.horizon
 }
 
 // saveBaseLocked saves c.based, a sparse Copy's base, and notes whether
@@ -1198,7 +1198,7 @@ func (c *Copy) copySparse(ctx context.Context, f *os.File, s *snapshot, regions 
 		// fetches at once, and nothing more: the Copy's source would fetch
 		// ahead of the reads, by as much as their order, with the uploads',
 		// happened to suggest.
-		snap.src = sources(c.based.pieces, c.based.size, false)
+		snap.src = sources(c.based.pieces, c.based.size, ForCommit)
 		for _, r := range regions {
 			first, end := r.start/blockSize, (r.end+blockSize-1)/blockSize
 			for _, h := range (spans{{first, end}}).without(written) {

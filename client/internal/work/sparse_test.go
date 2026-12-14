@@ -22,6 +22,8 @@ type chunkStore struct {
 	mu     sync.Mutex
 	chunks map[[32]byte][]byte
 	read   atomic.Int64
+	// uses lists what each Source made was for.
+	uses []SourceUse
 }
 
 func newChunkStore() *chunkStore { return &chunkStore{chunks: map[[32]byte][]byte{}} }
@@ -46,7 +48,10 @@ func (s *chunkStore) lose(hash [32]byte) {
 	delete(s.chunks, hash)
 }
 
-func (s *chunkStore) sources(pieces []Piece, size int64, _ bool) Source {
+func (s *chunkStore) sources(pieces []Piece, size int64, use SourceUse) Source {
+	s.mu.Lock()
+	s.uses = append(s.uses, use)
+	s.mu.Unlock()
 	return &storeSource{s: s, pieces: pieces, size: size}
 }
 
@@ -243,6 +248,11 @@ func checkLeftover(t *testing.T, root string, store *chunkStore, want []byte, lo
 		t.Fatal(err)
 	}
 	defer func() { _ = l.Close() }()
+	store.mu.Lock()
+	if use := store.uses[len(store.uses)-1]; use != ForRecovery {
+		t.Errorf("the leftover's Source is for %d, want ForRecovery", use)
+	}
+	store.mu.Unlock()
 	got := make([]byte, len(want))
 	if n, err := l.ReadAt(got, 0); n != len(want) || (err != nil && !errors.Is(err, io.EOF)) {
 		t.Fatalf("reading the leftover: %d bytes, %v", n, err)
@@ -512,8 +522,8 @@ func TestSparseSlowReadStallsOnlyItsFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(d.Close)
-	d.SetSources(func(pieces []Piece, size int64, readahead bool) Source {
-		return heldSource{store.sources(pieces, size, readahead), started, release}
+	d.SetSources(func(pieces []Piece, size int64, use SourceUse) Source {
+		return heldSource{store.sources(pieces, size, use), started, release}
 	}, nil)
 	slow, other := d.Acquire(1), d.Acquire(2)
 	for _, c := range []*Copy{slow, other} {

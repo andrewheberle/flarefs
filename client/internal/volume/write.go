@@ -810,16 +810,19 @@ func code(err error) flarefsv1.Code {
 
 // source is what a sparse Working copy reads its blocks never written from:
 // content of size bytes in pieces, through the chunk cache (#371).
-func (f *FS) source(pieces []work.Piece, size int64, readahead bool) work.Source {
+func (f *FS) source(pieces []work.Piece, size int64, use work.SourceUse) work.Source {
 	c := data.Content{Size: size, Extents: make([]data.Extent, len(pieces))}
 	for i, p := range pieces {
 		c.Extents[i] = data.Extent{Hash: p.Hash, Offset: p.Offset, Length: p.Length}
 	}
 	s := &chunkSource{content: c, lost: map[[32]byte]time.Time{}, ttl: lostFor}
-	if readahead {
-		s.f = data.NewFile(f.chunks, c)
-	} else {
+	switch use {
+	case work.ForCommit:
 		s.f = data.NewExactFile(f.chunks, c)
+	case work.ForRecovery:
+		s.f, s.ttl = data.NewFile(f.chunks, c), -1
+	default:
+		s.f = data.NewFile(f.chunks, c)
 	}
 	return s
 }
@@ -835,7 +838,8 @@ type chunkSource struct {
 
 	mu   sync.Mutex
 	lost map[[32]byte]time.Time // when each was found lost
-	// ttl is how long a lost chunk stays so: lostFor, but for tests.
+	// ttl is how long a lost chunk stays so: lostFor, or for good if
+	// negative, for a recovery.
 	ttl time.Duration
 }
 
@@ -846,7 +850,7 @@ func (s *chunkSource) ReadAt(ctx context.Context, p []byte, off int64) (int, err
 	extents := s.covering(off, int64(len(p)))
 	s.mu.Lock()
 	for _, e := range extents {
-		if at, ok := s.lost[e.Hash]; ok && time.Since(at) < s.ttl {
+		if at, ok := s.lost[e.Hash]; ok && (s.ttl < 0 || time.Since(at) < s.ttl) {
 			s.mu.Unlock()
 			return 0, fmt.Errorf("the chunk at %d: %w", e.Offset, work.ErrLostChunk)
 		}

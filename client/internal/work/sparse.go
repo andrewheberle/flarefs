@@ -20,11 +20,26 @@ type Source interface {
 	Prefetch(ctx context.Context, off, n int64)
 }
 
-// Sources makes the Source of content of size bytes held in pieces. With
-// readahead, a run of reads fetches ahead of them, for readers of the
-// Working copy; without, it fetches only what's read or prefetched, for a
-// Commit, which knows what it reads.
-type Sources func(pieces []Piece, size int64, readahead bool) Source
+// Sources makes the Source of content of size bytes held in pieces, for
+// use.
+type Sources func(pieces []Piece, size int64, use SourceUse) Source
+
+// SourceUse is what a Source is for, which decides how it fetches.
+type SourceUse int
+
+const (
+	// ForCopy is a Working copy's: a run of reads fetches ahead of them,
+	// and a chunk found lost is asked for again a while later, as it may
+	// be restored while the copy stays open.
+	ForCopy SourceUse = iota
+	// ForCommit is a Commit snapshot's: it fetches only what's read or
+	// prefetched, as a Commit knows what it reads.
+	ForCommit
+	// ForRecovery is a leftover's: it fetches ahead, as ForCopy does, but a
+	// chunk found lost stays lost, so that every read of the leftover, as
+	// it's cut and then uploaded, gives the same bytes.
+	ForRecovery
+)
 
 // ErrLostChunk, wrapped in a Source's error, says a chunk the content needs
 // is gone from the Volume. A Recovered copy reads such a block as zeros, as
