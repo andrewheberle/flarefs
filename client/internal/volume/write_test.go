@@ -1471,6 +1471,44 @@ func TestLostChunksFetchedOnce(t *testing.T) {
 	}
 }
 
+// TestChunkRestoredBeforeProbe checks a chunk restored between a read that
+// found it lost and the probe for which chunk it was reads as its bytes,
+// then and later, not as lost once and as its bytes after.
+func TestChunkRestoredBeforeProbe(t *testing.T) {
+	const size = 1 << 20
+	content := randomBytes(1, size)
+	s := newServer()
+	id := saveNew(t, newWriteFS(t, s, t.TempDir()), "large.pst", content)
+	fsys := newWriteFS(t, s, t.TempDir())
+	c, err := fsys.extents.Get(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pieces := make([]work.Piece, len(c.Extents))
+	for i, e := range c.Extents {
+		pieces[i] = work.Piece{Hash: e.Hash, Offset: e.Offset, Length: e.Length}
+	}
+	s.mu.Lock()
+	saved := maps.Clone(s.chunks)
+	clear(s.chunks)
+	s.mu.Unlock()
+	src := fsys.source(pieces, size, work.ForRecovery)
+	src.(*chunkSource).beforeProbe = func() {
+		s.mu.Lock()
+		maps.Copy(s.chunks, saved)
+		s.mu.Unlock()
+	}
+	for range 2 {
+		got := make([]byte, 4096)
+		if _, err := src.ReadAt(t.Context(), got, 0); err != nil {
+			t.Fatalf("reading a chunk restored before the probe = %v", err)
+		}
+		if !bytes.Equal(got, content[:4096]) {
+			t.Fatal("reading a chunk restored before the probe gave other bytes")
+		}
+	}
+}
+
 // TestRecoveryLostChunksStayLost checks a recovery's source, unlike a
 // Working copy's, goes on reading a chunk it found lost as lost after it's
 // restored: a recovery cuts the leftover and then uploads its chunks, and

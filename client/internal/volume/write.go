@@ -841,6 +841,9 @@ type chunkSource struct {
 	// ttl is how long a lost chunk stays so: lostFor, or for good if
 	// negative, for a recovery.
 	ttl time.Duration
+	// beforeProbe, if not nil, is called after a read finds a chunk lost
+	// and before the chunks are probed: a test's way to restore them.
+	beforeProbe func()
 }
 
 // lostFor is how long a chunkSource takes a chunk it found lost to stay so.
@@ -860,13 +863,24 @@ func (s *chunkSource) ReadAt(ctx context.Context, p []byte, off int64) (int, err
 	if !lostChunk(err) {
 		return n, err
 	}
+	if s.beforeProbe != nil {
+		s.beforeProbe()
+	}
 	// Which of the chunks is lost: each is read once, at most.
+	found := false
 	for _, e := range extents {
 		if _, err := s.f.ReadAt(ctx, make([]byte, 1), e.Offset); lostChunk(err) {
 			s.mu.Lock()
 			s.lost[e.Hash] = time.Now()
 			s.mu.Unlock()
+			found = true
 		}
+	}
+	if !found {
+		// Each is there again, restored since the read: read them, rather
+		// than say they're lost while recording none of them, which would
+		// let a recovery read zeros now and the chunks' bytes later.
+		return s.f.ReadAt(ctx, p, off)
 	}
 	return n, fmt.Errorf("%w: %w", work.ErrLostChunk, err)
 }
