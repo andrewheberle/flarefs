@@ -475,10 +475,10 @@ interface Side {
   readonly name: string;
 }
 
-/** A side's text, and the encoding it was read in. */
+/** A side's text, without a byte order mark, and the encoding it was read in, by name. */
 interface SideText {
   readonly text: string;
-  readonly encoding: TextEncoding;
+  readonly encoding: string;
 }
 
 /**
@@ -498,9 +498,21 @@ async function diffGenerations(
   const toRef = sideArgument(a, "to", id);
   const lines = optionalInteger(a, "context", 0, MAX_DIFF_CONTEXT) ?? 3;
   return aboutFile(id, async () => {
-    const { generations: history } = await ask(session, { case: "listGenerations", value: { id } });
-    const to = toRef === null ? await currentSide(session, id, file.entry, history) : await keptSide(session, id, toRef, history);
-    const before = fromRef ?? generationBefore(to.kept, history);
+    let listed: readonly HistoricGeneration[] | null = null;
+    const listHistory = async (): Promise<readonly HistoricGeneration[]> =>
+      (listed ??= (await ask(session, { case: "listGenerations", value: { id } })).generations);
+    // The later side is read before the history, so a Commit between the
+    // two adds a Generation to the history, which generationBefore skips,
+    // rather than leaving out the one the current content replaced.
+    let to: Side;
+    if (toRef === null) {
+      to = await currentSide(session, id, file.entry, listHistory);
+    } else {
+      const content = await readKept(session, id, toRef);
+      to = keptSide(toRef, content, await listHistory());
+    }
+    const history = await listHistory();
+    const before = fromRef ?? generationBefore(to, id, history);
     if (before === null) {
       throw new ToolError(
         to.kept === null
@@ -509,7 +521,7 @@ async function diffGenerations(
         "no-earlier-generation",
       );
     }
-    const from = await keptSide(session, id, before, history);
+    const from = keptSide(before, await readKept(session, id, before), history);
     const fromSize = Number(from.content.size);
     const toSize = Number(to.content.size);
     if (fromSize > MAX_DIFF_BYTES || toSize > MAX_DIFF_BYTES) {
@@ -559,18 +571,29 @@ function sideArgument(a: Readonly<Record<string, unknown>>, prefix: "from" | "to
  * The file's current content, as a side. A deleted file has none, so its
  * newest kept Generation stands in for it.
  */
-async function currentSide(session: WorkerSession, id: bigint, entry: Entry | null, history: readonly HistoricGeneration[]): Promise<Side> {
+async function currentSide(
+  session: WorkerSession,
+  id: bigint,
+  entry: Entry | null,
+  listHistory: () => Promise<readonly HistoricGeneration[]>,
+): Promise<Side> {
   let content: ResultOf<"getExtents">;
   try {
     content = await ask(session, { case: "getExtents", value: { id } });
   } catch (err) {
-    const newest = history[0];
-    if (err instanceof Refusal && err.code === Code.NOT_FOUND && newest !== undefined) {
-      return keptSide(session, id, newest, history);
+    if (err instanceof Refusal && err.code === Code.NOT_FOUND) {
+      const history = await listHistory();
+      const newest = history[0];
+      if (newest !== undefined) {
+        const ref = { id: newest.id, generation: newest.generation };
+        return keptSide(ref, await readKept(session, id, ref), history);
+      }
     }
     throw err;
   }
-  const time = entry === null ? "" : `, modified ${isoTime(entry.writtenNs)}`;
+  // The entry the path's lookup gave is the current Generation's only if
+  // no Commit came between the two.
+  const time = entry?.generation === content.generation ? `, modified ${isoTime(entry.writtenNs)}` : "";
   return {
     kept: null,
     content,
@@ -579,9 +602,13 @@ async function currentSide(session: WorkerSession, id: bigint, entry: Entry | nu
   };
 }
 
-/** A Generation file `id`'s history keeps, as a side. */
-async function keptSide(session: WorkerSession, id: bigint, ref: KeptRef, history: readonly HistoricGeneration[]): Promise<Side> {
-  const content = await ask(session, { case: "getExtents", value: { id, fromId: ref.id, fromGeneration: ref.generation } });
+/** Reads the extents of a Generation file `id`'s history keeps. */
+function readKept(session: WorkerSession, id: bigint, ref: KeptRef): Promise<ResultOf<"getExtents">> {
+  return ask(session, { case: "getExtents", value: { id, fromId: ref.id, fromGeneration: ref.generation } });
+}
+
+/** A Generation file `id`'s history keeps, as a side, labelled from `history`. */
+function keptSide(ref: KeptRef, content: ResultOf<"getExtents">, history: readonly HistoricGeneration[]): Side {
   const kept = history.find((g) => g.id === ref.id && g.generation === ref.generation);
   const name = `generation ${ref.generation.toString()} of file ${ref.id.toString()}`;
   const time = kept === undefined ? "" : `, modified ${isoTime(kept.writtenNs)}`;
@@ -590,15 +617,19 @@ async function keptSide(session: WorkerSession, id: bigint, ref: KeptRef, histor
 }
 
 /**
- * The Generation before `kept` in the file's history, which lists them
- * newest first, or before the current content if `kept` is `null`.
+ * The Generation before side `to` in file `id`'s history, which lists
+ * them newest first. For the current content, that's the newest, unless a
+ * Commit after it was read put the Generation it read in the history, when
+ * it's the one after that.
  */
-function generationBefore(kept: KeptRef | null, history: readonly HistoricGeneration[]): KeptRef | null {
-  const at = kept === null ? -1 : history.findIndex((g) => g.id === kept.id && g.generation === kept.generation);
-  if (kept !== null && at < 0) {
+function generationBefore(to: Side, id: bigint, history: readonly HistoricGeneration[]): KeptRef | null {
+  const target = to.kept ?? { id, generation: to.content.generation };
+  const at = history.findIndex((g) => g.id === target.id && g.generation === target.generation);
+  if (to.kept !== null && at < 0) {
     return null;
   }
-  return history[at + 1] ?? null;
+  const before = history[at + 1];
+  return before === undefined ? null : { id: before.id, generation: before.generation };
 }
 
 /** Reports whether two contents are made of the same chunks, so hold the same bytes. */
@@ -616,7 +647,7 @@ function sameExtents(a: readonly Extent[], b: readonly Extent[]): boolean {
 async function sideText(readChunk: (hash: string) => Promise<Uint8Array | null>, side: Side): Promise<SideText> {
   const size = Number(side.content.size);
   if (size === 0) {
-    return { text: "", encoding: "utf-8" };
+    return { text: "", encoding: ENCODING_NAMES["utf-8"] };
   }
   const bytes = await readRange(readChunk, side.content.extents, 0, size);
   const sniffed = sniff(bytes.subarray(0, 16));
@@ -634,7 +665,12 @@ async function sideText(readChunk: (hash: string) => Promise<Uint8Array | null>,
       if (decoded === null) {
         throw refused("application/octet-stream");
       }
-      return { text: decoded.text, encoding: sniffed.encoding };
+      // UTF-16's byte order mark is left out as it's decoded; UTF-8's is
+      // kept, so it's taken off here and named with the encoding instead.
+      if (sniffed.encoding === "utf-8" && decoded.text.charCodeAt(0) === 0xfeff) {
+        return { text: decoded.text.slice(1), encoding: "UTF-8 with a byte order mark" };
+      }
+      return { text: decoded.text, encoding: ENCODING_NAMES[sniffed.encoding] };
     }
     default: {
       const unhandled: never = sniffed;
@@ -649,7 +685,7 @@ async function sideText(readChunk: (hash: string) => Promise<Uint8Array | null>,
  * boundary to the most a call returns.
  */
 function compareText(x: SideText, y: SideText, header: string, context: number): ToolContent[] {
-  const encodings = x.encoding === y.encoding ? "" : `, in ${ENCODING_NAMES[x.encoding]} and ${ENCODING_NAMES[y.encoding]}`;
+  const encodings = x.encoding === y.encoding ? "" : `, in ${x.encoding} and ${y.encoding}`;
   if (x.text === y.text) {
     return [{ type: "text", text: `The two sides hold the same text${encodings}.\n${header}` }];
   }
@@ -672,21 +708,27 @@ function compareText(x: SideText, y: SideText, header: string, context: number):
   }
   const all = hunks(a, b, changes, context);
   const encoder = new TextEncoder();
+  const notes: ToolContent[] = [];
+  let budget = MAX_TEXT_BYTES;
+  if (encodings !== "") {
+    const note = `[FlareFS: the encoding changed too, from ${x.encoding} to ${y.encoding}]`;
+    notes.push({ type: "text", text: note });
+    budget -= encoder.encode(note).length;
+  }
+  // The notes count towards what a call returns, so room is kept for the
+  // one about hunks left out, unless every hunk fits.
   let text = header;
   let bytes = encoder.encode(header).length;
   let shown = 0;
   for (const hunk of all) {
     const length = encoder.encode(hunk).length;
-    if (bytes + length > MAX_TEXT_BYTES) {
+    const room = shown === all.length - 1 ? budget : budget - OMITTED_NOTE_BYTES;
+    if (bytes + length > room) {
       break;
     }
     text += hunk;
     bytes += length;
     shown++;
-  }
-  const notes: ToolContent[] = [];
-  if (encodings !== "") {
-    notes.push({ type: "text", text: `[FlareFS: the encoding changed too, from ${ENCODING_NAMES[x.encoding]} to ${ENCODING_NAMES[y.encoding]}]` });
   }
   if (shown < all.length) {
     notes.push({
@@ -696,6 +738,9 @@ function compareText(x: SideText, y: SideText, header: string, context: number):
   }
   return [{ type: "text", text }, ...notes];
 }
+
+/** Room kept in a diff for the note counting the hunks left out, which is well under this. */
+const OMITTED_NOTE_BYTES = 256;
 
 const ENCODING_NAMES: Readonly<Record<TextEncoding, string>> = { "utf-8": "UTF-8", "utf-16le": "UTF-16LE", "utf-16be": "UTF-16BE" };
 

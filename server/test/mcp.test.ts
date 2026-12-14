@@ -561,6 +561,12 @@ describe("comparing Generations", () => {
     expect(textOf(await diff("diff-utf16.txt"))).toMatch(/^The two sides hold the same text, in UTF-16LE and UTF-8\./);
   });
 
+  it("reports UTF-8 with a byte order mark against UTF-16 of the same text as a change of encoding alone", async () => {
+    await writeFile("diff-bom.txt", new Uint8Array([0xef, 0xbb, 0xbf, ...utf8("one\ntwo\n")]));
+    await writeFile("diff-bom.txt", utf16le("one\ntwo\n"));
+    expect(textOf(await diff("diff-bom.txt"))).toMatch(/^The two sides hold the same text, in UTF-8 with a byte order mark and UTF-16LE\./);
+  });
+
   it("refuses a side that isn't text, with its type and size", async () => {
     await writeFile("diff-image.txt", png(2048));
     await writeFile("diff-image.txt", utf8("now text\n"));
@@ -596,12 +602,44 @@ describe("comparing Generations", () => {
     const result = await diff("diff-long.txt", { context: 0 });
     expect(result.isError).not.toBe(true);
     const text = textOf(result);
-    expect(new TextEncoder().encode(text).length).toBeLessThanOrEqual(256 * 1024);
+    expect(returnedBytes(result)).toBeLessThanOrEqual(256 * 1024);
     expect(text.endsWith("\n")).toBe(true);
     const shown = text.split("\n@@ ").length - 1;
     expect(textOf(result, 1)).toBe(
       `[FlareFS: ${String(1000 - shown)} of 1000 hunks left out, past the 256.0 KiB a call returns; read both sides with read_generation or read_file for the rest]`,
     );
+  });
+
+  it("keeps the notes within 256 KiB, with the encoding's too", async () => {
+    // Two replaced lines far apart, without context: the first hunk alone
+    // nearly fills a call, leaving too little room for the notes.
+    const long = (c: string): string => `${c.repeat(130_900)}\n`;
+    const before = [long("a"), ..."x\n".repeat(100).split(/(?<=\n)/), "end\n"];
+    const after = [long("b"), ...before.slice(1, -1), "END\n"];
+    await writeFile("diff-notes.txt", utf8(before.join("")));
+    await writeFile("diff-notes.txt", utf16le(after.join("")));
+    const result = await diff("diff-notes.txt", { context: 0 });
+    expect(result.isError).not.toBe(true);
+    expect(result.content).toHaveLength(3);
+    expect(textOf(result, 1)).toMatch(/^\[FlareFS: the encoding changed too/);
+    expect(textOf(result, 2)).toMatch(/^\[FlareFS: \d of 2 hunks left out/);
+    expect(returnedBytes(result)).toBeLessThanOrEqual(256 * 1024);
+  });
+
+  it("compares Generations of an earlier file that held the name", async () => {
+    const oldId = await writeFile("diff-swap.txt", utf8("old one\n"));
+    await writeFile("diff-swap.txt", utf8("old two\n"));
+    await writer.call({ case: "unlink", value: { folder: await folderId(), name: "diff-swap.txt", isFolder: false } });
+    const newId = await writeFile("diff-swap.txt", utf8("new one\n"));
+    await writeFile("diff-swap.txt", utf8("new two\n"));
+    expect(newId).not.toBe(oldId);
+    const old = oldId.toString();
+    // Generation 2 of the earlier file against the current content.
+    expect(textOf(await diff("diff-swap.txt", { from_generation: 2, from_file_id: old }))).toContain("-old two\n+new two\n");
+    // Generation 1 of this file against Generation 1 of the earlier one, which share a number.
+    const swapped = textOf(await diff("diff-swap.txt", { from_generation: 1, to_generation: 1, to_file_id: old }));
+    expect(swapped).toContain(`+++ generation 1 of file ${old}`);
+    expect(swapped).toContain("-new one\n+old one\n");
   });
 
   it("compares a deleted file's newest Generations by its file ID", async () => {
@@ -620,6 +658,11 @@ describe("comparing Generations", () => {
     expect(textOf(result)).toBe("from_file_id needs from_generation.");
   });
 });
+
+/** How many bytes of text a result returns, over all its content. */
+function returnedBytes(result: CallToolResult): number {
+  return result.content.reduce((sum, c) => sum + (c.type === "text" ? new TextEncoder().encode(c.text).length : 0), 0);
+}
 
 /** The test folder's ID. */
 async function folderId(): Promise<bigint> {
