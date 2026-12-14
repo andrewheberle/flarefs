@@ -672,6 +672,51 @@ func TestSparseViewDoesntWaitForAFetch(t *testing.T) {
 	}
 }
 
+// TestFailedChangeKeepsWrittenTime checks a write or truncation that
+// fails keeps the written time View gives if it changed nothing, and
+// takes the content file's if it changed some of it.
+func TestFailedChangeKeepsWrittenTime(t *testing.T) {
+	const size = 1 << 20
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, op := range []struct {
+		name string
+		// fail fails before changing anything: a write of a whole block,
+		// or a cut into a block never written, whose read is canceled.
+		fail func(c *Copy) error
+	}{
+		{"write", func(c *Copy) error {
+			_, err := c.WriteAt(canceled, make([]byte, blockSize), 2*blockSize)
+			return err
+		}},
+		{"truncate", func(c *Copy) error { return c.Truncate(canceled, size/2+1) }},
+	} {
+		for _, changed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, changed %v", op.name, changed), func(t *testing.T) {
+				m := sparseModel(t, randomBytes(size, 1))
+				if _, err := m.c.WriteAt(t.Context(), []byte("x"), 0); err != nil {
+					t.Fatal(err)
+				}
+				v, _ := m.c.View()
+				want := v.Written
+				if changed {
+					// As a failure partway through would leave it.
+					want = time.Now().Add(time.Hour).Truncate(time.Second)
+					if err := os.Chtimes(m.c.dir.contentPath(1), want, want); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := op.fail(m.c); err == nil {
+					t.Fatal("it didn't fail")
+				}
+				if v, _ := m.c.View(); !v.Written.Equal(want) {
+					t.Errorf("View's written time is %v, want %v", v.Written, want)
+				}
+			})
+		}
+	}
+}
+
 // TestLastReleaseWaitsWithoutTheDir checks the last Release of a Copy whose
 // lock is held, as by a write waiting on the network, doesn't hold up
 // other files: Acquire of another goes on.

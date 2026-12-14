@@ -759,7 +759,7 @@ func (c *Copy) WriteAt(ctx context.Context, p []byte, off int64) (int, error) {
 		return 0, fmt.Errorf("writing Working copy %d: %w", c.id, err)
 	}
 	n, err := c.content.writeAt(ctx, p, off)
-	c.written = time.Now()
+	c.wroteLocked(err)
 	if err != nil {
 		c.forget()
 		return n, fmt.Errorf("writing Working copy %d: %w", c.id, err)
@@ -791,7 +791,7 @@ func (c *Copy) Truncate(ctx context.Context, size int64) error {
 		return fmt.Errorf("truncating Working copy %d: %w", c.id, err)
 	}
 	err := c.content.truncate(ctx, size)
-	c.written = time.Now()
+	c.wroteLocked(err)
 	if b := c.based; b != nil && c.content.horizon < b.horizon {
 		// The lower horizon is saved once the content is cut, as a
 		// leftover's horizon is at most its size: a crash between reads
@@ -867,6 +867,24 @@ func (c *Copy) View() (View, bool) {
 		return View{}, false
 	}
 	return *v, true
+}
+
+// wroteLocked notes when the content was last changed, after a write or
+// truncation that err says succeeded or failed. One that failed may have
+// changed some of the content or none of it, so it takes the content
+// file's time, if that's later than the last change's. c.mu is held, for
+// writing.
+func (c *Copy) wroteLocked(err error) {
+	if err == nil {
+		c.written = time.Now()
+		return
+	}
+	if c.content == nil {
+		return
+	}
+	if fi, serr := c.content.f.Stat(); serr == nil && fi.ModTime().After(c.written) {
+		c.written = fi.ModTime()
+	}
 }
 
 // publishLocked replaces what View returns. c.mu is held, for writing.
