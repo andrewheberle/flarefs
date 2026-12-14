@@ -121,6 +121,16 @@ export async function signInUrl(
 }
 
 /**
+ * Where {@link signInUrl} sends the browser: the origin of the provider's
+ * authorization endpoint.
+ *
+ * @throws {@link SignInError} if the provider's discovery document can't be had.
+ */
+export async function signInOrigin(provider: ProviderConfig): Promise<string> {
+  return new URL((await discover(provider)).authorization).origin;
+}
+
+/**
  * Finishes a sign-in at the provider: exchanges `code` for an ID token, and
  * checks its signature, issuer, audience, expiry and nonce. The email is the
  * Principal: it's refused if the token says it's unverified, and accepted if

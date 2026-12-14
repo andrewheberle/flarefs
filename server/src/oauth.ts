@@ -9,7 +9,7 @@ import {
 } from "@cloudflare/workers-oauth-provider";
 import type { Principal } from "./auth";
 import { parseVolumes, type OAuthConfig } from "./config";
-import { SignInError, finishSignIn, newSignIn, recheck, signInUrl, type SignInSecrets } from "./oidc";
+import { SignInError, finishSignIn, newSignIn, recheck, signInOrigin, signInUrl, type SignInSecrets } from "./oidc";
 import { consentPage, errorPage } from "./pages";
 import { isDeviceId } from "./volume/devices";
 import { volumeObject } from "./volumes";
@@ -404,6 +404,12 @@ async function authorize(request: Request, env: Env, oauth: OAuthHelpers, config
   if (await oauth.isConsentRemembered(request, authRequest, { secret: await consentSecret(config) })) {
     return startSignIn(oauth, config, authRequest, null, new Headers());
   }
+  let provider: string;
+  try {
+    provider = await signInOrigin(config.provider);
+  } catch (err) {
+    return refuseSignIn(err, authRequest);
+  }
   const description = await oauth.describeConsent(authRequest);
   const consent = await oauth.beginConsent(authRequest);
   return consentPage(
@@ -414,6 +420,7 @@ async function authorize(request: Request, env: Env, oauth: OAuthHelpers, config
       redirectIsLoopback: description.redirectIsLoopback,
       handle: consent.handle,
       action: AUTHORIZE_PATH,
+      onward: [provider, authRequest.redirectUri],
     },
     consent.headers,
   );
