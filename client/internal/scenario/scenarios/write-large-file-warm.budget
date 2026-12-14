@@ -5,7 +5,14 @@
 read linux a download 910
 read linux a get_extents 1
 read linux a read_dir 2
+read windows a download 910
+read windows a get_extents 1
+read windows a read_dir 2
 fill linux a open 1
+fill windows a open 1
 close linux a commit 1
 close linux a release 1
 close linux a upload 1
+close windows a commit 1
+close windows a release 1
+close windows a upload 1
