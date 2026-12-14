@@ -43,7 +43,8 @@ type Options struct {
 	Logger  *slog.Logger
 	// Now is the clock for Conflicted copies' names; nil means time.Now.
 	Now func() time.Time
-	// Observer, if set, is told how long each Commit took.
+	// Observer, if set, is told how long each Commit, and its chunking,
+	// took.
 	Observer Observer
 	// HoldsCommits, if set, reports whether the server holds a Commit
 	// until its chunks are recorded, so a Commit can go alongside its
@@ -53,9 +54,12 @@ type Options struct {
 }
 
 // Observer is told how long each Commit took, and its error: one wrapping
-// work.ErrSavedElsewhere if it went to a Conflicted copy.
+// work.ErrSavedElsewhere if it went to a Conflicted copy. It is also told
+// how long each cut of a file into chunks took, for a Commit or a
+// Recovered copy.
 type Observer interface {
 	ObserveCommit(ctx context.Context, d time.Duration, err error)
+	ObserveChunking(ctx context.Context, d time.Duration)
 }
 
 // CommitStats counts what Commits have done since the file system was

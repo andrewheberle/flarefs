@@ -72,6 +72,7 @@ type Metrics struct {
 	transferBytes   *prometheus.CounterVec
 	transferRetries *prometheus.CounterVec
 	commits         *prometheus.HistogramVec
+	chunking        prometheus.Histogram
 
 	// exemplarLabel is the label exemplars carry their trace ID in.
 	exemplarLabel string
@@ -131,6 +132,11 @@ func New(opts ...Option) *Metrics {
 			Help:    "How long Commits took, from chunking to the server's answer, by outcome.",
 			Buckets: Buckets,
 		}, []string{"outcome"}),
+		chunking: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Namespace: namespace, Name: "commit_chunking_duration_seconds",
+			Help:    "How long cutting a file into chunks took, for a Commit or a Recovered copy: a read, decrypt and hash of the whole file.",
+			Buckets: Buckets,
+		}),
 	}
 	for _, opt := range opts {
 		opt(m)
@@ -139,7 +145,7 @@ func New(opts ...Option) *Metrics {
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		version.NewCollector(namespace),
-		m.fsOps, m.calls, m.refusals, m.transfers, m.transferBytes, m.transferRetries, m.commits,
+		m.fsOps, m.calls, m.refusals, m.transfers, m.transferBytes, m.transferRetries, m.commits, m.chunking,
 	)
 	for _, d := range []string{download, upload} {
 		m.transfers.WithLabelValues(d)
@@ -262,6 +268,12 @@ func (m *Metrics) ObserveCommit(ctx context.Context, d time.Duration, err error)
 		outcome = outcomeError
 	}
 	m.observe(ctx, m.commits.WithLabelValues(outcome), d)
+}
+
+// ObserveChunking records how long a file took to cut into chunks. It
+// implements volume.Observer.
+func (m *Metrics) ObserveChunking(ctx context.Context, d time.Duration) {
+	m.observe(ctx, m.chunking, d)
 }
 
 // RetryHook returns a function that counts a chunk request tried again,

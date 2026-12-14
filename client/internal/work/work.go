@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 // State is what's known of a Working copy, kept beside its content so a
@@ -677,10 +678,10 @@ func (c *Copy) TakeTimes() (Times, bool) {
 // commit gets carries the times held, which are forgotten once committed or
 // saved elsewhere, unless more were held meanwhile. A clean Copy commits
 // nothing.
-func (c *Copy) Commit(commit func(content io.ReaderAt, size int64, st State) (uint64, error)) error {
+func (c *Copy) Commit(ctx context.Context, commit func(content io.ReaderAt, size int64, st State) (uint64, error)) error {
 	c.committing.Lock()
 	defer c.committing.Unlock()
-	snap, size, st, writes, replaced, holds, err := c.snapshot()
+	snap, size, st, writes, replaced, holds, err := c.snapshot(ctx)
 	if err != nil || snap == nil {
 		return err
 	}
@@ -718,12 +719,20 @@ func (c *Copy) Commit(commit func(content io.ReaderAt, size int64, st State) (ui
 // counts it was taken at. It returns no file if there's nothing to commit.
 // Writes wait for the copy, but reads go on. The snapshot is the sealed
 // file copied as it is, so it opens under the same key.
-func (c *Copy) snapshot() (snap *sealedFile, size int64, st State, writes, replaced, holds uint64, err error) {
+func (c *Copy) snapshot(ctx context.Context) (snap *sealedFile, size int64, st State, writes, replaced, holds uint64, err error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	if c.content == nil || !c.state.Dirty {
 		return nil, 0, State{}, 0, 0, 0, nil
 	}
+	_, span := tracing.Start(ctx, "snapshot")
+	defer func() {
+		if span.IsRecording() && snap != nil {
+			span.SetAttributes(attribute.Int64("flarefs.bytes", snap.Size()))
+		}
+		tracing.End(span, &err)
+	}()
+	tracing.SetID(span, c.id)
 	k, err := c.dir.key()
 	if err != nil {
 		return nil, 0, State{}, 0, 0, 0, err

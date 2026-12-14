@@ -1,0 +1,33 @@
+# Small writes to a 256 MiB file, as a PST or a database gets (#89). The
+# first write fills the Working copy with the whole file, downloaded, as
+# the cache is cold, and each flush then snapshots, reads and hashes all of
+# it again, whatever the size of the change. This is the baseline for
+# Commits that chunk only what changed (#370) and for a first write that
+# fetches less (#371).
+#
+# The content is fixed, so the chunks each write changes, and so its
+# downloads and uploads, are the same every run. The cold cache keeps the
+# counts the same on Windows too: the mount restarts after the setup, so
+# the setup's Handle can't be released during the fill, as the cache
+# manager can hold a file this large open after its last CloseHandle.
+cache cold
+content fixed
+repeat 3
+
+setup
+seed large.bin 268435456 ok
+
+action fill
+open h large.bin open rw rwd file ok
+write h 134217728 4096 ok
+
+action flush-middle
+write h 67108864 4096 ok
+flush h ok
+
+action flush-append
+write h 268435456 4096 ok
+flush h ok
+
+action close
+close h ok
