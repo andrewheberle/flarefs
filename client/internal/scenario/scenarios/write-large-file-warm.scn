@@ -4,22 +4,20 @@
 # downloads. This is the warm baseline for a first write that copies less;
 # write-large-file is the cold one.
 #
-# The cache starts cold, and the read action fills it, so that on Windows
-# no Working copy is left from the setup's seed when the fill starts: the
-# cache manager can hold a file this large open after its last CloseHandle.
-# A read-only open makes no Working copy, so the Handle it may leave open
-# doesn't matter. The content is fixed, so the counts are the same every run.
-cache cold
+# The mount restarts after the setup keeping its cache, so that on Windows
+# no Working copy is left from the seed when the fill starts: the cache
+# manager can hold a file this large open after its last CloseHandle. The
+# warmup run's fill downloads the chunks its seed didn't upload, as when
+# another scenario seeded the same content first, and its close uploads the
+# write's chunk, so every measured run finds both cached. The content is
+# fixed, so the counts are the same every run.
+cache kept
 content fixed
-repeat 3
+repeat 4
+warmup 1
 
 setup
 seed large.bin 268435456 ok
-
-action read
-open r large.bin open r rwd file ok
-read r 0 268435456 ok
-close r ok
 
 action fill
 open h large.bin open rw rwd file ok

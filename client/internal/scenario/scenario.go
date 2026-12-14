@@ -44,11 +44,18 @@ const (
 	// Cold starts each run's actions with every mount restarted with an
 	// empty cache.
 	Cold
+	// Kept starts each run's actions with every mount restarted with the
+	// cache the setup left, so no Handle or Working copy outlives the
+	// setup, but the chunks the setup uploaded are still cached.
+	Kept
 )
 
 func (c Cache) String() string {
-	if c == Cold {
+	switch c {
+	case Cold:
 		return "cold"
+	case Kept:
+		return "kept"
 	}
 	return "warm"
 }
@@ -232,11 +239,11 @@ func (p *parser) parseLine(f []string) error {
 				return fmt.Errorf("a second action named %s", f[1])
 			}
 		}
-		if p.section != "action" && p.sc.Cache == Cold {
+		if p.section != "action" && p.sc.Cache != Warm {
 			// The restart before the actions would close them.
 			for h, open := range p.open {
 				if open {
-					return fmt.Errorf("the Handle %s is still open after setup, which a cold scenario's restart would close", h)
+					return fmt.Errorf("the Handle %s is still open after setup, which a %s scenario's restart would close", h, p.sc.Cache)
 				}
 			}
 		}
@@ -302,8 +309,10 @@ func (p *parser) header(f []string) error {
 				p.sc.Cache = Warm
 			case "cold":
 				p.sc.Cache = Cold
+			case "kept":
+				p.sc.Cache = Kept
 			default:
-				err = fmt.Errorf("cache: %q isn't cold or warm", v)
+				err = fmt.Errorf("cache: %q isn't warm, cold or kept", v)
 			}
 		}
 	case "content":

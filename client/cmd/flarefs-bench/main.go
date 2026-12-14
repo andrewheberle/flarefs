@@ -146,6 +146,10 @@ func skipReason(sc *scenario.Scenario, cfg *config) string {
 	if sc.Cache == scenario.Cold && cfg.restart == "" {
 		return "needs a cold cache, which needs -restart"
 	}
+	if sc.Cache == scenario.Kept {
+		// -restart empties the cache, and this one must survive it.
+		return "needs a restart that keeps the cache, which flarefs-bench can't make"
+	}
 	return ""
 }
 

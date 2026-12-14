@@ -328,11 +328,16 @@ func startMountAt(t *testing.T, addr, cache string, flags ...string) *mount {
 }
 
 // remount unmounts m, and mounts the Volume again on the same mountpoint,
-// from the same server with the same flags, and a new, empty cache.
-func (m *mount) remount() *mount {
+// from the same server with the same flags, and a new, empty cache, or
+// the same cache if keep is set.
+func (m *mount) remount(keep bool) *mount {
 	m.t.Helper()
 	m.stop()
-	return mountOn(m.t, m.addr, "", m.dir, m.point, m.extra, m.environ, m.flags)
+	cache := ""
+	if keep {
+		cache = m.cache
+	}
+	return mountOn(m.t, m.addr, cache, m.dir, m.point, m.extra, m.environ, m.flags)
 }
 
 // mountOn mounts the Volume on dir, which flarefs mount is given as point

@@ -2,17 +2,13 @@
 # and Session, as the scenario suite counts them. Counters not listed are
 # zero. Update it with the suite, rather than by hand (scenarios/README.md).
 # action platform session counter count
-read linux a download 910
-read linux a get_extents 1
-read linux a read_dir 2
-read windows a download 910
-read windows a get_extents 1
-read windows a read_dir 2
+fill linux a get_extents 1
 fill linux a open 1
+fill linux a read_dir 2
+fill windows a get_extents 1
 fill windows a open 1
+fill windows a read_dir 2
 close linux a commit 1
 close linux a release 1
-close linux a upload 1
 close windows a commit 1
 close windows a release 1
-close windows a upload 1
