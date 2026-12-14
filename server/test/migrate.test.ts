@@ -13,7 +13,7 @@ import { GRACE_NS, MARGIN_NS, RUN_INTERVAL_NS } from "../src/volume/gc";
 import { MIGRATION_LIMITS, needsPass, passInProgress, startPass, type MigrationLimits } from "../src/volume/migrate";
 import type { VolumeObject } from "../src/volume/object";
 import worker from "../src/worker";
-import { TEST_TOKEN } from "./token";
+import { devAuth } from "./key";
 
 const NS_PER_MS = 1_000_000n;
 
@@ -122,7 +122,7 @@ function doneOf(stub: DurableObjectStub<VolumeObject>): Promise<number> {
 async function download(hash: string): Promise<Response> {
   const ctx = createExecutionContext();
   const request = new Request<unknown, IncomingRequestCfProperties>(`https://flarefs.test/v1/volumes/dev/chunks/${hash}`, {
-    headers: { Authorization: `Bearer ${TEST_TOKEN}` },
+    headers: await devAuth(),
   });
   const response = await worker.fetch(request, env, ctx);
   await waitOnExecutionContext(ctx);

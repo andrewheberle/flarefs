@@ -32,7 +32,7 @@ import { ALL, DELETE, READ, WRITE } from "../src/volume/share";
 import { open } from "../src/volume/volume";
 import worker from "../src/worker";
 import { connect, hello, type TestClient } from "./client";
-import { TEST_TOKEN } from "./token";
+import { devAuth } from "./key";
 
 const NS_PER_DAY = 24n * 60n * 60n * 1_000_000_000n;
 const NOW = 1_000n * NS_PER_DAY;
@@ -575,7 +575,7 @@ describe("Commits to a Volume's object during a run", () => {
       new Request<unknown, IncomingRequestCfProperties>(`https://flarefs.test/v1/volumes/dev/chunks/${chunk.hex}`, {
         method: "PUT",
         body: chunk.bytes,
-        headers: { Authorization: `Bearer ${TEST_TOKEN}`, "Content-Length": String(chunk.bytes.byteLength) },
+        headers: { ...(await devAuth()), "Content-Length": String(chunk.bytes.byteLength) },
       }),
       env,
       ctx,

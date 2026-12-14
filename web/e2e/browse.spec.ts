@@ -1,8 +1,7 @@
 import { expect, request, test, type Page } from "@playwright/test";
-import { E2E_TOKEN } from "../playwright.config";
-import { Writer } from "./writer";
+import { Writer, writerKey } from "./writer";
 
-/** The native hostname, where the writer uploads chunks with the bearer token. */
+/** The native hostname, where the writer uploads chunks with a service account's key. */
 const NATIVE = "http://127.0.0.1:8788";
 
 const HELLO = "Hello from FlareFS\n";
@@ -81,7 +80,7 @@ test("browses a Volume, follows another Session's changes, and downloads a file"
   await signIn(page);
   const writerPage = await context.newPage();
   await writerPage.goto("/");
-  const writer = await Writer.open(writerPage, "dev", NATIVE, E2E_TOKEN);
+  const writer = await Writer.open(writerPage, "dev", NATIVE, await writerKey(NATIVE));
   const docs = await writer.mkdir(["Docs"]);
   await writer.writeFile(["Docs", "hello.txt"], HELLO);
   await writer.writeFile(["Docs", "zebra.txt"], "z".repeat(2048));
@@ -148,7 +147,7 @@ test("a phone shows the date and size under the name", async ({ context, page })
   await signIn(page);
   const writerPage = await context.newPage();
   await writerPage.goto("/");
-  const writer = await Writer.open(writerPage, "dev", NATIVE, E2E_TOKEN);
+  const writer = await Writer.open(writerPage, "dev", NATIVE, await writerKey(NATIVE));
   await writer.mkdir(["Phone"]);
   await writer.writeFile(["Phone", "pocket.txt"], "x".repeat(2048));
   await page.setViewportSize({ width: 390, height: 844 });

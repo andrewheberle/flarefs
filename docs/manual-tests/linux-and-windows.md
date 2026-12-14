@@ -8,7 +8,7 @@ Work in a folder called `cross` on the Volume, and use throwaway content, becaus
 
 ## 1. Set up
 
-**Server.** Both machines need to reach the same Worker. With a deployed Worker, add a Volume ID such as `cross-test` to `FLAREFS_VOLUMES` in your deployment's Wrangler config, and deploy from `server/`. Afterwards, take it out again and redeploy.
+**Server.** Both machines need to reach the same Worker. With a deployed Worker, add a Volume such as `cross-test` to `FLAREFS_VOLUMES` in your deployment's Wrangler config, with a `users` list naming the email each tester signs in with, and deploy from `server/`. Afterwards, take it out again and redeploy.
 
 **Clients.** Build both clients from `client/`, on the branch under test:
 
@@ -23,7 +23,8 @@ Copy `flarefs.exe` to the Windows machine. It needs WinFsp: if it's missing, run
 
 ```sh
 mkdir -p ~/flarefs
-FLAREFS_TOKEN=<token> ./flarefs mount https://<worker> cross-test ~/flarefs --log-level debug 2> flarefs-linux.log
+./flarefs login https://<worker>
+./flarefs mount https://<worker> cross-test ~/flarefs --log-level debug 2> flarefs-linux.log
 ```
 
 In the second terminal, run `mkdir ~/flarefs/cross; cd ~/flarefs/cross`. The Linux commands below assume you're in that folder.
@@ -31,7 +32,7 @@ In the second terminal, run `mkdir ~/flarefs/cross; cd ~/flarefs/cross`. The Lin
 **Mount on Windows.** In PowerShell, leave this window running, and open a second one for the checks:
 
 ```powershell
-$env:FLAREFS_TOKEN = "<token>"
+.\flarefs.exe login https://<worker>
 .\flarefs.exe mount https://<worker> cross-test X: --log-level debug 2> flarefs-windows.log
 ```
 

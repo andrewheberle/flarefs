@@ -42,7 +42,7 @@ StateDirectory=flarefs
 # mountpoint exists. "-" ignores the error when nothing is mounted.
 ExecStartPre=-/usr/bin/fusermount3 -u -z ${FLAREFS_MOUNTPOINT}
 ExecStartPre=/usr/bin/mkdir -p ${FLAREFS_MOUNTPOINT}
-# With no token given, the client reads the sign-in "flarefs login" stored,
+# Without a service key, the client reads the sign-in "flarefs login" stored,
 # and fails at once if there's none. It renews the sign-in as it goes, and
 # exits with an error saying to run "flarefs login" again once the server
 # refuses to renew it, which Restart= then can't mend.

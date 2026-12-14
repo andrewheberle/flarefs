@@ -2,10 +2,11 @@ import { Client, StreamableHTTPClientTransport, type CallToolResult } from "@mod
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Disposition, Want, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
 import { env } from "cloudflare:workers";
-import { connect, hello, type TestClient } from "./client";
+import { connect, hello, toVolume, type TestClient } from "./client";
 import { sealedKeyOf } from "./sealed";
 import { DEVICE_A, ORIGIN, oauthEnv, signInCli, signInMcp, standInForProvider, type Tokens } from "./oidc";
-import { TEST_TOKEN } from "./token";
+import { devAuth } from "./key";
+import { RETIRED_TOKEN } from "./token";
 import { send } from "./web";
 
 /** What a Reply of `kind` carries. */
@@ -70,7 +71,7 @@ async function writeFile(name: string, content: Uint8Array<ArrayBuffer>, chunk =
       new Request(`${ORIGIN}/v1/volumes/dev/chunks/${toHex(hash)}`, {
         method: "PUT",
         body: piece,
-        headers: { Authorization: `Bearer ${TEST_TOKEN}`, "Content-Length": String(piece.byteLength) },
+        headers: { ...(await devAuth()), "Content-Length": String(piece.byteLength) },
       }),
     );
     expect(response.ok).toBe(true);
@@ -192,8 +193,8 @@ describe("the MCP server", () => {
     expect(textOf(result)).toContain("There's no Volume");
   });
 
-  it("refuses a token for /v1, and the clients' shared token, at /mcp", async () => {
-    for (const token of [cliTokens.access_token, TEST_TOKEN]) {
+  it("refuses a token for /v1, and the clients' retired shared token, at /mcp", async () => {
+    for (const token of [cliTokens.access_token, RETIRED_TOKEN]) {
       const response = await sendOAuth(
         new Request(`${ORIGIN}/mcp`, {
           method: "POST",
@@ -241,7 +242,7 @@ describe("the MCP server", () => {
     const wrong = await callTool("list_folder", { volume: "dev", path: `/${FOLDER}`, cursor: first.next_cursor });
     expect(wrong.isError).toBe(true);
     // Every Volume's root has ID 1, so only the Volume tells their cursors apart.
-    const open = await connect({}, (r) => sendOAuth(new Request(r.url.replace("/volumes/dev/", "/volumes/open/"), r)));
+    const open = await connect({}, toVolume("open", "Open"));
     await open.call(hello("writer"));
     for (let i = 0; i < 201; i++) {
       await open.call({ case: "open", value: { path: [`${FOLDER}-${String(i)}`], disposition: Disposition.CREATE } });

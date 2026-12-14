@@ -24,7 +24,7 @@ import {
   type Provider,
   type Tokens,
 } from "./oidc";
-import { TEST_ADMIN_TOKEN, TEST_TOKEN } from "./token";
+import { RETIRED_TOKEN, TEST_ADMIN_TOKEN } from "./token";
 import { send } from "./web";
 
 /** Devices only the revocation tests use. */
@@ -197,10 +197,63 @@ describe("signing in from the command line", () => {
     expect(chunk.status).toBe(404);
   });
 
-  it("still takes the shared token, on every Volume", async () => {
-    for (const volume of ["dev", "bobs"]) {
-      expect((await openSession(TEST_TOKEN, volume)).status).toBe(101);
+  it("refuses the clients' retired shared token, on every Volume (#338)", async () => {
+    // Configured, as a deployment that hasn't deleted the secret is.
+    const environment = oauthEnv({ FLAREFS_TOKEN: RETIRED_TOKEN });
+    for (const volume of ["dev", "open", "bobs"]) {
+      const response = await send(
+        new Request(`${ORIGIN}/v1/volumes/${volume}/session`, { headers: { Upgrade: "websocket", Authorization: `Bearer ${RETIRED_TOKEN}` } }),
+        environment,
+      );
+      expect(response.status).toBe(401);
     }
+  });
+
+  it("refuses the clients' retired shared token on a chunk route too (#338)", async () => {
+    const response = await send(
+      new Request(`${ORIGIN}/v1/volumes/dev/chunks/${"0".repeat(64)}`, { headers: { Authorization: `Bearer ${RETIRED_TOKEN}` } }),
+      oauthEnv({ FLAREFS_TOKEN: RETIRED_TOKEN }),
+    );
+    expect(response.status).toBe(401);
+  });
+
+  it("takes the admin token on the admin routes only", async () => {
+    const admin = { Authorization: `Bearer ${TEST_ADMIN_TOKEN}` };
+    const environment = oauthEnv();
+    for (const request of [
+      new Request(`${ORIGIN}/v1/volumes/dev/session`, { headers: { ...admin, Upgrade: "websocket" } }),
+      new Request(`${ORIGIN}/v1/volumes/dev/chunks/${"0".repeat(64)}`, { headers: admin }),
+    ]) {
+      expect((await send(request, environment)).status, request.url).toBe(401);
+    }
+    const mcp = await send(
+      new Request(`${ORIGIN}/mcp`, {
+        method: "POST",
+        headers: { ...admin, "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      }),
+      environment,
+    );
+    expect(mcp.status).toBe(401);
+    // A GET of the master key report is refused for its method, so the token was taken.
+    const report = await send(new Request(`${ORIGIN}/v1/admin/master-keys`, { headers: admin }), environment);
+    expect(report.status).toBe(405);
+  });
+
+  it("refuses every request while the admin token is the clients' retired shared token (#338)", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const environment = oauthEnv({ FLAREFS_TOKEN: TEST_ADMIN_TOKEN });
+    const response = await send(new Request(`${ORIGIN}/v1/admin/master-keys`, { method: "POST", headers: { Authorization: `Bearer ${TEST_ADMIN_TOKEN}` } }), environment);
+    expect(response.status).toBe(500);
+    expect(JSON.stringify(error.mock.calls)).toContain("FLAREFS_ADMIN_TOKEN must differ from FLAREFS_TOKEN");
+  });
+
+  it("warns, from a request's config, that the clients' shared token is still set (#338)", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    // A value this isolate hasn't warned of yet.
+    const token = crypto.randomUUID().repeat(2);
+    await send(new Request(`${ORIGIN}/v1/volumes/dev/session`), oauthEnv({ FLAREFS_TOKEN: token }));
+    expect(JSON.stringify(warn.mock.calls)).toContain("wrangler secret delete FLAREFS_TOKEN");
   });
 
   it("refreshes, and refuses the refresh token after a sign-in on the same Device replaces the Grant", async () => {
@@ -559,8 +612,9 @@ describe("revoking Grants", () => {
   });
 
   it("refuses clients' tokens", async () => {
+    const { access_token } = await signInCli(provider);
     const response = await send(
-      new Request(`${ORIGIN}/v1/admin/grants?principal=a@example.com`, { headers: { Authorization: `Bearer ${TEST_TOKEN}` } }),
+      new Request(`${ORIGIN}/v1/admin/grants?principal=a@example.com`, { headers: { Authorization: `Bearer ${access_token}` } }),
       oauthEnv(),
     );
     expect(response.status).toBe(401);

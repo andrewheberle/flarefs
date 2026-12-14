@@ -5,7 +5,7 @@ import { disposition, parseRange } from "../src/download";
 import { Disposition, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
 import { connect, hello, type TestClient } from "./client";
 import { sealedKeyOf } from "./sealed";
-import { TEST_TOKEN } from "./token";
+import { devAuth } from "./key";
 import { standInForProvider, type Browser } from "./oidc";
 import { WEB_ORIGIN, send, signInWeb } from "./web";
 
@@ -70,7 +70,7 @@ async function write(client: TestClient, name: string, lengths: readonly number[
       new Request(`https://flarefs.test/v1/volumes/dev/chunks/${toHex(hashes[i] ?? new Uint8Array())}`, {
         method: "PUT",
         body: chunk,
-        headers: { Authorization: `Bearer ${TEST_TOKEN}`, "Content-Length": String(chunk.byteLength) },
+        headers: { ...(await devAuth()), "Content-Length": String(chunk.byteLength) },
       }),
     );
     expect(response.ok).toBe(true);

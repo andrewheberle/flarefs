@@ -5,9 +5,7 @@ package integration
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"io"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,47 +18,30 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/oauth/oauthtest"
 )
 
-// TestLoginStoresTheTokenCommandsRead checks flarefs login against the
-// server, and that a command given no token then reads the one it stored.
-// It runs on Linux, where the store is a file under XDG_CONFIG_HOME, so it
-// leaves the user's own credentials alone.
-func TestLoginStoresTheTokenCommandsRead(t *testing.T) {
-	configHome := t.TempDir()
+// TestTheSharedTokenIsNoLongerRead checks that a command given only the
+// clients' retired shared token, in FLAREFS_TOKEN, says to sign in, and
+// that flarefs login no longer takes one (#338). It runs on Linux, where the
+// store is a file under XDG_CONFIG_HOME, so it leaves the user's own
+// credentials alone.
+func TestTheSharedTokenIsNoLongerRead(t *testing.T) {
 	server := "http://" + env.server
-	flarefs := func(stdin string, args ...string) (string, error) {
-		cmd := exec.Command(env.bin, args...)
-		for _, kv := range os.Environ() {
-			if !strings.HasPrefix(kv, "FLAREFS_TOKEN=") {
-				cmd.Env = append(cmd.Env, kv)
-			}
+	environ := []string{"XDG_CONFIG_HOME=" + t.TempDir(), "FLAREFS_TOKEN=" + strings.Repeat("x", 64)}
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "FLAREFS_") && !strings.HasPrefix(kv, "XDG_CONFIG_HOME=") {
+			environ = append(environ, kv)
 		}
-		cmd.Env = append(cmd.Env, "XDG_CONFIG_HOME="+configHome)
-		cmd.Stdin = strings.NewReader(stdin)
+	}
+	flarefs := func(args ...string) (string, error) {
+		cmd := exec.Command(env.bin, args...)
+		cmd.Env = environ
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}
-	credentials := filepath.Join(configHome, "flarefs", "credentials.json")
-
-	if out, err := flarefs(strings.Repeat("x", 64), "login", "--token", server); err == nil || !strings.Contains(out, "refused the token") {
-		t.Fatalf("login with the wrong token = %v, want it refused:\n%s", err, out)
+	if out, err := flarefs("history", server, volume, "--deleted", "/"); err == nil || !strings.Contains(out, "flarefs login") || !strings.Contains(out, "FLAREFS_TOKEN is set") {
+		t.Errorf("history with only FLAREFS_TOKEN = %v, want it to say to run flarefs login, and that FLAREFS_TOKEN isn't read:\n%s", err, out)
 	}
-	if _, err := os.Stat(credentials); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("a refused token was stored: %v", err)
-	}
-	if out, err := flarefs(env.token+"\n", "login", "--token", server); err != nil {
-		t.Fatalf("login: %v\n%s", err, out)
-	}
-	if info, err := os.Stat(credentials); err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("the credentials file: %v, %v, want mode 0600", info, err)
-	}
-	if out, err := flarefs("", "history", server, volume, "--deleted", "/"); err != nil {
-		t.Fatalf("history with the stored token: %v\n%s", err, out)
-	}
-	if out, err := flarefs("", "logout", server); err != nil {
-		t.Fatalf("logout: %v\n%s", err, out)
-	}
-	if out, err := flarefs("", "history", server, volume, "--deleted", "/"); err == nil || !strings.Contains(out, "flarefs login") {
-		t.Fatalf("history after logout = %v, want it to say to run flarefs login:\n%s", err, out)
+	if out, err := flarefs("login", "--token", server); err == nil || !strings.Contains(out, "unknown flag: --token") {
+		t.Errorf("login --token = %v, want an unknown flag:\n%s", err, out)
 	}
 }
 
@@ -80,7 +61,7 @@ func TestLoginSignsInThroughTheProvider(t *testing.T) {
 	server := "http://" + env.server
 	environ := []string{"XDG_CONFIG_HOME=" + configHome}
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "FLAREFS_TOKEN=") && !strings.HasPrefix(kv, "XDG_CONFIG_HOME=") {
+		if !strings.HasPrefix(kv, "XDG_CONFIG_HOME=") {
 			environ = append(environ, kv)
 		}
 	}
@@ -145,6 +126,9 @@ func TestLoginSignsInThroughTheProvider(t *testing.T) {
 		t.Fatalf("login: %v\n%s", err, prompts)
 	}
 	first := stored()
+	if info, err := os.Stat(credentials); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("the credentials file: %v, %v, want mode 0600", info, err)
+	}
 
 	// A command, and a mount, use the stored sign-in.
 	if out, err := flarefs("history", server, volume, "--deleted", "/", "--cache-dir", cache); err != nil {

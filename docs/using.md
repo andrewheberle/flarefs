@@ -53,7 +53,7 @@ Changes made on other machines show within about a second.
 A job with no person to sign in, such as a CI run or a script, mounts with a **Service account**'s key instead, which your operator issues ([operating.md](operating.md#service-accounts)). The key starts `flarefs_sa_` and names the account's **Device**, so every run, on any machine, is that **Device**, and a fresh CI runner doesn't make a new one each time.
 
 - Give the key in the `FLAREFS_SERVICE_KEY` environment variable, or in a file with `--service-key-file`. Never give it as an option's value on the command line, where other users can see it. `flarefs login` doesn't store keys.
-- `mount` and `history` both take it, before `FLAREFS_TOKEN` or a sign-in `flarefs login` stored. A key together with `--token-file` is refused, and so is a key given where a token goes.
+- `mount` and `history` both take it, before a sign-in `flarefs login` stored.
 - Its cache goes in `flarefs/service/<device ID>` under the user cache folder, apart from a person's, unless `--cache-dir` on the command line names another. A `cache-dir` in the config file, which is a person's, doesn't apply.
 - When the server refuses the key, because it was revoked or has expired, or the account lacks the `client` scope, the command exits with status 77 and says to ask for a new key. A running mount unmounts within seconds of its key being revoked, unless files on it are in use on Linux: then, as when a sign-in ends, it keeps running until they're closed and `fusermount3 -u` unmounts it, and only then exits.
 - A key just issued can be refused for a minute or so in other parts of Cloudflare's network, until they see it. A mount that starts in that time exits with status 77: start it again a minute later.
@@ -220,12 +220,3 @@ These menus move between releases of each app; any client that speaks MCP over S
 | `list_deleted` | Deleted files whose history is still kept. |
 
 Content comes back as text if it's UTF-8, up to 256 KiB a call, which the agent pages through, or as an image for PNG, JPEG, GIF and WebP up to 5 MiB. Anything else, such as Office documents, PDFs and archives, is refused with its type and size: mount the **Volume** to work with those.
-
-## Until #338: the shared token
-
-Some servers still accept a shared token instead of a sign-in. Prefer `flarefs login`. If your operator gives you the token:
-
-- `flarefs login --token <server-url>` stores it, reading it from standard input or prompting for it without echo. It checks the token with one request first.
-- Or give it in the `FLAREFS_TOKEN` environment variable, or in a file with `--token-file`. Never give it as an option's value on the command line.
-
-A mount takes a service key first, then `--token-file`, then `FLAREFS_TOKEN`, then what `login` stored. `logout` only removes a stored token, and mounts already running keep it.

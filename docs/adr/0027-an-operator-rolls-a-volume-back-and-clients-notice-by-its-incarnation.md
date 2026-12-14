@@ -3,7 +3,7 @@
 A **Rollback** returns a whole **Volume** to a moment in the last 30 days, using its Durable Object's point-in-time recovery. It's the answer to damage across many files at once: ransomware working through one machine's mount, or a FlareFS bug in the metadata. A person's mistake on one file is answered by **Generation history** (ADR 0022) instead. A **Rollback** undoes everyone's work since the chosen moment. The chunks a restored **Volume** names are still in R2, because ADR 0022 keeps every chunk 30 days after its last reference.
 
 - **Only the operator can roll a Volume back, until there's an admin role.**
-  - The Worker exposes a route guarded by an admin secret of its own, set with `wrangler secret put`, as `FLAREFS_TOKEN` is. Clients' bearer token can't reach it, and neither can the web app.
+  - The Worker exposes a route guarded by an admin secret of its own, set with `wrangler secret put`, as `FLAREFS_TOKEN` is. Clients' bearer token can't reach it, and neither can the web app. (Note: #338 has since retired `FLAREFS_TOKEN`; the admin token must still differ from it while a deployment has it.)
   - The operator gives a **Volume** and a time. Once identity exists (design review §3.2.5), the route moves behind an admin role.
 - **A Rollback takes two steps.**
   1. The route asks the **Volume**'s object to restore: the object finds the bookmark for the time, calls `onNextSessionRestoreBookmark`, and aborts, which closes every WebSocket.

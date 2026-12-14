@@ -4,7 +4,7 @@ import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ClientMessageSchema, ServerMessageSchema, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
 import { Browser, ORIGIN, location, signInCli, standInForProvider, type Provider } from "./oidc";
-import { TEST_TOKEN } from "./token";
+import { devAuth } from "./key";
 import { ACCESS_COOKIE, CLIENT_COOKIE, REFRESH_COOKIE, SIGN_IN_COOKIE, WEB_ORIGIN, send, setCookie, signInWeb, webEnv } from "./web";
 
 let provider: Provider;
@@ -423,13 +423,13 @@ describe("hostnames", () => {
   it("refuses the web hostname, and only it, with FLAREFS_WEB but not FLAREFS_OIDC", async () => {
     const environment = webEnv({ FLAREFS_OIDC: undefined });
     const browser = await send(new Request(`${WEB_ORIGIN}/`), environment);
-    const native = await send(new Request(`${ORIGIN}/v1/volumes/dev/chunks/${"0".repeat(64)}`, { headers: { Authorization: `Bearer ${TEST_TOKEN}` } }), environment);
+    const native = await send(new Request(`${ORIGIN}/v1/volumes/dev/chunks/${"0".repeat(64)}`, { headers: await devAuth() }), environment);
     expect(browser.status).toBe(500);
     expect(native.status).toBe(404);
   });
 
   it("serves neither the app nor downloads to native clients", async () => {
-    const auth = { Authorization: `Bearer ${TEST_TOKEN}` };
+    const auth = await devAuth();
     const assets = webEnv({ ASSETS: { fetch: () => new Response("the app") } });
     const app = await send(new Request(`${ORIGIN}/`, { headers: auth }), assets);
     const file = await send(new Request(`${ORIGIN}/v1/volumes/dev/files/1`, { headers: auth }), assets);
@@ -437,7 +437,7 @@ describe("hostnames", () => {
   });
 
   it("takes no bearer token on the web hostname", async () => {
-    const response = await send(new Request(`${WEB_ORIGIN}/api/volumes`, { headers: { Authorization: `Bearer ${TEST_TOKEN}` } }));
+    const response = await send(new Request(`${WEB_ORIGIN}/api/volumes`, { headers: await devAuth() }));
     expect(response.status).toBe(401);
   });
 

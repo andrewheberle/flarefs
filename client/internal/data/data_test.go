@@ -711,7 +711,7 @@ func TestHTTPFetcher(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := HTTPFetcher{Server: u, Volume: "vol", Token: tt.token}.Fetch(t.Context(), tt.hash)
+			got, err := HTTPFetcher{Server: u, Volume: "vol", Tokens: staticTokens(tt.token)}.Fetch(t.Context(), tt.hash)
 			switch {
 			case tt.wantErr != nil:
 				if !errors.Is(err, tt.wantErr) {
@@ -865,14 +865,14 @@ func TestHTTPFetcherRetries(t *testing.T) {
 		{"an upload after two 503s", 2, http.StatusServiceUnavailable, true, 3},
 		{"a download after a dropped connection", 1, 0, false, 2},
 		{"a download after two 500s not marked corrupt", 2, http.StatusInternalServerError, false, 3},
-		{"an upload is never retried after a 401", 1, http.StatusUnauthorized, true, 1},
+		{"an upload is tried only once more after a 401, with the token renewed", -1, http.StatusUnauthorized, true, 2},
 		{"an upload gives up", -1, 0, true, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			u, requests := flakyServer(t, tt.fails, tt.status, chunk)
 			var retries, wrong atomic.Int32
-			f := HTTPFetcher{Server: u, Volume: "vol", Token: "secret", RetryFor: 500 * time.Millisecond, backoff: 10 * time.Millisecond,
+			f := HTTPFetcher{Server: u, Volume: "vol", Tokens: staticTokens("secret"), RetryFor: 500 * time.Millisecond, backoff: 10 * time.Millisecond,
 				OnRetry: func(upload bool) {
 					retries.Add(1)
 					if upload != tt.upload {
@@ -909,10 +909,15 @@ func TestHTTPFetcherRetries(t *testing.T) {
 					t.Errorf("err = %v", err)
 				}
 			}
-			if tt.wantRequests != 0 && requests.Load() != tt.wantRequests {
+			if tt.wantRequests > 0 && requests.Load() != tt.wantRequests {
 				t.Errorf("%d requests, want %d", requests.Load(), tt.wantRequests)
 			}
-			if got := retries.Load(); got != requests.Load()-1 {
+			// Renewing a refused token isn't a retry.
+			wantRetries := requests.Load() - 1
+			if tt.status == http.StatusUnauthorized {
+				wantRetries--
+			}
+			if got := retries.Load(); got != wantRetries {
 				t.Errorf("OnRetry was told of %d retries in %d requests", got, requests.Load())
 			}
 			if wrong.Load() != 0 {
@@ -935,7 +940,7 @@ func TestHTTPFetcherCorruptChunk(t *testing.T) {
 		t.Fatal(err)
 	}
 	hash := sha256.Sum256([]byte("chunk content"))
-	f := HTTPFetcher{Server: u, Volume: "vol", Token: "secret", RetryFor: time.Minute, backoff: 10 * time.Millisecond}
+	f := HTTPFetcher{Server: u, Volume: "vol", Tokens: staticTokens("secret"), RetryFor: time.Minute, backoff: 10 * time.Millisecond}
 	start := time.Now()
 	_, err = f.Fetch(t.Context(), hash)
 	if !errors.Is(err, ErrCorruptChunk) {
@@ -990,3 +995,11 @@ func TestStoreLogsCorruptChunkOnce(t *testing.T) {
 func (s *Store) fileOf(hash [32]byte) string {
 	return s.path(s.keys.Load().name(hash))
 }
+
+// staticTokens hands out one token, and the same one again when it's
+// refused, as a credential that can't be renewed.
+type staticTokens string
+
+func (s staticTokens) Token(context.Context) (string, error) { return string(s), nil }
+
+func (s staticTokens) Refresh(context.Context, string) (string, error) { return string(s), nil }

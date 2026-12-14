@@ -369,7 +369,6 @@ export async function authenticateServiceKey(token: string, kv: KVNamespace, sco
   }
   return {
     name: `${SERVICE_PREFIX}${entry.account}`,
-    signedIn: true,
     grant: sessionKeyOf(entry.id),
     device: entry.device,
     expires: entry.expires,

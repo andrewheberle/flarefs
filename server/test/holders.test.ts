@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Code, Disposition } from "../src/gen/flarefs/v1/flarefs_pb";
-import { connect, hello } from "./client";
+import { TEST_PRINCIPAL, connect, hello } from "./client";
 
 /** A file name no other test uses, since every test shares the dev Volume. */
 function uniqueName(): string {
@@ -39,7 +39,7 @@ describe("ListHolders", () => {
       value: {
         holders: [
           {
-            principal: "shared-token",
+            principal: TEST_PRINCIPAL,
             machine: "office-pc",
             access: { read: true, write: true, delete: false },
             share: { read: true, write: false, delete: false },

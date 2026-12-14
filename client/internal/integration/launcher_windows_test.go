@@ -15,13 +15,14 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/andrewheberle/flarefs/client/internal/config"
 	"github.com/andrewheberle/flarefs/client/internal/userdir"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
 
 // launcherEnv names the variable that lets TestLauncher run. It changes the
-// machine's WinFsp Launcher registration, and the user's stored token and
+// machine's WinFsp Launcher registration, and the user's stored sign-in and
 // config file, so it runs only where that's wanted, as in CI.
 const launcherEnv = "FLAREFS_INTEGRATION_LAUNCHER"
 
@@ -30,12 +31,14 @@ const launcherKey = `SOFTWARE\WOW6432Node\WinFsp\Services\flarefs`
 
 // TestLauncher mounts the Volume as a user would through the WinFsp Launcher
 // (ADR 0032, #259): it registers the class with contrib/windows' script,
-// stores the token with flarefs login, maps \\flarefs\<volume> to a drive
+// stores a sign-in, maps \\flarefs\<volume> to a drive
 // letter with net use, reads and writes a file, checks that another local
-// account can't stop the mount, and disconnects.
+// account can't stop the mount, and disconnects. It stores the sign-in as
+// flarefs login would, for the Device in the user's cache folder, which the
+// Launcher's child uses.
 func TestLauncher(t *testing.T) {
 	if os.Getenv(launcherEnv) == "" {
-		t.Skipf("%s is unset: this test changes the machine's WinFsp Launcher registration and the user's stored token", launcherEnv)
+		t.Skipf("%s is unset: this test changes the machine's WinFsp Launcher registration and the user's stored sign-in", launcherEnv)
 	}
 	if !windows.GetCurrentProcessToken().IsElevated() {
 		t.Skip("registering with the WinFsp Launcher needs an elevated test")
@@ -44,15 +47,28 @@ func TestLauncher(t *testing.T) {
 	registerLauncher(t)
 	server := "http://" + env.server
 	keepConfigFile(t)
-	flarefs(t, env.token+"\n", "login", "--token", server)
-	t.Cleanup(func() { flarefs(t, "", "logout", server) })
-
 	// The log a Launcher child writes by default, from its own offset, so
 	// a log left by an earlier run doesn't count.
 	cacheDir, err := userdir.CacheDir()
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The Launcher's child dials the server the config file names, so its
+	// sign-in is stored for that address rather than a passthrough's, and
+	// the server made the default, as flarefs login does.
+	userCache := filepath.Join(cacheDir, "flarefs")
+	storeSignIn(t, env.server, signedIn(t, userCache))
+	configDir, err := userdir.ConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := config.SetServer(filepath.Join(configDir, "flarefs", "config.json"), server); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		flarefs(t, "", "logout", server)
+		forgetSignIn(t, userCache)
+	})
 	logPath := filepath.Join(cacheDir, "flarefs", "logs", volume+".log")
 	var logStart int64
 	if info, err := os.Stat(logPath); err == nil {
@@ -191,7 +207,7 @@ func keepConfigFile(t *testing.T) {
 		t.Fatalf("moving the config file aside: %v", err)
 	}
 	t.Cleanup(func() {
-		// The config file flarefs login wrote.
+		// The config file the test wrote.
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("removing the test's config file %s: %v", path, err)
 			if existed {
@@ -207,16 +223,10 @@ func keepConfigFile(t *testing.T) {
 	})
 }
 
-// flarefs runs the client with args and stdin, and without FLAREFS_TOKEN,
-// so it uses the token flarefs login stored.
+// flarefs runs the client with args and stdin.
 func flarefs(t *testing.T, stdin string, args ...string) {
 	t.Helper()
 	cmd := exec.Command(env.bin, args...)
-	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(strings.ToUpper(kv), "FLAREFS_TOKEN=") {
-			cmd.Env = append(cmd.Env, kv)
-		}
-	}
 	cmd.Stdin = strings.NewReader(stdin)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("flarefs %s: %v\n%s", strings.Join(args, " "), err, out)

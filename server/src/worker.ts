@@ -1,5 +1,5 @@
 import { ADMIN_PREFIX, serveAdmin } from "./admin";
-import { authenticate, bearerToken, type Principal } from "./auth";
+import { bearerToken, type Principal } from "./auth";
 import { authenticateBrowser, serveSignIn, signInHref, withCookies } from "./browser";
 import { CorruptChunkError, readChunk, reportLost, serveChunk } from "./chunks";
 import {
@@ -7,9 +7,9 @@ import {
   allowed,
   parseAdminToken,
   parseOAuth,
-  parseToken,
   parseVolumes,
   parseWeb,
+  warnRetiredToken,
   webOriginOf,
   type OAuthConfig,
   type VolumeConfig,
@@ -46,7 +46,6 @@ type Route =
 
 /** The Worker's settings, from its environment. */
 interface Config {
-  readonly token: string;
   /** The operator's token (ADR 0027), or `null` to turn the admin routes off. */
   readonly adminToken: string | null;
   readonly volumes: readonly VolumeConfig[];
@@ -85,7 +84,7 @@ export default {
 
 /**
  * Serves the OAuth server's routes (ADR 0034), then authenticates a native
- * client's request by its bearer token, the shared one or an OAuth token, and
+ * client's request by its bearer token, a service account's key or an OAuth token, and
  * hands a Session's WebSocket to its Volume's object, or serves a chunk.
  */
 async function serveNative(request: Request, env: Env, ctx: ExecutionContext, config: Config): Promise<Response> {
@@ -125,9 +124,9 @@ async function serveNative(request: Request, env: Env, ctx: ExecutionContext, co
   }
 
   const volume = config.volumes.find((v) => v.id === route?.volume);
-  // Someone who signed in reaches only the Volumes that list them, and
-  // the others look as if they didn't exist.
-  if (route === null || volume === undefined || (principal.signedIn && !allowed(volume, principal.name))) {
+  // A client reaches only the Volumes that list its Principal, and the
+  // others look as if they didn't exist.
+  if (route === null || volume === undefined || !allowed(volume, principal.name)) {
     return new Response("Not found", { status: 404 });
   }
   switch (route.kind) {
@@ -290,7 +289,7 @@ async function serveApp(request: Request, env: Env, url: URL): Promise<Response>
 
 /**
  * Authenticates a request to the MCP server by an OAuth token issued for
- * `/mcp`, never one for `/v1` or the clients' shared token, and serves it
+ * `/mcp`, never one for `/v1`, and serves it
  * with the Volumes whose list includes the Principal (ADR 0035).
  */
 async function serveMcpRoute(request: Request, env: Env, ctx: ExecutionContext, config: Config, oauth: OAuthConfig): Promise<Response> {
@@ -330,16 +329,15 @@ function openSession(request: Request, env: Env, volume: VolumeConfig, principal
 }
 
 /**
- * Authenticates a native client's request: the clients' shared token, until
- * it goes (#338), a service account's key with the `client` scope (ADR
- * 0036), or an OAuth access token for `/v1` (ADR 0034). Keys and tokens are
+ * Authenticates a native client's request: a service account's key with the
+ * `client` scope (ADR 0036), or an OAuth access token for `/v1` (ADR 0034).
+ * Clients' shared token is no longer taken (#338). Keys and tokens are
  * checked in KV rather than the isolate's cache when `fresh`.
  */
 async function authenticateNative(request: Request, env: Env, config: Config, fresh: boolean): Promise<Principal | null> {
-  const shared = await authenticate(request, config.token);
   const token = bearerToken(request);
-  if (shared !== null || token === null) {
-    return shared;
+  if (token === null) {
+    return null;
   }
   if (isServiceKey(token)) {
     return authenticateServiceKey(token, env.OAUTH_KV, "client", fresh);
@@ -393,15 +391,15 @@ function volumeKeys(env: Env, volume: VolumeConfig): Keyring {
 /** Reads the Worker's settings, logging and returning `null` if they're invalid. */
 function loadConfig(env: Env): Config | null {
   try {
-    // FLAREFS_TOKEN, FLAREFS_ADMIN_TOKEN and FLAREFS_OIDC_CLIENT_SECRET are
-    // secrets, and FLAREFS_WEB and FLAREFS_OIDC are optional, so none is in
-    // the generated Env type.
-    const token = parseToken(Reflect.get(env, "FLAREFS_TOKEN"));
+    // FLAREFS_ADMIN_TOKEN and FLAREFS_OIDC_CLIENT_SECRET are secrets, and
+    // FLAREFS_WEB and FLAREFS_OIDC are optional, so none is in the generated
+    // Env type, nor is FLAREFS_TOKEN, which a deployment may still have.
+    const retired: unknown = Reflect.get(env, "FLAREFS_TOKEN");
+    warnRetiredToken(retired);
     const web = parseWeb(Reflect.get(env, "FLAREFS_WEB"));
     const oauth = parseOAuth(Reflect.get(env, "FLAREFS_OIDC"), Reflect.get(env, "FLAREFS_OIDC_CLIENT_SECRET"));
     return {
-      token,
-      adminToken: parseAdminToken(Reflect.get(env, "FLAREFS_ADMIN_TOKEN"), token),
+      adminToken: parseAdminToken(Reflect.get(env, "FLAREFS_ADMIN_TOKEN"), retired),
       volumes: parseVolumes(env.FLAREFS_VOLUMES),
       web,
       oauth: oauth === null || web === null ? oauth : { ...oauth, web: webOriginOf(oauth, web) },

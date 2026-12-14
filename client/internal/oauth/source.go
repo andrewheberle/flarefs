@@ -236,7 +236,7 @@ func (s *Source) save() error {
 		c, err := Decode(raw)
 		switch {
 		case errors.Is(err, ErrNotOAuth):
-			return s.refuse(errors.New("the sign-in was replaced by a token, as by flarefs login --token"))
+			return s.refuse(errors.New("the sign-in was replaced by a shared token, as an earlier version's flarefs login --token stored"))
 		case err == nil && c.RefreshToken != s.replaced && c.RefreshToken != s.cred.RefreshToken:
 			s.opts.Logger.Debug("taking up the sign-in stored since this one was renewed")
 			s.cred, s.unsaved, s.stored = c, false, raw

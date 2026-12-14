@@ -26,9 +26,10 @@ const testDevice = "0123456789abcdef0123456789abcdef"
 // testKey is a service account's key in the form the server issues.
 const testKey = "flarefs_sa_" + testDevice + "_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNO-_"
 
-// keyEnv is fakeEnv with these environment variables, and these files.
+// keyEnv is fakeEnv, with a sign-in stored, and with these environment
+// variables and these files.
 func keyEnv(vars, files map[string]string, stderr *bytes.Buffer) environment {
-	env := fakeEnv("", "", stderr)
+	env := fakeEnv(true, stderr)
 	env.getenv = func(key string) string { return vars[key] }
 	env.readFile = func(name string) ([]byte, error) {
 		if v, ok := files[name]; ok {
@@ -46,10 +47,8 @@ func TestReadCredentials(t *testing.T) {
 		name           string
 		vars, files    map[string]string
 		serviceKeyFile string
-		tokenFile      string
 		wantDevice     string
 		wantKey        string
-		wantToken      string
 		wantErr        string
 	}{
 		{name: "a key from the environment", vars: map[string]string{serviceKeyEnv: testKey}, wantDevice: testDevice, wantKey: testKey},
@@ -57,15 +56,11 @@ func TestReadCredentials(t *testing.T) {
 		{name: "a key from a file, with a line break after it", files: map[string]string{"/key": testKey + "\r\n"}, serviceKeyFile: "/key", wantDevice: testDevice, wantKey: testKey},
 		{name: "a key from a file with a byte order mark", files: map[string]string{"/key": "\uFEFF" + testKey + "\n"}, serviceKeyFile: "/key", wantDevice: testDevice, wantKey: testKey},
 		{name: "the file comes before the environment", vars: map[string]string{serviceKeyEnv: otherKey}, files: map[string]string{"/key": testKey}, serviceKeyFile: "/key", wantDevice: testDevice, wantKey: testKey},
-		{name: "a key comes before the shared token", vars: map[string]string{serviceKeyEnv: testKey, tokenEnv: envToken}, wantDevice: testDevice, wantKey: testKey},
-		{name: "without a key, the shared token", vars: map[string]string{tokenEnv: envToken}, wantToken: envToken},
-		{name: "a key file and a token file", files: map[string]string{"/key": testKey, "/token": envToken}, serviceKeyFile: "/key", tokenFile: "/token", wantErr: "not both"},
-		{name: "a key in the environment and a token file", vars: map[string]string{serviceKeyEnv: testKey}, files: map[string]string{"/token": envToken}, tokenFile: "/token", wantErr: "not both"},
-		{name: "a key where the shared token goes", vars: map[string]string{tokenEnv: testKey}, wantErr: "not a token"},
-		{name: "a key in the token file", files: map[string]string{"/token": testKey}, tokenFile: "/token", wantErr: "not a token"},
+		{name: "without a key, the stored sign-in"},
+		{name: "without a key, the stored sign-in, whatever FLAREFS_TOKEN holds", vars: map[string]string{"FLAREFS_TOKEN": testKey}},
 		{name: "a missing key file", serviceKeyFile: "/key", wantErr: "reading the service key file"},
 		{name: "an empty key file", files: map[string]string{"/key": " \n"}, serviceKeyFile: "/key", wantErr: "is empty"},
-		{name: "a token where the key goes", vars: map[string]string{serviceKeyEnv: envToken}, wantErr: "doesn't hold a service key"},
+		{name: "a token where the key goes", vars: map[string]string{serviceKeyEnv: oldToken}, wantErr: "doesn't hold a service key"},
 		{name: "a key cut short", vars: map[string]string{serviceKeyEnv: testKey[:len(testKey)-1]}, wantErr: "cut short"},
 		{name: "a key with a line break in it", files: map[string]string{"/key": testKey[:40] + "\n" + testKey[40:]}, serviceKeyFile: "/key", wantErr: "cut short"},
 		{name: "a key with an upper-case Device", vars: map[string]string{serviceKeyEnv: strings.Replace(testKey, "abcdef0", "ABCDEF0", 1)}, wantErr: "cut short"},
@@ -77,7 +72,7 @@ func TestReadCredentials(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			creds, err := readCredentials(tt.serviceKeyFile, tt.tokenFile, server, keyEnv(tt.vars, tt.files, &bytes.Buffer{}))
+			creds, err := readCredentials(tt.serviceKeyFile, server, keyEnv(tt.vars, tt.files, &bytes.Buffer{}))
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("err = %v, want one mentioning %q", err, tt.wantErr)
@@ -96,12 +91,12 @@ func TestReadCredentials(t *testing.T) {
 				if creds.service == nil || creds.service.key != tt.wantKey || creds.service.device != tt.wantDevice {
 					t.Fatalf("service key = %+v, want the key naming %s", creds.service, tt.wantDevice)
 				}
-				if creds.token != "" || creds.signIn != nil || creds.kind() != "service key" {
+				if creds.signIn != nil || creds.kind() != "service key" {
 					t.Errorf("credentials %+v, want only the service key", creds)
 				}
 			default:
-				if creds.service != nil || creds.token != tt.wantToken || creds.kind() != "token" {
-					t.Errorf("credentials %+v, want the token", creds)
+				if creds.service != nil || creds.signIn == nil || creds.kind() != "sign-in" {
+					t.Errorf("credentials %+v, want the sign-in", creds)
 				}
 			}
 		})
@@ -109,7 +104,7 @@ func TestReadCredentials(t *testing.T) {
 }
 
 func TestCacheDirFor(t *testing.T) {
-	env := fakeEnv("", "", &bytes.Buffer{})
+	env := fakeEnv(false, &bytes.Buffer{})
 	key := credentials{service: &serviceKey{key: testKey, device: testDevice}}
 	tests := []struct {
 		name       string
@@ -118,8 +113,8 @@ func TestCacheDirFor(t *testing.T) {
 		creds      credentials
 		want       string
 	}{
-		{name: "a person's mounts", creds: credentials{token: envToken}, want: filepath.Join("/home/u/.cache", "flarefs")},
-		{name: "a person's mounts, with the config file's folder", dir: "/data/cache", fromConfig: true, creds: credentials{token: envToken}, want: "/data/cache"},
+		{name: "a person's mounts", creds: credentials{signIn: &signIn{}}, want: filepath.Join("/home/u/.cache", "flarefs")},
+		{name: "a person's mounts, with the config file's folder", dir: "/data/cache", fromConfig: true, creds: credentials{signIn: &signIn{}}, want: "/data/cache"},
 		{name: "a service key's Device has a folder of its own", creds: key, want: filepath.Join("/home/u/.cache", "flarefs", "service", testDevice)},
 		{name: "--cache-dir is used as it is", dir: "/var/cache/ci", creds: key, want: "/var/cache/ci"},
 		{name: "the config file's folder, a person's, isn't used for a key", dir: "/data/cache", fromConfig: true, creds: key, want: filepath.Join("/home/u/.cache", "flarefs", "service", testDevice)},
@@ -142,7 +137,7 @@ func TestCacheDirFor(t *testing.T) {
 // without making or reading a Device ID of its own.
 func TestRunMountWithServiceKey(t *testing.T) {
 	var stderr bytes.Buffer
-	env := keyEnv(map[string]string{serviceKeyEnv: testKey, tokenEnv: envToken}, nil, &stderr)
+	env := keyEnv(map[string]string{serviceKeyEnv: testKey}, nil, &stderr)
 	cacheRoot := t.TempDir()
 	env.userCacheDir = func() (string, error) { return cacheRoot, nil }
 	d := &helloDialer{}
@@ -155,8 +150,8 @@ func TestRunMountWithServiceKey(t *testing.T) {
 	if !errors.Is(err, errNotImplemented) {
 		t.Fatalf("err = %v, want the mount reached", err)
 	}
-	if got.keys == nil || got.token != "" || got.tokens != nil {
-		t.Fatalf("dialled with keys %v, token %q, sign-in %v; want the service key alone", got.keys, got.token, got.tokens)
+	if got.keys == nil || got.tokens != nil {
+		t.Fatalf("dialled with keys %v, sign-in %v; want the service key alone", got.keys, got.tokens)
 	}
 	if token, err := got.keys.Token(t.Context()); err != nil || token != testKey {
 		t.Errorf("bearer token = %q, %v; want the service key", token, err)
@@ -314,8 +309,8 @@ func TestRunHistoryWithServiceKey(t *testing.T) {
 	}
 	// The stand-in server answers only Hello, so the listing itself fails.
 	_ = run(t.Context(), []string{"history", "https://flarefs.example.com", "home", "a.txt"}, env)
-	if got.keys == nil || got.token != "" || got.tokens != nil {
-		t.Fatalf("dialled with keys %v, token %q, sign-in %v; want the service key alone", got.keys, got.token, got.tokens)
+	if got.keys == nil || got.tokens != nil {
+		t.Fatalf("dialled with keys %v, sign-in %v; want the service key alone", got.keys, got.tokens)
 	}
 	if device, _ := d.device.Load().(string); device != testDevice {
 		t.Errorf("Hello's device ID = %q, want the key's %q", device, testDevice)

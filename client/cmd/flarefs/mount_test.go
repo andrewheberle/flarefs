@@ -11,7 +11,6 @@ import (
 	"math"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -21,10 +20,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andrewheberle/flarefs/client/internal/credential"
 	"github.com/andrewheberle/flarefs/client/internal/data"
 	"github.com/andrewheberle/flarefs/client/internal/device"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/metrics"
+	"github.com/andrewheberle/flarefs/client/internal/oauth"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"github.com/andrewheberle/flarefs/client/internal/volume"
@@ -32,34 +33,48 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-const (
-	envToken  = "env-token-0123456789abcdef0123456789"
-	fileToken = "file-token-0123456789abcdef012345678"
-)
+// testAccess is the access token of the sign-in fakeEnv stores.
+const testAccess = "access-token-0123456789abcdef0123456789"
 
-// fakeEnv returns an environment with FLAREFS_TOKEN set to envValue, and one
-// readable file, /token, holding fileValue.
-func fakeEnv(envValue, fileValue string, stderr *bytes.Buffer) environment {
+// everyServer is a credential store holding one sign-in for every server.
+type everyServer struct{ value string }
+
+func (e everyServer) Get(string) (string, error) { return e.value, nil }
+
+func (everyServer) Set(string, string) error { return nil }
+
+func (e everyServer) Replace(_, old, _ string) error {
+	if old != e.value {
+		return credential.ErrChanged
+	}
+	return nil
+}
+
+func (everyServer) Delete(string) error { return nil }
+
+// signedIn returns a store holding a sign-in for every server, live for a
+// day, so a command uses its access token without renewing it.
+func signedIn() credentialStore {
+	c := oauth.Credential{ClientID: "cli", TokenEndpoint: "https://flarefs.example.com/oauth/token", Resource: "https://flarefs.example.com/v1",
+		AccessToken: testAccess, RefreshToken: "refresh-token", Expiry: time.Now().Add(24 * time.Hour)}
+	return everyServer{value: c.Encode()}
+}
+
+// fakeEnv returns an environment with no config file, and with a sign-in
+// stored for every server if signIn is set, or nothing stored otherwise.
+func fakeEnv(signIn bool, stderr *bytes.Buffer) environment {
+	store := func(string) credentialStore { return memStore{} }
+	if signIn {
+		store = func(string) credentialStore { return signedIn() }
+	}
 	return environment{
-		getenv: func(key string) string {
-			if key == tokenEnv {
-				return envValue
-			}
-			return ""
-		},
-		readFile: func(name string) ([]byte, error) {
-			if name == "/token" {
-				return []byte(fileValue), nil
-			}
-			return nil, fs.ErrNotExist
-		},
+		getenv:       func(string) string { return "" },
+		readFile:     func(string) ([]byte, error) { return nil, fs.ErrNotExist },
 		userCacheDir: func() (string, error) { return "/home/u/.cache", nil },
-		// No config file, and no stored credentials.
+		// No config file.
 		userConfigDir: func() (string, error) { return filepath.Join(os.TempDir(), "flarefs-no-such-config"), nil },
-		credentials:   func(string) credentialStore { return memStore{} },
-		checkToken:    func(context.Context, *url.URL, string) error { return errors.New("no server") },
+		credentials:   store,
 		openBrowser:   func(context.Context, string) error { return errors.New("no browser") },
-		isTerminal:    func() bool { return false },
 		hostname:      func() (string, error) { return "test-host", nil },
 		newDialer:     func(mountConfig) session.Dialer { return &helloDialer{} },
 		newFetcher:    func(mountConfig, func(bool)) chunkClient { return noFetcher{} },
@@ -157,22 +172,22 @@ func TestNewMountConfig(t *testing.T) {
 	validArgs := []string{"https://flarefs.example.com", "home", "/mnt/flarefs"}
 
 	tests := []struct {
-		name      string
-		args      []string
-		flags     func(*mountFlags)
-		envToken  string
-		fileToken string
-		check     func(*testing.T, mountConfig)
-		wantErr   string
+		name  string
+		args  []string
+		flags func(*mountFlags)
+		// signIn is whether a sign-in is stored.
+		signIn  bool
+		check   func(*testing.T, mountConfig)
+		wantErr string
 	}{
 		{
-			name:     "token from the environment, with defaults",
-			args:     validArgs,
-			envToken: envToken,
+			name:   "the stored sign-in, with defaults",
+			args:   validArgs,
+			signIn: true,
 			check: func(t *testing.T, c mountConfig) {
 				t.Helper()
-				if c.token != envToken {
-					t.Errorf("token = %q, want the environment's", c.token)
+				if c.signIn == nil || c.signIn.cred.AccessToken != testAccess || c.service != nil {
+					t.Errorf("sign-in %+v, service key %+v; want the stored sign-in", c.signIn, c.service)
 				}
 				if want := filepath.Join("/home/u/.cache", "flarefs"); c.cacheDir != want {
 					t.Errorf("cacheDir = %q, want %q", c.cacheDir, want)
@@ -204,47 +219,14 @@ func TestNewMountConfig(t *testing.T) {
 			},
 		},
 		{
-			name:      "token file wins over the environment, trimmed",
-			args:      validArgs,
-			flags:     func(f *mountFlags) { f.tokenFile = "/token" },
-			envToken:  envToken,
-			fileToken: fileToken + "\n",
-			check: func(t *testing.T, c mountConfig) {
-				t.Helper()
-				if c.token != fileToken {
-					t.Errorf("token = %q, want the file's", c.token)
-				}
-			},
-		},
-		{
-			name:    "no token",
+			name:    "no sign-in",
 			args:    validArgs,
-			wantErr: "no token",
+			wantErr: "no sign-in for https://flarefs.example.com: run \"flarefs login https://flarefs.example.com\"",
 		},
 		{
-			name:     "token file missing",
-			args:     validArgs,
-			flags:    func(f *mountFlags) { f.tokenFile = "/missing" },
-			envToken: envToken,
-			wantErr:  "reading the token file",
-		},
-		{
-			name:      "token file empty",
-			args:      validArgs,
-			flags:     func(f *mountFlags) { f.tokenFile = "/token" },
-			fileToken: " \n",
-			wantErr:   "is empty",
-		},
-		{
-			name:     "token too short",
-			args:     validArgs,
-			envToken: "short",
-			wantErr:  "shorter than 32",
-		},
-		{
-			name:     "explicit cache dir, log level and timeout",
-			args:     validArgs,
-			envToken: envToken,
+			name:   "explicit cache dir, log level and timeout",
+			args:   validArgs,
+			signIn: true,
 			flags: func(f *mountFlags) {
 				f.cacheDir = "/var/cache/flarefs"
 				f.logLevel = "DEBUG"
@@ -258,9 +240,9 @@ func TestNewMountConfig(t *testing.T) {
 			},
 		},
 		{
-			name:     "http server URL with a trailing slash",
-			args:     []string{"http://127.0.0.1:8787/", "home", "/mnt/flarefs"},
-			envToken: envToken,
+			name:   "http server URL with a trailing slash",
+			args:   []string{"http://127.0.0.1:8787/", "home", "/mnt/flarefs"},
+			signIn: true,
 			check: func(t *testing.T, c mountConfig) {
 				t.Helper()
 				if c.server.String() != "http://127.0.0.1:8787" {
@@ -269,34 +251,34 @@ func TestNewMountConfig(t *testing.T) {
 			},
 		},
 		{
-			name:     "server URL without a scheme",
-			args:     []string{"flarefs.example.com", "home", "/mnt"},
-			envToken: envToken,
-			wantErr:  "must start with https://",
+			name:    "server URL without a scheme",
+			args:    []string{"flarefs.example.com", "home", "/mnt"},
+			signIn:  true,
+			wantErr: "must start with https://",
 		},
 		{
-			name:     "server URL with a path",
-			args:     []string{"https://flarefs.example.com/v1", "home", "/mnt"},
-			envToken: envToken,
-			wantErr:  "only a scheme and host",
+			name:    "server URL with a path",
+			args:    []string{"https://flarefs.example.com/v1", "home", "/mnt"},
+			signIn:  true,
+			wantErr: "only a scheme and host",
 		},
 		{
-			name:     "volume ID with capitals",
-			args:     []string{"https://flarefs.example.com", "Home", "/mnt"},
-			envToken: envToken,
-			wantErr:  "volume ID",
+			name:    "volume ID with capitals",
+			args:    []string{"https://flarefs.example.com", "Home", "/mnt"},
+			signIn:  true,
+			wantErr: "volume ID",
 		},
 		{
-			name:     "empty mountpoint",
-			args:     []string{"https://flarefs.example.com", "home", ""},
-			envToken: envToken,
-			wantErr:  "mountpoint is empty",
+			name:    "empty mountpoint",
+			args:    []string{"https://flarefs.example.com", "home", ""},
+			signIn:  true,
+			wantErr: "mountpoint is empty",
 		},
 		{
-			name:     "UNC name",
-			args:     validArgs,
-			envToken: envToken,
-			flags:    func(f *mountFlags) { f.uncName = "Home_2.b" },
+			name:   "UNC name",
+			args:   validArgs,
+			signIn: true,
+			flags:  func(f *mountFlags) { f.uncName = "Home_2.b" },
 			check: func(t *testing.T, c mountConfig) {
 				t.Helper()
 				if c.uncName != "Home_2.b" {
@@ -305,10 +287,10 @@ func TestNewMountConfig(t *testing.T) {
 			},
 		},
 		{
-			name:     "file info timeout",
-			args:     validArgs,
-			envToken: envToken,
-			flags:    func(f *mountFlags) { f.fileInfoTimeout = time.Minute },
+			name:   "file info timeout",
+			args:   validArgs,
+			signIn: true,
+			flags:  func(f *mountFlags) { f.fileInfoTimeout = time.Minute },
 			check: func(t *testing.T, c mountConfig) {
 				t.Helper()
 				if c.fileInfoTimeout != time.Minute {
@@ -317,31 +299,31 @@ func TestNewMountConfig(t *testing.T) {
 			},
 		},
 		{
-			name:     "UNC name with a backslash",
-			args:     validArgs,
-			envToken: envToken,
-			flags:    func(f *mountFlags) { f.uncName = `home\b` },
-			wantErr:  "UNC name",
+			name:    "UNC name with a backslash",
+			args:    validArgs,
+			signIn:  true,
+			flags:   func(f *mountFlags) { f.uncName = `home\b` },
+			wantErr: "UNC name",
 		},
 		{
-			name:     "UNC name starting with a dot",
-			args:     validArgs,
-			envToken: envToken,
-			flags:    func(f *mountFlags) { f.uncName = ".home" },
-			wantErr:  "UNC name",
+			name:    "UNC name starting with a dot",
+			args:    validArgs,
+			signIn:  true,
+			flags:   func(f *mountFlags) { f.uncName = ".home" },
+			wantErr: "UNC name",
 		},
 		{
-			name:     "bad log level",
-			args:     validArgs,
-			envToken: envToken,
-			flags:    func(f *mountFlags) { f.logLevel = "loud" },
-			wantErr:  "log level",
+			name:    "bad log level",
+			args:    validArgs,
+			signIn:  true,
+			flags:   func(f *mountFlags) { f.logLevel = "loud" },
+			wantErr: "log level",
 		},
 		{
-			name:     "cache size",
-			args:     validArgs,
-			envToken: envToken,
-			flags:    func(f *mountFlags) { f.cacheSize = iecbyte.NewFlag(512 * iecbyte.Megabyte) },
+			name:   "cache size",
+			args:   validArgs,
+			signIn: true,
+			flags:  func(f *mountFlags) { f.cacheSize = iecbyte.NewFlag(512 * iecbyte.Megabyte) },
 			check: func(t *testing.T, c mountConfig) {
 				t.Helper()
 				if c.cacheSize != 512<<20 {
@@ -350,30 +332,30 @@ func TestNewMountConfig(t *testing.T) {
 			},
 		},
 		{
-			name:     "cache size too small",
-			args:     validArgs,
-			envToken: envToken,
-			flags:    func(f *mountFlags) { f.cacheSize = iecbyte.NewFlag(iecbyte.Megabyte) },
-			wantErr:  "below the minimum",
+			name:    "cache size too small",
+			args:    validArgs,
+			signIn:  true,
+			flags:   func(f *mountFlags) { f.cacheSize = iecbyte.NewFlag(iecbyte.Megabyte) },
+			wantErr: "below the minimum",
 		},
 		{
-			name:     "cache size too large",
-			args:     validArgs,
-			envToken: envToken,
-			flags:    func(f *mountFlags) { f.cacheSize = iecbyte.NewFlag(math.MaxInt64 + 1) },
-			wantErr:  "too large",
+			name:    "cache size too large",
+			args:    validArgs,
+			signIn:  true,
+			flags:   func(f *mountFlags) { f.cacheSize = iecbyte.NewFlag(math.MaxInt64 + 1) },
+			wantErr: "too large",
 		},
 		{
-			name:     "zero reconnect timeout",
-			args:     validArgs,
-			envToken: envToken,
-			flags:    func(f *mountFlags) { f.reconnectTimeout = 0 },
-			wantErr:  "must be positive",
+			name:    "zero reconnect timeout",
+			args:    validArgs,
+			signIn:  true,
+			flags:   func(f *mountFlags) { f.reconnectTimeout = 0 },
+			wantErr: "must be positive",
 		},
 		{
-			name:     "tracing over OTLP",
-			args:     validArgs,
-			envToken: envToken,
+			name:   "tracing over OTLP",
+			args:   validArgs,
+			signIn: true,
 			flags: func(f *mountFlags) {
 				f.trace = true
 				f.traceMinDuration = tracing.DefaultMinDuration
@@ -387,9 +369,9 @@ func TestNewMountConfig(t *testing.T) {
 			},
 		},
 		{
-			name:     "a trace file turns tracing on",
-			args:     validArgs,
-			envToken: envToken,
+			name:   "a trace file turns tracing on",
+			args:   validArgs,
+			signIn: true,
 			flags: func(f *mountFlags) {
 				f.traceFile = "-"
 				f.traceNames = true
@@ -406,9 +388,9 @@ func TestNewMountConfig(t *testing.T) {
 			},
 		},
 		{
-			name:     "metrics address and path",
-			args:     validArgs,
-			envToken: envToken,
+			name:   "metrics address and path",
+			args:   validArgs,
+			signIn: true,
 			flags: func(f *mountFlags) {
 				f.metricsAddr = "127.0.0.1:9464"
 				f.metricsPath = "/flarefs/metrics"
@@ -421,10 +403,10 @@ func TestNewMountConfig(t *testing.T) {
 			},
 		},
 		{
-			name:     "exemplar label",
-			args:     validArgs,
-			envToken: envToken,
-			flags:    func(f *mountFlags) { f.exemplarLabel = "traceID" },
+			name:   "exemplar label",
+			args:   validArgs,
+			signIn: true,
+			flags:  func(f *mountFlags) { f.exemplarLabel = "traceID" },
 			check: func(t *testing.T, c mountConfig) {
 				t.Helper()
 				if c.exemplarLabel != "traceID" {
@@ -433,59 +415,59 @@ func TestNewMountConfig(t *testing.T) {
 			},
 		},
 		{
-			name:     "exemplar label starting with a digit",
-			args:     validArgs,
-			envToken: envToken,
-			flags:    func(f *mountFlags) { f.exemplarLabel = "1trace" },
-			wantErr:  "must be a Prometheus label name",
+			name:    "exemplar label starting with a digit",
+			args:    validArgs,
+			signIn:  true,
+			flags:   func(f *mountFlags) { f.exemplarLabel = "1trace" },
+			wantErr: "must be a Prometheus label name",
 		},
 		{
-			name:     "exemplar label reserved by Prometheus",
-			args:     validArgs,
-			envToken: envToken,
-			flags:    func(f *mountFlags) { f.exemplarLabel = "__trace" },
-			wantErr:  "must be a Prometheus label name",
+			name:    "exemplar label reserved by Prometheus",
+			args:    validArgs,
+			signIn:  true,
+			flags:   func(f *mountFlags) { f.exemplarLabel = "__trace" },
+			wantErr: "must be a Prometheus label name",
 		},
 		{
-			name:     "exemplar label with a dot",
-			args:     validArgs,
-			envToken: envToken,
-			flags:    func(f *mountFlags) { f.exemplarLabel = "trace.id" },
-			wantErr:  "must be a Prometheus label name",
+			name:    "exemplar label with a dot",
+			args:    validArgs,
+			signIn:  true,
+			flags:   func(f *mountFlags) { f.exemplarLabel = "trace.id" },
+			wantErr: "must be a Prometheus label name",
 		},
 		{
-			name:     "empty exemplar label",
-			args:     validArgs,
-			envToken: envToken,
-			flags:    func(f *mountFlags) { f.exemplarLabel = "" },
-			wantErr:  "must be a Prometheus label name",
+			name:    "empty exemplar label",
+			args:    validArgs,
+			signIn:  true,
+			flags:   func(f *mountFlags) { f.exemplarLabel = "" },
+			wantErr: "must be a Prometheus label name",
 		},
 		{
-			name:     "metrics address without a port",
-			args:     validArgs,
-			envToken: envToken,
-			flags:    func(f *mountFlags) { f.metricsAddr = "127.0.0.1" },
-			wantErr:  "must be host:port",
+			name:    "metrics address without a port",
+			args:    validArgs,
+			signIn:  true,
+			flags:   func(f *mountFlags) { f.metricsAddr = "127.0.0.1" },
+			wantErr: "must be host:port",
 		},
 		{
-			name:     "metrics path without a slash",
-			args:     validArgs,
-			envToken: envToken,
-			flags:    func(f *mountFlags) { f.metricsPath = "metrics" },
-			wantErr:  "must start with /",
+			name:    "metrics path without a slash",
+			args:    validArgs,
+			signIn:  true,
+			flags:   func(f *mountFlags) { f.metricsPath = "metrics" },
+			wantErr: "must start with /",
 		},
 		{
-			name:     "metrics path with a pattern wildcard",
-			args:     validArgs,
-			envToken: envToken,
-			flags:    func(f *mountFlags) { f.metricsPath = "/{x}" },
-			wantErr:  "no spaces or braces",
+			name:    "metrics path with a pattern wildcard",
+			args:    validArgs,
+			signIn:  true,
+			flags:   func(f *mountFlags) { f.metricsPath = "/{x}" },
+			wantErr: "no spaces or braces",
 		},
 		{
-			name:     "names without tracing",
-			args:     validArgs,
-			envToken: envToken,
-			flags:    func(f *mountFlags) { f.traceNames = true },
+			name:   "names without tracing",
+			args:   validArgs,
+			signIn: true,
+			flags:  func(f *mountFlags) { f.traceNames = true },
 			check: func(t *testing.T, c mountConfig) {
 				t.Helper()
 				if c.trace != nil || !c.names {
@@ -494,9 +476,9 @@ func TestNewMountConfig(t *testing.T) {
 			},
 		},
 		{
-			name:     "negative trace minimum duration",
-			args:     validArgs,
-			envToken: envToken,
+			name:   "negative trace minimum duration",
+			args:   validArgs,
+			signIn: true,
 			flags: func(f *mountFlags) {
 				f.trace = true
 				f.traceMinDuration = -time.Millisecond
@@ -510,7 +492,7 @@ func TestNewMountConfig(t *testing.T) {
 			if tt.flags != nil {
 				tt.flags(&flags)
 			}
-			got, err := newMountConfig(tt.args, flags, fakeEnv(tt.envToken, tt.fileToken, &bytes.Buffer{}))
+			got, err := newMountConfig(tt.args, flags, fakeEnv(tt.signIn, &bytes.Buffer{}))
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("err = %v, want one containing %q", err, tt.wantErr)
@@ -565,13 +547,13 @@ func TestRunMount(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var stderr bytes.Buffer
-			env := fakeEnv(envToken, "", &stderr)
+			env := fakeEnv(true, &stderr)
 			env.userCacheDir = func() (string, error) { return t.TempDir(), nil }
 			err := run(context.Background(), tt.args, env)
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Fatalf("err = %v, want one containing %q", err, tt.wantErr)
 			}
-			if strings.Contains(stderr.String(), envToken) {
+			if strings.Contains(stderr.String(), testAccess) {
 				t.Errorf("the token was logged: %s", stderr.String())
 			}
 		})
@@ -582,7 +564,7 @@ func TestRunMount(t *testing.T) {
 // reaches the mount, and that --help doesn't list it.
 func TestRunMountFileInfoTimeout(t *testing.T) {
 	var stderr bytes.Buffer
-	env := fakeEnv(envToken, "", &stderr)
+	env := fakeEnv(true, &stderr)
 	env.userCacheDir = func() (string, error) { return t.TempDir(), nil }
 	var got time.Duration
 	env.serve = func(_ context.Context, cfg mountConfig, _ *volume.FS, _ *slog.Logger, _ opObserver) error {
@@ -672,7 +654,7 @@ func TestRunMountOpensSession(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			d := &helloDialer{err: tt.dialErr, noCacheKey: tt.noCacheKey}
 			d.down.Store(tt.down)
-			env := fakeEnv(envToken, "", &bytes.Buffer{})
+			env := fakeEnv(true, &bytes.Buffer{})
 			cacheRoot := t.TempDir()
 			env.userCacheDir = func() (string, error) { return cacheRoot, nil }
 			env.hostname = tt.hostname
@@ -704,7 +686,7 @@ func TestRunMountOpensSession(t *testing.T) {
 
 func TestRunMountWritesTraces(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	env := fakeEnv(envToken, "", &stderr)
+	env := fakeEnv(true, &stderr)
 	env.stdout = &stdout
 	env.userCacheDir = func() (string, error) { return t.TempDir(), nil }
 	env.serve = func(ctx context.Context, _ mountConfig, _ *volume.FS, logger *slog.Logger, _ opObserver) error {
@@ -734,7 +716,7 @@ var servingAddr = regexp.MustCompile(`msg="serving metrics" addr=(\S+)`)
 func TestRunMountServesMetrics(t *testing.T) {
 	var stderr bytes.Buffer
 	var scraped string
-	env := fakeEnv(envToken, "", &stderr)
+	env := fakeEnv(true, &stderr)
 	env.userCacheDir = func() (string, error) { return t.TempDir(), nil }
 	env.serve = func(ctx context.Context, _ mountConfig, _ *volume.FS, _ *slog.Logger, obs opObserver) error {
 		obs.ObserveOp(ctx, "GetSecurityByName", time.Millisecond, nil)
@@ -782,7 +764,7 @@ func TestRunMountFailsIfMetricsCantListen(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = taken.Close() }()
-	env := fakeEnv(envToken, "", &bytes.Buffer{})
+	env := fakeEnv(true, &bytes.Buffer{})
 	env.userCacheDir = func() (string, error) { return t.TempDir(), nil }
 	args := []string{"mount", "https://flarefs.example.com", "home", "/mnt", "--metrics-addr", taken.Addr().String()}
 	if err := run(context.Background(), args, env); err == nil || !strings.Contains(err.Error(), "listening for metrics scrapes") {
@@ -811,7 +793,7 @@ func TestRunMountLogFile(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var stderr bytes.Buffer
-			env := fakeEnv(envToken, "", &stderr)
+			env := fakeEnv(true, &stderr)
 			env.userCacheDir = func() (string, error) { return t.TempDir(), nil }
 			served := false
 			env.serve = func(context.Context, mountConfig, *volume.FS, *slog.Logger, opObserver) error {

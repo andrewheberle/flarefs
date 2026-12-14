@@ -3,8 +3,10 @@
 package integration
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +14,9 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/andrewheberle/flarefs/client/internal/credential"
+	"github.com/andrewheberle/flarefs/client/internal/device"
+	"github.com/andrewheberle/flarefs/client/internal/userdir"
 	"golang.org/x/sys/windows"
 )
 
@@ -21,6 +26,111 @@ const exeSuffix = ".exe"
 // node_modules\.bin holds only scripts for cmd.exe.
 func wranglerCommand(server string, args ...string) *exec.Cmd {
 	return exec.Command("node", append([]string{filepath.Join(server, "node_modules", "wrangler", "bin", "wrangler.js")}, args...)...)
+}
+
+// signIns holds the harness's Credential Manager entries, and the
+// passthroughs that give each Device's mounts a server address of their
+// own.
+var signIns struct {
+	mu sync.Mutex
+	// passthroughs are by Device ID and the address they forward to.
+	passthroughs map[string]*proxy
+	// keys are the entries storeSignIn stored, which tearDownSignIns removes.
+	keys map[string]bool
+}
+
+// mountServer returns the address a mount of the Device whose ID is kept
+// in cache dials for the server at addr: a passthrough of the Device's own
+// in front of addr. Credential Manager holds one sign-in for each server
+// address, for this user, so mounts of two Devices at one address would
+// share an entry, and a mount that read it again to renew, as after a 401,
+// would take up the other Device's sign-in. The passthrough adds no delay,
+// and faults the proxy behind it injects still reach the mount.
+func mountServer(t *testing.T, addr, cache string) string {
+	t.Helper()
+	id, err := device.ID(t.Context(), cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signIns.mu.Lock()
+	defer signIns.mu.Unlock()
+	key := id + " " + addr
+	p, ok := signIns.passthroughs[key]
+	if !ok {
+		if p, err = newProxy(addr, 0); err != nil {
+			t.Fatal(err)
+		}
+		if signIns.passthroughs == nil {
+			signIns.passthroughs = map[string]*proxy{}
+		}
+		signIns.passthroughs[key] = p
+	}
+	return p.addr()
+}
+
+// storeSignIn stores signIn for the server at addr where a mount reads it,
+// as flarefs login would: in Credential Manager, under the entry for addr,
+// which mountServer makes the Device's own. The entries stay until
+// tearDownSignIns, so a running mount can always store a renewal.
+func storeSignIn(t *testing.T, addr, signIn string) []string {
+	t.Helper()
+	store, err := keyringStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := credential.Key(&url.URL{Scheme: "http", Host: addr})
+	if err := store.Set(key, signIn); err != nil {
+		t.Fatal(err)
+	}
+	signIns.mu.Lock()
+	defer signIns.mu.Unlock()
+	if signIns.keys == nil {
+		signIns.keys = map[string]bool{}
+	}
+	signIns.keys[key] = true
+	return nil
+}
+
+// tearDownSignIns closes the passthroughs, and removes the entries
+// storeSignIn stored.
+func tearDownSignIns() {
+	signIns.mu.Lock()
+	defer signIns.mu.Unlock()
+	for _, p := range signIns.passthroughs {
+		p.close()
+	}
+	store, err := keyringStore()
+	if err != nil {
+		return
+	}
+	for key := range signIns.keys {
+		_ = store.Delete(key)
+	}
+}
+
+// forgetSignIn drops the harness's sign-in for the Device whose ID is kept
+// in cache, as after flarefs logout revokes it, so a later mount of that
+// Device signs in again rather than using a revoked one.
+func forgetSignIn(t *testing.T, cache string) {
+	t.Helper()
+	// It runs in a cleanup, after t.Context is cancelled.
+	id, err := device.ID(context.Background(), cache)
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	env.mu.Lock()
+	defer env.mu.Unlock()
+	delete(env.signIns, id)
+}
+
+// keyringStore is the store flarefs login keeps sign-ins in on Windows.
+func keyringStore() (credential.KeyringStore, error) {
+	dir, err := userdir.ConfigDir()
+	if err != nil {
+		return credential.KeyringStore{}, err
+	}
+	return credential.KeyringStore{Service: "flarefs", LockPath: filepath.Join(dir, "flarefs", "credentials.lock")}, nil
 }
 
 // newProcessGroup starts cmd in a process group of its own, which a

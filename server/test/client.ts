@@ -1,12 +1,12 @@
 import { create, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
-import { exports } from "cloudflare:workers";
+import { env } from "cloudflare:workers";
 import {
   ClientMessageSchema,
   ServerMessageSchema,
   type Change,
   type Reply,
 } from "../src/gen/flarefs/v1/flarefs_pb";
-import { TEST_TOKEN } from "./token";
+import { setSessionHeaders } from "../src/mcp/session";
 
 /** A call, as the `call` field of a ClientMessage. */
 export type Call = MessageInitShape<typeof ClientMessageSchema>["call"];
@@ -29,18 +29,35 @@ export interface TestClient {
   close(): void;
 }
 
+/** Who a Session {@link toVolume} opens is from, as the Worker would say once it authenticated them. */
+export const TEST_PRINCIPAL = "tests@example.com";
+
 /**
- * Opens a WebSocket to the dev Volume through the Worker. `headers` are added
- * to the upgrade request, which `send` sends: by default, to the Worker
- * with the tests' usual environment.
+ * Sends a Session's upgrade straight to Volume `id`'s object, as the Worker
+ * does once it has authenticated the request, from {@link TEST_PRINCIPAL}
+ * on no particular Device, so the Hello may name any. The Worker's own
+ * checks have tests of their own.
+ */
+export function toVolume(id = "dev", label = "FlareFS dev"): (request: Request) => Promise<Response> {
+  return (request) => {
+    const headers = new Headers(request.headers);
+    setSessionHeaders(headers, { name: TEST_PRINCIPAL }, label);
+    return env.VOLUMES.get(env.VOLUMES.idFromName(id)).fetch(new Request(request, { headers }));
+  };
+}
+
+/**
+ * Opens a WebSocket to the dev Volume. `headers` are added to the upgrade
+ * request, which `send` sends: by default, straight to the dev Volume's
+ * object, as {@link toVolume} does.
  */
 export async function connect(
   headers: Record<string, string> = {},
-  send: (request: Request) => Promise<Response> = (request) => exports.default.fetch(request),
+  send: (request: Request) => Promise<Response> = toVolume(),
 ): Promise<TestClient> {
   const response = await send(
     new Request("https://flarefs.test/v1/volumes/dev/session", {
-      headers: { Upgrade: "websocket", Authorization: `Bearer ${TEST_TOKEN}`, ...headers },
+      headers: { Upgrade: "websocket", ...headers },
     }),
   );
   const ws = response.webSocket;

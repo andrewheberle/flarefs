@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { createExecutionContext, evictDurableObject, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { CACHE_STATUS_HEADER, CHUNK_STATUS_HEADER, serveChunk } from "../src/chunks";
 import { keyring } from "../src/keyring";
 import { SEAL_OVERHEAD } from "../src/volume/cipher";
@@ -8,9 +8,14 @@ import type { VolumeObject } from "../src/volume/object";
 import { ChunkState, MAX_CHUNK_LENGTH, MAX_UPLOAD_LENGTH, chunkKey, recordChunk, storeChunk } from "../src/volume/chunks";
 import worker from "../src/worker";
 import { cipherOf, sealedKeyOf } from "./sealed";
-import { TEST_TOKEN } from "./token";
+import { devAuth } from "./key";
 
-const AUTH = { Authorization: `Bearer ${TEST_TOKEN}` };
+/** The dev account's key, issued before the tests. */
+const AUTH: Record<string, string> = {};
+
+beforeAll(async () => {
+  Object.assign(AUTH, await devAuth());
+});
 
 const dev = (): DurableObjectStub<VolumeObject> => env.VOLUMES.get(env.VOLUMES.idFromName("dev"));
 

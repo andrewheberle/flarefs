@@ -48,5 +48,5 @@ A **Device** keeps a **Volume**'s content on its disk: up to 10 GiB of cached ch
   - Cloudflare, and code running in the Worker, since this isn't end-to-end encryption.
 - **A client that can't reach the server can't read its own caches,** which matches today: it can't mount without the server.
 - **Working copies cost a little more to write,** since a small write re-seals a 4 KiB block.
-- **Rotating the shared token cuts off every Device that isn't given the new token,** including any that hold unsaved work.
+- **Rotating the shared token cuts off every Device that isn't given the new token,** including any that hold unsaved work. (Note: #338 retired the shared token; revoking a sign-in or a key now cuts off only its own Device.)
 - **Built in four steps,** under the encryption-at-rest issue: the device ID and cache key at `Hello`; sealing the chunk cache; sealing **Working copies** and their state; and logs without names.

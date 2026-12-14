@@ -4,11 +4,14 @@ package integration
 
 import (
 	"errors"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"syscall"
 	"testing"
+
+	"github.com/andrewheberle/flarefs/client/internal/credential"
 )
 
 const exeSuffix = ""
@@ -16,6 +19,31 @@ const exeSuffix = ""
 // wranglerCommand runs the server's wrangler with args.
 func wranglerCommand(server string, args ...string) *exec.Cmd {
 	return exec.Command(filepath.Join(server, "node_modules", ".bin", "wrangler"), args...)
+}
+
+// mountServer returns the address a mount of the Device whose ID is kept
+// in cache dials for the server at addr: addr itself, as each mount on
+// Linux has a credentials file of its own.
+func mountServer(_ *testing.T, addr, _ string) string {
+	return addr
+}
+
+// tearDownSignIns removes what storeSignIn stored: nothing, as each mount's
+// credentials file is in a temporary folder of the test's.
+func tearDownSignIns() {}
+
+// storeSignIn stores signIn for the server at addr where a mount reads it,
+// as flarefs login would: in credentials.json in a config folder of its
+// own, which the environment it returns names, so a developer's config
+// file can't change the mount either.
+func storeSignIn(t *testing.T, addr, signIn string) []string {
+	t.Helper()
+	home := t.TempDir()
+	store := credential.FileStore{Path: filepath.Join(home, "flarefs", "credentials.json")}
+	if err := store.Set(credential.Key(&url.URL{Scheme: "http", Host: addr}), signIn); err != nil {
+		t.Fatal(err)
+	}
+	return []string{"XDG_CONFIG_HOME=" + home}
 }
 
 // newProcessGroup starts cmd in a process group of its own.

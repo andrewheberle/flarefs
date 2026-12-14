@@ -29,9 +29,8 @@ type WebSocketDialer struct {
 	// Server is the Worker's root URL, http or https.
 	Server *url.URL
 	Volume string
-	// Tokens hands out the token. If it's nil, Token is the token.
+	// Tokens hands out the token.
 	Tokens TokenSource
-	Token  string
 	// HTTPClient is used for the upgrade; nil means http.DefaultClient.
 	HTTPClient *http.Client
 }
@@ -41,15 +40,12 @@ type WebSocketDialer struct {
 // refused with a 401 is renewed through Tokens, and the upgrade tried once
 // more.
 func (d WebSocketDialer) Dial(ctx context.Context) (Transport, error) {
-	token := d.Token
-	if d.Tokens != nil {
-		var err error
-		if token, err = d.Tokens.Token(ctx); err != nil {
-			return nil, fmt.Errorf("getting the token: %w", err)
-		}
+	token, err := d.Tokens.Token(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("getting the token: %w", err)
 	}
 	t, status, err := d.dial(ctx, token)
-	if status == http.StatusUnauthorized && d.Tokens != nil {
+	if status == http.StatusUnauthorized {
 		if token, err = d.Tokens.Refresh(ctx, token); err != nil {
 			return nil, fmt.Errorf("renewing the refused token: %w", err)
 		}

@@ -15,7 +15,7 @@ import { ChunkState } from "../src/volume/chunks";
 import { COMMIT_HOLD_MS, MAX_HELD_EXTENTS, decodeClientMessage, type VolumeObject } from "../src/volume/object";
 import worker from "../src/worker";
 import { connect, hello, type TestClient } from "./client";
-import { TEST_TOKEN } from "./token";
+import { devAuth } from "./key";
 
 const dev = (): DurableObjectStub<VolumeObject> => env.VOLUMES.get(env.VOLUMES.idFromName("dev"));
 
@@ -50,7 +50,7 @@ async function upload(chunk: Chunk): Promise<void> {
     new Request<unknown, IncomingRequestCfProperties>(`https://flarefs.test/v1/volumes/dev/chunks/${chunk.hex}`, {
       method: "PUT",
       body: chunk.bytes,
-      headers: { Authorization: `Bearer ${TEST_TOKEN}`, "Content-Length": String(chunk.bytes.byteLength) },
+      headers: { ...(await devAuth()), "Content-Length": String(chunk.bytes.byteLength) },
     }),
     env,
     ctx,

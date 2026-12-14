@@ -1,4 +1,4 @@
-import { authenticate } from "./auth";
+import { authenticateAdmin } from "./auth";
 import type { GrantStore, GrantView } from "./oauth";
 import { ACCOUNT_NAME, MAX_KEY_DAYS, MAX_LIVE_KEYS, parseScopes, type Refused, type Revocation, type ServiceAccountStore } from "./service";
 import type { KeyStatus } from "./volume/keys";
@@ -91,7 +91,7 @@ export async function serveAdmin(
   if (adminToken === null) {
     return new Response("Not found", { status: 404 });
   }
-  if ((await authenticate(request, adminToken)) === null) {
+  if (!(await authenticateAdmin(request, adminToken))) {
     return new Response("Unauthorized", { status: 401, headers: { "WWW-Authenticate": 'Bearer realm="flarefs-admin"' } });
   }
   const { pathname } = new URL(request.url);

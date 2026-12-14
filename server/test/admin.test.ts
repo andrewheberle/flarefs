@@ -8,7 +8,8 @@ import { recordChunk, sealedChunkKey } from "../src/volume/chunks";
 import { readMasterKey, volumeKey } from "../src/volume/keys";
 import worker from "../src/worker";
 import { TEST_PREVIOUS_MASTER_KEY } from "./secrets";
-import { TEST_ADMIN_TOKEN, TEST_TOKEN } from "./token";
+import { devAuth } from "./key";
+import { RETIRED_TOKEN, TEST_ADMIN_TOKEN } from "./token";
 
 const REPORT_URL = "https://flarefs.test/v1/admin/master-keys";
 
@@ -56,7 +57,7 @@ async function setPrevious(value: string): Promise<void> {
 describe("the admin routes", () => {
   it.each<{ name: string; headers: Record<string, string> }>([
     { name: "no token", headers: {} },
-    { name: "clients' token", headers: { Authorization: `Bearer ${TEST_TOKEN}` } },
+    { name: "clients' retired shared token", headers: { Authorization: `Bearer ${RETIRED_TOKEN}` } },
     { name: "a wrong token", headers: { Authorization: "Bearer not-the-admin-token-0123456789abcdef" } },
   ])("refuse $name", async ({ headers }) => {
     const response = await send(new Request(REPORT_URL, { method: "POST", headers }));
@@ -142,7 +143,7 @@ describe("the master key report (#189)", () => {
 
       // The chunk sealed before still opens.
       const response = await send(
-        new Request(`https://flarefs.test/v1/volumes/dev/chunks/${hash}`, { headers: { Authorization: `Bearer ${TEST_TOKEN}` } }),
+        new Request(`https://flarefs.test/v1/volumes/dev/chunks/${hash}`, { headers: await devAuth() }),
       );
       expect(response.status).toBe(200);
       expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes);

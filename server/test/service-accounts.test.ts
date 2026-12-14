@@ -5,7 +5,7 @@ import type { KeyRevocationReport } from "../src/admin";
 import { ClientMessageSchema, Code, ServerMessageSchema, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
 import { EXPIRED_CLOSE } from "../src/volume/object";
 import { serviceAccounts, type AccountView, type IssuedKey } from "../src/service";
-import { TEST_ADMIN_TOKEN, TEST_TOKEN } from "./token";
+import { RETIRED_TOKEN, TEST_ADMIN_TOKEN } from "./token";
 import { send } from "./web";
 
 const ORIGIN = "https://flarefs.test";
@@ -131,7 +131,7 @@ function chunk(key: string): Promise<Response> {
 describe("the service account routes", () => {
   it.each<{ name: string; headers: Record<string, string> }>([
     { name: "no token", headers: {} },
-    { name: "clients' token", headers: { Authorization: `Bearer ${TEST_TOKEN}` } },
+    { name: "clients' retired shared token", headers: { Authorization: `Bearer ${RETIRED_TOKEN}` } },
   ])("refuse $name", async ({ headers }) => {
     for (const [path, method] of [["", "GET"], ["", "POST"], ["/ci/keys", "POST"], ["/ci", "DELETE"], ["/ci/keys/abc", "DELETE"]] as const) {
       const response = await send(new Request(`${ORIGIN}/v1/admin/service-accounts${path}`, { method, headers }), serviceEnv());

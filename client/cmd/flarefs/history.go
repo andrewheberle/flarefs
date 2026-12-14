@@ -36,7 +36,6 @@ type historyCommand struct {
 // historyFlags holds the history command's flags as given.
 type historyFlags struct {
 	serviceKeyFile string
-	tokenFile      string
 	cacheDir       string
 	restore        string
 	beside         bool
@@ -99,7 +98,7 @@ func newHistoryCommand(env environment) *historyCommand {
 				"and refuses if the name is taken. The restored file gets the deleted file's history back, so its earlier Generations can then be listed and restored as above. "+
 				"With --beside as well, restores it into a new file beside that path instead, leaving the history with the deleted file.\n\n"+
 				"<path> and <path-prefix> are from the Volume's root, with / or \\ between names. "+
-				tokenHelp),
+				credentialHelp),
 			simplecommand.WithArgs(cobra.RangeArgs(2, 3)),
 		),
 		env: env,
@@ -114,7 +113,6 @@ func (c *historyCommand) Init(cd *simplecobra.Commandeer) error {
 	cd.CobraCommand.Use = "history <server-url> <volume-id> (<path> | --deleted <path-prefix>) [flags]"
 	flags := cd.CobraCommand.Flags()
 	flags.StringVar(&c.flags.serviceKeyFile, "service-key-file", "", "read a service account's key from this file instead of "+serviceKeyEnv)
-	flags.StringVar(&c.flags.tokenFile, "token-file", "", "read the bearer token from this file instead of "+tokenEnv)
 	flags.StringVar(&c.flags.cacheDir, "cache-dir", "", "the cache folder of the mounts the sign-in was made for, which holds the Device's ID (default: the user cache directory); unused with a service key, which names its Device")
 	flags.StringVar(&c.flags.restore, "restore", "", "restore this Generation, as <id>:<generation> from the listing, or <generation> for one of the file's own; with --deleted, the deleted file with this <id>")
 	flags.BoolVar(&c.flags.beside, "beside", false, "with --restore, restore into a new file beside the file, leaving it as it is")
@@ -132,7 +130,7 @@ func (c *historyCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, ar
 	}
 	// The person asking knows the file's name, so refusals may quote it.
 	tracing.SetNames(true)
-	dialCfg := mountConfig{server: cfg.server, volume: cfg.volume, token: cfg.creds.token}
+	dialCfg := mountConfig{server: cfg.server, volume: cfg.volume}
 	// A sign-in works only on its Device, which the Hello names (ADR 0034),
 	// and a service key only on the Device it names (ADR 0036).
 	var deviceID string
@@ -199,7 +197,7 @@ func newHistoryConfig(args []string, flags historyFlags, env environment) (histo
 	} else if flags.beside {
 		return historyConfig{}, errors.New("--beside needs --restore")
 	}
-	creds, err := readCredentials(flags.serviceKeyFile, flags.tokenFile, server, env)
+	creds, err := readCredentials(flags.serviceKeyFile, server, env)
 	if err != nil {
 		return historyConfig{}, err
 	}
@@ -219,7 +217,7 @@ func newDeletedConfig(server *url.URL, volume string, flags historyFlags, env en
 	} else if flags.beside {
 		return historyConfig{}, errors.New("--beside needs --restore")
 	}
-	creds, err := readCredentials(flags.serviceKeyFile, flags.tokenFile, server, env)
+	creds, err := readCredentials(flags.serviceKeyFile, server, env)
 	if err != nil {
 		return historyConfig{}, err
 	}
