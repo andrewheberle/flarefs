@@ -1,6 +1,6 @@
 /**
- * What an MCP tool call returns of a file's content (ADR 0035): UTF-8 text
- * a window at a time, PNG, JPEG, GIF and WebP whole as images, and nothing
+ * What an MCP tool call returns of a file's content (ADR 0035): UTF-8 text,
+ * or UTF-16 text with a byte order mark, a window at a time, PNG, JPEG, GIF and WebP whole as images, and nothing
  * else.
  */
 
@@ -13,11 +13,18 @@ export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 /** The image types a call returns as images, by their MIME type. */
 export type ImageType = "image/png" | "image/jpeg" | "image/gif" | "image/webp";
 
+/**
+ * The encodings text is read in. UTF-16 is read only with a byte order mark,
+ * which says which of its two byte orders a file uses; without one, a file
+ * is read as UTF-8.
+ */
+export type TextEncoding = "utf-8" | "utf-16le" | "utf-16be";
+
 /** What a file's first bytes say it is. */
 export type Sniffed =
   | { readonly kind: "image"; readonly type: ImageType }
   | { readonly kind: "binary"; readonly type: string }
-  | { readonly kind: "maybe-text" };
+  | { readonly kind: "maybe-text"; readonly encoding: TextEncoding };
 
 /**
  * Signatures of types a call refuses, so the refusal can name them. Each is
@@ -61,7 +68,20 @@ export function sniff(head: Uint8Array): Sniffed {
     return { kind: "image", type: "image/webp" };
   }
   const binary = BINARY.find((b) => startsWith(head, b.magic));
-  return binary === undefined ? { kind: "maybe-text" } : { kind: "binary", type: binary.type };
+  if (binary !== undefined) {
+    return { kind: "binary", type: binary.type };
+  }
+  // Windows writes UTF-16 with a byte order mark: regedit's exports, and
+  // Windows PowerShell's redirections and Out-File. UTF-32's little-endian
+  // mark starts with UTF-16's, but its next unit is a NUL, which decoding
+  // refuses.
+  if (startsWith(head, [0xff, 0xfe])) {
+    return { kind: "maybe-text", encoding: "utf-16le" };
+  }
+  if (startsWith(head, [0xfe, 0xff])) {
+    return { kind: "maybe-text", encoding: "utf-16be" };
+  }
+  return { kind: "maybe-text", encoding: "utf-8" };
 }
 
 /** A window of a file's text. */
@@ -79,6 +99,33 @@ function continuation(b: number | undefined): boolean {
 }
 
 /**
+ * Decodes `bytes`, the file's bytes from offset `at`, as text in
+ * `encoding`, which {@link sniff} gives.
+ *
+ * @returns the text, or `null` if the bytes aren't valid text in that
+ * encoding, or hold a NUL, which text doesn't.
+ */
+export function decodeText(
+  bytes: Uint8Array,
+  at: number,
+  last: boolean,
+  before: Uint8Array = new Uint8Array(0),
+  encoding: TextEncoding = "utf-8",
+): TextWindow | null {
+  switch (encoding) {
+    case "utf-8":
+      return decodeUtf8(bytes, at, last, before);
+    case "utf-16le":
+    case "utf-16be":
+      return decodeUtf16(bytes, at, last, encoding);
+    default: {
+      const unhandled: never = encoding;
+      throw new Error(`unhandled encoding ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
+/**
  * Decodes `bytes`, the file's bytes from offset `at`, as UTF-8 text. A
  * character cut by the window's start is skipped, if `before`, the up to 3
  * bytes before the window, show it's a whole character. One cut by the
@@ -88,7 +135,7 @@ function continuation(b: number | undefined): boolean {
  * @returns the text, or `null` if the bytes aren't valid UTF-8, or hold a
  * NUL, which text doesn't.
  */
-export function decodeText(bytes: Uint8Array, at: number, last: boolean, before: Uint8Array = new Uint8Array(0)): TextWindow | null {
+function decodeUtf8(bytes: Uint8Array, at: number, last: boolean, before: Uint8Array): TextWindow | null {
   let from = 0;
   // No character starts before the file's first byte, so a continuation
   // byte there is invalid, and the decoder refuses it.
@@ -120,6 +167,67 @@ export function decodeText(bytes: Uint8Array, at: number, last: boolean, before:
   }
   try {
     return { text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(window), start: at + from, end: at + to };
+  } catch {
+    return null;
+  }
+}
+
+/** Reports whether `unit` is the first half of a UTF-16 surrogate pair. */
+function highSurrogate(unit: number | undefined): boolean {
+  return unit !== undefined && unit >= 0xd800 && unit <= 0xdbff;
+}
+
+/** Reports whether `unit` is the second half of a UTF-16 surrogate pair. */
+function lowSurrogate(unit: number | undefined): boolean {
+  return unit !== undefined && unit >= 0xdc00 && unit <= 0xdfff;
+}
+
+/**
+ * Decodes `bytes`, the file's bytes from offset `at`, as UTF-16 text after
+ * a byte order mark at the file's start, which the text leaves out. Code
+ * units start at even offsets, so a window starting at an odd one starts a
+ * byte on. A surrogate pair the window's start cuts is skipped, and one its
+ * end cuts, or a byte of a unit, is left for the next window, unless the
+ * window ends at the file's end (`last`).
+ *
+ * @returns the text, or `null` if the bytes aren't valid UTF-16, or hold a
+ * NUL, which text doesn't.
+ */
+function decodeUtf16(bytes: Uint8Array, at: number, last: boolean, encoding: "utf-16le" | "utf-16be"): TextWindow | null {
+  const unitAt = (i: number): number | undefined => {
+    const a = bytes[i];
+    const b = bytes[i + 1];
+    if (a === undefined || b === undefined) {
+      return undefined;
+    }
+    return encoding === "utf-16le" ? a | (b << 8) : (a << 8) | b;
+  };
+  // Past the byte order mark, or onto the next unit's start.
+  let from = at === 0 ? 2 : at % 2;
+  if (from > bytes.length) {
+    return null;
+  }
+  // A low surrogate the window starts with is the second half of a pair
+  // the window's start cut, so it's skipped. A lone one, which isn't valid,
+  // goes unseen here, but the decoder refuses it in the window before.
+  if (at > 0 && lowSurrogate(unitAt(from))) {
+    from += 2;
+  }
+  let to = bytes.length;
+  if (!last) {
+    to -= (to - from) % 2;
+    if (to - from >= 2 && highSurrogate(unitAt(to - 2))) {
+      to -= 2;
+    }
+  }
+  const window = bytes.subarray(from, Math.max(from, to));
+  for (let i = 0; i + 1 < window.length; i += 2) {
+    if (window[i] === 0 && window[i + 1] === 0) {
+      return null;
+    }
+  }
+  try {
+    return { text: new TextDecoder(encoding, { fatal: true, ignoreBOM: true }).decode(window), start: at + from, end: at + Math.max(from, to) };
   } catch {
     return null;
   }

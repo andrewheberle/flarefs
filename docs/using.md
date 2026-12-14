@@ -219,4 +219,4 @@ These menus move between releases of each app; any client that speaks MCP over S
 | `read_generation` | One earlier **Generation**'s content. |
 | `list_deleted` | Deleted files whose history is still kept. |
 
-Content comes back as text if it's UTF-8, up to 256 KiB a call, which the agent pages through, or as an image for PNG, JPEG, GIF and WebP up to 5 MiB. Anything else, such as Office documents, PDFs and archives, is refused with its type and size: mount the **Volume** to work with those.
+Content comes back as text if it's UTF-8, or UTF-16 with a byte order mark as Windows often writes it (regedit's exports, Windows PowerShell's output), up to 256 KiB a call, which the agent pages through, or as an image for PNG, JPEG, GIF and WebP up to 5 MiB. Anything else, such as Office documents, PDFs and archives, is refused with its type and size: mount the **Volume** to work with those.
