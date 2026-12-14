@@ -509,6 +509,40 @@ type Copy struct {
 	// Commit, which doesn't hold mu while it runs, can tell what happened
 	// meanwhile.
 	writes, replaced, holds uint64
+
+	// dmu guards base, dirty and forgets. It's taken while holding mu,
+	// for reading or writing.
+	dmu sync.Mutex
+	// base is the content's pieces as a Commit last cut them, or as the
+	// Copy was filled from, and dirty the bytes written since, so that the
+	// next Commit cuts again only those (#370). base is nil when the next
+	// Commit must cut the whole file. Neither is saved, so a Recovered
+	// copy is cut whole.
+	base  *chunked
+	dirty spans
+	// forgets counts the times base was dropped, so that a Commit, which
+	// cuts without holding mu, keeps its pieces only if nothing made them
+	// useless meanwhile.
+	forgets uint64
+	// lastCut is what the last cut did, for tests.
+	lastCut cutStats
+
+	// afterSnapshot, if not nil, is called once a Commit's first snapshot
+	// is taken: a test's way to write while the Commit cuts.
+	afterSnapshot func()
+}
+
+// cutStats is what a Commit's cut did: whether it cut only what changed,
+// how many bytes it cut, and how many its snapshot copied.
+type cutStats struct {
+	partly        bool
+	bytes, copied int64
+}
+
+// Observer is told how long each Commit took to cut a Working copy into
+// chunks.
+type Observer interface {
+	ObserveChunking(ctx context.Context, d time.Duration)
 }
 
 // ErrSavedElsewhere, wrapped in the error a Commit's function returns, says
@@ -530,8 +564,19 @@ func (c *Copy) HasContent() bool { return c.hasContent() }
 
 // Fill gives the Copy content if it has none: fill writes the current
 // Generation's content, or with fill nil the Copy starts empty, as after an
-// overwrite. It does nothing if the Copy already has content.
+// overwrite. It does nothing if the Copy already has content. Filled with
+// content, the Copy's first Commit cuts the whole file: see FillFrom.
 func (c *Copy) Fill(st State, fill func(w io.Writer) error) error {
+	return c.FillFrom(st, nil, fill)
+}
+
+// FillFrom is Fill, given pieces, the extents of the content fill writes,
+// so that even the Copy's first Commit cuts only what changed (#370). They
+// are used only if they cover exactly the content fill wrote, in pieces
+// of the sizes Chunk cuts. Pieces another chunker cut would only make a
+// Commit's pieces differ from a full cut's, which costs some
+// deduplication, not content: each piece is still its bytes' hash.
+func (c *Copy) FillFrom(st State, pieces []Piece, fill func(w io.Writer) error) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.content != nil {
@@ -562,6 +607,15 @@ func (c *Copy) Fill(st State, fill func(w io.Writer) error) error {
 	c.content = s
 	c.state = st
 	c.replaced++
+	c.forget()
+	if fill == nil {
+		pieces = nil
+	}
+	if fill == nil || fits(pieces, s.Size()) {
+		c.dmu.Lock()
+		c.base = &chunked{pieces: pieces, size: s.Size()}
+		c.dmu.Unlock()
+	}
 	if err := c.saveLocked(); err != nil {
 		c.closeLocked()
 		c.dir.remove(c.id)
@@ -581,10 +635,16 @@ func (c *Copy) WriteAt(p []byte, off int64) (int, error) {
 		return 0, err
 	}
 	c.writes++
+	size := c.content.Size()
 	n, err := c.content.WriteAt(p, off)
 	if err != nil {
+		c.forget()
 		return n, fmt.Errorf("writing Working copy %d: %w", c.id, err)
 	}
+	// Writing past the end fills the gap with zeros.
+	c.dmu.Lock()
+	c.dirty = c.dirty.add(min(off, size), off+int64(n))
+	c.dmu.Unlock()
 	return n, nil
 }
 
@@ -599,8 +659,20 @@ func (c *Copy) Truncate(size int64) error {
 		return err
 	}
 	c.writes++
+	old := c.content.Size()
 	if err := c.content.Truncate(size); err != nil {
+		c.forget()
 		return fmt.Errorf("truncating Working copy %d: %w", c.id, err)
+	}
+	c.dmu.Lock()
+	defer c.dmu.Unlock()
+	switch {
+	case size > old:
+		c.dirty = c.dirty.add(old, size)
+	case size < c.dirty.end():
+		// Shrinking past bytes written is rare enough that the next Commit
+		// cuts the whole file.
+		c.forgetLocked()
 	}
 	return nil
 }
@@ -668,94 +740,294 @@ func (c *Copy) TakeTimes() (Times, bool) {
 	return t, true
 }
 
-// Commit runs commit with a snapshot of the content, and records its
-// result. Reads and writes go on while commit runs. On success the Copy is
-// based on the Generation commit returns, and clean unless it was written
-// meanwhile. If commit's error wraps ErrSavedElsewhere, the content is
-// dropped, as Discard does, unless it was written meanwhile: then it stays
-// dirty, so its next Commit saves those writes too. If the content was
-// replaced meanwhile, as by Discard, the result isn't recorded. The State
-// commit gets carries the times held, which are forgotten once committed or
-// saved elsewhere, unless more were held meanwhile. A clean Copy commits
-// nothing.
-func (c *Copy) Commit(ctx context.Context, commit func(content io.ReaderAt, size int64, st State) (uint64, error)) error {
+// Commit runs commit with a snapshot of the content and its pieces, and
+// records its result. Reads and writes go on while commit runs. On success
+// the Copy is based on the Generation commit returns, and clean unless it
+// was written meanwhile. If commit's error wraps ErrSavedElsewhere, the
+// content is dropped, as Discard does, unless it was written meanwhile:
+// then it stays dirty, so its next Commit saves those writes too. If the
+// content was replaced meanwhile, as by Discard, the result isn't
+// recorded. The State commit gets carries the times held, which are
+// forgotten once committed or saved elsewhere, unless more were held
+// meanwhile. A clean Copy commits nothing.
+//
+// The pieces are those a full cut of the snapshot gives, but once the
+// Copy has a base, the pieces of its last Commit or of the content it was
+// filled from, Commit cuts again only the chunks around what was written
+// since, unless more than half the file was (#370). The snapshot then
+// holds only those chunks, unless with the room the chunker needs to read
+// ahead they're more than half the file. A cut that needs more of the
+// content than the snapshot holds copies it, if it hasn't been written
+// since; if it has, Commit cuts the whole file from a new snapshot. So
+// does commit returning an error that wraps errMoved, which a read of
+// such content gives: once, as commit may have saved something already.
+// If the content was replaced by then, as by an overwrite, Commit commits
+// nothing, and returns the error: the content now isn't this Commit's to
+// save. obs, if not nil, is told how long the cuts took.
+func (c *Copy) Commit(ctx context.Context, obs Observer, commit func(content io.ReaderAt, size int64, pieces []Piece, st State) (uint64, error)) error {
 	c.committing.Lock()
 	defer c.committing.Unlock()
-	snap, size, st, writes, replaced, holds, err := c.snapshot(ctx)
+	// took is how long the cuts took, and cut says one ran: on Windows,
+	// a small cut can take no time the clock shows.
+	var took time.Duration
+	var cut bool
+	defer func() {
+		if obs != nil && cut {
+			obs.ObserveChunking(ctx, took)
+		}
+	}()
+	snap, err := c.snapshot(ctx, false, nil)
 	if err != nil || snap == nil {
 		return err
 	}
-	defer func() {
-		_ = snap.Close()
-		_ = os.Remove(snap.f.Name())
-	}()
-	gen, err := commit(snap, size, st)
+	if c.afterSnapshot != nil {
+		c.afterSnapshot()
+	}
+	start := time.Now()
+	pieces, err := c.cut(ctx, snap)
+	took, cut = time.Since(start), true
+	var gen uint64
+	if err == nil {
+		gen, err = commit(snap.content, snap.size, pieces, snap.st)
+	}
+	if errors.Is(err, errMoved) && snap.base != nil {
+		// Written where the cut, or commit, had to read past the snapshot:
+		// cut it all, unless the content was replaced.
+		replaced := snap.replaced
+		snap.close()
+		again, serr := c.snapshot(ctx, true, &replaced)
+		if serr != nil {
+			return serr
+		}
+		if again == nil {
+			return err
+		}
+		snap = again
+		start := time.Now()
+		pieces, err = c.cut(ctx, snap)
+		took += time.Since(start)
+		if err == nil {
+			gen, err = commit(snap.content, snap.size, pieces, snap.st)
+		}
+	}
+	defer snap.close()
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch {
-	case c.replaced != replaced:
+	case c.replaced != snap.replaced:
 		return err
 	case errors.Is(err, ErrSavedElsewhere):
-		if c.writes == writes {
+		if c.writes == snap.writes {
 			c.discardLocked()
-		} else if c.holds == holds {
+		} else if c.holds == snap.holds {
 			c.state.Times = Times{}
 		}
 		return err
 	case err != nil:
 		return err
 	}
-	if c.holds == holds {
+	if c.holds == snap.holds {
 		c.state.Times = Times{}
 	}
 	c.state.Generation = gen
-	c.state.Dirty = c.writes != writes
+	c.state.Dirty = c.writes != snap.writes
 	return c.saveLocked()
 }
 
-// snapshot copies dirty content to a file of its own, for a Commit to read
-// while writes go on, and returns it with its size, and the State and
-// counts it was taken at. It returns no file if there's nothing to commit.
-// Writes wait for the copy, but reads go on. The snapshot is the sealed
-// file copied as it is, so it opens under the same key.
-func (c *Copy) snapshot(ctx context.Context) (snap *sealedFile, size int64, st State, writes, replaced, holds uint64, err error) {
+// snapshot is a copy of a Working copy's content for a Commit to read
+// while writes go on, with the State and counts it was taken at.
+type snapshot struct {
+	content interface {
+		io.ReaderAt
+		Close() error
+	}
+	name string
+	size int64
+	st   State
+	// base and changed are what a Commit cutting only what changed needs;
+	// base is nil if it cuts the whole file. part is the content if it's a
+	// partial snapshot, and copied how many bytes of content it copied.
+	base    *chunked
+	changed spans
+	part    *partial
+	copied  int64
+
+	writes, replaced, holds, forgets uint64
+}
+
+// close closes and deletes the snapshot's file.
+func (s *snapshot) close() {
+	_ = s.content.Close()
+	_ = os.Remove(s.name)
+}
+
+// cut returns the snapshot's pieces: those of the ranges changed, cut
+// again, and the base's elsewhere, or with no base, those of all of it.
+// The Copy keeps them as its base for the next Commit, unless the content
+// was replaced or the base dropped meanwhile.
+func (c *Copy) cut(ctx context.Context, s *snapshot) (pieces []Piece, err error) {
+	_, span := tracing.Start(ctx, "chunking")
+	cut := s.size
+	defer func() {
+		if span.IsRecording() {
+			span.SetAttributes(attribute.Int64("flarefs.bytes", cut), attribute.Int64("flarefs.size", s.size),
+				attribute.Int("flarefs.pieces", len(pieces)), attribute.Bool("flarefs.partial", s.base != nil))
+			if s.part != nil {
+				span.SetAttributes(attribute.Int64("flarefs.extra_bytes", s.part.extra))
+			}
+		}
+		tracing.End(span, &err)
+	}()
+	tracing.SetID(span, c.id)
+	if s.base == nil {
+		pieces, err = Chunk(io.NewSectionReader(s.content, 0, s.size))
+	} else {
+		pieces, cut, err = rechunk(s.content, s.size, s.base, s.changed)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !covers(pieces, s.size) {
+		return nil, fmt.Errorf("cutting Working copy %d: the pieces don't cover its %d bytes", c.id, s.size)
+	}
+	copied := s.copied
+	if s.part != nil {
+		copied = s.part.copied
+	}
+	c.dmu.Lock()
+	if c.forgets == s.forgets {
+		c.base = &chunked{pieces: pieces, size: s.size}
+	}
+	c.lastCut = cutStats{partly: s.base != nil, bytes: cut, copied: copied}
+	c.dmu.Unlock()
+	return pieces, nil
+}
+
+// snapshot copies dirty content to a file of its own, and returns it with
+// the State and counts it was taken at. It returns nil if there's nothing
+// to commit. Writes wait for the copy, but reads go on. The snapshot is
+// the sealed file copied as it is, so it opens under the same key. Unless
+// whole is set, and if the Copy has a base, it's for a cut of only what
+// changed, and copies only the blocks that cut reads, unless they're more
+// than half the file, and more if a read needs them, while that's still
+// the content of the snapshot. Either way the bytes written are no longer
+// dirty: the snapshot's cut is the new base. If replaced isn't nil, it
+// returns nil if the content was replaced since that count.
+func (c *Copy) snapshot(ctx context.Context, whole bool, replaced *uint64) (s *snapshot, err error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	if c.content == nil || !c.state.Dirty {
-		return nil, 0, State{}, 0, 0, 0, nil
+	if c.content == nil || !c.state.Dirty || (replaced != nil && c.replaced != *replaced) {
+		return nil, nil
 	}
 	_, span := tracing.Start(ctx, "snapshot")
 	defer func() {
-		if span.IsRecording() && snap != nil {
-			span.SetAttributes(attribute.Int64("flarefs.bytes", snap.Size()))
+		if span.IsRecording() && s != nil {
+			copied := s.copied
+			if s.part != nil {
+				copied = s.part.copied
+			}
+			span.SetAttributes(attribute.Int64("flarefs.bytes", copied), attribute.Bool("flarefs.partial", s.part != nil))
 		}
 		tracing.End(span, &err)
 	}()
 	tracing.SetID(span, c.id)
 	k, err := c.dir.key()
 	if err != nil {
-		return nil, 0, State{}, 0, 0, 0, err
+		return nil, err
 	}
+	size := c.content.Size()
+	s = &snapshot{size: size, st: c.state, writes: c.writes, replaced: c.replaced, holds: c.holds}
+	c.dmu.Lock()
+	if base := c.base; base != nil && !whole {
+		if changed := base.changed(size, c.dirty); base.partly(size, changed) {
+			s.base, s.changed = base, changed
+		}
+	}
+	c.base, c.dirty = nil, nil
+	s.forgets = c.forgets
+	c.dmu.Unlock()
+
 	f, err := os.CreateTemp(c.dir.root, snapshotPrefix+"*")
 	if err != nil {
-		return nil, 0, State{}, 0, 0, 0, fmt.Errorf("creating a snapshot of Working copy %d: %w", c.id, err)
+		return nil, fmt.Errorf("creating a snapshot of Working copy %d: %w", c.id, err)
 	}
-	// Copying file to file lets Linux use copy_file_range, which is from
-	// the file's offset. Every other read and write gives its own offset,
-	// and Commits are one at a time, so moving it races with nothing.
-	if _, err = c.content.f.Seek(0, io.SeekStart); err == nil {
-		_, err = io.Copy(f, c.content.f)
+	s.name = f.Name()
+	var regions spans
+	if s.base != nil {
+		regions = s.base.regions(size, s.changed)
 	}
-	if err == nil {
-		snap, err = openSealed(f, k)
+	if s.base == nil || 2*regions.total() > size {
+		err = c.copyAll(f, k, s)
+	} else {
+		err = c.copyPart(f, s, regions)
 	}
 	if err != nil {
 		_ = f.Close()
 		_ = os.Remove(f.Name())
-		return nil, 0, State{}, 0, 0, 0, fmt.Errorf("taking a snapshot of Working copy %d: %w", c.id, err)
+		return nil, fmt.Errorf("taking a snapshot of Working copy %d: %w", c.id, err)
 	}
-	return snap, snap.Size(), c.state, c.writes, c.replaced, c.holds, nil
+	return s, nil
+}
+
+// copyAll copies all of the content to f. c.mu is held for reading.
+func (c *Copy) copyAll(f *os.File, k *keys, s *snapshot) error {
+	// Copying file to file lets Linux use copy_file_range, which is from
+	// the file's offset. Every other read and write gives its own offset,
+	// and Commits are one at a time, so moving it races with nothing.
+	if _, err := c.content.f.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	if _, err := io.Copy(f, c.content.f); err != nil {
+		return err
+	}
+	content, err := openSealed(f, k)
+	if err != nil {
+		return err
+	}
+	s.content = content
+	s.copied = s.size
+	return nil
+}
+
+// copyPart copies to f the header, and the blocks of regions, the ranges
+// a Commit that cuts only what changed reads. c.mu is held for reading.
+func (c *Copy) copyPart(f *os.File, s *snapshot, regions spans) error {
+	header := make([]byte, headerSize)
+	if _, err := c.content.f.ReadAt(header, 0); err != nil {
+		return err
+	}
+	if _, err := f.WriteAt(header, 0); err != nil {
+		return err
+	}
+	p := &partial{f: f, aead: c.content.aead, size: s.size, end: int64(headerSize)}
+	p.more = func(f *os.File, at, first, last int64) (int64, error) {
+		return copySlots(c.content.f, f, at, first, last, s.size)
+	}
+	// Ranges a block apart would share it.
+	var blocks spans
+	for _, r := range regions {
+		blocks = blocks.add(r.start/blockSize, (r.end-1)/blockSize+1)
+	}
+	for _, b := range blocks {
+		if err := p.add(b.start, b.end-1); err != nil {
+			return err
+		}
+	}
+	// From here, more blocks are copied only while they're as they were.
+	p.more = func(f *os.File, at, first, last int64) (int64, error) {
+		c.mu.RLock()
+		defer c.mu.RUnlock()
+		c.dmu.Lock()
+		moved := c.forgets != s.forgets || c.dirty.overlaps(first*blockSize, (last+1)*blockSize)
+		c.dmu.Unlock()
+		if moved || c.replaced != s.replaced || c.content == nil || c.content.Size() != s.size {
+			return 0, errMoved
+		}
+		return copySlots(c.content.f, f, at, first, last, s.size)
+	}
+	s.content, s.part = p, p
+	return nil
 }
 
 // Discard drops the content, as after an overwrite: the next write fills
@@ -771,6 +1043,7 @@ func (c *Copy) discardLocked() {
 	c.closeLocked()
 	c.state = State{}
 	c.replaced++
+	c.forget()
 	c.dir.remove(c.id)
 }
 
@@ -827,6 +1100,20 @@ func (d *Dir) saveState(k *keys, st State) error {
 		return err
 	}
 	return nil
+}
+
+// forget drops the base and the bytes written since, so the next Commit
+// cuts the whole file. c.mu is held.
+func (c *Copy) forget() {
+	c.dmu.Lock()
+	defer c.dmu.Unlock()
+	c.forgetLocked()
+}
+
+// forgetLocked is forget, with c.dmu held too.
+func (c *Copy) forgetLocked() {
+	c.base, c.dirty = nil, nil
+	c.forgets++
 }
 
 // closeLocked closes the content file. c.mu is held.

@@ -63,7 +63,7 @@ func TestCopyHoldsNoPlaintext(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkNoPlaintext(t, root)
-	if err := c.Commit(t.Context(), func(content io.ReaderAt, size int64, st State) (uint64, error) {
+	if err := c.Commit(t.Context(), nil, func(content io.ReaderAt, size int64, _ []Piece, st State) (uint64, error) {
 		// The snapshot is on disk while the Commit reads it.
 		checkNoPlaintext(t, root)
 		got, err := io.ReadAll(io.NewSectionReader(content, 0, size))

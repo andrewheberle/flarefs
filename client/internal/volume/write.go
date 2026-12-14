@@ -185,7 +185,13 @@ func (h *handle) fill(ctx context.Context, empty bool) (err error) {
 		span.SetAttributes(attribute.Int64("flarefs.bytes", c.Size))
 	}
 	src := data.NewFile(h.fs.chunks, c)
-	return h.copy.Fill(st, func(w io.Writer) error {
+	// The extents become the Working copy's base, so even its first Commit
+	// cuts only what changed (#370).
+	pieces := make([]work.Piece, len(c.Extents))
+	for i, e := range c.Extents {
+		pieces[i] = work.Piece{Hash: e.Hash, Offset: e.Offset, Length: e.Length}
+	}
+	return h.copy.FillFrom(st, pieces, func(w io.Writer) error {
 		_, err := io.Copy(w, io.NewSectionReader(readerAt{ctx, src}, 0, c.Size))
 		return err // Fill wraps it
 	})
@@ -323,14 +329,11 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 		tracing.End(span, &traced)
 	}()
 	tracing.SetID(span, id)
-	err = c.Commit(ctx, func(content io.ReaderAt, size int64, st work.State) (uint64, error) {
-		pieces, err := f.chunk(ctx, content, size)
-		if err != nil {
-			return 0, err
-		}
+	err = c.Commit(ctx, f.obs, func(content io.ReaderAt, size int64, pieces []work.Piece, st work.State) (uint64, error) {
 		var e vfs.Entry
+		var err error
 		if !lost {
-			e, err = f.commitPieces(ctx, id, handle, st.Generation, st.Times, content, size, pieces)
+			e, err = f.commitPieces(ctx, id, handle, st.Generation, st.Times, content, size, pieces, nil)
 		}
 		if lost || code(err) == flarefsv1.Code_CODE_STALE_GENERATION {
 			if path, err := f.Path(ctx, id); err == nil {
@@ -372,10 +375,14 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 
 // commitPieces uploads what the server lacks, and commits, setting the
 // times given. A chunk that went missing meanwhile is uploaded, and the
-// Commit tried again once.
-func (f *FS) commitPieces(ctx context.Context, id, handle, base uint64, times work.Times, content io.ReaderAt, size int64, pieces []work.Piece) (vfs.Entry, error) {
-	plan, err := f.planUploads(ctx, id, pieces, false)
-	if err != nil {
+// Commit tried again once. A plan, if not nil, is what to upload instead
+// of planning it.
+func (f *FS) commitPieces(ctx context.Context, id, handle, base uint64, times work.Times, content io.ReaderAt, size int64, pieces []work.Piece, planned *uploadPlan) (vfs.Entry, error) {
+	var plan uploadPlan
+	var err error
+	if planned != nil {
+		plan = *planned
+	} else if plan, err = f.planUploads(ctx, id, pieces, false); err != nil {
 		return vfs.Entry{}, err
 	}
 	// Counted once: a retry checks the same chunks again.
@@ -656,6 +663,17 @@ func (f *FS) saveBeside(ctx context.Context, st work.State, naming func(name, ma
 	if n := len(st.Path); n > 0 {
 		folder, name = st.Path[:n-1], st.Path[n-1]
 	}
+	// What the Volume lacks is uploaded before the file is made, so that
+	// a read of the content that fails, as one past a partial snapshot of
+	// content written since can (#370), leaves no empty file behind.
+	plan, err := f.planUploads(ctx, 0, pieces, false)
+	if err != nil {
+		return nil, err
+	}
+	if err := f.uploadChunks(ctx, content, plan); err != nil {
+		return nil, err
+	}
+	plan.upload = nil
 	cname := naming(name, f.machine, f.now())
 	// A new slice: folder shares st.Path's array.
 	where := append(append([]string{}, folder...), cname)
@@ -681,7 +699,7 @@ func (f *FS) saveBeside(ctx context.Context, st work.State, naming func(name, ma
 	}
 	e := meta.EntryOf(r.GetEntry())
 	f.Created(e)
-	_, err = f.commitPieces(ctx, e.ID, r.GetHandle(), e.Generation, st.Times, content, size, pieces)
+	_, err = f.commitPieces(ctx, e.ID, r.GetHandle(), e.Generation, st.Times, content, size, pieces, &plan)
 	err = errors.Join(err, f.release(ctx, r.GetHandle()))
 	if err != nil {
 		return nil, fmt.Errorf("committing %s: %w", tracing.Quote(cname), err)
