@@ -1469,6 +1469,18 @@ func TestLostChunksFetchedOnce(t *testing.T) {
 	if _, err := src.ReadAt(t.Context(), make([]byte, 4096), 0); err != nil {
 		t.Errorf("reading a restored chunk = %v", err)
 	}
+	readThrough(t, src, size)
+}
+
+// readThrough reads src to its end, which waits for the downloads its
+// readahead started, so none writes to the cache after the test.
+func readThrough(t *testing.T, src work.Source, size int64) {
+	t.Helper()
+	for off := int64(0); off < size; off += 1 << 16 {
+		if _, err := src.ReadAt(t.Context(), make([]byte, 1<<16), off); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // TestChunkRestoredBeforeProbe checks a chunk restored between a read that
@@ -1506,6 +1518,47 @@ func TestChunkRestoredBeforeProbe(t *testing.T) {
 		if !bytes.Equal(got, content[:4096]) {
 			t.Fatal("reading a chunk restored before the probe gave other bytes")
 		}
+	}
+	readThrough(t, src, size)
+}
+
+// TestRecoveryChunkGoneSinceRead checks a recovery whose chunk, read
+// once, is evicted from the cache and then gone from the Volume fails,
+// rather than reading zeros where it read the chunk's bytes before.
+func TestRecoveryChunkGoneSinceRead(t *testing.T) {
+	const size = 8 << 20
+	s := newServer()
+	id := saveNew(t, newWriteFS(t, s, t.TempDir()), "large.pst", randomBytes(1, size))
+	// A cache that keeps the chunks read last, not the whole file.
+	tiny, err := data.OpenStore(t.Context(), t.TempDir(), 3<<19, s, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tiny.SetKey(make([]byte, data.KeyLength)); err != nil {
+		t.Fatal(err)
+	}
+	fsys := newWriteFS(t, s, t.TempDir(), func(o *Options) { o.Chunks = tiny })
+	c, err := fsys.extents.Get(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pieces := make([]work.Piece, len(c.Extents))
+	for i, e := range c.Extents {
+		pieces[i] = work.Piece{Hash: e.Hash, Offset: e.Offset, Length: e.Length}
+	}
+	src := fsys.source(pieces, size, work.ForRecovery)
+	// As a recovery's cut reads it all, which evicts the first chunks.
+	for off := int64(0); off < size; off += 1 << 16 {
+		if _, err := src.ReadAt(t.Context(), make([]byte, 1<<16), off); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.mu.Lock()
+	clear(s.chunks)
+	s.mu.Unlock()
+	_, err = src.ReadAt(t.Context(), make([]byte, 4096), 0)
+	if err == nil || errors.Is(err, work.ErrLostChunk) {
+		t.Errorf("reading a chunk read before and gone since = %v, want an error other than ErrLostChunk", err)
 	}
 }
 

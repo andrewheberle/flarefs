@@ -815,7 +815,7 @@ func (f *FS) source(pieces []work.Piece, size int64, use work.SourceUse) work.So
 	for i, p := range pieces {
 		c.Extents[i] = data.Extent{Hash: p.Hash, Offset: p.Offset, Length: p.Length}
 	}
-	s := &chunkSource{content: c, lost: map[[32]byte]time.Time{}, ttl: lostFor}
+	s := &chunkSource{content: c, lost: map[[32]byte]time.Time{}, seen: map[[32]byte]bool{}, ttl: lostFor}
 	switch use {
 	case work.ForCommit:
 		s.f = data.NewExactFile(f.chunks, c)
@@ -838,6 +838,9 @@ type chunkSource struct {
 
 	mu   sync.Mutex
 	lost map[[32]byte]time.Time // when each was found lost
+	// seen, for a recovery, holds the chunks it has read, which it can't
+	// then take for lost.
+	seen map[[32]byte]bool
 	// ttl is how long a lost chunk stays so: lostFor, or for good if
 	// negative, for a recovery.
 	ttl time.Duration
@@ -860,6 +863,9 @@ func (s *chunkSource) ReadAt(ctx context.Context, p []byte, off int64) (int, err
 	}
 	s.mu.Unlock()
 	n, err := s.f.ReadAt(ctx, p, off)
+	if err == nil {
+		s.read(extents)
+	}
 	if !lostChunk(err) {
 		return n, err
 	}
@@ -871,8 +877,16 @@ func (s *chunkSource) ReadAt(ctx context.Context, p []byte, off int64) (int, err
 	for _, e := range extents {
 		if _, err := s.f.ReadAt(ctx, make([]byte, 1), e.Offset); lostChunk(err) {
 			s.mu.Lock()
-			s.lost[e.Hash] = time.Now()
+			wasRead := s.seen[e.Hash]
+			if !wasRead {
+				s.lost[e.Hash] = time.Now()
+			}
 			s.mu.Unlock()
+			if wasRead {
+				// A recovery read its bytes before, so it can't read zeros
+				// now: it fails, to be tried again at the next start.
+				return 0, fmt.Errorf("the chunk at %d: %w", e.Offset, errGoneSinceRead)
+			}
 			found = true
 		}
 	}
@@ -880,9 +894,30 @@ func (s *chunkSource) ReadAt(ctx context.Context, p []byte, off int64) (int, err
 		// Each is there again, restored since the read: read them, rather
 		// than say they're lost while recording none of them, which would
 		// let a recovery read zeros now and the chunks' bytes later.
-		return s.f.ReadAt(ctx, p, off)
+		n, err := s.f.ReadAt(ctx, p, off)
+		if err == nil {
+			s.read(extents)
+		}
+		return n, err
 	}
 	return n, fmt.Errorf("%w: %w", work.ErrLostChunk, err)
+}
+
+// errGoneSinceRead says a chunk a recovery read is gone from the Volume
+// now, so the recovery can't read the same bytes again.
+var errGoneSinceRead = errors.New("a chunk the recovery read before is gone from the Volume")
+
+// read notes, for a recovery's source, that extents were read whole or in
+// part: a chunk read once must read the same until the recovery ends.
+func (s *chunkSource) read(extents []data.Extent) {
+	if s.ttl >= 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, e := range extents {
+		s.seen[e.Hash] = true
+	}
 }
 
 func (s *chunkSource) Prefetch(ctx context.Context, off, n int64) { s.f.Prefetch(ctx, off, n) }
