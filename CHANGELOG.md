@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.5.0](https://github.com/andrewheberle/flarefs/compare/v0.4.0...v0.5.0) (2026-12-14)
+
+
+### ⚠ BREAKING CHANGES
+
+* clients' shared token is refused. Run flarefs login on each machine, give scripts and CI a service account's key, rename each Volume's "web" list to "users", then delete the FLAREFS_TOKEN secret.
+
+### Features
+
+* **client:** install the systemd units with the Linux packages ([#368](https://github.com/andrewheberle/flarefs/issues/368)) ([a19f505](https://github.com/andrewheberle/flarefs/commit/a19f50506d19a3ca655f704d954fa3d85af227a4))
+* **client:** mount with a service account's key ([#361](https://github.com/andrewheberle/flarefs/issues/361)) ([c6dc876](https://github.com/andrewheberle/flarefs/commit/c6dc87673cf76534a58d13b175ba50d1de748ede))
+* clients stop using the shared token ([4d7aea1](https://github.com/andrewheberle/flarefs/commit/4d7aea1fd1c6a236954aa33108ca7ff4f997bdbb))
+* **server:** a read-only MCP server at /mcp ([#359](https://github.com/andrewheberle/flarefs/issues/359)) ([4a73b68](https://github.com/andrewheberle/flarefs/commit/4a73b68f394192c909bcb3c3bef76b344c9d551f))
+* **server:** compare a file's Generations over MCP ([#367](https://github.com/andrewheberle/flarefs/issues/367)) ([aef1a45](https://github.com/andrewheberle/flarefs/commit/aef1a45b2b61e2577ee5e703be9529b17feb5c4e))
+* **server:** service accounts with the client scope ([#360](https://github.com/andrewheberle/flarefs/issues/360)) ([25aa776](https://github.com/andrewheberle/flarefs/commit/25aa7768dec1576286f0d6ac91b7c543892e967d))
+
+
+### Bug Fixes
+
+* **server:** keep a revoked Grant revoked when a refresh was in flight ([#351](https://github.com/andrewheberle/flarefs/issues/351)) ([6fdcb4a](https://github.com/andrewheberle/flarefs/commit/6fdcb4a92b7f1e7966de7be9ed0d90350631b6d1))
+* **server:** let the consent page's answer redirect on ([#363](https://github.com/andrewheberle/flarefs/issues/363)) ([df6bd93](https://github.com/andrewheberle/flarefs/commit/df6bd9396e8132a4926f922c5e55dc457633999b))
+* **server:** read UTF-16 text with a byte order mark over MCP ([#364](https://github.com/andrewheberle/flarefs/issues/364)) ([f15e7f5](https://github.com/andrewheberle/flarefs/commit/f15e7f514ee2f6874fac2d84463bc24ae78bfda2))
+
 ## [0.4.0](https://github.com/andrewheberle/flarefs/compare/v0.3.0...v0.4.0) (2026-12-13)
 
 
