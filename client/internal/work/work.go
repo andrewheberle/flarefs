@@ -766,9 +766,12 @@ func (c *Copy) TakeTimes() (Times, bool) {
 func (c *Copy) Commit(ctx context.Context, obs Observer, commit func(content io.ReaderAt, size int64, pieces []Piece, st State) (uint64, error)) error {
 	c.committing.Lock()
 	defer c.committing.Unlock()
+	// took is how long the cuts took, and cut says one ran: on Windows,
+	// a small cut can take no time the clock shows.
 	var took time.Duration
+	var cut bool
 	defer func() {
-		if obs != nil && took > 0 {
+		if obs != nil && cut {
 			obs.ObserveChunking(ctx, took)
 		}
 	}()
@@ -781,7 +784,7 @@ func (c *Copy) Commit(ctx context.Context, obs Observer, commit func(content io.
 	}
 	start := time.Now()
 	pieces, err := c.cut(ctx, snap)
-	took += time.Since(start)
+	took, cut = time.Since(start), true
 	var gen uint64
 	if err == nil {
 		gen, err = commit(snap.content, snap.size, pieces, snap.st)
