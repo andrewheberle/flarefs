@@ -93,7 +93,7 @@ const LENGTH = {
 } as const;
 
 const CONTENT_RULES =
-  "Returns UTF-8 text up to 256 KiB a call, with offset and length to page through more, and PNG, JPEG, GIF and WebP images up to 5 MiB. Other files, such as Office documents, PDFs and archives, are refused with their type and size.";
+  "Returns UTF-8 text, and UTF-16 text with a byte order mark, up to 256 KiB a call, with offset and length to page through more, and PNG, JPEG, GIF and WebP images up to 5 MiB. Other files, such as Office documents, PDFs and archives, are refused with their type and size.";
 
 /** The tools, in the order they're listed. */
 export const TOOLS: readonly Tool[] = [
@@ -465,7 +465,7 @@ async function readContent(
     case "maybe-text": {
       // The file's start says whether it's text, whatever window is asked
       // for: an executable's header holds NULs, though text may follow it.
-      if (decodeText(head, 0, head.length === size) === null) {
+      if (decodeText(head, 0, head.length === size, undefined, sniffed.encoding) === null) {
         throw new ToolError(refusedType("application/octet-stream", size), "refused-type");
       }
       const offset = optionalInteger(a, "offset", 0) ?? 0;
@@ -475,7 +475,7 @@ async function readContent(
       }
       const end = Math.min(size, offset + length);
       const [bytes, before] = await Promise.all([read(offset, end), read(Math.max(0, offset - 3), offset)]);
-      const window = decodeText(bytes, offset, end === size, before);
+      const window = decodeText(bytes, offset, end === size, before, sniffed.encoding);
       if (window === null) {
         throw new ToolError(refusedType("application/octet-stream", size), "refused-type");
       }
@@ -498,7 +498,7 @@ async function readContent(
 }
 
 function refusedType(type: string, size: number): string {
-  return `The file is ${type}, ${formatSize(size)}. Only UTF-8 text and PNG, JPEG, GIF and WebP images can be read.`;
+  return `The file is ${type}, ${formatSize(size)}. Only UTF-8 text, UTF-16 text with a byte order mark, and PNG, JPEG, GIF and WebP images can be read.`;
 }
 
 /** Reads bytes `start` to `end` (exclusive) of the content `extents` make up, reading only the chunks they fall in. */

@@ -293,6 +293,34 @@ describe("the MCP server", () => {
     expect(result.content).toEqual([{ type: "image", mimeType: "image/png", data: image.toBase64() }]);
   });
 
+  it("reads UTF-16 text with a byte order mark, as Windows writes it, without splitting a character", async () => {
+    // 300 KiB of little-endian UTF-16, as regedit exports, with surrogate
+    // pairs throughout, across chunks of an odd size.
+    const text = "Windows Registry Editor Version 5.00\r\n" + "a😀".repeat(50 * 1024);
+    const units = [0xfeff, ...Array.from({ length: text.length }, (_, i) => text.charCodeAt(i))];
+    await writeFile("export.reg", new Uint8Array(units.flatMap((u) => [u & 0xff, u >> 8])), 100_001);
+    const first = await callTool("read_file", { volume: "dev", path: `/${FOLDER}/export.reg` });
+    const next = /read on with offset (\d+)/.exec(textOf(first, 1))?.[1];
+    expect(next).toBeDefined();
+    const second = await callTool("read_file", { volume: "dev", path: `/${FOLDER}/export.reg`, offset: Number(next) });
+    expect(textOf(first) + textOf(second)).toBe(text);
+    expect(textOf(second, 1)).not.toContain("read on");
+  });
+
+  it("refuses a lone low surrogate a page of UTF-16 text starts with", async () => {
+    // The mark, seven units of "a", a lone low surrogate at bytes 16-17, which
+    // the 16 bytes the type is read from don't reach, then "b".
+    const units = [0xfeff, ...Array.from({ length: 7 }, () => 0x61), 0xdc00, 0x62];
+    await writeFile("lone.txt", new Uint8Array(units.flatMap((u) => [u & 0xff, u >> 8])));
+    const first = await callTool("read_file", { volume: "dev", path: `/${FOLDER}/lone.txt`, length: 16 });
+    expect(textOf(first)).toBe("aaaaaaa");
+    const next = /read on with offset (\d+)/.exec(textOf(first, 1))?.[1];
+    expect(next).toBe("16");
+    const second = await callTool("read_file", { volume: "dev", path: `/${FOLDER}/lone.txt`, offset: Number(next) });
+    expect(second.isError).toBe(true);
+    expect(textOf(second)).toContain("application/octet-stream");
+  });
+
   it("refuses an executable read at an offset into text after its header", async () => {
     // A DOS header, with its NULs, then plain text from offset 64.
     const exe = new Uint8Array(200);
