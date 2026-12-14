@@ -9,11 +9,12 @@ Agents can reach a mounted **Volume** with any filesystem MCP server, but an age
 - **Streamable HTTP only,** on the official `@modelcontextprotocol/server` v2, which implements the 2026-07-28 spec. The deprecated SSE transport isn't offered.
 - **Read-only.** No write tool is registered, and each tool is annotated `readOnlyHint`:
   - `list_volumes`, `list_folder`, `get_info` (including whether a file is **Locked**, and by whose email), `read_file`;
-  - `list_history`, `read_generation` and `list_deleted`.
+  - `list_history`, `read_generation`, `diff_generations` (a unified diff of two **Generations** of a file's text) and `list_deleted`.
 - **Bounded output.**
   - Text, if it's valid UTF-8, up to 256 KiB a call, with an offset and length to page through more.
   - PNG, JPEG, GIF and WebP as images, up to 5 MiB, so a model can look at them.
   - Anything else, such as Office documents, PDFs and archives, is refused with its type and size.
+  - `diff_generations` compares sides of at most 1 MiB of text each, stops after 5,000 changed lines, and returns at most 256 KiB, cut at a hunk boundary with a count of the hunks left out. Sides whose chunks are the same are answered as identical without reading R2.
   - Listings return at most 200 entries a call, with a cursor, and never recurse. The Worker pages a whole `ReadDir`, so the protocol doesn't change for it.
 - **Logged without names.** Each call writes one line to the Worker's logs: the **Principal**, the client, the tool, the **Volume**, the file ID, the result and the duration. File names stay out, as they do in the client's telemetry.
 
