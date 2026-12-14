@@ -15,6 +15,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/andrewheberle/flarefs/client/internal/config"
 	"github.com/andrewheberle/flarefs/client/internal/userdir"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
@@ -53,9 +54,17 @@ func TestLauncher(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The Launcher's child dials the server the config file names, so its
-	// sign-in is stored for that address rather than a passthrough's.
+	// sign-in is stored for that address rather than a passthrough's, and
+	// the server made the default, as flarefs login does.
 	userCache := filepath.Join(cacheDir, "flarefs")
 	storeSignIn(t, env.server, signedIn(t, userCache))
+	configDir, err := userdir.ConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := config.SetServer(filepath.Join(configDir, "flarefs", "config.json"), server); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() {
 		flarefs(t, "", "logout", server)
 		forgetSignIn(t, userCache)
@@ -198,7 +207,7 @@ func keepConfigFile(t *testing.T) {
 		t.Fatalf("moving the config file aside: %v", err)
 	}
 	t.Cleanup(func() {
-		// The config file flarefs login wrote.
+		// The config file the test wrote.
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("removing the test's config file %s: %v", path, err)
 			if existed {

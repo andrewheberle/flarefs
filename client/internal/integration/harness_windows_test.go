@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/url"
@@ -112,9 +113,11 @@ func tearDownSignIns() {
 // Device signs in again rather than using a revoked one.
 func forgetSignIn(t *testing.T, cache string) {
 	t.Helper()
-	id, err := device.ID(t.Context(), cache)
+	// It runs in a cleanup, after t.Context is cancelled.
+	id, err := device.ID(context.Background(), cache)
 	if err != nil {
-		t.Fatal(err)
+		t.Error(err)
+		return
 	}
 	env.mu.Lock()
 	defer env.mu.Unlock()
