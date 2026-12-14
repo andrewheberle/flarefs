@@ -3,6 +3,10 @@
 # zero. Update it with the suite, rather than by hand (scenarios/README.md).
 # action platform session counter count
 fill linux a open 1
+fill windows a open 1
 flush-middle linux a commit 1
+flush-middle windows a commit 1
 flush-append linux a commit 1
+flush-append windows a commit 1
 close linux a release 1
+close windows a release 1
