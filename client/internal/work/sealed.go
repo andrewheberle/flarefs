@@ -106,7 +106,9 @@ func (k *keys) openState(id uint64, b []byte) ([]byte, error) {
 
 // seal seals b whole with aead, bound to aad, after magic.
 func (k *keys) seal(magic []byte, aead cipher.AEAD, b, aad []byte) []byte {
-	out := make([]byte, len(magic)+aead.NonceSize(), len(magic)+len(b)+sealOverhead)
+	// No capacity for the rest: Seal grows out once, and a sum with
+	// len(b) is one CodeQL can't bound.
+	out := make([]byte, len(magic)+aead.NonceSize())
 	copy(out, magic)
 	nonce := out[len(magic):]
 	_, _ = rand.Read(nonce) // never fails
