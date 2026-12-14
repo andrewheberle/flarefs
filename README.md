@@ -47,10 +47,10 @@ A multi-user, distributed file system built on Cloudflare's developer platform. 
 | Lost chunks healed | ✅ | From clients whose chunk cache still holds them (ADR 0030); from Backups in [#311](https://github.com/andrewheberle/flarefs/issues/311) |
 | Backups outside Cloudflare, and rollback | 🚧 | [#177](https://github.com/andrewheberle/flarefs/issues/177) |
 | **Access** | | |
-| Per-user sign-in through one identity provider | ✅ | The Worker's own OAuth server (ADR 0034), for `flarefs login` and the web app |
+| Per-user sign-in through one identity provider | ✅ | The Worker's own OAuth server (ADR 0034), for `flarefs login`, the web app and agents |
 | Per-**Volume** lists of who may use it | ✅ | Each **Volume**'s `users` list, for every client that signs in |
 | Service accounts for backups, CI, scripts and agents | 🚧 | Keys the operator issues, scoped and expiring (ADR 0036), in [#340](https://github.com/andrewheberle/flarefs/issues/340) |
-| Agents signing in over OAuth | 🚧 | [#337](https://github.com/andrewheberle/flarefs/issues/337) |
+| Agents signing in over OAuth | ✅ | The Worker's own OAuth server (ADR 0034), after a consent page for each new client |
 | Roles, such as read-only users | 🚧 | Phase 3 |
 | Permissions finer than per **Volume** | ❌ | |
 | **Operations** | | |
@@ -200,22 +200,13 @@ The design review's plan is in phases. Phases 0 and 1 (decisions and spikes) are
   3. an incremental export for **Backups** ([#222](https://github.com/andrewheberle/flarefs/issues/222));
   4. `flarefs backup` to a local folder ([#223](https://github.com/andrewheberle/flarefs/issues/223)), then to S3-compatible stores ([#224](https://github.com/andrewheberle/flarefs/issues/224));
   5. restoring a **Backup** into a new **Volume** ([#225](https://github.com/andrewheberle/flarefs/issues/225)), and pruning its destination ([#226](https://github.com/andrewheberle/flarefs/issues/226)).
-- **Protecting chunks** (ADR 0030): detection, and repair from copies held elsewhere, rather than parity:
-  - a read of a damaged chunk failing at once rather than retrying ([#248](https://github.com/andrewheberle/flarefs/issues/248));
-  - lost chunks healed from clients that still hold them ([#249](https://github.com/andrewheberle/flarefs/issues/249)), from what garbage collection's weekly listing finds missing or the wrong size;
-  - lost chunks repaired from a **Backup** into the same **Volume**, with Backups ([#177](https://github.com/andrewheberle/flarefs/issues/177)).
+- **Protecting chunks** (ADR 0030): lost chunks repaired from a **Backup** into the same **Volume**, with Backups ([#177](https://github.com/andrewheberle/flarefs/issues/177)). Failing at once on a damaged chunk, and healing lost chunks from clients that still hold them, are done.
 - **Telemetry:**
   - pushing the client's metrics over OTLP with `--metrics`, alongside the Prometheus endpoint ([#232](https://github.com/andrewheberle/flarefs/issues/232)), and its logs with `--logs`, alongside stderr ([#233](https://github.com/andrewheberle/flarefs/issues/233));
   - **Volumes** giving their **Devices** telemetry settings ([#241](https://github.com/andrewheberle/flarefs/issues/241), ADR 0029), in order: settings in `HelloResult` ([#242](https://github.com/andrewheberle/flarefs/issues/242)), admin routes to set them ([#243](https://github.com/andrewheberle/flarefs/issues/243)), and the client applying them from the first `Hello` ([#244](https://github.com/andrewheberle/flarefs/issues/244)).
 - **Volume size** ([#294](https://github.com/andrewheberle/flarefs/issues/294), ADR 0037), in order: the server's counter, enforcement and `Usage` push ([#356](https://github.com/andrewheberle/flarefs/issues/356)), then the client reporting free space and refusing growth early ([#357](https://github.com/andrewheberle/flarefs/issues/357)).
 - **Releases:** deploying the Worker from CI on a release tag ([#204](https://github.com/andrewheberle/flarefs/issues/204)).
 - **Web access** ([#209](https://github.com/andrewheberle/flarefs/issues/209), ADRs 0025 and 0026): a file manager in the browser, signed in through the Worker's own OAuth server (ADR 0034), in three slices. Sign in, browse and download ([#210](https://github.com/andrewheberle/flarefs/issues/210)) is done; next come new folder, rename, move and delete ([#211](https://github.com/andrewheberle/flarefs/issues/211)), and uploads, which encryption and the GC fences no longer block ([#212](https://github.com/andrewheberle/flarefs/issues/212)).
-- **Signing in and MCP** ([#275](https://github.com/andrewheberle/flarefs/issues/275), ADRs 0034 and 0035), in order:
-  1. the Worker as its own OAuth server over one OIDC provider, with per-**Volume** lists for every client and revocable **Grants** ([#334](https://github.com/andrewheberle/flarefs/issues/334));
-  2. `flarefs login` over OAuth ([#335](https://github.com/andrewheberle/flarefs/issues/335));
-  3. the web app signing in through the Worker, with Cloudflare Access removed ([#336](https://github.com/andrewheberle/flarefs/issues/336));
-  4. a read-only MCP server at `/mcp` ([#337](https://github.com/andrewheberle/flarefs/issues/337));
-  5. clients no longer using the shared token ([#338](https://github.com/andrewheberle/flarefs/issues/338)).
 - **Multi-user (Phase 3):** per-**Volume** roles, a **Session** grace period with catch-up through `ChangesSince`, and handling lost **Handles**. Not yet broken into issues.
 - **Being considered:**
   - asynchronous commits ([#129](https://github.com/andrewheberle/flarefs/issues/129), [#138](https://github.com/andrewheberle/flarefs/issues/138));

@@ -335,6 +335,9 @@ describe("signing in from an MCP client", () => {
     const csp = page.headers.get("Content-Security-Policy") ?? "";
     expect(csp).toContain("default-src 'none'");
     expect(csp).toContain("frame-ancestors 'none'");
+    // A browser holds the redirects after a form's post to form-action too:
+    // Allow goes on to the provider, and Deny back to the client.
+    expect(csp).toContain(`form-action 'self' ${new URL(IDP).origin} https://agent.example;`);
     expect(page.headers.get("X-Frame-Options")).toBe("DENY");
 
     const handle = /name="handle" value="([^"]+)"/.exec(html)?.[1] ?? "";

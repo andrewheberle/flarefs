@@ -6,7 +6,9 @@ import lockup from "../../docs/brand/lockups/flarefs-horizontal.svg";
  * consent page and the error page. They carry the brand from `docs/brand/`,
  * whose SVGs the build inlines, and run no script: their Content Security
  * Policy allows only their own style, the favicon as a data URI, and forms
- * posted back to this origin, and forbids framing.
+ * posted back to this origin, and forbids framing. The consent form's answer
+ * redirects the browser on, and a browser holds those redirects to the
+ * policy's form-action as well, so the consent page also allows where they go.
  */
 
 /** Deep Ink and Flare Gold (`docs/brand/GUIDELINES.md`). */
@@ -30,6 +32,12 @@ export interface ConsentPage {
   readonly handle: string;
   /** Where the form posts. */
   readonly action: string;
+  /**
+   * Where the form's answer sends the browser on: the provider's origin for
+   * Allow, and the client's redirect URI for Deny. Each becomes a form-action
+   * source, without which the browser stops at the redirect.
+   */
+  readonly onward: readonly string[];
 }
 
 /** Renders the consent page, with `headers` (the library's binding cookie and anti-framing headers) added to. */
@@ -49,7 +57,7 @@ ${loopback}
 <button type="submit" name="decision" value="allow" class="primary">Allow</button>
 <button type="submit" name="decision" value="deny">Deny</button>
 </form>`;
-  return render("Allow access to FlareFS?", body, 200, headers);
+  return render("Allow access to FlareFS?", body, 200, headers, page.onward.flatMap(formSource));
 }
 
 /** A link on a page, such as to sign in again. */
@@ -70,7 +78,20 @@ export function errorPage(title: string, detail: string, status: number, headers
   return render(title, body, status, headers);
 }
 
-function render(title: string, body: string, status: number, headers: Headers): Response {
+/**
+ * The form-action source for a URL a form's answer redirects to: its origin,
+ * or for a custom scheme, which has none, the scheme. Nothing for a URL that
+ * doesn't parse.
+ */
+function formSource(url: string): string[] {
+  if (!URL.canParse(url)) {
+    return [];
+  }
+  const parsed = new URL(url);
+  return [parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.origin : parsed.protocol];
+}
+
+function render(title: string, body: string, status: number, headers: Headers, formAction: readonly string[] = []): Response {
   const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
   const html = `<!doctype html>
 <html lang="en">
@@ -104,7 +125,7 @@ ${body}
   out.set("Content-Type", "text/html; charset=utf-8");
   out.set(
     "Content-Security-Policy",
-    `default-src 'none'; style-src 'nonce-${nonce}'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`,
+    `default-src 'none'; style-src 'nonce-${nonce}'; img-src data:; form-action ${["'self'", ...new Set(formAction)].join(" ")}; frame-ancestors 'none'; base-uri 'none'`,
   );
   out.set("X-Frame-Options", "DENY");
   out.set("X-Content-Type-Options", "nosniff");
