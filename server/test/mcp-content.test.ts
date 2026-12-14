@@ -85,11 +85,21 @@ describe("decoding a window of UTF-16 text", () => {
   });
 
   it("skips a surrogate pair the window's start cuts", () => {
-    expect(decodeText(le.subarray(6), 6, true, undefined, "utf-16le")).toEqual({ text: "b", start: 8, end: 10 });
+    expect(decodeText(le.subarray(6), 6, true, le.subarray(3, 6), "utf-16le")).toEqual({ text: "b", start: 8, end: 10 });
+  });
+
+  it("refuses a window starting with a lone low surrogate", () => {
+    // "a", a low surrogate with no high one before it, then "b".
+    const bytes = utf16("a\udc00b");
+    expect(decodeText(bytes.subarray(4), 4, true, bytes.subarray(1, 4), "utf-16le")).toBeNull();
   });
 
   it("starts a window at an odd offset on the next unit", () => {
-    expect(decodeText(le.subarray(3), 3, true, undefined, "utf-16le")).toEqual({ text: "😀b", start: 4, end: 10 });
+    expect(decodeText(le.subarray(3), 3, true, le.subarray(0, 3), "utf-16le")).toEqual({ text: "😀b", start: 4, end: 10 });
+  });
+
+  it("skips a surrogate pair cut at an odd offset", () => {
+    expect(decodeText(le.subarray(5), 5, true, le.subarray(2, 5), "utf-16le")).toEqual({ text: "b", start: 8, end: 10 });
   });
 
   it.each([

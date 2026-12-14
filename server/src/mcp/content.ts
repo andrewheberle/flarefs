@@ -117,7 +117,7 @@ export function decodeText(
       return decodeUtf8(bytes, at, last, before);
     case "utf-16le":
     case "utf-16be":
-      return decodeUtf16(bytes, at, last, encoding);
+      return decodeUtf16(bytes, at, last, before, encoding);
     default: {
       const unhandled: never = encoding;
       throw new Error(`unhandled encoding ${JSON.stringify(unhandled)}`);
@@ -186,17 +186,26 @@ function lowSurrogate(unit: number | undefined): boolean {
  * Decodes `bytes`, the file's bytes from offset `at`, as UTF-16 text after
  * a byte order mark at the file's start, which the text leaves out. Code
  * units start at even offsets, so a window starting at an odd one starts a
- * byte on. A surrogate pair the window's start cuts is skipped, and one its
- * end cuts, or a byte of a unit, is left for the next window, unless the
- * window ends at the file's end (`last`).
+ * byte on. A surrogate pair the window's start cuts is skipped, if `before`,
+ * the up to 3 bytes before the window, show the high surrogate it starts
+ * with. One its end cuts, or a byte of a unit, is left for the next window,
+ * unless the window ends at the file's end (`last`).
  *
  * @returns the text, or `null` if the bytes aren't valid UTF-16, or hold a
  * NUL, which text doesn't.
  */
-function decodeUtf16(bytes: Uint8Array, at: number, last: boolean, encoding: "utf-16le" | "utf-16be"): TextWindow | null {
+function decodeUtf16(
+  bytes: Uint8Array,
+  at: number,
+  last: boolean,
+  before: Uint8Array,
+  encoding: "utf-16le" | "utf-16be",
+): TextWindow | null {
+  // The byte at `i` in the window, or before it in `before` if `i` is negative.
+  const byteAt = (i: number): number | undefined => (i < 0 ? before[before.length + i] : bytes[i]);
   const unitAt = (i: number): number | undefined => {
-    const a = bytes[i];
-    const b = bytes[i + 1];
+    const a = byteAt(i);
+    const b = byteAt(i + 1);
     if (a === undefined || b === undefined) {
       return undefined;
     }
@@ -207,10 +216,10 @@ function decodeUtf16(bytes: Uint8Array, at: number, last: boolean, encoding: "ut
   if (from > bytes.length) {
     return null;
   }
-  // A low surrogate the window starts with is the second half of a pair
-  // the window's start cut, so it's skipped. A lone one, which isn't valid,
-  // goes unseen here, but the decoder refuses it in the window before.
-  if (at > 0 && lowSurrogate(unitAt(from))) {
+  // A low surrogate the window starts with, after a high one, is the second
+  // half of a pair the window's start cut, so it's skipped. A lone one isn't
+  // valid, so it's left for the decoder to refuse.
+  if (at > 0 && lowSurrogate(unitAt(from)) && highSurrogate(unitAt(from - 2))) {
     from += 2;
   }
   let to = bytes.length;
