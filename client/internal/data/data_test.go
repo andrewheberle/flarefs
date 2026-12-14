@@ -627,6 +627,48 @@ func TestReadahead(t *testing.T) {
 	}
 }
 
+// TestExactFile checks an exact File fetches only what's read or
+// prefetched, however its reads run.
+func TestExactFile(t *testing.T) {
+	tests := []struct {
+		name     string
+		reads    []int // extents read in order, a byte at each's start
+		prefetch [2]int64
+		want     []int // chunks fetched
+	}{
+		{"sequential reads fetch nothing ahead", []int{0, 1, 2, 3}, [2]int64{}, []int{0, 1, 2, 3}},
+		{"a prefetch fetches the chunks of its bytes", nil, [2]int64{6, 9}, []int{1, 2, 3}},
+		{"a prefetch past the end fetches what's there", nil, [2]int64{78, 10}, []int{19}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			lengths := slices.Repeat([]int{4}, 20)
+			c, chunks := contentOf(pattern(80), lengths...)
+			f := newFakeFetcher(chunks...)
+			store := openStore(t, t.TempDir(), 1<<20, f)
+			file := NewExactFile(store, c)
+			for _, i := range tt.reads {
+				if _, err := file.ReadAt(t.Context(), make([]byte, 1), c.Extents[i].Offset); err != nil {
+					t.Fatal(err)
+				}
+			}
+			file.Prefetch(t.Context(), tt.prefetch[0], tt.prefetch[1])
+			// Every prefetch is registered before Prefetch or ReadAt
+			// returns, so this waits for any stray one too.
+			store.background.Wait()
+			var got []int
+			for i, e := range c.Extents {
+				if f.count(e.Hash) > 0 {
+					got = append(got, i)
+				}
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("fetched chunks %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestReadaheadLeavesTransfersForReads(t *testing.T) {
 	lengths := slices.Repeat([]int{4}, 21)
 	c, chunks := contentOf(pattern(84), lengths...)
@@ -966,6 +1008,31 @@ type corruptFetcher struct{}
 
 func (corruptFetcher) Fetch(context.Context, [32]byte) ([]byte, error) {
 	return nil, fmt.Errorf("fetching a chunk: %w", ErrCorruptChunk)
+}
+
+// wrongFetcher answers every fetch with bytes of the right length that
+// don't match the hash.
+type wrongFetcher struct{ length int }
+
+func (f wrongFetcher) Fetch(context.Context, [32]byte) ([]byte, error) {
+	return make([]byte, f.length), nil
+}
+
+// TestStoreRefusesMismatchedChunk checks a chunk that comes back as other
+// bytes of its length fails with ErrChunkMismatch, which a sparse Working
+// copy's recovery counts as lost (#371).
+func TestStoreRefusesMismatchedChunk(t *testing.T) {
+	c, _ := contentOf(pattern(10), 10)
+	s, err := OpenStore(t.Context(), t.TempDir(), 1<<20, wrongFetcher{10}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetKey(testKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewFile(s, c).ReadAt(t.Context(), make([]byte, 10), 0); !errors.Is(err, ErrChunkMismatch) {
+		t.Errorf("err = %v, want ErrChunkMismatch", err)
+	}
 }
 
 func TestStoreLogsCorruptChunkOnce(t *testing.T) {

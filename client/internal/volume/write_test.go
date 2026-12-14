@@ -42,6 +42,7 @@ type server struct {
 	hideMissing bool
 	commits     int
 	uploads     int
+	fetches     int
 	releases    int
 	calls       int
 	opens       []*flarefsv1.Open
@@ -526,6 +527,7 @@ func (s *server) stats() (calls int, opens []*flarefsv1.Open) {
 func (s *server) Fetch(_ context.Context, hash [32]byte) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.fetches++
 	b, ok := s.chunks[hash]
 	if !ok {
 		return nil, data.ErrNoChunk
@@ -1387,6 +1389,214 @@ func TestFirstCommitAfterAFill(t *testing.T) {
 	}
 }
 
+// TestFirstWriteFetchesWhatItTouches checks the first write to a file the
+// cache doesn't hold fetches only the chunk it writes into, not the whole
+// file, and reads and saves the rest as it was (#371).
+func TestFirstWriteFetchesWhatItTouches(t *testing.T) {
+	const size = 8 << 20
+	s := newServer()
+	content := randomBytes(1, size)
+	id := saveNew(t, newWriteFS(t, s, t.TempDir()), "large.pst", content)
+	// Another machine, whose cache holds none of it.
+	fsys := newWriteFS(t, s, t.TempDir())
+	h, err := fsys.OpenWrite(t.Context(), id, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = h.Close() }()
+	mustWrite(t, h, "a small change", size/2)
+	s.mu.Lock()
+	fetched := s.fetches
+	s.mu.Unlock()
+	if fetched > 2 {
+		t.Errorf("the first write fetched %d chunks", fetched)
+	}
+	want := slices.Clone(content)
+	copy(want[size/2:], "a small change")
+	if got := readAll(t, h); got != string(want) {
+		t.Errorf("the Working copy reads %d bytes, as the file with the change: %v", len(got), got == string(want))
+	}
+	if err := h.Flush(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.content(id); got != string(want) {
+		t.Errorf("the server holds %d bytes, as the file with the change: %v", len(got), got == string(want))
+	}
+}
+
+// TestLostChunksFetchedOnce checks reading a sparse Working copy's base,
+// block by block as a recovery does, asks the Volume for each chunk gone
+// from it about once, not once a block.
+func TestLostChunksFetchedOnce(t *testing.T) {
+	const size = 8 << 20
+	s := newServer()
+	id := saveNew(t, newWriteFS(t, s, t.TempDir()), "large.pst", randomBytes(1, size))
+	fsys := newWriteFS(t, s, t.TempDir())
+	c, err := fsys.extents.Get(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pieces := make([]work.Piece, len(c.Extents))
+	for i, e := range c.Extents {
+		pieces[i] = work.Piece{Hash: e.Hash, Offset: e.Offset, Length: e.Length}
+	}
+	s.mu.Lock()
+	saved := maps.Clone(s.chunks)
+	clear(s.chunks)
+	s.fetches = 0
+	s.mu.Unlock()
+	src := fsys.source(pieces, size, work.ForCopy)
+	for off := int64(0); off < size; off += 4096 {
+		if _, err := src.ReadAt(t.Context(), make([]byte, 4096), off); !errors.Is(err, work.ErrLostChunk) {
+			t.Fatalf("reading at %d = %v, want ErrLostChunk", off, err)
+		}
+	}
+	s.mu.Lock()
+	fetched := s.fetches
+	s.mu.Unlock()
+	if limit := 4 * len(pieces); fetched > limit {
+		t.Errorf("%d fetches for %d lost chunks", fetched, len(pieces))
+	}
+	// Restored, as healing does (#249): asked again once they've been lost
+	// for long enough, not before.
+	s.mu.Lock()
+	maps.Copy(s.chunks, saved)
+	s.mu.Unlock()
+	if _, err := src.ReadAt(t.Context(), make([]byte, 4096), 0); !errors.Is(err, work.ErrLostChunk) {
+		t.Errorf("reading a chunk just found lost = %v, want ErrLostChunk", err)
+	}
+	src.(*chunkSource).ttl = 0
+	if _, err := src.ReadAt(t.Context(), make([]byte, 4096), 0); err != nil {
+		t.Errorf("reading a restored chunk = %v", err)
+	}
+	readThrough(t, src, size)
+}
+
+// readThrough reads src to its end, which waits for the downloads its
+// readahead started, so none writes to the cache after the test.
+func readThrough(t *testing.T, src work.Source, size int64) {
+	t.Helper()
+	for off := int64(0); off < size; off += 1 << 16 {
+		if _, err := src.ReadAt(t.Context(), make([]byte, 1<<16), off); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestChunkRestoredBeforeProbe checks a chunk restored between a read that
+// found it lost and the probe for which chunk it was reads as its bytes,
+// then and later, not as lost once and as its bytes after.
+func TestChunkRestoredBeforeProbe(t *testing.T) {
+	const size = 1 << 20
+	content := randomBytes(1, size)
+	s := newServer()
+	id := saveNew(t, newWriteFS(t, s, t.TempDir()), "large.pst", content)
+	fsys := newWriteFS(t, s, t.TempDir())
+	c, err := fsys.extents.Get(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pieces := make([]work.Piece, len(c.Extents))
+	for i, e := range c.Extents {
+		pieces[i] = work.Piece{Hash: e.Hash, Offset: e.Offset, Length: e.Length}
+	}
+	s.mu.Lock()
+	saved := maps.Clone(s.chunks)
+	clear(s.chunks)
+	s.mu.Unlock()
+	src := fsys.source(pieces, size, work.ForRecovery)
+	src.(*chunkSource).beforeProbe = func() {
+		s.mu.Lock()
+		maps.Copy(s.chunks, saved)
+		s.mu.Unlock()
+	}
+	for range 2 {
+		got := make([]byte, 4096)
+		if _, err := src.ReadAt(t.Context(), got, 0); err != nil {
+			t.Fatalf("reading a chunk restored before the probe = %v", err)
+		}
+		if !bytes.Equal(got, content[:4096]) {
+			t.Fatal("reading a chunk restored before the probe gave other bytes")
+		}
+	}
+	readThrough(t, src, size)
+}
+
+// TestRecoveryChunkGoneSinceRead checks a recovery whose chunk, read
+// once, is evicted from the cache and then gone from the Volume fails,
+// rather than reading zeros where it read the chunk's bytes before.
+func TestRecoveryChunkGoneSinceRead(t *testing.T) {
+	const size = 8 << 20
+	s := newServer()
+	id := saveNew(t, newWriteFS(t, s, t.TempDir()), "large.pst", randomBytes(1, size))
+	// A cache that keeps the chunks read last, not the whole file.
+	tiny, err := data.OpenStore(t.Context(), t.TempDir(), 3<<19, s, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tiny.SetKey(make([]byte, data.KeyLength)); err != nil {
+		t.Fatal(err)
+	}
+	fsys := newWriteFS(t, s, t.TempDir(), func(o *Options) { o.Chunks = tiny })
+	c, err := fsys.extents.Get(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pieces := make([]work.Piece, len(c.Extents))
+	for i, e := range c.Extents {
+		pieces[i] = work.Piece{Hash: e.Hash, Offset: e.Offset, Length: e.Length}
+	}
+	src := fsys.source(pieces, size, work.ForRecovery)
+	// As a recovery's cut reads it all, which evicts the first chunks.
+	for off := int64(0); off < size; off += 1 << 16 {
+		if _, err := src.ReadAt(t.Context(), make([]byte, 1<<16), off); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.mu.Lock()
+	clear(s.chunks)
+	s.mu.Unlock()
+	_, err = src.ReadAt(t.Context(), make([]byte, 4096), 0)
+	if err == nil || errors.Is(err, work.ErrLostChunk) {
+		t.Errorf("reading a chunk read before and gone since = %v, want an error other than ErrLostChunk", err)
+	}
+}
+
+// TestRecoveryLostChunksStayLost checks a recovery's source, unlike a
+// Working copy's, goes on reading a chunk it found lost as lost after it's
+// restored: a recovery cuts the leftover and then uploads its chunks, and
+// the two reads must agree, or the upload fails its hash check.
+func TestRecoveryLostChunksStayLost(t *testing.T) {
+	const size = 1 << 20
+	s := newServer()
+	id := saveNew(t, newWriteFS(t, s, t.TempDir()), "large.pst", randomBytes(1, size))
+	fsys := newWriteFS(t, s, t.TempDir())
+	c, err := fsys.extents.Get(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pieces := make([]work.Piece, len(c.Extents))
+	for i, e := range c.Extents {
+		pieces[i] = work.Piece{Hash: e.Hash, Offset: e.Offset, Length: e.Length}
+	}
+	s.mu.Lock()
+	saved := maps.Clone(s.chunks)
+	clear(s.chunks)
+	s.mu.Unlock()
+	src := fsys.source(pieces, size, work.ForRecovery)
+	if _, err := src.ReadAt(t.Context(), make([]byte, 4096), 0); !errors.Is(err, work.ErrLostChunk) {
+		t.Fatalf("reading a lost chunk = %v, want ErrLostChunk", err)
+	}
+	s.mu.Lock()
+	maps.Copy(s.chunks, saved)
+	s.mu.Unlock()
+	// However long the recovery takes.
+	src.(*chunkSource).lost[pieces[0].Hash] = time.Now().Add(-time.Hour)
+	if _, err := src.ReadAt(t.Context(), make([]byte, 4096), 0); !errors.Is(err, work.ErrLostChunk) {
+		t.Errorf("reading a restored chunk during a recovery = %v, want ErrLostChunk", err)
+	}
+}
+
 // unreadable is content whose every read fails.
 type unreadable struct{}
 
@@ -1648,7 +1858,7 @@ func TestRecoverLeftovers(t *testing.T) {
 					t.Fatal(err)
 				}
 				if tt.dirty {
-					if _, err := c.WriteAt([]byte("unsaved"), 0); err != nil {
+					if _, err := c.WriteAt(t.Context(), []byte("unsaved"), 0); err != nil {
 						t.Fatal(err)
 					}
 				}

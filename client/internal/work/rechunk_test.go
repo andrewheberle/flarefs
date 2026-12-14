@@ -77,11 +77,27 @@ type model struct {
 	// tests have checked the snapshot holds.
 	pieces  []Piece
 	checked map[Piece]bool
+	// store, for a sparse Copy, holds the chunks its base reads, and those
+	// of each Commit, which becomes its base.
+	store *chunkStore
+}
+
+// check checks the Copy reads as the model.
+func (m *model) check() {
+	m.t.Helper()
+	got := make([]byte, len(m.b))
+	n, err := m.c.ReadAt(m.t.Context(), got, 0)
+	if err != nil && !errors.Is(err, io.EOF) {
+		m.t.Fatalf("reading the Copy: %v", err)
+	}
+	if size, _, _ := m.c.Stat(); n != len(m.b) || size != int64(len(m.b)) || !bytes.Equal(got, m.b) {
+		m.t.Fatalf("the Copy reads %d of %d bytes, size %d, the same: %v", n, len(m.b), size, bytes.Equal(got[:n], m.b[:n]))
+	}
 }
 
 func (m *model) write(p []byte, off int64) {
 	m.t.Helper()
-	if _, err := m.c.WriteAt(p, off); err != nil {
+	if _, err := m.c.WriteAt(m.t.Context(), p, off); err != nil {
 		m.t.Fatal(err)
 	}
 	if end := off + int64(len(p)); end > int64(len(m.b)) {
@@ -92,7 +108,7 @@ func (m *model) write(p []byte, off int64) {
 
 func (m *model) truncate(size int64) {
 	m.t.Helper()
-	if err := m.c.Truncate(size); err != nil {
+	if err := m.c.Truncate(m.t.Context(), size); err != nil {
 		m.t.Fatal(err)
 	}
 	if size > int64(len(m.b)) {
@@ -122,6 +138,14 @@ func (m *model) commit() cutStats {
 			m.t.Errorf("%d pieces differ from a full cut's %d", len(pieces), len(want))
 		}
 		for _, p := range pieces {
+			if m.store != nil {
+				// The server would hold every chunk once committed.
+				b := make([]byte, p.Length)
+				if _, err := content.ReadAt(b, p.Offset); err != nil && !errors.Is(err, io.EOF) {
+					return 0, err
+				}
+				m.store.put(p.Hash, b)
+			}
 			if m.checked[p] {
 				continue
 			}
@@ -164,7 +188,7 @@ func TestCommitsCutWhatChanged(t *testing.T) {
 		for seed := range uint64(10) {
 			t.Run(fmt.Sprint(seed), func(t *testing.T) {
 				t.Parallel()
-				commitsCutWhatChanged(t, seed, &commits, &partials)
+				commitsCutWhatChanged(t, seed, &commits, &partials, false)
 			})
 		}
 	})
@@ -174,16 +198,23 @@ func TestCommitsCutWhatChanged(t *testing.T) {
 	}
 }
 
-// commitsCutWhatChanged is one seed's run of TestCommitsCutWhatChanged.
-func commitsCutWhatChanged(t *testing.T, seed uint64, commits, partials *atomic.Int64) {
+// commitsCutWhatChanged is one seed's run of TestCommitsCutWhatChanged,
+// or with sparse set, of TestSparseCommitsCutWhatChanged.
+func commitsCutWhatChanged(t *testing.T, seed uint64, commits, partials *atomic.Int64, sparse bool) {
 	r := rand.New(rand.NewPCG(seed, 370))
 	b := randomBytes(1<<20+r.IntN(3<<20), seed)
-	// Half start from the content's extents, as a fill does.
-	m := &model{t: t, b: slices.Clone(b)}
-	if seed%2 == 1 {
-		m.pieces = chunkOf(t, b)
+	var m *model
+	switch {
+	case sparse:
+		m = sparseModel(t, b)
+	default:
+		// Half start from the content's extents, as a fill does.
+		m = &model{t: t, b: slices.Clone(b)}
+		if seed%2 == 1 {
+			m.pieces = chunkOf(t, b)
+		}
+		m.c = cleanCopyFrom(t, b, m.pieces)
 	}
-	m.c = cleanCopyFrom(t, b, m.pieces)
 	bytesOf := func(n int64) []byte { return randomBytes(int(n), r.Uint64()) }
 	for range 6 {
 		for range 1 + r.IntN(4) {
@@ -205,6 +236,9 @@ func commitsCutWhatChanged(t *testing.T, seed uint64, commits, partials *atomic.
 				// On a cut, which depends on the byte there.
 				m.write(bytesOf(1+r.Int64N(4096)), m.boundary(r))
 			}
+		}
+		if sparse {
+			m.check()
 		}
 		commits.Add(1)
 		if m.commit().partly {
@@ -261,7 +295,7 @@ func TestCommitsCutAll(t *testing.T) {
 			m.write(randomBytes(4096, 7), 2<<20)
 			// A failed write leaves the Copy unable to say what changed.
 			m.failing(func() {
-				if _, err := m.c.WriteAt([]byte("x"), 0); err == nil {
+				if _, err := m.c.WriteAt(m.t.Context(), []byte("x"), 0); err == nil {
 					m.t.Fatal("a write to a closed file succeeded")
 				}
 			})
@@ -271,7 +305,7 @@ func TestCommitsCutAll(t *testing.T) {
 			// Mid-block, so it fails reading the block it cuts short,
 			// before changing anything.
 			m.failing(func() {
-				if err := m.c.Truncate(3<<20 + 100); err == nil {
+				if err := m.c.Truncate(m.t.Context(), 3<<20+100); err == nil {
 					m.t.Fatal("truncating a closed file succeeded")
 				}
 			})
@@ -483,7 +517,7 @@ func TestNoCommitAgainAfterAReplacement(t *testing.T) {
 		if err := m.c.Fill(State{Generation: 9}, nil); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := m.c.WriteAt([]byte("replacement"), 0); err != nil {
+		if _, err := m.c.WriteAt(m.t.Context(), []byte("replacement"), 0); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := content.ReadAt(make([]byte, 4096), size-4096); err != nil {
@@ -629,7 +663,7 @@ func TestFillFromAnotherChunker(t *testing.T) {
 		pieces = append(pieces, Piece{Hash: sha256.Sum256(b[off : off+ChunkTarget]), Offset: off, Length: ChunkTarget})
 	}
 	c := cleanCopyFrom(t, b, pieces)
-	if _, err := c.WriteAt(randomBytes(4096, 2), 4<<20); err != nil {
+	if _, err := c.WriteAt(t.Context(), randomBytes(4096, 2), 4<<20); err != nil {
 		t.Fatal(err)
 	}
 	content := slices.Clone(b)

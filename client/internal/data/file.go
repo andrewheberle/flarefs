@@ -57,11 +57,34 @@ type File struct {
 	window int
 	// fetched is the highest extent index read or prefetched so far.
 	fetched int
+	// exact is set for a File that fetches nothing ahead of its reads.
+	exact bool
 }
 
 // NewFile returns a File reading content from the store.
 func NewFile(store *Store, content Content) *File {
 	return &File{store: store, content: content, read: -1, window: Readahead, fetched: -1}
+}
+
+// NewExactFile returns a File reading content from the store that fetches
+// only the chunks it's asked to read or Prefetch, nothing ahead of them:
+// for a reader that knows what it needs, such as a Commit cutting a sparse
+// Working copy, whose reads would otherwise fetch speculatively (#371).
+func NewExactFile(store *Store, content Content) *File {
+	f := NewFile(store, content)
+	f.exact = true
+	return f
+}
+
+// Prefetch starts fetching the chunks holding the n bytes at off, if the
+// store lacks them, without waiting.
+func (f *File) Prefetch(ctx context.Context, off, n int64) {
+	if n <= 0 || off >= f.content.Size {
+		return
+	}
+	for _, s := range spans(f.content, off, int(min(n, f.content.Size-off))) {
+		f.store.Prefetch(ctx, f.content.Extents[s.extent])
+	}
 }
 
 // Size is the file's size in bytes.
@@ -71,7 +94,9 @@ func (f *File) Size() int64 { return f.content.Size }
 // end of the file returns io.EOF.
 func (f *File) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 	ss := spans(f.content, off, len(p))
-	f.readahead(ctx, ss)
+	if !f.exact {
+		f.readahead(ctx, ss)
+	}
 	n := 0
 	for _, s := range ss {
 		got, err := f.store.ReadAt(ctx, f.content.Extents[s.extent], p[n:n+int(s.to-s.from)], s.from)

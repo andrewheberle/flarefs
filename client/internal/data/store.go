@@ -676,7 +676,7 @@ func (s *Store) download(ctx context.Context, k *sealer, name [32]byte, e Extent
 		return err
 	}
 	if int64(len(b)) != int64(e.Length) || sha256.Sum256(b) != e.Hash {
-		return fmt.Errorf("chunk %x came back as %d bytes that don't match it", e.Hash, len(b))
+		return fmt.Errorf("chunk %x, %d bytes: %w", e.Hash, len(b), ErrChunkMismatch)
 	}
 	size, err := s.write(k, name, e.Hash, b)
 	if err != nil {

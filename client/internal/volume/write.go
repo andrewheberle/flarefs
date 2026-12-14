@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"sort"
 	"sync"
 	"time"
 
@@ -77,7 +78,7 @@ func (h *handle) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 		return 0, vfs.ErrIsFolder
 	}
 	if h.copy.HasContent() {
-		n, err := h.copy.ReadAt(p, off)
+		n, err := h.copy.ReadAt(ctx, p, off)
 		if !errors.Is(err, work.ErrNoContent) {
 			return n, err // io.EOF stays bare, as io.ReaderAt says
 		}
@@ -123,7 +124,7 @@ func (h *handle) WriteAt(ctx context.Context, p []byte, off int64) (int, error) 
 	if err := h.fill(ctx, false); err != nil {
 		return 0, err
 	}
-	return h.copy.WriteAt(p, off)
+	return h.copy.WriteAt(ctx, p, off)
 }
 
 // Truncate implements vfs.File. Truncating to zero starts the Working copy
@@ -135,7 +136,7 @@ func (h *handle) Truncate(ctx context.Context, size int64) error {
 	if err := h.fill(ctx, size == 0); err != nil {
 		return err
 	}
-	return h.copy.Truncate(size)
+	return h.copy.Truncate(ctx, size)
 }
 
 func (h *handle) canWrite() error {
@@ -149,7 +150,9 @@ func (h *handle) canWrite() error {
 }
 
 // fill gives the Working copy content if it has none yet: the server's
-// content, fetched whole, or nothing if empty is set.
+// content, or nothing if empty is set. The server's content isn't fetched:
+// the Working copy is sparse, and reads what hasn't been written from the
+// content's chunks (#371). It's fetched whole only if it can't be sparse.
 func (h *handle) fill(ctx context.Context, empty bool) (err error) {
 	if h.copy.HasContent() {
 		return nil
@@ -184,13 +187,23 @@ func (h *handle) fill(ctx context.Context, empty bool) (err error) {
 	if span.IsRecording() {
 		span.SetAttributes(attribute.Int64("flarefs.bytes", c.Size))
 	}
-	src := data.NewFile(h.fs.chunks, c)
 	// The extents become the Working copy's base, so even its first Commit
 	// cuts only what changed (#370).
 	pieces := make([]work.Piece, len(c.Extents))
 	for i, e := range c.Extents {
 		pieces[i] = work.Piece{Hash: e.Hash, Offset: e.Offset, Length: e.Length}
 	}
+	err = h.copy.FillSparse(ctx, st, pieces, c.Size)
+	if !errors.Is(err, work.ErrNotSparse) {
+		if err == nil && span.IsRecording() {
+			span.SetAttributes(attribute.Bool("flarefs.sparse", true))
+		}
+		return err
+	}
+	if span.IsRecording() {
+		span.SetAttributes(attribute.Bool("flarefs.sparse", false))
+	}
+	src := data.NewFile(h.fs.chunks, c)
 	return h.copy.FillFrom(st, pieces, func(w io.Writer) error {
 		_, err := io.Copy(w, io.NewSectionReader(readerAt{ctx, src}, 0, c.Size))
 		return err // Fill wraps it
@@ -745,7 +758,7 @@ func (f *FS) removeLeftover(st work.State) {
 }
 
 func (f *FS) recover(ctx context.Context, st work.State) error {
-	content, err := f.work.OpenLeftover(st.ID)
+	content, err := f.work.OpenLeftover(ctx, st.ID)
 	if err != nil {
 		return err
 	}
@@ -762,7 +775,7 @@ func (f *FS) recover(ctx context.Context, st work.State) error {
 	f.log.Warn("the client stopped before these changes were saved: kept them as a Recovered copy beside the file",
 		tracing.LogPath("file", st.Path), tracing.LogPath("recovered_copy", where))
 	if lost := content.Lost(); lost > 0 {
-		f.log.Warn("the crash tore part of these changes: the Recovered copy has zeros in their place, or ends early where the last was torn",
+		f.log.Warn("part of these changes couldn't be read, torn by the crash or with chunks gone from the Volume: the Recovered copy has zeros in their place, or ends early where the last was torn",
 			tracing.LogPath("recovered_copy", where), slog.Int("blocks_lost", lost), slog.Int("block_size", 4096))
 	}
 	return nil
@@ -793,6 +806,136 @@ func code(err error) flarefsv1.Code {
 		return r.Code
 	}
 	return flarefsv1.Code_CODE_UNSPECIFIED
+}
+
+// source is what a sparse Working copy reads its blocks never written from:
+// content of size bytes in pieces, through the chunk cache (#371).
+func (f *FS) source(pieces []work.Piece, size int64, use work.SourceUse) work.Source {
+	c := data.Content{Size: size, Extents: make([]data.Extent, len(pieces))}
+	for i, p := range pieces {
+		c.Extents[i] = data.Extent{Hash: p.Hash, Offset: p.Offset, Length: p.Length}
+	}
+	s := &chunkSource{content: c, lost: map[[32]byte]time.Time{}, seen: map[[32]byte]bool{}, ttl: lostFor}
+	switch use {
+	case work.ForCommit:
+		s.f = data.NewExactFile(f.chunks, c)
+	case work.ForRecovery:
+		s.f, s.ttl = data.NewFile(f.chunks, c), -1
+	default:
+		s.f = data.NewFile(f.chunks, c)
+	}
+	return s
+}
+
+// chunkSource reads a Generation's content for a sparse Working copy, and
+// says when a chunk it needs is gone from the Volume, or is corrupt. It
+// remembers those for lostFor, so a recovery reading the blocks around one
+// asks the Volume for it once, not once a block, while a Working copy kept
+// open asks again later, as the chunk may be restored meanwhile.
+type chunkSource struct {
+	f       *data.File
+	content data.Content
+
+	mu   sync.Mutex
+	lost map[[32]byte]time.Time // when each was found lost
+	// seen, for a recovery, holds the chunks it has read, which it can't
+	// then take for lost.
+	seen map[[32]byte]bool
+	// ttl is how long a lost chunk stays so: lostFor, or for good if
+	// negative, for a recovery.
+	ttl time.Duration
+	// beforeProbe, if not nil, is called after a read finds a chunk lost
+	// and before the chunks are probed: a test's way to restore them.
+	beforeProbe func()
+}
+
+// lostFor is how long a chunkSource takes a chunk it found lost to stay so.
+const lostFor = time.Minute
+
+func (s *chunkSource) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
+	extents := s.covering(off, int64(len(p)))
+	s.mu.Lock()
+	for _, e := range extents {
+		if at, ok := s.lost[e.Hash]; ok && (s.ttl < 0 || time.Since(at) < s.ttl) {
+			s.mu.Unlock()
+			return 0, fmt.Errorf("the chunk at %d: %w", e.Offset, work.ErrLostChunk)
+		}
+	}
+	s.mu.Unlock()
+	n, err := s.f.ReadAt(ctx, p, off)
+	if err == nil {
+		s.read(extents)
+	}
+	if !lostChunk(err) {
+		return n, err
+	}
+	if s.beforeProbe != nil {
+		s.beforeProbe()
+	}
+	// Which of the chunks is lost: each is read once, at most.
+	found := false
+	for _, e := range extents {
+		if _, err := s.f.ReadAt(ctx, make([]byte, 1), e.Offset); lostChunk(err) {
+			s.mu.Lock()
+			wasRead := s.seen[e.Hash]
+			if !wasRead {
+				s.lost[e.Hash] = time.Now()
+			}
+			s.mu.Unlock()
+			if wasRead {
+				// A recovery read its bytes before, so it can't read zeros
+				// now: it fails, to be tried again at the next start.
+				return 0, fmt.Errorf("the chunk at %d: %w", e.Offset, errGoneSinceRead)
+			}
+			found = true
+		}
+	}
+	if !found {
+		// Each is there again, restored since the read: read them, rather
+		// than say they're lost while recording none of them, which would
+		// let a recovery read zeros now and the chunks' bytes later.
+		n, err := s.f.ReadAt(ctx, p, off)
+		if err == nil {
+			s.read(extents)
+		}
+		return n, err
+	}
+	return n, fmt.Errorf("%w: %w", work.ErrLostChunk, err)
+}
+
+// errGoneSinceRead says a chunk a recovery read is gone from the Volume
+// now, so the recovery can't read the same bytes again.
+var errGoneSinceRead = errors.New("a chunk the recovery read before is gone from the Volume")
+
+// read notes, for a recovery's source, that extents were read whole or in
+// part: a chunk read once must read the same until the recovery ends.
+func (s *chunkSource) read(extents []data.Extent) {
+	if s.ttl >= 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, e := range extents {
+		s.seen[e.Hash] = true
+	}
+}
+
+func (s *chunkSource) Prefetch(ctx context.Context, off, n int64) { s.f.Prefetch(ctx, off, n) }
+
+// covering returns the extents holding the n bytes at off.
+func (s *chunkSource) covering(off, n int64) []data.Extent {
+	es := s.content.Extents
+	i := sort.Search(len(es), func(i int) bool { return es[i].Offset+int64(es[i].Length) > off })
+	j := i
+	for j < len(es) && es[j].Offset < off+n {
+		j++
+	}
+	return es[i:j]
+}
+
+// lostChunk says whether err is a chunk gone from the Volume, or corrupt.
+func lostChunk(err error) bool {
+	return errors.Is(err, data.ErrNoChunk) || errors.Is(err, data.ErrCorruptChunk) || errors.Is(err, data.ErrChunkMismatch)
 }
 
 // readerAt adapts a data.File to io.ReaderAt with a fixed context.

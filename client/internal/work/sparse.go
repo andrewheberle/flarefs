@@ -1,0 +1,248 @@
+package work
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"strconv"
+)
+
+// Source reads the content a sparse Working copy was filled from, or last
+// committed: a Generation's chunks, which are immutable (#371).
+type Source interface {
+	ReadAt(ctx context.Context, p []byte, off int64) (int, error)
+	// Prefetch starts fetching what the n bytes at off need, without
+	// waiting.
+	Prefetch(ctx context.Context, off, n int64)
+}
+
+// Sources makes the Source of content of size bytes held in pieces, for
+// use.
+type Sources func(pieces []Piece, size int64, use SourceUse) Source
+
+// SourceUse is what a Source is for, which decides how it fetches.
+type SourceUse int
+
+const (
+	// ForCopy is a Working copy's: a run of reads fetches ahead of them,
+	// and a chunk found lost is asked for again a while later, as it may
+	// be restored while the copy stays open.
+	ForCopy SourceUse = iota
+	// ForCommit is a Commit snapshot's: it fetches only what's read or
+	// prefetched, as a Commit knows what it reads.
+	ForCommit
+	// ForRecovery is a leftover's: it fetches ahead, as ForCopy does, but a
+	// chunk found lost stays lost, so that every read of the leftover, as
+	// it's cut and then uploaded, gives the same bytes.
+	ForRecovery
+)
+
+// ErrLostChunk, wrapped in a Source's error, says a chunk the content needs
+// is gone from the Volume. A Recovered copy reads such a block as zeros, as
+// it does a torn one.
+var ErrLostChunk = errors.New("a chunk of the Working copy's base is gone")
+
+// ErrNotSparse is FillSparse's refusal: the Dir has no Sources, or the
+// pieces don't cover the content. The Copy can be filled whole instead.
+var ErrNotSparse = errors.New("the Working copy can't be filled sparsely")
+
+// SetSources makes the Dir fill Working copies sparsely, reading what
+// hasn't been written from sources (#371). log is told of a sparse file
+// the file system couldn't make, which still works, using more disk.
+func (d *Dir) SetSources(sources Sources, log *slog.Logger) {
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	d.sourcing.Store(&sourcing{sources: sources, log: log})
+}
+
+// sourcing is what SetSources gave.
+type sourcing struct {
+	sources Sources
+	log     *slog.Logger
+}
+
+// sources returns what SetSources gave, or nil and a logger that discards.
+func (d *Dir) sources() (Sources, *slog.Logger) {
+	if s := d.sourcing.Load(); s != nil {
+		return s.sources, s.log
+	}
+	return nil, slog.New(slog.DiscardHandler)
+}
+
+// base is what a sparse Working copy's blocks not yet written read from:
+// the content of size bytes in pieces, as of Generation, up to horizon,
+// the smallest size the copy has been since. Past horizon they read as
+// zeros. It's saved beside the copy, as baseSuffix, for recovery.
+type base struct {
+	generation    uint64
+	size, horizon int64
+	pieces        []Piece
+}
+
+// baseSuffix ends the name of a sparse Working copy's saved base, and
+// baseMagic starts it.
+const baseSuffix = ".base"
+
+var baseMagic = []byte("FFWB\x00\x00\x00\x01")
+
+func (d *Dir) basePath(id uint64) string { return d.contentPath(id) + baseSuffix }
+
+// pieceSize is a piece's length in a saved base: its hash and length. Its
+// offset is the sum of the lengths before it.
+const pieceSize = 32 + 4
+
+// saveBase writes Working copy id's base, sealed, through a temporary
+// file.
+func (d *Dir) saveBase(ctx context.Context, k *keys, id uint64, b *base) error {
+	plain := make([]byte, 0, 32+len(b.pieces)*pieceSize)
+	plain = binary.BigEndian.AppendUint64(plain, b.generation)
+	plain = binary.BigEndian.AppendUint64(plain, uint64(b.size))
+	plain = binary.BigEndian.AppendUint64(plain, uint64(b.horizon))
+	plain = binary.BigEndian.AppendUint64(plain, uint64(len(b.pieces)))
+	for _, p := range b.pieces {
+		plain = append(plain, p.Hash[:]...)
+		plain = binary.BigEndian.AppendUint32(plain, p.Length)
+	}
+	tmp := d.basePath(id) + tmpSuffix
+	if err := writeSynced(ctx, tmp, k.seal(baseMagic, k.base, plain, baseAAD(id))); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("saving Working copy %d's base: %w", id, err)
+	}
+	err := ctx.Err()
+	if err == nil {
+		err = os.Rename(tmp, d.basePath(id))
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("saving Working copy %d's base: %w", id, err)
+	}
+	return nil
+}
+
+// loadBase reads Working copy id's base, or returns nil if it has none.
+func (d *Dir) loadBase(ctx context.Context, k *keys, id uint64) (*base, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	sealed, err := os.ReadFile(d.basePath(id))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading Working copy %d's base: %w", id, err)
+	}
+	plain, err := k.open(baseMagic, k.base, sealed, baseAAD(id))
+	if err != nil {
+		return nil, fmt.Errorf("reading Working copy %d's base: %w", id, err)
+	}
+	if len(plain) < 32 {
+		return nil, fmt.Errorf("reading Working copy %d's base: %w", id, errUnsealed)
+	}
+	b := &base{
+		generation: binary.BigEndian.Uint64(plain),
+		size:       int64(binary.BigEndian.Uint64(plain[8:])),
+		horizon:    int64(binary.BigEndian.Uint64(plain[16:])),
+	}
+	n := binary.BigEndian.Uint64(plain[24:])
+	rest := plain[32:]
+	if uint64(len(rest)) != n*pieceSize {
+		return nil, fmt.Errorf("reading Working copy %d's base: %d bytes of pieces, not %d", id, len(rest), n*pieceSize)
+	}
+	b.pieces = make([]Piece, n)
+	var off int64
+	for i := range b.pieces {
+		p := &b.pieces[i]
+		copy(p.Hash[:], rest[i*pieceSize:])
+		p.Length = binary.BigEndian.Uint32(rest[i*pieceSize+32:])
+		p.Offset = off
+		off += int64(p.Length)
+	}
+	if !covers(b.pieces, b.size) || b.horizon < 0 || b.horizon > b.size {
+		return nil, fmt.Errorf("reading Working copy %d's base: its pieces don't cover its %d bytes up to %d", id, b.size, b.horizon)
+	}
+	return b, nil
+}
+
+func baseAAD(id uint64) []byte {
+	return []byte("flarefs working copy base " + strconv.FormatUint(id, 10))
+}
+
+// bound reads a sealed file with a fixed context, for a Commit or a
+// recovery, which read it as an io.ReaderAt.
+type bound struct {
+	ctx context.Context
+	s   *sealedFile
+}
+
+func (b bound) ReadAt(p []byte, off int64) (int, error) { return b.s.readAt(b.ctx, p, off, nil) }
+func (b bound) Close() error                            { return b.s.Close() }
+
+// readSource reads blocks first to last of content of size bytes from src
+// up to horizon, and zeros past it. A block whose chunk is lost reads as
+// zeros, and lost is told, if lost isn't nil.
+func readSource(ctx context.Context, src Source, first, last, size, horizon int64, lost func(i int64)) ([]byte, error) {
+	start, end := first*blockSize, min((last+1)*blockSize, size)
+	b := make([]byte, end-start)
+	if stop := min(end, horizon); stop > start {
+		_, err := src.ReadAt(ctx, b[:stop-start], start)
+		if errors.Is(err, io.EOF) {
+			err = io.ErrUnexpectedEOF
+		}
+		switch {
+		case err == nil:
+		case lost != nil && errors.Is(err, ErrLostChunk) && first < last:
+			// Block by block, so only those whose chunks are lost read as
+			// zeros.
+			for i := first; i <= last; i++ {
+				one, err := readSource(ctx, src, i, i, size, horizon, lost)
+				if err != nil {
+					return nil, err
+				}
+				copy(b[(i-first)*blockSize:], one)
+			}
+		case lost != nil && errors.Is(err, ErrLostChunk):
+			lost(first)
+			clear(b)
+		default:
+			return nil, fmt.Errorf("reading blocks %d to %d from the base: %w", first, last, err)
+		}
+	}
+	return b, nil
+}
+
+// makeSparse asks the file system to keep f's unwritten ranges as holes,
+// which Windows does only when asked (#371). log is told if it can't.
+func makeSparse(ctx context.Context, f *os.File, log *slog.Logger) {
+	if err := setSparse(ctx, f); err != nil && log != nil {
+		log.Debug("can't make a Working copy's file sparse: it uses disk for the blocks not yet written", slog.Any("err", err))
+	}
+}
+
+// writeSynced writes b to a new file at path, synced to disk before it's
+// closed, so a rename over the old one never leaves an empty or partial
+// file after a power cut: a base the copy can't be read without.
+func writeSynced(ctx context.Context, path string, b []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(b)
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}

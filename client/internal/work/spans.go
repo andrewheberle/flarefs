@@ -44,6 +44,41 @@ func (s spans) cut(size int64) spans {
 	return out
 }
 
+// within returns the parts of s from start up to end, in a new array.
+func (s spans) within(start, end int64) spans {
+	var out spans
+	for _, r := range s {
+		if lo, hi := max(r.start, start), min(r.end, end); lo < hi {
+			out = append(out, span{lo, hi})
+		}
+	}
+	return out
+}
+
+// without returns s without the bytes in other, in a new array, in one
+// pass over both, which are sorted.
+func (s spans) without(other spans) spans {
+	var out spans
+	j := 0
+	for _, r := range s {
+		// Ranges of other ending before r can't overlap it, nor any after.
+		for j < len(other) && other[j].end <= r.start {
+			j++
+		}
+		start := r.start
+		for k := j; k < len(other) && other[k].start < r.end; k++ {
+			if start < other[k].start {
+				out = append(out, span{start, other[k].start})
+			}
+			start = max(start, other[k].end)
+		}
+		if start < r.end {
+			out = append(out, span{start, r.end})
+		}
+	}
+	return out
+}
+
 // end is the end of the last range, or 0 if there are none.
 func (s spans) end() int64 {
 	if len(s) == 0 {

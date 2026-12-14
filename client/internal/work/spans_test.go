@@ -1,6 +1,7 @@
 package work
 
 import (
+	"math/rand/v2"
 	"slices"
 	"testing"
 )
@@ -53,6 +54,31 @@ func TestSpansOverlaps(t *testing.T) {
 				t.Errorf("overlaps(%d, %d) = %v, want %v", tt.start, tt.end, got, tt.want)
 			}
 		})
+	}
+}
+
+// TestSpansWithout checks without against subtracting byte by byte.
+func TestSpansWithout(t *testing.T) {
+	r := rand.New(rand.NewPCG(1, 2))
+	random := func() spans {
+		var s spans
+		for range r.IntN(8) {
+			start := r.Int64N(100)
+			s = s.add(start, start+1+r.Int64N(20))
+		}
+		return s
+	}
+	for range 1000 {
+		a, b := random(), random()
+		var want spans
+		for i := int64(0); i < 130; i++ {
+			if a.overlaps(i, i+1) && !b.overlaps(i, i+1) {
+				want = want.add(i, i+1)
+			}
+		}
+		if got := a.without(b); !slices.Equal(got, want) {
+			t.Fatalf("%v without %v = %v, want %v", a, b, got, want)
+		}
 	}
 }
 
