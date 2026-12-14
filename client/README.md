@@ -13,6 +13,8 @@ Releases carry built binaries and Linux packages (the repo's `README.md`, "Insta
 ```sh
 CGO_ENABLED=0 go build -o flarefs ./cmd/flarefs
 FLAREFS_SERVICE_KEY=<key> ./flarefs mount http://127.0.0.1:8787 dev <mountpoint>   # against a local wrangler dev
+# against a server with signing in on: sign in once, which makes it the default
+./flarefs login <server-url>
 ./flarefs mount <volume-id> <mountpoint>
 ```
 

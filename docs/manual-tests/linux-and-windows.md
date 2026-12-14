@@ -8,7 +8,7 @@ Work in a folder called `cross` on the Volume, and use throwaway content, becaus
 
 ## 1. Set up
 
-**Server.** Both machines need to reach the same Worker. With a deployed Worker, add a Volume ID such as `cross-test` to `FLAREFS_VOLUMES` in your deployment's Wrangler config, and deploy from `server/`. Afterwards, take it out again and redeploy.
+**Server.** Both machines need to reach the same Worker. With a deployed Worker, add a Volume such as `cross-test` to `FLAREFS_VOLUMES` in your deployment's Wrangler config, with a `users` list naming the email each tester signs in with, and deploy from `server/`. Afterwards, take it out again and redeploy.
 
 **Clients.** Build both clients from `client/`, on the branch under test:
 
