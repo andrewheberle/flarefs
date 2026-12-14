@@ -323,12 +323,9 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 		tracing.End(span, &traced)
 	}()
 	tracing.SetID(span, id)
-	err = c.Commit(ctx, func(content io.ReaderAt, size int64, st work.State) (uint64, error) {
-		pieces, err := f.chunk(ctx, content, size)
-		if err != nil {
-			return 0, err
-		}
+	err = c.Commit(ctx, f.obs, func(content io.ReaderAt, size int64, pieces []work.Piece, st work.State) (uint64, error) {
 		var e vfs.Entry
+		var err error
 		if !lost {
 			e, err = f.commitPieces(ctx, id, handle, st.Generation, st.Times, content, size, pieces)
 		}

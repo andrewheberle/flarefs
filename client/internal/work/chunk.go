@@ -35,25 +35,47 @@ type Piece struct {
 
 // Chunk splits r into content-defined chunks and hashes each one.
 func Chunk(r io.Reader) ([]Piece, error) {
-	c, err := chunkers.NewChunker(chunkAlgorithm, r, &chunkers.ChunkerOpts{
-		MinSize: ChunkMin, NormalSize: ChunkTarget, MaxSize: ChunkMax,
+	var pieces []Piece
+	err := cutFrom(r, 0, make([]byte, chunkBuffer), func(p Piece) bool {
+		pieces = append(pieces, p)
+		return true
 	})
 	if err != nil {
-		return nil, fmt.Errorf("starting the chunker: %w", err)
+		return nil, err
 	}
-	var pieces []Piece
-	var off int64
+	return pieces, nil
+}
+
+// chunkBuffer is the size of the buffer the chunker reads into: twice the
+// largest chunk, as the chunker's own default.
+const chunkBuffer = 2 * ChunkMax
+
+// cutFrom cuts r, content that starts at off, into chunks, reading into
+// buf, and passes each to each, until it returns false or r ends. A cut
+// depends only on the bytes from the chunk's start, and on how far the
+// content ends past it, so cutting from a chunk's start finds the same
+// cuts as cutting from the start of the file does.
+func cutFrom(r io.Reader, off int64, buf []byte, each func(Piece) bool) error {
+	c, err := chunkers.NewChunkerBuffer(chunkAlgorithm, r, &chunkers.ChunkerOpts{
+		MinSize: ChunkMin, NormalSize: ChunkTarget, MaxSize: ChunkMax,
+	}, buf)
+	if err != nil {
+		return fmt.Errorf("starting the chunker: %w", err)
+	}
 	for {
 		b, err := c.Next()
 		if err != nil && !errors.Is(err, io.EOF) {
-			return nil, fmt.Errorf("chunking: %w", err)
+			return fmt.Errorf("chunking: %w", err)
 		}
 		if len(b) > 0 {
-			pieces = append(pieces, Piece{Hash: sha256.Sum256(b), Offset: off, Length: uint32(len(b))})
+			p := Piece{Hash: sha256.Sum256(b), Offset: off, Length: uint32(len(b))}
 			off += int64(len(b))
+			if !each(p) {
+				return nil
+			}
 		}
 		if errors.Is(err, io.EOF) {
-			return pieces, nil
+			return nil
 		}
 	}
 }

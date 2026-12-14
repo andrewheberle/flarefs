@@ -1,9 +1,9 @@
 # Small writes to a 256 MiB file, as a PST or a database gets (#89). The
 # first write fills the Working copy with the whole file, downloaded, as
-# the cache is cold, and each flush then snapshots, reads and hashes all of
-# it again, whatever the size of the change. This is the baseline for
-# Commits that chunk only what changed (#370) and for a first write that
-# fetches less (#371).
+# the cache is cold. The first flush, the Working copy's first Commit,
+# snapshots, reads and hashes all of it; the append's flush cuts again only
+# what changed (#370). This is the baseline for a first write that fetches
+# less (#371).
 #
 # The content is fixed, so the chunks each write changes, and so its
 # downloads and uploads, are the same every run. The cold cache keeps the
