@@ -424,8 +424,8 @@ func (s *sealedFile) readInto(ctx context.Context, i int64, b []byte) error {
 	return s.readBlocks(ctx, i, i, func(_ int64, old []byte) { copy(b, old) }, nil)
 }
 
-// WriteAt writes p at off, as io.WriterAt does. Writing past the end fills
-// the gap with zeros. Each block written is sealed again whole, so a write
+// WriteAt writes p at off, as io.WriterAt does. Writing past the end leaves
+// a gap that reads as zeros: see grow. Each block written is sealed again whole, so a write
 // covering only part of a block reads it first. A sparse file's reads of
 // blocks never written aren't cancelled: see writeAt.
 func (s *sealedFile) WriteAt(p []byte, off int64) (int, error) {
@@ -580,7 +580,8 @@ func isZero(b []byte) bool {
 	return true
 }
 
-// Truncate changes the content's size. Growing fills with zeros, and
+// Truncate changes the content's size. Growing adds zeros, sealed or, in
+// a sparse file, holes past its horizon, and
 // shrinking to inside a block seals that block again, shorter. A sparse
 // file's reads of blocks never written aren't cancelled: see truncate.
 func (s *sealedFile) Truncate(size int64) error {

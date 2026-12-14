@@ -1424,6 +1424,40 @@ func TestFirstWriteFetchesWhatItTouches(t *testing.T) {
 	}
 }
 
+// TestLostChunksFetchedOnce checks reading a sparse Working copy's base,
+// block by block as a recovery does, asks the Volume for each chunk gone
+// from it about once, not once a block.
+func TestLostChunksFetchedOnce(t *testing.T) {
+	const size = 8 << 20
+	s := newServer()
+	id := saveNew(t, newWriteFS(t, s, t.TempDir()), "large.pst", randomBytes(1, size))
+	fsys := newWriteFS(t, s, t.TempDir())
+	c, err := fsys.extents.Get(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pieces := make([]work.Piece, len(c.Extents))
+	for i, e := range c.Extents {
+		pieces[i] = work.Piece{Hash: e.Hash, Offset: e.Offset, Length: e.Length}
+	}
+	s.mu.Lock()
+	clear(s.chunks)
+	s.fetches = 0
+	s.mu.Unlock()
+	src := fsys.source(pieces, size, true)
+	for off := int64(0); off < size; off += 4096 {
+		if _, err := src.ReadAt(t.Context(), make([]byte, 4096), off); !errors.Is(err, work.ErrLostChunk) {
+			t.Fatalf("reading at %d = %v, want ErrLostChunk", off, err)
+		}
+	}
+	s.mu.Lock()
+	fetched := s.fetches
+	s.mu.Unlock()
+	if limit := 4 * len(pieces); fetched > limit {
+		t.Errorf("%d fetches for %d lost chunks", fetched, len(pieces))
+	}
+}
+
 // unreadable is content whose every read fails.
 type unreadable struct{}
 

@@ -76,9 +76,10 @@ type Dir struct {
 
 	mu     sync.Mutex
 	copies map[uint64]*Copy
-	// sources, if not nil, makes Working copies sparse: see SetSources.
-	sources Sources
-	log     *slog.Logger
+	// sourcing, if set, makes Working copies sparse: see SetSources. It's
+	// atomic, not under mu, as a Copy reads it holding its own lock, which
+	// Peek and Release must be free to take after mu.
+	sourcing atomic.Pointer[sourcing]
 }
 
 // ErrNoKey is a Working copy filled, or leftovers listed, before SetKey.
@@ -181,6 +182,11 @@ func (d *Dir) Leftovers(ctx context.Context) (states []State, unreadable int, er
 		}
 		var st State
 		if err := json.Unmarshal(b, &st); err != nil || st.ID != id {
+			unreadable++
+			continue
+		}
+		if _, err := d.loadBase(k, id); err != nil {
+			// A sparse leftover can't be read without its base.
 			unreadable++
 			continue
 		}
@@ -378,9 +384,7 @@ func (d *Dir) OpenLeftover(ctx context.Context, id uint64) (*Leftover, error) {
 	if err != nil {
 		return nil, err
 	}
-	d.mu.Lock()
-	sources := d.sources
-	d.mu.Unlock()
+	sources, _ := d.sources()
 	if b != nil && sources == nil {
 		return nil, fmt.Errorf("opening Working copy %d: it's sparse, and there's nothing to read its base from", id)
 	}
@@ -490,18 +494,23 @@ func (d *Dir) Peek(id uint64) *Copy {
 
 // Release drops a reference. When the last goes, a Copy with nothing to
 // commit is deleted; a dirty one stays, to be committed by the next writer
-// or recovered after a restart.
+// or recovered after a restart. d.mu isn't held while waiting for c.mu,
+// which a read of a sparse Copy holds while it fetches chunks: every other
+// file's Acquire, Peek and Release would wait too.
 func (d *Dir) Release(c *Copy) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	c.refs--
-	if c.refs > 0 {
+	last := c.refs == 0
+	d.mu.Unlock()
+	if !last {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.state.Dirty {
-		return
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if c.refs > 0 || c.state.Dirty || d.copies[c.id] != c {
+		return // taken again meanwhile, or already gone
 	}
 	// A Copy never filled made no files: any there are a leftover's, kept.
 	made := c.content != nil
@@ -522,11 +531,16 @@ type Copy struct {
 	// Commit waits, then commits what changed meanwhile.
 	committing sync.Mutex
 
+	// mu is taken before dir.mu, never after it.
 	mu      sync.RWMutex
 	content *sealedFile
-	// based is a sparse Copy's base, as saved beside it, or nil.
-	based *base
-	state State
+	// filled says whether content isn't nil, for reading without mu.
+	filled atomic.Bool
+	// based is a sparse Copy's base, as saved beside it, or nil, and
+	// unsaved says its horizon was lowered but couldn't be saved yet.
+	based   *base
+	unsaved bool
+	state   State
 	// writes counts writes and truncations, replaced counts the times the
 	// content was replaced, and holds counts calls to HoldTimes, so that a
 	// Commit, which doesn't hold mu while it runs, can tell what happened
@@ -576,11 +590,9 @@ var ErrSavedElsewhere = errors.New("the changes were saved elsewhere")
 // ErrNoContent is returned by reads and writes of a Copy with no content.
 var ErrNoContent = errors.New("the Working copy has no content")
 
-func (c *Copy) hasContent() bool {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return c.content != nil
-}
+// hasContent says whether the Copy has content, without taking c.mu, so
+// Peek can ask holding d.mu.
+func (c *Copy) hasContent() bool { return c.filled.Load() }
 
 // HasContent says whether the Copy has been filled.
 func (c *Copy) HasContent() bool { return c.hasContent() }
@@ -601,9 +613,7 @@ func (c *Copy) Fill(st State, fill func(w io.Writer) error) error {
 // does. It returns ErrNotSparse if the Dir has no Sources, or the pieces
 // don't cover the content: the caller can fill it whole instead.
 func (c *Copy) FillSparse(st State, pieces []Piece, size int64) error {
-	c.dir.mu.Lock()
-	sources, log := c.dir.sources, c.dir.log
-	c.dir.mu.Unlock()
+	sources, log := c.dir.sources()
 	if sources == nil || size <= 0 || !covers(pieces, size) {
 		return ErrNotSparse
 	}
@@ -640,6 +650,7 @@ func (c *Copy) FillSparse(st State, pieces []Piece, size int64) error {
 	st.ID = c.id
 	st.Dirty = false
 	c.content, c.based = s, b
+	c.filled.Store(true)
 	c.state = st
 	c.replaced++
 	c.forget()
@@ -650,6 +661,8 @@ func (c *Copy) FillSparse(st State, pieces []Piece, size int64) error {
 	}
 	if err := c.saveLocked(); err != nil {
 		c.closeLocked()
+		c.based = nil
+		c.forget()
 		c.dir.remove(c.id)
 		return err
 	}
@@ -690,7 +703,8 @@ func (c *Copy) FillFrom(st State, pieces []Piece, fill func(w io.Writer) error) 
 	}
 	st.ID = c.id
 	st.Dirty = false
-	c.content = s
+	c.content, c.based = s, nil
+	c.filled.Store(true)
 	c.state = st
 	c.replaced++
 	c.forget()
@@ -723,12 +737,15 @@ func (c *Copy) WriteAt(ctx context.Context, p []byte, off int64) (int, error) {
 	}
 	c.writes++
 	size := c.content.Size()
+	if err := c.growingLocked(off + int64(len(p))); err != nil {
+		return 0, fmt.Errorf("writing Working copy %d: %w", c.id, err)
+	}
 	n, err := c.content.writeAt(ctx, p, off)
 	if err != nil {
 		c.forget()
 		return n, fmt.Errorf("writing Working copy %d: %w", c.id, err)
 	}
-	// Writing past the end fills the gap with zeros.
+	// Writing past the end leaves a gap that reads as zeros.
 	c.dmu.Lock()
 	c.dirty = c.dirty.add(min(off, size), off+int64(n))
 	c.dmu.Unlock()
@@ -737,8 +754,8 @@ func (c *Copy) WriteAt(ctx context.Context, p []byte, off int64) (int, error) {
 
 // Truncate changes the size, and marks the Copy dirty. ctx is for reading
 // what a sparse Copy's block cut short held. Shrinking a sparse Copy below
-// its horizon saves the lower horizon first, so the blocks a later growth
-// leaves as holes read as zeros after a crash too.
+// its horizon saves the lower horizon, so the blocks a later growth leaves
+// as holes read as zeros after a crash too.
 func (c *Copy) Truncate(ctx context.Context, size int64) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -750,23 +767,20 @@ func (c *Copy) Truncate(ctx context.Context, size int64) error {
 	}
 	c.writes++
 	old := c.content.Size()
-	if b := c.based; b != nil && size >= 0 && size < b.horizon {
-		k, err := c.dir.key()
-		if err != nil {
-			return err
-		}
-		lower := *b
-		lower.horizon = size
-		if err := c.dir.saveBase(k, c.id, &lower); err != nil {
-			c.forget()
-			return fmt.Errorf("truncating Working copy %d: %w", c.id, err)
-		}
-		c.based = &lower
+	if err := c.growingLocked(size); err != nil {
+		return fmt.Errorf("truncating Working copy %d: %w", c.id, err)
 	}
-	if err := c.content.truncate(ctx, size); err != nil {
-		if c.based != nil {
-			c.content.horizon = min(c.content.horizon, c.based.horizon)
-		}
+	err := c.content.truncate(ctx, size)
+	if b := c.based; b != nil && c.content.horizon < b.horizon {
+		// The lower horizon is saved once the content is cut, as a
+		// leftover's horizon is at most its size: a crash between reads
+		// the same. If it can't be, the next growth tries again first.
+		lower := *b
+		lower.horizon = c.content.horizon
+		c.based = &lower
+		_ = c.saveBaseLocked()
+	}
+	if err != nil {
 		c.forget()
 		return fmt.Errorf("truncating Working copy %d: %w", c.id, err)
 	}
@@ -954,19 +968,44 @@ func (c *Copy) rebaseLocked(gen uint64, size int64, pieces []Piece) {
 	if c.based == nil || c.content == nil {
 		return
 	}
-	c.dir.mu.Lock()
-	sources := c.dir.sources
-	c.dir.mu.Unlock()
-	k, err := c.dir.key()
-	if err != nil || sources == nil {
+	sources, log := c.dir.sources()
+	if sources == nil {
 		return
 	}
 	b := &base{generation: gen, size: size, horizon: min(c.content.horizon, size), pieces: pieces}
-	if err := c.dir.saveBase(k, c.id, b); err != nil {
+	k, err := c.dir.key()
+	if err == nil {
+		err = c.dir.saveBase(k, c.id, b)
+	}
+	if err != nil {
+		log.Warn("can't move a Working copy's base to the Generation just committed: it reads from the one before, whose chunks may go 31 days after this Commit",
+			slog.Uint64("generation", gen), slog.Any("err", err))
 		return
 	}
-	c.based = b
+	c.based, c.unsaved = b, false
 	c.content.src, c.content.horizon = sources(pieces, size, true), b.horizon
+}
+
+// saveBaseLocked saves c.based, a sparse Copy's base, and notes whether
+// it's unsaved. c.mu is held.
+func (c *Copy) saveBaseLocked() error {
+	k, err := c.dir.key()
+	if err == nil {
+		err = c.dir.saveBase(k, c.id, c.based)
+	}
+	c.unsaved = err != nil
+	return err
+}
+
+// growingLocked saves a sparse Copy's lowered horizon, if it couldn't be
+// when it was lowered, before the content grows to end: past the horizon
+// the new blocks are holes, which after a crash would otherwise read what
+// the truncation removed. c.mu is held.
+func (c *Copy) growingLocked(end int64) error {
+	if !c.unsaved || end <= c.content.Size() {
+		return nil
+	}
+	return c.saveBaseLocked()
 }
 
 // snapshot is a copy of a Working copy's content for a Commit to read
@@ -1115,9 +1154,7 @@ func (c *Copy) snapshot(ctx context.Context, whole bool, replaced *uint64) (s *s
 // when a read needs them, as a partial snapshot does: while they're still
 // as they were, or failing with errMoved. c.mu is held for reading.
 func (c *Copy) copySparse(ctx context.Context, f *os.File, s *snapshot, regions spans) error {
-	c.dir.mu.Lock()
-	log := c.dir.log
-	c.dir.mu.Unlock()
+	sources, log := c.dir.sources()
 	makeSparse(f, log)
 	header := make([]byte, headerSize)
 	if _, err := c.content.f.ReadAt(header, 0); err != nil {
@@ -1153,9 +1190,6 @@ func (c *Copy) copySparse(ctx context.Context, f *os.File, s *snapshot, regions 
 		// fetches at once, and nothing more: the Copy's source would fetch
 		// ahead of the reads, by as much as their order, with the uploads',
 		// happened to suggest.
-		c.dir.mu.Lock()
-		sources := c.dir.sources
-		c.dir.mu.Unlock()
 		snap.src = sources(c.based.pieces, c.based.size, false)
 		for _, r := range regions {
 			first, end := r.start/blockSize, (r.end+blockSize-1)/blockSize
@@ -1253,7 +1287,7 @@ func (c *Copy) Discard() {
 // discardLocked drops the content. c.mu is held.
 func (c *Copy) discardLocked() {
 	c.closeLocked()
-	c.based = nil
+	c.based, c.unsaved = nil, false
 	c.state = State{}
 	c.replaced++
 	c.forget()
@@ -1334,5 +1368,6 @@ func (c *Copy) closeLocked() {
 	if c.content != nil {
 		_ = c.content.Close()
 		c.content = nil
+		c.filled.Store(false)
 	}
 }

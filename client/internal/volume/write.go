@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"sort"
 	"sync"
 	"time"
 
@@ -193,12 +194,14 @@ func (h *handle) fill(ctx context.Context, empty bool) (err error) {
 		pieces[i] = work.Piece{Hash: e.Hash, Offset: e.Offset, Length: e.Length}
 	}
 	err = h.copy.FillSparse(st, pieces, c.Size)
-	sparse := !errors.Is(err, work.ErrNotSparse)
-	if span.IsRecording() {
-		span.SetAttributes(attribute.Bool("flarefs.sparse", sparse))
-	}
-	if sparse {
+	if !errors.Is(err, work.ErrNotSparse) {
+		if err == nil && span.IsRecording() {
+			span.SetAttributes(attribute.Bool("flarefs.sparse", true))
+		}
 		return err
+	}
+	if span.IsRecording() {
+		span.SetAttributes(attribute.Bool("flarefs.sparse", false))
 	}
 	src := data.NewFile(h.fs.chunks, c)
 	return h.copy.FillFrom(st, pieces, func(w io.Writer) error {
@@ -772,7 +775,7 @@ func (f *FS) recover(ctx context.Context, st work.State) error {
 	f.log.Warn("the client stopped before these changes were saved: kept them as a Recovered copy beside the file",
 		tracing.LogPath("file", st.Path), tracing.LogPath("recovered_copy", where))
 	if lost := content.Lost(); lost > 0 {
-		f.log.Warn("the crash tore part of these changes: the Recovered copy has zeros in their place, or ends early where the last was torn",
+		f.log.Warn("part of these changes couldn't be read, torn by the crash or with chunks gone from the Volume: the Recovered copy has zeros in their place, or ends early where the last was torn",
 			tracing.LogPath("recovered_copy", where), slog.Int("blocks_lost", lost), slog.Int("block_size", 4096))
 	}
 	return nil
@@ -812,25 +815,69 @@ func (f *FS) source(pieces []work.Piece, size int64, readahead bool) work.Source
 	for i, p := range pieces {
 		c.Extents[i] = data.Extent{Hash: p.Hash, Offset: p.Offset, Length: p.Length}
 	}
-	if !readahead {
-		return chunkSource{data.NewExactFile(f.chunks, c)}
+	s := &chunkSource{content: c, lost: map[[32]byte]bool{}}
+	if readahead {
+		s.f = data.NewFile(f.chunks, c)
+	} else {
+		s.f = data.NewExactFile(f.chunks, c)
 	}
-	return chunkSource{data.NewFile(f.chunks, c)}
+	return s
 }
 
 // chunkSource reads a Generation's content for a sparse Working copy, and
-// says when a chunk it needs is gone from the Volume.
-type chunkSource struct{ f *data.File }
+// says when a chunk it needs is gone from the Volume, or is corrupt. It
+// remembers those, so a recovery reading the blocks around one asks the
+// Volume for it once, not once a block.
+type chunkSource struct {
+	f       *data.File
+	content data.Content
 
-func (s chunkSource) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
-	n, err := s.f.ReadAt(ctx, p, off)
-	if errors.Is(err, data.ErrNoChunk) || errors.Is(err, data.ErrCorruptChunk) {
-		err = fmt.Errorf("%w: %w", work.ErrLostChunk, err)
-	}
-	return n, err
+	mu   sync.Mutex
+	lost map[[32]byte]bool
 }
 
-func (s chunkSource) Prefetch(ctx context.Context, off, n int64) { s.f.Prefetch(ctx, off, n) }
+func (s *chunkSource) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
+	extents := s.covering(off, int64(len(p)))
+	s.mu.Lock()
+	for _, e := range extents {
+		if s.lost[e.Hash] {
+			s.mu.Unlock()
+			return 0, fmt.Errorf("the chunk at %d: %w", e.Offset, work.ErrLostChunk)
+		}
+	}
+	s.mu.Unlock()
+	n, err := s.f.ReadAt(ctx, p, off)
+	if !lostChunk(err) {
+		return n, err
+	}
+	// Which of the chunks is lost: each is read once, at most.
+	for _, e := range extents {
+		if _, err := s.f.ReadAt(ctx, make([]byte, 1), e.Offset); lostChunk(err) {
+			s.mu.Lock()
+			s.lost[e.Hash] = true
+			s.mu.Unlock()
+		}
+	}
+	return n, fmt.Errorf("%w: %w", work.ErrLostChunk, err)
+}
+
+func (s *chunkSource) Prefetch(ctx context.Context, off, n int64) { s.f.Prefetch(ctx, off, n) }
+
+// covering returns the extents holding the n bytes at off.
+func (s *chunkSource) covering(off, n int64) []data.Extent {
+	es := s.content.Extents
+	i := sort.Search(len(es), func(i int) bool { return es[i].Offset+int64(es[i].Length) > off })
+	j := i
+	for j < len(es) && es[j].Offset < off+n {
+		j++
+	}
+	return es[i:j]
+}
+
+// lostChunk says whether err is a chunk gone from the Volume, or corrupt.
+func lostChunk(err error) bool {
+	return errors.Is(err, data.ErrNoChunk) || errors.Is(err, data.ErrCorruptChunk)
+}
 
 // readerAt adapts a data.File to io.ReaderAt with a fixed context.
 type readerAt struct {

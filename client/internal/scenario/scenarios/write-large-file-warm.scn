@@ -1,4 +1,4 @@
-# The first write to a 256 MiB file whose chunks are all in the cache, as
+# The first write to a 256 MiB file whose chunks are in the cache, as
 # when Outlook reopens a PST it read the day before (#371). The fill copies
 # none of the file into the Working copy, which is sparse; write-large-file
 # is the cold case.
@@ -6,9 +6,9 @@
 # The mount restarts after the setup keeping its cache, so that on Windows
 # no Working copy is left from the seed when the fill starts: the cache
 # manager can hold a file this large open after its last CloseHandle. The
-# warmup run's fill downloads the chunks its seed didn't upload, as when
-# another scenario seeded the same content first, and its close uploads the
-# write's chunk, so every measured run finds both cached. The content is
+# warmup run's close downloads the chunks around the write that its seed
+# didn't upload, as when another scenario seeded the same content first,
+# and uploads the write's chunk, so every measured run finds them cached. The content is
 # fixed, so the counts are the same every run.
 cache kept
 content fixed

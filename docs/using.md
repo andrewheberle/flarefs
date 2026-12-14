@@ -158,7 +158,7 @@ lists the deleted files at or under that folder (`/` for the whole **Volume**) w
 
 ## Files FlareFS isn't suited for
 
-FlareFS is built for documents. Some large files that applications rewrite in place work correctly, but slowly. A write fetches only the chunks it changes part of, and each **Commit** reads and hashes only the chunks around what changed, unless more than half the file changed (#89, ADR 0038). But each **Commit** still sends the server the whole file's list of chunks, which grows with the file (#372). Use them from one machine at a time (ADR 0009):
+FlareFS is built for documents. Some large files that applications rewrite in place work correctly, but slowly. A write fetches only the chunks around what it changes, and each **Commit** reads and hashes only the chunks around what changed, unless more than half the file changed (#89, ADR 0038). But each **Commit** still sends the server the whole file's list of chunks, which grows with the file (#372). Use them from one machine at a time (ADR 0009):
 
 - **Disk images** (VM disks and the like): here be dragons. A busy virtual machine writes all over its disk, and each **Commit** of an image tens of GiB in size sends a list of tens of thousands of chunks. Keep them off a **Volume**.
 - **Databases used in place**, such as SQLite, Access, or MYOB and QuickBooks company files in single-user mode: they work from one machine, and a busy one commits often.
@@ -194,8 +194,8 @@ The machine's identity is `device-id` in `--cache-dir`. It isn't secret, but kee
 | The mount fails saying access is refused (403) or the **Volume** isn't found (404) | Your email isn't on that **Volume**'s list, or the ID is wrong. Ask your operator. |
 | The mount fails saying the server needs upgrading | The server is older than the client. Ask your operator. |
 | A sign-in stopped working after `device-id` was deleted, or `--cache-dir` changed | Sign-ins belong to the machine's identity. Sign in again. |
-| The log warns that a **Working copy** was kept unread | It couldn't be opened, often because it was sealed with another machine identity's key. It's tried again at each mount. If its file was written meanwhile, it's set aside as `kept-<id>-<time>` and `kept-<id>-<time>.json` in `work/<volume ID>/` under `--cache-dir`. To try one again, stop the client and rename the pair back to `<id>` and `<id>.json`, if no files have those names. |
-| A **Recovered copy**'s log line says blocks were lost | A crash tore part of the **Working copy**. Those blocks are recovered as zeros, or the copy ends early if the last block was cut short. |
+| The log warns that a **Working copy** was kept unread | It couldn't be opened, often because it was sealed with another machine identity's key. It's tried again at each mount. If its file was written meanwhile, it's set aside as `kept-<id>-<time>` and `kept-<id>-<time>.json` in `work/<volume ID>/` under `--cache-dir`, with `kept-<id>-<time>.base` for a copy of a file that had content (ADR 0038). To try one again, stop the client and rename them back to `<id>`, `<id>.json` and `<id>.base`, if no files have those names. Do it soon: a `.base` copy reads what wasn't written from the file's chunks, which can be deleted 31 days after the file last held them (ADR 0022). |
+| A **Recovered copy**'s log line says blocks were lost | A crash tore part of the **Working copy**, or a chunk it reads from is gone from the **Volume** (ADR 0038). Those blocks are recovered as zeros, or the copy ends early if the last block was cut short. |
 
 ## Agents: the MCP server
 

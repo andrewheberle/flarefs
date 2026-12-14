@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // chunkStore holds chunks by hash, as the Volume does, for sparse Copies'
@@ -423,4 +425,269 @@ func TestSparseCopyRemoved(t *testing.T) {
 	if _, err := os.Stat(m.c.dir.basePath(1)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the base is still there: %v", err)
 	}
+}
+
+// TestSparseCopyLockOrder checks lookups (Peek and Release), writes and
+// Commits of a sparse Copy, all at once, never deadlock: a Commit takes
+// the Dir's Sources holding the Copy's lock, which Peek and Release take
+// after the Dir's.
+func TestSparseCopyLockOrder(t *testing.T) {
+	const size = 2 << 20
+	m := sparseModel(t, randomBytes(size, 1))
+	d := m.c.dir
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	stop := time.Now().Add(500 * time.Millisecond)
+	wg.Go(func() {
+		for time.Now().Before(stop) {
+			if c := d.Peek(1); c != nil {
+				d.Release(c)
+			}
+		}
+	})
+	wg.Go(func() {
+		for i := 0; time.Now().Before(stop); i++ {
+			if _, err := m.c.WriteAt(context.Background(), []byte{byte(i)}, int64(i*4099%size)); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	})
+	wg.Go(func() {
+		for time.Now().Before(stop) {
+			err := m.c.Commit(context.Background(), nil, func(content io.ReaderAt, size int64, pieces []Piece, st State) (uint64, error) {
+				for _, p := range pieces {
+					b := make([]byte, p.Length)
+					if _, err := content.ReadAt(b, p.Offset); err != nil && !errors.Is(err, io.EOF) {
+						return 0, err
+					}
+					m.store.put(p.Hash, b)
+				}
+				return st.Generation + 1, nil
+			})
+			if err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("deadlocked")
+	}
+}
+
+// heldSource is a Source whose reads wait for release, as a fetch of a
+// chunk the cache lacks waits on the network, and say when one starts.
+type heldSource struct {
+	Source
+	started chan<- struct{}
+	release <-chan struct{}
+}
+
+func (s heldSource) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
+	s.started <- struct{}{}
+	<-s.release
+	return s.Source.ReadAt(ctx, p, off)
+}
+
+// TestSparseSlowReadStallsOnlyItsFile checks a read of a sparse Copy
+// waiting on the network holds up only writes to that file, and the reads
+// queued behind them, never another file's Working copy, nor the Dir.
+func TestSparseSlowReadStallsOnlyItsFile(t *testing.T) {
+	const size = 1 << 20
+	b := randomBytes(size, 1)
+	store := newChunkStore()
+	pieces := chunkOf(t, b)
+	store.putAll(b, pieces)
+	started, release := make(chan struct{}, 1), make(chan struct{})
+	defer close(release)
+	d, err := openKeyed(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(d.Close)
+	d.SetSources(func(pieces []Piece, size int64, readahead bool) Source {
+		return heldSource{store.sources(pieces, size, readahead), started, release}
+	}, nil)
+	slow, other := d.Acquire(1), d.Acquire(2)
+	for _, c := range []*Copy{slow, other} {
+		if err := c.FillSparse(State{Generation: 3}, pieces, size); err != nil {
+			t.Fatal(err)
+		}
+	}
+	go func() { _, _ = slow.ReadAt(context.Background(), make([]byte, 10), 0) }()
+	<-started
+	// A write to the same file waits for the read; a Release, Peek or
+	// Acquire of any file mustn't.
+	go func() { _, _ = slow.WriteAt(context.Background(), []byte("x"), size/2) }()
+	time.Sleep(20 * time.Millisecond)
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		for _, id := range []uint64{1, 2} {
+			if c := d.Peek(id); c != nil {
+				d.Release(c)
+			}
+		}
+		d.Release(d.Acquire(3))
+		// Another file's writes and reads go on, though its reads of holes
+		// wait on the network too: here, for their own fetch.
+		if _, err := other.WriteAt(context.Background(), make([]byte, blockSize), 0); err != nil {
+			t.Error(err)
+		}
+		if _, err := other.ReadAt(context.Background(), make([]byte, blockSize), 0); err != nil {
+			t.Error(err)
+		}
+	}()
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a read of one file waiting on the network held up the Dir or another file")
+	}
+}
+
+// TestSparseFailedTruncate checks a truncation of a sparse Copy that fails
+// reading the block it cuts short, as when its request is cancelled,
+// leaves the Copy as it was, reading the same, before and after a crash.
+func TestSparseFailedTruncate(t *testing.T) {
+	const size = 8<<20 + 100
+	root := t.TempDir()
+	m := sparseModelIn(t, root, randomBytes(size, 1))
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := m.c.Truncate(cancelled, 5<<20+77); err == nil {
+		t.Fatal("the truncation read the block it cut short with a cancelled context")
+	}
+	m.check()
+	m.write(randomBytes(10, 2), 1<<20)
+	m.check()
+	m.c.dir.Close()
+	checkLeftover(t, root, m.store, m.b, 0)
+}
+
+// blockBaseSaves makes saving Working copy 1's base fail, by putting a
+// folder where its temporary file goes, until the returned func is called.
+func blockBaseSaves(t *testing.T, d *Dir) func() {
+	t.Helper()
+	tmp := d.basePath(1) + tmpSuffix
+	// Not empty, so the failed save's clean-up can't remove it.
+	if err := os.MkdirAll(filepath.Join(tmp, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		if err := os.RemoveAll(tmp); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestSparseShrinkSavedBeforeGrowth checks a sparse Copy shrunk below its
+// horizon, whose lower horizon can't be saved, grows again only once it's
+// saved: else a crash would bring back what the truncation removed.
+func TestSparseShrinkSavedBeforeGrowth(t *testing.T) {
+	const size = 8 << 20
+	root := t.TempDir()
+	m := sparseModelIn(t, root, randomBytes(size, 1))
+	unblock := blockBaseSaves(t, m.c.dir)
+	m.truncate(4 << 20)
+	if _, err := m.c.WriteAt(t.Context(), []byte("x"), 6<<20); err == nil {
+		t.Fatal("the Copy grew past a horizon not saved")
+	}
+	if err := m.c.Truncate(t.Context(), 6<<20); err == nil {
+		t.Fatal("the Copy grew past a horizon not saved")
+	}
+	m.check()
+	unblock()
+	m.write([]byte("x"), 6<<20)
+	m.check()
+	m.c.dir.Close()
+	checkLeftover(t, root, m.store, m.b, 0)
+}
+
+// TestSparseRebaseFails checks a sparse Copy whose new base can't be saved
+// after a Commit keeps reading from the old one, as saved.
+func TestSparseRebaseFails(t *testing.T) {
+	const size = 8 << 20
+	root := t.TempDir()
+	m := sparseModelIn(t, root, randomBytes(size, 1))
+	m.write(randomBytes(10, 2), 3<<20)
+	unblock := blockBaseSaves(t, m.c.dir)
+	m.commit()
+	unblock()
+	m.check()
+	k, err := m.c.dir.key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := m.c.dir.loadBase(k, 1); err != nil || saved.generation != 3 {
+		t.Errorf("the saved base is %+v, %v: want the fill's, Generation 3", saved, err)
+	}
+	m.write(randomBytes(10, 3), 5<<20)
+	m.c.dir.Close()
+	checkLeftover(t, root, m.store, m.b, 0)
+}
+
+// TestSparseCommitNeedsLostChunk checks a Commit that must read a chunk
+// gone from the Volume fails, and leaves the Copy dirty.
+func TestSparseCommitNeedsLostChunk(t *testing.T) {
+	const size = 8 << 20
+	m := sparseModel(t, randomBytes(size, 1))
+	m.write(randomBytes(10, 2), 3<<20)
+	for _, p := range m.pieces {
+		m.store.lose(p.Hash)
+	}
+	called := false
+	err := m.c.Commit(t.Context(), nil, func(io.ReaderAt, int64, []Piece, State) (uint64, error) {
+		called = true
+		return 4, nil
+	})
+	if !errors.Is(err, ErrLostChunk) || called {
+		t.Errorf("Commit = %v, committed %v: want ErrLostChunk, before committing", err, called)
+	}
+	if !m.c.State().Dirty {
+		t.Error("the Copy isn't dirty")
+	}
+}
+
+// TestSparseLeftoverNeedsItsBase checks a sparse leftover isn't opened
+// without its base: by a Dir without Sources, nor with its base damaged,
+// which Leftovers counts as unreadable, keeping it.
+func TestSparseLeftoverNeedsItsBase(t *testing.T) {
+	t.Run("no sources", func(t *testing.T) {
+		root := t.TempDir()
+		m := sparseModelIn(t, root, randomBytes(1<<20, 1))
+		m.write(randomBytes(10, 2), 5000)
+		m.c.dir.Close()
+		d, err := openKeyed(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(d.Close)
+		if _, err := d.OpenLeftover(t.Context(), 1); err == nil {
+			t.Error("opened a sparse leftover with nothing to read its base from")
+		}
+	})
+	t.Run("damaged base", func(t *testing.T) {
+		root := t.TempDir()
+		m := sparseModelIn(t, root, randomBytes(1<<20, 1))
+		m.write(randomBytes(10, 2), 5000)
+		m.c.dir.Close()
+		if err := os.WriteFile(m.c.dir.basePath(1), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		d := sparseDir(t, root, m.store)
+		states, unreadable, err := d.Leftovers(t.Context())
+		if err != nil || len(states) != 0 || unreadable != 1 {
+			t.Errorf("Leftovers = %d, %d unreadable, %v: want it unreadable", len(states), unreadable, err)
+		}
+		if _, err := os.Stat(d.contentPath(1)); err != nil {
+			t.Errorf("the leftover isn't kept: %v", err)
+		}
+	})
 }

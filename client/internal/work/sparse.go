@@ -42,9 +42,21 @@ func (d *Dir) SetSources(sources Sources, log *slog.Logger) {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.sources, d.log = sources, log
+	d.sourcing.Store(&sourcing{sources: sources, log: log})
+}
+
+// sourcing is what SetSources gave.
+type sourcing struct {
+	sources Sources
+	log     *slog.Logger
+}
+
+// sources returns what SetSources gave, or nil and a logger that discards.
+func (d *Dir) sources() (Sources, *slog.Logger) {
+	if s := d.sourcing.Load(); s != nil {
+		return s.sources, s.log
+	}
+	return nil, slog.New(slog.DiscardHandler)
 }
 
 // base is what a sparse Working copy's blocks not yet written read from:
@@ -82,7 +94,7 @@ func (d *Dir) saveBase(k *keys, id uint64, b *base) error {
 		plain = binary.BigEndian.AppendUint32(plain, p.Length)
 	}
 	tmp := d.basePath(id) + tmpSuffix
-	if err := os.WriteFile(tmp, k.seal(baseMagic, k.base, plain, baseAAD(id)), 0o600); err != nil {
+	if err := writeSynced(tmp, k.seal(baseMagic, k.base, plain, baseAAD(id))); err != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("saving Working copy %d's base: %w", id, err)
 	}
@@ -187,4 +199,22 @@ func makeSparse(f *os.File, log *slog.Logger) {
 	if err := setSparse(f); err != nil && log != nil {
 		log.Debug("can't make a Working copy's file sparse: it uses disk for the blocks not yet written", slog.Any("err", err))
 	}
+}
+
+// writeSynced writes b to a new file at path, synced to disk before it's
+// closed, so a rename over the old one never leaves an empty or partial
+// file after a power cut: a base the copy can't be read without.
+func writeSynced(path string, b []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
