@@ -193,7 +193,7 @@ func (h *handle) fill(ctx context.Context, empty bool) (err error) {
 	for i, e := range c.Extents {
 		pieces[i] = work.Piece{Hash: e.Hash, Offset: e.Offset, Length: e.Length}
 	}
-	err = h.copy.FillSparse(st, pieces, c.Size)
+	err = h.copy.FillSparse(ctx, st, pieces, c.Size)
 	if !errors.Is(err, work.ErrNotSparse) {
 		if err == nil && span.IsRecording() {
 			span.SetAttributes(attribute.Bool("flarefs.sparse", true))
@@ -815,7 +815,7 @@ func (f *FS) source(pieces []work.Piece, size int64, readahead bool) work.Source
 	for i, p := range pieces {
 		c.Extents[i] = data.Extent{Hash: p.Hash, Offset: p.Offset, Length: p.Length}
 	}
-	s := &chunkSource{content: c, lost: map[[32]byte]bool{}}
+	s := &chunkSource{content: c, lost: map[[32]byte]time.Time{}, ttl: lostFor}
 	if readahead {
 		s.f = data.NewFile(f.chunks, c)
 	} else {
@@ -826,21 +826,27 @@ func (f *FS) source(pieces []work.Piece, size int64, readahead bool) work.Source
 
 // chunkSource reads a Generation's content for a sparse Working copy, and
 // says when a chunk it needs is gone from the Volume, or is corrupt. It
-// remembers those, so a recovery reading the blocks around one asks the
-// Volume for it once, not once a block.
+// remembers those for lostFor, so a recovery reading the blocks around one
+// asks the Volume for it once, not once a block, while a Working copy kept
+// open asks again later, as the chunk may be restored meanwhile.
 type chunkSource struct {
 	f       *data.File
 	content data.Content
 
 	mu   sync.Mutex
-	lost map[[32]byte]bool
+	lost map[[32]byte]time.Time // when each was found lost
+	// ttl is how long a lost chunk stays so: lostFor, but for tests.
+	ttl time.Duration
 }
+
+// lostFor is how long a chunkSource takes a chunk it found lost to stay so.
+const lostFor = time.Minute
 
 func (s *chunkSource) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 	extents := s.covering(off, int64(len(p)))
 	s.mu.Lock()
 	for _, e := range extents {
-		if s.lost[e.Hash] {
+		if at, ok := s.lost[e.Hash]; ok && time.Since(at) < s.ttl {
 			s.mu.Unlock()
 			return 0, fmt.Errorf("the chunk at %d: %w", e.Offset, work.ErrLostChunk)
 		}
@@ -854,7 +860,7 @@ func (s *chunkSource) ReadAt(ctx context.Context, p []byte, off int64) (int, err
 	for _, e := range extents {
 		if _, err := s.f.ReadAt(ctx, make([]byte, 1), e.Offset); lostChunk(err) {
 			s.mu.Lock()
-			s.lost[e.Hash] = true
+			s.lost[e.Hash] = time.Now()
 			s.mu.Unlock()
 		}
 	}
@@ -876,7 +882,7 @@ func (s *chunkSource) covering(off, n int64) []data.Extent {
 
 // lostChunk says whether err is a chunk gone from the Volume, or corrupt.
 func lostChunk(err error) bool {
-	return errors.Is(err, data.ErrNoChunk) || errors.Is(err, data.ErrCorruptChunk)
+	return errors.Is(err, data.ErrNoChunk) || errors.Is(err, data.ErrCorruptChunk) || errors.Is(err, data.ErrChunkMismatch)
 }
 
 // readerAt adapts a data.File to io.ReaderAt with a fixed context.

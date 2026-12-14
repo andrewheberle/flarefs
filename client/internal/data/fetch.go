@@ -31,6 +31,11 @@ var ErrTransferFailed = errors.New("a chunk transfer failed")
 // An adapter maps it to EIO, as it does a chunk whose hash doesn't match.
 var ErrCorruptChunk = errors.New("the server's copy of a chunk failed its integrity check")
 
+// ErrChunkMismatch says a chunk came back from the server as bytes that
+// don't match its hash or length: as unusable as a corrupt one, though the
+// server didn't say so.
+var ErrChunkMismatch = errors.New("a chunk came back as bytes that don't match it")
+
 // chunkStatusHeader marks the server's 500 answer for a chunk that failed
 // its integrity check, with the value "corrupt".
 const chunkStatusHeader = "X-FlareFS-Chunk"

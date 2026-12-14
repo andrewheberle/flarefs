@@ -83,7 +83,7 @@ const pieceSize = 32 + 4
 
 // saveBase writes Working copy id's base, sealed, through a temporary
 // file.
-func (d *Dir) saveBase(k *keys, id uint64, b *base) error {
+func (d *Dir) saveBase(ctx context.Context, k *keys, id uint64, b *base) error {
 	plain := make([]byte, 0, 32+len(b.pieces)*pieceSize)
 	plain = binary.BigEndian.AppendUint64(plain, b.generation)
 	plain = binary.BigEndian.AppendUint64(plain, uint64(b.size))
@@ -94,11 +94,15 @@ func (d *Dir) saveBase(k *keys, id uint64, b *base) error {
 		plain = binary.BigEndian.AppendUint32(plain, p.Length)
 	}
 	tmp := d.basePath(id) + tmpSuffix
-	if err := writeSynced(tmp, k.seal(baseMagic, k.base, plain, baseAAD(id))); err != nil {
+	if err := writeSynced(ctx, tmp, k.seal(baseMagic, k.base, plain, baseAAD(id))); err != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("saving Working copy %d's base: %w", id, err)
 	}
-	if err := os.Rename(tmp, d.basePath(id)); err != nil {
+	err := ctx.Err()
+	if err == nil {
+		err = os.Rename(tmp, d.basePath(id))
+	}
+	if err != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("saving Working copy %d's base: %w", id, err)
 	}
@@ -106,7 +110,10 @@ func (d *Dir) saveBase(k *keys, id uint64, b *base) error {
 }
 
 // loadBase reads Working copy id's base, or returns nil if it has none.
-func (d *Dir) loadBase(k *keys, id uint64) (*base, error) {
+func (d *Dir) loadBase(ctx context.Context, k *keys, id uint64) (*base, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	sealed, err := os.ReadFile(d.basePath(id))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -195,8 +202,8 @@ func readSource(ctx context.Context, src Source, first, last, size, horizon int6
 
 // makeSparse asks the file system to keep f's unwritten ranges as holes,
 // which Windows does only when asked (#371). log is told if it can't.
-func makeSparse(f *os.File, log *slog.Logger) {
-	if err := setSparse(f); err != nil && log != nil {
+func makeSparse(ctx context.Context, f *os.File, log *slog.Logger) {
+	if err := setSparse(ctx, f); err != nil && log != nil {
 		log.Debug("can't make a Working copy's file sparse: it uses disk for the blocks not yet written", slog.Any("err", err))
 	}
 }
@@ -204,12 +211,18 @@ func makeSparse(f *os.File, log *slog.Logger) {
 // writeSynced writes b to a new file at path, synced to disk before it's
 // closed, so a rename over the old one never leaves an empty or partial
 // file after a power cut: a base the copy can't be read without.
-func writeSynced(path string, b []byte) error {
+func writeSynced(ctx context.Context, path string, b []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
 	_, err = f.Write(b)
+	if err == nil {
+		err = ctx.Err()
+	}
 	if err == nil {
 		err = f.Sync()
 	}

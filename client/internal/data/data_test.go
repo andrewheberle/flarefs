@@ -645,29 +645,24 @@ func TestExactFile(t *testing.T) {
 			lengths := slices.Repeat([]int{4}, 20)
 			c, chunks := contentOf(pattern(80), lengths...)
 			f := newFakeFetcher(chunks...)
-			file := NewExactFile(openStore(t, t.TempDir(), 1<<20, f), c)
+			store := openStore(t, t.TempDir(), 1<<20, f)
+			file := NewExactFile(store, c)
 			for _, i := range tt.reads {
 				if _, err := file.ReadAt(t.Context(), make([]byte, 1), c.Extents[i].Offset); err != nil {
 					t.Fatal(err)
 				}
 			}
 			file.Prefetch(t.Context(), tt.prefetch[0], tt.prefetch[1])
-			fetched := func() []int {
-				var got []int
-				for i, e := range c.Extents {
-					if f.count(e.Hash) > 0 {
-						got = append(got, i)
-					}
+			// Every prefetch is registered before Prefetch or ReadAt
+			// returns, so this waits for any stray one too.
+			store.background.Wait()
+			var got []int
+			for i, e := range c.Extents {
+				if f.count(e.Hash) > 0 {
+					got = append(got, i)
 				}
-				return got
 			}
-			deadline := time.Now().Add(5 * time.Second)
-			for !slices.Equal(fetched(), tt.want) && time.Now().Before(deadline) {
-				time.Sleep(5 * time.Millisecond)
-			}
-			// Let any stray prefetch land before checking there wasn't one.
-			time.Sleep(20 * time.Millisecond)
-			if got := fetched(); !slices.Equal(got, tt.want) {
+			if !slices.Equal(got, tt.want) {
 				t.Errorf("fetched chunks %v, want %v", got, tt.want)
 			}
 		})
@@ -1013,6 +1008,31 @@ type corruptFetcher struct{}
 
 func (corruptFetcher) Fetch(context.Context, [32]byte) ([]byte, error) {
 	return nil, fmt.Errorf("fetching a chunk: %w", ErrCorruptChunk)
+}
+
+// wrongFetcher answers every fetch with bytes of the right length that
+// don't match the hash.
+type wrongFetcher struct{ length int }
+
+func (f wrongFetcher) Fetch(context.Context, [32]byte) ([]byte, error) {
+	return make([]byte, f.length), nil
+}
+
+// TestStoreRefusesMismatchedChunk checks a chunk that comes back as other
+// bytes of its length fails with ErrChunkMismatch, which a sparse Working
+// copy's recovery counts as lost (#371).
+func TestStoreRefusesMismatchedChunk(t *testing.T) {
+	c, _ := contentOf(pattern(10), 10)
+	s, err := OpenStore(t.Context(), t.TempDir(), 1<<20, wrongFetcher{10}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetKey(testKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewFile(s, c).ReadAt(t.Context(), make([]byte, 10), 0); !errors.Is(err, ErrChunkMismatch) {
+		t.Errorf("err = %v, want ErrChunkMismatch", err)
+	}
 }
 
 func TestStoreLogsCorruptChunkOnce(t *testing.T) {

@@ -111,7 +111,7 @@ func sparseModelIn(t *testing.T, root string, b []byte) *model {
 	pieces := chunkOf(t, b)
 	store.putAll(b, pieces)
 	c := sparseDir(t, root, store).Acquire(1)
-	if err := c.FillSparse(State{Generation: 3}, pieces, int64(len(b))); err != nil {
+	if err := c.FillSparse(t.Context(), State{Generation: 3}, pieces, int64(len(b))); err != nil {
 		t.Fatal(err)
 	}
 	return &model{t: t, c: c, b: slices.Clone(b), pieces: pieces, store: store}
@@ -134,7 +134,7 @@ func TestFillSparse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	saved, err := m.c.dir.loadBase(k, 1)
+	saved, err := m.c.dir.loadBase(t.Context(), k, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +166,7 @@ func TestFillSparseRefuses(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c := tt.d.Acquire(1)
-			if err := c.FillSparse(State{}, tt.pieces, tt.size); !errors.Is(err, ErrNotSparse) {
+			if err := c.FillSparse(t.Context(), State{}, tt.pieces, tt.size); !errors.Is(err, ErrNotSparse) {
 				t.Errorf("FillSparse = %v, want ErrNotSparse", err)
 			}
 			if c.HasContent() {
@@ -405,7 +405,7 @@ func TestSparseCopyRebases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	saved, err := m.c.dir.loadBase(k, 1)
+	saved, err := m.c.dir.loadBase(t.Context(), k, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -517,7 +517,7 @@ func TestSparseSlowReadStallsOnlyItsFile(t *testing.T) {
 	}, nil)
 	slow, other := d.Acquire(1), d.Acquire(2)
 	for _, c := range []*Copy{slow, other} {
-		if err := c.FillSparse(State{Generation: 3}, pieces, size); err != nil {
+		if err := c.FillSparse(t.Context(), State{Generation: 3}, pieces, size); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -550,6 +550,35 @@ func TestSparseSlowReadStallsOnlyItsFile(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("a read of one file waiting on the network held up the Dir or another file")
 	}
+}
+
+// TestLastReleaseWaitsWithoutTheDir checks the last Release of a Copy whose
+// lock is held, as by a write waiting on the network, doesn't hold up
+// other files: Acquire of another goes on.
+func TestLastReleaseWaitsWithoutTheDir(t *testing.T) {
+	m := sparseModel(t, randomBytes(1<<20, 1))
+	d := m.c.dir
+	m.c.mu.Lock()
+	released := make(chan struct{})
+	go func() {
+		defer close(released)
+		d.Release(m.c)
+	}()
+	// Long enough for Release to be waiting for the Copy's lock.
+	time.Sleep(50 * time.Millisecond)
+	acquired := make(chan struct{})
+	go func() {
+		defer close(acquired)
+		d.Release(d.Acquire(2))
+	}()
+	select {
+	case <-acquired:
+	case <-time.After(5 * time.Second):
+		t.Error("another file's Acquire waited for the Copy's lock")
+	}
+	m.c.mu.Unlock()
+	<-released
+	<-acquired
 }
 
 // TestSparseFailedTruncate checks a truncation of a sparse Copy that fails
@@ -625,7 +654,7 @@ func TestSparseRebaseFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if saved, err := m.c.dir.loadBase(k, 1); err != nil || saved.generation != 3 {
+	if saved, err := m.c.dir.loadBase(t.Context(), k, 1); err != nil || saved.generation != 3 {
 		t.Errorf("the saved base is %+v, %v: want the fill's, Generation 3", saved, err)
 	}
 	m.write(randomBytes(10, 3), 5<<20)

@@ -166,7 +166,7 @@ type sealedFile struct {
 	// since.
 	pmu     sync.Mutex
 	pending spans
-	fetch   func(first, last int64) error
+	fetch   func(ctx context.Context, first, last int64) error
 }
 
 // createSealed makes f, which must be empty, a sealed file with a key of
@@ -310,7 +310,7 @@ var zeros = make([]byte, 1<<20)
 // file's holes read from its src, through ctx; a block whose chunk is lost
 // fails the read, or with lost not nil, reads as zeros.
 func (s *sealedFile) readBlocks(ctx context.Context, first, last int64, each func(i int64, b []byte), lost func(i int64)) error {
-	if err := s.ensure(first, last); err != nil {
+	if err := s.ensure(ctx, first, last); err != nil {
 		return err
 	}
 	raw, done := buffer(int((last-first)*slotSize) + slotLen(last, s.size))
@@ -362,7 +362,7 @@ func (s *sealedFile) readBlocks(ctx context.Context, first, last int64, each fun
 // ensure has a snapshot of a sparse Working copy copy the blocks from
 // first to last it hasn't yet, a megabyte at least, so they aren't taken
 // for holes.
-func (s *sealedFile) ensure(first, last int64) error {
+func (s *sealedFile) ensure(ctx context.Context, first, last int64) error {
 	if s.fetch == nil {
 		return nil
 	}
@@ -374,7 +374,7 @@ func (s *sealedFile) ensure(first, last int64) error {
 		}
 		runs := s.pending.within(r.start, max(r.end, r.start+moreBlocks))
 		for _, run := range runs {
-			if err := s.fetch(run.start, run.end-1); err != nil {
+			if err := s.fetch(ctx, run.start, run.end-1); err != nil {
 				return err
 			}
 		}
@@ -470,14 +470,20 @@ func (s *sealedFile) writeAt(ctx context.Context, p []byte, off int64) (int, err
 		copy(b[max(off-start, 0):], p[max(start-off, 0):])
 		out = s.sealBlock(out, i, b)
 	}
+	if s.src != nil {
+		// Before writing: a write that fails may still have changed some
+		// of the slots, which a snapshot must copy. A slot still zeros is
+		// read as a hole, copied or not.
+		s.present = s.present.add(first, last+1)
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	if _, err := s.f.WriteAt(out, int64(headerSize)+first*slotSize); err != nil {
 		s.undoGrowth()
 		return 0, fmt.Errorf("writing blocks %d to %d: %w", first, last, err)
 	}
 	s.size = size
-	if s.src != nil {
-		s.present = s.present.add(first, last+1)
-	}
 	return len(p), nil
 }
 
@@ -537,7 +543,7 @@ func (s *sealedFile) grow(ctx context.Context, size int64) error {
 func (s *sealedFile) growSparse(ctx context.Context, size int64) error {
 	if part := s.size % blockSize; part > 0 {
 		i := s.size / blockSize
-		hole, err := s.isHole(i)
+		hole, err := s.isHole(ctx, i)
 		if err != nil {
 			return err
 		}
@@ -561,7 +567,10 @@ func (s *sealedFile) growSparse(ctx context.Context, size int64) error {
 
 // isHole says whether block i, within the content, is a hole: a sparse
 // file's block never written.
-func (s *sealedFile) isHole(i int64) (bool, error) {
+func (s *sealedFile) isHole(ctx context.Context, i int64) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	raw, done := buffer(slotLen(i, s.size))
 	defer done()
 	if _, err := s.f.ReadAt(raw, int64(headerSize)+i*slotSize); err != nil {
@@ -618,7 +627,9 @@ func (s *sealedFile) truncate(ctx context.Context, size int64) error {
 	}
 	s.size = i * blockSize
 	if s.src != nil {
-		s.horizon = min(s.horizon, size)
+		// Up to the blocks kept whole: the block cut short is written
+		// next, and if that fails, nothing of it is kept.
+		s.horizon = min(s.horizon, i*blockSize)
 		s.present = s.present.cut(i)
 	}
 	if last > 0 {

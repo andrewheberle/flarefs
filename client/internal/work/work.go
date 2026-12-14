@@ -185,7 +185,10 @@ func (d *Dir) Leftovers(ctx context.Context) (states []State, unreadable int, er
 			unreadable++
 			continue
 		}
-		if _, err := d.loadBase(k, id); err != nil {
+		if _, err := d.loadBase(ctx, k, id); err != nil {
+			if ctx.Err() != nil {
+				return nil, 0, fmt.Errorf("listing the Working copies: %w", ctx.Err())
+			}
 			// A sparse leftover can't be read without its base.
 			unreadable++
 			continue
@@ -380,7 +383,7 @@ func (d *Dir) OpenLeftover(ctx context.Context, id uint64) (*Leftover, error) {
 	if err != nil {
 		return nil, err
 	}
-	b, err := d.loadBase(k, id)
+	b, err := d.loadBase(ctx, k, id)
 	if err != nil {
 		return nil, err
 	}
@@ -612,7 +615,7 @@ func (c *Copy) Fill(st State, fill func(w io.Writer) error) error {
 // base, the Copy's first Commit cuts only what changed, as FillFrom's
 // does. It returns ErrNotSparse if the Dir has no Sources, or the pieces
 // don't cover the content: the caller can fill it whole instead.
-func (c *Copy) FillSparse(st State, pieces []Piece, size int64) error {
+func (c *Copy) FillSparse(ctx context.Context, st State, pieces []Piece, size int64) error {
 	sources, log := c.dir.sources()
 	if sources == nil || size <= 0 || !covers(pieces, size) {
 		return ErrNotSparse
@@ -636,9 +639,12 @@ func (c *Copy) FillSparse(st State, pieces []Piece, size int64) error {
 	}
 	s, err := createSealed(f, k)
 	if err == nil {
-		makeSparse(f, log)
-		if err = f.Truncate(storedSize(size)); err == nil {
-			err = c.dir.saveBase(k, c.id, b)
+		makeSparse(ctx, f, log)
+		if err = ctx.Err(); err == nil {
+			err = f.Truncate(storedSize(size))
+		}
+		if err == nil {
+			err = c.dir.saveBase(ctx, k, c.id, b)
 		}
 	}
 	if err != nil {
@@ -650,7 +656,6 @@ func (c *Copy) FillSparse(st State, pieces []Piece, size int64) error {
 	st.ID = c.id
 	st.Dirty = false
 	c.content, c.based = s, b
-	c.filled.Store(true)
 	c.state = st
 	c.replaced++
 	c.forget()
@@ -666,6 +671,9 @@ func (c *Copy) FillSparse(st State, pieces []Piece, size int64) error {
 		c.dir.remove(c.id)
 		return err
 	}
+	// Only now: Peek, which doesn't wait for c.mu, mustn't find content
+	// a failed save is about to remove.
+	c.filled.Store(true)
 	return nil
 }
 
@@ -704,7 +712,6 @@ func (c *Copy) FillFrom(st State, pieces []Piece, fill func(w io.Writer) error) 
 	st.ID = c.id
 	st.Dirty = false
 	c.content, c.based = s, nil
-	c.filled.Store(true)
 	c.state = st
 	c.replaced++
 	c.forget()
@@ -721,6 +728,7 @@ func (c *Copy) FillFrom(st State, pieces []Piece, fill func(w io.Writer) error) 
 		c.dir.remove(c.id)
 		return err
 	}
+	c.filled.Store(true)
 	return nil
 }
 
@@ -737,7 +745,7 @@ func (c *Copy) WriteAt(ctx context.Context, p []byte, off int64) (int, error) {
 	}
 	c.writes++
 	size := c.content.Size()
-	if err := c.growingLocked(off + int64(len(p))); err != nil {
+	if err := c.growingLocked(ctx, off+int64(len(p))); err != nil {
 		return 0, fmt.Errorf("writing Working copy %d: %w", c.id, err)
 	}
 	n, err := c.content.writeAt(ctx, p, off)
@@ -767,7 +775,7 @@ func (c *Copy) Truncate(ctx context.Context, size int64) error {
 	}
 	c.writes++
 	old := c.content.Size()
-	if err := c.growingLocked(size); err != nil {
+	if err := c.growingLocked(ctx, size); err != nil {
 		return fmt.Errorf("truncating Working copy %d: %w", c.id, err)
 	}
 	err := c.content.truncate(ctx, size)
@@ -778,7 +786,7 @@ func (c *Copy) Truncate(ctx context.Context, size int64) error {
 		lower := *b
 		lower.horizon = c.content.horizon
 		c.based = &lower
-		_ = c.saveBaseLocked()
+		_ = c.saveBaseLocked(ctx)
 	}
 	if err != nil {
 		c.forget()
@@ -953,7 +961,7 @@ func (c *Copy) Commit(ctx context.Context, obs Observer, commit func(content io.
 	}
 	c.state.Generation = gen
 	c.state.Dirty = c.writes != snap.writes
-	c.rebaseLocked(gen, snap.size, pieces)
+	c.rebaseLocked(ctx, gen, snap.size, pieces)
 	return c.saveLocked()
 }
 
@@ -964,7 +972,7 @@ func (c *Copy) Commit(ctx context.Context, obs Observer, commit func(content io.
 // deleted 31 days after a Commit replaced them (ADR 0022), long before a
 // mail client closes its mailbox. If the new base can't be saved, the old
 // one, still saved, stays. c.mu is held.
-func (c *Copy) rebaseLocked(gen uint64, size int64, pieces []Piece) {
+func (c *Copy) rebaseLocked(ctx context.Context, gen uint64, size int64, pieces []Piece) {
 	if c.based == nil || c.content == nil {
 		return
 	}
@@ -975,10 +983,10 @@ func (c *Copy) rebaseLocked(gen uint64, size int64, pieces []Piece) {
 	b := &base{generation: gen, size: size, horizon: min(c.content.horizon, size), pieces: pieces}
 	k, err := c.dir.key()
 	if err == nil {
-		err = c.dir.saveBase(k, c.id, b)
+		err = c.dir.saveBase(ctx, k, c.id, b)
 	}
 	if err != nil {
-		log.Warn("can't move a Working copy's base to the Generation just committed: it reads from the one before, whose chunks may go 31 days after this Commit",
+		log.WarnContext(ctx, "can't move a Working copy's base to the Generation just committed: it reads from the one before, whose chunks may go 31 days after this Commit",
 			slog.Uint64("generation", gen), slog.Any("err", err))
 		return
 	}
@@ -988,10 +996,10 @@ func (c *Copy) rebaseLocked(gen uint64, size int64, pieces []Piece) {
 
 // saveBaseLocked saves c.based, a sparse Copy's base, and notes whether
 // it's unsaved. c.mu is held.
-func (c *Copy) saveBaseLocked() error {
+func (c *Copy) saveBaseLocked(ctx context.Context) error {
 	k, err := c.dir.key()
 	if err == nil {
-		err = c.dir.saveBase(k, c.id, c.based)
+		err = c.dir.saveBase(ctx, k, c.id, c.based)
 	}
 	c.unsaved = err != nil
 	return err
@@ -1001,11 +1009,11 @@ func (c *Copy) saveBaseLocked() error {
 // when it was lowered, before the content grows to end: past the horizon
 // the new blocks are holes, which after a crash would otherwise read what
 // the truncation removed. c.mu is held.
-func (c *Copy) growingLocked(end int64) error {
+func (c *Copy) growingLocked(ctx context.Context, end int64) error {
 	if !c.unsaved || end <= c.content.Size() {
 		return nil
 	}
-	return c.saveBaseLocked()
+	return c.saveBaseLocked(ctx)
 }
 
 // snapshot is a copy of a Working copy's content for a Commit to read
@@ -1155,7 +1163,7 @@ func (c *Copy) snapshot(ctx context.Context, whole bool, replaced *uint64) (s *s
 // as they were, or failing with errMoved. c.mu is held for reading.
 func (c *Copy) copySparse(ctx context.Context, f *os.File, s *snapshot, regions spans) error {
 	sources, log := c.dir.sources()
-	makeSparse(f, log)
+	makeSparse(ctx, f, log)
 	header := make([]byte, headerSize)
 	if _, err := c.content.f.ReadAt(header, 0); err != nil {
 		return err
@@ -1200,7 +1208,10 @@ func (c *Copy) copySparse(ctx context.Context, f *os.File, s *snapshot, regions 
 		}
 	}
 	snap.pending = written.without(now)
-	snap.fetch = func(first, last int64) error {
+	snap.fetch = func(ctx context.Context, first, last int64) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		c.mu.RLock()
 		defer c.mu.RUnlock()
 		c.dmu.Lock()

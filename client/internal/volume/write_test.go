@@ -1441,6 +1441,7 @@ func TestLostChunksFetchedOnce(t *testing.T) {
 		pieces[i] = work.Piece{Hash: e.Hash, Offset: e.Offset, Length: e.Length}
 	}
 	s.mu.Lock()
+	saved := maps.Clone(s.chunks)
 	clear(s.chunks)
 	s.fetches = 0
 	s.mu.Unlock()
@@ -1455,6 +1456,18 @@ func TestLostChunksFetchedOnce(t *testing.T) {
 	s.mu.Unlock()
 	if limit := 4 * len(pieces); fetched > limit {
 		t.Errorf("%d fetches for %d lost chunks", fetched, len(pieces))
+	}
+	// Restored, as healing does (#249): asked again once they've been lost
+	// for long enough, not before.
+	s.mu.Lock()
+	maps.Copy(s.chunks, saved)
+	s.mu.Unlock()
+	if _, err := src.ReadAt(t.Context(), make([]byte, 4096), 0); !errors.Is(err, work.ErrLostChunk) {
+		t.Errorf("reading a chunk just found lost = %v, want ErrLostChunk", err)
+	}
+	src.(*chunkSource).ttl = 0
+	if _, err := src.ReadAt(t.Context(), make([]byte, 4096), 0); err != nil {
+		t.Errorf("reading a restored chunk = %v", err)
 	}
 }
 
