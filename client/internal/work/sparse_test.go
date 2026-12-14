@@ -562,6 +562,116 @@ func TestSparseSlowReadStallsOnlyItsFile(t *testing.T) {
 	}
 }
 
+// TestSparseViewDoesntWaitForAFetch checks View answers at once, as of
+// the last change done, while a sparse Copy's lock is held by a write
+// waiting on the network for the chunk it writes into, or wanted by a
+// write queued behind a read waiting on the network (#380).
+func TestSparseViewDoesntWaitForAFetch(t *testing.T) {
+	const size = 1 << 20
+	created := time.Date(2026, 12, 3, 9, 5, 7, 0, time.UTC)
+	for _, tc := range []struct {
+		name string
+		// hold starts what waits on the network, through c's lock, and
+		// returns its errors once it's done.
+		hold func(c *Copy, started <-chan struct{}) []chan error
+	}{
+		{"a write fetching", func(c *Copy, started <-chan struct{}) []chan error {
+			wrote := make(chan error, 1)
+			go func() {
+				// Part of a block never written.
+				_, err := c.WriteAt(context.Background(), []byte("x"), size/2+1)
+				wrote <- err
+			}()
+			<-started
+			return []chan error{wrote}
+		}},
+		{"a read fetching, with a write queued", func(c *Copy, started <-chan struct{}) []chan error {
+			read, wrote := make(chan error, 1), make(chan error, 1)
+			go func() {
+				_, err := c.ReadAt(context.Background(), make([]byte, 10), 3)
+				read <- err
+			}()
+			<-started
+			go func() {
+				// A block already written: it fetches nothing, but waits
+				// for the read, and makes later readers of the lock wait.
+				_, err := c.WriteAt(context.Background(), []byte("y"), size)
+				wrote <- err
+			}()
+			time.Sleep(20 * time.Millisecond)
+			return []chan error{read, wrote}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := randomBytes(size, 1)
+			store := newChunkStore()
+			pieces := chunkOf(t, b)
+			store.putAll(b, pieces)
+			started, release := make(chan struct{}, 64), make(chan struct{})
+			d, err := openKeyed(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(d.Close)
+			d.SetSources(func(pieces []Piece, size int64, use SourceUse) Source {
+				return heldSource{store.sources(pieces, size, use), started, release}
+			}, nil)
+			c := d.Acquire(1)
+			defer d.Release(c)
+			if v, ok := c.View(); ok {
+				t.Fatalf("View of a Copy with no content = %+v, want none", v)
+			}
+			if err := c.FillSparse(t.Context(), State{Generation: 3}, pieces, size); err != nil {
+				t.Fatal(err)
+			}
+			if v, ok := c.View(); !ok || v.Dirty || v.Size != size || !v.Written.IsZero() {
+				t.Fatalf("View of a Copy just filled = %+v, %v; want clean, of %d bytes, never written", v, ok, size)
+			}
+			// Past the end, in a block of its own: it fetches nothing.
+			before := time.Now()
+			if _, err := c.WriteAt(t.Context(), []byte("tail"), size); err != nil {
+				t.Fatal(err)
+			}
+			if !c.HoldTimes(Times{Created: created}) {
+				t.Fatal("HoldTimes of a dirty Copy held nothing")
+			}
+			want := View{Dirty: true, Size: size + 4, Times: Times{Created: created}}
+
+			done := tc.hold(c, started)
+			got := make(chan View, 1)
+			go func() {
+				v, _ := c.View()
+				got <- v
+			}()
+			select {
+			case v := <-got:
+				if v.Written.Before(before) {
+					t.Errorf("View's written time %v is before the write, at %v", v.Written, before)
+				}
+				v.Written = time.Time{}
+				if v != want {
+					t.Errorf("View = %+v, want %+v", v, want)
+				}
+			case <-time.After(5 * time.Second):
+				t.Error("View waited for a fetch")
+			}
+			close(release)
+			for _, ch := range done {
+				if err := <-ch; err != nil {
+					t.Fatal(err)
+				}
+			}
+			if v, _ := c.View(); v.Size != size+4 || !v.Dirty {
+				t.Errorf("View once the fetch is done = %+v, want dirty, of %d bytes", v, size+4)
+			}
+			c.Discard()
+			if v, ok := c.View(); ok {
+				t.Errorf("View of a Copy discarded = %+v, want none", v)
+			}
+		})
+	}
+}
+
 // TestLastReleaseWaitsWithoutTheDir checks the last Release of a Copy whose
 // lock is held, as by a write waiting on the network, doesn't hold up
 // other files: Acquire of another goes on.
