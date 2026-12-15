@@ -41,6 +41,7 @@ func TestOf(t *testing.T) {
 		{"delete pending", refusal(flarefsv1.Code_CODE_DELETE_PENDING), Status{syscall.ENOENT, StatusDeletePending}},
 		{"cannot delete", refusal(flarefsv1.Code_CODE_CANNOT_DELETE), Status{syscall.EACCES, StatusCannotDelete}},
 		{"not found", refusal(flarefsv1.Code_CODE_NOT_FOUND), Status{syscall.ENOENT, StatusObjectNameNotFound}},
+		{"no space", refusal(flarefsv1.Code_CODE_NO_SPACE), Status{syscall.ENOSPC, StatusDiskFull}},
 		{"unknown code", refusal(flarefsv1.Code(999)), Status{syscall.EIO, StatusUnexpectedIOError}},
 		{"disconnected", fmt.Errorf("lookup: %w", session.ErrDisconnected), Status{syscall.EIO, StatusUnexpectedNetworkError}},
 		{"connection lost", session.ErrConnectionLost, Status{syscall.EIO, StatusUnexpectedNetworkError}},
