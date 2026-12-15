@@ -11,7 +11,7 @@
 
 A multi-user, distributed file system built on Cloudflare's developer platform. Several machines mount the same **Volume** as a drive on Windows or Linux, and a document open for editing on one machine shows as *locked for editing* on the others. Agents can read it through a read-only MCP server.
 
-> **Status: a functional alpha.** The server and the clients for Linux and Windows work, and 0.x releases are published as pre-releases. Clients share one bearer token, and a dropped connection releases its locks at once, so treat it as a single-user or trusted-group drive for now, and keep copies of anything that matters. This is a personal project.
+> **Status: beta.** The server, the Linux and Windows clients, the web app and the MCP server work, with per-user sign-in, encryption at rest, file history and crash recovery, and 0.x releases are published as pre-releases. A dropped connection still releases its locks at once, and a 0.x release can still make breaking changes, so keep copies of anything that matters.
 
 ## Features
 
@@ -49,7 +49,8 @@ A multi-user, distributed file system built on Cloudflare's developer platform. 
 | **Access** | | |
 | Per-user sign-in through one identity provider | ✅ | The Worker's own OAuth server (ADR 0034), for `flarefs login`, the web app and agents |
 | Per-**Volume** lists of who may use it | ✅ | Each **Volume**'s `users` list, for every client that signs in |
-| Service accounts for backups, CI, scripts and agents | 🚧 | Keys the operator issues, scoped and expiring (ADR 0036), in [#340](https://github.com/andrewheberle/flarefs/issues/340) |
+| Service accounts for mounts in CI, scripts and servers | ✅ | Keys the operator issues, scoped and expiring (ADR 0036), taken by `flarefs mount` and `flarefs history` |
+| Service accounts for agents and backups | 🚧 | The `mcp` scope in [#349](https://github.com/andrewheberle/flarefs/issues/349), and the `backup` scope with [#222](https://github.com/andrewheberle/flarefs/issues/222) |
 | Agents signing in over OAuth | ✅ | The Worker's own OAuth server (ADR 0034), after a consent page for each new client |
 | Roles, such as read-only users | 🚧 | Phase 3 |
 | Permissions finer than per **Volume** | ❌ | |

@@ -4,7 +4,7 @@ The Go client that mounts a **Volume**: go-fuse on Linux, and WinFsp's native AP
 
 To install it, sign in and mount a **Volume**, follow [docs/using.md](../docs/using.md). This README is for working on the client.
 
-> **Status:** an experimental prototype, released as 0.x pre-releases (the repo's `README.md`). On Linux, `flarefs mount` mounts a **Volume**: names, attributes, listings and file content, with changes from other machines showing within about a second. Creating, renaming and removing files and folders, writing and truncating them, `touch` and `chmod -w` work. On Windows, it mounts a **Volume** at a drive letter with WinFsp, with **Share modes** enforced across machines and checked against NTFS in CI. Its chunk cache and **Working copies** are sealed with the **Device**'s cache key.
+> **Status:** beta, released as 0.x pre-releases (the repo's `README.md`). On Linux, `flarefs mount` mounts a **Volume**: names, attributes, listings and file content, with changes from other machines showing within about a second. Creating, renaming and removing files and folders, writing and truncating them, `touch` and `chmod -w` work. On Windows, it mounts a **Volume** at a drive letter with WinFsp, with **Share modes** enforced across machines and checked against NTFS in CI. Its chunk cache and **Working copies** are sealed with the **Device**'s cache key.
 
 ## Build and run
 
