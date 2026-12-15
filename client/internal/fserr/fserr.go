@@ -109,6 +109,8 @@ func Of(err error) Status {
 		return codes[flarefsv1.Code_CODE_NOT_A_FOLDER]
 	case errors.Is(err, vfs.ErrDeletePending):
 		return codes[flarefsv1.Code_CODE_DELETE_PENDING]
+	case errors.Is(err, vfs.ErrNoSpace):
+		return codes[flarefsv1.Code_CODE_NO_SPACE]
 	case errors.Is(err, vfs.ErrNotWritable):
 		return Status{syscall.EBADF, StatusAccessDenied}
 	case errors.Is(err, session.ErrDisconnected),

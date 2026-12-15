@@ -94,6 +94,10 @@ type FS struct {
 
 	uploaded, reused, recovered atomic.Uint64
 
+	// space is the Volume's size and Used space, and this machine's
+	// unsaved growth (ADR 0037).
+	space space
+
 	// handles are the open files and folders, by ID.
 	hmu     sync.Mutex
 	handles map[uint64][]*handle

@@ -135,6 +135,11 @@ type Config struct {
 	// (ADR 0030), on the same goroutine as OnChanges. It must not block for
 	// long or make calls.
 	OnLostChunks func(hashes [][]byte)
+	// OnUsage receives the Volume's size and Used space (ADR 0037): from
+	// each connection's Hello, before any call is sent on it, and from each
+	// Usage push, on the same goroutine as OnChanges. It must not block for
+	// long or make calls.
+	OnUsage func(Usage)
 	// OnReconnect is called after the Session has connected again, before
 	// any call is sent on the new connection. Everything cached from the
 	// old connection may be stale.
@@ -153,6 +158,25 @@ type Info struct {
 	// CacheKey is the Device's cache key for the Volume (ADR 0024), when
 	// Config.DeviceID is set: 32 bytes, held only in memory.
 	CacheKey []byte
+}
+
+// Usage is a Volume's size and Used space (ADR 0037).
+type Usage struct {
+	// Limited is set when the Volume has a size; without one it's
+	// unlimited, and Size is 0.
+	Limited bool
+	Size    uint64
+	// Used is the total size of the Volume's live files, which can be more
+	// than Size when the size was set below it.
+	Used uint64
+}
+
+// usageOf reads a Usage from what a Hello reply or a Usage push carries.
+func usageOf(m interface {
+	GetUsed() uint64
+	GetSize() uint64
+}, limited bool) Usage {
+	return Usage{Limited: limited, Size: m.GetSize(), Used: m.GetUsed()}
 }
 
 // CacheKeyLength is the length of a Device's cache key, in bytes.
@@ -452,7 +476,7 @@ func (s *Session) connect(ctx context.Context) (*connection, Info, error) {
 	if err != nil {
 		return nil, Info{}, fmt.Errorf("connecting: %w", err)
 	}
-	conn := newConnection(t, pushes{changes: s.cfg.OnChanges, lost: s.cfg.OnLostChunks}, s.markDown, s.cfg.ReplyTimeout, s.cfg.SlowReply, s.log)
+	conn := newConnection(t, pushes{changes: s.cfg.OnChanges, lost: s.cfg.OnLostChunks, usage: s.cfg.OnUsage}, s.markDown, s.cfg.ReplyTimeout, s.cfg.SlowReply, s.log)
 	hello := &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Hello{Hello: &flarefsv1.Hello{
 		ProtocolVersion: ProtocolVersion,
 		Machine:         s.cfg.Machine,

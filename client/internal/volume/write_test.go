@@ -56,6 +56,12 @@ type server struct {
 	onFetch func()
 	// uploadErr, if set, fails every upload.
 	uploadErr error
+	// refuseCommits, if set, refuses every Commit with that code.
+	refuseCommits flarefsv1.Code
+	// readDirErr, if set, fails every ReadDir.
+	readDirErr error
+	// onReadDir, if set, runs before each ReadDir, outside the lock.
+	onReadDir func()
 	// kinds lists the calls made, by kind, in order.
 	kinds []string
 	// asked lists how many chunks each MissingChunks asked about.
@@ -329,6 +335,14 @@ func (s *server) Call(ctx context.Context, m *flarefsv1.ClientMessage) (*flarefs
 
 // answer makes the call m.
 func (s *server) answer(ctx context.Context, m *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+	if m.GetReadDir() != nil {
+		s.mu.Lock()
+		hook := s.onReadDir
+		s.mu.Unlock()
+		if hook != nil {
+			hook()
+		}
+	}
 	if o := m.GetOpen(); o != nil {
 		s.mu.Lock()
 		hook := s.onOpen
@@ -345,6 +359,9 @@ func (s *server) answer(ctx context.Context, m *flarefsv1.ClientMessage) (*flare
 	s.kinds = append(s.kinds, session.CallKind(m))
 	switch c := m.GetCall().(type) {
 	case *flarefsv1.ClientMessage_ReadDir:
+		if s.readDirErr != nil {
+			return nil, s.readDirErr
+		}
 		var entries []*flarefsv1.Entry
 		for id, f := range s.files {
 			if f.parent == c.ReadDir.GetFolder() && id != 1 {
@@ -465,6 +482,9 @@ func (s *server) answer(ctx context.Context, m *flarefsv1.ClientMessage) (*flare
 		return &flarefsv1.Reply{Result: &flarefsv1.Reply_MissingChunks{MissingChunks: &flarefsv1.MissingChunksResult{Missing: missing}}}, nil
 	case *flarefsv1.ClientMessage_Commit:
 		cm := c.Commit
+		if s.refuseCommits != flarefsv1.Code_CODE_UNSPECIFIED {
+			return nil, refusal(s.refuseCommits)
+		}
 		if s.handles[cm.GetHandle()] != cm.GetId() {
 			return nil, refusal(flarefsv1.Code_CODE_NO_HANDLE)
 		}
@@ -2082,6 +2102,7 @@ func TestConflictKeepsWritesMadeDuringTheCommit(t *testing.T) {
 	s := newServer()
 	fsys := newWriteFS(t, s, t.TempDir())
 	ctx := t.Context()
+	fsys.SetUsage(session.Usage{Limited: true, Size: 1000})
 	a, err := fsys.OpenWrite(ctx, 3, true)
 	if err != nil {
 		t.Fatal(err)
@@ -2117,6 +2138,11 @@ func TestConflictKeepsWritesMadeDuringTheCommit(t *testing.T) {
 	}
 	if got, _ := s.content(3); got != "theirs" {
 		t.Errorf("the original has %q", got)
+	}
+	// The kept Working copy's 9 bytes still count, past the 6 the file
+	// now has (ADR 0037).
+	if got := fsys.Space().Free; got != 997 {
+		t.Errorf("%d bytes free, want 997: the kept changes' growth should count", got)
 	}
 	_ = a.Close()
 	_ = b.Close()

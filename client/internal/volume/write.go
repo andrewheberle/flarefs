@@ -124,7 +124,26 @@ func (h *handle) WriteAt(ctx context.Context, p []byte, off int64) (int, error) 
 	if err := h.fill(ctx, false); err != nil {
 		return 0, err
 	}
+	end := off + int64(len(p))
+	if v, ok := h.copy.View(); ok && v.Size > end {
+		end = v.Size
+	}
+	done, err := h.fs.reserve(ctx, h.id, end, h.copy.View, h.committedSize)
+	if err != nil {
+		return 0, err
+	}
+	defer done()
 	return h.copy.WriteAt(ctx, p, off)
+}
+
+// committedSize is the file's size as the server has it, which its
+// Working copy's growth is counted from (ADR 0037).
+func (h *handle) committedSize(ctx context.Context) (uint64, error) {
+	e, err := h.fs.Cache.GetInfo(ctx, h.id)
+	if err != nil {
+		return 0, err
+	}
+	return e.Size, nil
 }
 
 // Truncate implements vfs.File. Truncating to zero starts the Working copy
@@ -136,6 +155,11 @@ func (h *handle) Truncate(ctx context.Context, size int64) error {
 	if err := h.fill(ctx, size == 0); err != nil {
 		return err
 	}
+	done, err := h.fs.reserve(ctx, h.id, size, h.copy.View, h.committedSize)
+	if err != nil {
+		return err
+	}
+	defer done()
 	return h.copy.Truncate(ctx, size)
 }
 
@@ -342,11 +366,26 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 		tracing.End(span, &traced)
 	}()
 	tracing.SetID(span, id)
+	committed := int64(-1)
 	err = c.Commit(ctx, f.obs, func(content io.ReaderAt, size int64, pieces []work.Piece, st work.State) (uint64, error) {
 		var e vfs.Entry
 		var err error
 		if !lost {
 			e, err = f.commitPieces(ctx, id, handle, st.Generation, st.Times, content, size, pieces, nil)
+		}
+		if code(err) == flarefsv1.Code_CODE_NO_SPACE {
+			if path, err := f.Path(ctx, id); err == nil {
+				st.Path = path
+			}
+			f.log.WarnContext(ctx, "the Volume is full: can't save this machine's changes to the file, which are kept for its next save or the next start",
+				tracing.LogPath("file", st.Path))
+			return 0, fmt.Errorf("%w: %w", vfs.ErrNoSpace, err)
+		}
+		if err == nil && !lost {
+			// Settled as soon as the server has it, so the Usage push
+			// that follows counts it once (ADR 0037).
+			committed = size
+			f.saved(id, uint64(size), c.View)
 		}
 		if lost || code(err) == flarefsv1.Code_CODE_STALE_GENERATION {
 			if path, err := f.Path(ctx, id); err == nil {
@@ -372,7 +411,17 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 		// The refusal says the file has a newer Generation: drop what's
 		// cached of it now, rather than wait for the push.
 		f.Apply([]*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
+		// Its changes are saved in the Conflicted copy, which the server
+		// counts. Writes made during the Commit are kept in the Working
+		// copy: count them against the file's size as it now is.
+		f.keptAfterConflict(ctx, id, c.View)
 		return errConflicted
+	}
+	if committed >= 0 {
+		// Settled again now the Working copy says whether anything
+		// written during the Commit is still unsaved, even if saving its
+		// state failed.
+		f.saved(id, uint64(committed), c.View)
 	}
 	if err != nil {
 		return err

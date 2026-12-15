@@ -324,9 +324,9 @@ func (b *binding) SetSecurity(_ *winfsp.FileSystemRef, fc uintptr, _ windows.SEC
 }
 
 func (b *binding) GetVolumeInfo(_ *winfsp.FileSystemRef, info *winfsp.FSP_FSCTL_VOLUME_INFO) error {
-	// The Volume has no fixed size: report plenty of room.
-	info.TotalSize = 1 << 50
-	info.FreeSize = 1 << 49
+	space := b.core.Space()
+	info.TotalSize = space.Total
+	info.FreeSize = space.Free
 	label, err := windows.UTF16FromString(b.label)
 	if err != nil {
 		return ntErr(err)
