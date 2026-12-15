@@ -444,3 +444,84 @@ func TestKeptCopyCountsWholeWhileItsSizeIsRead(t *testing.T) {
 		t.Errorf("once the size is read, %d bytes free, want 18", got)
 	}
 }
+
+// TestAllocation checks that a size allocated to an open file counts
+// against the Volume's free space past its committed size, with its growth
+// rather than added to it, until it's deallocated (#411).
+func TestAllocation(t *testing.T) {
+	s := newServer() // a.txt holds "original", 8 bytes
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	fsys.SetUsage(session.Usage{Limited: true, Size: 100, Used: 8})
+	if err := fsys.Allocate(ctx, 3, 50); err != nil {
+		t.Fatal(err)
+	}
+	if got := fsys.Space().Free; got != 50 {
+		t.Errorf("after allocating 50 bytes to an 8-byte file, Free = %d, want 50", got)
+	}
+	if err := fsys.Allocate(ctx, 3, 30); err != nil {
+		t.Errorf("a smaller allocation: %v", err)
+	}
+	if err := fsys.Allocate(ctx, 3, 101); !errors.Is(err, vfs.ErrNoSpace) {
+		t.Errorf("an allocation past the size: %v, want ErrNoSpace", err)
+	}
+	if got := fsys.Space().Free; got != 50 {
+		t.Errorf("after a smaller and a refused allocation, Free = %d, want 50", got)
+	}
+	h, err := fsys.OpenWrite(ctx, 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = h.Close() }()
+	mustWrite(t, h, strings.Repeat("x", 32), 8) // to 40 bytes, within the allocation
+	if got := fsys.Space().Free; got != 50 {
+		t.Errorf("after writing within the allocation, Free = %d, want 50", got)
+	}
+	mustWrite(t, h, strings.Repeat("x", 20), 40) // to 60 bytes, past it
+	if got := fsys.Space().Free; got != 40 {
+		t.Errorf("after writing past the allocation, Free = %d, want 40", got)
+	}
+	fsys.Deallocate(3)
+	if got := fsys.Space().Free; got != 40 {
+		t.Errorf("after deallocating, Free = %d, want the growth's 40", got)
+	}
+	if _, err := h.WriteAt(ctx, []byte("!"), 100); !errors.Is(err, vfs.ErrNoSpace) {
+		t.Errorf("a write past the size: %v, want ErrNoSpace", err)
+	}
+}
+
+// TestAllocationOutlivesItsGrowth checks that an allocation stays counted
+// when the file's Working copy is dropped, and once it's saved, and that
+// it goes with Deallocate.
+func TestAllocationOutlivesItsGrowth(t *testing.T) {
+	fsys := newWriteFS(t, newServer(), t.TempDir())
+	ctx := t.Context()
+	fsys.SetUsage(session.Usage{Limited: true, Size: 100, Used: 8})
+	if err := fsys.Allocate(ctx, 3, 50); err != nil {
+		t.Fatal(err)
+	}
+	fsys.dropped(3) // overwritten: the file is empty
+	if got := fsys.Space().Free; got != 42 {
+		t.Errorf("after the file was emptied, Free = %d, want 42: the allocation counted whole", got)
+	}
+	fsys.saved(3, 0, func() (work.View, bool) { return work.View{}, false })
+	if got := fsys.Space().Free; got != 42 {
+		t.Errorf("after a save with nothing to count, Free = %d, want 42", got)
+	}
+	fsys.Deallocate(3)
+	if got := fsys.Space().Free; got != 92 {
+		t.Errorf("after deallocating, Free = %d, want 92", got)
+	}
+}
+
+func TestUnlimitedVolumeAllocatesNothing(t *testing.T) {
+	fsys := newWriteFS(t, newServer(), t.TempDir())
+	fsys.SetUsage(session.Usage{Used: 8})
+	if err := fsys.Allocate(t.Context(), 3, 1<<60); err != nil {
+		t.Errorf("Allocate: %v", err)
+	}
+	if got := fsys.Space(); got != (vfs.Space{Total: 1 << 50, Free: 1<<50 - 8}) {
+		t.Errorf("Space() = %+v", got)
+	}
+	fsys.Deallocate(3)
+}

@@ -216,12 +216,12 @@ func (b *binding) normalize(fc uintptr, name string, info *winfsp.FSP_FSCTL_FILE
 }
 
 func (b *binding) Create(ref *winfsp.FileSystemRef, name string, createOptions, grantedAccess, attributes uint32,
-	_ *windows.SECURITY_DESCRIPTOR, _ uint64, info *winfsp.FSP_FSCTL_FILE_INFO) (uintptr, error) {
+	_ *windows.SECURITY_DESCRIPTOR, allocationSize uint64, info *winfsp.FSP_FSCTL_FILE_INFO) (uintptr, error) {
 	share, err := b.share(ref)
 	if err != nil {
 		return 0, err
 	}
-	fc, i, err := b.core.Create(name, createOptions, grantedAccess, attributes, share)
+	fc, i, err := b.core.Create(name, createOptions, grantedAccess, attributes, share, allocationSize)
 	fill(info, i)
 	if err == nil {
 		b.normalize(fc, name, info)
@@ -240,8 +240,8 @@ func (b *binding) Close(_ *winfsp.FileSystemRef, fc uintptr) {
 	}
 }
 
-func (b *binding) Overwrite(_ *winfsp.FileSystemRef, fc uintptr, attributes uint32, replace bool, _ uint64, info *winfsp.FSP_FSCTL_FILE_INFO) error {
-	i, err := b.core.Overwrite(fc, attributes, replace)
+func (b *binding) Overwrite(_ *winfsp.FileSystemRef, fc uintptr, attributes uint32, replace bool, allocationSize uint64, info *winfsp.FSP_FSCTL_FILE_INFO) error {
+	i, err := b.core.Overwrite(fc, attributes, replace, allocationSize)
 	fill(info, i)
 	return ntErr(err)
 }

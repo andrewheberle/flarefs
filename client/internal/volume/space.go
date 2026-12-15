@@ -33,17 +33,29 @@ type space struct {
 	pending uint64
 }
 
-// growth is one file's unsaved growth past its committed size, and the
-// largest growth the changes running on it have reserved. It counts as the
-// larger of the two, not their sum, so a change that lands while another
-// is still running isn't counted twice, and one that fails doesn't release
-// what the other relies on. The reservation is kept until the last change
-// running on the file is done.
+// growth is one file's unsaved growth past its committed size, the
+// largest growth the changes running on it have reserved, and the size
+// allocated to it while it's open (#411). It counts as the largest of the
+// three, not their sum, so a change that lands while another is still
+// running isn't counted twice, and one that fails doesn't release what the
+// other relies on. The reservation is kept until the last change running
+// on the file is done, and the allocation until it's deallocated.
 type growth struct {
 	committed, bytes, need uint64
 	running                int
+	// allocated is the size allocated to the file, or 0.
+	allocated uint64
 	// counted is what the file adds to pending.
 	counted uint64
+}
+
+// allocation is what the file's allocated size adds past its committed
+// size.
+func (g *growth) allocation() uint64 {
+	if g.allocated > g.committed {
+		return g.allocated - g.committed
+	}
+	return 0
 }
 
 // viewer returns a Working copy as it is: the Copy's View.
@@ -164,15 +176,81 @@ func (f *FS) saved(id, committed uint64, view viewer) {
 
 // dropped stops counting the file id's growth: its Working copy was
 // discarded, or its committed size is no longer known. Its next change
-// asks for its committed size again.
+// asks for its committed size again. A size allocated to it stays, counted
+// whole until then: the file was emptied or deleted.
 func (f *FS) dropped(id uint64) {
 	s := &f.space
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if g := s.files[id]; g != nil {
-		s.pending -= g.counted
-		delete(s.files, id)
+	g := s.files[id]
+	if g == nil {
+		return
 	}
+	s.pending -= g.counted
+	delete(s.files, id)
+	if g.allocated > 0 {
+		kept := &growth{allocated: g.allocated}
+		s.trackLocked(id, kept)
+		s.recountLocked(kept)
+	}
+}
+
+// Allocate allocates size bytes to the file id while it's open, as Windows
+// asks at create or with SetFileSize (#411), refusing with vfs.ErrNoSpace
+// if what that adds past its committed size would take the Volume's Used
+// space and this machine's unsaved growth past its size. The largest size
+// allocated is kept until Deallocate. An unlimited Volume allocates
+// nothing, so it asks nothing.
+func (f *FS) Allocate(ctx context.Context, id, size uint64) error {
+	s := &f.space
+	s.mu.Lock()
+	g, limited := s.files[id], s.usage.Limited
+	s.mu.Unlock()
+	if !limited {
+		return nil
+	}
+	if g == nil {
+		e, err := f.Cache.GetInfo(ctx, id)
+		if err != nil {
+			return fmt.Errorf("allocating %d bytes to file %d: %w", size, id, err)
+		}
+		g = &growth{committed: e.Size}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.usage.Limited {
+		return nil
+	}
+	if have := s.files[id]; have != nil {
+		g = have // tracked meanwhile
+	}
+	if size <= g.allocated {
+		return nil
+	}
+	was := g.allocated
+	g.allocated = size
+	if c := max(g.bytes, g.need, g.allocation()); c > g.counted && s.usage.Used+s.pending+(c-g.counted) > s.usage.Size {
+		g.allocated = was
+		return fmt.Errorf("allocating %d bytes to file %d: %w", size, id, vfs.ErrNoSpace)
+	}
+	s.trackLocked(id, g)
+	s.recountLocked(g)
+	return nil
+}
+
+// Deallocate releases the size allocated to the file id: its last open on
+// this machine has closed.
+func (f *FS) Deallocate(id uint64) {
+	s := &f.space
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	g := s.files[id]
+	if g == nil || g.allocated == 0 {
+		return
+	}
+	g.allocated = 0
+	s.recountLocked(g)
+	s.untrackIdleLocked(id, g)
 }
 
 // keptAfterConflict counts the file id's Working copy after a conflicted
@@ -202,7 +280,8 @@ func (s *space) trackLocked(id uint64, g *growth) {
 
 // settleLocked sets the file's growth from its Working copy as view gives
 // it: its size past the committed size if it's dirty, or none. A file that
-// counts nothing, with no change running, is no longer tracked. s.mu is
+// counts nothing, with no change running and nothing allocated, is no
+// longer tracked. s.mu is
 // held.
 func (s *space) settleLocked(id uint64, g *growth, view viewer) {
 	g.bytes = 0
@@ -210,15 +289,21 @@ func (s *space) settleLocked(id uint64, g *growth, view viewer) {
 		g.bytes = uint64(v.Size) - g.committed
 	}
 	s.recountLocked(g)
-	if g.counted == 0 && g.running == 0 {
+	s.untrackIdleLocked(id, g)
+}
+
+// untrackIdleLocked stops tracking a file that counts nothing, with no
+// change running and nothing allocated. s.mu is held.
+func (s *space) untrackIdleLocked(id uint64, g *growth) {
+	if g.counted == 0 && g.running == 0 && g.allocated == 0 {
 		delete(s.files, id)
 	}
 }
 
-// recountLocked sets what the file adds to pending: the larger of its
-// growth and its reservation. s.mu is held.
+// recountLocked sets what the file adds to pending: the largest of its
+// growth, its reservation and its allocation. s.mu is held.
 func (s *space) recountLocked(g *growth) {
-	c := max(g.bytes, g.need)
+	c := max(g.bytes, g.need, g.allocation())
 	s.pending = s.pending - g.counted + c
 	g.counted = c
 }
