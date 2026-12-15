@@ -26,7 +26,9 @@ const winfspTestsComplete = "--- COMPLETE ---"
 // testdata/winfsp-tests.txt lists. It fails unless the run completes. It
 // runs the winfsp-tests-x64.exe that FLAREFS_WINFSP_TESTS names. With
 // FLAREFS_POSIX_RESULTS set, it writes winfsp-tests' output, and its list of
-// tests, to winfsp-tests.log and winfsp-tests-list.log in that folder.
+// tests, to winfsp-tests.log and winfsp-tests-list.log in that folder. With
+// FLAREFS_WINFSP_TESTS_EACH set to 1, or to a comma-separated list of
+// tests, it runs those tests one at a time instead, exclusions included.
 func TestWinfspTests(t *testing.T) {
 	exe := os.Getenv("FLAREFS_WINFSP_TESTS")
 	if exe == "" {
@@ -124,8 +126,9 @@ func writePosixResult(t *testing.T, name string, b []byte) {
 }
 
 // winfspTestsEach runs each test in list on its own, in a folder of its
-// own, and logs which pass and how the others fail. It's for working out
-// the exclusions, as one run of the whole suite stops at its first failure.
+// own, excluded or not, and logs which pass and how the others fail. It's
+// for working out the exclusions, as a run of the whole suite stops at its
+// first failure.
 func winfspTestsEach(ctx context.Context, t *testing.T, exe, work, prefix string, list []byte) {
 	var summary strings.Builder
 	for _, name := range strings.Fields(string(list)) {
@@ -160,5 +163,7 @@ func winfspTestsEach(ctx context.Context, t *testing.T, exe, work, prefix string
 	}
 	t.Logf("winfsp-tests one at a time:\n%s", summary.String())
 	writePosixResult(t, "winfsp-tests-each.log", []byte(summary.String()))
-	t.Error("FLAREFS_WINFSP_TESTS_EACH is set: only for working out the exclusions")
+	if strings.Contains(summary.String(), "EACH KO ") || strings.Contains(summary.String(), "EACH TIMEOUT ") {
+		t.Error("some tests failed")
+	}
 }

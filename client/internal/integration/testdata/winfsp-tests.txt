@@ -2,4 +2,24 @@
 # (winfsp_tests_windows_test.go). One test name or glob per line, passed to
 # winfsp-tests as -NAME. Each says why: a FlareFS design choice, or the
 # issue of a bug. An excluded test never runs, so a fix removes its line and
-# checks that the test passes.
+# checks that the test passes. FLAREFS_WINFSP_TESTS_EACH runs tests one at a
+# time, which shows how each excluded test fails now.
+
+# By design: every file has the mount's one security descriptor, and
+# SetSecurity is accepted and ignored, so access checks a file's own
+# descriptor would make, and the privileges that bypass them, don't apply.
+create_notraverse_test
+create_backup_test
+create_restore_test
+getfileattr_test
+setsecurity_test
+
+# By design: a file's allocation size follows its size, rounded up to 4 KiB.
+# An allocation size asked for at create isn't kept.
+create_allocation_test
+
+# By design: FlareFS has no reparse points, as it has no links (ADR 0011).
+reparse_*
+
+# By design: FlareFS has no named streams.
+stream_*
