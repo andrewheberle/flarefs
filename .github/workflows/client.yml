@@ -566,8 +566,8 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     # Runs WinFsp's winfsp-tests against a mount from wrangler dev
     # (TestWinfspTests, the posix tag), in --external mode, as the posix job
-    # runs stress-ng on Linux. It reports and doesn't gate: client-ok
-    # doesn't need it.
+    # runs stress-ng and pjdfstest on Linux. It reports and doesn't gate:
+    # client-ok doesn't need it.
     runs-on: windows-latest
     timeout-minutes: 30
     permissions:
