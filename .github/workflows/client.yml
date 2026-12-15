@@ -655,6 +655,8 @@ jobs:
           Expand-Archive -Path (Join-Path $env:RUNNER_TEMP $asset) -DestinationPath $dir
           $exe = Get-ChildItem -Path $dir -Recurse -Filter 'winfsp-tests-x64.exe' | Select-Object -First 1
           if (-not $exe) { throw "$asset has no winfsp-tests-x64.exe" }
+          # It loads winfsp-x64.dll from its own folder, as in WinFsp's build.
+          Copy-Item 'C:\Program Files (x86)\WinFsp\bin\winfsp-x64.dll' $exe.DirectoryName
           Write-Host "$tag $asset $($exe.FullName)"
           "FLAREFS_WINFSP_TESTS=$($exe.FullName)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - name: Install the server
