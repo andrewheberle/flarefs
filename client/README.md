@@ -38,7 +38,7 @@ Run from `client/`, as CI's `client.yml` does:
 ```sh
 gofmt -s -l .
 go vet ./... && GOOS=windows go vet ./...
-golangci-lint run --build-tags integration,bench && GOOS=windows golangci-lint run --build-tags integration,bench
+golangci-lint run --build-tags integration,bench,posix && GOOS=windows golangci-lint run --build-tags integration,bench,posix
 go test -race ./...
 CGO_ENABLED=0 go build ./... && CGO_ENABLED=0 GOOS=windows go build ./...
 ```
@@ -104,6 +104,17 @@ go run ./cmd/flarefs-bench -a /mnt/flarefs -a-metrics 127.0.0.1:9464 -results re
 - `-run` picks scenarios by a regular expression, and `-repeat` sets the number of runs. The results file has the same format as CI's.
 
 `flarefs-bench convert` turns a Process Monitor capture of Office into a scenario, with neutral names. The capture steps are in [`internal/scenario/scenarios`](internal/scenario/scenarios/README.md#capturing-an-office-action).
+
+### POSIX checks
+
+With the `posix` tag as well, the integration harness runs [stress-ng](https://github.com/ColinIanKing/stress-ng) against a mount on Linux, with the job in [`internal/integration/testdata/stress-ng.job`](internal/integration/testdata/stress-ng.job). Its stressors run many namespace, metadata and lock calls at once, with `--verify` on, which finds races and wrong errors that the integration tests' single calls miss. The test fails if stress-ng exits non-zero or logs a failure or an error, and skips if stress-ng isn't installed:
+
+```sh
+sudo apt-get install stress-ng
+go test -tags integration,posix -count=1 -v -run TestStressNG ./internal/integration/
+```
+
+`FLAREFS_POSIX_RESULTS` names a folder to write stress-ng's output to. CI runs it as the `posix` job, which reports but doesn't gate a merge. The job file lists the stressors left out and why: some wait on bugs it found, and some refuse calls FlareFS refuses by design. It also runs by hand against any mount, with `--temp-path` naming a folder in it.
 
 ### The Windows installer
 

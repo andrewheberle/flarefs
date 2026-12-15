@@ -68,9 +68,9 @@ jobs:
         with:
           version: ${{ env.GOLANGCI_LINT_VERSION }}
           working-directory: client
-          # The integration tests and the scenario suite too, which the
-          # tags otherwise leave out.
-          args: --build-tags integration,bench
+          # The integration tests, the scenario suite and the posix tests
+          # too, which the tags otherwise leave out.
+          args: --build-tags integration,bench,posix
 
   test:
     name: test (${{ matrix.os }})
@@ -493,6 +493,51 @@ jobs:
         with:
           name: scenarios-windows
           path: ${{ runner.temp }}/scenarios-windows.json
+          if-no-files-found: ignore
+
+  posix:
+    name: posix
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    # Runs stress-ng against a mount from wrangler dev (TestStressNG, the
+    # posix tag), for the races and errors the integration tests' single
+    # calls miss. It reports and doesn't gate: client-ok doesn't need it.
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: server/.node-version
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: client/go.mod
+          cache-dependency-path: client/go.sum
+      - name: Install FUSE and stress-ng
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fuse3 stress-ng
+          stress-ng --version
+      - name: Install the server
+        working-directory: server
+        run: npm ci
+      - name: stress-ng
+        working-directory: client
+        env:
+          FLAREFS_POSIX_RESULTS: ${{ runner.temp }}/posix
+        run: go test -tags integration,posix -count=1 -v -timeout 20m -run TestStressNG ./internal/integration/
+      - name: Upload the results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: posix
+          path: ${{ runner.temp }}/posix
           if-no-files-found: ignore
 
   client-ok:
