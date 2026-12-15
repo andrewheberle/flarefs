@@ -1595,6 +1595,14 @@ func TestRecoveryLostChunksStayLost(t *testing.T) {
 	if _, err := src.ReadAt(t.Context(), make([]byte, 4096), 0); !errors.Is(err, work.ErrLostChunk) {
 		t.Errorf("reading a restored chunk during a recovery = %v, want ErrLostChunk", err)
 	}
+	// The first read's readahead may still be downloading the chunks
+	// restored since, into the cache in a TempDir: forget the lost one, and
+	// read through, which waits for them.
+	cs := src.(*chunkSource)
+	cs.mu.Lock()
+	delete(cs.lost, pieces[0].Hash)
+	cs.mu.Unlock()
+	readThrough(t, src, size)
 }
 
 // unreadable is content whose every read fails.
