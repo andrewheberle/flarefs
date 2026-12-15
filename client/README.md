@@ -122,6 +122,14 @@ FLAREFS_PJDFSTEST=/tmp/pjdfstest/rust/target/release/pjdfstest \
   go test -tags integration,posix -count=1 -v -run 'TestStressNG|TestPjdfstest' ./internal/integration/
 ```
 
+On Windows, `TestWinfspTests` runs WinFsp's own winfsp-tests in `--external` mode, from a folder on a mount, with the mount's UNC prefix as `--share-prefix`. [`internal/integration/testdata/winfsp-tests.txt`](internal/integration/testdata/winfsp-tests.txt) lists the tests left out, each with its reason. The first failing test stops a run, so the test passes only when the run reaches `--- COMPLETE ---`. `FLAREFS_WINFSP_TESTS_EACH=1` runs every test, excluded or not, one at a time, which shows each one's result. WinFsp's installer doesn't include winfsp-tests, so take `winfsp-tests-VERSION.zip` from the WinFsp release you have installed, put `winfsp-x64.dll` beside the exe, and name it in `FLAREFS_WINFSP_TESTS`:
+
+```sh
+FLAREFS_WINFSP_TESTS='C:\winfsp-tests\winfsp-tests-x64.exe' go test -tags integration,posix -count=1 -v -run TestWinfspTests ./internal/integration/
+```
+
+CI runs it as the `posix (windows)` job, which also doesn't gate a merge.
+
 ### The Windows installer
 
 `packaging/windows/` builds the MSI (ADR 0033) with wixl, from msitools 0.106 or later, from the amd64 `flarefs.exe` of a GoReleaser build, whose version resource GoReleaser's `before` hook makes with `go-winres`:
