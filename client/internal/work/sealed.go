@@ -167,6 +167,11 @@ type sealedFile struct {
 	pmu     sync.Mutex
 	pending spans
 	fetch   func(ctx context.Context, first, last int64) error
+
+	// changes counts the writes and truncations of f, each counted before
+	// it's tried, so that one that fails counts as a change too: it may
+	// have changed some of the content.
+	changes uint64
 }
 
 // createSealed makes f, which must be empty, a sealed file with a key of
@@ -479,6 +484,7 @@ func (s *sealedFile) writeAt(ctx context.Context, p []byte, off int64) (int, err
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
+	s.changes++
 	if _, err := s.f.WriteAt(out, int64(headerSize)+first*slotSize); err != nil {
 		s.undoGrowth()
 		return 0, fmt.Errorf("writing blocks %d to %d: %w", first, last, err)
@@ -557,6 +563,7 @@ func (s *sealedFile) growSparse(ctx context.Context, size int64) error {
 	if size <= s.size {
 		return nil
 	}
+	s.changes++
 	if err := s.f.Truncate(storedSize(size)); err != nil {
 		s.resync()
 		return fmt.Errorf("growing to %d: %w", size, err)
@@ -621,6 +628,7 @@ func (s *sealedFile) truncate(ctx context.Context, size int64) error {
 			return err
 		}
 	}
+	s.changes++
 	if err := s.f.Truncate(storedSize(i * blockSize)); err != nil {
 		s.resync()
 		return fmt.Errorf("truncating: %w", err)

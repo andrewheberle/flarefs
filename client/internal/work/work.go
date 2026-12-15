@@ -758,8 +758,9 @@ func (c *Copy) WriteAt(ctx context.Context, p []byte, off int64) (int, error) {
 	if err := c.growingLocked(ctx, off+int64(len(p))); err != nil {
 		return 0, fmt.Errorf("writing Working copy %d: %w", c.id, err)
 	}
+	changes := c.content.changes
 	n, err := c.content.writeAt(ctx, p, off)
-	c.wroteLocked(err)
+	c.wroteLocked(changes)
 	if err != nil {
 		c.forget()
 		return n, fmt.Errorf("writing Working copy %d: %w", c.id, err)
@@ -790,8 +791,9 @@ func (c *Copy) Truncate(ctx context.Context, size int64) error {
 	if err := c.growingLocked(ctx, size); err != nil {
 		return fmt.Errorf("truncating Working copy %d: %w", c.id, err)
 	}
+	changes := c.content.changes
 	err := c.content.truncate(ctx, size)
-	c.wroteLocked(err)
+	c.wroteLocked(changes)
 	if b := c.based; b != nil && c.content.horizon < b.horizon {
 		// The lower horizon is saved once the content is cut, as a
 		// leftover's horizon is at most its size: a crash between reads
@@ -869,21 +871,15 @@ func (c *Copy) View() (View, bool) {
 	return *v, true
 }
 
-// wroteLocked notes when the content was last changed, after a write or
-// truncation that err says succeeded or failed. One that failed may have
-// changed some of the content or none of it, so it takes the content
-// file's time, if that's later than the last change's. c.mu is held, for
-// writing.
-func (c *Copy) wroteLocked(err error) {
-	if err == nil {
+// wroteLocked notes the time as when the content was last changed, after
+// a write or truncation, if it changed the content file: changes is the
+// file's count of changes from before. One that failed counts if it got as
+// far as trying to change the file, as it may have changed some of it; one
+// that failed before then, or changed nothing, such as a truncation to the
+// same size, keeps the time it had. c.mu is held, for writing.
+func (c *Copy) wroteLocked(changes uint64) {
+	if c.content != nil && c.content.changes != changes {
 		c.written = time.Now()
-		return
-	}
-	if c.content == nil {
-		return
-	}
-	if fi, serr := c.content.f.Stat(); serr == nil && fi.ModTime().After(c.written) {
-		c.written = fi.ModTime()
 	}
 }
 
