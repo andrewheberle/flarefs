@@ -544,6 +544,13 @@ type Copy struct {
 	based   *base
 	unsaved bool
 	state   State
+	// written is when the content was last written or truncated.
+	written time.Time
+	// view is what View returns, replaced under mu by publishLocked
+	// whenever it changes, so a listing can read it without waiting for
+	// mu, which a write to a sparse Copy holds while it fetches a chunk
+	// (#380). It's nil while the Copy has no content.
+	view atomic.Pointer[View]
 	// writes counts writes and truncations, replaced counts the times the
 	// content was replaced, and holds counts calls to HoldTimes, so that a
 	// Commit, which doesn't hold mu while it runs, can tell what happened
@@ -622,6 +629,7 @@ func (c *Copy) FillSparse(ctx context.Context, st State, pieces []Piece, size in
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	defer c.publishLocked()
 	if c.content != nil {
 		return nil
 	}
@@ -686,6 +694,7 @@ func (c *Copy) FillSparse(ctx context.Context, st State, pieces []Piece, size in
 func (c *Copy) FillFrom(st State, pieces []Piece, fill func(w io.Writer) error) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	defer c.publishLocked()
 	if c.content != nil {
 		return nil
 	}
@@ -737,6 +746,7 @@ func (c *Copy) FillFrom(st State, pieces []Piece, fill func(w io.Writer) error) 
 func (c *Copy) WriteAt(ctx context.Context, p []byte, off int64) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	defer c.publishLocked()
 	if c.content == nil {
 		return 0, ErrNoContent
 	}
@@ -748,7 +758,9 @@ func (c *Copy) WriteAt(ctx context.Context, p []byte, off int64) (int, error) {
 	if err := c.growingLocked(ctx, off+int64(len(p))); err != nil {
 		return 0, fmt.Errorf("writing Working copy %d: %w", c.id, err)
 	}
+	changes := c.content.changes
 	n, err := c.content.writeAt(ctx, p, off)
+	c.wroteLocked(changes)
 	if err != nil {
 		c.forget()
 		return n, fmt.Errorf("writing Working copy %d: %w", c.id, err)
@@ -767,6 +779,7 @@ func (c *Copy) WriteAt(ctx context.Context, p []byte, off int64) (int, error) {
 func (c *Copy) Truncate(ctx context.Context, size int64) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	defer c.publishLocked()
 	if c.content == nil {
 		return ErrNoContent
 	}
@@ -778,7 +791,9 @@ func (c *Copy) Truncate(ctx context.Context, size int64) error {
 	if err := c.growingLocked(ctx, size); err != nil {
 		return fmt.Errorf("truncating Working copy %d: %w", c.id, err)
 	}
+	changes := c.content.changes
 	err := c.content.truncate(ctx, size)
+	c.wroteLocked(changes)
 	if b := c.based; b != nil && c.content.horizon < b.horizon {
 		// The lower horizon is saved once the content is cut, as a
 		// leftover's horizon is at most its size: a crash between reads
@@ -834,6 +849,49 @@ func (c *Copy) Stat() (int64, time.Time, error) {
 	return c.content.Size(), fi.ModTime(), nil
 }
 
+// View is what a listing shows of a Copy: whether it's dirty, its size,
+// when it was last written, and the times held for the next Commit.
+type View struct {
+	Dirty bool
+	Size  int64
+	// Written is zero if the content hasn't been written since the Copy
+	// was filled.
+	Written time.Time
+	Times   Times
+}
+
+// View returns what a listing shows of the Copy, and false if it has no
+// content. Unlike State and Stat, it never waits: not even for a write
+// fetching a chunk (#380). It's as of the last change that finished.
+func (c *Copy) View() (View, bool) {
+	v := c.view.Load()
+	if v == nil {
+		return View{}, false
+	}
+	return *v, true
+}
+
+// wroteLocked notes the time as when the content was last changed, after
+// a write or truncation, if it changed the content file: changes is the
+// file's count of changes from before. One that failed counts if it got as
+// far as trying to change the file, as it may have changed some of it; one
+// that failed before then, or changed nothing, such as a truncation to the
+// same size, keeps the time it had. c.mu is held, for writing.
+func (c *Copy) wroteLocked(changes uint64) {
+	if c.content != nil && c.content.changes != changes {
+		c.written = time.Now()
+	}
+}
+
+// publishLocked replaces what View returns. c.mu is held, for writing.
+func (c *Copy) publishLocked() {
+	if c.content == nil {
+		c.view.Store(nil)
+		return
+	}
+	c.view.Store(&View{Dirty: c.state.Dirty, Size: c.content.Size(), Written: c.written, Times: c.state.Times})
+}
+
 // State returns what's known of the Copy.
 func (c *Copy) State() State {
 	c.mu.RLock()
@@ -847,6 +905,7 @@ func (c *Copy) State() State {
 func (c *Copy) HoldTimes(t Times) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	defer c.publishLocked()
 	if c.content == nil || !c.state.Dirty {
 		return false
 	}
@@ -861,6 +920,7 @@ func (c *Copy) HoldTimes(t Times) bool {
 func (c *Copy) TakeTimes() (Times, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	defer c.publishLocked()
 	t := c.state.Times
 	if c.state.Dirty || t.IsZero() {
 		return Times{}, false
@@ -943,6 +1003,7 @@ func (c *Copy) Commit(ctx context.Context, obs Observer, commit func(content io.
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	defer c.publishLocked()
 	switch {
 	case c.replaced != snap.replaced:
 		return err
@@ -1292,6 +1353,7 @@ func (c *Copy) copyPart(f *os.File, s *snapshot, regions spans) error {
 func (c *Copy) Discard() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	defer c.publishLocked()
 	c.discardLocked()
 }
 
@@ -1300,6 +1362,7 @@ func (c *Copy) discardLocked() {
 	c.closeLocked()
 	c.based, c.unsaved = nil, false
 	c.state = State{}
+	c.written = time.Time{}
 	c.replaced++
 	c.forget()
 	c.dir.remove(c.id)
@@ -1380,5 +1443,6 @@ func (c *Copy) closeLocked() {
 		_ = c.content.Close()
 		c.content = nil
 		c.filled.Store(false)
+		c.view.Store(nil)
 	}
 }

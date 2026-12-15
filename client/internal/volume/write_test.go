@@ -52,6 +52,8 @@ type server struct {
 	// onUpload, if set, runs once, before the next upload, outside the
 	// lock.
 	onUpload func()
+	// onFetch, if set, runs before each Fetch, outside the lock.
+	onFetch func()
 	// uploadErr, if set, fails every upload.
 	uploadErr error
 	// kinds lists the calls made, by kind, in order.
@@ -525,6 +527,12 @@ func (s *server) stats() (calls int, opens []*flarefsv1.Open) {
 }
 
 func (s *server) Fetch(_ context.Context, hash [32]byte) ([]byte, error) {
+	s.mu.Lock()
+	hook := s.onFetch
+	s.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.fetches++
@@ -1421,6 +1429,86 @@ func TestFirstWriteFetchesWhatItTouches(t *testing.T) {
 	}
 	if got, _ := s.content(id); got != string(want) {
 		t.Errorf("the server holds %d bytes, as the file with the change: %v", len(got), got == string(want))
+	}
+}
+
+// TestListingDoesntWaitForAFetch checks a listing, a lookup and a
+// GetInfo of a file being written answer at once, with its size before
+// it's committed, while a write to it waits on the network for the chunk
+// it writes into (#380).
+func TestListingDoesntWaitForAFetch(t *testing.T) {
+	const size = 8 << 20
+	s := newServer()
+	id := saveNew(t, newWriteFS(t, s, t.TempDir()), "large.pst", randomBytes(1, size))
+	// Another machine, whose cache holds none of it.
+	fsys := newWriteFS(t, s, t.TempDir())
+	h, err := fsys.OpenWrite(t.Context(), id, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = h.Close() }()
+	// Past the end, in a block of its own: it fetches nothing.
+	mustWrite(t, h, "tail", size)
+	started, release := make(chan struct{}, 64), make(chan struct{})
+	s.mu.Lock()
+	s.onFetch = func() {
+		started <- struct{}{}
+		<-release
+	}
+	s.mu.Unlock()
+	wrote := make(chan error, 1)
+	go func() {
+		// Part of a block never written.
+		_, err := h.WriteAt(context.Background(), []byte("x"), size/2+1)
+		wrote <- err
+	}()
+	<-started
+
+	for _, tc := range []struct {
+		name string
+		info func() (vfs.Entry, error)
+	}{
+		{"ReadDir", func() (vfs.Entry, error) {
+			entries, err := fsys.ReadDir(t.Context(), 2)
+			for _, e := range entries {
+				if e.ID == id {
+					return e, err
+				}
+			}
+			if err == nil {
+				err = errors.New("no entry for the file")
+			}
+			return vfs.Entry{}, err
+		}},
+		{"Lookup", func() (vfs.Entry, error) { return fsys.Lookup(t.Context(), 2, "large.pst") }},
+		{"GetInfo", func() (vfs.Entry, error) { return fsys.GetInfo(t.Context(), id) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			type result struct {
+				e   vfs.Entry
+				err error
+			}
+			got := make(chan result, 1)
+			go func() {
+				e, err := tc.info()
+				got <- result{e, err}
+			}()
+			select {
+			case r := <-got:
+				if r.err != nil {
+					t.Fatal(r.err)
+				}
+				if r.e.Size != size+4 {
+					t.Errorf("the entry's size is %d, want %d, as written", r.e.Size, size+4)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("waited for a write's fetch")
+			}
+		})
+	}
+	close(release)
+	if err := <-wrote; err != nil {
+		t.Fatal(err)
 	}
 }
 

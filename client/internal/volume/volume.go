@@ -179,21 +179,23 @@ func (f *FS) overlay(e vfs.Entry) vfs.Entry {
 		return e
 	}
 	defer f.work.Release(c)
-	st := c.State()
-	if !st.Dirty {
+	// View, unlike State and Stat, doesn't wait for a write fetching a
+	// chunk of a sparse Copy (#380).
+	v, ok := c.View()
+	if !ok || !v.Dirty {
 		return e
 	}
-	if size, written, err := c.Stat(); err == nil {
-		e.Size = uint64(size)
-		e.Written = written
+	e.Size = uint64(v.Size)
+	if !v.Written.IsZero() {
+		e.Written = v.Written
 	}
-	if t := st.Times.Created; !t.IsZero() {
+	if t := v.Times.Created; !t.IsZero() {
 		e.Created = t
 	}
-	if t := st.Times.Written; !t.IsZero() {
+	if t := v.Times.Written; !t.IsZero() {
 		e.Written = t
 	}
-	if t := st.Times.Changed; !t.IsZero() {
+	if t := v.Times.Changed; !t.IsZero() {
 		e.Changed = t
 	}
 	return e
