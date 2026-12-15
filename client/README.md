@@ -107,14 +107,20 @@ go run ./cmd/flarefs-bench -a /mnt/flarefs -a-metrics 127.0.0.1:9464 -results re
 
 ### POSIX checks
 
-With the `posix` tag as well, the integration harness runs [stress-ng](https://github.com/ColinIanKing/stress-ng) against a mount on Linux, with the job in [`internal/integration/testdata/stress-ng.job`](internal/integration/testdata/stress-ng.job). Its stressors run many namespace, metadata and lock calls at once, with `--verify` on, which finds races and wrong errors that the integration tests' single calls miss. The test fails if stress-ng exits non-zero or logs a failure or an error, and skips if stress-ng isn't installed:
+With the `posix` tag as well, the integration harness runs two tools against a mount on Linux, each in a folder of its own. Both skip when their tool isn't installed, and `FLAREFS_POSIX_RESULTS` names a folder to write their output to. CI runs them as the `posix` job, which reports but doesn't gate a merge.
+
+`TestStressNG` runs [stress-ng](https://github.com/ColinIanKing/stress-ng) with the job in [`internal/integration/testdata/stress-ng.job`](internal/integration/testdata/stress-ng.job). Its stressors run many namespace, metadata and lock calls at once, with `--verify` on, which finds races and wrong errors that the integration tests' single calls miss. The test fails if stress-ng exits non-zero or logs a failure or an error. The job file lists the stressors left out and why: some wait on bugs it found, and some make calls FlareFS refuses by design. It also runs by hand against any mount, with `--temp-path` naming a folder in it.
+
+`TestPjdfstest` runs [pjdfstest](https://github.com/saidsay-so/pjdfstest), the Rust rewrite, unprivileged, so the tests that need root are skipped. It runs only the groups that fit FlareFS, with [`internal/integration/testdata/pjdfstest.toml`](internal/integration/testdata/pjdfstest.toml), which lists every expected failure under its reason: a FlareFS design choice, or the issue of a bug. The test fails on a failure that isn't listed, and on a listed test that passes, so a fix takes its tests off the list. pjdfstest has no releases, so CI builds the commit `PJDFSTEST_COMMIT` pins in `client.yml`, and the test runs the binary `FLAREFS_PJDFSTEST` names, or `pjdfstest` on the `PATH`:
 
 ```sh
-sudo apt-get install stress-ng
-go test -tags integration,posix -count=1 -v -run TestStressNG ./internal/integration/
+sudo apt-get install stress-ng libacl1-dev
+git clone https://github.com/saidsay-so/pjdfstest /tmp/pjdfstest
+git -C /tmp/pjdfstest checkout <PJDFSTEST_COMMIT>
+cargo build --release --locked --manifest-path /tmp/pjdfstest/rust/Cargo.toml
+FLAREFS_PJDFSTEST=/tmp/pjdfstest/rust/target/release/pjdfstest \
+  go test -tags integration,posix -count=1 -v -run 'TestStressNG|TestPjdfstest' ./internal/integration/
 ```
-
-`FLAREFS_POSIX_RESULTS` names a folder to write stress-ng's output to. CI runs it as the `posix` job, which reports but doesn't gate a merge. The job file lists the stressors left out and why: some wait on bugs it found, and some refuse calls FlareFS refuses by design. It also runs by hand against any mount, with `--temp-path` naming a folder in it.
 
 ### The Windows installer
 
