@@ -14,8 +14,8 @@ create_restore_test
 getfileattr_test
 setsecurity_test
 
-# By design: a file's allocation size follows its size, rounded up to 4 KiB.
-# An allocation size asked for at create isn't kept.
+# #411: an allocation size asked for at create, or set while the file is
+# open, isn't kept.
 create_allocation_test
 
 # By design: FlareFS has no reparse points, as it has no links (ADR 0011).
