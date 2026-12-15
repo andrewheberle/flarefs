@@ -1,0 +1,5 @@
+# winfsp-tests exclusions for a FlareFS mount, read by TestWinfspTests
+# (winfsp_tests_windows_test.go). One test name or glob per line, passed to
+# winfsp-tests as -NAME. Each says why: a FlareFS design choice, or the
+# issue of a bug. An excluded test never runs, so a fix removes its line and
+# checks that the test passes.

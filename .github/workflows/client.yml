@@ -560,6 +560,116 @@ jobs:
           path: ${{ runner.temp }}/posix
           if-no-files-found: ignore
 
+  posix-windows:
+    name: posix (windows)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    # Runs WinFsp's winfsp-tests against a mount from wrangler dev
+    # (TestWinfspTests, the posix tag), in --external mode, as the posix job
+    # runs stress-ng on Linux. It reports and doesn't gate: client-ok
+    # doesn't need it.
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: server/.node-version
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: client/go.mod
+          cache-dependency-path: client/go.sum
+      - name: Install WinFsp
+        shell: pwsh
+        run: |
+          winget install --id=WinFsp.WinFsp --source=winget --exact --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+          if (-not (Test-Path 'C:\Program Files (x86)\WinFsp\bin\winfsp-x64.dll')) {
+            Write-Host "winget didn't install WinFsp; trying Chocolatey"
+            choco install winfsp -y --no-progress
+          }
+          if (-not (Test-Path 'C:\Program Files (x86)\WinFsp\bin\winfsp-x64.dll')) { throw 'WinFsp is not installed' }
+          Get-Item 'C:\Program Files (x86)\WinFsp\bin\winfsp-x64.dll' | Select-Object FullName, @{ n = 'Version'; e = { $_.VersionInfo.ProductVersion } }
+      - name: Make a Dev Drive
+        # The runner's C: makes wrangler dev's calls about 4 times slower
+        # than on a local VM (#119). FLAREFS_INTEGRATION_TMP puts wrangler
+        # dev's state and the mount caches on a Dev Drive, or on a plain
+        # virtual disk where the image has no Dev Drive. The share checks'
+        # NTFS folder stays in TEMP, on C:.
+        shell: pwsh
+        run: |
+          $vhd = Join-Path $env:RUNNER_TEMP 'devdrive.vhdx'
+          $script = Join-Path $env:RUNNER_TEMP 'devdrive.txt'
+          # A Dev Drive must be at least 50 GB. The disk is expandable, so it
+          # takes only the space it uses.
+          @(
+            "create vdisk file=`"$vhd`" maximum=65536 type=expandable"
+            "select vdisk file=`"$vhd`""
+            'attach vdisk'
+            'convert gpt'
+            'create partition primary'
+            'assign letter=R'
+          ) | Set-Content -Encoding ascii $script
+          diskpart /s $script
+          if ($LASTEXITCODE -ne 0) { throw "diskpart exited with $LASTEXITCODE" }
+          try {
+            Format-Volume -DriveLetter R -DevDrive -FileSystem ReFS -Confirm:$false -Force -ErrorAction Stop | Out-Null
+            Write-Host 'R: is a Dev Drive'
+          } catch {
+            Write-Host "No Dev Drive ($_); formatting R: as NTFS"
+            Format-Volume -DriveLetter R -FileSystem NTFS -Confirm:$false -Force -ErrorAction Stop | Out-Null
+          }
+          New-Item -ItemType Directory -Path 'R:\tmp' | Out-Null
+          "FLAREFS_INTEGRATION_TMP=R:\tmp" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          Get-Volume | Where-Object DriveLetter | Format-Table DriveLetter, FileSystem, Size, SizeRemaining
+          fsutil devdrv query R:
+          # fsutil fails on the NTFS fallback, which is fine.
+          exit 0
+      - name: Download winfsp-tests
+        # WinFsp's installer doesn't include winfsp-tests, but each release
+        # has it as winfsp-tests-VERSION.zip. This takes the one for the
+        # WinFsp just installed.
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = (Get-Item 'C:\Program Files (x86)\WinFsp\bin\winfsp-x64.dll').VersionInfo.ProductVersion
+          $asset = "winfsp-tests-$version.zip"
+          $jq = ".[] | select(any(.assets[]; .name == `"$asset`")) | .tag_name"
+          $tag = gh api --paginate repos/winfsp/winfsp/releases --jq $jq | Select-Object -First 1
+          if (-not $tag) { throw "No WinFsp release has $asset" }
+          gh release download $tag -R winfsp/winfsp -p $asset -D $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { throw "gh release download exited with $LASTEXITCODE" }
+          $dir = Join-Path $env:RUNNER_TEMP 'winfsp-tests'
+          Expand-Archive -Path (Join-Path $env:RUNNER_TEMP $asset) -DestinationPath $dir
+          $exe = Get-ChildItem -Path $dir -Recurse -Filter 'winfsp-tests-x64.exe' | Select-Object -First 1
+          if (-not $exe) { throw "$asset has no winfsp-tests-x64.exe" }
+          Write-Host "$tag $asset $($exe.FullName)"
+          "FLAREFS_WINFSP_TESTS=$($exe.FullName)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Install the server
+        working-directory: server
+        run: npm ci
+      - name: winfsp-tests
+        working-directory: client
+        env:
+          FLAREFS_POSIX_RESULTS: ${{ runner.temp }}/posix
+        run: go test -tags integration,posix -count=1 -v -timeout 25m -run TestWinfspTests ./internal/integration/
+      - name: Upload the results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: posix-windows
+          path: ${{ runner.temp }}/posix
+          if-no-files-found: ignore
+
   client-ok:
     name: client-ok
     if: always()
