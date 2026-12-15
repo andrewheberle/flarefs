@@ -22,6 +22,7 @@ import {
 import { nameProblem } from "./names";
 import { Refusal } from "./refusal";
 import { WRITE } from "./share";
+import { addUsed } from "./usage";
 import { ARCHIVE, entryById, namedEntry, recordChange, type Entry } from "./volume";
 
 /**
@@ -431,6 +432,7 @@ function supersede(
   // A chunk found unreferenced is no longer. A garbage collection run in
   // progress learns of them from the object (gc.ts's Mark.note).
   clearUnreferenced(sql, extents);
+  addUsed(sql, content.size - entry.size);
   sql.exec(
     `UPDATE inodes SET size = ?, generation = ?, win_attrs = win_attrs | ?,
        machine = (SELECT machine FROM sessions WHERE session = ?),

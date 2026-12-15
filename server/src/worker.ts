@@ -311,7 +311,7 @@ async function serveMcpRoute(request: Request, env: Env, ctx: ExecutionContext, 
     volumes,
     open: (v) => {
       const volume = configOf(v.id);
-      return openWorkerSession((r) => volumeObject(env, volume).fetch(r), principal, volume.label);
+      return openWorkerSession((r) => volumeObject(env, volume).fetch(r), principal, volume);
     },
     read: (v, hash) => readForDownload(env, ctx, configOf(v.id), hash),
   });
@@ -324,7 +324,7 @@ function openSession(request: Request, env: Env, volume: VolumeConfig, principal
   }
   // Overwrite anything the client sent under the same names.
   const headers = new Headers(request.headers);
-  setSessionHeaders(headers, principal, volume.label);
+  setSessionHeaders(headers, principal, volume);
   return volumeObject(env, volume).fetch(new Request(request, { headers }));
 }
 

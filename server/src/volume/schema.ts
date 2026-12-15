@@ -325,6 +325,17 @@ export const MIGRATIONS: readonly Migration[] = [
     sql.exec("CREATE INDEX chunks_lost ON chunks (lost_ns) WHERE lost_ns IS NOT NULL");
     sql.exec("ALTER TABLE gc ADD COLUMN healed INTEGER NOT NULL DEFAULT 0");
   },
+
+  // 18: Used space (ADR 0037, usage.ts). The one `usage` row keeps the sum
+  // of every live file's size, which the calls that change a size change
+  // in the same transaction. Filled once here, which reads every inode.
+  (sql: SqlStorage): void => {
+    sql.exec(`CREATE TABLE usage (
+      only INTEGER PRIMARY KEY CHECK (only = 1),
+      used INTEGER NOT NULL
+    )`);
+    sql.exec("INSERT INTO usage (only, used) SELECT 1, COALESCE(SUM(size), 0) FROM inodes");
+  },
 ];
 
 /**

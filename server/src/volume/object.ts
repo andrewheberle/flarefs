@@ -51,6 +51,7 @@ import { MIGRATIONS, migrate } from "./schema";
 import { holders } from "./handles";
 import { closeSession, closeSessionsExcept, isValidMachine, openSession } from "./sessions";
 import { Refusal } from "./refusal";
+import { usedSpace, withinSize } from "./usage";
 import { SERVICE_PREFIX, revocationKeysOf } from "../service";
 import { DELETE, READ, WRITE } from "./share";
 import {
@@ -109,6 +110,8 @@ export const GC_RETRY_MS = 60_000;
 /** Headers the Worker sets on the upgrade request it forwards. Clients can't set them. */
 export const PRINCIPAL_HEADER = "X-FlareFS-Principal";
 export const VOLUME_LABEL_HEADER = "X-FlareFS-Volume-Label";
+/** The Volume size in bytes (ADR 0037), as decimal digits; absent for an unlimited Volume. */
+export const VOLUME_SIZE_HEADER = "X-FlareFS-Volume-Size";
 /** The Grant's own key, for a Session opened with an OAuth token (ADR 0034). */
 export const GRANT_HEADER = "X-FlareFS-Grant";
 /** The Device a `flarefs login` Grant is tied to, which the Session's Hello must name. */
@@ -135,6 +138,12 @@ const REVOKED_KEEP_MS = 2 * 60 * 60 * 1000;
 interface Attachment {
   readonly principal: string;
   readonly volumeLabel: string;
+  /**
+   * The Volume size in bytes (ADR 0037), as the Worker's config gave it when
+   * the WebSocket opened, or `null` for an unlimited Volume. A deploy that
+   * changes it reaches each Session as it reconnects.
+   */
+  readonly size: number | null;
   /** Set by a successful Hello. */
   readonly session: string | null;
   /** The Grant's own key, if the Session was opened with an OAuth token, so revoking it closes the Session. */
@@ -230,9 +239,17 @@ export class VolumeObject extends DurableObject<Env> {
    */
   private gcListing: Listing | null = null;
 
+  /**
+   * The Used space as the Sessions were last told it, or as it was when
+   * the object woke, so {@link push} tells them only of a change. Every
+   * change to it is followed by a push, so a wake loses none.
+   */
+  private toldUsed: number;
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     migrate(ctx.storage, MIGRATIONS);
+    this.toldUsed = usedSpace(ctx.storage.sql);
     if (nextRunAt(ctx.storage.sql) === null || passInProgress(ctx.storage.sql)) {
       // A run or migration pass in progress has an alarm pending, unless
       // the object stopped between a batch and scheduling the next.
@@ -268,6 +285,10 @@ export class VolumeObject extends DurableObject<Env> {
     if (principal === null || volumeLabel === null) {
       return new Response("Missing the Worker's headers", { status: 400 });
     }
+    const size = parseSize(request.headers.get(VOLUME_SIZE_HEADER));
+    if (size === undefined) {
+      return new Response("A malformed Volume size", { status: 400 });
+    }
     // KV may still show a revoked Grant's token, or service account's key, for a while; this doesn't.
     const grant = request.headers.get(GRANT_HEADER);
     if (revocationKeysOf(principal, grant, request.headers.get(DEVICE_HEADER)).some((key) => revoked(this.ctx.storage.sql, key))) {
@@ -278,6 +299,7 @@ export class VolumeObject extends DurableObject<Env> {
     const attachment: Attachment = {
       principal,
       volumeLabel,
+      size,
       session: null,
       grant: request.headers.get(GRANT_HEADER),
       device: request.headers.get(DEVICE_HEADER),
@@ -627,10 +649,13 @@ export class VolumeObject extends DurableObject<Env> {
    * Sends the changes after `since` to every Session's WebSocket except
    * `except`'s, in one Changes message, each with the file's entry as it is
    * now where {@link pushedEntry} gives one. It reaches hibernating
-   * WebSockets too, since getWebSockets() lists them.
+   * WebSockets too, since getWebSockets() lists them. If the Used space
+   * has changed, it first tells every Session, `except`'s too
+   * ({@link pushUsage}).
    */
   private push(since: number, except: string | null): void {
     const sql = this.ctx.storage.sql;
+    this.pushUsage();
     const changes = changesSince(sql, since);
     if (changes.length === 0) {
       return;
@@ -665,6 +690,32 @@ export class VolumeObject extends DurableObject<Env> {
       }
       try {
         ws.send(message);
+      } catch {
+        // The WebSocket is closing; its close handler ends its Session.
+      }
+    }
+  }
+
+  /**
+   * Sends every Session a Usage message if the Used space has changed since
+   * they were last told (ADR 0037), each with its own Volume size, as a
+   * Session opened before a deploy keeps the size it had.
+   */
+  private pushUsage(): void {
+    const used = usedSpace(this.ctx.storage.sql);
+    if (used === this.toldUsed) {
+      return;
+    }
+    this.toldUsed = used;
+    for (const ws of this.ctx.getWebSockets()) {
+      const attachment = readAttachment(ws);
+      if (attachment?.session == null || expired(attachment)) {
+        continue;
+      }
+      try {
+        ws.send(
+          toBinary(ServerMessageSchema, create(ServerMessageSchema, { kind: { case: "usage", value: usage(attachment.size, used) } })),
+        );
       } catch {
         // The WebSocket is closing; its close handler ends its Session.
       }
@@ -792,7 +843,7 @@ export class VolumeObject extends DurableObject<Env> {
     const since = lastSeq(sql);
     let reply: Reply;
     try {
-      const entry = this.ctx.storage.transactionSync(() => commit(sql, held.request, nowNs()));
+      const entry = this.ctx.storage.transactionSync(() => withinSize(sql, attachment?.size ?? null, () => commit(sql, held.request, nowNs())));
       this.gcMark?.note(held.request.extents);
       reply = create(ReplySchema, { id: held.id, result: { case: "commit", value: toMessage(entry) } });
     } catch (err) {
@@ -1022,7 +1073,7 @@ export class VolumeObject extends DurableObject<Env> {
           }
           case "commit": {
             const request = commitRequest(c.value, session);
-            const entry = commit(sql, request, now);
+            const entry = withinSize(sql, attachment.size, () => commit(sql, request, now));
             this.gcMark?.note(request.extents);
             return create(ReplySchema, { id, result: { case: "commit", value: toMessage(entry) } });
           }
@@ -1081,19 +1132,16 @@ export class VolumeObject extends DurableObject<Env> {
             });
           }
           case "restore": {
-            const entry = restore(
-              sql,
-              {
-                session,
-                id: toId(c.value.id),
-                handle: toHandle(c.value.handle),
-                baseGeneration: toCount(c.value.baseGeneration, "base Generation"),
-                historyId: toId(c.value.historyId),
-                fromId: toId(c.value.fromId),
-                fromGeneration: toCount(c.value.fromGeneration, "Generation"),
-              },
-              now,
-            );
+            const request = {
+              session,
+              id: toId(c.value.id),
+              handle: toHandle(c.value.handle),
+              baseGeneration: toCount(c.value.baseGeneration, "base Generation"),
+              historyId: toId(c.value.historyId),
+              fromId: toId(c.value.fromId),
+              fromGeneration: toCount(c.value.fromGeneration, "Generation"),
+            };
+            const entry = withinSize(sql, attachment.size, () => restore(sql, request, now));
             // Unlike a Commit's, its chunks need no note for a mark in
             // progress: the history it came from still references them, and
             // only a run's last phase expires history.
@@ -1187,7 +1235,16 @@ export class VolumeObject extends DurableObject<Env> {
     ws.serializeAttachment(updated);
     return create(ReplySchema, {
       id,
-      result: { case: "hello", value: { session, volumeLabel: attachment.volumeLabel, holdsCommits: true, cacheKey } },
+      result: {
+        case: "hello",
+        value: {
+          session,
+          volumeLabel: attachment.volumeLabel,
+          holdsCommits: true,
+          cacheKey,
+          ...usage(attachment.size, usedSpace(this.ctx.storage.sql)),
+        },
+      },
     });
   }
 }
@@ -1245,6 +1302,8 @@ function readAttachment(ws: WebSocket): Attachment | null {
   }
   const principal: unknown = Reflect.get(value, "principal");
   const volumeLabel: unknown = Reflect.get(value, "volumeLabel");
+  // WebSockets accepted before Volume sizes existed have none: unlimited.
+  const size: unknown = Reflect.get(value, "size") ?? null;
   const session: unknown = Reflect.get(value, "session");
   // WebSockets accepted before Grants existed have none of these.
   const grant: unknown = Reflect.get(value, "grant") ?? null;
@@ -1253,6 +1312,7 @@ function readAttachment(ws: WebSocket): Attachment | null {
   if (
     typeof principal !== "string" ||
     typeof volumeLabel !== "string" ||
+    (size !== null && (typeof size !== "number" || !Number.isSafeInteger(size) || size < 1)) ||
     (session !== null && typeof session !== "string") ||
     (grant !== null && typeof grant !== "string") ||
     (device !== null && typeof device !== "string") ||
@@ -1260,7 +1320,24 @@ function readAttachment(ws: WebSocket): Attachment | null {
   ) {
     return null;
   }
-  return { principal, volumeLabel, session, grant, device, expires };
+  return { principal, volumeLabel, size, session, grant, device, expires };
+}
+
+/**
+ * Reads the Worker's {@link VOLUME_SIZE_HEADER}: `null` if it's absent, for
+ * an unlimited Volume, or `undefined` if it isn't a whole number of bytes.
+ */
+function parseSize(header: string | null): number | null | undefined {
+  if (header === null) {
+    return null;
+  }
+  const size = /^[0-9]+$/.test(header) ? Number(header) : Number.NaN;
+  return Number.isSafeInteger(size) && size > 0 ? size : undefined;
+}
+
+/** The Usage fields for a Session whose Volume size is `size`, with `used` bytes used. */
+function usage(size: number | null, used: number): { size?: bigint; used: bigint } {
+  return size === null ? { used: BigInt(used) } : { size: BigInt(size), used: BigInt(used) };
 }
 
 /** Whether an operator has revoked the Grant whose key is `key`, within {@link REVOKED_KEEP_MS}. */

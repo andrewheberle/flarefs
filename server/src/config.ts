@@ -15,6 +15,11 @@ export interface VolumeConfig {
    * and to browsers (ADR 0026). Without a list, no one may use the Volume.
    */
   readonly users?: readonly string[];
+  /**
+   * The Volume size in bytes (ADR 0037), which caps its Used space. Without
+   * one, the Volume is unlimited.
+   */
+  readonly size?: number;
 }
 
 /** In a Volume's `users` list, allows everyone who signs in, but no service account (ADR 0036). */
@@ -48,6 +53,11 @@ const LOCATION_HINTS: readonly DurableObjectLocationHint[] = [
   "afr",
   "me",
 ];
+
+/** A Volume size: a whole number of bytes, or of KiB, MiB, GiB or TiB, perhaps with a space before the unit. */
+const SIZE = /^([0-9]+) ?(KiB|MiB|GiB|TiB)?$/;
+
+const SIZE_UNITS: Readonly<Record<string, number>> = { KiB: 2 ** 10, MiB: 2 ** 20, GiB: 2 ** 30, TiB: 2 ** 40 };
 
 /** Lower-case letters, digits and dashes, starting with a letter or digit. */
 const VOLUME_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
@@ -108,7 +118,13 @@ function parseVolume(entry: unknown, i: number): VolumeConfig {
       `FLAREFS_VOLUMES[${String(i)}].label must be 1-${String(MAX_LABEL_LENGTH)} characters`,
     );
   }
-  const volume: VolumeConfig = users === undefined ? { id, label } : { id, label, users };
+  const size = parseSize(Reflect.get(entry, "size"), `FLAREFS_VOLUMES[${String(i)}].size`);
+  const volume: VolumeConfig = {
+    id,
+    label,
+    ...(users === undefined ? {} : { users }),
+    ...(size === undefined ? {} : { size }),
+  };
   if (locationHint === undefined) {
     return volume;
   }
@@ -119,6 +135,33 @@ function parseVolume(entry: unknown, i: number): VolumeConfig {
     );
   }
   return { ...volume, locationHint: hint };
+}
+
+/**
+ * Validates a Volume size (ADR 0037): a whole number of bytes, or text
+ * giving one, or a whole number of KiB, MiB, GiB or TiB, such as "500 GiB".
+ * It must be at least 1 byte, and no more than JavaScript counts exactly,
+ * about 8 PiB.
+ *
+ * @returns the size in bytes, or `undefined` if there's none.
+ */
+function parseSize(value: unknown, where: string): number | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  let bytes = Number.NaN;
+  if (typeof value === "number") {
+    bytes = value;
+  } else if (typeof value === "string") {
+    const match = SIZE.exec(value);
+    if (match?.[1] !== undefined) {
+      bytes = Number(match[1]) * (match[2] === undefined ? 1 : (SIZE_UNITS[match[2]] ?? Number.NaN));
+    }
+  }
+  if (!Number.isSafeInteger(bytes) || bytes < 1) {
+    throw new ConfigError(`${where} must be a whole number of bytes, or of KiB, MiB, GiB or TiB such as "500 GiB", up to about 8 PiB`);
+  }
+  return bytes;
 }
 
 /**

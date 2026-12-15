@@ -11,14 +11,14 @@ import { send } from "./web";
 const ORIGIN = "https://flarefs.test";
 
 // KV outlives each test, so each issues accounts of its own, which these Volumes name.
-const ACCOUNTS = ["revoking", "unlisted", "revoking-reissued", "unseen", "replaced", "ci", "client-one", "device", "expiring", "revoke-one", "revoke-all", "renewed", "mcp-only", "backup-only", "ci-cache"];
+const ACCOUNTS = ["revoking", "unlisted", "revoking-reissued", "unseen", "replaced", "ci", "client-one", "device", "expiring", "revoke-one", "revoke-all", "renewed", "mcp-only", "backup-only", "ci-cache", "sized"];
 
 /**
  * The tests' Volumes: one that names the accounts, one for everyone who
  * signs in, and one that names only another account.
  */
 const VOLUMES = [
-  { id: "robots", label: "Robots", users: ACCOUNTS.map((a) => `svc:${a}`) },
+  { id: "robots", label: "Robots", users: ACCOUNTS.map((a) => `svc:${a}`), size: "1 GiB" },
   { id: "open", label: "Open", users: ["*"] },
   { id: "others", label: "Others", users: ["svc:someone-else"] },
 ];
@@ -389,6 +389,14 @@ describe("a service account's key", () => {
     expect((await openSession(issued.key.key, "open")).status).toBe(404);
     expect((await openSession(issued.key.key, "others")).status).toBe(404);
     expect((await chunk(issued.key.key)).status).not.toBe(401);
+  });
+
+  it("opens a Session told the Volume's label and size from the Worker's config (ADR 0037)", async () => {
+    const issued = await issue("sized");
+    const ws = socket(await openSession(issued.key.key));
+    const reply = await helloOver(ws, issued.account.device);
+    ws.close();
+    expect(reply.result).toMatchObject({ case: "hello", value: { volumeLabel: "Robots", size: 2n ** 30n } });
   });
 
   it("refuses a Hello from another Device than its account's, or none", async () => {

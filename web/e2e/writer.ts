@@ -108,8 +108,12 @@ export class Writer {
       return reply;
     }, bytes);
     // The writer's Session makes the only changes, so it's pushed none, and
-    // the next message is the reply.
-    const message = fromBinary(ServerMessageSchema, new Uint8Array(answer));
+    // the next message is the reply. A change to the Volume's Used space is
+    // pushed to every Session, the writer's too, after the reply (ADR 0037).
+    let message = fromBinary(ServerMessageSchema, new Uint8Array(answer));
+    while (message.kind.case === "usage") {
+      message = fromBinary(ServerMessageSchema, new Uint8Array(await this.next()));
+    }
     if (message.kind.case !== "reply" || message.kind.value.id !== id) {
       throw new Error(`expected the reply to call ${String(id)}, got ${JSON.stringify(message.kind)}`);
     }
@@ -118,6 +122,23 @@ export class Writer {
       throw new Error(`call ${String(call?.case)} refused: ${JSON.stringify(result.value)}`);
     }
     return result;
+  }
+
+  /** Waits for the next message the writer's Session is sent. */
+  private next(): Promise<number[]> {
+    return this.page.evaluate(() => {
+      const state: unknown = Reflect.get(window, "flarefsWriter");
+      // Set by open() in this page, with this shape.
+      const { inbox, waiting } = state as WriterState;
+      return new Promise<number[]>((resolve) => {
+        const early = inbox.shift();
+        if (early === undefined) {
+          waiting.push(resolve);
+        } else {
+          resolve(early);
+        }
+      });
+    });
   }
 
   /** Creates the folder `path`. */

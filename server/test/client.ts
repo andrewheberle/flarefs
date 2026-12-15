@@ -5,6 +5,7 @@ import {
   ServerMessageSchema,
   type Change,
   type Reply,
+  type Usage,
 } from "../src/gen/flarefs/v1/flarefs_pb";
 import { setSessionHeaders } from "../src/mcp/session";
 
@@ -24,6 +25,8 @@ export interface TestClient {
   readonly pushed: Change[];
   /** The lists of lost chunks pushed to this Session so far, in arrival order (ADR 0030). */
   readonly lost: Uint8Array[][];
+  /** The Usage messages pushed to this Session so far, in arrival order (ADR 0037). */
+  readonly usage: Usage[];
   /** Settles with the close code once the server closes the WebSocket. */
   readonly closed: Promise<number>;
   close(): void;
@@ -38,10 +41,10 @@ export const TEST_PRINCIPAL = "tests@example.com";
  * on no particular Device, so the Hello may name any. The Worker's own
  * checks have tests of their own.
  */
-export function toVolume(id = "dev", label = "FlareFS dev"): (request: Request) => Promise<Response> {
+export function toVolume(id = "dev", label = "FlareFS dev", size?: number): (request: Request) => Promise<Response> {
   return (request) => {
     const headers = new Headers(request.headers);
-    setSessionHeaders(headers, { name: TEST_PRINCIPAL }, label);
+    setSessionHeaders(headers, { name: TEST_PRINCIPAL }, size === undefined ? { label } : { label, size });
     return env.VOLUMES.get(env.VOLUMES.idFromName(id)).fetch(new Request(request, { headers }));
   };
 }
@@ -74,6 +77,7 @@ export async function connect(
   const waiting = new Map<bigint, (reply: Reply) => void>();
   const pushed: Change[] = [];
   const lost: Uint8Array[][] = [];
+  const usage: Usage[] = [];
   // Binary messages arrive here as Blobs; decode them in arrival order.
   let decoded = Promise.resolve();
   ws.addEventListener("message", (event) => {
@@ -93,6 +97,9 @@ export async function connect(
           break;
         case "lostChunks":
           lost.push(message.kind.value.hashes);
+          break;
+        case "usage":
+          usage.push(message.kind.value);
           break;
         case undefined:
           break;
@@ -117,6 +124,7 @@ export async function connect(
     },
     pushed,
     lost,
+    usage,
     closed,
     close(): void {
       ws.close();

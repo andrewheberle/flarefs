@@ -25,6 +25,7 @@ import {
 } from "./handles";
 import { Refusal } from "./refusal";
 import { ALL, DELETE, WRITE, effectiveAccess, registers } from "./share";
+import { addUsed } from "./usage";
 
 /**
  * The Volume's file-system rules, over its SQLite storage. Each function is
@@ -685,11 +686,12 @@ function collect(sql: SqlStorage, ino: number, now: bigint): void {
 }
 
 /**
- * Removes a file or folder. A file's extent pages stay, for the
- * Generations its history holds, which outlive it.
+ * Removes a file or folder, and its size from the Used space. A file's
+ * extent pages stay, for the Generations its history holds, which outlive it.
  */
 function removeInode(sql: SqlStorage, ino: number): void {
-  sql.exec("DELETE FROM inodes WHERE ino = ?", ino);
+  const removed = sql.exec<{ size: number }>("DELETE FROM inodes WHERE ino = ? RETURNING size", ino).toArray()[0];
+  addUsed(sql, -(removed?.size ?? 0));
 }
 
 /** Moves a folder's write and change times, as on NTFS when its entries change. */
@@ -760,6 +762,7 @@ function create(
 function overwrite(sql: SqlStorage, entry: Entry, attributes: number, now: bigint): Entry {
   const time = now.toString();
   capture(sql, entry.id, now);
+  addUsed(sql, -entry.size);
   sql.exec(
     `UPDATE inodes SET win_attrs = ?, size = 0, generation = generation + 1, machine = NULL,
        mtime_ns = CAST(? AS INTEGER), ctime_ns = CAST(? AS INTEGER)
