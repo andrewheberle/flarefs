@@ -221,36 +221,56 @@ func TestReservationSettlesFromTheWorkingCopy(t *testing.T) {
 	}
 }
 
-// TestOverlappingChangesKeepTheirReservation checks that a change that
-// fails, while another on the same file that relied on its reservation is
-// still running, leaves that reservation, and the other's growth counts
-// once it lands.
-func TestOverlappingChangesKeepTheirReservation(t *testing.T) {
-	fsys := newWriteFS(t, newServer(), t.TempDir())
-	fsys.SetUsage(session.Usage{Limited: true, Size: 100, Used: 10})
-	ctx := t.Context()
-	var size int64 = 10
-	var dirty bool
-	current := func() (work.View, bool) { return work.View{Size: size, Dirty: dirty}, true }
-	doneA, err := fsys.reserve(ctx, 3, 60, current, committedAt(10))
-	if err != nil {
-		t.Fatal(err)
+// TestOverlappingChanges checks that two changes running on one file at
+// once count once, whichever is done first, and whether it landed or
+// failed: a change that fails leaves the reservation the other relies on,
+// and one that lands isn't counted beside it.
+func TestOverlappingChanges(t *testing.T) {
+	tests := []struct {
+		name   string
+		landed bool // whether A landed before B is done
+	}{
+		{"the first fails", false},
+		{"the first lands", true},
 	}
-	doneB, err := fsys.reserve(ctx, 3, 60, current, committedAt(10))
-	if err != nil {
-		t.Fatal(err)
-	}
-	doneA() // A failed: the copy is still clean
-	if got := fsys.Space().Free; got != 40 {
-		t.Errorf("while B runs, %d bytes free, want 40: its reservation was released", got)
-	}
-	if _, err := fsys.reserve(ctx, 4, 50, current, committedAt(0)); !errors.Is(err, vfs.ErrNoSpace) {
-		t.Errorf("another file's growth past what B holds: %v, want ErrNoSpace", err)
-	}
-	size, dirty = 60, true // B landed
-	doneB()
-	if got := fsys.Space().Free; got != 40 {
-		t.Errorf("after B landed, %d bytes free, want 40: its growth should count", got)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fsys := newWriteFS(t, newServer(), t.TempDir())
+			fsys.SetUsage(session.Usage{Limited: true, Size: 100, Used: 10})
+			ctx := t.Context()
+			var size int64 = 10
+			var dirty bool
+			current := func() (work.View, bool) { return work.View{Size: size, Dirty: dirty}, true }
+			doneA, err := fsys.reserve(ctx, 3, 60, current, committedAt(10))
+			if err != nil {
+				t.Fatal(err)
+			}
+			doneB, err := fsys.reserve(ctx, 3, 60, current, committedAt(10))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.landed {
+				size, dirty = 60, true
+			}
+			doneA()
+			if got := fsys.Space().Free; got != 40 {
+				t.Errorf("while B runs, %d bytes free, want 40", got)
+			}
+			if _, err := fsys.reserve(ctx, 4, 41, current, committedAt(0)); !errors.Is(err, vfs.ErrNoSpace) {
+				t.Errorf("another file's growth past what's free: %v, want ErrNoSpace", err)
+			}
+			doneC, err := fsys.reserve(ctx, 4, 40, func() (work.View, bool) { return work.View{}, false }, committedAt(0))
+			if err != nil {
+				t.Errorf("another file's growth within what's free: %v", err)
+			} else {
+				doneC()
+			}
+			size, dirty = 60, true // B landed
+			doneB()
+			if got := fsys.Space().Free; got != 40 {
+				t.Errorf("after B landed, %d bytes free, want 40", got)
+			}
+		})
 	}
 }
 
@@ -389,5 +409,38 @@ func chmodDirs(t *testing.T, root string, mode os.FileMode) {
 	})
 	if err != nil {
 		t.Error(err)
+	}
+}
+
+// TestKeptCopyCountsWholeWhileItsSizeIsRead checks that a Working copy kept
+// after a conflicted save counts whole while the file's new size is read,
+// as another machine may have shrunk the file.
+func TestKeptCopyCountsWholeWhileItsSizeIsRead(t *testing.T) {
+	s := newServer() // a.txt holds 8 bytes
+	fsys := newWriteFS(t, s, t.TempDir())
+	fsys.SetUsage(session.Usage{Limited: true, Size: 100, Used: 10})
+	// Counted from 80 bytes, the copy's 80 add nothing.
+	fsys.saved(3, 80, view(80, true))
+	fsys.Apply([]*flarefsv1.Change{{Id: 3, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
+	reading, release := make(chan struct{}), make(chan struct{})
+	s.mu.Lock()
+	s.onReadDir = func() {
+		close(reading)
+		<-release
+	}
+	s.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		fsys.keptAfterConflict(t.Context(), 3, view(80, true))
+	}()
+	<-reading
+	if got := fsys.Space().Free; got != 10 {
+		t.Errorf("while the size is read, %d bytes free, want 10: the copy should count whole", got)
+	}
+	close(release)
+	<-done
+	if got := fsys.Space().Free; got != 18 {
+		t.Errorf("once the size is read, %d bytes free, want 18", got)
 	}
 }

@@ -29,18 +29,21 @@ type space struct {
 	usage session.Usage
 	// files are the files with growth or reservations, by ID.
 	files map[uint64]*growth
-	// pending is the sum of the files' growth and reservations, including
-	// those of changes still running on files no longer tracked.
+	// pending is the sum of what the tracked files count.
 	pending uint64
 }
 
-// growth is one file's unsaved growth past its committed size, and what
-// the changes running on it have reserved. Reservations are kept until the
-// last change running on the file is done, so one that fails can't release
-// what an overlapping one relies on.
+// growth is one file's unsaved growth past its committed size, and the
+// largest growth the changes running on it have reserved. It counts as the
+// larger of the two, not their sum, so a change that lands while another
+// is still running isn't counted twice, and one that fails doesn't release
+// what the other relies on. The reservation is kept until the last change
+// running on the file is done.
 type growth struct {
-	committed, bytes, reserved uint64
-	running                    int
+	committed, bytes, need uint64
+	running                int
+	// counted is what the file adds to pending.
+	counted uint64
 }
 
 // viewer returns a Working copy as it is: the Copy's View.
@@ -56,7 +59,7 @@ func (f *FS) SetUsage(u session.Usage) {
 	s.usage = u
 	if !u.Limited {
 		for _, g := range s.files {
-			s.pending -= g.bytes
+			s.pending -= g.counted
 		}
 		s.files = nil
 	}
@@ -119,28 +122,25 @@ func (f *FS) reserve(ctx context.Context, id uint64, size int64, view viewer, co
 	if size > 0 && uint64(size) > g.committed {
 		need = uint64(size) - g.committed
 	}
-	more := uint64(0)
-	if have := g.bytes + g.reserved; need > have {
-		more = need - have
-	}
-	if more > 0 && s.usage.Limited && s.usage.Used+s.pending+more > s.usage.Size {
+	need = max(need, g.need)
+	if c := max(g.bytes, need); c > g.counted && s.usage.Limited && s.usage.Used+s.pending+(c-g.counted) > s.usage.Size {
 		return nil, fmt.Errorf("growing file %d to %d bytes: %w", id, size, vfs.ErrNoSpace)
 	}
-	g.reserved += more
+	g.need = need
 	g.running++
-	s.pending += more
 	s.trackLocked(id, g)
+	s.recountLocked(g)
 	return func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		g.running--
+		if s.files[id] != g {
+			return // dropped meanwhile, with what it counted
+		}
 		if g.running == 0 {
-			s.pending -= g.reserved
-			g.reserved = 0
+			g.need = 0
 		}
-		if s.files[id] == g {
-			s.settleLocked(id, g, view)
-		}
+		s.settleLocked(id, g, view)
 	}, nil
 }
 
@@ -170,8 +170,7 @@ func (f *FS) dropped(id uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if g := s.files[id]; g != nil {
-		// A change still running releases its own reservation.
-		s.pending -= g.bytes
+		s.pending -= g.counted
 		delete(s.files, id)
 	}
 }
@@ -186,11 +185,11 @@ func (f *FS) keptAfterConflict(ctx context.Context, id uint64, view viewer) {
 		f.dropped(id)
 		return
 	}
-	committed := uint64(0)
+	// Counted whole while the size is read: the file may have shrunk.
+	f.saved(id, 0, view)
 	if e, err := f.Cache.GetInfo(ctx, id); err == nil {
-		committed = e.Size
+		f.saved(id, e.Size, view)
 	}
-	f.saved(id, committed, view)
 }
 
 // trackLocked tracks the file's growth as g. s.mu is held.
@@ -202,16 +201,24 @@ func (s *space) trackLocked(id uint64, g *growth) {
 }
 
 // settleLocked sets the file's growth from its Working copy as view gives
-// it: its size past the committed size if it's dirty, or none. A file with
-// neither growth nor reservations is no longer tracked. s.mu is held.
+// it: its size past the committed size if it's dirty, or none. A file that
+// counts nothing, with no change running, is no longer tracked. s.mu is
+// held.
 func (s *space) settleLocked(id uint64, g *growth, view viewer) {
-	bytes := uint64(0)
+	g.bytes = 0
 	if v, ok := view(); ok && v.Dirty && v.Size > 0 && uint64(v.Size) > g.committed {
-		bytes = uint64(v.Size) - g.committed
+		g.bytes = uint64(v.Size) - g.committed
 	}
-	s.pending = s.pending - g.bytes + bytes
-	g.bytes = bytes
-	if bytes == 0 && g.reserved == 0 && g.running == 0 {
+	s.recountLocked(g)
+	if g.counted == 0 && g.running == 0 {
 		delete(s.files, id)
 	}
+}
+
+// recountLocked sets what the file adds to pending: the larger of its
+// growth and its reservation. s.mu is held.
+func (s *space) recountLocked(g *growth) {
+	c := max(g.bytes, g.need)
+	s.pending = s.pending - g.counted + c
+	g.counted = c
 }

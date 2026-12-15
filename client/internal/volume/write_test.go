@@ -60,6 +60,8 @@ type server struct {
 	refuseCommits flarefsv1.Code
 	// readDirErr, if set, fails every ReadDir.
 	readDirErr error
+	// onReadDir, if set, runs before each ReadDir, outside the lock.
+	onReadDir func()
 	// kinds lists the calls made, by kind, in order.
 	kinds []string
 	// asked lists how many chunks each MissingChunks asked about.
@@ -333,6 +335,14 @@ func (s *server) Call(ctx context.Context, m *flarefsv1.ClientMessage) (*flarefs
 
 // answer makes the call m.
 func (s *server) answer(ctx context.Context, m *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+	if m.GetReadDir() != nil {
+		s.mu.Lock()
+		hook := s.onReadDir
+		s.mu.Unlock()
+		if hook != nil {
+			hook()
+		}
+	}
 	if o := m.GetOpen(); o != nil {
 		s.mu.Lock()
 		hook := s.onOpen
