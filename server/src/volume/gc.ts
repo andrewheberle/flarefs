@@ -550,7 +550,7 @@ export function runBatch(
     throw new Error("the garbage collection run in progress has finished its mark");
   }
   const current =
-    mark !== null && mark.run === row.run && mark.start === row.slice && !mark.overflowed
+    mark?.run === row.run && mark.start === row.slice && !mark.overflowed
       ? mark
       : new Mark(row.run, row.slice, limits.slicePrefixes);
   const { batch, next } = current.batch(sql, now, limits);
