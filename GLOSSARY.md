@@ -1,6 +1,6 @@
 # FlareFS
 
-A distributed file system for knowledge workers: many machines mount the same **Volume** at once, and a document opened for editing on one machine is protected from edits on another.
+A multi-user file system for knowledge workers: many machines mount the same **Volume** at once, and a document opened for editing on one machine is protected from edits on another.
 
 ## Language
 
