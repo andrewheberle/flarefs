@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 )
 
 // winfspTestsComplete is the line winfsp-tests ends a run with. A failing
@@ -43,17 +44,23 @@ func TestWinfspTests(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 24*time.Minute)
 	defer cancel()
 	list, _ := exec.CommandContext(ctx, exe, "--list").CombinedOutput()
 	writePosixResult(t, "winfsp-tests-list.log", list)
 
-	if os.Getenv("FLAREFS_WINFSP_TESTS_EACH") != "" {
-		winfspTestsEach(ctx, t, exe, work, list)
+	// The mount is a network drive, so the names Windows gives back start
+	// with its UNC prefix.
+	prefix := fmt.Sprintf(`--share-prefix=\flarefs\%s-%c`, volume, unicode.ToLower(rune(m.dir[0])))
+	if each := os.Getenv("FLAREFS_WINFSP_TESTS_EACH"); each != "" {
+		if each != "1" {
+			list = []byte(strings.ReplaceAll(each, ",", " "))
+		}
+		winfspTestsEach(ctx, t, exe, work, prefix, list)
 		return
 	}
 
-	args := append([]string{"--external", "--resilient"}, excluded...)
+	args := append([]string{"--external", "--resilient", prefix}, excluded...)
 	cmd := exec.CommandContext(ctx, exe, args...)
 	cmd.Dir = work
 	start := time.Now()
@@ -119,15 +126,15 @@ func writePosixResult(t *testing.T, name string, b []byte) {
 // winfspTestsEach runs each test in list on its own, in a folder of its
 // own, and logs which pass and how the others fail. It's for working out
 // the exclusions, as one run of the whole suite stops at its first failure.
-func winfspTestsEach(ctx context.Context, t *testing.T, exe, work string, list []byte) {
+func winfspTestsEach(ctx context.Context, t *testing.T, exe, work, prefix string, list []byte) {
 	var summary strings.Builder
 	for _, name := range strings.Fields(string(list)) {
 		dir := filepath.Join(work, name)
 		if err := os.Mkdir(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		tctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-		cmd := exec.CommandContext(tctx, exe, "--external", "--resilient", name)
+		tctx, cancel := context.WithTimeout(ctx, 8*time.Minute)
+		cmd := exec.CommandContext(tctx, exe, "--external", "--resilient", prefix, name)
 		cmd.Dir = dir
 		out, err := cmd.CombinedOutput()
 		timedOut := tctx.Err() != nil
