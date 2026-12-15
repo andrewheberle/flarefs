@@ -35,9 +35,12 @@ type space struct {
 }
 
 // growth is one file's unsaved growth past its committed size, and what
-// changes running on it have reserved.
+// the changes running on it have reserved. Reservations are kept until the
+// last change running on the file is done, so one that fails can't release
+// what an overlapping one relies on.
 type growth struct {
 	committed, bytes, reserved uint64
+	running                    int
 }
 
 // viewer returns a Working copy as it is: the Copy's View.
@@ -124,13 +127,17 @@ func (f *FS) reserve(ctx context.Context, id uint64, size int64, view viewer, co
 		return nil, fmt.Errorf("growing file %d to %d bytes: %w", id, size, vfs.ErrNoSpace)
 	}
 	g.reserved += more
+	g.running++
 	s.pending += more
 	s.trackLocked(id, g)
 	return func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		g.reserved -= more
-		s.pending -= more
+		g.running--
+		if g.running == 0 {
+			s.pending -= g.reserved
+			g.reserved = 0
+		}
 		if s.files[id] == g {
 			s.settleLocked(id, g, view)
 		}
@@ -169,6 +176,23 @@ func (f *FS) dropped(id uint64) {
 	}
 }
 
+// keptAfterConflict counts the file id's Working copy after a conflicted
+// save: its changes went to a Conflicted copy, which the server counts,
+// but writes made during the Commit are kept in it. Those count against the
+// file's size as it now is or, if that can't be read, the whole copy does,
+// until its next save settles it.
+func (f *FS) keptAfterConflict(ctx context.Context, id uint64, view viewer) {
+	if v, ok := view(); !ok || !v.Dirty || !f.limited() {
+		f.dropped(id)
+		return
+	}
+	committed := uint64(0)
+	if e, err := f.Cache.GetInfo(ctx, id); err == nil {
+		committed = e.Size
+	}
+	f.saved(id, committed, view)
+}
+
 // trackLocked tracks the file's growth as g. s.mu is held.
 func (s *space) trackLocked(id uint64, g *growth) {
 	if s.files == nil {
@@ -187,7 +211,7 @@ func (s *space) settleLocked(id uint64, g *growth, view viewer) {
 	}
 	s.pending = s.pending - g.bytes + bytes
 	g.bytes = bytes
-	if bytes == 0 && g.reserved == 0 {
+	if bytes == 0 && g.reserved == 0 && g.running == 0 {
 		delete(s.files, id)
 	}
 }

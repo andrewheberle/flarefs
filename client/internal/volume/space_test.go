@@ -221,6 +221,69 @@ func TestReservationSettlesFromTheWorkingCopy(t *testing.T) {
 	}
 }
 
+// TestOverlappingChangesKeepTheirReservation checks that a change that
+// fails, while another on the same file that relied on its reservation is
+// still running, leaves that reservation, and the other's growth counts
+// once it lands.
+func TestOverlappingChangesKeepTheirReservation(t *testing.T) {
+	fsys := newWriteFS(t, newServer(), t.TempDir())
+	fsys.SetUsage(session.Usage{Limited: true, Size: 100, Used: 10})
+	ctx := t.Context()
+	var size int64 = 10
+	var dirty bool
+	current := func() (work.View, bool) { return work.View{Size: size, Dirty: dirty}, true }
+	doneA, err := fsys.reserve(ctx, 3, 60, current, committedAt(10))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doneB, err := fsys.reserve(ctx, 3, 60, current, committedAt(10))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doneA() // A failed: the copy is still clean
+	if got := fsys.Space().Free; got != 40 {
+		t.Errorf("while B runs, %d bytes free, want 40: its reservation was released", got)
+	}
+	if _, err := fsys.reserve(ctx, 4, 50, current, committedAt(0)); !errors.Is(err, vfs.ErrNoSpace) {
+		t.Errorf("another file's growth past what B holds: %v, want ErrNoSpace", err)
+	}
+	size, dirty = 60, true // B landed
+	doneB()
+	if got := fsys.Space().Free; got != 40 {
+		t.Errorf("after B landed, %d bytes free, want 40: its growth should count", got)
+	}
+}
+
+// TestKeptCopyAfterAConflict checks that a Working copy kept dirty after a
+// conflicted save counts against the file's size as it now is or, if that
+// can't be read, counts whole.
+func TestKeptCopyAfterAConflict(t *testing.T) {
+	tests := []struct {
+		name       string
+		readDirErr error
+		free       uint64
+	}{
+		{"the file's size read", nil, 100 - 10 - (20 - 8)},
+		{"the file's size unknown", errors.New("offline"), 100 - 10 - 20},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newServer() // a.txt holds 8 bytes
+			fsys := newWriteFS(t, s, t.TempDir())
+			fsys.SetUsage(session.Usage{Limited: true, Size: 100, Used: 10})
+			// The conflict dropped what's cached of the file.
+			fsys.Apply([]*flarefsv1.Change{{Id: 3, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
+			s.mu.Lock()
+			s.readDirErr = tt.readDirErr
+			s.mu.Unlock()
+			fsys.keptAfterConflict(t.Context(), 3, view(20, true))
+			if got := fsys.Space().Free; got != tt.free {
+				t.Errorf("%d bytes free, want %d", got, tt.free)
+			}
+		})
+	}
+}
+
 // TestUnlimitedVolumeTracksNoGrowth checks that settling a Commit on an
 // unlimited Volume, with writes made during it, counts nothing.
 func TestUnlimitedVolumeTracksNoGrowth(t *testing.T) {

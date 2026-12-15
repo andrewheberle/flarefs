@@ -414,12 +414,7 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 		// Its changes are saved in the Conflicted copy, which the server
 		// counts. Writes made during the Commit are kept in the Working
 		// copy: count them against the file's size as it now is.
-		f.dropped(id)
-		if v, ok := c.View(); ok && v.Dirty && f.limited() {
-			if e, err := f.Cache.GetInfo(ctx, id); err == nil {
-				f.saved(id, e.Size, c.View)
-			}
-		}
+		f.keptAfterConflict(ctx, id, c.View)
 		return errConflicted
 	}
 	if committed >= 0 {

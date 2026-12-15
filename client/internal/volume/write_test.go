@@ -58,6 +58,8 @@ type server struct {
 	uploadErr error
 	// refuseCommits, if set, refuses every Commit with that code.
 	refuseCommits flarefsv1.Code
+	// readDirErr, if set, fails every ReadDir.
+	readDirErr error
 	// kinds lists the calls made, by kind, in order.
 	kinds []string
 	// asked lists how many chunks each MissingChunks asked about.
@@ -347,6 +349,9 @@ func (s *server) answer(ctx context.Context, m *flarefsv1.ClientMessage) (*flare
 	s.kinds = append(s.kinds, session.CallKind(m))
 	switch c := m.GetCall().(type) {
 	case *flarefsv1.ClientMessage_ReadDir:
+		if s.readDirErr != nil {
+			return nil, s.readDirErr
+		}
 		var entries []*flarefsv1.Entry
 		for id, f := range s.files {
 			if f.parent == c.ReadDir.GetFolder() && id != 1 {
