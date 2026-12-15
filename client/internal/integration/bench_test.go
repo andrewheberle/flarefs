@@ -47,7 +47,7 @@ func TestScenarios(t *testing.T) {
 		}
 	}
 	update := os.Getenv("FLAREFS_BENCH_UPDATE") == "1"
-	results := &scenario.Results{Platform: runtime.GOOS, Target: "integration harness, 60 ms proxy", Started: time.Now().UTC()}
+	results := &scenario.Results{Platform: runtime.GOOS, Target: "integration harness, proxy profile " + env.profile.name, Started: time.Now().UTC()}
 	var mu sync.Mutex
 	t.Cleanup(func() {
 		if path := os.Getenv("FLAREFS_BENCH_RESULTS"); path != "" {
@@ -168,8 +168,13 @@ func (m *mountsTarget) Counts(ctx context.Context, session string) (scenario.Cou
 // new mount (GNOME's trash looks up .Trash-UID there), which fetches the
 // root's listing at a time of their choosing. Fetching it here first
 // makes the counts the same with or without them, so a cold run counts
-// the calls below the root.
+// the calls below the root. A cold run also empties the proxy's edge
+// cache.
 func (m *mountsTarget) Restart(_ context.Context, keep bool) error {
+	if !keep {
+		// Cold at the edge too, as S4's first downloads were.
+		env.proxy.forgetCache()
+	}
 	m.mu.Lock()
 	mounts := make(map[string]*mount, len(m.mounts))
 	for s, mnt := range m.mounts {

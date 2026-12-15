@@ -46,6 +46,8 @@ var env struct {
 	// latency and injecting faults.
 	server string
 	proxy  *proxy
+	// profile shapes the proxy's traffic (FLAREFS_PROXY_PROFILE).
+	profile profile
 	// wrangler is wrangler dev's process, with its children.
 	wrangler int
 }
@@ -163,7 +165,11 @@ func setUp(tmp string) error {
 	if err := waitForServer("http://" + env.server); err != nil {
 		return err
 	}
-	env.proxy, err = newProxy(env.server, proxyDelay)
+	if env.profile, err = proxyProfile(); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "proxy profile %s\n", env.profile)
+	env.proxy, err = newProxy(env.server, env.profile)
 	return err
 }
 
@@ -265,10 +271,6 @@ func (m *memStore) Replace(old, v string) error {
 	}
 }
 
-// proxyDelay is how long the proxy holds traffic each way: a 60 ms round
-// trip, close to the 65-75 ms from Perth in design review §5.4.
-const proxyDelay = 30 * time.Millisecond
-
 func freePort() (int, error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -345,6 +347,7 @@ func (m *mount) remount(keep bool) *mount {
 // mounts with a sign-in of the harness's for the cache's Device.
 func mountOn(t *testing.T, addr, cache, dir, point string, extra, environ, flags []string) *mount {
 	t.Helper()
+	env.proxy.startTest(t.Name())
 	if cache == "" {
 		var err error
 		if cache, err = os.MkdirTemp(env.tmp, "cache-"); err != nil {
