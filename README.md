@@ -49,7 +49,8 @@ A multi-user, distributed file system built on Cloudflare's developer platform. 
 | **Access** | | |
 | Per-user sign-in through one identity provider | ✅ | The Worker's own OAuth server (ADR 0034), for `flarefs login`, the web app and agents |
 | Per-**Volume** lists of who may use it | ✅ | Each **Volume**'s `users` list, for every client that signs in |
-| Service accounts for backups, CI, scripts and agents | 🚧 | Keys the operator issues, scoped and expiring (ADR 0036), in [#340](https://github.com/andrewheberle/flarefs/issues/340) |
+| Service accounts for mounts in CI, scripts and servers | ✅ | Keys the operator issues, scoped and expiring (ADR 0036), taken by `flarefs mount` and `flarefs history` |
+| Service accounts for agents and backups | 🚧 | The `mcp` scope in [#349](https://github.com/andrewheberle/flarefs/issues/349), and the `backup` scope with [#222](https://github.com/andrewheberle/flarefs/issues/222) |
 | Agents signing in over OAuth | ✅ | The Worker's own OAuth server (ADR 0034), after a consent page for each new client |
 | Roles, such as read-only users | 🚧 | Phase 3 |
 | Permissions finer than per **Volume** | ❌ | |
