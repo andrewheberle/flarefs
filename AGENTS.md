@@ -21,7 +21,7 @@ A change is complete when the checks for every area it touches pass:
 - `client/`, run from `client/`:
   - `gofmt -s -l .` prints nothing
   - `go vet ./...` and `GOOS=windows go vet ./...`
-  - `golangci-lint run --build-tags integration,bench` and `GOOS=windows golangci-lint run --build-tags integration,bench`
+  - `golangci-lint run --build-tags integration,bench,posix` and `GOOS=windows golangci-lint run --build-tags integration,bench,posix`
   - `go test -race ./...`
   - `go build ./...`
   - On Linux, for a change to how the client talks to the server or saves files: `go test -tags integration -count=1 ./internal/integration/`. It needs FUSE and `npm ci` in `server/`, and starts its own `wrangler dev` (`client/README.md`).

@@ -1,0 +1,76 @@
+# stress-ng job for a FlareFS mount, run by TestStressNG (stress_linux_test.go)
+# with --temp-path pointing into the mount, or by hand against any mount:
+#
+#   stress-ng --job stress-ng.job --temp-path /mnt/flarefs/x
+#
+# It checks correctness, not speed: --verify is on, each stressor ends on its
+# op count, and the timeout only stops a stressor that hangs. Keep to the
+# options of the stress-ng in ubuntu-latest's apt (0.17.06 on 24.04).
+#
+# Left out until their bugs are fixed, each fix adding its stressors back:
+# - #402, a file unlinked while open fails fstat, read and ftruncate: hdd,
+#   seek, fallocate, readahead, copy-file, sync-file and fcntl.
+# - #403, readdir after rewinddir shows the folder as it was at opendir: dir.
+# - #404, a name over 255 bytes fails with EINVAL, not ENAMETOOLONG: filename.
+# Left out for now as too slow to end on their op counts within the timeout:
+# fstat, fpunch and mmap.
+# Left out by design: link, symlink, mknod and xattr, which FlareFS refuses
+# (ADR 0011), and stressors that never touch the mount, such as getdent,
+# splice and io.
+
+run sequential
+verify
+timeout 120s
+metrics-brief
+
+# Namespace and metadata.
+
+chdir 2
+chdir-dirs 64
+chdir-ops 1
+
+chmod 2
+chmod-ops 4
+
+chown 2
+chown-ops 32
+
+dentry 2
+dentries 64
+dentry-ops 65
+
+dirdeep 2
+dirdeep-ops 128
+
+dirmany 2
+dirmany-ops 128
+
+dup 2
+dup-ops 16
+
+metamix 2
+metamix-ops 1
+
+open 2
+open-ops 256
+
+rename 1
+rename-ops 128
+
+touch 2
+touch-ops 256
+
+utime 2
+utime-ops 8
+
+# Data and locks.
+
+sendfile 2
+sendfile-size 1M
+sendfile-ops 64
+
+flock 2
+flock-ops 64
+
+lockf 2
+lockf-ops 64
