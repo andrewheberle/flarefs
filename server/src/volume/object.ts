@@ -609,8 +609,10 @@ export class VolumeObject extends DurableObject<Env> {
 
   /** Ends a WebSocket's Session, if it has one, and closes it with `code`. */
   private shut(ws: WebSocket, attachment: Attachment, code: number, reason: string): void {
-    this.end(ws);
+    // Detached first, so the push that ending it makes doesn't reach it,
+    // nor try to end it again.
     ws.serializeAttachment({ ...attachment, session: null } satisfies Attachment);
+    this.endSession(attachment.session);
     try {
       ws.close(code, reason);
     } catch {
@@ -629,8 +631,12 @@ export class VolumeObject extends DurableObject<Env> {
   }
 
   private end(ws: WebSocket): void {
-    const session = readAttachment(ws)?.session;
-    if (session != null) {
+    this.endSession(readAttachment(ws)?.session ?? null);
+  }
+
+  /** Ends Session `session`, if there's one, and pushes what its Handles going changed. */
+  private endSession(session: string | null): void {
+    if (session !== null) {
       // Its held Commits never land: the reconnecting client commits again.
       for (const held of [...this.held].filter((h) => h.session === session)) {
         this.unhold(held);
@@ -655,6 +661,9 @@ export class VolumeObject extends DurableObject<Env> {
    */
   private push(since: number, except: string | null): void {
     const sql = this.ctx.storage.sql;
+    // Before the Used space is read, as ending them can release Handles
+    // that free space.
+    this.shutExpired(except);
     this.pushUsage();
     const changes = changesSince(sql, since);
     if (changes.length === 0) {
@@ -692,6 +701,25 @@ export class VolumeObject extends DurableObject<Env> {
         ws.send(message);
       } catch {
         // The WebSocket is closing; its close handler ends its Session.
+      }
+    }
+  }
+
+  /**
+   * Ends the Sessions whose token has expired, but `except`'s, which the
+   * caller is already ending. A push is the first after expiry for every
+   * Session it would reach, so each ends then, as {@link expired} says.
+   */
+  private shutExpired(except: string | null): void {
+    const due = this.ctx.getWebSockets().flatMap((ws) => {
+      const attachment = readAttachment(ws);
+      return attachment?.session != null && attachment.session !== except && expired(attachment) ? [{ ws, attachment }] : [];
+    });
+    for (const { ws, attachment } of due) {
+      // An earlier one's push may have ended it already.
+      const current = readAttachment(ws) ?? attachment;
+      if (current.session !== null) {
+        this.shut(ws, current, EXPIRED_CLOSE, "the sign-in's token expired: reconnect with a renewed one");
       }
     }
   }

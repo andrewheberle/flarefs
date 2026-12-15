@@ -1,19 +1,20 @@
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Code, Disposition, Want, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
 import { recordChunk } from "../src/volume/chunks";
 import { commit, restore } from "../src/volume/content";
 import { keptGeneration, lineageOf } from "../src/volume/history";
 import type { Extent } from "../src/volume/extents";
-import type { VolumeObject } from "../src/volume/object";
+import { EXPIRED_CLOSE, type VolumeObject } from "../src/volume/object";
+import { setSessionHeaders } from "../src/mcp/session";
 import { Refusal } from "../src/volume/refusal";
 import { MIGRATIONS } from "../src/volume/schema";
 import { closeSession, openSession } from "../src/volume/sessions";
 import { ALL, DELETE, READ, WRITE } from "../src/volume/share";
 import { addUsed, usedSpace, withinSize } from "../src/volume/usage";
 import { open, posixRename, release, rename, setDelete, unlink, type OpenResult } from "../src/volume/volume";
-import { connect, hello, toVolume, type TestClient } from "./client";
+import { TEST_PRINCIPAL, connect, hello, toVolume, type TestClient } from "./client";
 
 const NOW = 1_800_000_000_000_000_000n;
 
@@ -244,6 +245,23 @@ async function write(client: TestClient, name: string, extents: readonly Extent[
   });
 }
 
+/** Opens a file, returning its ID and Handle, failing if the open is refused. */
+async function openFile(client: TestClient, name: string, disposition = Disposition.OPEN_IF): Promise<{ id: bigint; handle: bigint; generation: bigint }> {
+  const opened = await client.call({
+    case: "open",
+    value: { path: [name], disposition, access: { read: true, write: true }, share: { read: true, write: true, delete: true } },
+  });
+  if (opened.result.case !== "open") {
+    throw new Error(`open: ${JSON.stringify(opened.result)}`);
+  }
+  const { entry, handle } = opened.result.value;
+  return { id: entry?.id ?? 0n, handle, generation: entry?.generation ?? 0n };
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 describe("a Volume with a size", () => {
   it("gives the size and Used space at Hello, and the Used space alone without one", async () => {
     const id = `usage-${crypto.randomUUID()}`;
@@ -308,6 +326,86 @@ describe("a Volume with a size", () => {
     expect((await write(client, "a", [])).result.case).toBe("commit");
   });
 
+  it("refuses a restore past the size, leaving the file and the Used space as they were", async () => {
+    const id = `usage-${crypto.randomUUID()}`;
+    const before = await session(id);
+    const [big, small] = await chunksIn(id, [1000, 400]);
+    if (big === undefined || small === undefined) {
+      throw new Error("missing chunks");
+    }
+    await write(before.client, "a", [big]);
+    await write(before.client, "a", [small]);
+    const { client } = await session(id, 500);
+    const file = await openFile(client, "a");
+    const reply = await client.call({
+      case: "restore",
+      value: { id: file.id, handle: file.handle, baseGeneration: file.generation, historyId: file.id, fromId: file.id, fromGeneration: 1n },
+    });
+    expect(reply.result).toMatchObject({ case: "error", value: { code: Code.NO_SPACE } });
+    const looked = await client.call({ case: "lookup", value: { path: ["a"] } });
+    expect(looked.result).toMatchObject({ case: "lookup", value: { entry: { size: 400n, generation: 2n } } });
+    expect(await runInDurableObject(stub(id), (_, state) => usedSpace(state.storage.sql))).toBe(400);
+  });
+
+  it("ends a Session whose token has expired before telling the others of a change in Used space", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    const id = `usage-${crypto.randomUUID()}`;
+    const expiring = await connect({}, (request) => {
+      const headers = new Headers(request.headers);
+      setSessionHeaders(headers, { name: TEST_PRINCIPAL, expires: Date.now() + 60_000 }, { label: "Usage" });
+      return stub(id).fetch(new Request(request, { headers }));
+    });
+    await expiring.call(hello());
+    const { client } = await session(id);
+    const [mine, theirs] = await chunksIn(id, [100, 900]);
+    if (mine === undefined || theirs === undefined) {
+      throw new Error("missing chunks");
+    }
+    // Each Session keeps a file open that has lost its name, so it's
+    // removed, with no change recorded, when its last Handle goes.
+    const held = await openFile(expiring, "theirs");
+    await expiring.call({
+      case: "commit",
+      value: { id: held.id, handle: held.handle, size: 900n, extents: [theirs] },
+    });
+    await expiring.call({ case: "unlink", value: { folder: 1n, name: "theirs" } });
+    const own = await openFile(client, "mine");
+    await client.call({ case: "commit", value: { id: own.id, handle: own.handle, size: 100n, extents: [mine] } });
+    await client.call({ case: "unlink", value: { folder: 1n, name: "mine" } });
+    vi.setSystemTime(Date.now() + 60_001);
+    await client.call({ case: "release", value: { handle: own.handle } });
+    expect(await expiring.closed).toBe(EXPIRED_CLOSE);
+    expect(await runInDurableObject(stub(id), (_, state) => usedSpace(state.storage.sql))).toBe(0);
+    expect(client.usage.at(-1)?.used).toBe(0n);
+  });
+
+  it("ends every Session whose token has expired, each once", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    const id = `usage-${crypto.randomUUID()}`;
+    const expiringSession = async (): Promise<TestClient> => {
+      const c = await connect({}, (request) => {
+        const headers = new Headers(request.headers);
+        setSessionHeaders(headers, { name: TEST_PRINCIPAL, expires: Date.now() + 60_000 }, { label: "Usage" });
+        return stub(id).fetch(new Request(request, { headers }));
+      });
+      await c.call(hello());
+      return c;
+    };
+    const first = await expiringSession();
+    const second = await expiringSession();
+    const { client } = await session(id);
+    // Each expiring Session holds a file that's removed as it ends.
+    for (const [c, name] of [[first, "one"], [second, "two"]] as const) {
+      await openFile(c, name);
+      await c.call({ case: "unlink", value: { folder: 1n, name } });
+    }
+    const [extent] = await chunksIn(id, [10]);
+    vi.setSystemTime(Date.now() + 60_001);
+    expect((await write(client, "mine", extent === undefined ? [] : [extent])).result.case).toBe("commit");
+    expect(await Promise.all([first.closed, second.closed])).toEqual([EXPIRED_CLOSE, EXPIRED_CLOSE]);
+    expect(await runInDurableObject(stub(id), (_, state) => state.storage.sql.exec("SELECT COUNT(*) AS n FROM sessions").one().n)).toBe(1);
+  });
+
   it("refuses a held Commit past the size once its chunk lands", async () => {
     const id = `usage-${crypto.randomUUID()}`;
     const { client } = await session(id, 1000);
@@ -321,16 +419,24 @@ describe("a Volume with a size", () => {
     if (opened.result.case !== "open") {
       throw new Error(`open: ${JSON.stringify(opened.result)}`);
     }
-    const reply = client.call({
-      case: "commit",
-      value: {
-        id: opened.result.value.entry?.id ?? 0n,
-        handle: opened.result.value.handle,
-        size: 2000n,
-        extents: [{ sha256, length: 2000 }],
-        awaitChunks: true,
-      },
-    });
+    let settled = false;
+    const reply = client
+      .call({
+        case: "commit",
+        value: {
+          id: opened.result.value.entry?.id ?? 0n,
+          handle: opened.result.value.handle,
+          size: 2000n,
+          extents: [{ sha256, length: 2000 }],
+          awaitChunks: true,
+        },
+      })
+      .finally(() => {
+        settled = true;
+      });
+    // A later call on the same Session is answered first, so the Commit is held.
+    await client.call({ case: "readDir", value: { folder: 1n } });
+    expect(settled).toBe(false);
     await stub(id).storeChunk(id, toHex(sha256), bytes.buffer);
     expect((await reply).result).toMatchObject({ case: "error", value: { code: Code.NO_SPACE } });
   });
