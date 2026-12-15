@@ -192,7 +192,7 @@ export function listingFor(sql: SqlStorage, listing: Listing | null): Listing | 
   if (!row.running || row.phase !== Phase.LIST) {
     return null;
   }
-  if (listing !== null && listing.run === row.run && listing.slice === row.list_slice) {
+  if (listing?.run === row.run && listing.slice === row.list_slice) {
     return listing;
   }
   return new Listing(row.run, row.list_slice, row.list_slices);

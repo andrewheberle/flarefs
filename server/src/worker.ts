@@ -69,7 +69,7 @@ export default {
       return new Response("Server misconfigured", { status: 500 });
     }
     const { web, oauth } = config;
-    if (web !== null && new URL(request.url).hostname === web.hostname) {
+    if (web?.hostname === new URL(request.url).hostname) {
       if (oauth === null) {
         // Browsers sign in through the OAuth server, so the web hostname
         // waits for it, and native clients carry on meanwhile.

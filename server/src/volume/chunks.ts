@@ -293,7 +293,7 @@ export async function storeChunk(
     // Condemned, as a point-in-time restore can bring back a row whose
     // object has gone since: revive it only if the object is still there.
     const plain = await bucket.head(chunkKey(volume, hash));
-    if (plain !== null && plain.size === row.len) {
+    if (plain?.size === row.len) {
       if (chunkState(sql, key) === null) {
         return "deleting";
       }
