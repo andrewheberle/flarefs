@@ -5,6 +5,7 @@ package integration
 import (
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -46,8 +48,10 @@ var env struct {
 	// latency and injecting faults.
 	server string
 	proxy  *proxy
-	// profile shapes the proxy's traffic (FLAREFS_PROXY_PROFILE).
+	// profile shapes the proxy's traffic (FLAREFS_PROXY_PROFILE), with
+	// jitter drawn from seed (FLAREFS_PROXY_SEED).
 	profile profile
+	seed    uint64
 	// wrangler is wrangler dev's process, with its children.
 	wrangler int
 }
@@ -80,6 +84,8 @@ func run(m *testing.M) int {
 		if b, err := os.ReadFile(filepath.Join(tmp, "wrangler.log")); err == nil {
 			fmt.Fprintf(os.Stderr, "--- wrangler dev's log:\n%s\n", b)
 		}
+		// A failure under jitter is a finding, not noise (#395).
+		fmt.Fprintf(os.Stderr, "--- the proxy ran profile %s with jitter seed %d. To replay it, run from client/, naming the failed tests:\n\t%s\n", env.profile.name, env.seed, replay())
 	}
 	return code
 }
@@ -169,8 +175,49 @@ func setUp(tmp string) error {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "proxy profile %s\n", env.profile)
-	env.proxy, err = newProxy(env.server, env.profile)
-	return err
+	if env.proxy, err = newProxy(env.server, env.profile); err != nil {
+		return err
+	}
+	if env.seed, err = proxySeed(); err != nil {
+		return err
+	}
+	env.proxy.withJitter(env.seed)
+	fmt.Fprintf(os.Stderr, "proxy jitter seed %d\n", env.seed)
+	return nil
+}
+
+// proxySeed is the seed FLAREFS_PROXY_SEED gives, or a random one.
+func proxySeed() (uint64, error) {
+	if v := os.Getenv("FLAREFS_PROXY_SEED"); v != "" {
+		seed, err := strconv.ParseUint(v, 10, 64)
+		if err != nil {
+			return 0, fmt.Errorf("FLAREFS_PROXY_SEED: %q isn't a whole number", v)
+		}
+		return seed, nil
+	}
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return binary.LittleEndian.Uint64(b[:]), nil
+}
+
+// proxyEnv names the variables that set the proxy's profile and overrides.
+var proxyEnv = []string{
+	"FLAREFS_PROXY_PROFILE", "FLAREFS_PROXY_RTT",
+	"FLAREFS_PROXY_PUT_COST", "FLAREFS_PROXY_GET_COST", "FLAREFS_PROXY_CACHED_COST",
+	"FLAREFS_PROXY_UPLINK", "FLAREFS_PROXY_DOWNLINK",
+}
+
+// replay is the command that runs the tests again with this run's profile
+// and jitter seed.
+func replay() string {
+	var vars []string
+	for _, k := range proxyEnv {
+		if v := os.Getenv(k); v != "" {
+			vars = append(vars, k+"="+v)
+		}
+	}
+	vars = append(vars, fmt.Sprintf("FLAREFS_PROXY_SEED=%d", env.seed))
+	return strings.Join(vars, " ") + " go test -tags integration -count=1 -run 'TestName' ./internal/integration/"
 }
 
 // signInMargin is the least time a sign-in the harness hands a mount has

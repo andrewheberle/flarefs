@@ -9,7 +9,8 @@
 // and run flarefs mount, through a fault-injecting proxy that shapes
 // traffic as measured from Perth: the Session's latency, the cost of each
 // chunk request, and the bandwidth each way, by the profile
-// FLAREFS_PROXY_PROFILE names (fixed, common or limited; common if unset).
+// FLAREFS_PROXY_PROFILE names (fixed, common or limited; common if unset),
+// with jitter from a seed FLAREFS_PROXY_SEED can set.
 // On Windows they mount on
 // free drive letters, and also mount the Volume twice, without the proxy,
 // to compare Share modes, renames and deletes across the two Sessions
