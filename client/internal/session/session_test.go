@@ -47,6 +47,8 @@ type fakeServer struct {
 	// size, if set, is the Volume size each Hello gives, with used.
 	size *uint64
 	used uint64
+	// usageAfterHello, if set, is pushed right after each Hello's reply.
+	usageAfterHello *flarefsv1.Usage
 }
 
 // cacheKeyFor is the cache key the fake server gives the Device id.
@@ -158,7 +160,7 @@ func (c *fakeConn) handle(m *flarefsv1.ClientMessage) {
 	if h := m.GetHello(); h != nil {
 		f.mu.Lock()
 		f.hellos = append(f.hellos, h)
-		code, sendsKey, size, used := f.helloCode, f.sendsCacheKey, f.size, f.used
+		code, sendsKey, size, used, after := f.helloCode, f.sendsCacheKey, f.size, f.used, f.usageAfterHello
 		f.mu.Unlock()
 		if code != flarefsv1.Code_CODE_UNSPECIFIED {
 			c.reply(&flarefsv1.Reply{Id: m.GetId(), Result: &flarefsv1.Reply_Error{Error: &flarefsv1.Error{Code: code, Detail: "no"}}})
@@ -169,6 +171,9 @@ func (c *fakeConn) handle(m *flarefsv1.ClientMessage) {
 			result.CacheKey = cacheKeyFor(h.GetDeviceId())
 		}
 		c.reply(&flarefsv1.Reply{Id: m.GetId(), Result: &flarefsv1.Reply_Hello{Hello: result}})
+		if after != nil {
+			c.send(&flarefsv1.ServerMessage{Kind: &flarefsv1.ServerMessage_Usage{Usage: after}})
+		}
 		return
 	}
 	if f.onCall != nil {
@@ -508,6 +513,44 @@ func TestUsageDelivered(t *testing.T) {
 				t.Fatal("no push")
 			}
 		})
+	}
+}
+
+// TestUsageInWireOrder checks that a Usage push right after the Hello's
+// reply is taken after the Hello's figures, never before them, so the
+// older figures can't overwrite it.
+func TestUsageInWireOrder(t *testing.T) {
+	size := uint64(1000)
+	for range 50 {
+		f := newFakeServer()
+		f.size, f.used = &size, 800
+		f.usageAfterHello = &flarefsv1.Usage{Size: &size, Used: 0}
+		var mu sync.Mutex
+		var got []Usage
+		cfg := testConfig(f)
+		cfg.OnUsage = func(u Usage) {
+			mu.Lock()
+			got = append(got, u)
+			mu.Unlock()
+		}
+		s := open(t, cfg)
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			mu.Lock()
+			n := len(got)
+			mu.Unlock()
+			if n >= 2 || time.Now().After(deadline) {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		mu.Lock()
+		first := slices.Clone(got)
+		mu.Unlock()
+		_ = s.Close()
+		if len(first) < 2 || first[0].Used != 800 || first[1].Used != 0 {
+			t.Fatalf("usage delivered %+v: want the Hello's, then the push's", first)
+		}
 	}
 }
 

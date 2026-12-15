@@ -40,12 +40,18 @@ func TestVolumeSize(t *testing.T) {
 
 	const kept = 100 << 10
 	a := filepath.Join(m.dir, "a.bin")
+	b := filepath.Join(m.dir, "b.bin")
+	// The Volume outlives the test: leave it empty, for a run with -count.
+	// Registered after the mount's cleanup, so it runs first.
+	t.Cleanup(func() {
+		_ = os.Remove(a)
+		_ = os.Remove(b)
+	})
 	if err := os.WriteFile(a, bytes.Repeat([]byte("a"), kept), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	waitForFree(t, m.dir, smallVolumeSize-kept)
 
-	b := filepath.Join(m.dir, "b.bin")
 	err := os.WriteFile(b, bytes.Repeat([]byte("b"), 200<<10), 0o644)
 	if !errors.Is(err, errDiskFull) {
 		t.Fatalf("writing past the size: %v, want %v", err, errDiskFull)

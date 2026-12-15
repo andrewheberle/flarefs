@@ -503,9 +503,6 @@ func (s *Session) connect(ctx context.Context) (*connection, Info, error) {
 	}
 	s.log.Info("session started", slog.String("session", info.SessionID), slog.String("volume_label", info.VolumeLabel),
 		slog.Bool("holds_commits", info.HoldsCommits))
-	if s.cfg.OnUsage != nil {
-		s.cfg.OnUsage(usageOf(h, h.Size != nil))
-	}
 	go s.ping(conn)
 	return conn, info, nil
 }

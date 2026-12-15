@@ -2,14 +2,19 @@ package volume
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"io/fs"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
+	"github.com/andrewheberle/flarefs/client/internal/work"
 )
 
 func TestSpace(t *testing.T) {
@@ -163,5 +168,163 @@ func TestFullVolumeRefusalKeepsTheWorkingCopy(t *testing.T) {
 	}
 	if got, _ := s.content(3); got != "original and more" {
 		t.Errorf("server has %q", got)
+	}
+}
+
+// view returns a viewer of a Working copy of size bytes, dirty or not.
+func view(size int64, dirty bool) viewer {
+	return func() (work.View, bool) { return work.View{Size: size, Dirty: dirty}, true }
+}
+
+func committedAt(n uint64) func(context.Context) (uint64, error) {
+	return func(context.Context) (uint64, error) { return n, nil }
+}
+
+// TestReservationSettlesFromTheWorkingCopy checks that a change's
+// reservation is released when it's done, and the file's growth set from
+// its Working copy as it then is: nothing, if the change failed and left
+// it clean, or what a write landing while a Commit settled left.
+func TestReservationSettlesFromTheWorkingCopy(t *testing.T) {
+	tests := []struct {
+		name  string
+		after viewer // the Working copy once the change is done
+		then  func(fsys *FS)
+		free  uint64
+	}{
+		{"a change that failed, leaving the copy clean", view(10, false), func(*FS) {}, 90},
+		{"a change that landed", view(60, true), func(*FS) {}, 40},
+		// The Commit read the copy at 10 bytes, before a write took it to
+		// 60: settling reads it as it is, so the write's growth stays.
+		{"a Commit that settles after a write landed", view(60, true), func(fsys *FS) { fsys.saved(3, 10, view(60, true)) }, 40},
+		// Until the push that follows, the Used space doesn't have it yet.
+		{"a Commit with nothing written since", view(60, true), func(fsys *FS) { fsys.saved(3, 60, view(60, false)) }, 90},
+		{"a discarded copy", view(60, true), func(fsys *FS) { fsys.dropped(3) }, 90},
+		{"a Volume no longer limited", view(60, true), func(fsys *FS) { fsys.SetUsage(session.Usage{Used: 10}) }, 1<<50 - 10},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fsys := newWriteFS(t, newServer(), t.TempDir())
+			fsys.SetUsage(session.Usage{Limited: true, Size: 100, Used: 10})
+			done, err := fsys.reserve(t.Context(), 3, 60, tt.after, committedAt(10))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := fsys.Space().Free; got != 40 {
+				t.Errorf("while the change runs, %d bytes free, want 40", got)
+			}
+			done()
+			tt.then(fsys)
+			if got := fsys.Space().Free; got != tt.free {
+				t.Errorf("%d bytes free, want %d", got, tt.free)
+			}
+		})
+	}
+}
+
+// TestUnlimitedVolumeTracksNoGrowth checks that settling a Commit on an
+// unlimited Volume, with writes made during it, counts nothing.
+func TestUnlimitedVolumeTracksNoGrowth(t *testing.T) {
+	fsys := newWriteFS(t, newServer(), t.TempDir())
+	fsys.SetUsage(session.Usage{Used: 10})
+	fsys.saved(3, 10, view(60, true))
+	if got := fsys.Space(); got != (vfs.Space{Total: 1 << 50, Free: 1<<50 - 10}) {
+		t.Errorf("Space() = %+v", got)
+	}
+}
+
+// TestDiscardDropsGrowth checks that a Working copy dropped by an
+// overwrite, or by a delete at Cleanup, stops counting against the size.
+func TestDiscardDropsGrowth(t *testing.T) {
+	tests := []struct {
+		name    string
+		discard func(t *testing.T, h vfs.Handle)
+	}{
+		{"overwritten", func(t *testing.T, h vfs.Handle) {
+			if _, err := h.Overwrite(t.Context(), false, 0); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"deleted at Cleanup", func(t *testing.T, h vfs.Handle) {
+			if err := h.Cleanup(t.Context(), true); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fsys := newWriteFS(t, newServer(), t.TempDir())
+			fsys.SetUsage(session.Usage{Limited: true, Size: 100, Used: 8})
+			_, h := mustOpen(t, fsys, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen,
+				Access: vfs.Access{Read: true, Write: true, Delete: true}, Share: shareRead})
+			mustWrite(t, h, strings.Repeat("x", 50), 8)
+			if got := fsys.Space().Free; got != 42 {
+				t.Fatalf("after writing, %d bytes free, want 42", got)
+			}
+			tt.discard(t, h)
+			if got := fsys.Space().Free; got != 92 {
+				t.Errorf("after the copy was dropped, %d bytes free, want 92", got)
+			}
+		})
+	}
+}
+
+// TestAcceptedCommitSettlesIfItsStateCantBeSaved checks that a Commit the
+// server accepted stops counting the file's growth, even if the Working
+// copy's state can't be saved afterwards.
+func TestAcceptedCommitSettlesIfItsStateCantBeSaved(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root writes to a read-only folder")
+	}
+	s := newServer()
+	root := t.TempDir()
+	fsys := newWriteFS(t, s, root)
+	ctx := t.Context()
+	fsys.SetUsage(session.Usage{Limited: true, Size: 100, Used: 8})
+	h, err := fsys.OpenWrite(ctx, 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = h.Close() }()
+	mustWrite(t, h, strings.Repeat("x", 50), 8)
+	s.onUpload = func() { lockDir(t, root) }
+	if err := h.Flush(ctx); err == nil {
+		t.Log("the state was saved anyway")
+	}
+	unlockDir(t, root)
+	if got, _ := s.content(3); len(got) != 58 {
+		t.Fatalf("server has %d bytes: the Commit should land", len(got))
+	}
+	fsys.SetUsage(session.Usage{Limited: true, Size: 100, Used: 58})
+	if got := fsys.Space().Free; got != 42 {
+		t.Errorf("%d bytes free, want 42: the Commit's growth is counted twice", got)
+	}
+}
+
+// lockDir makes root and every folder in it read-only, so nothing more can
+// be saved there, until unlockDir. It has no effect on Windows.
+func lockDir(t *testing.T, root string) {
+	t.Helper()
+	t.Cleanup(func() { unlockDir(t, root) })
+	chmodDirs(t, root, 0o500)
+}
+
+func unlockDir(t *testing.T, root string) {
+	t.Helper()
+	chmodDirs(t, root, 0o700)
+}
+
+func chmodDirs(t *testing.T, root string, mode os.FileMode) {
+	t.Helper()
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return os.Chmod(path, mode)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Error(err)
 	}
 }

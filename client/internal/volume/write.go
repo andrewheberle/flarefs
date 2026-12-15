@@ -128,9 +128,11 @@ func (h *handle) WriteAt(ctx context.Context, p []byte, off int64) (int, error) 
 	if v, ok := h.copy.View(); ok && v.Size > end {
 		end = v.Size
 	}
-	if err := h.fs.grow(ctx, h.id, end, false, h.committedSize); err != nil {
+	done, err := h.fs.reserve(ctx, h.id, end, h.copy.View, h.committedSize)
+	if err != nil {
 		return 0, err
 	}
+	defer done()
 	return h.copy.WriteAt(ctx, p, off)
 }
 
@@ -153,9 +155,11 @@ func (h *handle) Truncate(ctx context.Context, size int64) error {
 	if err := h.fill(ctx, size == 0); err != nil {
 		return err
 	}
-	if err := h.fs.grow(ctx, h.id, size, true, h.committedSize); err != nil {
+	done, err := h.fs.reserve(ctx, h.id, size, h.copy.View, h.committedSize)
+	if err != nil {
 		return err
 	}
+	defer done()
 	return h.copy.Truncate(ctx, size)
 }
 
@@ -378,7 +382,10 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 			return 0, fmt.Errorf("%w: %w", vfs.ErrNoSpace, err)
 		}
 		if err == nil && !lost {
+			// Settled as soon as the server has it, so the Usage push
+			// that follows counts it once (ADR 0037).
 			committed = size
+			f.saved(id, uint64(size), c.View)
 		}
 		if lost || code(err) == flarefsv1.Code_CODE_STALE_GENERATION {
 			if path, err := f.Path(ctx, id); err == nil {
@@ -405,20 +412,24 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 		// cached of it now, rather than wait for the push.
 		f.Apply([]*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
 		// Its changes are saved in the Conflicted copy, which the server
-		// counts.
-		f.saved(id, 0, 0)
+		// counts. Writes made during the Commit are kept in the Working
+		// copy: count them against the file's size as it now is.
+		f.dropped(id)
+		if v, ok := c.View(); ok && v.Dirty && f.limited() {
+			if e, err := f.Cache.GetInfo(ctx, id); err == nil {
+				f.saved(id, e.Size, c.View)
+			}
+		}
 		return errConflicted
+	}
+	if committed >= 0 {
+		// Settled again now the Working copy says whether anything
+		// written during the Commit is still unsaved, even if saving its
+		// state failed.
+		f.saved(id, uint64(committed), c.View)
 	}
 	if err != nil {
 		return err
-	}
-	if committed >= 0 {
-		// Anything written during the Commit is still unsaved.
-		size := committed
-		if v, ok := c.View(); ok && v.Dirty {
-			size = v.Size
-		}
-		f.saved(id, uint64(committed), size)
 	}
 	// Times held while another Commit ran, too late for it.
 	if times, ok := c.TakeTimes(); ok {

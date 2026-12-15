@@ -2087,6 +2087,7 @@ func TestConflictKeepsWritesMadeDuringTheCommit(t *testing.T) {
 	s := newServer()
 	fsys := newWriteFS(t, s, t.TempDir())
 	ctx := t.Context()
+	fsys.SetUsage(session.Usage{Limited: true, Size: 1000})
 	a, err := fsys.OpenWrite(ctx, 3, true)
 	if err != nil {
 		t.Fatal(err)
@@ -2122,6 +2123,11 @@ func TestConflictKeepsWritesMadeDuringTheCommit(t *testing.T) {
 	}
 	if got, _ := s.content(3); got != "theirs" {
 		t.Errorf("the original has %q", got)
+	}
+	// The kept Working copy's 9 bytes still count, past the 6 the file
+	// now has (ADR 0037).
+	if got := fsys.Space().Free; got != 997 {
+		t.Errorf("%d bytes free, want 997: the kept changes' growth should count", got)
 	}
 	_ = a.Close()
 	_ = b.Close()

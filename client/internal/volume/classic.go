@@ -99,6 +99,7 @@ func (f *FS) Open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Hand
 			c.Discard()
 			f.work.Release(c)
 		}
+		f.dropped(e.ID)
 	}
 	h := f.newHandle(e, r.GetHandle(), empty, o)
 	return f.overlay(e), h, nil
@@ -219,6 +220,7 @@ func (h *handle) Overwrite(ctx context.Context, supersede bool, attributes uint3
 	if h.copy.HasContent() {
 		h.copy.Discard()
 	}
+	h.fs.dropped(h.id)
 
 	h.mu.Lock()
 	swapped := h.reg.state == registered && h.reg.handle == first
@@ -282,6 +284,7 @@ func (h *handle) cleanupDelete(ctx context.Context) error {
 	if h.copy != nil && h.copy.HasContent() {
 		h.copy.Discard()
 	}
+	h.fs.dropped(h.id)
 	// The server says nothing to this Session when it removes the file.
 	h.releaseAtCleanup(ctx, func() { h.fs.Stale(h.id) })
 	return markErr

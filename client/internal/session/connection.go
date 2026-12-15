@@ -187,6 +187,11 @@ func (c *connection) read() {
 		}
 		switch kind := msg.GetKind().(type) {
 		case *flarefsv1.ServerMessage_Reply:
+			// A Hello's figures are taken here, in the order the server
+			// sent them, so a Usage push after it can't be overtaken.
+			if h := kind.Reply.GetHello(); h != nil && c.pushes.usage != nil {
+				c.pushes.usage(usageOf(h, h.Size != nil))
+			}
 			c.deliver(kind.Reply)
 		case *flarefsv1.ServerMessage_Changes:
 			if c.pushes.changes != nil {
