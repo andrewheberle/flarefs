@@ -641,7 +641,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $version = (Get-Item 'C:\Program Files (x86)\WinFsp\bin\winfsp-x64.dll').VersionInfo.ProductVersion
+          # The DLL's ProductVersion is the year; its FileVersion is the
+          # build, as in the zip's name.
+          $info = (Get-Item 'C:\Program Files (x86)\WinFsp\bin\winfsp-x64.dll').VersionInfo
+          $version = '{0}.{1}.{2}' -f $info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart
           $asset = "winfsp-tests-$version.zip"
           $jq = ".[] | select(any(.assets[]; .name == `"$asset`")) | .tag_name"
           $tag = gh api --paginate repos/winfsp/winfsp/releases --jq $jq | Select-Object -First 1
