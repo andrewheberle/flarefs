@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.6.0](https://github.com/andrewheberle/flarefs/compare/v0.5.0...v0.6.0) (2026-12-15)
+
+
+### Features
+
+* **client:** measure Commits of small writes to large files ([#373](https://github.com/andrewheberle/flarefs/issues/373)) ([c5f3a7c](https://github.com/andrewheberle/flarefs/commit/c5f3a7c797fe30d1721e06f24a98c36461668060))
+* **client:** show a Volume's free space and refuse growth past its size ([#400](https://github.com/andrewheberle/flarefs/issues/400)) ([a6efffd](https://github.com/andrewheberle/flarefs/commit/a6efffd082a061836aa4e95ee6915d5455e349b4))
+* **server:** give a Volume a size, and count and push its Used space ([#399](https://github.com/andrewheberle/flarefs/issues/399)) ([460c13a](https://github.com/andrewheberle/flarefs/commit/460c13a20e71d4403dceb8d3d2286b30f5972368))
+
+
+### Bug Fixes
+
+* **deps:** update module github.com/spf13/pflag to v1.1.0 ([#326](https://github.com/andrewheberle/flarefs/issues/326)) ([b7aee7d](https://github.com/andrewheberle/flarefs/commit/b7aee7d8dbec78ae2c25fe65beafddb08cbc3624))
+* **deps:** update module github.com/zalando/go-keyring to v0.2.9 ([#378](https://github.com/andrewheberle/flarefs/issues/378)) ([7ec1f98](https://github.com/andrewheberle/flarefs/commit/7ec1f989bee1f40569774a244950134942072c12))
+
+
+### Performance Improvements
+
+* **client:** commit large files by re-chunking only their dirty ranges ([#375](https://github.com/andrewheberle/flarefs/issues/375)) ([b805fef](https://github.com/andrewheberle/flarefs/commit/b805fef76076106506ec1ab4a87a310c1573676c))
+* **client:** fill Working copies sparsely from the file's chunks ([#379](https://github.com/andrewheberle/flarefs/issues/379)) ([ac03a0a](https://github.com/andrewheberle/flarefs/commit/ac03a0a48986fe7093876c01a60091976342fe3c))
+* **client:** keep listings and lookups off a sparse Working copy's chunk fetch ([#388](https://github.com/andrewheberle/flarefs/issues/388)) ([e563c15](https://github.com/andrewheberle/flarefs/commit/e563c15e6d47d1f2e87fbb7cc48cdaf29c83affd))
+
 ## [0.5.0](https://github.com/andrewheberle/flarefs/compare/v0.4.0...v0.5.0) (2026-12-14)
 
 
