@@ -94,6 +94,25 @@ type FS struct {
 	mu    sync.Mutex
 	files map[uintptr]*file
 	next  uintptr
+	// allocs are the open files by ID, with the size allocated to each
+	// (#411).
+	allocs map[uint64]*allocation
+}
+
+// allocation is a file's opens on this machine, and the largest size
+// asked to be allocated to it while it's open, rounded up to 4 KiB. As on
+// NTFS, it's kept until the last open closes, and other machines don't see
+// it.
+type allocation struct {
+	opens int
+	size  uint64
+}
+
+// allocator is a file system that counts a size allocated to an open file
+// against the Volume's free space (ADR 0037).
+type allocator interface {
+	Allocate(ctx context.Context, id, size uint64) error
+	Deallocate(id uint64)
 }
 
 // file is an open file or folder: WinFsp's file context.
@@ -120,7 +139,7 @@ func NewFS(ctx context.Context, fsys vfs.Classic, logger *slog.Logger, obs Obser
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	return &FS{ctx: ctx, fsys: fsys, log: logger, obs: obs, files: map[uintptr]*file{}}
+	return &FS{ctx: ctx, fsys: fsys, log: logger, obs: obs, files: map[uintptr]*file{}, allocs: map[uint64]*allocation{}}
 }
 
 // end ends a callback's span, recording *err, and tells the Observer how
@@ -186,16 +205,21 @@ func (f *FS) Open(name string, createOptions, grantedAccess, shareAccess uint32)
 }
 
 // Create creates a file or folder that doesn't exist, and returns the file
-// context.
-func (f *FS) Create(name string, createOptions, grantedAccess, attributes, shareAccess uint32) (_ uintptr, _ Info, err error) {
+// context. A file is allocated allocationSize bytes while it's open, and
+// isn't created if the Volume hasn't the room.
+func (f *FS) Create(name string, createOptions, grantedAccess, attributes, shareAccess uint32, allocationSize uint64) (_ uintptr, _ Info, err error) {
 	ctx, span := tracing.Start(f.ctx, "Create")
 	defer f.end(ctx, span, "Create", time.Now(), &err)
 	tracing.SetName(span, name)
 	want := vfs.WantFile
 	if createOptions&fileDirectoryFile != 0 {
 		want = vfs.WantFolder
+		allocationSize = 0
 	}
-	return f.open(ctx, vfs.OpenRequest{
+	if err := f.roomFor(allocationSize, 0); err != nil {
+		return 0, Info{}, err
+	}
+	fc, info, err := f.open(ctx, vfs.OpenRequest{
 		Path:        split(name),
 		Disposition: vfs.DispositionCreate,
 		Want:        want,
@@ -203,6 +227,38 @@ func (f *FS) Create(name string, createOptions, grantedAccess, attributes, share
 		Share:       shareOf(shareAccess),
 		Attributes:  attributes &^ (attributeDirectory | attributeNormal),
 	})
+	if err != nil {
+		return 0, Info{}, err
+	}
+	return fc, f.allocateAfterOpen(ctx, fc, info, allocationSize), nil
+}
+
+// roomFor refuses an allocation the Volume's free space can't hold, before
+// a create or overwrite it comes with is made. held is what the file
+// already has allocated, which the free space already leaves out.
+func (f *FS) roomFor(allocationSize, held uint64) error {
+	if size := roundUp(allocationSize); size > held && size-held > f.Space().Free {
+		return fmt.Errorf("allocating %d bytes: %w", size, vfs.ErrNoSpace)
+	}
+	return nil
+}
+
+// allocateAfterOpen allocates allocationSize bytes to the file just
+// opened, created or overwritten, and returns its info with them. roomFor
+// has found the room, so a refusal here is another change taking it
+// meanwhile: the open stands, as it's made, without the allocation.
+func (f *FS) allocateAfterOpen(ctx context.Context, fc uintptr, info Info, allocationSize uint64) Info {
+	if allocationSize == 0 {
+		return f.withAllocation(info)
+	}
+	fl, err := f.file(fc)
+	if err == nil {
+		err = f.allocate(ctx, fl.id, allocationSize)
+	}
+	if err != nil {
+		f.log.DebugContext(ctx, "allocating to a file", slog.Uint64("id", info.IndexNumber), slog.Any("err", err))
+	}
+	return f.withAllocation(info)
 }
 
 func (f *FS) open(ctx context.Context, req vfs.OpenRequest) (uintptr, Info, error) {
@@ -214,7 +270,68 @@ func (f *FS) open(ctx context.Context, req vfs.OpenRequest) (uintptr, Info, erro
 	defer f.mu.Unlock()
 	f.next++
 	f.files[f.next] = &file{id: e.ID, folder: e.Folder, h: h}
-	return f.next, infoOf(e), nil
+	if !e.Folder {
+		a := f.allocs[e.ID]
+		if a == nil {
+			a = &allocation{}
+			f.allocs[e.ID] = a
+		}
+		a.opens++
+	}
+	return f.next, f.withAllocationLocked(infoOf(e)), nil
+}
+
+// allocate allocates size bytes, rounded up to 4 KiB, to the open file id,
+// keeping the largest size asked for. A file system that knows the
+// Volume's free space counts it, and may refuse it.
+func (f *FS) allocate(ctx context.Context, id, size uint64) error {
+	size = roundUp(size)
+	f.mu.Lock()
+	a := f.allocs[id]
+	asked := a != nil && size > a.size
+	f.mu.Unlock()
+	if !asked {
+		return nil
+	}
+	if al, ok := f.fsys.(allocator); ok {
+		if err := al.Allocate(ctx, id, size); err != nil {
+			return err
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if a := f.allocs[id]; a != nil {
+		a.size = max(a.size, size)
+	} else if al, ok := f.fsys.(allocator); ok {
+		al.Deallocate(id) // closed meanwhile
+	}
+	return nil
+}
+
+// allocated is the size allocated to the open file id, or 0.
+func (f *FS) allocated(id uint64) uint64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if a := f.allocs[id]; a != nil {
+		return a.size
+	}
+	return 0
+}
+
+// withAllocation raises info's AllocationSize to the size allocated to the
+// file while it's open.
+func (f *FS) withAllocation(info Info) Info {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.withAllocationLocked(info)
+}
+
+// withAllocationLocked is withAllocation, with f.mu held.
+func (f *FS) withAllocationLocked(info Info) Info {
+	if a := f.allocs[info.IndexNumber]; a != nil && info.Attributes&attributeDirectory == 0 {
+		info.AllocationSize = max(info.AllocationSize, a.size)
+	}
+	return info
 }
 
 // file returns the open file for a file context.
@@ -229,8 +346,10 @@ func (f *FS) file(fc uintptr) (*file, error) {
 }
 
 // Overwrite empties a file opened to overwrite or supersede it. A
-// supersede replaces its attributes; an overwrite adds to them.
-func (f *FS) Overwrite(fc uintptr, attributes uint32, replace bool) (_ Info, err error) {
+// supersede replaces its attributes; an overwrite adds to them. The file
+// is allocated allocationSize bytes while it's open, and isn't emptied if
+// the Volume hasn't the room.
+func (f *FS) Overwrite(fc uintptr, attributes uint32, replace bool, allocationSize uint64) (_ Info, err error) {
 	ctx, span := tracing.Start(f.ctx, "Overwrite")
 	defer f.end(ctx, span, "Overwrite", time.Now(), &err)
 	fl, err := f.file(fc)
@@ -246,11 +365,14 @@ func (f *FS) Overwrite(fc uintptr, attributes uint32, replace bool) (_ Info, err
 		}
 		attributes |= e.Attributes
 	}
+	if err := f.roomFor(allocationSize, f.allocated(fl.id)); err != nil {
+		return Info{}, err
+	}
 	e, err := fl.h.Overwrite(ctx, replace, attributes)
 	if err != nil {
 		return Info{}, err
 	}
-	return infoOf(e), nil
+	return f.allocateAfterOpen(ctx, fc, infoOf(e), allocationSize), nil
 }
 
 // Cleanup is the application's last close of a file context. It commits
@@ -287,9 +409,21 @@ func (f *FS) Close(fc uintptr) {
 	f.mu.Lock()
 	fl := f.files[fc]
 	delete(f.files, fc)
+	var deallocate bool
+	if fl != nil {
+		if a := f.allocs[fl.id]; a != nil && !fl.folder {
+			if a.opens--; a.opens == 0 {
+				delete(f.allocs, fl.id)
+				deallocate = a.size > 0
+			}
+		}
+	}
 	f.mu.Unlock()
 	if fl == nil {
 		return
+	}
+	if al, ok := f.fsys.(allocator); ok && deallocate {
+		al.Deallocate(fl.id)
 	}
 	fl.mu.Lock()
 	unsaved := fl.unsaved
@@ -345,7 +479,7 @@ func (f *FS) Write(fc uintptr, buf []byte, off uint64, toEnd, constrained bool) 
 		}
 		if constrained {
 			if off >= e.Size {
-				return 0, infoOf(e), nil
+				return 0, f.withAllocation(infoOf(e)), nil
 			}
 			buf = buf[:min(uint64(len(buf)), e.Size-off)]
 		}
@@ -399,7 +533,7 @@ func (f *FS) info(ctx context.Context, fl *file) (Info, error) {
 	if err != nil {
 		return Info{}, err
 	}
-	return infoOf(e), nil
+	return f.withAllocation(infoOf(e)), nil
 }
 
 // SetBasicInfo changes attributes and times: attributes if it isn't nil,
@@ -464,7 +598,9 @@ func (f *FS) Space() vfs.Space {
 }
 
 // SetFileSize sets the file's size or, with allocation set, its allocation
-// size, which truncates a file that's longer and is otherwise ignored.
+// size, which truncates a file that's longer, and is otherwise allocated
+// while the file is open, refused if the Volume hasn't the room. A smaller
+// allocation leaves a larger one in place.
 func (f *FS) SetFileSize(fc uintptr, size uint64, allocation bool) (_ Info, err error) {
 	ctx, span := tracing.Start(f.ctx, "SetFileSize")
 	defer f.end(ctx, span, "SetFileSize", time.Now(), &err)
@@ -479,7 +615,10 @@ func (f *FS) SetFileSize(fc uintptr, size uint64, allocation bool) (_ Info, err 
 			return Info{}, err
 		}
 		if size >= e.Size {
-			return infoOf(e), nil
+			if err := f.allocate(ctx, fl.id, size); err != nil {
+				return Info{}, err
+			}
+			return f.withAllocation(infoOf(e)), nil
 		}
 	}
 	if err := fl.h.Truncate(ctx, int64(size)); err != nil {
@@ -546,7 +685,7 @@ func (f *FS) ReadDir(fc uintptr) (_ []DirEntry, err error) {
 		out = append(out, DirEntry{".", infoOf(self)}, DirEntry{"..", infoOf(parent)})
 	}
 	for _, e := range entries {
-		out = append(out, DirEntry{e.Name, infoOf(e)})
+		out = append(out, DirEntry{e.Name, f.withAllocation(infoOf(e))})
 	}
 	return out, nil
 }
@@ -604,7 +743,7 @@ func infoOf(e vfs.Entry) Info {
 	written := filetime(e.Written)
 	return Info{
 		Attributes:     attrs,
-		AllocationSize: (size + 4095) &^ 4095,
+		AllocationSize: roundUp(size),
 		FileSize:       size,
 		CreationTime:   filetime(e.Created),
 		LastAccessTime: written,
@@ -612,6 +751,12 @@ func infoOf(e vfs.Entry) Info {
 		ChangeTime:     filetime(e.Changed),
 		IndexNumber:    e.ID,
 	}
+}
+
+// roundUp rounds a size up to a whole 4 KiB cluster, as allocation sizes
+// are.
+func roundUp(size uint64) uint64 {
+	return (size + 4095) &^ 4095
 }
 
 // filetime converts a time to a FILETIME; the zero time is 0.

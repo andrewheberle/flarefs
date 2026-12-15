@@ -328,7 +328,7 @@ func TestCreateAsks(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f, fake := newTestFS(t)
-			_, info, err := f.Create(`\Docs\new`, tt.createOptions, fileWriteData, tt.attributes, fileShareRead)
+			_, info, err := f.Create(`\Docs\new`, tt.createOptions, fileWriteData, tt.attributes, fileShareRead, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -588,7 +588,7 @@ func TestOverwrite(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			f, fake := newTestFS(t)
 			fc, _ := openA(t, f, fake)
-			info, err := f.Overwrite(fc, tt.attributes, tt.replace)
+			info, err := f.Overwrite(fc, tt.attributes, tt.replace, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
