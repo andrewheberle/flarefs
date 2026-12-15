@@ -44,6 +44,9 @@ type fakeServer struct {
 	// sendsCacheKey answers a Hello carrying a device ID with a cache key
 	// made from it, as a server since ADR 0024 does.
 	sendsCacheKey bool
+	// size, if set, is the Volume size each Hello gives, with used.
+	size *uint64
+	used uint64
 }
 
 // cacheKeyFor is the cache key the fake server gives the Device id.
@@ -155,13 +158,13 @@ func (c *fakeConn) handle(m *flarefsv1.ClientMessage) {
 	if h := m.GetHello(); h != nil {
 		f.mu.Lock()
 		f.hellos = append(f.hellos, h)
-		code, sendsKey := f.helloCode, f.sendsCacheKey
+		code, sendsKey, size, used := f.helloCode, f.sendsCacheKey, f.size, f.used
 		f.mu.Unlock()
 		if code != flarefsv1.Code_CODE_UNSPECIFIED {
 			c.reply(&flarefsv1.Reply{Id: m.GetId(), Result: &flarefsv1.Reply_Error{Error: &flarefsv1.Error{Code: code, Detail: "no"}}})
 			return
 		}
-		result := &flarefsv1.HelloResult{Session: fmt.Sprintf("s%d", c.n), VolumeLabel: "Test", HoldsCommits: true}
+		result := &flarefsv1.HelloResult{Session: fmt.Sprintf("s%d", c.n), VolumeLabel: "Test", HoldsCommits: true, Size: size, Used: used}
 		if sendsKey && h.GetDeviceId() != "" {
 			result.CacheKey = cacheKeyFor(h.GetDeviceId())
 		}
@@ -468,6 +471,43 @@ func TestLostChunksDelivered(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("no push")
+	}
+}
+
+func TestUsageDelivered(t *testing.T) {
+	size := uint64(1 << 30)
+	tests := []struct {
+		name  string
+		size  *uint64
+		hello Usage
+	}{
+		{"a Volume with a size", &size, Usage{Limited: true, Size: 1 << 30, Used: 500}},
+		{"an unlimited Volume", nil, Usage{Used: 500}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFakeServer()
+			f.size, f.used = tt.size, 500
+			got := make(chan Usage, 2)
+			cfg := testConfig(f)
+			cfg.OnUsage = func(u Usage) { got <- u }
+			open(t, cfg)
+			if u := <-got; u != tt.hello {
+				t.Errorf("at Hello: %+v, want %+v", u, tt.hello)
+			}
+			c := nextConn(t, f)
+			c.send(&flarefsv1.ServerMessage{Kind: &flarefsv1.ServerMessage_Usage{Usage: &flarefsv1.Usage{Size: tt.size, Used: 700}}})
+			want := tt.hello
+			want.Used = 700
+			select {
+			case u := <-got:
+				if u != want {
+					t.Errorf("pushed: %+v, want %+v", u, want)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("no push")
+			}
+		})
 	}
 }
 

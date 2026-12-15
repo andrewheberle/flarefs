@@ -21,6 +21,7 @@ var errNotSent = errors.New("the connection is gone")
 type pushes struct {
 	changes func([]*flarefsv1.Change)
 	lost    func([][]byte)
+	usage   func(Usage)
 }
 
 // connection is one Transport, with the calls waiting for replies on it.
@@ -194,6 +195,10 @@ func (c *connection) read() {
 		case *flarefsv1.ServerMessage_LostChunks:
 			if c.pushes.lost != nil {
 				c.pushes.lost(kind.LostChunks.GetHashes())
+			}
+		case *flarefsv1.ServerMessage_Usage:
+			if c.pushes.usage != nil {
+				c.pushes.usage(usageOf(kind.Usage, kind.Usage.Size != nil))
 			}
 		default:
 			c.log.Warn("ignoring a server message of an unknown kind")

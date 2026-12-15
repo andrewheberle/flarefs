@@ -31,6 +31,13 @@ import (
 // volume is the Volume wrangler.jsonc serves locally.
 const volume = "dev"
 
+// smallVolume is a Volume with a size of smallVolumeSize bytes (ADR 0037),
+// for the tests of a full Volume.
+const (
+	smallVolume     = "small"
+	smallVolumeSize = 256 << 10
+)
+
 // env is shared by every test: the server, the proxy in front of it, and
 // the client binary.
 var env struct {
@@ -150,7 +157,8 @@ func setUp(tmp string) error {
 		return err
 	}
 	oidc := fmt.Sprintf(`{"origin":"http://127.0.0.1:%d","provider":{"issuer":%q,"clientId":%q}}`, port, env.provider.issuer, providerClientID)
-	volumes := fmt.Sprintf(`[{"id":%q,"label":"FlareFS dev","users":[%q,%q]}]`, volume, testUser, "svc:"+serviceAccount)
+	volumes := fmt.Sprintf(`[{"id":%q,"label":"FlareFS dev","users":[%q,%q]},{"id":%q,"label":"Small","users":[%q],"size":%d}]`,
+		volume, testUser, "svc:"+serviceAccount, smallVolume, testUser, smallVolumeSize)
 	w := wranglerCommand(server, "dev",
 		"--ip", "127.0.0.1", "--port", fmt.Sprint(port),
 		"--persist-to", state,
@@ -355,9 +363,10 @@ type mount struct {
 	log   string
 	cmd   *exec.Cmd
 	done  chan struct{}
-	// addr, extra, environ and flags are what it was mounted with, for
-	// remount.
+	// addr, volume, extra, environ and flags are what it was mounted
+	// with, for remount.
 	addr                  string
+	volume                string
 	extra, environ, flags []string
 }
 
@@ -376,6 +385,14 @@ func startMountAt(t *testing.T, addr, cache string, flags ...string) *mount {
 	return mountOn(t, addr, cache, dir, point, extra, nil, flags)
 }
 
+// startMountOf mounts the Volume vol through the proxy, as startMount
+// mounts the dev Volume.
+func startMountOf(t *testing.T, vol, cache string, flags ...string) *mount {
+	t.Helper()
+	dir, point, extra := newMountpoint(t)
+	return mountVolumeOn(t, vol, env.proxy.addr(), cache, dir, point, extra, nil, flags)
+}
+
 // remount unmounts m, and mounts the Volume again on the same mountpoint,
 // from the same server with the same flags, and a new, empty cache, or
 // the same cache if keep is set.
@@ -386,13 +403,19 @@ func (m *mount) remount(keep bool) *mount {
 	if keep {
 		cache = m.cache
 	}
-	return mountOn(m.t, m.addr, cache, m.dir, m.point, m.extra, m.environ, m.flags)
+	return mountVolumeOn(m.t, m.volume, m.addr, cache, m.dir, m.point, m.extra, m.environ, m.flags)
 }
 
 // mountOn mounts the Volume on dir, which flarefs mount is given as point
 // with the flags extra that newMountpoint returned. With environ nil, it
 // mounts with a sign-in of the harness's for the cache's Device.
 func mountOn(t *testing.T, addr, cache, dir, point string, extra, environ, flags []string) *mount {
+	t.Helper()
+	return mountVolumeOn(t, volume, addr, cache, dir, point, extra, environ, flags)
+}
+
+// mountVolumeOn mounts the Volume vol, as mountOn mounts the dev Volume.
+func mountVolumeOn(t *testing.T, vol, addr, cache, dir, point string, extra, environ, flags []string) *mount {
 	t.Helper()
 	env.proxy.startTest(t.Name())
 	if cache == "" {
@@ -403,7 +426,7 @@ func mountOn(t *testing.T, addr, cache, dir, point string, extra, environ, flags
 		// Registered before m.stop, so it runs after it.
 		t.Cleanup(func() { _ = os.RemoveAll(cache) })
 	}
-	m := &mount{t: t, dir: dir, point: point, cache: cache, done: make(chan struct{}), addr: addr, extra: extra, environ: environ, flags: flags}
+	m := &mount{t: t, dir: dir, point: point, cache: cache, done: make(chan struct{}), addr: addr, volume: vol, extra: extra, environ: environ, flags: flags}
 	logFile, err := os.CreateTemp(t.TempDir(), "mount-*.log")
 	if err != nil {
 		t.Fatal(err)
@@ -417,7 +440,7 @@ func mountOn(t *testing.T, addr, cache, dir, point string, extra, environ, flags
 	if environ == nil {
 		dial = mountServer(t, addr, cache)
 	}
-	args = append(args, "http://"+dial, volume, m.point)
+	args = append(args, "http://"+dial, vol, m.point)
 	m.cmd = exec.Command(env.bin, args...)
 	m.cmd.Env = environ
 	if environ == nil {

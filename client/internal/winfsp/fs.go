@@ -295,7 +295,8 @@ func (f *FS) Close(fc uintptr) {
 	unsaved := fl.unsaved
 	fl.mu.Unlock()
 	if unsaved {
-		if err = fl.h.Flush(ctx); err != nil {
+		// A full Volume's refusal has been logged as that already.
+		if err = fl.h.Flush(ctx); err != nil && !errors.Is(err, vfs.ErrNoSpace) {
 			f.log.ErrorContext(ctx, "can't save a file's changes: they're kept on this machine, for its next save or the next start",
 				slog.Uint64("id", fl.id), slog.Any("err", err))
 		}
@@ -442,6 +443,24 @@ func (f *FS) SetBasicInfo(fc uintptr, attributes *uint32, created, written, chan
 		}
 	}
 	return f.info(ctx, fl)
+}
+
+// spacer is a file system that knows the Volume's size and free space
+// (ADR 0037).
+type spacer interface {
+	Space() vfs.Space
+}
+
+// unlimitedSpace is what a file system that doesn't know the Volume's size
+// reports: 1 PiB, all of it free.
+const unlimitedSpace = 1 << 50
+
+// Space returns the Volume's size and free space, for GetVolumeInfo.
+func (f *FS) Space() vfs.Space {
+	if s, ok := f.fsys.(spacer); ok {
+		return s.Space()
+	}
+	return vfs.Space{Total: unlimitedSpace, Free: unlimitedSpace}
 }
 
 // SetFileSize sets the file's size or, with allocation set, its allocation

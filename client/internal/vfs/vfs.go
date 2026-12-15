@@ -33,6 +33,17 @@ var ErrPathNotFound = errors.New("a folder on the path doesn't exist")
 // pending.
 var ErrDeletePending = errors.New("delete pending")
 
+// ErrNoSpace is returned for a write or size change that would take the
+// Volume past its size (ADR 0037). A save the server refuses for the same
+// reason wraps it too.
+var ErrNoSpace = errors.New("the Volume is full")
+
+// Space is a mounted Volume's size and free space, in bytes, as the
+// adapters report them.
+type Space struct {
+	Total, Free uint64
+}
+
 // Windows file attributes (FILE_ATTRIBUTE_*) that adapters act on.
 const (
 	AttributeReadOnly = 0x1

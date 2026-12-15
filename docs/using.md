@@ -172,6 +172,14 @@ FlareFS is built for documents. Some large files that applications rewrite in pl
 - **While mounted:** a dropped connection is noticed within about 10 s, and the client reconnects. Meanwhile, what it has cached keeps answering, possibly a little out of date.
 - **If the server stays away past `--reconnect-timeout`:** changes fail, as EIO on Linux or `ERROR_UNEXP_NET_ERR` on Windows, but they stay in the **Working copy**, and the next save sends them.
 
+## When the Volume is full
+
+An operator can give a **Volume** a size (ADR 0037). It counts the bytes of the files on the **Volume** now, not their history. `df` on Linux and Explorer on Windows show it as the disk's size, with what's left free less this machine's unsaved changes. A **Volume** without a size shows as 1 PiB.
+
+- **A write that would pass the size** fails at once as a full disk: ENOSPC on Linux, `STATUS_DISK_FULL` on Windows, which applications report as not enough disk space. Nothing is lost: what was written before it stays.
+- **Deleting, truncating and overwriting with less** always work, even on a **Volume** over its size, so you can free space. The figures update when the server says so, within a moment.
+- **If another machine filled it first,** a save this machine had let through can still be refused by the server. Its changes stay in the **Working copy**, and the log says the **Volume** is full. Free some space and save again, or the next start sends them.
+
 ## Your machine's cache and device ID
 
 The client keeps file content it has read in `--cache-dir`, so it survives restarts, and **Working copies** of files being written. Both are encrypted with a key the server gives this machine for each **Volume** at each connection, so they can't be read without access to the **Volume** (ADR 0024).
@@ -195,6 +203,7 @@ The machine's identity is `device-id` in `--cache-dir`. It isn't secret, but kee
 | The mount fails saying the server needs upgrading | The server is older than the client. Ask your operator. |
 | A sign-in stopped working after `device-id` was deleted, or `--cache-dir` changed | Sign-ins belong to the machine's identity. Sign in again. |
 | The log warns that a **Working copy** was kept unread | It couldn't be opened, often because it was sealed with another machine identity's key. It's tried again at each mount. If its file was written meanwhile, it's set aside as `kept-<id>-<time>` and `kept-<id>-<time>.json` in `work/<volume ID>/` under `--cache-dir`, with `kept-<id>-<time>.base` for a copy of a file that had content (ADR 0038). To try one again, stop the client and rename them back to `<id>`, `<id>.json` and `<id>.base`, if no files have those names. Do it soon: a `.base` copy reads what wasn't written from the file's chunks, which can be deleted 31 days after the file last held them (ADR 0022). |
+| Saving fails saying the disk is full, or the log says the **Volume** is full | The **Volume** has reached the size its operator gave it. Delete or shrink files, or ask your operator for a bigger size. See [When the Volume is full](#when-the-volume-is-full). |
 | A **Recovered copy**'s log line says blocks were lost | A crash tore part of the **Working copy**, or a chunk it reads from is gone from the **Volume** (ADR 0038). Those blocks are recovered as zeros, or the copy ends early if the last block was cut short. |
 
 ## Agents: the MCP server

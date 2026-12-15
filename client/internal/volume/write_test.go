@@ -56,6 +56,8 @@ type server struct {
 	onFetch func()
 	// uploadErr, if set, fails every upload.
 	uploadErr error
+	// refuseCommits, if set, refuses every Commit with that code.
+	refuseCommits flarefsv1.Code
 	// kinds lists the calls made, by kind, in order.
 	kinds []string
 	// asked lists how many chunks each MissingChunks asked about.
@@ -465,6 +467,9 @@ func (s *server) answer(ctx context.Context, m *flarefsv1.ClientMessage) (*flare
 		return &flarefsv1.Reply{Result: &flarefsv1.Reply_MissingChunks{MissingChunks: &flarefsv1.MissingChunksResult{Missing: missing}}}, nil
 	case *flarefsv1.ClientMessage_Commit:
 		cm := c.Commit
+		if s.refuseCommits != flarefsv1.Code_CODE_UNSPECIFIED {
+			return nil, refusal(s.refuseCommits)
+		}
 		if s.handles[cm.GetHandle()] != cm.GetId() {
 			return nil, refusal(flarefsv1.Code_CODE_NO_HANDLE)
 		}

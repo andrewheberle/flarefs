@@ -58,7 +58,7 @@ A multi-user, distributed file system built on Cloudflare's developer platform. 
 | Traces and Prometheus metrics from the client | ✅ | File names kept out unless asked for |
 | Metrics and logs pushed over OTLP | 🚧 | [#232](https://github.com/andrewheberle/flarefs/issues/232), [#233](https://github.com/andrewheberle/flarefs/issues/233) |
 | Telemetry settings managed per **Volume** | 🚧 | [#241](https://github.com/andrewheberle/flarefs/issues/241) |
-| A size per **Volume**, with free space shown on every client | 🚧 | Counted in the bytes of live files (ADR 0037). The server enforces it; clients showing it is [#357](https://github.com/andrewheberle/flarefs/issues/357) |
+| A size per **Volume**, with free space shown on every client | ✅ | Counted in the bytes of live files (ADR 0037) |
 
 [What works](#what-works) and [Known limitations](#known-limitations) give the detail, and the [Roadmap](#roadmap) gives the order of what's planned.
 
@@ -206,7 +206,6 @@ The design review's plan is in phases. Phases 0 and 1 (decisions and spikes) are
 - **Telemetry:**
   - pushing the client's metrics over OTLP with `--metrics`, alongside the Prometheus endpoint ([#232](https://github.com/andrewheberle/flarefs/issues/232)), and its logs with `--logs`, alongside stderr ([#233](https://github.com/andrewheberle/flarefs/issues/233));
   - **Volumes** giving their **Devices** telemetry settings ([#241](https://github.com/andrewheberle/flarefs/issues/241), ADR 0029), in order: settings in `HelloResult` ([#242](https://github.com/andrewheberle/flarefs/issues/242)), admin routes to set them ([#243](https://github.com/andrewheberle/flarefs/issues/243)), and the client applying them from the first `Hello` ([#244](https://github.com/andrewheberle/flarefs/issues/244)).
-- **Volume size** ([#294](https://github.com/andrewheberle/flarefs/issues/294), ADR 0037), The server's counter, enforcement and `Usage` push ([#356](https://github.com/andrewheberle/flarefs/issues/356)) are done; next is the client reporting free space and refusing growth early ([#357](https://github.com/andrewheberle/flarefs/issues/357)).
 - **Releases:** deploying the Worker from CI on a release tag ([#204](https://github.com/andrewheberle/flarefs/issues/204)).
 - **Web access** ([#209](https://github.com/andrewheberle/flarefs/issues/209), ADRs 0025 and 0026): a file manager in the browser, signed in through the Worker's own OAuth server (ADR 0034), in three slices. Sign in, browse and download ([#210](https://github.com/andrewheberle/flarefs/issues/210)) is done; next come new folder, rename, move and delete ([#211](https://github.com/andrewheberle/flarefs/issues/211)), and uploads, which encryption and the GC fences no longer block ([#212](https://github.com/andrewheberle/flarefs/issues/212)).
 - **Multi-user (Phase 3):** per-**Volume** roles, a **Session** grace period with catch-up through `ChangesSince`, and handling lost **Handles**. Not yet broken into issues.

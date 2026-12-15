@@ -272,12 +272,28 @@ func (r *rawFS) Release(_ <-chan struct{}, in *fuse.ReleaseIn) {
 	}
 }
 
+// spacer is a file system that knows the Volume's size and free space
+// (ADR 0037).
+type spacer interface {
+	Space() vfs.Space
+}
+
+// statBlock is the block size StatFs reports, which its counts are in.
+const statBlock = 4096
+
+// StatFs reports the block size, the longest name (ADR 0011), and the
+// Volume's size and free space, in whole blocks, if the file system knows
+// them.
 func (r *rawFS) StatFs(_ <-chan struct{}, _ *fuse.InHeader, out *fuse.StatfsOut) fuse.Status {
-	// The Volume's size isn't known to the client: report the block size
-	// and the longest name (ADR 0011), and no space figures.
-	out.Bsize = 4096
-	out.Frsize = 4096
+	out.Bsize = statBlock
+	out.Frsize = statBlock
 	out.NameLen = 255
+	if s, ok := r.fsys.(spacer); ok {
+		space := s.Space()
+		out.Blocks = space.Total / statBlock
+		out.Bfree = space.Free / statBlock
+		out.Bavail = out.Bfree
+	}
 	return fuse.OK
 }
 
