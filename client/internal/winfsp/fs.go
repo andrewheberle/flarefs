@@ -216,7 +216,7 @@ func (f *FS) Create(name string, createOptions, grantedAccess, attributes, share
 		want = vfs.WantFolder
 		allocationSize = 0
 	}
-	if err := f.roomFor(allocationSize); err != nil {
+	if err := f.roomFor(allocationSize, 0); err != nil {
 		return 0, Info{}, err
 	}
 	fc, info, err := f.open(ctx, vfs.OpenRequest{
@@ -234,9 +234,10 @@ func (f *FS) Create(name string, createOptions, grantedAccess, attributes, share
 }
 
 // roomFor refuses an allocation the Volume's free space can't hold, before
-// a create or overwrite it comes with is made.
-func (f *FS) roomFor(allocationSize uint64) error {
-	if size := roundUp(allocationSize); size > 0 && size > f.Space().Free {
+// a create or overwrite it comes with is made. held is what the file
+// already has allocated, which the free space already leaves out.
+func (f *FS) roomFor(allocationSize, held uint64) error {
+	if size := roundUp(allocationSize); size > held && size-held > f.Space().Free {
 		return fmt.Errorf("allocating %d bytes: %w", size, vfs.ErrNoSpace)
 	}
 	return nil
@@ -248,7 +249,7 @@ func (f *FS) roomFor(allocationSize uint64) error {
 // meanwhile: the open stands, as it's made, without the allocation.
 func (f *FS) allocateAfterOpen(ctx context.Context, fc uintptr, info Info, allocationSize uint64) Info {
 	if allocationSize == 0 {
-		return info
+		return f.withAllocation(info)
 	}
 	fl, err := f.file(fc)
 	if err == nil {
@@ -307,6 +308,16 @@ func (f *FS) allocate(ctx context.Context, id, size uint64) error {
 	return nil
 }
 
+// allocated is the size allocated to the open file id, or 0.
+func (f *FS) allocated(id uint64) uint64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if a := f.allocs[id]; a != nil {
+		return a.size
+	}
+	return 0
+}
+
 // withAllocation raises info's AllocationSize to the size allocated to the
 // file while it's open.
 func (f *FS) withAllocation(info Info) Info {
@@ -354,7 +365,7 @@ func (f *FS) Overwrite(fc uintptr, attributes uint32, replace bool, allocationSi
 		}
 		attributes |= e.Attributes
 	}
-	if err := f.roomFor(allocationSize); err != nil {
+	if err := f.roomFor(allocationSize, f.allocated(fl.id)); err != nil {
 		return Info{}, err
 	}
 	e, err := fl.h.Overwrite(ctx, replace, attributes)

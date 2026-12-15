@@ -525,3 +525,19 @@ func TestUnlimitedVolumeAllocatesNothing(t *testing.T) {
 	}
 	fsys.Deallocate(3)
 }
+
+// TestAllocationAfterConflict checks that an allocation kept after a
+// conflicted save, whose Working copy is dropped, counts past the file's
+// size as it now is, not whole: the file wasn't emptied.
+func TestAllocationAfterConflict(t *testing.T) {
+	fsys := newWriteFS(t, newServer(), t.TempDir()) // a.txt holds 8 bytes
+	ctx := t.Context()
+	fsys.SetUsage(session.Usage{Limited: true, Size: 100, Used: 8})
+	if err := fsys.Allocate(ctx, 3, 50); err != nil {
+		t.Fatal(err)
+	}
+	fsys.keptAfterConflict(ctx, 3, view(0, false))
+	if got := fsys.Space().Free; got != 50 {
+		t.Errorf("after a conflicted save, Free = %d, want 50: the file's 8 bytes counted twice", got)
+	}
+}

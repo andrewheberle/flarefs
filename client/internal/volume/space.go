@@ -261,6 +261,7 @@ func (f *FS) Deallocate(id uint64) {
 func (f *FS) keptAfterConflict(ctx context.Context, id uint64, view viewer) {
 	if v, ok := view(); !ok || !v.Dirty || !f.limited() {
 		f.dropped(id)
+		f.recommit(ctx, id)
 		return
 	}
 	// Counted whole while the size is read: the file may have shrunk.
@@ -268,6 +269,32 @@ func (f *FS) keptAfterConflict(ctx context.Context, id uint64, view viewer) {
 	if e, err := f.Cache.GetInfo(ctx, id); err == nil {
 		f.saved(id, e.Size, view)
 	}
+}
+
+// recommit counts a size kept allocated to the file id after dropped
+// against the file's size as it now is, rather than whole: the file wasn't
+// emptied, as its save conflicted. If that can't be read, it stays counted
+// whole.
+func (f *FS) recommit(ctx context.Context, id uint64) {
+	s := &f.space
+	s.mu.Lock()
+	g := s.files[id]
+	s.mu.Unlock()
+	if g == nil || g.allocated == 0 {
+		return
+	}
+	e, err := f.Cache.GetInfo(ctx, id)
+	if err != nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.files[id] != g {
+		return // changed meanwhile
+	}
+	g.committed = e.Size
+	s.recountLocked(g)
+	s.untrackIdleLocked(id, g)
 }
 
 // trackLocked tracks the file's growth as g. s.mu is held.

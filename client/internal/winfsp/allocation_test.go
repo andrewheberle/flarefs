@@ -177,11 +177,22 @@ func TestAllocationAtOverwrite(t *testing.T) {
 		t.Errorf("AllocationSize %d, FileSize %d, want 8192, 0", info.AllocationSize, info.FileSize)
 	}
 	a.space.Free = 4096
-	if _, err := f.Overwrite(fc, 0, false, 1<<20); !errors.Is(err, vfs.ErrNoSpace) {
-		t.Errorf("an overwrite allocating more than the free space: %v, want ErrNoSpace", err)
+	if _, err := f.Overwrite(fc, 0, false, 16384); !errors.Is(err, vfs.ErrNoSpace) {
+		t.Errorf("an overwrite allocating more than the free space and what the file holds: %v, want ErrNoSpace", err)
 	}
 	if got := a.fakeFS.calls(); len(got) != 1 {
 		t.Errorf("%q: the refused overwrite shouldn't empty the file", got)
+	}
+	a.space.Free = 0
+	if _, err := f.Overwrite(fc, 0, false, 8192); err != nil {
+		t.Errorf("an overwrite keeping what the file holds, on a full Volume: %v", err)
+	}
+	info, err = f.Overwrite(fc, 0, false, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.AllocationSize != 8192 {
+		t.Errorf("an overwrite asking for nothing: AllocationSize %d, want the 8192 held", info.AllocationSize)
 	}
 }
 
