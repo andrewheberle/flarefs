@@ -6,9 +6,12 @@ import (
 	"bufio"
 	"bytes"
 	"io"
+	"math"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -41,8 +44,8 @@ func TestProxyShapes(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	prof := profile{name: "test", oneWay: 20 * time.Millisecond,
-		put: 100 * time.Millisecond, get: 80 * time.Millisecond, cached: 10 * time.Millisecond,
+	prof := profile{name: "test", oneWay: ms(20, 0),
+		put: ms(100, 0), get: ms(80, 0), cached: ms(10, 0),
 		up: 1 * mib, down: 4 * mib}
 	p, err := newProxy(srv.Listener.Addr().String(), prof)
 	if err != nil {
@@ -80,10 +83,10 @@ func TestProxyShapes(t *testing.T) {
 		body         int
 		want         time.Duration
 	}{
-		{"an upload pays its cost and the uplink", http.MethodPut, "/v1/volumes/dev/chunks/c", 2 * chunk, prof.put + transfer(2*chunk, prof.up)},
-		{"a download pays its cost and the downlink", http.MethodGet, "/v1/volumes/dev/chunks/a", 0, prof.get + transfer(chunk, prof.down)},
-		{"a repeat download costs the cache's", http.MethodGet, "/v1/volumes/dev/chunks/a", 0, prof.cached + transfer(chunk, prof.down)},
-		{"other requests cost a round trip", http.MethodGet, "/v1/other", 0, 2 * prof.oneWay},
+		{"an upload pays its cost and the uplink", http.MethodPut, "/v1/volumes/dev/chunks/c", 2 * chunk, prof.put.p50 + transfer(2*chunk, prof.up)},
+		{"a download pays its cost and the downlink", http.MethodGet, "/v1/volumes/dev/chunks/a", 0, prof.get.p50 + transfer(chunk, prof.down)},
+		{"a repeat download costs the cache's", http.MethodGet, "/v1/volumes/dev/chunks/a", 0, prof.cached.p50 + transfer(chunk, prof.down)},
+		{"other requests cost a round trip", http.MethodGet, "/v1/other", 0, 2 * prof.oneWay.p50},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := do(t, tc.method, tc.path, tc.body)
@@ -95,7 +98,7 @@ func TestProxyShapes(t *testing.T) {
 
 	t.Run("a download after forgetting the cache comes from R2", func(t *testing.T) {
 		p.forgetCache()
-		got, want := do(t, http.MethodGet, "/v1/volumes/dev/chunks/a", 0), prof.get+transfer(chunk, prof.down)
+		got, want := do(t, http.MethodGet, "/v1/volumes/dev/chunks/a", 0), prof.get.p50+transfer(chunk, prof.down)
 		if got < want {
 			t.Errorf("the download took %s, want at least %s", got, want)
 		}
@@ -103,7 +106,7 @@ func TestProxyShapes(t *testing.T) {
 
 	t.Run("a new test starts with an empty cache", func(t *testing.T) {
 		// Halfway between a hit and a miss.
-		mid := (prof.cached+prof.get)/2 + transfer(chunk, prof.down)
+		mid := (prof.cached.p50+prof.get.p50)/2 + transfer(chunk, prof.down)
 		p.startTest("one")
 		do(t, http.MethodGet, "/v1/volumes/dev/chunks/b", 0)
 		p.startTest("one")
@@ -123,7 +126,7 @@ func TestProxyShapes(t *testing.T) {
 			wg.Go(func() { do(t, http.MethodPut, "/v1/volumes/dev/chunks/d", chunk) })
 		}
 		wg.Wait()
-		if got, want := time.Since(start), prof.put+transfer(2*chunk, prof.up); got < want {
+		if got, want := time.Since(start), prof.put.p50+transfer(2*chunk, prof.up); got < want {
 			t.Errorf("two uploads at once took %s, want at least %s", got, want)
 		}
 	})
@@ -144,8 +147,8 @@ func TestProxyShapes(t *testing.T) {
 		if resp.StatusCode != http.StatusSwitchingProtocols {
 			t.Fatalf("upgrade: %s", resp.Status)
 		}
-		if got := time.Since(start); got < 2*prof.oneWay {
-			t.Errorf("the upgrade took %s, want at least a round trip of %s", got, 2*prof.oneWay)
+		if got := time.Since(start); got < 2*prof.oneWay.p50 {
+			t.Errorf("the upgrade took %s, want at least a round trip of %s", got, 2*prof.oneWay.p50)
 		}
 		start = time.Now()
 		_, _ = io.WriteString(c, "ping")
@@ -156,8 +159,8 @@ func TestProxyShapes(t *testing.T) {
 		if string(got) != "ping" {
 			t.Errorf("echoed %q, want ping", got)
 		}
-		if took := time.Since(start); took < 2*prof.oneWay {
-			t.Errorf("the echo took %s, want at least a round trip of %s", took, 2*prof.oneWay)
+		if took := time.Since(start); took < 2*prof.oneWay.p50 {
+			t.Errorf("the echo took %s, want at least a round trip of %s", took, 2*prof.oneWay.p50)
 		}
 	})
 }
@@ -167,11 +170,12 @@ func TestProxyShapes(t *testing.T) {
 func TestProxyProfile(t *testing.T) {
 	common, fixed := profiles["common"], profiles["fixed"]
 	withRTT := common
-	withRTT.name, withRTT.oneWay = "common with overrides", 50*time.Millisecond
+	withRTT.name, withRTT.oneWay = "common with overrides", common.oneWay.scaled(50*time.Millisecond)
 	limitedRates := profiles["limited"]
 	limitedRates.name, limitedRates.up, limitedRates.down = "limited with overrides", 2*mib, 0
 	costs := fixed
-	costs.name, costs.put, costs.get, costs.cached = "fixed with overrides", time.Second, 200*time.Millisecond, 0
+	costs.name = "fixed with overrides"
+	costs.put, costs.get, costs.cached = fixed.put.scaled(time.Second), fixed.get.scaled(200*time.Millisecond), fixed.cached.scaled(0)
 	for _, tc := range []struct {
 		name    string
 		env     map[string]string
@@ -205,4 +209,100 @@ func TestProxyProfile(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestLatency checks the delays a latency draws, with and without jitter.
+func TestLatency(t *testing.T) {
+	l := ms(100, 150)
+	t.Run("without jitter every delay is p50", func(t *testing.T) {
+		if got := l.draw(nil); got != l.p50 {
+			t.Errorf("got %s, want %s", got, l.p50)
+		}
+	})
+	t.Run("with p99 at p50 there's no jitter", func(t *testing.T) {
+		r := rand.New(rand.NewPCG(1, 1))
+		if got := ms(30, 30).draw(r); got != 30*time.Millisecond {
+			t.Errorf("got %s, want 30ms", got)
+		}
+	})
+	t.Run("draws fit p50 and p99", func(t *testing.T) {
+		r := rand.New(rand.NewPCG(1, 2))
+		const n = 20000
+		ds := make([]time.Duration, n)
+		for i := range ds {
+			ds[i] = l.draw(r)
+		}
+		slices.Sort(ds)
+		for _, q := range []struct {
+			name      string
+			got, want time.Duration
+		}{
+			{"p50", ds[n/2], l.p50},
+			{"p99", ds[n*99/100], l.p99},
+		} {
+			if off := math.Abs(float64(q.got-q.want)) / float64(q.want); off > 0.05 {
+				t.Errorf("%s is %s, want %s within 5%%", q.name, q.got, q.want)
+			}
+		}
+	})
+	t.Run("a seed gives the same delays", func(t *testing.T) {
+		a, b := rand.New(rand.NewPCG(7, 7)), rand.New(rand.NewPCG(7, 7))
+		for range 10 {
+			if x, y := l.draw(a), l.draw(b); x != y {
+				t.Fatalf("one seed drew %s and %s", x, y)
+			}
+		}
+	})
+	t.Run("scaling keeps p99's ratio to p50", func(t *testing.T) {
+		if got, want := l.scaled(200*time.Millisecond), ms(200, 300); got != want {
+			t.Errorf("got %v, want %v", got, want)
+		}
+	})
+}
+
+// TestProxyJitter checks that the proxy draws its delays with jitter, and
+// that turning jitter off gives p50 again.
+func TestProxyJitter(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	prof := profile{name: "test", oneWay: ms(10, 40)}
+	p, err := newProxy(srv.Listener.Addr().String(), prof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.close()
+	p.withJitter(1)
+	// spread is the gap between the fastest and slowest of ten requests.
+	spread := func(t *testing.T) (fastest, slowest time.Duration) {
+		t.Helper()
+		fastest = time.Hour
+		for range 10 {
+			start := time.Now()
+			resp, err := http.Get("http://" + p.addr() + "/v1/other")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = resp.Body.Close()
+			took := time.Since(start)
+			fastest, slowest = min(fastest, took), max(slowest, took)
+		}
+		return fastest, slowest
+	}
+	t.Run("with jitter, delays vary", func(t *testing.T) {
+		if fastest, slowest := spread(t); slowest-fastest < 10*time.Millisecond {
+			t.Errorf("ten requests took %s to %s, want them spread", fastest, slowest)
+		}
+	})
+	t.Run("without jitter, each is a round trip at p50", func(t *testing.T) {
+		if !p.setJitter(false) {
+			t.Error("setJitter said jitter was off")
+		}
+		defer p.setJitter(true)
+		fastest, slowest := spread(t)
+		if fastest < 2*prof.oneWay.p50 || slowest > 2*prof.oneWay.p50+15*time.Millisecond {
+			t.Errorf("ten requests took %s to %s, want each about %s", fastest, slowest, 2*prof.oneWay.p50)
+		}
+	})
 }

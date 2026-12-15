@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
@@ -16,6 +17,42 @@ import (
 	"time"
 )
 
+// latency is a delay's median and 99th percentile. With jitter, each
+// delay is drawn from a log-normal distribution fitted to the two; without
+// it, or with p99 no more than p50, every delay is p50.
+type latency struct {
+	p50, p99 time.Duration
+}
+
+// z99 is the standard normal distribution's 99th percentile.
+const z99 = 2.3263478740408408
+
+// draw is a delay from l, with r's next normal variate, or l.p50 if r is
+// nil.
+func (l latency) draw(r *rand.Rand) time.Duration {
+	if r == nil || l.p99 <= l.p50 || l.p50 <= 0 {
+		return l.p50
+	}
+	sigma := math.Log(float64(l.p99)/float64(l.p50)) / z99
+	return time.Duration(float64(l.p50) * math.Exp(sigma*r.NormFloat64()))
+}
+
+// scaled is l with its median set to p50, and its p99 keeping its ratio to
+// the median.
+func (l latency) scaled(p50 time.Duration) latency {
+	if l.p50 <= 0 {
+		return latency{p50: p50, p99: p50}
+	}
+	return latency{p50: p50, p99: time.Duration(float64(p50) * float64(l.p99) / float64(l.p50))}
+}
+
+func (l latency) String() string {
+	if l.p99 <= l.p50 {
+		return l.p50.String()
+	}
+	return fmt.Sprintf("%s (p99 %s)", l.p50, l.p99)
+}
+
 // profile is how the proxy shapes traffic: the latency of the Session's
 // messages, the fixed cost of each chunk request, and the bandwidth each
 // way, fitted to a place's measurements (#395).
@@ -23,12 +60,12 @@ type profile struct {
 	name string
 	// oneWay is how long the Session's messages take each way: half S1's
 	// WebSocket round trip. HTTP that isn't a chunk costs a round trip.
-	oneWay time.Duration
+	oneWay latency
 	// put, get and cached are what a chunk request costs beyond sending
 	// its bytes: an upload, a download from R2, and a download the edge
 	// cache answers. Each is S4's time for a 256 KiB chunk at one in
 	// flight, less the time to send it at the profile's bandwidth.
-	put, get, cached time.Duration
+	put, get, cached latency
 	// up and down are the bandwidth each way, in bytes a second, shared by
 	// every connection. Zero is unlimited.
 	up, down float64
@@ -38,25 +75,38 @@ const mib = 1 << 20
 
 // profiles are the ones FLAREFS_PROXY_PROFILE names.
 var profiles = map[string]profile{
-	// fixed is the proxy before #395: 30 ms each way for everything.
-	"fixed": {name: "fixed", oneWay: 30 * time.Millisecond,
-		put: 60 * time.Millisecond, get: 60 * time.Millisecond, cached: 60 * time.Millisecond},
-	// common is from home, in Perth: S1's WebSocket p50 of 51.2 ms, and
-	// S4's 256 KiB PUT of 468 ms, first GET of 180 ms and repeat GET of
-	// 22 ms. The uplink is the slope of PUT time against size (6.2 MiB/s),
-	// and the downlink S4's best GET throughput (32 MiB/s).
-	"common": {name: "common", oneWay: 25600 * time.Microsecond,
-		put: 428 * time.Millisecond, get: 172 * time.Millisecond, cached: 14 * time.Millisecond,
+	// fixed is the proxy before #395: 30 ms each way for everything, with
+	// no jitter.
+	"fixed": {name: "fixed", oneWay: ms(30, 30),
+		put: ms(60, 60), get: ms(60, 60), cached: ms(60, 60)},
+	// common is from home, in Perth: S1's WebSocket p50 of 51.2 ms (p99
+	// 53.8 ms), and S4's 256 KiB PUT of 468 ms (p99 623 ms), first GET of
+	// 180 ms (262 ms) and repeat GET of 22 ms (28 ms). The uplink is the
+	// slope of PUT time against size (6.2 MiB/s), and the downlink S4's
+	// best GET throughput (32 MiB/s).
+	"common": {name: "common", oneWay: ms(25.6, 26.9),
+		put: ms(428, 583), get: ms(172, 254), cached: ms(14, 20),
 		up: 6.2 * mib, down: 32 * mib},
-	// limited is from the office, in Perth: S1's WebSocket p50 of 58.1 ms,
-	// and S4's 256 KiB PUT of 428 ms, first GET of 206 ms and repeat GET
-	// of 43 ms. The uplink is the slope of PUT time against size
+	// limited is from the office, in Perth: S1's WebSocket p50 of 58.1 ms
+	// (p99 79.7 ms), and S4's 256 KiB PUT of 428 ms (p99 601 ms), first GET
+	// of 206 ms (271 ms) and repeat GET of 43 ms. S4's repeat GET p99 of
+	// 363 ms was most likely the office's overloaded NAT gateway, not the
+	// edge cache, so the cached GET's p99 keeps common's ratio to its
+	// median instead. The uplink is the slope of PUT time against size
 	// (1.0 MiB/s), and the downlink S4's best GET throughput (7.6 MiB/s).
 	// The fixed cost of a PUT comes out smaller than from home: most of
 	// the office's PUT time is the uplink.
-	"limited": {name: "limited", oneWay: 29050 * time.Microsecond,
-		put: 175 * time.Millisecond, get: 173 * time.Millisecond, cached: 10 * time.Millisecond,
+	"limited": {name: "limited", oneWay: ms(29.05, 39.85),
+		put: ms(175, 348), get: ms(173, 238), cached: ms(10, 14.3),
 		up: 1.0 * mib, down: 7.6 * mib},
+}
+
+// ms is a latency of p50 and p99 milliseconds.
+func ms(p50, p99 float64) latency {
+	return latency{
+		p50: time.Duration(p50 * float64(time.Millisecond)),
+		p99: time.Duration(p99 * float64(time.Millisecond)),
+	}
 }
 
 // proxyProfile is the profile FLAREFS_PROXY_PROFILE names, common if it's
@@ -80,10 +130,10 @@ func profileFrom(getenv func(string) string) (profile, error) {
 		env string
 		set func(time.Duration)
 	}{
-		{"FLAREFS_PROXY_RTT", func(d time.Duration) { pr.oneWay = d / 2 }},
-		{"FLAREFS_PROXY_PUT_COST", func(d time.Duration) { pr.put = d }},
-		{"FLAREFS_PROXY_GET_COST", func(d time.Duration) { pr.get = d }},
-		{"FLAREFS_PROXY_CACHED_COST", func(d time.Duration) { pr.cached = d }},
+		{"FLAREFS_PROXY_RTT", func(d time.Duration) { pr.oneWay = pr.oneWay.scaled(d / 2) }},
+		{"FLAREFS_PROXY_PUT_COST", func(d time.Duration) { pr.put = pr.put.scaled(d) }},
+		{"FLAREFS_PROXY_GET_COST", func(d time.Duration) { pr.get = pr.get.scaled(d) }},
+		{"FLAREFS_PROXY_CACHED_COST", func(d time.Duration) { pr.cached = pr.cached.scaled(d) }},
 	} {
 		v := getenv(d.env)
 		if v == "" {
@@ -128,8 +178,8 @@ func (pr profile) String() string {
 		}
 		return fmt.Sprintf("%.2g MiB/s", r/mib)
 	}
-	return fmt.Sprintf("%s: round trip %s, PUT %s, GET %s, cached GET %s, uplink %s, downlink %s",
-		pr.name, 2*pr.oneWay, pr.put, pr.get, pr.cached, rate(pr.up), rate(pr.down))
+	return fmt.Sprintf("%s: one way %s, PUT %s, GET %s, cached GET %s, uplink %s, downlink %s",
+		pr.name, pr.oneWay, pr.put, pr.get, pr.cached, rate(pr.up), rate(pr.down))
 }
 
 // proxy forwards TCP to the server, shaped by a profile, and injects
@@ -139,7 +189,7 @@ func (pr profile) String() string {
 // It reads each connection as HTTP/1.1, a request at a time, so each
 // chunk request pays its own cost. A WebSocket upgrade, such as the
 // Session's, turns the connection into a byte pump with the profile's
-// latency each way.
+// latency each way. With jitter, each cost and latency is drawn afresh.
 type proxy struct {
 	ln     net.Listener
 	target string
@@ -157,6 +207,10 @@ type proxy struct {
 	// from then on, and servedFor is the test they were served for.
 	served    map[string]bool
 	servedFor string
+
+	// jitter draws the delays, while jitterOn; nil is no jitter.
+	jitter   *rand.Rand
+	jitterOn bool
 }
 
 func newProxy(target string, prof profile) (*proxy, error) {
@@ -171,6 +225,34 @@ func newProxy(target string, prof profile) (*proxy, error) {
 	}
 	go p.serve()
 	return p, nil
+}
+
+// withJitter draws every delay from the profile's distributions, with
+// seed, from now on.
+func (p *proxy) withJitter(seed uint64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.jitter = rand.New(rand.NewPCG(seed, seed))
+	p.jitterOn = true
+}
+
+// setJitter turns jitter off or back on, returning whether it was on.
+func (p *proxy) setJitter(on bool) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	was := p.jitterOn
+	p.jitterOn = on && p.jitter != nil
+	return was
+}
+
+// delay is a delay drawn from l.
+func (p *proxy) delay(l latency) time.Duration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.jitterOn {
+		return l.draw(nil)
+	}
+	return l.draw(p.jitter)
 }
 
 func (p *proxy) addr() string { return p.ln.Addr().String() }
@@ -295,13 +377,13 @@ func requestKind(req *http.Request) string {
 func (p *proxy) cost(kind string) time.Duration {
 	switch kind {
 	case "put":
-		return p.prof.put
+		return p.delay(p.prof.put)
 	case "get":
-		return p.prof.get
+		return p.delay(p.prof.get)
 	case "cached":
-		return p.prof.cached
+		return p.delay(p.prof.cached)
 	default:
-		return 2 * p.prof.oneWay
+		return p.delay(p.prof.oneWay) + p.delay(p.prof.oneWay)
 	}
 }
 
@@ -330,7 +412,9 @@ func (p *proxy) pump(dst net.Conn, src io.Reader, srcConn net.Conn, l *link) {
 	}()
 	w := p.writer(dst, l)
 	for pk := range packets {
-		time.Sleep(time.Until(pk.at.Add(p.prof.oneWay)))
+		// Writing in order keeps the delays from ever going backwards: a
+		// short draw after a long one waits for the long one to be sent.
+		time.Sleep(time.Until(pk.at.Add(p.delay(p.prof.oneWay))))
 		if _, err := w.Write(pk.b); err != nil {
 			_ = srcConn.Close()
 			for range packets {

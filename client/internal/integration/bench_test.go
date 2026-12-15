@@ -36,6 +36,9 @@ const gap = 1100 * time.Millisecond
 // the Volume through the proxy, one per Session, and checks each action's
 // counts against the scenario's budget.
 func TestScenarios(t *testing.T) {
+	// Without jitter, so times stay comparable from run to run (#395).
+	was := env.proxy.setJitter(false)
+	t.Cleanup(func() { env.proxy.setJitter(was) })
 	all, err := scenario.All()
 	if err != nil {
 		t.Fatal(err)
