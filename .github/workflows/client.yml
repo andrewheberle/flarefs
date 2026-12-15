@@ -666,6 +666,7 @@ jobs:
         working-directory: client
         env:
           FLAREFS_POSIX_RESULTS: ${{ runner.temp }}/posix
+          FLAREFS_WINFSP_TESTS_EACH: "1"
         run: go test -tags integration,posix -count=1 -v -timeout 25m -run TestWinfspTests ./internal/integration/
       - name: Upload the results
         if: ${{ !cancelled() }}

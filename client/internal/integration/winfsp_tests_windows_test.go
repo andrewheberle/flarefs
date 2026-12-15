@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -46,6 +47,11 @@ func TestWinfspTests(t *testing.T) {
 	defer cancel()
 	list, _ := exec.CommandContext(ctx, exe, "--list").CombinedOutput()
 	writePosixResult(t, "winfsp-tests-list.log", list)
+
+	if os.Getenv("FLAREFS_WINFSP_TESTS_EACH") != "" {
+		winfspTestsEach(ctx, t, exe, work, list)
+		return
+	}
 
 	args := append([]string{"--external", "--resilient"}, excluded...)
 	cmd := exec.CommandContext(ctx, exe, args...)
@@ -108,4 +114,44 @@ func writePosixResult(t *testing.T, name string, b []byte) {
 	if err := os.WriteFile(filepath.Join(dir, name), b, 0o644); err != nil {
 		t.Error(err)
 	}
+}
+
+// winfspTestsEach runs each test in list on its own, in a folder of its
+// own, and logs which pass and how the others fail. It's for working out
+// the exclusions, as one run of the whole suite stops at its first failure.
+func winfspTestsEach(ctx context.Context, t *testing.T, exe, work string, list []byte) {
+	var summary strings.Builder
+	for _, name := range strings.Fields(string(list)) {
+		dir := filepath.Join(work, name)
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		tctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		cmd := exec.CommandContext(tctx, exe, "--external", "--resilient", name)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		timedOut := tctx.Err() != nil
+		cancel()
+		result := "OK"
+		if timedOut {
+			result = "TIMEOUT"
+		} else if err != nil || !bytes.Contains(out, []byte(winfspTestsComplete)) {
+			result = "KO"
+		}
+		fmt.Fprintf(&summary, "EACH %s %s", result, name)
+		if result != "OK" {
+			for _, line := range strings.Split(string(out), "\n") {
+				if strings.Contains(line, "ASSERT") || strings.Contains(line, "KO") {
+					fmt.Fprintf(&summary, " | %s", strings.TrimSpace(line))
+				}
+			}
+			if err != nil {
+				fmt.Fprintf(&summary, " | %v", err)
+			}
+		}
+		summary.WriteString("\n")
+	}
+	t.Logf("winfsp-tests one at a time:\n%s", summary.String())
+	writePosixResult(t, "winfsp-tests-each.log", []byte(summary.String()))
+	t.Error("FLAREFS_WINFSP_TESTS_EACH is set: only for working out the exclusions")
 }
