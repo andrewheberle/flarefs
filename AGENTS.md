@@ -2,7 +2,7 @@
 
 ## Project overview
 
-FlareFS is a multi-user, distributed file system on Cloudflare. A Go client (WinFsp on Windows, go-fuse on Linux) mounts a **Volume** served by a TypeScript Worker, with one Durable Object per **Volume** and file content in R2. `README.md` gives the shape; `docs/design-review.md` gives the design and the plan.
+FlareFS is a multi-user file system on Cloudflare. A Go client (WinFsp on Windows, go-fuse on Linux) mounts a **Volume** served by a TypeScript Worker, with one Durable Object per **Volume** and file content in R2. `README.md` gives the shape; `docs/design-review.md` gives the design and the plan.
 
 ## Repository layout
 

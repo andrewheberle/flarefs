@@ -82,8 +82,8 @@ nfpms:
     maintainer: Andrew Heberle <15024240+andrewheberle@users.noreply.github.com>
     vendor: Andrew Heberle
     description: |-
-      The client for FlareFS, a multi-user distributed file system on
-      Cloudflare: mounts a Volume with FUSE.
+      The client for FlareFS, a multi-user file system on Cloudflare:
+      mounts a Volume with FUSE.
     license: MIT
     section: utils
     formats:
