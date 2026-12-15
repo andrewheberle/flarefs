@@ -11,7 +11,7 @@
 
 A multi-user, distributed file system built on Cloudflare's developer platform. Several machines mount the same **Volume** as a drive on Windows or Linux, and a document open for editing on one machine shows as *locked for editing* on the others. Agents can read it through a read-only MCP server.
 
-> **Status: a functional alpha.** The server and the clients for Linux and Windows work, and 0.x releases are published as pre-releases. Clients share one bearer token, and a dropped connection releases its locks at once, so treat it as a single-user or trusted-group drive for now, and keep copies of anything that matters. This is a personal project.
+> **Status: beta.** The server, the Linux and Windows clients, the web app and the MCP server work, with per-user sign-in, encryption at rest, file history and crash recovery, and 0.x releases are published as pre-releases. A dropped connection still releases its locks at once, and a 0.x release can still make breaking changes, so keep copies of anything that matters.
 
 ## Features
 
