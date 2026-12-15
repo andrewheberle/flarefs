@@ -33,7 +33,7 @@ func TestCloseDoesntWaitForTheRelease(t *testing.T) {
 		times[i] = time.Since(start)
 	}
 	slices.Sort(times)
-	median, roundTrip := times[closes/2], 2*proxyDelay
+	median, roundTrip := times[closes/2], 2*env.profile.oneWay
 	t.Logf("closing an unchanged file through a %s round trip: median %s, all %v", roundTrip, median, times)
 	if median >= roundTrip/2 {
 		t.Errorf("closing an unchanged file took %s (median), want under half the %s round trip: it waits for the Release", median, roundTrip)

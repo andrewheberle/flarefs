@@ -28,6 +28,9 @@ func wranglerCommand(server string, args ...string) *exec.Cmd {
 	return exec.Command("node", append([]string{filepath.Join(server, "node_modules", "wrangler", "bin", "wrangler.js")}, args...)...)
 }
 
+// passthrough is the profile of the passthroughs: it adds nothing.
+var passthrough = profile{name: "passthrough"}
+
 // signIns holds the harness's Credential Manager entries, and the
 // passthroughs that give each Device's mounts a server address of their
 // own.
@@ -57,7 +60,7 @@ func mountServer(t *testing.T, addr, cache string) string {
 	key := id + " " + addr
 	p, ok := signIns.passthroughs[key]
 	if !ok {
-		if p, err = newProxy(addr, 0); err != nil {
+		if p, err = newProxy(addr, passthrough); err != nil {
 			t.Fatal(err)
 		}
 		if signIns.passthroughs == nil {

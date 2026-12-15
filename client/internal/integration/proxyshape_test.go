@@ -1,0 +1,208 @@
+//go:build integration
+
+package integration
+
+import (
+	"bufio"
+	"bytes"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// TestProxyShapes checks that the proxy charges each kind of request its
+// cost and bandwidth, against a stand-in server.
+func TestProxyShapes(t *testing.T) {
+	const chunk = 256 << 10
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Header.Get("Upgrade") == "websocket":
+			hj, _ := w.(http.Hijacker)
+			c, rw, err := hj.Hijack()
+			if err != nil {
+				return
+			}
+			defer func() { _ = c.Close() }()
+			_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+			_ = rw.Flush()
+			_, _ = io.Copy(c, rw)
+		case r.Method == http.MethodPut:
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.WriteHeader(http.StatusCreated)
+		case r.URL.Path == "/v1/volumes/dev/chunks/a" || r.URL.Path == "/v1/volumes/dev/chunks/b":
+			_, _ = w.Write(make([]byte, chunk))
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer srv.Close()
+	prof := profile{name: "test", oneWay: 20 * time.Millisecond,
+		put: 100 * time.Millisecond, get: 80 * time.Millisecond, cached: 10 * time.Millisecond,
+		up: 1 * mib, down: 4 * mib}
+	p, err := newProxy(srv.Listener.Addr().String(), prof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.close()
+	base := "http://" + p.addr()
+	// transfer is how long n bytes take at rate.
+	transfer := func(n int, rate float64) time.Duration {
+		return time.Duration(float64(n) / rate * float64(time.Second))
+	}
+	do := func(t *testing.T, method, path string, body int) time.Duration {
+		t.Helper()
+		var r io.Reader
+		if body > 0 {
+			r = bytes.NewReader(make([]byte, body))
+		}
+		req, err := http.NewRequestWithContext(t.Context(), method, base+path, r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		return time.Since(start)
+	}
+
+	for _, tc := range []struct {
+		name         string
+		method, path string
+		body         int
+		want         time.Duration
+	}{
+		{"an upload pays its cost and the uplink", http.MethodPut, "/v1/volumes/dev/chunks/c", 2 * chunk, prof.put + transfer(2*chunk, prof.up)},
+		{"a download pays its cost and the downlink", http.MethodGet, "/v1/volumes/dev/chunks/a", 0, prof.get + transfer(chunk, prof.down)},
+		{"a repeat download costs the cache's", http.MethodGet, "/v1/volumes/dev/chunks/a", 0, prof.cached + transfer(chunk, prof.down)},
+		{"other requests cost a round trip", http.MethodGet, "/v1/other", 0, 2 * prof.oneWay},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := do(t, tc.method, tc.path, tc.body)
+			if got < tc.want || got > tc.want+150*time.Millisecond {
+				t.Errorf("%s %s took %s, want %s", tc.method, tc.path, got, tc.want)
+			}
+		})
+	}
+
+	t.Run("a download after forgetting the cache comes from R2", func(t *testing.T) {
+		p.forgetCache()
+		got, want := do(t, http.MethodGet, "/v1/volumes/dev/chunks/a", 0), prof.get+transfer(chunk, prof.down)
+		if got < want {
+			t.Errorf("the download took %s, want at least %s", got, want)
+		}
+	})
+
+	t.Run("a new test starts with an empty cache", func(t *testing.T) {
+		// Halfway between a hit and a miss.
+		mid := (prof.cached+prof.get)/2 + transfer(chunk, prof.down)
+		p.startTest("one")
+		do(t, http.MethodGet, "/v1/volumes/dev/chunks/b", 0)
+		p.startTest("one")
+		if got := do(t, http.MethodGet, "/v1/volumes/dev/chunks/b", 0); got >= mid {
+			t.Errorf("a repeat download in the same test took %s, want a cache hit under %s", got, mid)
+		}
+		p.startTest("two")
+		if got := do(t, http.MethodGet, "/v1/volumes/dev/chunks/b", 0); got < mid {
+			t.Errorf("the first download in a new test took %s, want a miss over %s", got, mid)
+		}
+	})
+
+	t.Run("uploads share the uplink", func(t *testing.T) {
+		var wg sync.WaitGroup
+		start := time.Now()
+		for range 2 {
+			wg.Go(func() { do(t, http.MethodPut, "/v1/volumes/dev/chunks/d", chunk) })
+		}
+		wg.Wait()
+		if got, want := time.Since(start), prof.put+transfer(2*chunk, prof.up); got < want {
+			t.Errorf("two uploads at once took %s, want at least %s", got, want)
+		}
+	})
+
+	t.Run("an upgrade becomes a pump with the profile's latency", func(t *testing.T) {
+		c, err := net.Dial("tcp", p.addr())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = c.Close() }()
+		start := time.Now()
+		_, _ = io.WriteString(c, "GET /v1/volumes/dev/session HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+		br := bufio.NewReader(c)
+		resp, err := http.ReadResponse(br, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != http.StatusSwitchingProtocols {
+			t.Fatalf("upgrade: %s", resp.Status)
+		}
+		if got := time.Since(start); got < 2*prof.oneWay {
+			t.Errorf("the upgrade took %s, want at least a round trip of %s", got, 2*prof.oneWay)
+		}
+		start = time.Now()
+		_, _ = io.WriteString(c, "ping")
+		got := make([]byte, 4)
+		if _, err := io.ReadFull(br, got); err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != "ping" {
+			t.Errorf("echoed %q, want ping", got)
+		}
+		if took := time.Since(start); took < 2*prof.oneWay {
+			t.Errorf("the echo took %s, want at least a round trip of %s", took, 2*prof.oneWay)
+		}
+	})
+}
+
+// TestProxyProfile checks how FLAREFS_PROXY_PROFILE and the overrides pick
+// the proxy's figures.
+func TestProxyProfile(t *testing.T) {
+	common, fixed := profiles["common"], profiles["fixed"]
+	withRTT := common
+	withRTT.name, withRTT.oneWay = "common with overrides", 50*time.Millisecond
+	limitedRates := profiles["limited"]
+	limitedRates.name, limitedRates.up, limitedRates.down = "limited with overrides", 2*mib, 0
+	costs := fixed
+	costs.name, costs.put, costs.get, costs.cached = "fixed with overrides", time.Second, 200*time.Millisecond, 0
+	for _, tc := range []struct {
+		name    string
+		env     map[string]string
+		want    profile
+		wantErr string
+	}{
+		{"unset is common", nil, common, ""},
+		{"a named profile", map[string]string{"FLAREFS_PROXY_PROFILE": "fixed"}, fixed, ""},
+		{"an unknown profile", map[string]string{"FLAREFS_PROXY_PROFILE": "custom"}, profile{}, "FLAREFS_PROXY_PROFILE"},
+		{"the round trip is halved each way", map[string]string{"FLAREFS_PROXY_RTT": "100ms"}, withRTT, ""},
+		{"rates in MiB/s, 0 unlimited", map[string]string{"FLAREFS_PROXY_PROFILE": "limited", "FLAREFS_PROXY_UPLINK": "2", "FLAREFS_PROXY_DOWNLINK": "0"}, limitedRates, ""},
+		{"costs", map[string]string{"FLAREFS_PROXY_PROFILE": "fixed", "FLAREFS_PROXY_PUT_COST": "1s", "FLAREFS_PROXY_GET_COST": "200ms", "FLAREFS_PROXY_CACHED_COST": "0s"}, costs, ""},
+		{"a duration without a unit", map[string]string{"FLAREFS_PROXY_PUT_COST": "400"}, profile{}, "FLAREFS_PROXY_PUT_COST"},
+		{"a negative duration", map[string]string{"FLAREFS_PROXY_RTT": "-1ms"}, profile{}, "FLAREFS_PROXY_RTT"},
+		{"a rate that isn't a number", map[string]string{"FLAREFS_PROXY_UPLINK": "fast"}, profile{}, "FLAREFS_PROXY_UPLINK"},
+		{"a negative rate", map[string]string{"FLAREFS_PROXY_DOWNLINK": "-1"}, profile{}, "FLAREFS_PROXY_DOWNLINK"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := profileFrom(func(k string) string { return tc.env[k] })
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("got %v, %v; want an error naming %s", got, err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Errorf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
