@@ -185,6 +185,9 @@ export class WebSocketSession implements VolumeSession {
       case "lostChunks":
         // The browser keeps no chunk cache to heal them from (ADR 0030).
         break;
+      case "usage":
+        // The browser doesn't show the Volume's free space (ADR 0037).
+        break;
       case undefined:
         break;
       default: {

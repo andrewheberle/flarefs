@@ -44,7 +44,24 @@ message ServerMessage {
     // chunks lost, so a client that still holds any uploads them (ADR 0030).
     // Never in reply to a call.
     LostChunks lost_chunks = 3;
+    // Pushed to every Session, including the one whose call made the
+    // change, after a transaction that changed the Volume's Used space
+    // (ADR 0037). Never in reply to a call.
+    Usage usage = 4;
   }
+}
+
+// The Volume's size and Used space (ADR 0037), as HelloResult gives them
+// and as they are after the latest change.
+message Usage {
+  // The Volume size in bytes, as the operator set it. Unset for a Volume
+  // without one, which is unlimited.
+  optional uint64 size = 1;
+  // The Used space in bytes: the sum of every live file's size, counted
+  // until its inode is removed. Generation history, deleted files kept for
+  // retention and deduplicated chunks don't count. It can be more than the
+  // size, when the size was set below it.
+  uint64 used = 2;
 }
 
 // Chunks whose object the Volume has lost: missing from R2, or damaged
@@ -190,6 +207,10 @@ enum Code {
   // A Commit names a chunk the Volume doesn't have, or gives it the wrong
   // length (ADR 0013). The client uploads it and tries again.
   CODE_MISSING_CHUNK = 20;
+  // The call would take the Volume's Used space past its Volume size (ADR
+  // 0037). Only growth is refused. Clients return ENOSPC or
+  // STATUS_DISK_FULL.
+  CODE_NO_SPACE = 21;
 }
 
 // The first call of a Session. Every other call is refused until it succeeds.
@@ -217,6 +238,11 @@ message HelloResult {
   // the same at every Hello from the same device_id. Sent only when the
   // Hello carried a device_id. The client keeps it in memory only.
   bytes cache_key = 4;
+  // The Volume size in bytes (ADR 0037), unset for a Volume without one,
+  // which is unlimited. A Usage push gives it again with each change.
+  optional uint64 size = 5;
+  // The Used space in bytes, as Usage gives it.
+  uint64 used = 6;
 }
 
 // A file or folder, as Lookup, ReadDir and Open return it.

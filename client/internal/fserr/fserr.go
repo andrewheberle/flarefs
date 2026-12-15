@@ -37,6 +37,7 @@ const (
 	StatusNotADirectory          = 0xC0000103
 	StatusCannotDelete           = 0xC0000121
 	StatusIOTimeout              = 0xC00000B5
+	StatusDiskFull               = 0xC000007F
 )
 
 // Status is what an adapter returns for an error.
@@ -76,6 +77,8 @@ var codes = map[flarefsv1.Code]Status{
 	// upload, so an adapter sees them only if that fails.
 	flarefsv1.Code_CODE_STALE_GENERATION: {syscall.EIO, StatusUnexpectedIOError},
 	flarefsv1.Code_CODE_MISSING_CHUNK:    {syscall.EIO, StatusUnexpectedIOError},
+	// The Volume is full (ADR 0037).
+	flarefsv1.Code_CODE_NO_SPACE: {syscall.ENOSPC, StatusDiskFull},
 }
 
 // Of returns the Status for err: nil gives success, and a refusal its

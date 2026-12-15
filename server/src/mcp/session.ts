@@ -1,7 +1,16 @@
 import { create, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import type { Principal } from "../auth";
 import { ClientMessageSchema, ServerMessageSchema, type Reply } from "../gen/flarefs/v1/flarefs_pb";
-import { DEVICE_HEADER, EXPIRES_HEADER, GRANT_HEADER, PRINCIPAL_HEADER, PROTOCOL_VERSION, VOLUME_LABEL_HEADER } from "../volume/object";
+import type { VolumeConfig } from "../config";
+import {
+  DEVICE_HEADER,
+  EXPIRES_HEADER,
+  GRANT_HEADER,
+  PRINCIPAL_HEADER,
+  PROTOCOL_VERSION,
+  VOLUME_LABEL_HEADER,
+  VOLUME_SIZE_HEADER,
+} from "../volume/object";
 import { Refusal } from "../volume/refusal";
 
 /** A call, as the `call` field of a ClientMessage. */
@@ -32,14 +41,18 @@ export interface WorkerSession {
   close(): void;
 }
 
+/** What a Volume's object is told of the Volume's config with each Session. */
+export type SessionVolume = Pick<VolumeConfig, "label" | "size">;
+
 /**
  * Overwrites, on `headers`, the Worker's headers telling a Volume's object
- * who opened a Session (`principal`) and the Volume's label. A client can't
- * set them, as anything it sent under the same names goes.
+ * who opened a Session (`principal`), and the Volume's label and size. A
+ * client can't set them, as anything it sent under the same names goes.
  */
-export function setSessionHeaders(headers: Headers, principal: Principal, volumeLabel: string): void {
+export function setSessionHeaders(headers: Headers, principal: Principal, volume: SessionVolume): void {
   headers.set(PRINCIPAL_HEADER, principal.name);
-  headers.set(VOLUME_LABEL_HEADER, volumeLabel);
+  headers.set(VOLUME_LABEL_HEADER, volume.label);
+  setOrDelete(headers, VOLUME_SIZE_HEADER, volume.size === undefined ? null : String(volume.size));
   setOrDelete(headers, GRANT_HEADER, principal.grant ?? null);
   setOrDelete(headers, DEVICE_HEADER, principal.device ?? null);
   setOrDelete(headers, EXPIRES_HEADER, principal.expires === undefined ? null : String(principal.expires));
@@ -63,10 +76,10 @@ function setOrDelete(headers: Headers, name: string, value: string | null): void
 export async function openWorkerSession(
   fetch: (request: Request) => Promise<Response>,
   principal: Principal,
-  volumeLabel: string,
+  volume: SessionVolume,
 ): Promise<WorkerSession> {
   const headers = new Headers({ Upgrade: "websocket" });
-  setSessionHeaders(headers, principal, volumeLabel);
+  setSessionHeaders(headers, principal, volume);
   const response = await fetch(new Request("https://volume.invalid/session", { headers }));
   const ws = response.webSocket;
   if (ws === null) {
@@ -83,8 +96,8 @@ export async function openWorkerSession(
   };
   const receive = (bytes: Uint8Array): void => {
     const message = fromBinary(ServerMessageSchema, bytes);
-    // Pushed changes and lost chunks are for clients that cache; this
-    // Session caches nothing.
+    // Pushed changes, lost chunks and usage are for clients that cache or
+    // report space; this Session does neither.
     if (message.kind.case === "reply") {
       const reply = message.kind.value;
       waiting.get(reply.id)?.resolve(reply);

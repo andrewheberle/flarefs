@@ -41,6 +41,26 @@ describe("parseVolumes", () => {
       want: [{ id: "dev", label: "Dev", users: ["*"], locationHint: "oc" }],
     },
     {
+      name: "a size in bytes",
+      value: [{ id: "dev", label: "Dev", size: 1_000_000 }],
+      want: [{ id: "dev", label: "Dev", size: 1_000_000 }],
+    },
+    {
+      name: "a size in bytes as text",
+      value: [{ id: "dev", label: "Dev", size: "4096" }],
+      want: [{ id: "dev", label: "Dev", size: 4096 }],
+    },
+    ...[
+      { size: "1 KiB", bytes: 1024 },
+      { size: "3MiB", bytes: 3 * 2 ** 20 },
+      { size: "500 GiB", bytes: 500 * 2 ** 30 },
+      { size: "2 TiB", bytes: 2 * 2 ** 40 },
+    ].map(({ size, bytes }) => ({
+      name: `a size of ${size}`,
+      value: [{ id: "dev", label: "Dev", size }],
+      want: [{ id: "dev", label: "Dev", size: bytes }],
+    })),
+    {
       name: "the list as JSON text, as wrangler dev --var gives it",
       value: '[{"id":"dev","label":"Dev","users":["*"]}]',
       want: [{ id: "dev", label: "Dev", users: ["*"] }],
@@ -51,6 +71,9 @@ describe("parseVolumes", () => {
 
   it.each([
     { name: "a missing setting", value: undefined },
+    ...[0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, "", "0", "1.5 GiB", "1 GB", "1 gib", "1  GiB", "GiB", "-1 KiB", "8192 TiB", null, true].map(
+      (size) => ({ name: `a size of ${JSON.stringify(size)}`, value: [{ id: "dev", label: "Dev", size }] }),
+    ),
     { name: "a string", value: "dev" },
     { name: "an empty list", value: [] },
     { name: "a non-object entry", value: ["dev"] },
