@@ -499,13 +499,19 @@ jobs:
     name: posix
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    # Runs stress-ng against a mount from wrangler dev (TestStressNG, the
-    # posix tag), for the races and errors the integration tests' single
-    # calls miss. It reports and doesn't gate: client-ok doesn't need it.
+    # Runs stress-ng and pjdfstest against a mount from wrangler dev
+    # (TestStressNG and TestPjdfstest, the posix tag), for the races and
+    # POSIX errors the integration tests' single calls miss. It reports and
+    # doesn't gate: client-ok doesn't need it.
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     permissions:
       contents: read
+    env:
+      # pjdfstest, the Rust rewrite, has no releases to pin, so this pins a
+      # commit of https://github.com/saidsay-so/pjdfstest. Move it by hand,
+      # updating testdata/pjdfstest.toml's expected failures to match.
+      PJDFSTEST_COMMIT: ce3ca5c10d1d29f25b2881c85c62be2c74c27bf8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -519,11 +525,18 @@ jobs:
         with:
           go-version-file: client/go.mod
           cache-dependency-path: client/go.sum
-      - name: Install FUSE and stress-ng
+      - name: Install FUSE, stress-ng and pjdfstest's build dependency
         run: |
           sudo apt-get update
-          sudo apt-get install -y fuse3 stress-ng
+          sudo apt-get install -y fuse3 stress-ng libacl1-dev
           stress-ng --version
+      - name: Build pjdfstest
+        env:
+          SRC: ${{ runner.temp }}/pjdfstest
+        run: |
+          git clone --quiet https://github.com/saidsay-so/pjdfstest "$SRC"
+          git -C "$SRC" checkout --quiet "$PJDFSTEST_COMMIT"
+          cargo build --release --locked --manifest-path "$SRC/rust/Cargo.toml"
       - name: Install the server
         working-directory: server
         run: npm ci
@@ -532,6 +545,13 @@ jobs:
         env:
           FLAREFS_POSIX_RESULTS: ${{ runner.temp }}/posix
         run: go test -tags integration,posix -count=1 -v -timeout 20m -run TestStressNG ./internal/integration/
+      - name: pjdfstest
+        if: ${{ !cancelled() }}
+        working-directory: client
+        env:
+          FLAREFS_POSIX_RESULTS: ${{ runner.temp }}/posix
+          FLAREFS_PJDFSTEST: ${{ runner.temp }}/pjdfstest/rust/target/release/pjdfstest
+        run: go test -tags integration,posix -count=1 -v -timeout 20m -run TestPjdfstest ./internal/integration/
       - name: Upload the results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
