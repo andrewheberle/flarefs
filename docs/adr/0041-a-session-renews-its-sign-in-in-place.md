@@ -14,12 +14,14 @@ ADR 0034's guarantee stays: a **Session** lasts no longer than its sign-in would
   - when a `Renew` is refused, for a token that isn't valid, has been revoked, or is for another **Principal**, **Grant** or **Device**. The object closes the WebSocket with 4401 and releases the **Session**'s **Handles** at once, with no grace period.
 - **A client whose refresh is refused** at the OAuth server, because the provider refused the user, closes its **Session** cleanly (code 1000), releasing its **Handles** at once.
 - **4401 means the sign-in has ended,** not "reconnect with a renewed token". A **Session**'s grace period after a drop doesn't apply to it.
+- **The web app renews through a Worker route.** Its tokens are in `__Host-` cookies its script can't read (ADR 0034), so it can't send one in `Renew`. Instead it posts its **Session**'s ID to a route on the web hostname, on demand as a native client sends `Renew`. The Worker authenticates the cookie, renewing the tokens and setting new cookies if they're due, and asks the **Volume**'s object over RPC to renew that **Session**, with the same checks and effects as `Renew`.
 - **Older clients keep today's behaviour.** `Hello` gains `renews_sign_in`, which a client that renews sets. A **Session** without it is closed with 4401 at its first call or change after its token expires, as ADR 0034 has it, and never sees `CODE_SIGN_IN_EXPIRED`.
 
 ## Considered options
 
 - **Reconnecting before the token expires,** opening the new WebSocket before closing the old, and resuming the **Session** on it. Still a full reconnect every hour for every busy **Device**, with two WebSockets at once, and it would need a resume that takes over a WebSocket still open.
-- **Renewing through a Worker route,** which checks the token and tells the **Volume**'s object by RPC. A second path for the same thing, and the object would still have to match the request to the right **Session**.
+- **Renewing through a Worker route for every client,** which checks the token and tells the **Volume**'s object by RPC. For a native client it's a second path for what its WebSocket already carries. For the web app it's the only path that keeps the token out of the app's script, so the web app uses it.
+- **Handing the web app's access token to its script,** so it could send `Renew` like a native client. It would undo the HttpOnly cookies ADR 0026 and ADR 0034 chose.
 - **Renewing on a timer,** whenever the token source renews. Every mounted **Device** would wake the object hourly, idle or not: for the README's office, 50 **Devices** at about 10 s awake each, up to about 36k GB-s a month, 9% of the included duration, in an office that's otherwise asleep overnight.
 - **Ending an expired Session after a time,** such as at the daily garbage collection run. It would release the locks of a document left open overnight on an idle **Device** that would have renewed in the morning.
 - **Closing an expired Session at its first push,** as ADR 0034 does. With renewal on demand, every idle mount would lose its locks the first time anyone changed anything after its token expired.
@@ -31,4 +33,4 @@ ADR 0034's guarantee stays: a **Session** lasts no longer than its sign-in would
 - **A departed user's locks can linger.** A **Device** left on, awake and connected, with a document open, keeps that document **Locked** after its user is disabled at the provider, until it sleeps, its **Grant** is revoked, or the **Grant** expires unused after 30 days. Revoking the **Grant** frees them at once, and the operating docs say so.
 - **`proto` gains** `Renew` and its result, `renews_sign_in` in `Hello` and `CODE_SIGN_IN_EXPIRED`. All are additions, so the protocol version stays at 1.
 - **Cost:** for each busy hour of each **Device**, one `Renew` message and a KV read replace a WebSocket upgrade (a Worker request and a DO request), its KV read, a `Hello`, a **Session** row written and removed, and a `handles` row deleted and written again for each open file. DO requests and rows written fall, KV reads stay about the same, and an idle hour costs nothing.
-- **The web app renews the same way,** with its own token.
+- **The web app's route** costs a Worker request and a DO request for each busy hour of use, about 1k each a month for the README's office, in place of the reconnect each hour costs it today.
