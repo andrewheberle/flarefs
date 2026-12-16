@@ -9,8 +9,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // TestUnlinkedFileStaysUsable checks that a file whose name has gone works
@@ -111,4 +113,84 @@ func TestUnlinkedFileStaysUsable(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestUnlinkedFileIsntBroughtBack checks that changes to a file unlinked on
+// this machine aren't saved beside where it was, whether the connection drops
+// or the client crashes while it's still open (#402).
+func TestUnlinkedFileIsntBroughtBack(t *testing.T) {
+	cache := t.TempDir()
+	a := startMount(t, cache)
+	b := startMount(t, "")
+	dir := "unlinked-scratch"
+	if err := os.Mkdir(a.path(dir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// scratch returns an open file with unsaved changes and no name.
+	scratch := func(m *mount, name string) *os.File {
+		t.Helper()
+		path := filepath.Join(m.path(dir), name)
+		if err := writeFile(path, []byte("the first save")); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.OpenFile(path, os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.WriteAt([]byte("CHANGED"), 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	empty := func(when string) {
+		t.Helper()
+		entries, err := os.ReadDir(b.path(dir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			t.Errorf("%s, the folder has %q", when, e.Name())
+		}
+	}
+
+	f := scratch(a, "dropped.bin")
+	env.proxy.cut()
+	eventually(t, 15*time.Second, "a reconnects", func() bool {
+		return strings.Contains(a.logText(), "msg=reconnected")
+	})
+	if _, err := f.WriteAt([]byte("AGAIN"), 0); err != nil {
+		t.Errorf("write after the reconnect: %v", err)
+	}
+	if err := f.Sync(); err != nil {
+		t.Errorf("sync after the reconnect: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Errorf("close after the reconnect: %v", err)
+	}
+	// A save that follows reaches b after anything the close sent.
+	settle := func(m *mount, name string) {
+		t.Helper()
+		if err := writeFile(m.path(name), []byte(name)); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, 10*time.Second, "b sees "+name, func() bool { return contentIs(b.path(name), []byte(name)) })
+	}
+	settle(a, "unlinked-after-drop.txt")
+	empty("after a dropped connection")
+
+	g := scratch(a, "crashed.bin")
+	a.kill()
+	_ = g.Close()
+	a = startMount(t, cache)
+	// Recovery runs in the background: wait until it has removed what the
+	// crash left.
+	eventually(t, 10*time.Second, "the leftover Working copy goes", func() bool {
+		left, err := filepath.Glob(filepath.Join(cache, "work", volume, "*.json"))
+		return err == nil && len(left) == 0
+	})
+	settle(a, "unlinked-after-crash.txt")
+	empty("after a crash")
 }

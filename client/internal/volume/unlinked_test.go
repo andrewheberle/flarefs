@@ -1,0 +1,155 @@
+package volume
+
+import (
+	"testing"
+
+	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/vfs"
+)
+
+// TestChangesToAFileWithoutAName checks which changes to an open file are
+// saved once its name has gone: none if this machine took it, as nobody can
+// open the file again, and all of them if another did, which its history
+// then keeps.
+func TestChangesToAFileWithoutAName(t *testing.T) {
+	unlink := func(t *testing.T, _ *server, fsys *FS) {
+		if err := fsys.Unlink(t.Context(), 2, "a.txt", false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	replace := func(t *testing.T, _ *server, fsys *FS) {
+		_, f, err := fsys.Create(t.Context(), 2, "new.txt", vfs.CreateOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fsys.Rename(t.Context(), 2, "new.txt", 2, "a.txt"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	elsewhere := func(_ *testing.T, s *server, fsys *FS) {
+		s.mu.Lock()
+		s.loseName(3)
+		s.mu.Unlock()
+		fsys.Apply([]*flarefsv1.Change{{Id: 3, Parent: 2, Kind: flarefsv1.ChangeKind_CHANGE_KIND_UNLINKED}})
+	}
+	// Not known for certain to be the file removed: its changes are saved.
+	unsure := func(t *testing.T, s *server, fsys *FS) {
+		fsys.Reset()
+		unlink(t, s, fsys)
+	}
+	tests := []struct {
+		name  string
+		lose  func(t *testing.T, s *server, fsys *FS)
+		saved bool
+	}{
+		{"unlinked here", unlink, false},
+		{"replaced here", replace, false},
+		{"unlinked elsewhere", elsewhere, true},
+		{"unlinked here, after a reset", unsure, true},
+	}
+	for _, tt := range tests {
+		for _, first := range []bool{true, false} {
+			name := tt.name + ", then written"
+			if first {
+				name = tt.name + ", written before and after"
+			}
+			t.Run(name, func(t *testing.T) {
+				ctx := t.Context()
+				s := newServer()
+				fsys := newWriteFS(t, s, t.TempDir())
+				f, err := fsys.OpenWrite(ctx, 3, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if first {
+					mustWrite(t, f, "first", 0)
+				}
+				tt.lose(t, s, fsys)
+				mustWrite(t, f, "again", 0)
+				if err := f.Flush(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if got := readAll(t, f)[:5]; got != "again" {
+					t.Errorf("read %q after a flush, want again", got)
+				}
+				commits, uploads, _ := s.counts()
+				if (commits > 0) != tt.saved || (uploads > 0) != tt.saved {
+					t.Errorf("%d Commits and %d uploads, want it saved: %v", commits, uploads, tt.saved)
+				}
+				if err := f.Close(); err != nil {
+					t.Fatal(err)
+				}
+				if n := fsys.work.Len(); n != 0 {
+					t.Errorf("%d Working copies left after the close, want none", n)
+				}
+			})
+		}
+	}
+}
+
+// TestUnlinkDropsChangesLeftUnsaved checks that removing a file also removes
+// changes to it that an earlier save couldn't commit.
+func TestUnlinkDropsChangesLeftUnsaved(t *testing.T) {
+	ctx := t.Context()
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	f, err := fsys.OpenWrite(ctx, 3, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, f, "unsaved", 0)
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if n := fsys.work.Len(); n != 1 {
+		t.Fatalf("%d Working copies, want the one left unsaved", n)
+	}
+	if err := fsys.Unlink(ctx, 2, "a.txt", false); err != nil {
+		t.Fatal(err)
+	}
+	if n := fsys.work.Len(); n != 0 {
+		t.Errorf("%d Working copies after the unlink, want none", n)
+	}
+}
+
+// TestNoConflictedCopyOfAnUnlinkedFile checks that a file this machine
+// unlinked isn't brought back as a Conflicted copy when a reconnect loses
+// its Handle.
+func TestNoConflictedCopyOfAnUnlinkedFile(t *testing.T) {
+	ctx := t.Context()
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	f, err := fsys.OpenWrite(ctx, 3, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, f, "scratch", 0)
+	if err := fsys.Unlink(ctx, 2, "a.txt", false); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	clear(s.handles)
+	delete(s.files, 3)
+	s.mu.Unlock()
+	fsys.Reconnected()
+	if _, err := f.(*handle).registered(ctx); err == nil {
+		t.Fatal("the Handle was registered again")
+	}
+	mustWrite(t, f, "more", 0)
+	if err := f.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := fsys.ReadDir(ctx, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("the folder has %+v, want nothing", entries)
+	}
+}

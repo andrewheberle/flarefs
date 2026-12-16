@@ -240,15 +240,19 @@ func (h *handle) fill(ctx context.Context, empty bool) (err error) {
 // Flush implements vfs.File: it commits the Working copy if it's dirty
 // (ADR 0009). After a reconnect it waits for the Handle to be registered
 // again; if that failed, the changes go to a Conflicted copy. An open
-// that can't write commits nothing, even if another has written.
+// that can't write commits nothing, even if another has written. Neither
+// does one of a file this machine has deleted.
 func (h *handle) Flush(ctx context.Context) error {
-	if !h.writable || h.folder || !h.copy.State().Dirty {
+	if !h.writable || h.folder || h.copy.Abandoned() || !h.copy.State().Dirty {
 		return nil
 	}
 	var err error
 	for prev := uint64(0); ; {
 		id, rerr := h.registered(ctx)
 		lost := errors.Is(rerr, errLost)
+		if h.copy.Abandoned() {
+			return nil
+		}
 		if rerr != nil && !lost {
 			return rerr
 		}
@@ -290,6 +294,9 @@ func (h *handle) Close() error {
 	h.fs.dropHandle(h)
 	if h.copy != nil {
 		h.fs.work.Release(h.copy)
+		if h.copy.Abandoned() {
+			h.fs.dropped(h.id)
+		}
 		if h.reopen.GetPosix() {
 			h.fs.Unhold(h.id)
 		}

@@ -422,10 +422,38 @@ func (s *server) answer(ctx context.Context, m *flarefsv1.ClientMessage) (*flare
 		delete(s.handles, c.Release.GetHandle())
 		delete(s.deleters, c.Release.GetHandle())
 		s.releases++
-		if f := s.files[id]; held && f != nil && f.deletePending && !slices.Contains(slices.Collect(maps.Values(s.handles)), id) {
+		if f := s.files[id]; held && f != nil && (f.deletePending || f.parent == 0 && id != 1) && !slices.Contains(slices.Collect(maps.Values(s.handles)), id) {
 			delete(s.files, id)
 		}
 		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Release{Release: &flarefsv1.ReleaseResult{}}}, nil
+	case *flarefsv1.ClientMessage_Unlink:
+		for id, f := range s.files {
+			if f.parent == c.Unlink.GetFolder() && f.name == c.Unlink.GetName() && id != 1 {
+				s.loseName(id)
+				return &flarefsv1.Reply{Result: &flarefsv1.Reply_Unlink{Unlink: &flarefsv1.UnlinkResult{}}}, nil
+			}
+		}
+		return nil, refusal(flarefsv1.Code_CODE_NOT_FOUND)
+	case *flarefsv1.ClientMessage_PosixRename:
+		r := c.PosixRename
+		from, to := uint64(0), uint64(0)
+		for id, f := range s.files {
+			switch {
+			case id == 1:
+			case f.parent == r.GetFolder() && f.name == r.GetName():
+				from = id
+			case f.parent == r.GetToFolder() && f.name == r.GetToName():
+				to = id
+			}
+		}
+		if from == 0 {
+			return nil, refusal(flarefsv1.Code_CODE_NOT_FOUND)
+		}
+		if to != 0 {
+			s.loseName(to)
+		}
+		s.files[from].parent, s.files[from].name = r.GetToFolder(), r.GetToName()
+		return &flarefsv1.Reply{Result: &flarefsv1.Reply_PosixRename{PosixRename: s.entry(from)}}, nil
 	case *flarefsv1.ClientMessage_SetInfo:
 		si := c.SetInfo
 		f := s.files[si.GetId()]
@@ -508,6 +536,15 @@ func (s *server) answer(ctx context.Context, m *flarefsv1.ClientMessage) (*flare
 		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Commit{Commit: s.entry(cm.GetId())}}, nil
 	}
 	return nil, errors.New("unexpected call")
+}
+
+// loseName takes a file's name, as a POSIX delete does: it stays, by its ID,
+// while a Handle refers to it. s.mu is held.
+func (s *server) loseName(id uint64) {
+	s.files[id].parent, s.files[id].name = 0, ""
+	if !slices.Contains(slices.Collect(maps.Values(s.handles)), id) {
+		delete(s.files, id)
+	}
 }
 
 // registers is the server's rule for whether an open registers a Handle

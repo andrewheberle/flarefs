@@ -177,6 +177,8 @@ func (f *FS) registerOne(ctx context.Context, round uint64, h *handle) error {
 		if err == nil {
 			f.releaseQuietly(ctx, r.GetHandle())
 		}
+	case err != nil && h.copy != nil && h.copy.Abandoned():
+		// This machine deleted the file, so there's nothing to save.
 	case err != nil:
 		f.log.Warn("can't register a file's Handle again after a reconnect: its next save goes to a Conflicted copy",
 			tracing.LogPath("file", path), slog.Any("err", err))
