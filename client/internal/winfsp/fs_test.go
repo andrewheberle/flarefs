@@ -29,7 +29,6 @@ const (
 	fileReadAttributes  = 0x80
 	synchronize         = 0x00100000
 	attributeReadOnly   = 0x1
-	attributeHidden     = 0x2
 	attributeArchive    = 0x20
 	statusSharingFailed = 0xC0000043
 )
@@ -390,6 +389,12 @@ func TestInfoOf(t *testing.T) {
 		{"a file with no attributes", vfs.Entry{ID: 3}, Info{Attributes: attributeNormal, IndexNumber: 3}},
 		{"a folder", vfs.Entry{ID: 2, Folder: true, Size: 99, Attributes: attributeHidden},
 			Info{Attributes: attributeDirectory | attributeHidden, IndexNumber: 2}},
+		{"a dotfile", vfs.Entry{ID: 3, Name: ".env", Attributes: attributeArchive},
+			Info{Attributes: attributeArchive | attributeHidden, IndexNumber: 3}},
+		{"a dotfile with no attributes", vfs.Entry{ID: 3, Name: ".env"}, Info{Attributes: attributeHidden, IndexNumber: 3}},
+		{"a dot folder", vfs.Entry{ID: 2, Name: ".git", Folder: true},
+			Info{Attributes: attributeDirectory | attributeHidden, IndexNumber: 2}},
+		{"a dot later in the name", vfs.Entry{ID: 3, Name: "a.env"}, Info{Attributes: attributeNormal, IndexNumber: 3}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
