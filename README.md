@@ -7,7 +7,10 @@
 
 [![Client](https://github.com/andrewheberle/flarefs/actions/workflows/client.yml/badge.svg)](https://github.com/andrewheberle/flarefs/actions/workflows/client.yml)
 [![Server](https://github.com/andrewheberle/flarefs/actions/workflows/server.yml/badge.svg)](https://github.com/andrewheberle/flarefs/actions/workflows/server.yml)
+[![tag](https://img.shields.io/github/v/tag/andrewheberle/flarefs)](https://github.com/andrewheberle/flarefs/-/tags)
+[![GitHub License](https://img.shields.io/github/license/andrewheberle/flarefs)](https://github.com/andrewheberle/flarefs/-/blob/main/LICENSE)
 [![codecov](https://codecov.io/gh/andrewheberle/flarefs/graph/badge.svg?token=GH2YQ34EFV)](https://codecov.io/gh/andrewheberle/flarefs)
+
 
 A multi-user file system on Cloudflare Workers, Durable Objects and R2, which Windows and Linux machines mount and agents read over MCP. Several machines mount the same **Volume** as a drive, and a document open for editing on one machine shows as *locked for editing* on the others. The MCP server is read-only.
 
