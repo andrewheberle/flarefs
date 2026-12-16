@@ -357,10 +357,11 @@ jobs:
         working-directory: client
         run: go test -tags integration -count=1 -v ./internal/integration/
       - name: Scenarios
+        # The suite takes just under go test's default timeout of 10 minutes.
         working-directory: client
         env:
           FLAREFS_BENCH_RESULTS: ${{ runner.temp }}/scenarios-linux.json
-        run: go test -tags integration,bench -count=1 -v -run TestScenarios ./internal/integration/
+        run: go test -tags integration,bench -count=1 -v -timeout 20m -run TestScenarios ./internal/integration/
       - name: Upload the scenario results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
