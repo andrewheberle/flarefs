@@ -102,6 +102,17 @@ h1 {
   font-weight: 600;
 }
 
+.show-hidden {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  width: fit-content;
+  margin-left: auto;
+  padding: 0 0.5rem;
+  color: var(--muted);
+  cursor: pointer;
+}
+
 .listing {
   width: 100%;
   border-collapse: collapse;

@@ -4,6 +4,7 @@ import { SignedOut, fetchAccount, signIn, type Account } from "./api";
 import { Folder, type FolderState } from "./folder";
 import { formatSize, formatTime } from "./format";
 import { Kind, type Entry } from "./gen/flarefs/v1/flarefs_pb";
+import { isHidden, loadShowHidden, saveShowHidden } from "./hidden";
 import { fileHref, folderHref, routeOf, sessionUrl, type Route } from "./routes";
 import { WebSocketSession, machineName } from "./session";
 import { sortEntries, type Sort, type SortKey } from "./sort";
@@ -11,9 +12,25 @@ import { sortEntries, type Sort, type SortKey } from "./sort";
 /** Moves to `href` within the app, without loading the page again. */
 type Navigate = (href: string) => void;
 
+/** Whether listings show hidden files, and how to change it. */
+interface HiddenFiles {
+  readonly shown: boolean;
+  readonly show: (shown: boolean) => void;
+}
+
 /** The web app: the start page, or a folder of a Volume. */
 export function App(): JSX.Element {
   const [route, setRoute] = useState<Route>(() => routeOf(location.pathname));
+  // Held here, so it lasts from one Volume to the next even where the
+  // browser blocks storage.
+  const [shown, setShown] = useState(() => loadShowHidden(() => localStorage));
+  const hiddenFiles: HiddenFiles = {
+    shown,
+    show: (next) => {
+      setShown(next);
+      saveShowHidden(() => localStorage, next);
+    },
+  };
   useEffect(() => {
     const onPop = (): void => {
       setRoute(routeOf(location.pathname));
@@ -32,7 +49,7 @@ export function App(): JSX.Element {
     case "start":
       return <StartPage navigate={navigate} />;
     case "folder":
-      return <VolumePage volume={route.volume} path={route.path} navigate={navigate} />;
+      return <VolumePage volume={route.volume} path={route.path} navigate={navigate} hiddenFiles={hiddenFiles} />;
     case "unknown":
       return (
         <main>
@@ -120,10 +137,12 @@ function VolumePage({
   volume,
   path,
   navigate,
+  hiddenFiles,
 }: {
   readonly volume: string;
   readonly path: readonly string[];
   readonly navigate: Navigate;
+  readonly hiddenFiles: HiddenFiles;
 }): JSX.Element {
   const [connection, setConnection] = useState<Connection>({ status: "connecting" });
   useEffect(() => {
@@ -235,7 +254,7 @@ function VolumePage({
         ))}
       </nav>
       {connection.status === "connected" ? (
-        <FolderView session={connection.session} volume={volume} path={path} navigate={navigate} />
+        <FolderView session={connection.session} volume={volume} path={path} navigate={navigate} hiddenFiles={hiddenFiles} />
       ) : connection.status === "unavailable" ? (
         <p role="alert">This Volume doesn't exist, or isn't on the web for you.</p>
       ) : connection.status === "connecting" ? (
@@ -247,17 +266,22 @@ function VolumePage({
   );
 }
 
-/** A folder's listing, sorted as the user picks and kept up to date. */
+/**
+ * A folder's listing, sorted as the user picks and kept up to date, without
+ * its hidden files unless the user asks for them.
+ */
 function FolderView({
   session,
   volume,
   path,
   navigate,
+  hiddenFiles,
 }: {
   readonly session: WebSocketSession;
   readonly volume: string;
   readonly path: readonly string[];
   readonly navigate: Navigate;
+  readonly hiddenFiles: HiddenFiles;
 }): JSX.Element {
   const [state, setState] = useState<FolderState>({ status: "loading" });
   const [sort, setSort] = useState<Sort>({ key: "name", descending: false });
@@ -272,7 +296,11 @@ function FolderView({
     // The path's joined form stands for the path, which is a new array on
     // each render.
   }, [session, key]);
-  const entries = useMemo(() => (state.status === "ready" ? sortEntries(state.entries, sort) : []), [state, sort]);
+  const { shown, show } = hiddenFiles;
+  const entries = useMemo(
+    () => (state.status === "ready" ? sortEntries(shown ? state.entries : state.entries.filter((e) => !isHidden(e)), sort) : []),
+    [state, sort, shown],
+  );
 
   switch (state.status) {
     case "loading":
@@ -303,29 +331,41 @@ function FolderView({
     </th>
   );
   return (
-    <table class="listing">
-      <thead>
-        <tr>
-          {header("name", "Name", "name")}
-          {header("date", "Modified", "date")}
-          {header("size", "Size", "size")}
-          <th class="actions">
-            <span class="hidden">Actions</span>
-          </th>
-        </tr>
-      </thead>
-      <tbody>
-        {entries.length === 0 ? (
+    <>
+      <label class="show-hidden">
+        <input
+          type="checkbox"
+          checked={shown}
+          onChange={(event) => {
+            show(event.currentTarget.checked);
+          }}
+        />
+        Show hidden files
+      </label>
+      <table class="listing">
+        <thead>
           <tr>
-            <td colSpan={4} class="empty">
-              This folder is empty.
-            </td>
+            {header("name", "Name", "name")}
+            {header("date", "Modified", "date")}
+            {header("size", "Size", "size")}
+            <th class="actions">
+              <span class="hidden">Actions</span>
+            </th>
           </tr>
-        ) : (
-          entries.map((e) => <Row key={e.id.toString()} entry={e} volume={volume} path={path} navigate={navigate} />)
-        )}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {entries.length === 0 ? (
+            <tr>
+              <td colSpan={4} class="empty">
+                {state.entries.length === 0 ? "This folder is empty." : "This folder has only hidden items."}
+              </td>
+            </tr>
+          ) : (
+            entries.map((e) => <Row key={e.id.toString()} entry={e} volume={volume} path={path} navigate={navigate} />)
+          )}
+        </tbody>
+      </table>
+    </>
   );
 }
 
