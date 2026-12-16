@@ -66,7 +66,7 @@ On Windows they also mount the **Volume** twice, on free drive letters and witho
 
 The deviations ADR 0006 and ADR 0007 document are allowed and logged by case: an open that only reads and shares everything, or has no data access, skips the server, so it neither refuses nor is refused by another **Session**'s open, and blocks no rename or delete there; and `DeleteFileW` leaves the file **Delete pending** where NTFS removes the name at once. Any other difference fails.
 
-They also mount the **Volume** twice with WinFsp caching metadata for a minute, through `--file-info-timeout`, a hidden flag for tests. They check that the cache is on, and that a change through one mount is seen through the other as soon as its change notification arrives.
+They also mount the **Volume** twice with WinFsp caching metadata for a minute, through `--file-info-timeout`, a hidden flag for tests. They check that the cache is on, and that a change through one mount is seen through the other as soon as its change notification arrives. Two more mounts check that dotfiles show as hidden, can still be overwritten, and stop being hidden when they're renamed.
 
 Without the `integration` tag, `go test ./...` stays off the network. CI runs them on Linux and Windows, where the share checks run as a job of their own. A Linux mount and a Windows mount of one **Volume** at once is tested by hand, with [`docs/manual-tests/linux-and-windows.md`](../docs/manual-tests/linux-and-windows.md).
 

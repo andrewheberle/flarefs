@@ -47,6 +47,7 @@ const (
 	fileShareDelete = 0x4
 
 	// Attributes.
+	attributeHidden    = 0x02
 	attributeDirectory = 0x10
 	attributeNormal    = 0x80
 
@@ -184,6 +185,10 @@ func (f *FS) SecurityByName(name string) (_ uint32, err error) {
 // An overwrite or supersede asks for write or delete access, as the
 // server counts them, and waits for Overwrite to empty the file: WinFsp
 // sends that only once its kernel has checked this machine's own opens.
+// The kernel also refuses to overwrite a hidden file for a request that
+// doesn't ask for a hidden one, as NTFS does, and goes by what Open
+// returns. So for an overwrite or supersede, a dotfile is returned as
+// hidden only if it's stored so: Overwrite returns it as hidden again.
 func (f *FS) Open(name string, createOptions, grantedAccess, shareAccess uint32) (_ uintptr, _ Info, err error) {
 	ctx, span := tracing.Start(f.ctx, "Open")
 	defer f.end(ctx, span, "Open", time.Now(), &err)
@@ -195,13 +200,16 @@ func (f *FS) Open(name string, createOptions, grantedAccess, shareAccess uint32)
 		Access:      accessOf(grantedAccess),
 		Share:       shareOf(shareAccess),
 	}
+	describe := infoOf
 	switch createOptions >> 24 {
 	case fileOverwrite, fileOverwriteIf:
 		req.Access.Write = true
+		describe = storedInfoOf
 	case fileSupersede:
 		req.Access.Delete = true
+		describe = storedInfoOf
 	}
-	return f.open(ctx, req)
+	return f.open(ctx, req, describe)
 }
 
 // Create creates a file or folder that doesn't exist, and returns the file
@@ -219,14 +227,19 @@ func (f *FS) Create(name string, createOptions, grantedAccess, attributes, share
 	if err := f.roomFor(allocationSize, 0); err != nil {
 		return 0, Info{}, err
 	}
+	path := split(name)
+	var created vfs.Entry
+	if len(path) > 0 {
+		created.Name = path[len(path)-1]
+	}
 	fc, info, err := f.open(ctx, vfs.OpenRequest{
-		Path:        split(name),
+		Path:        path,
 		Disposition: vfs.DispositionCreate,
 		Want:        want,
 		Access:      accessOf(grantedAccess),
 		Share:       shareOf(shareAccess),
-		Attributes:  attributes &^ (attributeDirectory | attributeNormal),
-	})
+		Attributes:  attributesToStore(attributes, created),
+	}, infoOf)
 	if err != nil {
 		return 0, Info{}, err
 	}
@@ -261,7 +274,9 @@ func (f *FS) allocateAfterOpen(ctx context.Context, fc uintptr, info Info, alloc
 	return f.withAllocation(info)
 }
 
-func (f *FS) open(ctx context.Context, req vfs.OpenRequest) (uintptr, Info, error) {
+// open makes req, and returns its file context and what describe makes of
+// the entry.
+func (f *FS) open(ctx context.Context, req vfs.OpenRequest, describe func(vfs.Entry) Info) (uintptr, Info, error) {
 	e, h, err := f.fsys.Open(ctx, req)
 	if err != nil {
 		return 0, Info{}, err
@@ -278,7 +293,7 @@ func (f *FS) open(ctx context.Context, req vfs.OpenRequest) (uintptr, Info, erro
 		}
 		a.opens++
 	}
-	return f.next, f.withAllocationLocked(infoOf(e)), nil
+	return f.next, f.withAllocationLocked(describe(e)), nil
 }
 
 // allocate allocates size bytes, rounded up to 4 KiB, to the open file id,
@@ -357,13 +372,15 @@ func (f *FS) Overwrite(fc uintptr, attributes uint32, replace bool, allocationSi
 		return Info{}, err
 	}
 	tracing.SetID(span, fl.id)
-	attributes &^= attributeDirectory | attributeNormal
-	if !replace {
-		e, err := f.fsys.GetInfo(ctx, fl.id)
-		if err != nil {
+	var old vfs.Entry
+	if !replace || attributes&attributeHidden != 0 {
+		if old, err = f.fsys.GetInfo(ctx, fl.id); err != nil {
 			return Info{}, err
 		}
-		attributes |= e.Attributes
+	}
+	attributes = attributesToStore(attributes, old)
+	if !replace {
+		attributes |= old.Attributes
 	}
 	if err := f.roomFor(allocationSize, f.allocated(fl.id)); err != nil {
 		return Info{}, err
@@ -552,7 +569,13 @@ func (f *FS) SetBasicInfo(fc uintptr, attributes *uint32, created, written, chan
 	var info vfs.Info
 	var set []string // for the trace: what the application set
 	if attributes != nil {
-		a := *attributes &^ (attributeDirectory | attributeNormal)
+		var old vfs.Entry
+		if *attributes&attributeHidden != 0 {
+			if old, err = f.fsys.GetInfo(ctx, fl.id); err != nil {
+				return Info{}, err
+			}
+		}
+		a := attributesToStore(*attributes, old)
 		info.Attributes = &a
 		set = append(set, "attributes")
 	}
@@ -726,9 +749,36 @@ func wantOf(createOptions uint32) vfs.Want {
 	return vfs.WantAny
 }
 
-// infoOf describes an entry as WinFsp wants it. A file with no attributes
-// is FILE_ATTRIBUTE_NORMAL, as on NTFS, and the ID is the index number.
+// dotfile reports whether name is one Linux hides by convention, which
+// Windows is told is hidden, as Samba does.
+func dotfile(name string) bool {
+	return strings.HasPrefix(name, ".")
+}
+
+// attributesToStore returns what to store of the attributes an application
+// gives e. Applications read a file's attributes, change one and write them
+// all back, so a dotfile's hidden attribute is dropped unless it's stored
+// already: it comes from the name, and would outlast a rename.
+func attributesToStore(attributes uint32, e vfs.Entry) uint32 {
+	attributes &^= attributeDirectory | attributeNormal
+	if dotfile(e.Name) && e.Attributes&attributeHidden == 0 {
+		attributes &^= attributeHidden
+	}
+	return attributes
+}
+
+// infoOf describes an entry as WinFsp wants it, with a dotfile hidden.
 func infoOf(e vfs.Entry) Info {
+	if dotfile(e.Name) {
+		e.Attributes |= attributeHidden
+	}
+	return storedInfoOf(e)
+}
+
+// storedInfoOf describes an entry with only the attributes it's stored
+// with. A file with no attributes is FILE_ATTRIBUTE_NORMAL, as on NTFS, and
+// the ID is the index number.
+func storedInfoOf(e vfs.Entry) Info {
 	attrs := e.Attributes
 	switch {
 	case e.Folder:
