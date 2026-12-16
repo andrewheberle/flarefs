@@ -95,7 +95,7 @@ These apply to both packages, except where they name the Worker or workerd. In `
   - Types: the standard ones plus `spike`.
   - Scopes: `client`, `server`, `web` or `proto`. Spike PRs are titled `spike(s4): …`.
   - Only `feat`, `fix`, `perf`, `revert` and breaking changes trigger a release.
-- The PR description doesn't reach the commit. Write it as plain prose about what changed and why, without headings or checklists; a short list is fine.
+- The PR description doesn't reach the commit.
 - A `!` in the PR title marks a breaking change. A PR that needs a footer, such as `BREAKING CHANGE:` or `Release-As:`, ends its description with a commit override block, which release-please reads from the merged PR. The block holds the full commit message, with the footer as its last paragraph:
 
   ```
