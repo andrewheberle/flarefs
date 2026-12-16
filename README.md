@@ -37,7 +37,8 @@ A multi-user file system on Cloudflare Workers, Durable Objects and R2, which Wi
 | Sessions kept open as their sign-in renews | 🚧 | [#416](https://github.com/andrewheberle/flarefs/issues/416), and the web app in [#417](https://github.com/andrewheberle/flarefs/issues/417) (ADR 0041); today a busy **Session** reconnects about hourly |
 | Databases and disk images from one machine | ✅ | Correct, though not fast |
 | The same database written from two machines at once | ❌ | Fails safe as a **Conflicted copy** (ADR 0009) |
-| Hard links, symlinks and reparse points | ❌ | |
+| Hard links and junctions | ❌ | A file has one name (ADR 0042) |
+| Symlinks | ❌ | Waiting for a real use, in [#91](https://github.com/andrewheberle/flarefs/issues/91) |
 | Alternate data streams | ❌ | |
 | **Safety** | | |
 | Changes left by a crash recovered at the next mount | ✅ | As a **Recovered copy** |
@@ -125,7 +126,7 @@ The terms in bold are defined in [GLOSSARY.md](GLOSSARY.md).
 - **A dropped connection releases its Session's Handles** at once, so another machine can open a document mid-edit. The client registers them again when it reconnects, and a save that can't becomes a **Conflicted copy**. A grace period that keeps them through a blip is Phase 3.
 - **Not supported, by design** (ADR 0009 and design review §5.5):
   - the same file open for writing on two machines at once with byte-range locks, which fails safe as a **Conflicted copy**;
-  - hard links, symlinks and reparse points;
+  - hard links and junctions (ADR 0042), and symlinks unless a real use appears ([#91](https://github.com/andrewheberle/flarefs/issues/91));
   - alternate data streams;
   - permissions finer than per **Volume**;
   - offline use;

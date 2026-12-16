@@ -164,7 +164,7 @@ FlareFS is built for documents. Some large files that applications rewrite in pl
 - **Databases used in place**, such as SQLite, Access, or MYOB and QuickBooks company files in single-user mode: they work from one machine, and a busy one commits often.
 - **Large PST files**: they work. Outlook's OST cache belongs on the local disk, not on a **Volume**.
 
-**Volume** names follow Windows rules on every machine (ADR 0011). So on Linux, `chmod` only sets or clears the Windows read-only attribute, from the owner's write bit. `chown` to another user, links, device nodes, FIFOs and extended attributes are refused.
+**Volume** names follow Windows rules on every machine (ADR 0011). So on Linux, `chmod` only sets or clears the Windows read-only attribute, from the owner's write bit. `chown` to another user, hard links (ADR 0042), symlinks, device nodes, FIFOs and extended attributes are refused.
 
 ## When the connection drops
 
