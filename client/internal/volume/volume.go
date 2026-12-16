@@ -209,7 +209,8 @@ func (f *FS) overlay(e vfs.Entry) vfs.Entry {
 // reads its Working copy. It makes no call, so it refuses a file Delete
 // pending itself, as the server refuses every other open of one.
 func (f *FS) OpenRead(ctx context.Context, id uint64) (vfs.File, error) {
-	e, err := f.GetInfo(ctx, id)
+	// The server's entry, which Hold keeps, so not GetInfo's overlay.
+	e, err := f.Cache.GetInfo(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -220,13 +221,15 @@ func (f *FS) OpenRead(ctx context.Context, id uint64) (vfs.File, error) {
 		return nil, fmt.Errorf("opening %d: %w", id, vfs.ErrIsFolder)
 	}
 	if c := f.work.Peek(id); c != nil {
-		return &copyReader{fs: f, c: c}, nil
+		f.Hold(e)
+		return &copyReader{fs: f, id: id, c: c}, nil
 	}
 	c, err := f.extents.Get(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	return file{data.NewFile(f.chunks, c)}, nil
+	f.Hold(e)
+	return &file{File: data.NewFile(f.chunks, c), fs: f, id: id}, nil
 }
 
 // Truncate implements vfs.FileSystem. If the file is open for writing, it
@@ -288,17 +291,26 @@ func (f *FS) dropHandle(h *handle) {
 }
 
 // file is a file opened only for reading, from the server's content.
-type file struct{ *data.File }
+type file struct {
+	*data.File
+	fs *FS
+	id uint64
+}
 
-func (file) WriteAt(context.Context, []byte, int64) (int, error) { return 0, vfs.ErrNotWritable }
-func (file) Truncate(context.Context, int64) error               { return vfs.ErrNotWritable }
-func (file) Flush(context.Context) error                         { return nil }
-func (file) Close() error                                        { return nil }
+func (*file) WriteAt(context.Context, []byte, int64) (int, error) { return 0, vfs.ErrNotWritable }
+func (*file) Truncate(context.Context, int64) error               { return vfs.ErrNotWritable }
+func (*file) Flush(context.Context) error                         { return nil }
+
+func (r *file) Close() error {
+	r.fs.Unhold(r.id)
+	return nil
+}
 
 // copyReader is a file opened only for reading while this machine writes
 // it: it reads the Working copy, which it keeps until it's closed.
 type copyReader struct {
 	fs *FS
+	id uint64
 	c  *work.Copy
 }
 
@@ -320,5 +332,6 @@ func (*copyReader) Flush(context.Context) error           { return nil }
 
 func (r *copyReader) Close() error {
 	r.fs.work.Release(r.c)
+	r.fs.Unhold(r.id)
 	return nil
 }

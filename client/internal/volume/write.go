@@ -66,6 +66,9 @@ func (f *FS) newHandle(e vfs.Entry, h uint64, empty bool, o *flarefsv1.Open) *ha
 	}
 	if !e.Folder {
 		fh.copy = f.work.Acquire(e.ID)
+		if o.GetPosix() {
+			f.Hold(e)
+		}
 	}
 	f.addHandle(fh)
 	return fh
@@ -287,6 +290,9 @@ func (h *handle) Close() error {
 	h.fs.dropHandle(h)
 	if h.copy != nil {
 		h.fs.work.Release(h.copy)
+		if h.reopen.GetPosix() {
+			h.fs.Unhold(h.id)
+		}
 	}
 	// A Handle being registered again is released by the round that
 	// registers it; a lost one, or one not yet registered, isn't held.

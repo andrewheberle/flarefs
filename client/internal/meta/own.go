@@ -83,6 +83,7 @@ func (c *Cache) Updated(e vfs.Entry) {
 	c.epoch++
 	if n := c.nodes[e.ID]; n != nil && n.name != "" && n.parent == e.Parent {
 		n.entry = &e
+		c.noteLocked(e)
 		return
 	}
 	c.place(e)
@@ -201,6 +202,7 @@ func (c *Cache) place(e vfs.Entry) {
 		c.unplace(old.parent, old.name)
 	}
 	c.nodes[e.ID] = &node{entry: &e, parent: e.Parent, name: e.Name}
+	c.noteLocked(e)
 	l := c.dirs[e.Parent]
 	if l == nil {
 		return
@@ -248,12 +250,13 @@ func (c *Cache) dropFrom(l *listing, id uint64) {
 	c.forget(id)
 }
 
-// forget marks a node as having no name and no valid attributes. A file
-// open elsewhere in this Session can still be read by its ID. c.mu is held.
+// forget marks a node as removed: it's nowhere, and has no valid attributes.
+// A file open elsewhere in this Session can still be read by its ID, and one
+// it holds keeps its attributes (Hold). c.mu is held.
 func (c *Cache) forget(id uint64) {
 	if n := c.nodes[id]; n != nil {
 		n.entry = nil
-		n.name = ""
+		n.parent, n.name = 0, ""
 	}
 	delete(c.dirs, id)
 }

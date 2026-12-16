@@ -41,7 +41,9 @@ type Cache struct {
 	dirs  map[uint64]*listing
 	// fetches are the ReadDirs in flight, so concurrent lookups in one
 	// folder share one call.
-	fetches  map[uint64]*fetch
+	fetches map[uint64]*fetch
+	// held are the files open through Hold, by ID.
+	held     map[uint64]*held
 	inval    vfs.Invalidator
 	observer vfs.ChangeObserver
 }
@@ -52,7 +54,8 @@ type node struct {
 	// entry is nil when its attributes are no longer valid.
 	entry *vfs.Entry
 	// parent and name place it. name is empty when it's unknown, after a
-	// rename or a delete, until the parent's listing is fetched again.
+	// rename, until the parent's listing is fetched again. Both are empty
+	// once it's removed.
 	parent uint64
 	name   string
 }
@@ -76,6 +79,7 @@ func New(c Caller) *Cache {
 		nodes:   map[uint64]*node{vfs.RootID: {}},
 		dirs:    map[uint64]*listing{},
 		fetches: map[uint64]*fetch{},
+		held:    map[uint64]*held{},
 	}
 }
 
@@ -195,10 +199,13 @@ func (c *Cache) GetInfo(ctx context.Context, id uint64) (vfs.Entry, error) {
 		return c.fetchRoot(ctx)
 	}
 	c.mu.Lock()
-	parent := n.parent
+	parent, gone := n.parent, c.goneLocked(id, n)
 	c.mu.Unlock()
+	if gone {
+		return c.nameless(id)
+	}
 	entries, err := c.readDir(ctx, parent)
-	if err != nil {
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return vfs.Entry{}, err
 	}
 	for _, e := range entries {
@@ -206,7 +213,7 @@ func (c *Cache) GetInfo(ctx context.Context, id uint64) (vfs.Entry, error) {
 			return e, nil
 		}
 	}
-	return vfs.Entry{}, notExist(fmt.Sprintf("ID %d", id))
+	return c.nameless(id)
 }
 
 // ReadDir implements vfs.FileSystem.
@@ -325,6 +332,7 @@ func (c *Cache) storeListing(folder uint64, entries []vfs.Entry) {
 		l.byKey[names.Key(e.Name)] = e.ID
 		l.order = append(l.order, e.ID)
 		c.nodes[e.ID] = &node{entry: &e, parent: folder, name: e.Name}
+		c.noteLocked(e)
 	}
 	c.dirs[folder] = l
 }
@@ -446,7 +454,8 @@ func (c *Cache) applyEntryLocked(ch *flarefsv1.Change) bool {
 // A name the cache has elsewhere is left: a later change in the push moved
 // it there. c.mu is held.
 func (c *Cache) applyRemovalLocked(ch *flarefsv1.Change, n *node) {
-	if ch.GetKind() == flarefsv1.ChangeKind_CHANGE_KIND_UNLINKED {
+	removed := ch.GetKind() == flarefsv1.ChangeKind_CHANGE_KIND_UNLINKED
+	if removed {
 		defer delete(c.dirs, ch.GetId()) // a folder that's gone has no listing
 	}
 	if n == nil {
@@ -455,6 +464,9 @@ func (c *Cache) applyRemovalLocked(ch *flarefsv1.Change, n *node) {
 	if n.name == "" || n.parent != ch.GetParent() {
 		if n.name == "" {
 			n.entry = nil
+			if removed && n.parent == ch.GetParent() {
+				n.parent = 0
+			}
 		}
 		return
 	}
@@ -464,6 +476,9 @@ func (c *Cache) applyRemovalLocked(ch *flarefsv1.Change, n *node) {
 		c.dropFrom(l, ch.GetId())
 	} else {
 		c.forget(ch.GetId())
+	}
+	if !removed {
+		n.parent = ch.GetParent() // renamed, not gone
 	}
 	if kept != nil {
 		c.dirs[ch.GetId()] = kept

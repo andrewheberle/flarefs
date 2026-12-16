@@ -118,9 +118,6 @@ expected_failures = [
   # By design: a folder's st_nlink is 1, which Linux reads as "not counted".
   "rename::updates_link_parent",
 
-  # #402: a file unlinked while open fails fstat, read and ftruncate.
-  "unlink::open_file_not_freed",
-
   # #404: a name component over 255 bytes fails with ENOENT or EINVAL, not
   # ENAMETOOLONG.
   "chmod::enametoolong_component",
