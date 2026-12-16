@@ -375,9 +375,14 @@ export interface PosixRenameRequest {
  * empty folder with a folder, unless another Session's Handle on either
  * entry denies delete. Handles inside a moved folder don't stop it.
  *
+ * @returns The moved entry, and the ID of the one it replaced, or `null`.
  * @throws {@link Refusal} if any of those rules refuses.
  */
-export function posixRename(sql: SqlStorage, request: PosixRenameRequest, now: bigint): Entry {
+export function posixRename(
+  sql: SqlStorage,
+  request: PosixRenameRequest,
+  now: bigint,
+): { readonly moved: Entry; readonly replaced: number | null } {
   const { session } = request;
   checkPath([request.name]);
   checkPath([request.toName]);
@@ -403,7 +408,7 @@ export function posixRename(sql: SqlStorage, request: PosixRenameRequest, now: b
   const gone = target === null ? null : removeName(sql, target, now);
   const moved = move(sql, source, request.toFolder, request.toName, now);
   depart(sql, gone, now);
-  return moved;
+  return { moved, replaced: target?.id ?? null };
 }
 
 /** What {@link unlink} is asked to do. */
@@ -420,10 +425,11 @@ export interface UnlinkRequest {
  * Session's Handle on the entry denies delete. A file whose name has gone
  * stays, by its ID, while any Handle refers to it.
  *
+ * @returns The ID of the entry it removed.
  * @throws {@link Refusal} if the name is missing, the wrong kind, a folder
  * with entries, or another Session's Handle denies delete.
  */
-export function unlink(sql: SqlStorage, request: UnlinkRequest, now: bigint): void {
+export function unlink(sql: SqlStorage, request: UnlinkRequest, now: bigint): number {
   checkPath([request.name]);
   const entry = childOf(sql, request.folder, request.name);
   if (request.isFolder) {
@@ -440,6 +446,7 @@ export function unlink(sql: SqlStorage, request: UnlinkRequest, now: bigint): vo
     throw new Refusal(Code.SHARING_VIOLATION, `another Session's open of "${entry.name}" denies delete`);
   }
   depart(sql, removeName(sql, entry, now), now);
+  return entry.id;
 }
 
 /**

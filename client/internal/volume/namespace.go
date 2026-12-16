@@ -96,16 +96,36 @@ func (f *FS) Mkdir(ctx context.Context, parent uint64, name string) (vfs.Entry, 
 	return e, nil
 }
 
-// Unlink implements vfs.FileSystem.
+// Unlink implements vfs.FileSystem. A file still open keeps working, but its
+// changes are no longer saved.
 func (f *FS) Unlink(ctx context.Context, parent uint64, name string, folder bool) error {
-	_, err := f.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Unlink{Unlink: &flarefsv1.Unlink{
+	reply, err := f.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Unlink{Unlink: &flarefsv1.Unlink{
 		Folder: parent, Name: name, IsFolder: folder,
 	}}})
 	if err != nil {
 		return fmt.Errorf("removing %s: %w", tracing.Quote(name), err)
 	}
+	f.abandon(ctx, reply.GetRemoved())
 	f.Removed(parent, name)
 	return nil
+}
+
+// abandon gives up the unsaved changes of the file the server says a call
+// removed or replaced: nobody can open it again, so uploading them is waste,
+// and saving them as a Conflicted or Recovered copy would bring back what
+// the user deleted (#402). It goes by the ID in the reply, as the cache can
+// be behind the server and give the name to another file, whose changes must
+// be kept. A server older than that field gives 0, and the changes are then
+// saved as ever, as they are when another Session takes the name.
+func (f *FS) abandon(ctx context.Context, removed uint64) {
+	if removed == 0 {
+		return
+	}
+	if err := f.work.Abandon(ctx, removed); err != nil {
+		f.log.WarnContext(ctx, "can't note yet that a deleted file's changes aren't to be saved: a crash before it's closed could leave a Recovered copy",
+			slog.Uint64("id", removed), slog.Any("err", err))
+	}
+	f.dropped(removed)
 }
 
 // Rename implements vfs.FileSystem.
@@ -121,6 +141,7 @@ func (f *FS) Rename(ctx context.Context, parent uint64, name string, newParent u
 		return vfs.Entry{}, errors.New("the server answered PosixRename with something else")
 	}
 	e := meta.EntryOf(r)
+	f.abandon(ctx, reply.GetRemoved())
 	f.Moved(parent, name, e)
 	return e, nil
 }

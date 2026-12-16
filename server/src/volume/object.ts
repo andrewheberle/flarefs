@@ -1049,7 +1049,7 @@ export class VolumeObject extends DurableObject<Env> {
             return create(ReplySchema, { id, result: { case: "rename", value: toMessage(entry) } });
           }
           case "posixRename": {
-            const entry = posixRename(
+            const { moved, replaced } = posixRename(
               sql,
               {
                 session,
@@ -1062,11 +1062,12 @@ export class VolumeObject extends DurableObject<Env> {
             );
             return create(ReplySchema, {
               id,
-              result: { case: "posixRename", value: toMessage(entry) },
+              result: { case: "posixRename", value: toMessage(moved) },
+              removed: BigInt(replaced ?? 0),
             });
           }
           case "unlink": {
-            unlink(
+            const removed = unlink(
               sql,
               {
                 session,
@@ -1076,7 +1077,7 @@ export class VolumeObject extends DurableObject<Env> {
               },
               now,
             );
-            return create(ReplySchema, { id, result: { case: "unlink", value: {} } });
+            return create(ReplySchema, { id, result: { case: "unlink", value: {} }, removed: BigInt(removed) });
           }
           case "getExtents": {
             const content =

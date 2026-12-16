@@ -496,8 +496,8 @@ func (d *Dir) Peek(id uint64) *Copy {
 }
 
 // Release drops a reference. When the last goes, a Copy with nothing to
-// commit is deleted; a dirty one stays, to be committed by the next writer
-// or recovered after a restart. d.mu isn't held while waiting for c.mu,
+// commit, or abandoned, is deleted; a dirty one stays, to be committed by
+// the next writer or recovered after a restart. d.mu isn't held while waiting for c.mu,
 // which a read of a sparse Copy holds while it fetches chunks: every other
 // file's Acquire, Peek and Release would wait too.
 func (d *Dir) Release(c *Copy) {
@@ -512,7 +512,7 @@ func (d *Dir) Release(c *Copy) {
 	defer c.mu.Unlock()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if c.refs > 0 || c.state.Dirty || d.copies[c.id] != c {
+	if c.refs > 0 || c.state.Dirty && !c.Abandoned() || d.copies[c.id] != c {
 		return // taken again meanwhile, or already gone
 	}
 	// A Copy never filled made no files: any there are a leftover's, kept.
@@ -522,6 +522,46 @@ func (d *Dir) Release(c *Copy) {
 		d.remove(c.id)
 	}
 	delete(d.copies, c.id)
+}
+
+// Abandon says the file with the ID is gone, and its changes aren't to be
+// saved. Its Copy, if it has one, still reads and writes for those holding
+// it, but is deleted at the last Release, and a crash leaves nothing of it
+// to recover. The caller mustn't Commit it. Saving that for a crash waits
+// for what's using the Copy, such as a read fetching a chunk. If ctx ends
+// first, Abandon returns its error, and it's saved once that's done.
+func (d *Dir) Abandon(ctx context.Context, id uint64) error {
+	d.mu.Lock()
+	c := d.copies[id]
+	if c == nil {
+		d.mu.Unlock()
+		return nil
+	}
+	c.refs++
+	d.mu.Unlock()
+	c.abandoned.Store(true)
+	saved := make(chan error, 1)
+	go func() {
+		err := c.saveAbandoned()
+		d.Release(c)
+		saved <- err
+	}()
+	select {
+	case err := <-saved:
+		return err
+	case <-ctx.Done():
+		return fmt.Errorf("waiting to abandon Working copy %d: %w", id, ctx.Err())
+	}
+}
+
+// saveAbandoned saves the State of a Copy just abandoned, if it has content.
+func (c *Copy) saveAbandoned() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.content == nil {
+		return nil
+	}
+	return c.saveLocked()
 }
 
 // Copy is one file's Working copy.
@@ -539,6 +579,8 @@ type Copy struct {
 	content *sealedFile
 	// filled says whether content isn't nil, for reading without mu.
 	filled atomic.Bool
+	// abandoned is set by Abandon, for good.
+	abandoned atomic.Bool
 	// based is a sparse Copy's base, as saved beside it, or nil, and
 	// unsaved says its horizon was lowered but couldn't be saved yet.
 	based   *base
@@ -603,6 +645,9 @@ var ErrNoContent = errors.New("the Working copy has no content")
 // hasContent says whether the Copy has content, without taking c.mu, so
 // Peek can ask holding d.mu.
 func (c *Copy) hasContent() bool { return c.filled.Load() }
+
+// Abandoned says whether the Copy's changes aren't to be saved (Abandon).
+func (c *Copy) Abandoned() bool { return c.abandoned.Load() }
 
 // HasContent says whether the Copy has been filled.
 func (c *Copy) HasContent() bool { return c.hasContent() }
@@ -1393,13 +1438,16 @@ func (c *Copy) dirtyLocked() error {
 	return nil
 }
 
-// saveLocked saves the State. c.mu is held.
+// saveLocked saves the State: with nothing to commit, if the Copy is
+// abandoned, so that the next start removes what a crash left. c.mu is held.
 func (c *Copy) saveLocked() error {
 	k, err := c.dir.key()
 	if err != nil {
 		return err
 	}
-	if err := c.dir.saveState(k, c.state); err != nil {
+	st := c.state
+	st.Dirty = st.Dirty && !c.Abandoned()
+	if err := c.dir.saveState(k, st); err != nil {
 		return fmt.Errorf("saving Working copy %d's state: %w", c.id, err)
 	}
 	return nil

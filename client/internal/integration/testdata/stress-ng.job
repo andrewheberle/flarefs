@@ -9,11 +9,6 @@
 # keep to long-standing stressors and options.
 #
 # Left out until their bugs are fixed, each fix adding its stressors back:
-# - #402, a file unlinked while open fails fstat, read and ftruncate: hdd,
-#   seek, fallocate, readahead, copy-file, sync-file and fcntl.
-#   mmap waits for it too: its mmap-file option unlinks the file at once, and
-#   ignores the errors. Add it back with mmap-bytes 128K, as it syncs each
-#   page, and each sync is a Commit.
 # - #403, readdir after rewinddir shows the folder as it was at opendir: dir.
 # - #404, a name over 255 bytes fails with EINVAL, not ENAMETOOLONG: filename.
 # In stress-ng-timed.job instead: fstat and fpunch, which run to the timeout
@@ -67,7 +62,40 @@ touch-ops 256
 utime 2
 utime-ops 8
 
-# Data and locks.
+# Data and locks. Many of these unlink their file while it's open (#402).
+
+hdd 2
+hdd-bytes 1M
+hdd-ops 64
+
+seek 2
+seek-size 1M
+seek-ops 256
+
+fallocate 2
+fallocate-bytes 1M
+fallocate-ops 4
+
+readahead 2
+readahead-bytes 1M
+readahead-ops 256
+
+copy-file 2
+copy-file-bytes 128M
+copy-file-ops 16
+
+sync-file 2
+sync-file-bytes 1M
+sync-file-ops 4
+
+# It syncs each page, and each sync is a Commit, so keep it small.
+mmap 2
+mmap-file
+mmap-bytes 128K
+mmap-ops 2
+
+fcntl 2
+fcntl-ops 64
 
 sendfile 2
 sendfile-size 1M

@@ -350,6 +350,9 @@ func (r *rawFS) fill(a *fuse.Attr, e vfs.Entry) {
 	// 1 tells tools such as find that the link count says nothing about
 	// subfolders.
 	a.Nlink = 1
+	if e.Name == "" && e.ID != vfs.RootID {
+		a.Nlink = 0 // its name has gone, but it's still open
+	}
 	a.Uid = r.opts.UID
 	a.Gid = r.opts.GID
 	a.SetTimes(&e.Written, &e.Written, &e.Changed)
