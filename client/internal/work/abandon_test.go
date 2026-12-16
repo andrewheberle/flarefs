@@ -1,6 +1,11 @@
 package work
 
-import "testing"
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+)
 
 // TestAbandon checks that an abandoned Copy still reads and writes, and that
 // a crash leaves nothing of it to recover.
@@ -30,7 +35,7 @@ func TestAbandon(t *testing.T) {
 			if filled {
 				write("first")
 			}
-			if err := d.Abandon(7); err != nil {
+			if err := d.Abandon(ctx, 7); err != nil {
 				t.Fatal(err)
 			}
 			write("again")
@@ -59,5 +64,32 @@ func TestAbandon(t *testing.T) {
 				t.Errorf("files left after the last Release: %+v, %v", states, err)
 			}
 		})
+	}
+}
+
+// TestAbandonCancelled checks that Abandon doesn't outwait its context for
+// what's using the Copy, and finishes once that's done.
+func TestAbandonCancelled(t *testing.T) {
+	d, c := filledCopy(t, "changes")
+	if _, err := c.WriteAt(t.Context(), []byte("C"), 0); err != nil {
+		t.Fatal(err)
+	}
+	d.Release(c) // kept, as it has changes
+	c.mu.Lock()  // as a read fetching a chunk does
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	err := d.Abandon(ctx, c.id)
+	abandoned := c.Abandoned()
+	c.mu.Unlock()
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("Abandon = %v, want it cancelled", err)
+	}
+	if !abandoned {
+		t.Error("not abandoned")
+	}
+	for deadline := time.Now().Add(5 * time.Second); d.Len() != 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the Copy stays once nothing uses it")
+		}
 	}
 }

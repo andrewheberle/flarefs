@@ -144,6 +144,13 @@ message Reply {
     ListDeletedResult list_deleted = 18;
     ListHoldersResult list_holders = 19;
   }
+
+  // The file or folder whose name the call took: what Unlink removed, or what
+  // PosixRename replaced. 0 for other calls, if a rename replaced nothing, and
+  // from a server older than this field. The client discards that file's
+  // unsaved changes, so it must be told which file it was: its cache can be
+  // behind, and name another.
+  uint64 removed = 20;
 }
 
 // A refused call.

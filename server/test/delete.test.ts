@@ -425,10 +425,10 @@ describe("POSIX Unlink", () => {
   it("removes a name at once", async () => {
     const result = await inVolume((sql) => {
       const f = openAt(sql, ["f"], { access: 0 }).entry;
-      unlink(sql, { session: "a", folder: ROOT, name: "F", isFolder: false }, NOW);
-      return { gone: !exists(sql, f.id), names: readDir(sql, ROOT).length };
+      const removed = unlink(sql, { session: "a", folder: ROOT, name: "F", isFolder: false }, NOW);
+      return { right: removed === f.id, gone: !exists(sql, f.id), names: readDir(sql, ROOT).length };
     });
-    expect(result).toEqual({ gone: true, names: 0 });
+    expect(result).toEqual({ right: true, gone: true, names: 0 });
   });
 
   it("keeps a file reachable through an open Handle, and removes it with the last one", async () => {
@@ -482,13 +482,24 @@ describe("POSIX Rename", () => {
     const result = await inVolume((sql) => {
       const f = openAt(sql, ["f"], { access: 0 }).entry;
       const g = openAt(sql, ["g"], { session: "b", access: READ | WRITE, posix: true });
-      const moved = posixRename(sql, { session: "a", folder: ROOT, name: "f", toFolder: ROOT, toName: "g" }, NOW);
+      const { moved, replaced } = posixRename(sql, { session: "a", folder: ROOT, name: "f", toFolder: ROOT, toName: "g" }, NOW);
       const kept = exists(sql, g.entry.id);
       release(sql, "b", g.handle, NOW);
-      return { f, moved, kept, gone: !exists(sql, g.entry.id) };
+      return { f, moved, right: replaced === g.entry.id, kept, gone: !exists(sql, g.entry.id) };
     });
     expect(result.moved).toMatchObject({ id: result.f.id, name: "g" });
-    expect(result).toMatchObject({ kept: true, gone: true });
+    expect(result).toMatchObject({ right: true, kept: true, gone: true });
+  });
+
+  it.each([
+    { name: "a new name", toName: "g" },
+    { name: "its own name in another case", toName: "F" },
+  ])("replaces nothing when it moves to $name", async ({ toName }) => {
+    const replaced = await inVolume((sql) => {
+      openAt(sql, ["f"], { access: 0 });
+      return posixRename(sql, { session: "a", folder: ROOT, name: "f", toFolder: ROOT, toName }, NOW).replaced;
+    });
+    expect(replaced).toBeNull();
   });
 
   it.each([
@@ -508,7 +519,7 @@ describe("POSIX Rename", () => {
     const result = await inVolume((sql) => {
       const d = folderAt(sql, ["d"]);
       openAt(sql, ["d", "doc.docx"], { session: "b", ...EDIT });
-      return { d, moved: posixRename(sql, { session: "a", folder: ROOT, name: "d", toFolder: ROOT, toName: "d2" }, NOW) };
+      return { d, moved: posixRename(sql, { session: "a", folder: ROOT, name: "d", toFolder: ROOT, toName: "d2" }, NOW).moved };
     });
     expect(result.moved).toMatchObject({ id: result.d.id, name: "d2" });
   });

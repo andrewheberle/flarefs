@@ -124,7 +124,7 @@ A file you write is kept on this machine, in a **Working copy**, until it's clos
 
 - **Conflicted copy:** if another machine saved the file first, your changes go to `<name> (<host>'s conflicted copy <YYYY-MM-DD HHMMSS>).<ext>` in the same folder, and the log warns about it. Compare the two and keep what you need. The same happens if the connection dropped while you had the file open, and the file was renamed, deleted or opened on another machine before it came back.
 - **Recovered copy:** if the client stopped before saving your changes, as after a crash or `kill -9`, the next mount saves them beside the file as `<name> (<host>'s unsaved changes <YYYY-MM-DD HHMMSS>).<ext>`. The file itself keeps its last complete save (ADR 0014).
-- **Deleted while open:** on Linux, a program can go on using a file after it's deleted or replaced, as many do with scratch files. If that happened on this machine, changes the file hadn't saved by then aren't uploaded, and never become a **Conflicted copy** or a **Recovered copy**. If another machine deleted it, your changes are still saved, and the deleted file's history keeps them.
+- **Deleted while open:** on Linux, a program can go on using a file after it's deleted or replaced, as many do with scratch files. If that happened on this machine, changes the file hadn't saved by then aren't uploaded, and never become a **Conflicted copy** or a **Recovered copy**. If another machine deleted it, your changes are still saved, and the deleted file's history keeps them. But if the connection dropped before they were saved, they go to a **Conflicted copy** instead.
 
 On Windows, files are locked between machines as Office expects: a document open on one machine shows as locked for editing on another (**Share modes**).
 

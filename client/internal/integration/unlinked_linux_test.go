@@ -31,14 +31,16 @@ func TestUnlinkedFileStaysUsable(t *testing.T) {
 		flag int
 		// lose takes the file's name.
 		lose func(t *testing.T, path string)
+		// now is what the name reads afterwards, or empty if it's gone.
+		now string
 	}{
-		{"created", os.O_CREATE | os.O_EXCL | os.O_RDWR, remove},
-		{"opened for writing", os.O_RDWR, remove},
-		{"opened for reading", os.O_RDONLY, remove},
+		{"created", os.O_CREATE | os.O_EXCL | os.O_RDWR, remove, ""},
+		{"opened for writing", os.O_RDWR, remove, ""},
+		{"opened for reading", os.O_RDONLY, remove, ""},
 		{"its folder removed too", os.O_RDWR, func(t *testing.T, path string) {
 			remove(t, path)
 			remove(t, filepath.Dir(path))
-		}},
+		}, ""},
 		{"replaced by a rename", os.O_RDWR, func(t *testing.T, path string) {
 			if err := writeFile(path+".new", []byte("another file")); err != nil {
 				t.Fatal(err)
@@ -46,7 +48,7 @@ func TestUnlinkedFileStaysUsable(t *testing.T) {
 			if err := os.Rename(path+".new", path); err != nil {
 				t.Fatal(err)
 			}
-		}},
+		}, "another file"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -108,8 +110,12 @@ func TestUnlinkedFileStaysUsable(t *testing.T) {
 			if err := f.Close(); err != nil {
 				t.Errorf("close: %v", err)
 			}
-			if b, err := os.ReadFile(path); err == nil && string(b) != "another file" || err != nil && !errors.Is(err, fs.ErrNotExist) {
-				t.Errorf("its name now reads %q, %v", b, err)
+			b, err := os.ReadFile(path)
+			if tt.now == "" && !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("its name now reads %q, %v, want it gone", b, err)
+			}
+			if tt.now != "" && (err != nil || string(b) != tt.now) {
+				t.Errorf("its name now reads %q, %v, want %q", b, err, tt.now)
 			}
 		})
 	}

@@ -527,8 +527,10 @@ func (d *Dir) Release(c *Copy) {
 // Abandon says the file with the ID is gone, and its changes aren't to be
 // saved. Its Copy, if it has one, still reads and writes for those holding
 // it, but is deleted at the last Release, and a crash leaves nothing of it
-// to recover. The caller mustn't Commit it.
-func (d *Dir) Abandon(id uint64) error {
+// to recover. The caller mustn't Commit it. Saving that for a crash waits
+// for what's using the Copy, such as a read fetching a chunk. If ctx ends
+// first, Abandon returns its error, and it's saved once that's done.
+func (d *Dir) Abandon(ctx context.Context, id uint64) error {
 	d.mu.Lock()
 	c := d.copies[id]
 	if c == nil {
@@ -537,8 +539,23 @@ func (d *Dir) Abandon(id uint64) error {
 	}
 	c.refs++
 	d.mu.Unlock()
-	defer d.Release(c)
 	c.abandoned.Store(true)
+	saved := make(chan error, 1)
+	go func() {
+		err := c.saveAbandoned()
+		d.Release(c)
+		saved <- err
+	}()
+	select {
+	case err := <-saved:
+		return err
+	case <-ctx.Done():
+		return fmt.Errorf("waiting to abandon Working copy %d: %w", id, ctx.Err())
+	}
+}
+
+// saveAbandoned saves the State of a Copy just abandoned, if it has content.
+func (c *Copy) saveAbandoned() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.content == nil {

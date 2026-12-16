@@ -89,19 +89,6 @@ func (c *Cache) Updated(e vfs.Entry) {
 	c.place(e)
 }
 
-// Named returns the ID of the file or folder with the name, if the cache
-// knows it for certain. It makes no calls.
-func (c *Cache) Named(parent uint64, name string) (uint64, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	id, ok := c.childID(parent, names.Key(name))
-	if !ok {
-		return 0, false
-	}
-	n := c.nodes[id]
-	return id, n != nil && n.entry != nil
-}
-
 // Removed records that this Session removed a name.
 func (c *Cache) Removed(parent uint64, name string) {
 	c.mu.Lock()

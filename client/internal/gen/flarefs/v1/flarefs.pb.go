@@ -1131,7 +1131,13 @@ type Reply struct {
 	//	*Reply_Restore
 	//	*Reply_ListDeleted
 	//	*Reply_ListHolders
-	Result        isReply_Result `protobuf_oneof:"result"`
+	Result isReply_Result `protobuf_oneof:"result"`
+	// The file or folder whose name the call took: what Unlink removed, or what
+	// PosixRename replaced. 0 for other calls, if a rename replaced nothing, and
+	// from a server older than this field. The client discards that file's
+	// unsaved changes, so it must be told which file it was: its cache can be
+	// behind, and name another.
+	Removed       uint64 `protobuf:"varint,20,opt,name=removed,proto3" json:"removed,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1340,6 +1346,13 @@ func (x *Reply) GetListHolders() *ListHoldersResult {
 		}
 	}
 	return nil
+}
+
+func (x *Reply) GetRemoved() uint64 {
+	if x != nil {
+		return x.Removed
+	}
+	return 0
 }
 
 type isReply_Result interface {
@@ -3864,7 +3877,7 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\x02id\x18\x02 \x01(\x04R\x02id\x12\x16\n" +
 	"\x06parent\x18\x03 \x01(\x04R\x06parent\x12*\n" +
 	"\x04kind\x18\x04 \x01(\x0e2\x16.flarefs.v1.ChangeKindR\x04kind\x12'\n" +
-	"\x05entry\x18\x05 \x01(\v2\x11.flarefs.v1.EntryR\x05entry\"\x8a\b\n" +
+	"\x05entry\x18\x05 \x01(\v2\x11.flarefs.v1.EntryR\x05entry\"\xa4\b\n" +
 	"\x05Reply\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12)\n" +
 	"\x05error\x18\x02 \x01(\v2\x11.flarefs.v1.ErrorH\x00R\x05error\x12/\n" +
@@ -3887,7 +3900,8 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\x10list_generations\x18\x10 \x01(\v2!.flarefs.v1.ListGenerationsResultH\x00R\x0flistGenerations\x12-\n" +
 	"\arestore\x18\x11 \x01(\v2\x11.flarefs.v1.EntryH\x00R\arestore\x12B\n" +
 	"\flist_deleted\x18\x12 \x01(\v2\x1d.flarefs.v1.ListDeletedResultH\x00R\vlistDeleted\x12B\n" +
-	"\flist_holders\x18\x13 \x01(\v2\x1d.flarefs.v1.ListHoldersResultH\x00R\vlistHoldersB\b\n" +
+	"\flist_holders\x18\x13 \x01(\v2\x1d.flarefs.v1.ListHoldersResultH\x00R\vlistHolders\x12\x18\n" +
+	"\aremoved\x18\x14 \x01(\x04R\aremovedB\b\n" +
 	"\x06result\"E\n" +
 	"\x05Error\x12$\n" +
 	"\x04code\x18\x01 \x01(\x0e2\x10.flarefs.v1.CodeR\x04code\x12\x16\n" +

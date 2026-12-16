@@ -358,11 +358,17 @@ func (f *FS) logRelease(ctx context.Context, id, handle uint64, err error) {
 // errConflicted says a Working copy's changes went to a Conflicted copy.
 var errConflicted = fmt.Errorf("committed as a Conflicted copy: %w", work.ErrSavedElsewhere)
 
+// errAbandoned says this machine deleted the file, so its changes aren't to
+// be saved.
+var errAbandoned = errors.New("the file was deleted on this machine")
+
 // commit commits a dirty Working copy through the Handle. If another
 // Session committed the file first, or the Handle was lost in a reconnect,
 // the changes go to a Conflicted copy beside it, the Working copy is
 // dropped unless it was written during the Commit, and it returns
-// errConflicted.
+// errConflicted. If this machine deletes the file meanwhile, a Commit that
+// fails returns nil, and nothing is saved beside the file; one already under
+// way may still reach the file, which has no name.
 func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost bool) (err error) {
 	ctx, span := tracing.Start(ctx, "commit")
 	start := time.Now()
@@ -381,6 +387,9 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 	tracing.SetID(span, id)
 	committed := int64(-1)
 	err = c.Commit(ctx, f.obs, func(content io.ReaderAt, size int64, pieces []work.Piece, st work.State) (uint64, error) {
+		if c.Abandoned() {
+			return 0, errAbandoned
+		}
 		var e vfs.Entry
 		var err error
 		if !lost {
@@ -404,7 +413,10 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 			if path, err := f.Path(ctx, id); err == nil {
 				st.Path = path
 			}
-			where, err := f.saveBeside(ctx, st, work.ConflictName, content, size, pieces)
+			if c.Abandoned() {
+				return 0, errAbandoned
+			}
+			where, err := f.saveBeside(ctx, st, work.ConflictName, content, size, pieces, c.Abandoned)
 			if err != nil {
 				return 0, err
 			}
@@ -435,6 +447,11 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 		// written during the Commit is still unsaved, even if saving its
 		// state failed.
 		f.saved(id, uint64(committed), c.View)
+	}
+	if err != nil && c.Abandoned() {
+		// This machine deleted the file during the Commit, so however it
+		// failed, there's nothing left to save.
+		return nil
 	}
 	if err != nil {
 		return err
@@ -729,8 +746,10 @@ func (f *FS) missingOf(ctx context.Context, pieces []work.Piece) ([]work.Piece, 
 // saveBeside commits content as a new file beside the file at st.Path,
 // named by naming: a Conflicted copy or a Recovered copy. It goes in the
 // same folder, or at the root if that has gone. It returns the new file's
-// path.
-func (f *FS) saveBeside(ctx context.Context, st work.State, naming func(name, machine string, t time.Time) string, content io.ReaderAt, size int64, pieces []work.Piece) (_ []string, err error) {
+// path. gone, if not nil, says whether the file's changes aren't to be saved
+// after all: if so once the content is uploaded, saveBeside makes no file,
+// and returns errAbandoned.
+func (f *FS) saveBeside(ctx context.Context, st work.State, naming func(name, machine string, t time.Time) string, content io.ReaderAt, size int64, pieces []work.Piece, gone func() bool) (_ []string, err error) {
 	ctx, span := tracing.Start(ctx, "save beside")
 	defer tracing.End(span, &err)
 	var folder []string
@@ -747,6 +766,9 @@ func (f *FS) saveBeside(ctx context.Context, st work.State, naming func(name, ma
 	}
 	if err := f.uploadChunks(ctx, content, plan); err != nil {
 		return nil, err
+	}
+	if gone != nil && gone() {
+		return nil, errAbandoned
 	}
 	plan.upload = nil
 	cname := naming(name, f.machine, f.now())
@@ -829,7 +851,7 @@ func (f *FS) recover(ctx context.Context, st work.State) error {
 	if err != nil {
 		return err
 	}
-	where, err := f.saveBeside(ctx, st, work.RecoveredName, content, content.Size(), pieces)
+	where, err := f.saveBeside(ctx, st, work.RecoveredName, content, content.Size(), pieces, nil)
 	if err != nil {
 		return err
 	}

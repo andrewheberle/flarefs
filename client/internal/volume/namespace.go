@@ -99,50 +99,37 @@ func (f *FS) Mkdir(ctx context.Context, parent uint64, name string) (vfs.Entry, 
 // Unlink implements vfs.FileSystem. A file still open keeps working, but its
 // changes are no longer saved.
 func (f *FS) Unlink(ctx context.Context, parent uint64, name string, folder bool) error {
-	lost := f.losing(parent, name)
-	_, err := f.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Unlink{Unlink: &flarefsv1.Unlink{
+	reply, err := f.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Unlink{Unlink: &flarefsv1.Unlink{
 		Folder: parent, Name: name, IsFolder: folder,
 	}}})
 	if err != nil {
 		return fmt.Errorf("removing %s: %w", tracing.Quote(name), err)
 	}
-	lost(ctx)
+	f.abandon(ctx, reply.GetRemoved())
 	f.Removed(parent, name)
 	return nil
 }
 
-// losing is called before a call that takes the name from whatever file has
-// it, and returns what to call once it has, before the cache is told. That
-// abandons the file's Working copy: nobody can open the file again, so
-// uploading its changes is waste, and saving them as a Conflicted or
-// Recovered copy would bring back what the user deleted (#402).
-//
-// It does so only if the cache named the same file before and after the
-// call. Pushes come in order with replies, so the server then had that name
-// on that file too. Otherwise the changes are saved as ever, as they are
-// when another Session takes the name.
-func (f *FS) losing(parent uint64, name string) func(context.Context) {
-	before, ok := f.Named(parent, name)
-	if !ok {
-		return func(context.Context) {}
+// abandon gives up the unsaved changes of the file the server says a call
+// removed or replaced: nobody can open it again, so uploading them is waste,
+// and saving them as a Conflicted or Recovered copy would bring back what
+// the user deleted (#402). It goes by the ID in the reply, as the cache can
+// be behind the server and give the name to another file, whose changes must
+// be kept. A server older than that field gives 0, and the changes are then
+// saved as ever, as they are when another Session takes the name.
+func (f *FS) abandon(ctx context.Context, removed uint64) {
+	if removed == 0 {
+		return
 	}
-	return func(ctx context.Context) {
-		if after, ok := f.Named(parent, name); !ok || after != before {
-			return
-		}
-		if err := f.work.Abandon(before); err != nil {
-			f.log.WarnContext(ctx, "can't note that a deleted file's changes aren't to be saved: a crash before it's closed would leave a Recovered copy",
-				slog.Uint64("id", before), slog.Any("err", err))
-		}
-		f.dropped(before)
+	if err := f.work.Abandon(ctx, removed); err != nil {
+		f.log.WarnContext(ctx, "can't note yet that a deleted file's changes aren't to be saved: a crash before it's closed could leave a Recovered copy",
+			slog.Uint64("id", removed), slog.Any("err", err))
 	}
+	f.dropped(removed)
 }
 
 // Rename implements vfs.FileSystem.
 func (f *FS) Rename(ctx context.Context, parent uint64, name string, newParent uint64, newName string) (vfs.Entry, error) {
-	source, sourceKnown := f.Named(parent, name)
-	target, _ := f.Named(newParent, newName)
-	lost := f.losing(newParent, newName)
 	reply, err := f.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_PosixRename{PosixRename: &flarefsv1.PosixRename{
 		Folder: parent, Name: name, ToFolder: newParent, ToName: newName,
 	}}})
@@ -154,10 +141,7 @@ func (f *FS) Rename(ctx context.Context, parent uint64, name string, newParent u
 		return vfs.Entry{}, errors.New("the server answered PosixRename with something else")
 	}
 	e := meta.EntryOf(r)
-	// A rename onto itself, as to change its case, replaces nothing.
-	if sourceKnown && source == e.ID && target != e.ID {
-		lost(ctx)
-	}
+	f.abandon(ctx, reply.GetRemoved())
 	f.Moved(parent, name, e)
 	return e, nil
 }

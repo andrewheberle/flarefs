@@ -40,6 +40,8 @@ type server struct {
 	nextH    uint64
 	// hideMissing has the next MissingChunks report nothing missing.
 	hideMissing bool
+	// hideRemoved leaves out of replies which file a call removed.
+	hideRemoved bool
 	commits     int
 	uploads     int
 	fetches     int
@@ -430,7 +432,7 @@ func (s *server) answer(ctx context.Context, m *flarefsv1.ClientMessage) (*flare
 		for id, f := range s.files {
 			if f.parent == c.Unlink.GetFolder() && f.name == c.Unlink.GetName() && id != 1 {
 				s.loseName(id)
-				return &flarefsv1.Reply{Result: &flarefsv1.Reply_Unlink{Unlink: &flarefsv1.UnlinkResult{}}}, nil
+				return &flarefsv1.Reply{Removed: s.told(id), Result: &flarefsv1.Reply_Unlink{Unlink: &flarefsv1.UnlinkResult{}}}, nil
 			}
 		}
 		return nil, refusal(flarefsv1.Code_CODE_NOT_FOUND)
@@ -453,7 +455,7 @@ func (s *server) answer(ctx context.Context, m *flarefsv1.ClientMessage) (*flare
 			s.loseName(to)
 		}
 		s.files[from].parent, s.files[from].name = r.GetToFolder(), r.GetToName()
-		return &flarefsv1.Reply{Result: &flarefsv1.Reply_PosixRename{PosixRename: s.entry(from)}}, nil
+		return &flarefsv1.Reply{Removed: s.told(to), Result: &flarefsv1.Reply_PosixRename{PosixRename: s.entry(from)}}, nil
 	case *flarefsv1.ClientMessage_SetInfo:
 		si := c.SetInfo
 		f := s.files[si.GetId()]
@@ -536,6 +538,15 @@ func (s *server) answer(ctx context.Context, m *flarefsv1.ClientMessage) (*flare
 		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Commit{Commit: s.entry(cm.GetId())}}, nil
 	}
 	return nil, errors.New("unexpected call")
+}
+
+// told is the ID a reply gives of the file a call removed: none from a server
+// older than that field. s.mu is held.
+func (s *server) told(id uint64) uint64 {
+	if s.hideRemoved {
+		return 0
+	}
+	return id
 }
 
 // loseName takes a file's name, as a POSIX delete does: it stays, by its ID,
@@ -1770,7 +1781,7 @@ func TestSaveBesideUploadsFirst(t *testing.T) {
 	before := len(s.files)
 	s.mu.Unlock()
 	st := work.State{ID: 3, Path: []string{"Docs", "a.txt"}}
-	if _, err := fsys.saveBeside(t.Context(), st, work.ConflictName, unreadable{}, int64(len(b)), pieces); err == nil {
+	if _, err := fsys.saveBeside(t.Context(), st, work.ConflictName, unreadable{}, int64(len(b)), pieces, nil); err == nil {
 		t.Fatal("saved a Conflicted copy of content that can't be read")
 	}
 	s.mu.Lock()

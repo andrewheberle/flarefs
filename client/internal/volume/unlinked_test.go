@@ -35,9 +35,17 @@ func TestChangesToAFileWithoutAName(t *testing.T) {
 		s.mu.Unlock()
 		fsys.Apply([]*flarefsv1.Change{{Id: 3, Parent: 2, Kind: flarefsv1.ChangeKind_CHANGE_KIND_UNLINKED}})
 	}
-	// Not known for certain to be the file removed: its changes are saved.
-	unsure := func(t *testing.T, s *server, fsys *FS) {
-		fsys.Reset()
+	// Another Session renamed the file and gave its name to another, which
+	// this machine then removed, before its cache heard of either.
+	another := func(t *testing.T, s *server, fsys *FS) {
+		s.mu.Lock()
+		s.files[3].name = "moved.txt"
+		s.files[50] = &sfile{parent: 2, name: "a.txt", gen: 1}
+		s.mu.Unlock()
+		unlink(t, s, fsys)
+	}
+	older := func(t *testing.T, s *server, fsys *FS) {
+		s.hideRemoved = true
 		unlink(t, s, fsys)
 	}
 	tests := []struct {
@@ -48,7 +56,8 @@ func TestChangesToAFileWithoutAName(t *testing.T) {
 		{"unlinked here", unlink, false},
 		{"replaced here", replace, false},
 		{"unlinked elsewhere", elsewhere, true},
-		{"unlinked here, after a reset", unsure, true},
+		{"another file unlinked by its old name", another, true},
+		{"unlinked here, on an older server", older, true},
 	}
 	for _, tt := range tests {
 		for _, first := range []bool{true, false} {
@@ -151,5 +160,73 @@ func TestNoConflictedCopyOfAnUnlinkedFile(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Errorf("the folder has %+v, want nothing", entries)
+	}
+}
+
+// TestUnlinkDuringASave checks that a save under way when this machine removes
+// the file never makes a Conflicted copy, whenever the removal comes.
+func TestUnlinkDuringASave(t *testing.T) {
+	unlink := func(t *testing.T, fsys *FS) {
+		if err := fsys.Unlink(t.Context(), 2, "a.txt", false); err != nil {
+			t.Error(err)
+		}
+	}
+	tests := []struct {
+		name string
+		// lost says the Handle was lost, so the save goes straight to a
+		// Conflicted copy. Otherwise another Session saved first.
+		lost bool
+		// before removes the file before the save starts on its content,
+		// rather than during its first upload.
+		before  bool
+		uploads int
+	}{
+		{"before its content is read", false, true, 0},
+		{"while uploading, then refused as stale", false, false, 1},
+		{"while uploading a Conflicted copy", true, false, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := t.Context()
+			s := newServer()
+			fsys := newWriteFS(t, s, t.TempDir())
+			f, err := fsys.OpenWrite(ctx, 3, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustWrite(t, f, "scratch", 0)
+			s.mu.Lock()
+			s.files[3].gen++ // another Session's save
+			s.mu.Unlock()
+			if tt.before {
+				unlink(t, fsys)
+			} else {
+				s.onUpload = func() { unlink(t, fsys) }
+			}
+			h := f.(*handle)
+			id, err := h.registered(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := fsys.commit(ctx, h.copy, h.id, id, tt.lost); err != nil {
+				t.Errorf("commit: %v", err)
+			}
+			if commits, uploads, _ := s.counts(); commits != 0 || uploads != tt.uploads {
+				t.Errorf("%d Commits and %d uploads, want none and %d", commits, uploads, tt.uploads)
+			}
+			if got := readAll(t, f)[:7]; got != "scratch" {
+				t.Errorf("read %q after the save, want scratch", got)
+			}
+			if err := f.Close(); err != nil {
+				t.Fatal(err)
+			}
+			entries, err := fsys.ReadDir(ctx, 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 0 {
+				t.Errorf("the folder has %+v, want nothing", entries)
+			}
+		})
 	}
 }

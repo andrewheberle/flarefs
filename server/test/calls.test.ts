@@ -248,6 +248,21 @@ describe("deletes and renames across Sessions", () => {
     expect(codeOf(gone)).toBe(Code.NOT_FOUND);
   });
 
+  it("say which file a POSIX rename replaced", async () => {
+    const [a, b] = await sessions();
+    const [from, to] = [uniqueName(), uniqueName()];
+    const create = async (name: string): Promise<bigint> =>
+      openResult(await a.call({ case: "open", value: { path: [name], disposition: Disposition.OPEN_IF, posix: true } })).id;
+    const source = await create(from);
+    const target = await create(to);
+    const renamed = await a.call({ case: "posixRename", value: { folder: 1n, name: from, toFolder: 1n, toName: to } });
+    const back = await a.call({ case: "posixRename", value: { folder: 1n, name: to, toFolder: 1n, toName: from } });
+    a.close();
+    b.close();
+    expect(renamed).toMatchObject({ removed: target, result: { case: "posixRename", value: { id: source } } });
+    expect(back).toMatchObject({ removed: 0n, result: { case: "posixRename", value: { id: source } } });
+  });
+
   it("keep a file a POSIX delete removed reachable by ID while a Handle is open", async () => {
     const [a, b] = await sessions();
     const name = uniqueName();
@@ -263,7 +278,7 @@ describe("deletes and renames across Sessions", () => {
     const gone = await a.call({ case: "setInfo", value: { id: f.id, attributes: 0x2 } });
     a.close();
     b.close();
-    expect(unlinked.result.case).toBe("unlink");
+    expect(unlinked).toMatchObject({ removed: f.id, result: { case: "unlink" } });
     expect(kept.result).toMatchObject({ case: "setInfo", value: { id: f.id, parent: 0n, name: "" } });
     expect(codeOf(gone)).toBe(Code.NOT_FOUND);
   });
