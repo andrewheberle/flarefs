@@ -160,6 +160,55 @@ test("a phone shows the date and size under the name", async ({ context, page })
   await expect(page.getByRole("button", { name: "Size" })).toBeVisible();
 });
 
+test("hidden files are left out until the user asks for them", async ({ context, page }) => {
+  await signIn(page);
+  const writerPage = await context.newPage();
+  await writerPage.goto("/");
+  const writer = await Writer.open(writerPage, "dev", NATIVE, await writerKey(NATIVE));
+  const folder = await writer.mkdir(["Tidy"]);
+  await writer.mkdir(["Tidy", ".Trash-1000"]);
+  const stored = await writer.mkdir(["Tidy", "System"]);
+  await writer.setAttributes(stored.id, 0x2);
+
+  const rows = page.locator("tbody tr");
+  const toggle = page.getByRole("checkbox", { name: "Show hidden files" });
+  await page.goto("/v/dev/Tidy/");
+  await expect(toggle).not.toBeChecked();
+  await expect(rows).toHaveText(["This folder has only hidden items."]);
+
+  // Another Session's changes follow the same rule: a new dotfile, then one
+  // renamed to an ordinary name and back, and an attribute set and cleared.
+  const notes = await writer.mkdir(["Tidy", "Notes"]);
+  await expect(rows).toHaveCount(1);
+  await expect(rows.nth(0)).toContainText("Notes");
+  await writer.rename(folder.id, ".Trash-1000", "Trash");
+  await expect(rows).toHaveCount(2);
+  await writer.rename(folder.id, "Trash", ".Trash-1000");
+  await expect(rows).toHaveCount(1);
+  await writer.setAttributes(notes.id, 0x2);
+  await expect(rows).toHaveText(["This folder has only hidden items."]);
+  await writer.setAttributes(notes.id, 0);
+  await expect(rows).toHaveCount(1);
+  await expect(rows.nth(0)).toContainText("Notes");
+
+  // The choice survives a reload, and holds in other folders.
+  await toggle.check();
+  await expect(rows).toHaveCount(3);
+  await page.reload();
+  await expect(toggle).toBeChecked();
+  await expect(rows).toHaveCount(3);
+  await page.getByRole("link", { name: ".Trash-1000" }).click();
+  await expect(page).toHaveURL("/v/dev/Tidy/.Trash-1000/");
+  await expect(toggle).toBeChecked();
+  await expect(rows).toHaveText(["This folder is empty."]);
+
+  // A link to a hidden folder opens with hidden files left out too.
+  await toggle.uncheck();
+  await page.reload();
+  await expect(toggle).not.toBeChecked();
+  await expect(rows).toHaveText(["This folder is empty."]);
+});
+
 test("a path that names nothing says so", async ({ page }) => {
   await signIn(page);
   await page.goto("/v/dev/Nowhere/");

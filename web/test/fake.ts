@@ -17,7 +17,7 @@ export function entry(
   parent: number,
   name: string,
   kind: Kind = Kind.FILE,
-  more: { readonly size?: bigint; readonly writtenNs?: bigint; readonly deletePending?: boolean } = {},
+  more: { readonly size?: bigint; readonly writtenNs?: bigint; readonly deletePending?: boolean; readonly attributes?: number } = {},
 ): Entry {
   return create(EntrySchema, { id: BigInt(id), parent: BigInt(parent), name, kind, ...more });
 }

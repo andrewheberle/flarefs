@@ -196,6 +196,16 @@ export class Writer {
     return committed.value;
   }
 
+  /** Sets the Windows attributes of the file or folder `id`. */
+  async setAttributes(id: bigint, attributes: number): Promise<void> {
+    await this.call({ case: "setInfo", value: { id, attributes } });
+  }
+
+  /** Renames `name` in folder `folder` to `to`, as a POSIX rename. */
+  async rename(folder: bigint, name: string, to: string): Promise<void> {
+    await this.call({ case: "posixRename", value: { folder, name, toFolder: folder, toName: to } });
+  }
+
   /** Removes `name` from folder `folder`, as a POSIX delete. */
   async unlink(folder: bigint, name: string): Promise<void> {
     await this.call({ case: "unlink", value: { folder, name } });
