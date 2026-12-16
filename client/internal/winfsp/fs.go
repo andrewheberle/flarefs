@@ -705,6 +705,8 @@ func (f *FS) ReadDir(fc uintptr) (_ []DirEntry, err error) {
 		if err != nil {
 			return nil, err
 		}
+		// Each has the attributes of the folder it stands for, so "." is
+		// hidden in a dot folder, as it is in a hidden folder on NTFS.
 		out = append(out, DirEntry{".", infoOf(self)}, DirEntry{"..", infoOf(parent)})
 	}
 	for _, e := range entries {

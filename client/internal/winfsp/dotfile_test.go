@@ -55,23 +55,38 @@ func TestDotfilesListAsHidden(t *testing.T) {
 	if attrs, err := f.SecurityByName(`\Docs\.env`); err != nil || attrs != attributeHidden {
 		t.Errorf("SecurityByName = %#x, %v; want it hidden", attrs, err)
 	}
-	fc, _, err := f.Open(`\Docs`, fileOpen<<24|fileDirectoryFile, fileReadData, fileShareRead)
-	if err != nil {
-		t.Fatal(err)
+	fake.entries[5] = vfs.Entry{ID: 5, Parent: 2, Name: ".git", Folder: true}
+	fake.entries[6] = vfs.Entry{ID: 6, Parent: 5, Name: "hooks", Folder: true}
+	tests := []struct {
+		folder string
+		want   []string
+	}{
+		{`\Docs`, []string{".env", ".git"}},
+		// "." and ".." have the attributes of the folders they stand for,
+		// as NTFS gives them in a hidden folder and in a folder inside one.
+		{`\Docs\.git`, []string{"."}},
+		{`\Docs\.git\hooks`, []string{".."}},
 	}
-	entries, err := f.ReadDir(fc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var hidden []string
-	for _, e := range entries {
-		if e.Info.Attributes&attributeHidden != 0 {
-			hidden = append(hidden, e.Name)
-		}
-	}
-	// Not "." and "..", which are Docs and the root.
-	if want := []string{".env"}; !slices.Equal(hidden, want) {
-		t.Errorf("hidden in the listing: %q, want %q", hidden, want)
+	for _, tt := range tests {
+		t.Run(tt.folder, func(t *testing.T) {
+			fc, _, err := f.Open(tt.folder, fileOpen<<24|fileDirectoryFile, fileReadData, fileShareRead)
+			if err != nil {
+				t.Fatal(err)
+			}
+			entries, err := f.ReadDir(fc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var hidden []string
+			for _, e := range entries {
+				if e.Info.Attributes&attributeHidden != 0 {
+					hidden = append(hidden, e.Name)
+				}
+			}
+			if !slices.Equal(hidden, tt.want) {
+				t.Errorf("hidden in the listing: %q, want %q", hidden, tt.want)
+			}
+		})
 	}
 }
 

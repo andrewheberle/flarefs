@@ -166,7 +166,7 @@ FlareFS is built for documents. Some large files that applications rewrite in pl
 
 **Volume** names follow Windows rules on every machine (ADR 0011). So on Linux, `chmod` only sets or clears the Windows read-only attribute, from the owner's write bit. `chown` to another user, hard links (ADR 0042), symlinks, device nodes, FIFOs and extended attributes are refused.
 
-Dotfiles, files and folders whose names start with `.`, show as hidden on Windows. The attribute comes from the name, so clearing it in Explorer doesn't stick, and setting it on a dotfile doesn't outlast a rename to another name. To see them, turn on Explorer's "Hidden items".
+Dotfiles, files and folders whose names start with `.`, show as hidden on Windows. The attribute comes from the name, so clearing it in Explorer doesn't stick, and setting it on a dotfile doesn't outlast a rename to another name. Rarely, a file renamed from a dotfile stays hidden, if a program read its attributes before the rename and wrote them back after it: clear Hidden in its properties. To see dotfiles, turn on Explorer's "Hidden items".
 
 ## When the connection drops
 
