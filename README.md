@@ -39,7 +39,7 @@ A multi-user file system on Cloudflare Workers, Durable Objects and R2, which Wi
 | Locks kept through a brief network drop | 🚧 | [#414](https://github.com/andrewheberle/flarefs/issues/414); today a drop releases them at once |
 | Sessions kept open as their sign-in renews | 🚧 | [#416](https://github.com/andrewheberle/flarefs/issues/416), and the web app in [#417](https://github.com/andrewheberle/flarefs/issues/417) (ADR 0041); today a busy **Session** reconnects about hourly |
 | Databases and disk images from one machine | ✅ | Correct, though not fast |
-| The same database written from two machines at once | ❌ | Fails safe as a **Conflicted copy** (ADR 0009) |
+| The same database written from two machines at once | ❌ | ⚠️ Can lose or corrupt data, and isn't blocked yet ([#435](https://github.com/andrewheberle/flarefs/issues/435)) |
 | Hard links and junctions | ❌ | A file has one name (ADR 0042) |
 | Symlinks | ❌ | Waiting for a real use, in [#91](https://github.com/andrewheberle/flarefs/issues/91) |
 | Alternate data streams | ❌ | |
@@ -104,7 +104,7 @@ The terms in bold are defined in [GLOSSARY.md](GLOSSARY.md).
 - **Caching:** a metadata cache that answers repeated lookups, including "not found", without a call, and a chunk cache on disk, with readahead for sequential reads.
 - **Saving safely:**
   - A **Commit** can go alongside its chunk uploads rather than after them.
-  - When two machines save the same file, the second save becomes a **Conflicted copy**.
+  - When two machines save the same document, the second save becomes a **Conflicted copy**. That isn't enough for a database, as [Known limitations](#known-limitations) says.
   - Changes left by a crash are saved at the next mount as a **Recovered copy**.
   - A save interrupted by a network drop retries within `--reconnect-timeout`.
 - **Riding out a blip:** the client notices a silent drop within about 10 s, reconnects, sends read-only calls again, and keeps answering from its cache meanwhile.
@@ -128,8 +128,9 @@ The terms in bold are defined in [GLOSSARY.md](GLOSSARY.md).
 
 - **Authentication:** everyone who signs in can read and write every **Volume** that lists them: roles, such as read-only users, are Phase 3.
 - **A dropped connection releases its Session's Handles** at once, so another machine can open a document mid-edit. The client registers them again when it reconnects, and a save that can't becomes a **Conflicted copy**. A grace period that keeps them through a blip is Phase 3.
+- **Never write to the same database from two machines at once.** Applications such as Access and SQLite coordinate with byte-range locks, which don't reach other machines, so both are let in. One machine's changes can end up in a **Conflicted copy** that can't be merged back, while its application reports them saved, or the file can be corrupted. FlareFS doesn't prevent this yet: failing the open file is [#434](https://github.com/andrewheberle/flarefs/issues/434), and refusing the second writer is [#435](https://github.com/andrewheberle/flarefs/issues/435).
 - **Not supported, by design** (ADR 0009 and design review §5.5):
-  - the same file open for writing on two machines at once with byte-range locks, which fails safe as a **Conflicted copy**;
+  - databases shared by several machines at once, as byte-range locks stay on the machine that takes them;
   - hard links and junctions (ADR 0042), and symlinks unless a real use appears ([#91](https://github.com/andrewheberle/flarefs/issues/91));
   - alternate data streams;
   - permissions finer than per **Volume**;
