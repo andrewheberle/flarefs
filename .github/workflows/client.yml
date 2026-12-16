@@ -525,10 +525,10 @@ jobs:
         with:
           go-version-file: client/go.mod
           cache-dependency-path: client/go.sum
-      - name: Install FUSE, stress-ng and pjdfstest's build dependency
+      - name: Install FUSE, stress-ng, gdb and pjdfstest's build dependency
         run: |
           sudo apt-get update
-          sudo apt-get install -y fuse3 stress-ng libacl1-dev
+          sudo apt-get install -y fuse3 stress-ng gdb libacl1-dev
           stress-ng --version
       - name: Build pjdfstest
         env:
@@ -540,11 +540,47 @@ jobs:
       - name: Install the server
         working-directory: server
         run: npm ci
+      - name: Have stress-ng dump core when it crashes
+        # Puts a wrapper ahead of stress-ng on the PATH, so the preload and
+        # the core limit reach stress-ng alone. env -i keeps the job's
+        # environment out of the cores, which the job uploads.
+        env:
+          SHIM: client/internal/integration/testdata/stress-ng-coredump.c
+          DIR: ${{ runner.temp }}/coredump
+        run: |
+          mkdir -p "$DIR/bin" "$DIR/cores"
+          cc -Wall -Wextra -Werror -shared -fPIC -o "$DIR/coredump.so" "$SHIM"
+          cat > "$DIR/bin/stress-ng" <<EOF
+          #!/bin/sh
+          ulimit -c unlimited
+          exec env -i PATH="\$PATH" HOME="\$HOME" LD_PRELOAD="$DIR/coredump.so" $(command -v stress-ng) "\$@"
+          EOF
+          chmod +x "$DIR/bin/stress-ng"
+          sudo sysctl -w kernel.core_pattern="$DIR/cores/core.%e.%p"
+          echo "$DIR/bin" >> "$GITHUB_PATH"
       - name: stress-ng
+        id: stress-ng
         working-directory: client
         env:
           FLAREFS_POSIX_RESULTS: ${{ runner.temp }}/posix
         run: go test -tags integration,posix -count=1 -v -timeout 20m -run TestStressNG ./internal/integration/
+      - name: Show where stress-ng crashed
+        if: ${{ !cancelled() && steps.stress-ng.outcome == 'failure' }}
+        env:
+          CORES: ${{ runner.temp }}/coredump/cores
+          RESULTS: ${{ runner.temp }}/posix
+          DEBUGINFOD_URLS: https://debuginfod.ubuntu.com
+        run: |
+          shopt -s nullglob
+          mkdir -p "$RESULTS"
+          for core in "$CORES"/core.*; do
+            name=$(basename "$core")
+            echo "== $name"
+            timeout 120 gdb -batch -iex 'set debuginfod enabled on' \
+              -ex 'bt full' -ex 'info registers' -ex "x/8i \$pc" -ex 'info proc mappings' \
+              /usr/bin/stress-ng "$core" 2>&1 | tee "$RESULTS/$name.txt" || true
+            gzip -c "$core" > "$RESULTS/$name.gz"
+          done
       - name: pjdfstest
         if: ${{ !cancelled() }}
         working-directory: client
