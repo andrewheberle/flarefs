@@ -162,7 +162,7 @@ lists the deleted files at or under that folder (`/` for the whole **Volume**) w
 FlareFS is built for documents. Some large files that applications rewrite in place work correctly, but slowly. A write fetches only the chunks around what it changes, and each **Commit** reads and hashes only the chunks around what changed, unless more than half the file changed (#89, ADR 0038). But each **Commit** still sends the server the whole file's list of chunks, which grows with the file (#372). Use them from one machine at a time (ADR 0009):
 
 - **Disk images** (VM disks and the like): here be dragons. A busy virtual machine writes all over its disk, and each **Commit** of an image tens of GiB in size sends a list of tens of thousands of chunks. Keep them off a **Volume**.
-- **Databases used in place**, such as SQLite, Access, or MYOB and QuickBooks company files in single-user mode: they work from one machine, and a busy one commits often.
+- **Databases used in place**, such as SQLite, Access, or MYOB and QuickBooks company files in single-user mode: they work from one machine, and a busy one commits often. **Never open one for writing on two machines at once.** Their locks don't reach the other machine, so one machine's changes can be lost even though its application reported them saved, or the database can be corrupted. FlareFS doesn't stop you yet (#435).
 - **Large PST files**: they work. Outlook's OST cache belongs on the local disk, not on a **Volume**.
 
 **Volume** names follow Windows rules on every machine (ADR 0011). So on Linux, `chmod` only sets or clears the Windows read-only attribute, from the owner's write bit. `chown` to another user, hard links (ADR 0042), symlinks, device nodes, FIFOs and extended attributes are refused.
