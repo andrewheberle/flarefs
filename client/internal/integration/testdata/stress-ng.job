@@ -11,10 +11,13 @@
 # Left out until their bugs are fixed, each fix adding its stressors back:
 # - #402, a file unlinked while open fails fstat, read and ftruncate: hdd,
 #   seek, fallocate, readahead, copy-file, sync-file and fcntl.
+#   mmap waits for it too: its mmap-file option unlinks the file at once, and
+#   ignores the errors. Add it back with mmap-bytes 128K, as it syncs each
+#   page, and each sync is a Commit.
 # - #403, readdir after rewinddir shows the folder as it was at opendir: dir.
 # - #404, a name over 255 bytes fails with EINVAL, not ENAMETOOLONG: filename.
-# Left out for now as too slow to end on their op counts within the timeout:
-# fstat, fpunch and mmap.
+# In stress-ng-timed.job instead: fstat and fpunch, which run to the timeout
+# on any file system, whatever their op counts.
 # Left out by design: link, symlink, mknod and xattr, which FlareFS refuses
 # (ADR 0011), and stressors that never touch the mount, such as getdent,
 # splice and io.

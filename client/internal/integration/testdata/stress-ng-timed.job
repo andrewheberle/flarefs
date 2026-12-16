@@ -1,0 +1,24 @@
+# stress-ng job for the stressors that run to the timeout on any file system,
+# whatever their op counts. TestStressNG (stress_linux_test.go) runs it after
+# stress-ng.job. By hand, against any mount:
+#
+#   stress-ng --job stress-ng-timed.job --temp-path /mnt/flarefs/x \
+#     --fstat-dir /mnt/flarefs/x/files
+#
+# fstat needs --fstat-dir, naming a folder on the mount with a few files in
+# it, as it uses /dev otherwise.
+#
+# verify is off for fpunch. FlareFS has no fallocate, so stress-ng zeroes a
+# range with a seek and a write, at a file position its 4 processes share.
+# Some zeros land elsewhere, and its check for them fails. fstat's checks are
+# always on.
+
+run sequential
+timeout 10s
+metrics-brief
+
+# Threads opening, checking and closing one file at once.
+fstat 2
+
+# Processes writing and truncating through one shared file descriptor.
+fpunch 2

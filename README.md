@@ -117,6 +117,7 @@ The terms in bold are defined in [GLOSSARY.md](GLOSSARY.md).
   - Integration tests run on Linux and Windows against a local server, behind a proxy that adds latency and drops connections.
   - Share modes are checked against NTFS.
   - A scenario suite replays Office saves and other actions, and fails when the number of server calls an action makes changes.
+  - stress-ng and pjdfstest on Linux, and WinFsp's own winfsp-tests on Windows, run against a mount in CI, for races and wrong errors. They report without gating a merge, and leave out or list as expected what FlareFS refuses by design and the bugs still open.
 
 `client/README.md`, `server/README.md` and `web/README.md` cover the details and the flags.
 
