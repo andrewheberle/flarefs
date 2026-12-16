@@ -31,8 +31,11 @@ chdir-ops 1
 chmod 2
 chmod-ops 4
 
+# The first instance makes the file they share and deletes it when done. One
+# that looks too early sleeps 100 ms, so with few ops it can miss the file, and
+# then retries for 100 s and has stress-ng exit 3, on any file system.
 chown 2
-chown-ops 32
+chown-ops 2048
 
 dentry 2
 dentries 64
