@@ -33,7 +33,8 @@ A multi-user file system on Cloudflare Workers, Durable Objects and R2, which Wi
 | Office's "locked for editing" across machines | ✅ | **Share modes** checked against other machines |
 | Changes from other machines appear promptly | ✅ | Pushed to every machine, refreshing Explorer |
 | Two saves of the same file keep both versions | ✅ | The second becomes a **Conflicted copy** |
-| Locks kept through a brief network drop | 🚧 | Phase 3; today a drop releases them at once |
+| Locks kept through a brief network drop | 🚧 | [#414](https://github.com/andrewheberle/flarefs/issues/414); today a drop releases them at once |
+| Sessions kept open as their sign-in renews | 🚧 | [#416](https://github.com/andrewheberle/flarefs/issues/416), and the web app in [#417](https://github.com/andrewheberle/flarefs/issues/417) (ADR 0041); today a busy **Session** reconnects about hourly |
 | Databases and disk images from one machine | ✅ | Correct, though not fast |
 | The same database written from two machines at once | ❌ | Fails safe as a **Conflicted copy** (ADR 0009) |
 | Hard links, symlinks and reparse points | ❌ | |
@@ -208,7 +209,10 @@ The design review's plan is in phases. Phases 0 and 1 (decisions and spikes) are
   - **Volumes** giving their **Devices** telemetry settings ([#241](https://github.com/andrewheberle/flarefs/issues/241), ADR 0029), in order: settings in `HelloResult` ([#242](https://github.com/andrewheberle/flarefs/issues/242)), admin routes to set them ([#243](https://github.com/andrewheberle/flarefs/issues/243)), and the client applying them from the first `Hello` ([#244](https://github.com/andrewheberle/flarefs/issues/244)).
 - **Releases:** deploying the Worker from CI on a release tag ([#204](https://github.com/andrewheberle/flarefs/issues/204)).
 - **Web access** ([#209](https://github.com/andrewheberle/flarefs/issues/209), ADRs 0025 and 0026): a file manager in the browser, signed in through the Worker's own OAuth server (ADR 0034), in three slices. Sign in, browse and download ([#210](https://github.com/andrewheberle/flarefs/issues/210)) is done; next come new folder, rename, move and delete ([#211](https://github.com/andrewheberle/flarefs/issues/211)), and uploads, which encryption and the GC fences no longer block ([#212](https://github.com/andrewheberle/flarefs/issues/212)).
-- **Multi-user (Phase 3):** per-**Volume** roles, a **Session** grace period with catch-up through `ChangesSince`, and handling lost **Handles**. Not yet broken into issues.
+- **Sessions through drops and renewals** (ADR 0041), in order:
+  1. renewing a **Session**'s sign-in over its WebSocket, rather than closing it when its token expires ([#416](https://github.com/andrewheberle/flarefs/issues/416)), then in the web app through a Worker route ([#417](https://github.com/andrewheberle/flarefs/issues/417));
+  2. keeping a dropped **Session**'s **Handles** for 90 s, and resuming it on reconnect ([#414](https://github.com/andrewheberle/flarefs/issues/414)).
+- **Multi-user (Phase 3):** per-**Volume** roles, catch-up through `ChangesSince`, and handling lost **Handles**. Not yet broken into issues.
 - **Being considered:**
   - asynchronous commits ([#129](https://github.com/andrewheberle/flarefs/issues/129), [#138](https://github.com/andrewheberle/flarefs/issues/138));
   - a shared chunk cache for an office ([#152](https://github.com/andrewheberle/flarefs/issues/152));
