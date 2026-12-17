@@ -37,6 +37,11 @@ export function fileHref(volume: string, id: bigint): string {
   return `/v1/volumes/${encodeURIComponent(volume)}/files/${id.toString()}`;
 }
 
+/** Where the web app renews the sign-in of a Session on Volume `volume` (ADR 0041). */
+export function renewPath(volume: string): string {
+  return `/v1/volumes/${encodeURIComponent(volume)}/session/renew`;
+}
+
 /** The URL of Volume `volume`'s Session WebSocket, on the page's own origin. */
 export function sessionUrl(location: { protocol: string; host: string }, volume: string): string {
   const scheme = location.protocol === "https:" ? "wss:" : "ws:";

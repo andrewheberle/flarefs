@@ -1,5 +1,6 @@
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { SignedOut } from "../src/api";
 import {
   ChangeKind,
   ChangesSchema,
@@ -11,7 +12,7 @@ import {
   type ClientMessage,
   type ServerMessage,
 } from "../src/gen/flarefs/v1/flarefs_pb";
-import { Disconnected, Refused, WebSocketSession, machineName, type Socket } from "../src/session";
+import { Disconnected, RENEW_MARGIN_MS, Refused, WebSocketSession, machineName, type Renewal, type Socket } from "../src/session";
 import { change, entry } from "./fake";
 
 /** A fake browser WebSocket: the test answers each message the Session sends. */
@@ -189,5 +190,132 @@ describe("machineName", () => {
     { ua: "", want: "A browser (web)" },
   ])("names $want", ({ ua, want }) => {
     expect(machineName(ua)).toBe(want);
+  });
+});
+
+/** A Hello answered with an expiry, then lookups answered as `lookups` says, each from the next of its answers. */
+function renewingServer(expiresMs: number, lookups: ("ok" | "expired")[] = []): (message: ClientMessage) => ServerMessage["kind"] | null {
+  return (m) => {
+    if (m.call.case === "hello") {
+      return {
+        case: "reply",
+        value: create(ReplySchema, { id: m.id, result: { case: "hello", value: { session: "s1", volumeLabel: "Office", expiresMs: BigInt(expiresMs) } } }),
+      };
+    }
+    if (m.call.case !== "lookup") {
+      return null;
+    }
+    return lookups.shift() === "expired"
+      ? { case: "reply", value: create(ReplySchema, { id: m.id, result: { case: "error", value: { code: Code.SIGN_IN_EXPIRED, detail: "" } } }) }
+      : { case: "reply", value: create(ReplySchema, { id: m.id, result: { case: "lookup", value: { entry: entry(2, 1, "a") } } }) };
+  };
+}
+
+/** A renewer that records the Sessions it renews, and answers each with the next of `answers`, or the last again. */
+function renewer(...answers: Renewal[]): { renew: (session: string) => Promise<Renewal>; renewed: string[] } {
+  const renewed: string[] = [];
+  return {
+    renewed,
+    renew: (session) => {
+      renewed.push(session);
+      const answer = answers.length > 1 ? answers.shift() : answers[0];
+      return Promise.resolve(answer ?? { kind: "ended" });
+    },
+  };
+}
+
+async function openedWith(socket: FakeSocket, renew: (session: string) => Promise<Renewal>): Promise<WebSocketSession> {
+  const session = WebSocketSession.open(socket, "Firefox on Linux (web)", renew);
+  socket.emit("open");
+  return session;
+}
+
+describe("renewing a WebSocketSession's sign-in (ADR 0041)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("says in its Hello that it renews, only with a renewer, and keeps its ID", async () => {
+    const plain = new FakeSocket(server());
+    await opened(plain);
+    expect(plain.sent[0]?.call).toMatchObject({ case: "hello", value: { renewsSignIn: false } });
+    const socket = new FakeSocket(renewingServer(Date.now() + 3_600_000));
+    const session = await openedWith(socket, renewer().renew);
+    expect(socket.sent[0]?.call).toMatchObject({ case: "hello", value: { renewsSignIn: true } });
+    expect(session.id).toBe("s1");
+  });
+
+  it("calls the route first for a call within the margin of the expiry, and not before", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: 1_000_000_000 });
+    const r = renewer({ kind: "renewed", expiresMs: Date.now() + 3_600_000 + 3_600_000, cachesStale: false });
+    const session = await openedWith(new FakeSocket(renewingServer(Date.now() + 3_600_000)), r.renew);
+    await session.lookup(["a"]);
+    expect(r.renewed).toEqual([]);
+    vi.setSystemTime(Date.now() + 3_600_000 - RENEW_MARGIN_MS + 1);
+    await session.lookup(["a"]);
+    expect(r.renewed).toEqual(["s1"]);
+    expect(session.renewalDueIn()).toBeGreaterThan(0);
+  });
+
+  it("renews and sends a call again once it's refused as expired", async () => {
+    const r = renewer({ kind: "renewed", expiresMs: Date.now() + 3_600_000, cachesStale: false });
+    const socket = new FakeSocket(renewingServer(Date.now() + 3_600_000, ["expired", "ok"]));
+    const session = await openedWith(socket, r.renew);
+    await expect(session.lookup(["a"])).resolves.toMatchObject({ entry: { name: "a" } });
+    expect(r.renewed).toEqual(["s1"]);
+    expect(socket.sent.map((m) => m.call.case)).toEqual(["hello", "lookup", "lookup"]);
+  });
+
+  it("fails a call refused as expired twice", async () => {
+    const r = renewer({ kind: "renewed", expiresMs: Date.now() + 3_600_000, cachesStale: false });
+    const session = await openedWith(new FakeSocket(renewingServer(Date.now() + 3_600_000, ["expired", "expired"])), r.renew);
+    await expect(session.lookup(["a"])).rejects.toEqual(new Refused(Code.SIGN_IN_EXPIRED, ""));
+    expect(r.renewed).toEqual(["s1"]);
+  });
+
+  it("makes one renewal for calls made while it's under way", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: 1_000_000_000 });
+    let release = (): void => undefined;
+    const renewed: string[] = [];
+    const renew = (session: string): Promise<Renewal> => {
+      renewed.push(session);
+      return new Promise((resolve) => {
+        release = () => {
+          resolve({ kind: "renewed", expiresMs: Date.now() + 3_600_000, cachesStale: false });
+        };
+      });
+    };
+    const session = await openedWith(new FakeSocket(renewingServer(Date.now() + 60_000)), renew);
+    const calls = Promise.all([session.lookup(["a"]), session.lookup(["a"])]);
+    await Promise.resolve();
+    release();
+    await calls;
+    expect(renewed).toEqual(["s1"]);
+  });
+
+  it("tells its listeners when a renewal says the caches are stale", async () => {
+    const r = renewer({ kind: "renewed", expiresMs: Date.now() + 3_600_000, cachesStale: true });
+    const session = await openedWith(new FakeSocket(renewingServer(Date.now() + 3_600_000)), r.renew);
+    let stale = 0;
+    session.onCachesStale(() => stale++);
+    await session.renew();
+    expect(stale).toBe(1);
+  });
+
+  it("tells its listeners, and fails, when the sign-in has ended", async () => {
+    const session = await openedWith(new FakeSocket(renewingServer(Date.now() + 3_600_000)), renewer({ kind: "signed-out" }).renew);
+    let signedOut = 0;
+    session.onSignedOut(() => signedOut++);
+    await expect(session.renew()).rejects.toBeInstanceOf(SignedOut);
+    expect(signedOut).toBe(1);
+  });
+
+  it("still sends a call within the margin when the renewal may pass, until the sign-in expires", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: 1_000_000_000 });
+    const r = renewer({ kind: "unavailable", reason: "the server answered 503", retryMs: 30_000 });
+    const session = await openedWith(new FakeSocket(renewingServer(Date.now() + 60_000)), r.renew);
+    await expect(session.lookup(["a"])).resolves.toMatchObject({ entry: { name: "a" } });
+    vi.setSystemTime(Date.now() + 60_000);
+    await expect(session.lookup(["a"])).rejects.toBeInstanceOf(Disconnected);
   });
 });

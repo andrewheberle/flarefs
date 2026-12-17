@@ -191,24 +191,29 @@ async function signOutOf(request: Request, env: Env, ctx: ExecutionContext, conf
  * app makes a request first that does.
  *
  * @param fresh - check the access token in KV rather than the isolate's cache, for opening a Session.
+ * @param refreshWithin - with `refresh`, also renew an access token that's
+ * valid but expires within this many milliseconds, so that renewing a
+ * Session's sign-in moves its expiry on (ADR 0041). If the provider can't be
+ * asked meanwhile, the answer is `unavailable`, though the token still works.
  */
 export async function authenticateBrowser(
   request: Request,
   env: Env,
   ctx: ExecutionContext,
   config: OAuthConfig,
-  { fresh, refresh }: { readonly fresh: boolean; readonly refresh: boolean },
+  { fresh, refresh, refreshWithin }: { readonly fresh: boolean; readonly refresh: boolean; readonly refreshWithin?: number },
 ): Promise<BrowserAuth> {
   const web = webOrigin(config);
   const access = cookie(request, ACCESS_COOKIE);
+  const refreshToken = cookie(request, REFRESH_COOKIE);
+  const canRefresh = refresh && refreshToken !== null && refreshToken !== "";
   if (access !== null && access !== "") {
     const principal = await authenticateToken(access, env, config, fresh, web);
-    if (principal !== null) {
+    if (principal !== null && !(canRefresh && dueWithin(principal, refreshWithin))) {
       return { kind: "signed-in", principal, cookies: [] };
     }
   }
-  const refreshToken = cookie(request, REFRESH_COOKIE);
-  if (!refresh || refreshToken === null || refreshToken === "") {
+  if (!canRefresh) {
     return { kind: "signed-out", cookies: [] };
   }
   const clientId = await clientIdOf(request, env, config);
@@ -233,6 +238,11 @@ export async function authenticateBrowser(
     }
     return { kind: "signed-in", principal, cookies: tokenCookies(tokens, clientId) };
   });
+}
+
+/** Whether `principal`'s token expires within `ms` milliseconds; never without `ms`. */
+function dueWithin(principal: Principal, ms: number | undefined): boolean {
+  return ms !== undefined && principal.expires !== undefined && principal.expires - Date.now() <= ms;
 }
 
 /** Refreshes in this isolate, by their refresh token's hash, with when their answer stops being shared. */

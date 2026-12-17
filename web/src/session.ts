@@ -8,9 +8,30 @@ import {
   type LookupResult,
   type Reply,
 } from "./gen/flarefs/v1/flarefs_pb";
+import { SignedOut } from "./api";
 
 /** The protocol version the app speaks. */
 const PROTOCOL_VERSION = 1;
+
+/**
+ * How long before its sign-in expires a Session renews it (ADR 0041): the
+ * native client's `RefreshMargin`.
+ */
+export const RENEW_MARGIN_MS = 5 * 60 * 1000;
+
+/** What asking the Worker to renew a Session's sign-in came to (#417). */
+export type Renewal =
+  /** Renewed: the sign-in now expires at `expiresMs`, or never. With `cachesStale`, what the app shows may have missed changes. */
+  | { readonly kind: "renewed"; readonly expiresMs: number | null; readonly cachesStale: boolean }
+  /** The browser's sign-in has ended. */
+  | { readonly kind: "signed-out" }
+  /** The Session has gone, or the Volume refused to renew it and closed it. */
+  | { readonly kind: "ended" }
+  /** It couldn't be asked, or couldn't answer, for a reason that may pass: try again after `retryMs`. */
+  | { readonly kind: "unavailable"; readonly reason: string; readonly retryMs: number };
+
+/** Asks the Worker to renew the sign-in of the Session with ID `session`. */
+export type Renewer = (session: string) => Promise<Renewal>;
 
 /**
  * What the app needs from a **Session** (ADR 0025): the calls it makes, and
@@ -61,6 +82,15 @@ type Call = MessageInitShape<typeof ClientMessageSchema>["call"];
 export class WebSocketSession implements VolumeSession {
   /** The Volume's label, from the Hello. */
   label = "";
+  /** The Session's ID, from the Hello. */
+  id = "";
+
+  /** When the Session's sign-in expires, in milliseconds since the epoch, or `null` if it doesn't. */
+  private expiresMs: number | null = null;
+  /** The renewal under way, which calls made meanwhile wait for. */
+  private renewing: Promise<void> | null = null;
+  private readonly staleListeners = new Set<() => void>();
+  private readonly signedOutListeners = new Set<() => void>();
 
   private nextId = 1n;
   private readonly waiting = new Map<bigint, { resolve: (reply: Reply) => void; reject: (err: Error) => void }>();
@@ -68,7 +98,10 @@ export class WebSocketSession implements VolumeSession {
   private readonly closeListeners = new Set<() => void>();
   private closed = false;
 
-  private constructor(private readonly socket: Socket) {
+  private constructor(
+    private readonly socket: Socket,
+    private readonly renewer: Renewer | undefined,
+  ) {
     socket.binaryType = "arraybuffer";
     socket.addEventListener("message", (event) => {
       this.receive(event.data);
@@ -83,13 +116,16 @@ export class WebSocketSession implements VolumeSession {
 
   /**
    * Opens a Session over `socket`, once it's open, and says Hello as
-   * `machine`.
+   * `machine`. With `renewer`, the Session renews its sign-in through it
+   * rather than end when it expires (ADR 0041): before a call, once the
+   * sign-in expires within {@link RENEW_MARGIN_MS}, and once more after a
+   * call is refused with CODE_SIGN_IN_EXPIRED.
    *
    * @throws {@link Disconnected} if the socket closes first, or
    * {@link Refused} if the Hello is refused, having closed the socket.
    */
-  static async open(socket: Socket, machine: string): Promise<WebSocketSession> {
-    const session = new WebSocketSession(socket);
+  static async open(socket: Socket, machine: string, renewer?: Renewer): Promise<WebSocketSession> {
+    const session = new WebSocketSession(socket, renewer);
     await new Promise<void>((resolve, reject) => {
       socket.addEventListener("open", () => {
         resolve();
@@ -99,11 +135,16 @@ export class WebSocketSession implements VolumeSession {
       });
     });
     try {
-      const result = await session.call({ case: "hello", value: { protocolVersion: PROTOCOL_VERSION, machine } });
+      const result = await session.send({
+        case: "hello",
+        value: { protocolVersion: PROTOCOL_VERSION, machine, renewsSignIn: renewer !== undefined },
+      });
       if (result.case !== "hello") {
         throw new Error(`the server answered Hello with ${String(result.case)}`);
       }
       session.label = result.value.volumeLabel;
+      session.id = result.value.session;
+      session.expiresMs = result.value.expiresMs === undefined ? null : Number(result.value.expiresMs);
       return session;
     } catch (err) {
       // The server keeps the WebSocket open after refusing a Hello.
@@ -148,7 +189,118 @@ export class WebSocketSession implements VolumeSession {
     this.end();
   }
 
-  private call(call: Call): Promise<Exclude<Reply["result"], { case: "error" }>> {
+  /**
+   * How long until the Session should renew its sign-in, in milliseconds,
+   * negative if it's due, or `null` if it never needs to: its sign-in
+   * doesn't expire, or it doesn't renew.
+   */
+  renewalDueIn(): number | null {
+    if (this.renewer === undefined || this.expiresMs === null) {
+      return null;
+    }
+    return this.expiresMs - RENEW_MARGIN_MS - Date.now();
+  }
+
+  /**
+   * Renews the Session's sign-in, or joins the renewal under way.
+   *
+   * @throws {@link SignedOut} if the browser's sign-in has ended, having told
+   * {@link onSignedOut}'s listeners, or {@link Disconnected} if it couldn't be
+   * renewed, with the reason.
+   */
+  renew(): Promise<void> {
+    const renewer = this.renewer;
+    if (renewer === undefined) {
+      return Promise.resolve();
+    }
+    this.renewing ??= renewer(this.id)
+      .then((renewal) => {
+        this.renewed(renewal);
+      })
+      .finally(() => {
+        this.renewing = null;
+      });
+    return this.renewing;
+  }
+
+  /** Calls `listener` when a renewal says what the app shows may have missed changes, so it reloads. */
+  onCachesStale(listener: () => void): () => void {
+    this.staleListeners.add(listener);
+    return () => this.staleListeners.delete(listener);
+  }
+
+  /** Calls `listener` when a renewal finds the browser's sign-in has ended. */
+  onSignedOut(listener: () => void): () => void {
+    this.signedOutListeners.add(listener);
+    return () => this.signedOutListeners.delete(listener);
+  }
+
+  private renewed(renewal: Renewal): void {
+    switch (renewal.kind) {
+      case "renewed":
+        this.expiresMs = renewal.expiresMs;
+        if (renewal.cachesStale) {
+          for (const listener of this.staleListeners) {
+            listener();
+          }
+        }
+        return;
+      case "signed-out":
+        for (const listener of this.signedOutListeners) {
+          listener();
+        }
+        throw new SignedOut("the sign-in has ended");
+      case "ended":
+        throw new Disconnected("the Session's sign-in couldn't be renewed");
+      case "unavailable":
+        throw new Disconnected(`the Session's sign-in couldn't be renewed: ${renewal.reason}`);
+      default: {
+        const unhandled: never = renewal;
+        throw new Error(`unhandled renewal ${JSON.stringify(unhandled)}`);
+      }
+    }
+  }
+
+  /**
+   * Sends `call`, renewing the sign-in first if it's due, and once more if
+   * the server refuses the call as expired. The app's calls only read, so
+   * sending one again is safe.
+   */
+  private async call(call: Call): Promise<Exclude<Reply["result"], { case: "error" }>> {
+    if (this.renewer === undefined) {
+      return this.send(call);
+    }
+    await this.renewIfDue();
+    try {
+      return await this.send(call);
+    } catch (err) {
+      if (!(err instanceof Refused) || err.code !== Code.SIGN_IN_EXPIRED) {
+        throw err;
+      }
+    }
+    await this.renew();
+    return this.send(call);
+  }
+
+  /**
+   * Renews the sign-in if it's due. A renewal that fails for a reason that
+   * may pass doesn't stop a call while the sign-in hasn't yet expired.
+   */
+  private async renewIfDue(): Promise<void> {
+    const due = this.renewalDueIn();
+    if (due === null || due > 0) {
+      return;
+    }
+    try {
+      await this.renew();
+    } catch (err) {
+      if (err instanceof SignedOut || this.expiresMs === null || Date.now() >= this.expiresMs) {
+        throw err;
+      }
+    }
+  }
+
+  private send(call: Call): Promise<Exclude<Reply["result"], { case: "error" }>> {
     if (this.closed) {
       return Promise.reject(new Disconnected("the Session has ended"));
     }

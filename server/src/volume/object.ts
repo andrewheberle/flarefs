@@ -1410,6 +1410,33 @@ export class VolumeObject extends DurableObject<Env> {
   }
 
   /**
+   * Renews the web app's Session `session` for `principal`, whom the Worker
+   * authenticated by the browser's cookies (ADR 0041, #417). The Session must
+   * be `principal`'s, from the same Grant: another's, or one that doesn't
+   * exist, is `unknown` and left as it is, so no one can end a Session that
+   * isn't theirs. Otherwise it's renewed as {@link renewSession} renews it,
+   * which closes it with {@link EXPIRED_CLOSE} if it's refused.
+   */
+  renewWebSession(session: string, principal: Principal): WebRenewal {
+    const attachment = this.ctx
+      .getWebSockets()
+      .map((w) => readAttachment(w))
+      .find((a) => a?.session === session);
+    if (attachment?.principal !== principal.name || attachment.grant === null || attachment.grant !== (principal.grant ?? null)) {
+      return { kind: "unknown" };
+    }
+    const result = this.renewSession(session, principal);
+    if (result === null) {
+      return { kind: "refused" };
+    }
+    return {
+      kind: "renewed",
+      expiresMs: result.expiresMs === undefined ? null : Number(result.expiresMs),
+      cachesStale: result.cachesStale === true,
+    };
+  }
+
+  /**
    * Pushes `ws` the changes after `since`, withheld while its Session was
    * expired.
    *
@@ -1460,6 +1487,7 @@ export class VolumeObject extends DurableObject<Env> {
           holdsCommits: true,
           cacheKey,
           ...usage(attachment.size, usedSpace(this.ctx.storage.sql)),
+          ...(attachment.expires === null ? {} : { expiresMs: BigInt(attachment.expires) }),
         },
       },
     });
@@ -1510,6 +1538,20 @@ function sendReply(ws: WebSocket, reply: Reply): void {
     // The WebSocket is closing; its close handler ends its Session.
   }
 }
+
+/** What {@link VolumeObject.renewWebSession} did. */
+export type WebRenewal =
+  | {
+      readonly kind: "renewed";
+      /** When the Session's sign-in now expires, in milliseconds since the epoch, or `null` if it doesn't. */
+      readonly expiresMs: number | null;
+      /** Whether the changes withheld while it was expired couldn't all be pushed, so the app must reload what it shows. */
+      readonly cachesStale: boolean;
+    }
+  /** No such Session, or another Principal's or Grant's: nothing was done. */
+  | { readonly kind: "unknown" }
+  /** The renewal was refused, and the Session closed with {@link EXPIRED_CLOSE}. */
+  | { readonly kind: "refused" };
 
 /** The detail of a call refused with CODE_SIGN_IN_EXPIRED. */
 const SIGN_IN_EXPIRED_DETAIL = "the sign-in's token has expired: renew it, then send the call again";

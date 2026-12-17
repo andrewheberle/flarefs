@@ -7,3 +7,4 @@ node_modules/
 /test-results/
 # wrangler dev's storage during `npm run e2e`.
 /.e2e-state/
+/.e2e-state-short/

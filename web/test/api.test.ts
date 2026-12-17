@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SignedOut, fetchAccount, parseAccount, signInHref } from "../src/api";
+import { SignedOut, fetchAccount, parseAccount, parseRenewal, renewSession, signInHref } from "../src/api";
 
 describe("parseAccount", () => {
   it("accepts the Worker's answer", () => {
@@ -47,5 +47,53 @@ describe("signInHref", () => {
     { path: "/v/dev/a b?x=1", want: "/login?next=%2Fv%2Fdev%2Fa%20b%3Fx%3D1" },
   ])("comes back to $path", ({ path, want }) => {
     expect(signInHref(path)).toBe(want);
+  });
+});
+
+describe("renewSession", () => {
+  it("posts the Session's ID to the Volume's renewal route, and reads the expiry", async () => {
+    const requests: { url: string; init: RequestInit | undefined }[] = [];
+    const fetcher = (url: string, init?: RequestInit): Promise<Response> => {
+      requests.push({ url, init });
+      return Promise.resolve(Response.json({ expiresMs: "1800000000000", cachesStale: true }));
+    };
+    await expect(renewSession("my vol", "s1", fetcher as typeof fetch)).resolves.toEqual({
+      kind: "renewed",
+      expiresMs: 1_800_000_000_000,
+      cachesStale: true,
+    });
+    expect(requests[0]?.url).toBe("/v1/volumes/my%20vol/session/renew");
+    expect(requests[0]?.init?.method).toBe("POST");
+    expect(requests[0]?.init?.body).toBe(JSON.stringify({ session: "s1" }));
+  });
+
+  it.each([
+    { status: 401, kind: "signed-out" },
+    { status: 404, kind: "ended" },
+    { status: 409, kind: "ended" },
+    { status: 503, kind: "unavailable" },
+  ])("answers $kind to a $status", async ({ status, kind }) => {
+    const fetcher = (): Promise<Response> => Promise.resolve(new Response("no", { status }));
+    await expect(renewSession("dev", "s1", fetcher)).resolves.toMatchObject({ kind });
+  });
+
+  it("answers unavailable when the request fails", async () => {
+    const fetcher = (): Promise<Response> => Promise.reject(new TypeError("Failed to fetch"));
+    await expect(renewSession("dev", "s1", fetcher)).resolves.toMatchObject({ kind: "unavailable", reason: "Failed to fetch" });
+  });
+});
+
+describe("parseRenewal", () => {
+  it.each([
+    { name: "null", value: null },
+    { name: "no caches_stale", value: { expiresMs: "1" } },
+    { name: "a numeric expiry", value: { expiresMs: 1, cachesStale: false } },
+    { name: "an expiry that isn't a number", value: { expiresMs: "soon", cachesStale: false } },
+  ])("refuses $name", ({ value }) => {
+    expect(() => parseRenewal(value)).toThrow();
+  });
+
+  it("accepts a sign-in that doesn't expire", () => {
+    expect(parseRenewal({ expiresMs: null, cachesStale: false })).toEqual({ kind: "renewed", expiresMs: null, cachesStale: false });
   });
 });
