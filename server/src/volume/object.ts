@@ -1003,8 +1003,10 @@ export class VolumeObject extends DurableObject<Env> {
     if (c.case === "renew") {
       return this.renew(ws, call.id, c.value.credential);
     }
-    // Only a Session that renews gets here expired (ADR 0041).
-    if (expired(attachment)) {
+    // Only a Session that renews gets here expired (ADR 0041). A Release is
+    // answered all the same: it only gives up the Session's own Handle, and
+    // refused, it would leave a closed file locked once the Session renews.
+    if (expired(attachment) && c.case !== "release") {
       return refusal(call.id, Code.SIGN_IN_EXPIRED, SIGN_IN_EXPIRED_DETAIL);
     }
     const { id } = call;

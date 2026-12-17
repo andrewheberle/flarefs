@@ -369,7 +369,7 @@ func (s *Session) Call(ctx context.Context, msg *flarefsv1.ClientMessage) (reply
 			return nil, err
 		}
 		if conn != nil {
-			if err := s.renewAhead(ctx, conn); err != nil {
+			if err := s.renewAhead(ctx, conn); err != nil && !releaseThrough(msg, err) {
 				if errors.Is(err, errNotSent) {
 					continue // the connection had already gone: wait for the next
 				}
@@ -489,7 +489,7 @@ func (s *Session) Send(ctx context.Context, msg *flarefsv1.ClientMessage) (wait 
 	case conn == nil:
 		return nil, fmt.Errorf("sending while the connection is down: %w", ErrDisconnected)
 	}
-	if err := s.renewAhead(ctx, conn); err != nil {
+	if err := s.renewAhead(ctx, conn); err != nil && !releaseThrough(msg, err) {
 		if errors.Is(err, errNotSent) {
 			return nil, fmt.Errorf("the connection had gone when sending: %w", ErrDisconnected)
 		}
@@ -511,19 +511,13 @@ func (s *Session) Send(ctx context.Context, msg *flarefsv1.ClientMessage) (wait 
 			return nil, err
 		}
 		reply, err = s.result(ctx, reply)
-		if !expiredRefusal(err) || s.cfg.Tokens == nil {
-			return reply, err
-		}
-		if err := s.renewAfterExpiry(wctx, conn); err != nil {
-			if errors.Is(err, errNotSent) {
-				return nil, fmt.Errorf("the connection had gone when sending again: %w", ErrDisconnected)
+		if expiredRefusal(err) && s.cfg.Tokens != nil {
+			// Renewed for the calls that follow, but not sent again: a
+			// later message, such as a newer change of the same times, may
+			// have landed since (ADR 0041).
+			if rerr := s.renewAfterExpiry(wctx, conn); rerr != nil && !errors.Is(rerr, errNotSent) {
+				s.log.DebugContext(ctx, "renewing after a message was refused as expired", slog.Any("err", rerr))
 			}
-			return nil, err
-		}
-		s.renewals.expired.Add(1)
-		reply, err = s.callOn(wctx, conn, msg)
-		if errors.Is(err, errNotSent) {
-			return nil, fmt.Errorf("the connection had gone when sending again: %w", ErrDisconnected)
 		}
 		return reply, err
 	}, nil

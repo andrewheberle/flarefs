@@ -206,6 +206,61 @@ func TestIdleSessionSendsNothing(t *testing.T) {
 
 func TestCallRefusedAsExpiredIsRenewedAndSentAgain(t *testing.T) {
 	ctx := context.Background()
+	s, tokens, f, r := renewSetup(t, nil)
+	r.expired.Store(1)
+	if _, err := s.Call(ctx, lookup("a")); err != nil {
+		t.Fatalf("the call = %v, want it renewed and answered", err)
+	}
+	if got, want := f.writtenKinds(), []string{"lookup", "renew", "lookup"}; !slices.Equal(got, want) {
+		t.Errorf("calls = %v, want %v", got, want)
+	}
+	// The token hadn't changed, so it was refreshed.
+	if got := r.renewedWith(); !slices.Equal(got, []string{"t1-refreshed"}) {
+		t.Errorf("renewed with %v, want the refreshed token", got)
+	}
+	tokens.mu.Lock()
+	refreshes := tokens.refreshes
+	tokens.mu.Unlock()
+	if refreshes != 1 {
+		t.Errorf("%d refreshes, want 1", refreshes)
+	}
+	if got := s.Stats().Renewals.Expired; got != 1 {
+		t.Errorf("Renewals.Expired = %d, want 1", got)
+	}
+}
+
+// TestSentMessageRefusedAsExpiredIsNotSentAgain checks that a message sent
+// without waiting for its reply, refused as expired, renews the Session for
+// what follows but isn't sent again, as a later message may have landed
+// since and sending it again would undo that.
+func TestSentMessageRefusedAsExpiredIsNotSentAgain(t *testing.T) {
+	ctx := context.Background()
+	s, _, f, r := renewSetup(t, nil)
+	r.expired.Store(1)
+	wait, err := s.Send(ctx, lookup("a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wait(ctx); !expiredRefusal(err) {
+		t.Fatalf("the sent message = %v, want its CODE_SIGN_IN_EXPIRED refusal", err)
+	}
+	if got, want := f.writtenKinds(), []string{"lookup", "renew"}; !slices.Equal(got, want) {
+		t.Errorf("calls = %v, want %v: renewed, not sent again", got, want)
+	}
+	if _, err := s.Call(ctx, lookup("b")); err != nil {
+		t.Fatalf("the next call = %v, want it answered on the renewed Session", err)
+	}
+	if got := r.renewedWith(); !slices.Equal(got, []string{"t1-refreshed"}) {
+		t.Errorf("renewed with %v, want the refreshed token once", got)
+	}
+}
+
+// TestReleaseGoesThroughARenewalThatMayPass checks that a Release is sent
+// when renewing fails for a reason that may pass, as the server answers it
+// on an expired Session, and the Handle would otherwise stay locked.
+func TestReleaseGoesThroughARenewalThatMayPass(t *testing.T) {
+	ctx := context.Background()
+	release := &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Release{Release: &flarefsv1.Release{Handle: 7}}}
 	for _, tt := range []struct {
 		name string
 		send bool
@@ -214,35 +269,22 @@ func TestCallRefusedAsExpiredIsRenewedAndSentAgain(t *testing.T) {
 		{"through Send", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			s, tokens, f, r := renewSetup(t, nil)
-			r.expired.Store(1)
+			s, tokens, f, _ := renewSetup(t, nil)
+			tokens.set("", errors.New("the network is down"))
 			var err error
 			if tt.send {
 				var wait func(context.Context) (*flarefsv1.Reply, error)
-				if wait, err = s.Send(ctx, lookup("a")); err == nil {
+				if wait, err = s.Send(ctx, release); err == nil {
 					_, err = wait(ctx)
 				}
 			} else {
-				_, err = s.Call(ctx, lookup("a"))
+				_, err = s.Call(ctx, release)
 			}
 			if err != nil {
-				t.Fatalf("the call = %v, want it renewed and answered", err)
+				t.Fatalf("the Release = %v, want it sent and answered", err)
 			}
-			if got, want := f.writtenKinds(), []string{"lookup", "renew", "lookup"}; !slices.Equal(got, want) {
+			if got, want := f.writtenKinds(), []string{"release"}; !slices.Equal(got, want) {
 				t.Errorf("calls = %v, want %v", got, want)
-			}
-			// The token hadn't changed, so it was refreshed.
-			if got := r.renewedWith(); !slices.Equal(got, []string{"t1-refreshed"}) {
-				t.Errorf("renewed with %v, want the refreshed token", got)
-			}
-			tokens.mu.Lock()
-			refreshes := tokens.refreshes
-			tokens.mu.Unlock()
-			if refreshes != 1 {
-				t.Errorf("%d refreshes, want 1", refreshes)
-			}
-			if got := s.Stats().Renewals.Expired; got != 1 {
-				t.Errorf("Renewals.Expired = %d, want 1", got)
 			}
 		})
 	}

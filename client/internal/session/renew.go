@@ -150,6 +150,14 @@ func (s *Session) tokenFailed(conn *connection, err error) error {
 	return err
 }
 
+// releaseThrough reports whether msg goes on despite err, a renewal that
+// failed for a reason that may pass: a Release does, as the server answers
+// it on an expired Session, and the caller has let the Handle go, so it
+// would stay locked (ADR 0041).
+func releaseThrough(msg *flarefsv1.ClientMessage, err error) bool {
+	return msg.GetRelease() != nil && errors.Is(err, ErrDisconnected) && !errors.Is(err, errNotSent)
+}
+
 // expiredRefusal reports whether err is a call refused because the
 // Session's sign-in had expired, so it wasn't applied.
 func expiredRefusal(err error) bool {

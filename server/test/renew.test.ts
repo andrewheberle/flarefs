@@ -210,6 +210,29 @@ describe("renewing a Session's sign-in (ADR 0041)", () => {
     b.close();
   });
 
+  it("answers an expired Session's Release, so a file it closes isn't left locked", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    const device = newDevice();
+    const { tokens } = await signIn(device);
+    const a = await mount(tokens, device);
+    const name = `released-${device}`;
+    const held = await create(a, name);
+    const b = await other();
+    expire();
+
+    expect(codeOf(await a.call({ case: "release", value: { handle: held.handle } }))).toBe("ok");
+    // Released: another Session may now open it for writing (ADR 0043).
+    const opened = await b.call({
+      case: "open",
+      value: { path: [name], disposition: Disposition.OPEN_IF, access: { read: true, write: true }, share: { read: true, write: true, delete: true } },
+    });
+    expect(codeOf(opened)).toBe("ok");
+    // Other calls are still refused until it renews.
+    expect(codeOf(await a.call({ case: "lookup", value: { path: [name] } }))).toBe(Code.SIGN_IN_EXPIRED);
+    a.close();
+    b.close();
+  });
+
   it("refuses a token whose Grant the Volume has recorded as revoked", async () => {
     const device = newDevice();
     const { tokens, clientId } = await signIn(device);
