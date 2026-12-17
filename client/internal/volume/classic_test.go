@@ -664,7 +664,7 @@ func TestReconnectRegistersClassicHandlesAgain(t *testing.T) {
 	_, before := s.stats()
 
 	s.dropSession()
-	fsys.Reconnected()
+	fsys.Reconnected(false)
 	if err := file.Flush(ctx); err != nil {
 		t.Fatalf("Flush after a reconnect: %v", err)
 	}

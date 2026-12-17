@@ -69,12 +69,37 @@ func (h *handle) registered(ctx context.Context) (uint64, error) {
 	}
 }
 
-// Reconnected is for the Session's OnReconnect: it clears the caches, and
-// starts registering every Handle again in the background, since the
-// server released them when the old connection closed. It makes no calls
-// itself, because none can be sent until it returns. Until a Handle is
-// registered again, a Commit through it waits.
-func (f *FS) Reconnected() {
+// ResumeHandles is for the Session's Handles: the server Handles a
+// reconnect's resume keeps (ADR 0040). They're those registered with the
+// server, but not closed, released by Cleanup, or lost. One a reconnect's
+// round hasn't registered again yet belongs to an older Session.
+func (f *FS) ResumeHandles() []uint64 {
+	f.hmu.Lock()
+	var handles []*handle
+	for _, hs := range f.handles {
+		handles = append(handles, hs...)
+	}
+	f.hmu.Unlock()
+	ids := []uint64{}
+	for _, h := range handles {
+		h.mu.Lock()
+		if !h.closed && !h.cleaned && h.reg.state == registered && h.reg.handle != 0 {
+			ids = append(ids, h.reg.handle)
+		}
+		h.mu.Unlock()
+	}
+	return ids
+}
+
+// Reconnected is for the Session's OnReconnect: it clears the caches, as
+// pushes were missed, and starts registering Handles again in the
+// background. If the reconnect resumed the Session (ADR 0040), the server
+// kept every Handle ResumeHandles gave, so only those a round hadn't
+// registered yet are registered; otherwise the server released them all,
+// so every one is. It makes no calls itself, because none can be sent
+// until it returns. Until a Handle is registered again, a Commit through it
+// waits.
+func (f *FS) Reconnected(resumed bool) {
 	f.Reset()
 
 	f.hmu.Lock()
@@ -99,8 +124,9 @@ func (f *FS) Reconnected() {
 	for _, h := range handles {
 		h.mu.Lock()
 		// A Handle that's lost, released by Cleanup, or that the open never
-		// had, isn't registered again.
-		if !h.closed && !h.cleaned && h.reg.state != lost && h.reg.handle != 0 {
+		// had, isn't registered again, nor one the resumed Session kept.
+		kept := resumed && h.reg.state == registered
+		if !h.closed && !h.cleaned && h.reg.state != lost && h.reg.handle != 0 && !kept {
 			done := make(chan struct{})
 			h.reg.state, h.reg.round, h.reg.done = pending, round, done
 			mine = append(mine, h)

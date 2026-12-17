@@ -3,7 +3,9 @@ package volume
 import (
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -44,7 +46,7 @@ func TestReconnectRegistersHandlesAgain(t *testing.T) {
 		return nil
 	})
 	s.dropSession()
-	fsys.Reconnected()
+	fsys.Reconnected(false)
 
 	if err := h.Flush(ctx); err != nil {
 		t.Fatalf("Flush after a reconnect: %v", err)
@@ -122,7 +124,7 @@ func TestReconnectLosesHandles(t *testing.T) {
 			s.mu.Lock()
 			tt.meanwhile(s)
 			s.mu.Unlock()
-			fsys.Reconnected()
+			fsys.Reconnected(false)
 
 			// The changes are saved, but not in the file, which the
 			// application is told (#434).
@@ -166,7 +168,7 @@ func TestCloseWhileRegisteringAgain(t *testing.T) {
 		return nil
 	})
 	s.dropSession()
-	fsys.Reconnected()
+	fsys.Reconnected(false)
 	<-entered
 
 	// Close doesn't wait for the Open; the Handle it registers is released.
@@ -202,7 +204,7 @@ func TestReconnectAgainWhileRegistering(t *testing.T) {
 	// The connection drops again during the Open that registers it.
 	s.setOnOpen(func(*flarefsv1.Open) error { return session.ErrConnectionLost })
 	s.dropSession()
-	fsys.Reconnected()
+	fsys.Reconnected(false)
 	err = h.Flush(ctx)
 	if !errors.Is(err, session.ErrDisconnected) {
 		t.Errorf("Flush with the Handle not registered = %v, want ErrDisconnected", err)
@@ -213,7 +215,7 @@ func TestReconnectAgainWhileRegistering(t *testing.T) {
 
 	// The next reconnect registers it, and the save goes to the file.
 	s.setOnOpen(nil)
-	fsys.Reconnected()
+	fsys.Reconnected(false)
 	if err := h.Flush(ctx); err != nil {
 		t.Fatalf("Flush after the second reconnect: %v", err)
 	}
@@ -260,7 +262,7 @@ func TestReconnectDuringACommit(t *testing.T) {
 					})
 				}
 				s.dropSession()
-				fsys.Reconnected()
+				fsys.Reconnected(false)
 			}
 			err = h.Flush(ctx)
 			if tt.lose && !errors.Is(err, vfs.ErrChangedElsewhere) {
@@ -314,7 +316,7 @@ func TestReconnectFailsAStaleOpen(t *testing.T) {
 			s.mu.Lock()
 			tt.meanwhile(s)
 			s.mu.Unlock()
-			fsys.Reconnected()
+			fsys.Reconnected(false)
 			_, _ = h.(*handle).registered(ctx)
 			if tt.fails {
 				expectChangedElsewhere(t, h)
@@ -344,7 +346,7 @@ func TestReconnectFailsAStaleCreatedOpen(t *testing.T) {
 	s.put(e.ID, []byte("theirs"))
 	s.files[e.ID].gen++
 	s.mu.Unlock()
-	fsys.Reconnected()
+	fsys.Reconnected(false)
 	_, _ = h.(*handle).registered(ctx)
 	expectChangedElsewhere(t, h)
 	_ = h.Close()
@@ -385,7 +387,7 @@ func TestReconnectHandsOffToACommit(t *testing.T) {
 			s.mu.Lock()
 			s.files[3].gen = tt.later
 			s.mu.Unlock()
-			fsys.Reconnected()
+			fsys.Reconnected(false)
 			if _, err := h.registered(ctx); err != nil {
 				t.Fatal(err)
 			}
@@ -412,7 +414,7 @@ func TestReconnectThenOverwrite(t *testing.T) {
 	s.mu.Lock()
 	s.files[3].gen = 10
 	s.mu.Unlock()
-	fsys.Reconnected()
+	fsys.Reconnected(false)
 	if _, err := h.(*handle).registered(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -449,7 +451,7 @@ func TestReconnectRefusedByAnotherWriter(t *testing.T) {
 	s.mu.Unlock()
 	s.setOnOpen(func(*flarefsv1.Open) error { return refusal(flarefsv1.Code_CODE_SHARING_VIOLATION) })
 	s.dropSession()
-	fsys.Reconnected()
+	fsys.Reconnected(false)
 	_, _ = h.(*handle).registered(ctx)
 	expectChangedElsewhere(t, h)
 	// The round logs after it marks the open, so wait for its lines.
@@ -462,5 +464,128 @@ func TestReconnectRefusedByAnotherWriter(t *testing.T) {
 	}
 	if out := logged.String(); !explained(out) {
 		t.Errorf("logged %q: want the refusal explained, naming the writer", out)
+	}
+}
+
+// countOpens counts the Opens s is sent from now on.
+func countOpens(s *server) func() int {
+	var mu sync.Mutex
+	n := 0
+	s.setOnOpen(func(*flarefsv1.Open) error {
+		mu.Lock()
+		n++
+		mu.Unlock()
+		return nil
+	})
+	return func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return n
+	}
+}
+
+func TestResumedReconnectKeepsHandles(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	h, err := fsys.OpenWrite(ctx, 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, h, "mine", 0)
+	if kept := fsys.ResumeHandles(); len(kept) != 1 {
+		t.Fatalf("ResumeHandles() = %v, want the one Handle", kept)
+	}
+
+	// The server kept the Session's Handles (ADR 0040).
+	opens := countOpens(s)
+	fsys.Reconnected(true)
+	if err := h.Flush(ctx); err != nil {
+		t.Fatalf("Flush after a resumed reconnect: %v", err)
+	}
+	if got, gen := s.content(3); got != "mineinal" || gen != 2 {
+		t.Errorf("server has %q at generation %d", got, gen)
+	}
+	if n := opens(); n != 0 {
+		t.Errorf("%d Opens after a resumed reconnect, want none: its Handles are kept", n)
+	}
+	if _, ok := s.named(2, conflictedA); ok {
+		t.Error("a Conflicted copy was made")
+	}
+}
+
+func TestResumeHandlesLeavesOutCleanedHandles(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	// Sharing only reads, so they register.
+	reader := vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: vfs.Access{Read: true}, Share: shareRead}
+	mustOpen(t, fsys, reader)
+	_, cleaned := mustOpen(t, fsys, reader)
+	before := fsys.ResumeHandles()
+	if err := cleaned.Cleanup(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	after := fsys.ResumeHandles()
+	if len(before) != 2 || len(after) != 1 || !slices.Contains(before, after[0]) {
+		t.Errorf("ResumeHandles() = %v, then %v after a Cleanup: want the cleaned Handle left out", before, after)
+	}
+}
+
+func TestResumedReconnectRegistersHandlesAnOlderRoundDidnt(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	h, err := fsys.OpenWrite(ctx, 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, h, "mine", 0)
+
+	// A reconnect that didn't resume, whose round the connection dropped
+	// during: the Handle isn't the new Session's, so a resume can't keep it.
+	s.setOnOpen(func(*flarefsv1.Open) error { return session.ErrConnectionLost })
+	s.dropSession()
+	fsys.Reconnected(false)
+	if err := h.Flush(ctx); !errors.Is(err, session.ErrDisconnected) {
+		t.Fatalf("Flush with the Handle not registered = %v, want ErrDisconnected", err)
+	}
+	if kept := fsys.ResumeHandles(); len(kept) != 0 {
+		t.Errorf("ResumeHandles() = %v, want none: the Handle isn't registered", kept)
+	}
+
+	opens := countOpens(s)
+	fsys.Reconnected(true)
+	if err := h.Flush(ctx); err != nil {
+		t.Fatalf("Flush after the resumed reconnect: %v", err)
+	}
+	if n := opens(); n != 1 {
+		t.Errorf("%d Opens, want 1 to register the Handle the older round didn't", n)
+	}
+}
+
+func TestResumeHandlesLeavesOutLostHandles(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	h, err := fsys.OpenWrite(ctx, 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, h, "mine", 0)
+	s.setOnOpen(func(o *flarefsv1.Open) error {
+		if o.GetDisposition() == flarefsv1.Disposition_DISPOSITION_OPEN {
+			return refusal(flarefsv1.Code_CODE_SHARING_VIOLATION)
+		}
+		return nil
+	})
+	s.dropSession()
+	fsys.Reconnected(false)
+	// Its save goes to a Conflicted copy, once the round has lost it.
+	if err := h.Flush(ctx); !errors.Is(err, vfs.ErrChangedElsewhere) {
+		t.Fatalf("Flush = %v, want vfs.ErrChangedElsewhere", err)
+	}
+	if kept := fsys.ResumeHandles(); len(kept) != 0 {
+		t.Errorf("ResumeHandles() = %v, want none: the Handle is lost", kept)
 	}
 }

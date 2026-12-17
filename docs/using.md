@@ -174,7 +174,7 @@ Dotfiles, files and folders whose names start with `.`, show as hidden on Window
 ## When the connection drops
 
 - **At start:** if the server can't be reached, the mount waits for it for up to `--reconnect-timeout`, as at a sign-in before the network is up. The **Volume** appears once it connects.
-- **While mounted:** a dropped connection is noticed within about 10 s, and the client reconnects. Meanwhile, what it has cached keeps answering, possibly a little out of date.
+- **While mounted:** a dropped connection is noticed within about 10 s, and the client reconnects. Meanwhile, what it has cached keeps answering, possibly a little out of date. For 90 s after a drop, the server keeps the files you have open locked, so other machines still find them in use, and the reconnect picks them up again, so your next save lands on the file itself (ADR 0040).
 - **If the server stays away past `--reconnect-timeout`:** changes fail, as EIO on Linux or `ERROR_UNEXP_NET_ERR` on Windows, but they stay in the **Working copy**, and the next save sends them.
 
 ## When the Volume is full

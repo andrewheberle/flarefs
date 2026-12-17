@@ -140,10 +140,18 @@ type Config struct {
 	// Usage push, on the same goroutine as OnChanges. It must not block for
 	// long or make calls.
 	OnUsage func(Usage)
+	// Handles, if set, gives the server Handles the client still holds, for
+	// a reconnect to resume the Session with (ADR 0040). It's called during
+	// each reconnect, before its Hello, and must not block for long or make
+	// calls. Without it, a reconnect starts a new Session.
+	Handles func() []uint64
 	// OnReconnect is called after the Session has connected again, before
 	// any call is sent on the new connection. Everything cached from the
-	// old connection may be stale.
-	OnReconnect func()
+	// old connection may be stale, as pushes were missed. resumed says the
+	// reconnect resumed the Session (ADR 0040), keeping every Handle that
+	// Handles gave; otherwise it's a new Session, and the server released
+	// them all.
+	OnReconnect func(resumed bool)
 	// Tokens, if set, is where the Dialer's credential comes from. The
 	// Session then renews its sign-in in place as the credential changes
 	// (ADR 0041), rather than being closed when it expires. It should be
@@ -159,8 +167,8 @@ type Config struct {
 
 // Info describes the server's side of the current connection.
 type Info struct {
-	// SessionID identifies the Session for diagnostics; each reconnect
-	// starts a new one.
+	// SessionID identifies the Session for diagnostics. A reconnect keeps it
+	// if it resumes the Session (ADR 0040), and otherwise starts a new one.
 	SessionID   string
 	VolumeLabel string
 	// HoldsCommits says the server holds a Commit marked await_chunks
@@ -169,6 +177,11 @@ type Info struct {
 	// CacheKey is the Device's cache key for the Volume (ADR 0024), when
 	// Config.DeviceID is set: 32 bytes, held only in memory.
 	CacheKey []byte
+	// Resumed says the connection's Hello resumed the Session the last one
+	// had (ADR 0040).
+	Resumed bool
+	// resumeSecret resumes the Session after a drop, held only in memory.
+	resumeSecret []byte
 }
 
 // Usage is a Volume's size and Used space (ADR 0037).
@@ -314,7 +327,9 @@ func (s *Session) Close() error {
 		s.mu.Unlock()
 		close(s.closed)
 		if conn != nil {
-			conn.fail(ErrClosed)
+			// Code 1000 ends the Session at once, releasing its Handles,
+			// rather than leaving them for the grace a drop gets (ADR 0040).
+			conn.closeNormally(ErrClosed, "unmounting")
 		}
 	})
 	<-s.done
@@ -523,8 +538,9 @@ func (s *Session) Send(ctx context.Context, msg *flarefsv1.ClientMessage) (wait 
 	}, nil
 }
 
-// connect dials and says Hello.
-func (s *Session) connect(ctx context.Context) (*connection, Info, error) {
+// connect dials and says Hello, resuming the Session `prev` describes if
+// it's set and there's one to resume (ADR 0040).
+func (s *Session) connect(ctx context.Context, prev *Info) (*connection, Info, error) {
 	t, err := s.cfg.Dialer.Dial(ctx)
 	if err != nil {
 		return nil, Info{}, fmt.Errorf("connecting: %w", err)
@@ -539,6 +555,7 @@ func (s *Session) connect(ctx context.Context) (*connection, Info, error) {
 		Machine:         s.cfg.Machine,
 		DeviceId:        s.cfg.DeviceID,
 		RenewsSignIn:    s.cfg.Tokens != nil,
+		Resume:          s.resumeOf(prev),
 	}}}
 	reply, err := s.callOn(ctx, conn, hello)
 	if err != nil {
@@ -551,7 +568,13 @@ func (s *Session) connect(ctx context.Context) (*connection, Info, error) {
 		conn.fail(err)
 		return nil, Info{}, err
 	}
-	info := Info{SessionID: h.GetSession(), VolumeLabel: h.GetVolumeLabel(), HoldsCommits: h.GetHoldsCommits()}
+	info := Info{
+		SessionID:    h.GetSession(),
+		VolumeLabel:  h.GetVolumeLabel(),
+		HoldsCommits: h.GetHoldsCommits(),
+		Resumed:      h.GetResumed(),
+		resumeSecret: h.GetResumeSecret(),
+	}
 	if s.cfg.DeviceID != "" {
 		if len(h.GetCacheKey()) != CacheKeyLength {
 			conn.fail(ErrNoCacheKey)
@@ -559,10 +582,24 @@ func (s *Session) connect(ctx context.Context) (*connection, Info, error) {
 		}
 		info.CacheKey = h.GetCacheKey()
 	}
-	s.log.Info("session started", slog.String("session", info.SessionID), slog.String("volume_label", info.VolumeLabel),
-		slog.Bool("holds_commits", info.HoldsCommits))
+	if info.Resumed {
+		s.log.Info("session resumed", slog.String("session", info.SessionID))
+	} else {
+		s.log.Info("session started", slog.String("session", info.SessionID), slog.String("volume_label", info.VolumeLabel),
+			slog.Bool("holds_commits", info.HoldsCommits))
+	}
 	go s.ping(conn)
 	return conn, info, nil
+}
+
+// resumeOf returns the resume for a reconnect's Hello: the Session `prev`
+// describes, its secret, and the Handles the client still holds. It returns
+// nil if there's nothing to resume, or the client keeps no Handles.
+func (s *Session) resumeOf(prev *Info) *flarefsv1.Resume {
+	if prev == nil || s.cfg.Handles == nil || prev.SessionID == "" || len(prev.resumeSecret) == 0 {
+		return nil
+	}
+	return &flarefsv1.Resume{Session: prev.SessionID, Secret: prev.resumeSecret, Handles: s.cfg.Handles()}
 }
 
 // open connects, with backoff, until it succeeds, the failure is
@@ -576,7 +613,7 @@ func (s *Session) open(parent context.Context) (*connection, Info, error) {
 	// says less about why.
 	var last error
 	for attempt := 1; ; attempt++ {
-		conn, info, err := s.connect(ctx)
+		conn, info, err := s.connect(ctx, nil)
 		if err == nil {
 			if attempt > 1 {
 				s.log.Info("the server answered", slog.Int("attempt", attempt))
@@ -662,7 +699,7 @@ func (s *Session) supervise(conn *connection) {
 		}
 		s.reconnects.Add(1)
 		if s.cfg.OnReconnect != nil {
-			s.cfg.OnReconnect()
+			s.cfg.OnReconnect(info.Resumed)
 		}
 		s.mu.Lock()
 		s.conn, s.info = next, info
@@ -673,8 +710,12 @@ func (s *Session) supervise(conn *connection) {
 }
 
 // reconnect tries to connect, with backoff, until it succeeds, the Session
-// is closed, or the failure is permanent.
+// is closed, or the failure is permanent. Each try resumes the Session the
+// last connection had, if it can (ADR 0040).
 func (s *Session) reconnect() (*connection, Info, error) {
+	s.mu.Lock()
+	prev := s.info
+	s.mu.Unlock()
 	backoff := s.cfg.MinBackoff
 	for attempt := 1; ; attempt++ {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -685,7 +726,7 @@ func (s *Session) reconnect() (*connection, Info, error) {
 			case <-ctx.Done():
 			}
 		}()
-		conn, info, err := s.connect(ctx)
+		conn, info, err := s.connect(ctx, &prev)
 		cancel()
 		if err == nil {
 			s.log.Info("reconnected", slog.Int("attempt", attempt))
