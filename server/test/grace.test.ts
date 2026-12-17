@@ -282,7 +282,7 @@ describe("resuming a Session", () => {
     b.client.close();
   });
 
-  it("gives a new secret, so the last one can't resume it again", async () => {
+  it("gives a new secret, so once it's used, the one before can't resume it again", async () => {
     const v = volume();
     const a = await start(v);
     expect(a.secret).toHaveLength(RESUME_SECRET_BYTES);
@@ -295,9 +295,32 @@ describe("resuming a Session", () => {
     expect(again.secret).not.toEqual(a.secret);
     again.client.drop();
     await inGrace(v, a.session);
+    const third = await start(v, { session: a.session, secret: again.secret, handles: [doc.handle] });
+    expect(third.resumed).toBe(true);
+    third.client.drop();
+    await inGrace(v, a.session);
     const stale = await start(v, { session: a.session, secret: a.secret, handles: [doc.handle] });
     expect(stale.resumed).toBe(false);
     stale.client.close();
+  });
+
+  it("can be tried again with the same secret if its HelloResult was lost", async () => {
+    const v = volume();
+    const a = await start(v);
+    const doc = await openDoc(a.client, "doc.docx");
+    a.client.drop();
+    await inGrace(v, a.session);
+    // Resumed, but the connection drops before its HelloResult arrives, so
+    // the client still holds the secret it used.
+    const lost = await start(v, { session: a.session, secret: a.secret, handles: [doc.handle] });
+    expect(lost.resumed).toBe(true);
+    lost.client.drop();
+    await inGrace(v, a.session);
+    const retry = await start(v, { session: a.session, secret: a.secret, handles: [doc.handle] });
+    expect(retry.resumed).toBe(true);
+    expect(retry.session).toBe(a.session);
+    expect(await handleCount(v, a.session)).toBe(1);
+    retry.client.close();
   });
 
   it("is allowed with another Grant of the same Principal, as after a sign-in again", async () => {

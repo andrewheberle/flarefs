@@ -131,6 +131,9 @@ type fakeConn struct {
 	readErr atomic.Pointer[error]
 	// closedNormally is set when the client closed it with code 1000.
 	closedNormally atomic.Bool
+	// normalDelay, if set, is how long CloseNormally takes before it
+	// closes, as a close frame's write takes time.
+	normalDelay atomic.Int64
 }
 
 func (c *fakeConn) Credential() string { return c.credential }
@@ -138,6 +141,7 @@ func (c *fakeConn) Credential() string { return c.credential }
 // CloseNormally closes the connection with code 1000, unless it's
 // already closed, as the first close of a WebSocket wins.
 func (c *fakeConn) CloseNormally(string) error {
+	time.Sleep(time.Duration(c.normalDelay.Load()))
 	c.once.Do(func() {
 		c.closedNormally.Store(true)
 		close(c.closed)
@@ -1410,12 +1414,13 @@ func TestResumeUsesTheLatestSecret(t *testing.T) {
 }
 
 func TestCloseEndsTheSessionWithCode1000(t *testing.T) {
-	// Many times, as the supervisor racing Close to the connection's close
-	// loses the code only sometimes.
-	for range 50 {
+	// The code-1000 close takes a while to write, long enough for the
+	// supervisor to close the connection first, if it's told to stop then.
+	for range 5 {
 		f := newFakeServer()
 		s := open(t, testConfig(f))
 		conn := nextConn(t, f)
+		conn.normalDelay.Store(int64(50 * time.Millisecond))
 		if err := s.Close(); err != nil {
 			t.Fatal(err)
 		}

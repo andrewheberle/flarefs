@@ -617,76 +617,107 @@ func TestResumedReconnectRegistersHandlesRegisteredAfterTheOffer(t *testing.T) {
 	}
 }
 
-func TestResumedReconnectReleasesHandlesCleanupCouldnt(t *testing.T) {
+// holds reports whether the server holds Handle handle.
+func (s *server) holds(handle uint64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.handles[handle]
+	return ok
+}
+
+func TestReleaseCleanupCouldntSendIsSentOnceReconnected(t *testing.T) {
 	s := newServer()
 	fsys := newWriteFS(t, s, t.TempDir())
 	ctx := t.Context()
 	// Sharing only reads, so it registers.
 	reader := vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: vfs.Access{Read: true}, Share: shareRead}
 	_, h := mustOpen(t, fsys, reader)
-	offered := fsys.ResumeHandles()
-	if len(offered) != 1 {
-		t.Fatalf("ResumeHandles() = %v, want the one Handle", offered)
-	}
-	// Cleanup runs while the reconnect's Hello is on its way, so its
-	// Release can't be sent; the resume keeps the Handle.
+	handle := fsys.ResumeHandles()[0]
+	// Cleanup runs while the connection is down, so its Release can't be
+	// sent; a resume, whenever it lands, may keep the Handle (ADR 0040).
 	s.mu.Lock()
 	s.sendErr = fmt.Errorf("sending while the connection is down: %w", session.ErrDisconnected)
 	s.mu.Unlock()
 	if err := h.Cleanup(ctx, false); err != nil {
 		t.Fatal(err)
 	}
-	s.mu.Lock()
-	s.sendErr = nil
-	_, held := s.handles[offered[0]]
-	s.mu.Unlock()
-	if !held {
-		t.Fatal("the Handle was released while the connection was down")
-	}
-
-	fsys.Reconnected(true)
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		s.mu.Lock()
-		_, held = s.handles[offered[0]]
-		s.mu.Unlock()
-		if !held {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the resumed Session still holds the Handle Cleanup couldn't release")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	// This fake answers a Call at once, as the reconnected Session would.
+	waitFor(t, func() bool { return !s.holds(handle) }, "the Release Cleanup couldn't send to be sent again")
 }
 
-func TestResumedReconnectLeavesHandlesItDidntListToTheServer(t *testing.T) {
+// lateOpen has the server, once it has applied the next Open, end the
+// Session that got it and resume it without that Handle, as when the
+// reply came in on a connection that then dropped, before the client added
+// the handle (ADR 0040).
+func lateOpen(s *server, fsys *FS) {
+	s.setAfterOpen(func(r *flarefsv1.OpenResult) {
+		s.setAfterOpen(nil)
+		offered := fsys.ResumeHandles()
+		s.mu.Lock()
+		for h := range s.handles {
+			if !slices.Contains(offered, h) {
+				delete(s.handles, h)
+			}
+		}
+		s.mu.Unlock()
+		fsys.Reconnected(true)
+	})
+}
+
+func (s *server) setAfterOpen(fn func(*flarefsv1.OpenResult)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.afterOpen = fn
+}
+
+func TestOpenForWritingAnsweredBeforeAResumeIsRegisteredAgain(t *testing.T) {
 	s := newServer()
 	fsys := newWriteFS(t, s, t.TempDir())
 	ctx := t.Context()
-	reader := vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: vfs.Access{Read: true}, Share: shareRead}
-	_, h := mustOpen(t, fsys, reader)
-	handle := fsys.ResumeHandles()[0]
-	s.mu.Lock()
-	s.sendErr = fmt.Errorf("sending while the connection is down: %w", session.ErrDisconnected)
-	s.mu.Unlock()
-	if err := h.Cleanup(ctx, false); err != nil {
+	lateOpen(s, fsys)
+	h, err := fsys.OpenWrite(ctx, 3, true)
+	if err != nil {
 		t.Fatal(err)
 	}
-	s.mu.Lock()
-	s.sendErr = nil
-	s.mu.Unlock()
-	// A later try at resuming, which doesn't list it, so the real server
-	// releases it. This fake doesn't, so a Release the client sent would
-	// show.
-	fsys.ResumeHandles()
+	fh, ok := h.(*handle)
+	if !ok {
+		t.Fatalf("OpenWrite gave a %T", h)
+	}
+	got, err := fh.registered(ctx)
+	if err != nil {
+		t.Fatalf("registered: %v", err)
+	}
+	if !s.holds(got) {
+		t.Errorf("the handle's Handle %d isn't the server's: it wasn't registered again", got)
+	}
+	mustWrite(t, h, "mine", 0)
+	if err := h.Flush(ctx); err != nil {
+		t.Fatalf("Flush through a Handle the resume didn't list: %v", err)
+	}
+	if got, gen := s.content(3); got != "mineinal" || gen != 2 {
+		t.Errorf("server has %q at generation %d", got, gen)
+	}
+	if _, ok := s.named(2, conflictedA); ok {
+		t.Error("a Conflicted copy was made")
+	}
+}
 
-	fsys.Reconnected(true)
-	time.Sleep(100 * time.Millisecond)
-	s.mu.Lock()
-	_, held := s.handles[handle]
-	s.mu.Unlock()
-	if !held {
-		t.Error("the client released a Handle the resume didn't list, which the server had already released")
+func TestClassicOpenAnsweredBeforeAResumeIsRegisteredAgain(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	lateOpen(s, fsys)
+	// Sharing only reads, so it registers.
+	_, f := mustOpen(t, fsys, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: vfs.Access{Read: true}, Share: shareRead})
+	h, ok := f.(*handle)
+	if !ok {
+		t.Fatalf("Open gave a %T", f)
+	}
+	got, err := h.registered(ctx)
+	if err != nil {
+		t.Fatalf("registered: %v", err)
+	}
+	if !s.holds(got) {
+		t.Errorf("the handle's Handle %d isn't the server's: it wasn't registered again", got)
 	}
 }

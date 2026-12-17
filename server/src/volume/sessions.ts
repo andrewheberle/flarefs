@@ -110,6 +110,8 @@ export interface StoredSession {
   readonly principal: string;
   readonly device: string | null;
   readonly resumeHash: ArrayBuffer | null;
+  /** The hash of the secret its last resume used, or `null` if it hasn't been resumed. */
+  readonly previousHash: ArrayBuffer | null;
   /** When its grace ends, in milliseconds since the epoch, or `null` if it's connected. */
   readonly graceUntil: number | null;
 }
@@ -117,8 +119,15 @@ export interface StoredSession {
 /** Returns Session `id`, or `null` if there's none. */
 export function storedSession(sql: SqlStorage, id: string): StoredSession | null {
   const row = sql
-    .exec<{ principal: string; device: string | null; resume_hash: ArrayBuffer | null; connected: number; grace_until: number | null }>(
-      "SELECT principal, device, resume_hash, connected, grace_until FROM sessions WHERE session = ?",
+    .exec<{
+      principal: string;
+      device: string | null;
+      resume_hash: ArrayBuffer | null;
+      resume_prev_hash: ArrayBuffer | null;
+      connected: number;
+      grace_until: number | null;
+    }>(
+      "SELECT principal, device, resume_hash, resume_prev_hash, connected, grace_until FROM sessions WHERE session = ?",
       id,
     )
     .toArray()[0];
@@ -129,17 +138,32 @@ export function storedSession(sql: SqlStorage, id: string): StoredSession | null
     principal: row.principal,
     device: row.device,
     resumeHash: row.resume_hash,
+    previousHash: row.resume_prev_hash,
     graceUntil: row.connected === 0 ? row.grace_until : null,
   };
 }
 
 /**
  * Resumes Session `id` (ADR 0040): marks it connected, ends its grace, and
- * gives it `resumeHash` for its next resume. It releases each of its Handles
- * not in `keep`, as a Close would, which removes any file waiting for them.
+ * gives it `resumeHash` for its next resume, keeping `usedHash`, the hash
+ * of the secret this resume used, in case its HelloResult is lost. It
+ * releases each of its Handles not in `keep`, as a Close would, which
+ * removes any file waiting for them.
  */
-export function resumeSession(sql: SqlStorage, id: string, keep: ReadonlySet<number>, resumeHash: ArrayBuffer | null, now: bigint): void {
-  sql.exec("UPDATE sessions SET connected = 1, grace_until = NULL, resume_hash = ? WHERE session = ?", resumeHash, id);
+export function resumeSession(
+  sql: SqlStorage,
+  id: string,
+  keep: ReadonlySet<number>,
+  resumeHash: ArrayBuffer | null,
+  usedHash: ArrayBuffer,
+  now: bigint,
+): void {
+  sql.exec(
+    "UPDATE sessions SET connected = 1, grace_until = NULL, resume_hash = ?, resume_prev_hash = ? WHERE session = ?",
+    resumeHash,
+    usedHash,
+    id,
+  );
   const handles = sql
     .exec<{ handle: number }>("SELECT handle FROM handles WHERE session = ?", id)
     .toArray()

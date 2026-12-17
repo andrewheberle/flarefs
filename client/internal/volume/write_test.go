@@ -51,6 +51,9 @@ type server struct {
 	// onOpen, if set, runs before each Open, outside the lock; an error
 	// it returns is the Open's.
 	onOpen func(*flarefsv1.Open) error
+	// afterOpen, if set, runs after each Open the server applied, outside
+	// the lock, before its reply is returned.
+	afterOpen func(*flarefsv1.OpenResult)
 	// holders answers ListHolders, by file ID.
 	holders map[uint64][]*flarefsv1.Holder
 	// onUpload, if set, runs once, before the next upload, outside the
@@ -334,7 +337,16 @@ func (s *server) Call(ctx context.Context, m *flarefsv1.ClientMessage) (*flarefs
 			return nil, session.ErrConnectionLost
 		}
 	}
-	return s.answer(ctx, m)
+	r, err := s.answer(ctx, m)
+	if err == nil && r.GetOpen() != nil {
+		s.mu.Lock()
+		hook := s.afterOpen
+		s.mu.Unlock()
+		if hook != nil {
+			hook(r.GetOpen())
+		}
+	}
+	return r, err
 }
 
 // answer makes the call m.

@@ -73,14 +73,14 @@ func (f *FS) Open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Hand
 			if err := check(e, req.Want); err != nil {
 				return vfs.Entry{}, nil, fmt.Errorf("opening %s: %w", tracing.Quote(strings.Join(req.Path, `\`)), err)
 			}
-			return e, f.newHandle(e, 0, false, o), nil
+			return e, f.newHandle(e, 0, false, o, 0), nil
 		case missing && req.Disposition == vfs.DispositionOpenIf:
 			// The server creates it.
 		default:
 			return vfs.Entry{}, nil, fmt.Errorf("opening %s: %w", tracing.Quote(strings.Join(req.Path, `\`)), err)
 		}
 	}
-	f.beginOpen()
+	opened := f.beginOpen()
 	defer f.endOpen()
 	r, err := f.open(ctx, o)
 	if err != nil {
@@ -110,7 +110,7 @@ func (f *FS) Open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Hand
 		// This Session's own change: its other opens of the file go on.
 		f.advanced(e.ID, e.Generation, true)
 	}
-	h := f.newHandle(e, r.GetHandle(), empty, o)
+	h := f.newHandle(e, r.GetHandle(), empty, o, opened)
 	return f.overlay(e), h, nil
 }
 

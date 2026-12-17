@@ -58,9 +58,9 @@ type handle struct {
 }
 
 // newHandle returns the open file or folder for a Handle h on e, made by
-// the Open o. A file that's empty starts its Working copy empty, without
-// fetching the content.
-func (f *FS) newHandle(e vfs.Entry, h uint64, empty bool, o *flarefsv1.Open) *handle {
+// the Open o, which began in reconnect round opened (beginOpen). A file
+// that's empty starts its Working copy empty, without fetching the content.
+func (f *FS) newHandle(e vfs.Entry, h uint64, empty bool, o *flarefsv1.Open, opened uint64) *handle {
 	want := flarefsv1.Want_WANT_FILE
 	if e.Folder {
 		want = flarefsv1.Want_WANT_FOLDER
@@ -82,7 +82,7 @@ func (f *FS) newHandle(e vfs.Entry, h uint64, empty bool, o *flarefsv1.Open) *ha
 			fh.stale = f.joinStale(fh.copy, e.ID, e.Generation)
 		}
 	}
-	f.addHandle(fh)
+	f.addHandle(fh, opened)
 	return fh
 }
 
@@ -522,6 +522,7 @@ func (f *FS) releaseLater(ctx context.Context, id, handle uint64, afterReply fun
 	wait, err := f.call.Send(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Release{Release: &flarefsv1.Release{Handle: handle}}})
 	if err != nil {
 		f.logRelease(ctx, id, handle, err)
+		f.releaseAfterReconnect(ctx, handle, err)
 		return
 	}
 	go func() {
@@ -529,24 +530,32 @@ func (f *FS) releaseLater(ctx context.Context, id, handle uint64, afterReply fun
 		afterReply()
 		if err != nil {
 			f.logRelease(ctx, id, handle, err)
+			f.releaseAfterReconnect(ctx, handle, err)
 		}
 	}()
 }
 
 // logRelease logs a Release that failed: at debug level if the connection
 // went, as the server releases a Session's Handles as it ends the Session.
-// It records one the connection going stopped, which a resumed Session
-// keeps.
 func (f *FS) logRelease(ctx context.Context, id, handle uint64, err error) {
 	level := slog.LevelWarn
 	if errors.Is(err, session.ErrDisconnected) || errors.Is(err, session.ErrConnectionLost) || errors.Is(err, session.ErrClosed) {
 		level = slog.LevelDebug
 	}
-	if errors.Is(err, session.ErrDisconnected) || errors.Is(err, session.ErrConnectionLost) {
-		// A resume can keep it (ADR 0040).
-		f.unreleasedAtCleanup(handle)
-	}
 	f.log.Log(ctx, level, "releasing a Handle at Cleanup", slog.Uint64("id", id), slog.Uint64("handle", handle), slog.Any("err", err))
+}
+
+// releaseAfterReconnect sends a Release again, in the background, once the
+// connection is back, if err says it didn't reach the server because the
+// connection went: a resumed Session keeps its Handles (ADR 0040). If the
+// Session wasn't resumed, the server has released the Handle, and refuses
+// this; it's safe, as the server never reuses a Handle's ID, and releases
+// only the Session's own.
+func (f *FS) releaseAfterReconnect(ctx context.Context, handle uint64, err error) {
+	if !errors.Is(err, session.ErrDisconnected) && !errors.Is(err, session.ErrConnectionLost) {
+		return
+	}
+	go f.releaseQuietly(ctx, handle)
 }
 
 // errConflicted says a Working copy's changes went to a Conflicted copy.

@@ -1682,9 +1682,12 @@ export class VolumeObject extends DurableObject<Env> {
   private resume(offered: OfferedResume, principal: string, device: string | null, secretHash: ArrayBuffer | null): string | null {
     const { sql } = this.ctx.storage;
     const stored = storedSession(sql, offered.session);
+    // The secret the last HelloResult gave, or, if that HelloResult was
+    // lost, the one its client used to resume and still holds.
+    const matches = (hash: ArrayBuffer | null): boolean => hash !== null && crypto.subtle.timingSafeEqual(hash, offered.secretHash);
     if (
-      stored?.resumeHash == null ||
-      !crypto.subtle.timingSafeEqual(stored.resumeHash, offered.secretHash) ||
+      stored === null ||
+      !(matches(stored.resumeHash) || matches(stored.previousHash)) ||
       stored.principal !== principal ||
       (stored.device !== null && stored.device !== device) ||
       (stored.graceUntil !== null && stored.graceUntil <= Date.now())
@@ -1708,7 +1711,7 @@ export class VolumeObject extends DurableObject<Env> {
     this.unholdSession(offered.session);
     const since = lastSeq(sql);
     this.ctx.storage.transactionSync(() => {
-      resumeSession(sql, offered.session, offered.keep, secretHash, nowNs());
+      resumeSession(sql, offered.session, offered.keep, secretHash, offered.secretHash, nowNs());
     });
     this.push(since, offered.session);
     void this.settleAlarm();

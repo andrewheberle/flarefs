@@ -120,12 +120,11 @@ type FS struct {
 	rmu         sync.Mutex
 	round       uint64
 	cancelRound context.CancelFunc
+	// roundCtx is the latest round's, which a newer round cancels.
+	roundCtx context.Context
 	// offered is the server Handles the latest resume offered, from
-	// ResumeHandles, and unreleased those whose Release at Cleanup didn't
-	// reach the server, as the connection was down. Both are under rmu, and
-	// Reconnected clears them.
-	offered    map[uint64]bool
-	unreleased []uint64
+	// ResumeHandles, under rmu; Reconnected clears it.
+	offered map[uint64]bool
 }
 
 var _ vfs.FileSystem = (*FS)(nil)
@@ -321,22 +320,28 @@ func (f *FS) Reset() {
 // addHandle and dropHandle keep track of the open handles. addHandle marks
 // an open for writing stale if a push of another Session's change, newer
 // than its Generation, came before it was added.
-func (f *FS) addHandle(h *handle) {
+// It registers the handle again if a reconnect came while its Open was
+// under way (fenceLateOpen): opened is the reconnect round beginOpen gave.
+func (f *FS) addHandle(h *handle, opened uint64) {
 	f.hmu.Lock()
 	defer f.hmu.Unlock()
 	f.handles[h.id] = append(f.handles[h.id], h)
 	if gen, ok := f.pushedDuring[h.id]; ok {
 		markStale([]*handle{h}, gen)
 	}
+	f.fenceLateOpen(h, opened)
 }
 
 // beginOpen notes an Open under way whose handle isn't added yet, from
-// before its call is sent; endOpen ends it, once the handle is added or
-// the Open failed.
-func (f *FS) beginOpen() {
+// before its call is sent, and returns the reconnect round it began in;
+// endOpen ends it, once the handle is added or the Open failed.
+func (f *FS) beginOpen() uint64 {
 	f.hmu.Lock()
 	defer f.hmu.Unlock()
 	f.opening++
+	f.rmu.Lock()
+	defer f.rmu.Unlock()
+	return f.round
 }
 
 func (f *FS) endOpen() {
