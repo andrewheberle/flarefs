@@ -8,6 +8,7 @@ import {
   GRANT_HEADER,
   PRINCIPAL_HEADER,
   PROTOCOL_VERSION,
+  TOOL_HEADER,
   VOLUME_LABEL_HEADER,
   VOLUME_SIZE_HEADER,
 } from "../volume/object";
@@ -46,16 +47,18 @@ export type SessionVolume = Pick<VolumeConfig, "label" | "size">;
 
 /**
  * Overwrites, on `headers`, the Worker's headers telling a Volume's object
- * who opened a Session (`principal`), and the Volume's label and size. A
+ * who opened a Session (`principal`), the Volume's label and size, and
+ * whether it's the Worker's own Session for an MCP tool call (`tool`). A
  * client can't set them, as anything it sent under the same names goes.
  */
-export function setSessionHeaders(headers: Headers, principal: Principal, volume: SessionVolume): void {
+export function setSessionHeaders(headers: Headers, principal: Principal, volume: SessionVolume, tool = false): void {
   headers.set(PRINCIPAL_HEADER, principal.name);
   headers.set(VOLUME_LABEL_HEADER, volume.label);
   setOrDelete(headers, VOLUME_SIZE_HEADER, volume.size === undefined ? null : String(volume.size));
   setOrDelete(headers, GRANT_HEADER, principal.grant ?? null);
   setOrDelete(headers, DEVICE_HEADER, principal.device ?? null);
   setOrDelete(headers, EXPIRES_HEADER, principal.expires === undefined ? null : String(principal.expires));
+  setOrDelete(headers, TOOL_HEADER, tool ? "1" : null);
 }
 
 function setOrDelete(headers: Headers, name: string, value: string | null): void {
@@ -79,7 +82,7 @@ export async function openWorkerSession(
   volume: SessionVolume,
 ): Promise<WorkerSession> {
   const headers = new Headers({ Upgrade: "websocket" });
-  setSessionHeaders(headers, principal, volume);
+  setSessionHeaders(headers, principal, volume, true);
   const response = await fetch(new Request("https://volume.invalid/session", { headers }));
   const ws = response.webSocket;
   if (ws === null) {

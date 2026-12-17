@@ -334,10 +334,9 @@ function openSession(request: Request, env: Env, volume: VolumeConfig, principal
 
 /**
  * Authenticates a request to the MCP server: a service account's key with
- * the `mcp` scope, or an OAuth access token for `/mcp`. A tool call's
- * Session isn't a Device (ADR 0035), so a key's Principal opens it without
- * the account's Device, which the Hello would otherwise have to name; the
- * key's own Session key still closes it when the key is revoked.
+ * the `mcp` scope, or an OAuth access token for `/mcp`. A key's Principal
+ * keeps its account's Device, so revoking the account closes and refuses
+ * its tool calls' Sessions too, though they aren't a Device (ADR 0035).
  */
 async function authenticateMcp(request: Request, env: Env, config: Config): Promise<Principal | null> {
   const token = bearerToken(request);
@@ -345,8 +344,7 @@ async function authenticateMcp(request: Request, env: Env, config: Config): Prom
     return null;
   }
   if (isServiceKey(token)) {
-    const principal = await authenticateServiceKey(token, env.OAUTH_KV, "mcp");
-    return principal === null ? null : { ...principal, device: null };
+    return authenticateServiceKey(token, env.OAUTH_KV, "mcp");
   }
   return config.oauth === null ? null : authenticateToken(token, env, config.oauth, false, resourcesOf(config.oauth).mcp);
 }

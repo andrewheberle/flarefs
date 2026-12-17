@@ -6,6 +6,7 @@ import { connect, hello, toVolume, type TestClient } from "./client";
 import { sealedKeyOf } from "./sealed";
 import { DEVICE_A, ORIGIN, oauthEnv, signInCli, signInMcp, standInForProvider, type Tokens } from "./oidc";
 import { devAuth, issueKey } from "./key";
+import { accountSessionKeyOf } from "../src/service";
 import { RETIRED_TOKEN } from "./token";
 import { send } from "./web";
 
@@ -506,7 +507,7 @@ describe("the MCP server", () => {
  * include it, and one naming another account.
  */
 const KEY_VOLUMES = [
-  { id: "dev", label: "FlareFS dev", users: ["alice@example.com", "svc:mcp-reader", "svc:mcp-client-only", "svc:mcp-backup-only"] },
+  { id: "dev", label: "FlareFS dev", users: ["alice@example.com", "svc:mcp-reader", "svc:mcp-client-only", "svc:mcp-backup-only", "svc:mcp-fenced"] },
   { id: "open", label: "Open", users: ["*"] },
   { id: "bobs", label: "Bob's", users: ["bob@example.com", "svc:someone-else"] },
 ];
@@ -535,6 +536,8 @@ describe("a service account's key at /mcp (ADR 0036)", () => {
     const id = await writeFile("for-a-robot.txt", utf8("hello, robot"));
     const { key } = await issueKey("mcp-reader", ["mcp"]);
     const log = vi.spyOn(console, "log");
+    // The same spy across variants: only this one's lines count.
+    log.mockClear();
     const client = await mcpClient(key, false, keyEnv(signIn));
     try {
       expect(jsonOf(await client.callTool({ name: "list_volumes", arguments: {} }))).toEqual({ volumes: [{ id: "dev", label: "FlareFS dev" }] });
@@ -567,6 +570,23 @@ describe("a service account's key at /mcp (ADR 0036)", () => {
       expect(response.headers.get("WWW-Authenticate")).toBe(
         signIn ? `Bearer realm="flarefs", resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/mcp"` : 'Bearer realm="flarefs"',
       );
+    }
+  });
+
+  it("refuses a tool call once its account is revoked, even while KV still shows the key", async () => {
+    await writeFile("fenced.txt", utf8("fenced"));
+    const { key, device } = await issueKey("mcp-fenced", ["mcp"]);
+    const client = await mcpClient(key, false, keyEnv(true));
+    try {
+      const path = `/${FOLDER}/fenced.txt`;
+      expect(textOf(await client.callTool({ name: "read_file", arguments: { volume: "dev", path } }))).toBe("fenced");
+      // What revoking the account records in each Volume's object first; a
+      // Worker whose KV still shows the key, which no listing found, accepts it.
+      await env.VOLUMES.get(env.VOLUMES.idFromName("dev")).closeSessions([accountSessionKeyOf(device)]);
+      const refused = await client.callTool({ name: "read_file", arguments: { volume: "dev", path } });
+      expect(refused.isError).toBe(true);
+    } finally {
+      await client.close();
     }
   });
 
