@@ -54,6 +54,9 @@ var codes = map[flarefsv1.Code]Status{
 	flarefsv1.Code_CODE_BAD_MESSAGE:    {syscall.EIO, StatusUnexpectedIOError},
 	flarefsv1.Code_CODE_NO_SESSION:     {syscall.EIO, StatusUnexpectedNetworkError},
 	flarefsv1.Code_CODE_SESSION_EXISTS: {syscall.EIO, StatusUnexpectedNetworkError},
+	// A call the client couldn't renew the sign-in for fails as a lost
+	// connection does (ADR 0041).
+	flarefsv1.Code_CODE_SIGN_IN_EXPIRED: {syscall.EIO, StatusUnexpectedNetworkError},
 
 	flarefsv1.Code_CODE_UNIMPLEMENTED:        {syscall.ENOSYS, StatusNotImplemented},
 	flarefsv1.Code_CODE_UNSUPPORTED_PROTOCOL: {syscall.EPROTO, StatusNotSupported},

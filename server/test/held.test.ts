@@ -228,6 +228,30 @@ describe("a Commit held for its chunks (ADR 0021)", () => {
     b.close();
   });
 
+  it("is refused with SIGN_IN_EXPIRED, unapplied, once its Session's token has expired, if the Session renews (ADR 0041)", async () => {
+    const a = await connect();
+    await a.call({ case: "hello", value: { protocolVersion: 1, machine: "A", renewsSignIn: true } });
+    const file = await create(a);
+    const chunk = await newChunk();
+    const committed = commitOf(a, file, [chunk]);
+    expect(await settled(committed, a)).toBe(false);
+    await runInDurableObject(dev(), (_, state) => {
+      for (const ws of state.getWebSockets()) {
+        const attachment: unknown = ws.deserializeAttachment();
+        if (typeof attachment === "object" && attachment !== null && Reflect.get(attachment, "renews") === true) {
+          ws.serializeAttachment({ ...attachment, expires: Date.now() - 1 });
+        }
+      }
+    });
+    await upload(chunk);
+    expect((await committed).result).toMatchObject({ case: "error", value: { code: Code.SIGN_IN_EXPIRED } });
+    const b = await session("B");
+    const stat = await b.call({ case: "getExtents", value: { id: file.id } });
+    expect(resultOf(stat, "getExtents").value.extents).toEqual([]);
+    a.close();
+    b.close();
+  });
+
   it("lands at once when its chunks are already there", async () => {
     const a = await session("A");
     const file = await create(a);

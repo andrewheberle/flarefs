@@ -1,4 +1,4 @@
-import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import { create, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { KeyRevocationReport } from "../src/admin";
@@ -11,7 +11,7 @@ import { send } from "./web";
 const ORIGIN = "https://flarefs.test";
 
 // KV outlives each test, so each issues accounts of its own, which these Volumes name.
-const ACCOUNTS = ["revoking", "unlisted", "revoking-reissued", "unseen", "replaced", "ci", "client-one", "device", "expiring", "revoke-one", "revoke-all", "renewed", "mcp-only", "backup-only", "ci-cache", "sized", "device-tool"];
+const ACCOUNTS = ["revoking", "unlisted", "revoking-reissued", "unseen", "replaced", "ci", "client-one", "device", "expiring", "revoke-one", "revoke-all", "renewed", "mcp-only", "backup-only", "ci-cache", "sized", "device-tool", "renewing", "renewing-other"];
 
 /**
  * The tests' Volumes: one that names the accounts, one for everyone who
@@ -94,6 +94,11 @@ function closeCode(ws: WebSocket): Promise<number> {
 
 /** Sends a Hello naming `device` over `ws`, an accepted WebSocket, and returns its Reply. */
 function helloOver(ws: WebSocket, device: string, id = 1n): Promise<Reply> {
+  return callOver(ws, id, { case: "hello", value: { protocolVersion: 1, machine: "ci-runner", deviceId: device } });
+}
+
+/** Sends `call` with `id` over `ws`, an accepted WebSocket, and returns its Reply. */
+function callOver(ws: WebSocket, id: bigint, call: MessageInitShape<typeof ClientMessageSchema>["call"]): Promise<Reply> {
   const reply = new Promise<Reply>((resolve) => {
     ws.addEventListener("message", (event) => {
       const data: unknown = event.data;
@@ -107,9 +112,7 @@ function helloOver(ws: WebSocket, device: string, id = 1n): Promise<Reply> {
       }
     });
   });
-  ws.send(
-    toBinary(ClientMessageSchema, create(ClientMessageSchema, { id, call: { case: "hello", value: { protocolVersion: 1, machine: "ci-runner", deviceId: device } } })),
-  );
+  ws.send(toBinary(ClientMessageSchema, create(ClientMessageSchema, { id, call })));
   return reply;
 }
 
@@ -443,6 +446,24 @@ describe("a service account's key", () => {
     expect(await closed).toBe(EXPIRED_CLOSE);
     expect((await openSession(issued.key.key)).status).toBe(401);
     expect((await chunk(issued.key.key)).status).toBe(401);
+  });
+
+  it("renews its Session with another key of the same account, and not another account's (ADR 0041)", async () => {
+    const first = await issue("renewing", ["client"], 30);
+    const ws = await mount(first);
+    const renew = await admin("/renewing/keys", "POST", { days: 90 });
+    expect(renew.status).toBe(201);
+    const second = await renew.json<Issued>();
+    const renewed = await callOver(ws, 2n, { case: "renew", value: { credential: second.key.key } });
+    if (renewed.result.case !== "renew") {
+      throw new Error(`expected a RenewResult, got ${JSON.stringify(renewed.result)}`);
+    }
+    expect(Number(renewed.result.value.expiresMs)).toBe(Date.parse(second.key.expires));
+
+    const closed = closeCode(ws);
+    const other = await issue("renewing-other");
+    void callOver(ws, 3n, { case: "renew", value: { credential: other.key.key } });
+    expect(await closed).toBe(EXPIRED_CLOSE);
   });
 
   it("is refused for a key that was never issued", async () => {

@@ -1,0 +1,291 @@
+import { env } from "cloudflare:workers";
+import { evictDurableObject, runInDurableObject } from "cloudflare:test";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { ChangeKind, Code, Disposition, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
+import { EXPIRED_CLOSE, MAX_CATCH_UP, type VolumeObject } from "../src/volume/object";
+import { connect, hello, type TestClient } from "./client";
+import { cliClient, oauthEnv, refresh, signInCli, standInForProvider, type Provider, type Tokens } from "./oidc";
+import { send } from "./web";
+
+/** The Volume the tests' Sessions open: dev, which Alice may use. */
+const dev = (): DurableObjectStub<VolumeObject> => env.VOLUMES.get(env.VOLUMES.idFromName("dev"));
+
+/** An access token's lifetime, past which the tests move the clock. */
+const HOUR_MS = 60 * 60 * 1000;
+
+let provider: Provider;
+
+beforeAll(async () => {
+  provider = await standInForProvider();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+/** A Device of the test's own, so its Grant is too. */
+function newDevice(): string {
+  return crypto.randomUUID().replaceAll("-", "");
+}
+
+/** Alice's `flarefs login` tokens on `device`, and their client's ID, for refreshing them. */
+async function signIn(device: string, email = "alice@example.com"): Promise<{ tokens: Tokens; clientId: string }> {
+  const tokens = await signInCli(provider, device, { email });
+  return { tokens, clientId: (await cliClient(device)).clientId };
+}
+
+/** The tokens a refresh of `tokens` gives. */
+async function refreshed(clientId: string, tokens: Tokens): Promise<Tokens> {
+  const response = await refresh(clientId, tokens.refresh_token);
+  expect(response.status).toBe(200);
+  return response.json<Tokens>();
+}
+
+/** Opens a Session on the dev Volume with `tokens`, through the Worker, as a client that renews. */
+async function mount(tokens: Tokens, device: string, renews = true): Promise<TestClient> {
+  const client = await connect({ Authorization: `Bearer ${tokens.access_token}` }, (request) => send(request, oauthEnv()));
+  const reply = await client.call({ case: "hello", value: { protocolVersion: 1, machine: "renewing", deviceId: device, renewsSignIn: renews } });
+  expect(reply.result.case).toBe("hello");
+  return client;
+}
+
+/** A Session from the tests' Principal, whose sign-in never expires, to make changes. */
+async function other(): Promise<TestClient> {
+  const client = await connect();
+  await client.call(hello("other"));
+  return client;
+}
+
+function codeOf(reply: Reply): Code | "ok" {
+  return reply.result.case === "error" ? reply.result.value.code : "ok";
+}
+
+/** Creates a file named `name` through `client`, open for read, write and delete, and returns its ID and Handle. */
+async function create(client: TestClient, name: string): Promise<{ id: bigint; handle: bigint }> {
+  const reply = await client.call({
+    case: "open",
+    value: { path: [name], disposition: Disposition.CREATE, access: { read: true, write: true, delete: true }, share: { read: true, write: true, delete: true } },
+  });
+  if (reply.result.case !== "open") {
+    throw new Error(`creating ${name}: ${JSON.stringify(reply.result)}`);
+  }
+  return { id: reply.result.value.entry?.id ?? 0n, handle: reply.result.value.handle };
+}
+
+/** Moves the clock past the hour an access token lasts. */
+function expire(): void {
+  vi.setSystemTime(Date.now() + HOUR_MS + 1000);
+}
+
+/** The attachments of the dev Volume's WebSockets that have a Session. */
+function attachments(): Promise<Record<string, unknown>[]> {
+  return runInDurableObject(dev(), (_, state) =>
+    state.getWebSockets().flatMap((ws) => {
+      const a: unknown = ws.deserializeAttachment();
+      return typeof a === "object" && a !== null && Reflect.get(a, "session") !== null ? [a as Record<string, unknown>] : [];
+    }),
+  );
+}
+
+/** Changes `device`'s Session's attachment in the dev Volume, as a test of what the Worker can't produce. */
+function alter(device: string, change: Record<string, unknown>): Promise<void> {
+  return runInDurableObject(dev(), (_, state) => {
+    for (const ws of state.getWebSockets()) {
+      const a: unknown = ws.deserializeAttachment();
+      if (typeof a === "object" && a !== null && Reflect.get(a, "device") === device) {
+        ws.serializeAttachment({ ...a, ...change });
+      }
+    }
+  });
+}
+
+describe("renewing a Session's sign-in (ADR 0041)", () => {
+  it("moves the expiry in place, keeping the Session and its Handles, and pushes what it withheld", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    const device = newDevice();
+    const { tokens, clientId } = await signIn(device);
+    const a = await mount(tokens, device);
+    const held = await create(a, `held-${device}`);
+    const b = await other();
+    expire();
+
+    const made = await create(b, `made-${device}`);
+    expect(a.pushed.some((c) => c.id === made.id)).toBe(false);
+    const refused = await a.call({ case: "lookup", value: { path: [`made-${device}`] } });
+    expect(refused.result).toMatchObject({ case: "error", value: { code: Code.SIGN_IN_EXPIRED } });
+    const attachment = (await attachments()).find((x) => x.device === device);
+    expect(attachment?.renews).toBe(true);
+    expect(typeof attachment?.withheldSince).toBe("number");
+
+    const renewed = await refreshed(clientId, tokens);
+    const reply = await a.call({ case: "renew", value: { credential: renewed.access_token } });
+    if (reply.result.case !== "renew") {
+      throw new Error(`expected a RenewResult, got ${JSON.stringify(reply.result)}`);
+    }
+    expect(reply.result.value.cachesStale).toBe(false);
+    expect(Number(reply.result.value.expiresMs)).toBeGreaterThan(Date.now());
+    expect(reply.result.value.usage).toBeDefined();
+    // Pushed before the reply.
+    expect(a.pushed).toContainEqual(expect.objectContaining({ id: made.id, kind: ChangeKind.CREATED }));
+    // The Handle from before the expiry still works.
+    expect(codeOf(await a.call({ case: "release", value: { handle: held.handle } }))).toBe("ok");
+    a.close();
+    b.close();
+  });
+
+  it("withholds pushes across the object's hibernation, and catches up after it", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    const device = newDevice();
+    const { tokens, clientId } = await signIn(device);
+    const a = await mount(tokens, device);
+    const b = await other();
+    expire();
+    const made = await create(b, `hibernated-${device}`);
+    await evictDurableObject(dev());
+    const reply = await a.call({ case: "renew", value: { credential: (await refreshed(clientId, tokens)).access_token } });
+    expect(reply.result).toMatchObject({ case: "renew", value: { cachesStale: false } });
+    expect(a.pushed).toContainEqual(expect.objectContaining({ id: made.id, kind: ChangeKind.CREATED }));
+    a.close();
+    b.close();
+  });
+
+  it("answers a call sent just behind a Renew, without waiting for its reply, as renewed", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    const device = newDevice();
+    const { tokens, clientId } = await signIn(device);
+    const a = await mount(tokens, device);
+    expire();
+    const renewed = await refreshed(clientId, tokens);
+    const [renew, lookup] = await Promise.all([
+      a.call({ case: "renew", value: { credential: renewed.access_token } }),
+      a.call({ case: "lookup", value: { path: [] } }),
+    ]);
+    expect(renew.result.case).toBe("renew");
+    expect(lookup.result.case).toBe("lookup");
+    a.close();
+  });
+
+  it("refuses an expired Session's calls without applying them, and keeps it open", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    const device = newDevice();
+    const { tokens } = await signIn(device);
+    const a = await mount(tokens, device);
+    expire();
+    const name = `refused-${device}`;
+    const opened = await a.call({ case: "open", value: { path: [name], disposition: Disposition.CREATE, access: { read: true, write: true } } });
+    expect(opened.result).toMatchObject({ case: "error", value: { code: Code.SIGN_IN_EXPIRED } });
+    const b = await other();
+    expect(codeOf(await b.call({ case: "lookup", value: { path: [name] } }))).toBe(Code.NOT_FOUND);
+    // Still open a while later.
+    vi.setSystemTime(Date.now() + 24 * HOUR_MS);
+    expect(codeOf(await a.call({ case: "lookup", value: { path: [] } }))).toBe(Code.SIGN_IN_EXPIRED);
+    expect(await attachments()).toContainEqual(expect.objectContaining({ device }));
+    a.close();
+    b.close();
+  });
+
+  it.each([
+    { name: "a token that isn't valid", credential: () => Promise.resolve("not-a-token"), change: {} },
+    { name: "another Principal's token", credential: async () => (await signIn(newDevice(), "bob@example.com")).tokens.access_token, change: {} },
+    { name: "another Device's token", credential: async () => (await signIn(newDevice())).tokens.access_token, change: {} },
+    { name: "a token for another Grant", credential: null, change: { grant: "another-grant" } },
+  ])("refuses $name, closing with 4401 and releasing the Handles at once", async ({ credential, change }) => {
+    const device = newDevice();
+    const { tokens, clientId } = await signIn(device);
+    const a = await mount(tokens, device);
+    const name = `pending-${device}`;
+    const file = await create(a, name);
+    // Delete pending, so it goes with the Session's last Handle on it.
+    expect(codeOf(await a.call({ case: "setDelete", value: { id: file.id, handle: file.handle, deletePending: true } }))).toBe("ok");
+    const b = await other();
+    await alter(device, change);
+    const offered = credential === null ? (await refreshed(clientId, tokens)).access_token : await credential();
+    void a.call({ case: "renew", value: { credential: offered } });
+    expect(await a.closed).toBe(EXPIRED_CLOSE);
+    await vi.waitFor(() => {
+      expect(b.pushed).toContainEqual(expect.objectContaining({ id: file.id }));
+    });
+    expect(codeOf(await b.call({ case: "lookup", value: { path: [name] } }))).toBe(Code.NOT_FOUND);
+    expect(await attachments()).not.toContainEqual(expect.objectContaining({ device }));
+    b.close();
+  });
+
+  it("refuses a token whose Grant the Volume has recorded as revoked", async () => {
+    const device = newDevice();
+    const { tokens, clientId } = await signIn(device);
+    const a = await mount(tokens, device);
+    const [attachment] = (await attachments()).filter((x) => x.device === device);
+    await runInDurableObject(dev(), (_, state) => {
+      state.storage.sql.exec("INSERT INTO revoked_grants (grant_key, until_ms) VALUES (?, ?)", String(attachment?.grant), Date.now() + HOUR_MS);
+    });
+    void a.call({ case: "renew", value: { credential: (await refreshed(clientId, tokens)).access_token } });
+    expect(await a.closed).toBe(EXPIRED_CLOSE);
+  });
+
+  it("sets caches_stale, pushing nothing, when the changes log no longer reaches back", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    const device = newDevice();
+    const { tokens, clientId } = await signIn(device);
+    const a = await mount(tokens, device);
+    const b = await other();
+    expire();
+    const made = await create(b, `trimmed-${device}`);
+    await runInDurableObject(dev(), (_, state) => {
+      state.storage.sql.exec("DELETE FROM changes");
+    });
+    const reply = await a.call({ case: "renew", value: { credential: (await refreshed(clientId, tokens)).access_token } });
+    expect(reply.result).toMatchObject({ case: "renew", value: { cachesStale: true } });
+    expect(a.pushed.some((c) => c.id === made.id)).toBe(false);
+    a.close();
+    b.close();
+  });
+
+  it("catches up when trimming had emptied the changes log before the Session expired", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    const device = newDevice();
+    const { tokens, clientId } = await signIn(device);
+    const a = await mount(tokens, device);
+    const b = await other();
+    await create(b, `before-trim-${device}`);
+    await runInDurableObject(dev(), (_, state) => {
+      state.storage.sql.exec("DELETE FROM changes");
+    });
+    expire();
+    const made = await create(b, `after-trim-${device}`);
+    const reply = await a.call({ case: "renew", value: { credential: (await refreshed(clientId, tokens)).access_token } });
+    expect(reply.result).toMatchObject({ case: "renew", value: { cachesStale: false } });
+    expect(a.pushed).toContainEqual(expect.objectContaining({ id: made.id, kind: ChangeKind.CREATED }));
+    a.close();
+    b.close();
+  });
+
+  it(`sets caches_stale, pushing nothing, past ${String(MAX_CATCH_UP)} withheld changes`, async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    const device = newDevice();
+    const { tokens, clientId } = await signIn(device);
+    const a = await mount(tokens, device);
+    const b = await other();
+    expire();
+    await create(b, `first-${device}`);
+    // As if MAX_CATCH_UP more changes had come since.
+    await runInDurableObject(dev(), (_, state) => {
+      state.storage.sql.exec("UPDATE sqlite_sequence SET seq = seq + ? WHERE name = 'changes'", MAX_CATCH_UP);
+    });
+    const made = await create(b, `last-${device}`);
+    const reply = await a.call({ case: "renew", value: { credential: (await refreshed(clientId, tokens)).access_token } });
+    expect(reply.result).toMatchObject({ case: "renew", value: { cachesStale: true } });
+    expect(a.pushed.some((c) => c.id === made.id)).toBe(false);
+    a.close();
+    b.close();
+  });
+
+  it("closes a Session that doesn't renew at its first call after expiry, as before", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    const device = newDevice();
+    const { tokens } = await signIn(device);
+    const a = await mount(tokens, device, false);
+    expire();
+    void a.call({ case: "lookup", value: { path: [] } });
+    expect(await a.closed).toBe(EXPIRED_CLOSE);
+  });
+});

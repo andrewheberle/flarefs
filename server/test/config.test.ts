@@ -1,5 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ConfigError, allowed, parseAdminToken, parseOAuth, parseVolumes, parseWeb, warnRetiredToken, webOriginOf } from "../src/config";
+import {
+  ConfigError,
+  allowed,
+  oauthSettings,
+  parseAccessTokenTtl,
+  parseAdminToken,
+  parseOAuth,
+  parseVolumes,
+  parseWeb,
+  warnRetiredToken,
+  webOriginOf,
+} from "../src/config";
 
 describe("parseVolumes", () => {
   it.each([
@@ -244,5 +255,40 @@ describe("parseOAuth", () => {
     })),
   ])("refuses $name", ({ value, secret }) => {
     expect(() => parseOAuth(value, secret)).toThrow(ConfigError);
+  });
+});
+
+describe("parseAccessTokenTtl", () => {
+  it.each([
+    { setting: undefined, ttl: undefined },
+    { setting: "", ttl: undefined },
+    { setting: "60", ttl: 60 },
+    { setting: 3600, ttl: 3600 },
+  ])("takes $setting", ({ setting, ttl }) => {
+    expect(parseAccessTokenTtl(setting)).toBe(ttl);
+  });
+
+  it.each(["59", 3601, "1.5", 90.5, "-60", "an hour", true])("refuses %s, as only 60-3600 s shortens the hour", (setting) => {
+    expect(() => parseAccessTokenTtl(setting)).toThrow(ConfigError);
+  });
+});
+
+describe("oauthSettings", () => {
+  const settings: Record<string, unknown> = {
+    FLAREFS_OIDC: { origin: "https://flarefs.example.com", provider: { issuer: "https://idp.example.com", clientId: "flarefs" } },
+    FLAREFS_OIDC_CLIENT_SECRET: "secret",
+  };
+
+  it("is null with signing in off, whatever the lifetime", () => {
+    expect(oauthSettings((name) => (name === "FLAREFS_ACCESS_TOKEN_TTL" ? "60" : undefined))).toBeNull();
+  });
+
+  it("gives the web origin and the lifetime when they're set", () => {
+    const config = oauthSettings((name) => ({ ...settings, FLAREFS_WEB: { hostname: "files.example.com" }, FLAREFS_ACCESS_TOKEN_TTL: "120" })[name]);
+    expect(config).toMatchObject({ origin: "https://flarefs.example.com", web: "https://files.example.com", accessTokenTtl: 120 });
+  });
+
+  it("leaves the lifetime out when it isn't set", () => {
+    expect(oauthSettings((name) => settings[name])).not.toHaveProperty("accessTokenTtl");
   });
 });

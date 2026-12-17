@@ -37,7 +37,10 @@ export const LOGIN_PATH = "/v1/login";
 /** Where a resource's metadata is (RFC 9728), with the resource's path after it. */
 const RESOURCE_METADATA_PREFIX = "/.well-known/oauth-protected-resource";
 
-/** How long an access token lasts: an hour, as revoking one doesn't wait for it (ADR 0034). */
+/**
+ * How long an access token lasts: an hour, as revoking one doesn't wait for
+ * it (ADR 0034). Tests shorten it with `FLAREFS_ACCESS_TOKEN_TTL`.
+ */
 const ACCESS_TOKEN_TTL_S = 60 * 60;
 
 /** How long a Grant lasts unused: 30 days, renewed by each refresh. */
@@ -138,7 +141,8 @@ const servers = new Map<string, OAuthAuthorizationServer<Env>>();
 
 /** The OAuth server for `config`. */
 export function oauthServer(config: OAuthConfig): OAuthAuthorizationServer<Env> {
-  const id = `${config.origin} ${config.web ?? ""}`;
+  const ttl = config.accessTokenTtl ?? ACCESS_TOKEN_TTL_S;
+  const id = `${config.origin} ${config.web ?? ""} ${String(ttl)}`;
   let server = servers.get(id);
   if (server === undefined) {
     const resources = resourcesOf(config);
@@ -148,7 +152,7 @@ export function oauthServer(config: OAuthConfig): OAuthAuthorizationServer<Env> 
       authorizeEndpoint: `${config.origin}${AUTHORIZE_PATH}`,
       clientRegistrationEndpoint: `${config.origin}${REGISTER_PATH}`,
       clientIdMetadataDocumentEnabled: true,
-      accessTokenTTL: ACCESS_TOKEN_TTL_S,
+      accessTokenTTL: ttl,
       refreshTokenTTL: GRANT_IDLE_TTL_S,
       refreshTokenIdleTTL: GRANT_IDLE_TTL_S,
       scopesSupported: ["offline_access"],

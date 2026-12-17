@@ -158,6 +158,10 @@ const (
 	// 0037). Only growth is refused. Clients return ENOSPC or
 	// STATUS_DISK_FULL.
 	Code_CODE_NO_SPACE Code = 21
+	// The token that signed the Session in has expired (ADR 0041), and the
+	// call wasn't applied. Sent only to a Session whose Hello set
+	// renews_sign_in: the client sends Renew, then the call again.
+	Code_CODE_SIGN_IN_EXPIRED Code = 22
 )
 
 // Enum value maps for Code.
@@ -185,6 +189,7 @@ var (
 		19: "CODE_STALE_GENERATION",
 		20: "CODE_MISSING_CHUNK",
 		21: "CODE_NO_SPACE",
+		22: "CODE_SIGN_IN_EXPIRED",
 	}
 	Code_value = map[string]int32{
 		"CODE_UNSPECIFIED":          0,
@@ -209,6 +214,7 @@ var (
 		"CODE_STALE_GENERATION":     19,
 		"CODE_MISSING_CHUNK":        20,
 		"CODE_NO_SPACE":             21,
+		"CODE_SIGN_IN_EXPIRED":      22,
 	}
 )
 
@@ -433,6 +439,7 @@ type ClientMessage struct {
 	//	*ClientMessage_Restore
 	//	*ClientMessage_ListDeleted
 	//	*ClientMessage_ListHolders
+	//	*ClientMessage_Renew
 	Call          isClientMessage_Call `protobuf_oneof:"call"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -635,6 +642,15 @@ func (x *ClientMessage) GetListHolders() *ListHolders {
 	return nil
 }
 
+func (x *ClientMessage) GetRenew() *Renew {
+	if x != nil {
+		if x, ok := x.Call.(*ClientMessage_Renew); ok {
+			return x.Renew
+		}
+	}
+	return nil
+}
+
 type isClientMessage_Call interface {
 	isClientMessage_Call()
 }
@@ -707,6 +723,10 @@ type ClientMessage_ListHolders struct {
 	ListHolders *ListHolders `protobuf:"bytes,18,opt,name=list_holders,json=listHolders,proto3,oneof"`
 }
 
+type ClientMessage_Renew struct {
+	Renew *Renew `protobuf:"bytes,19,opt,name=renew,proto3,oneof"`
+}
+
 func (*ClientMessage_Hello) isClientMessage_Call() {}
 
 func (*ClientMessage_Lookup) isClientMessage_Call() {}
@@ -740,6 +760,8 @@ func (*ClientMessage_Restore) isClientMessage_Call() {}
 func (*ClientMessage_ListDeleted) isClientMessage_Call() {}
 
 func (*ClientMessage_ListHolders) isClientMessage_Call() {}
+
+func (*ClientMessage_Renew) isClientMessage_Call() {}
 
 // Everything the server sends.
 type ServerMessage struct {
@@ -1131,6 +1153,7 @@ type Reply struct {
 	//	*Reply_Restore
 	//	*Reply_ListDeleted
 	//	*Reply_ListHolders
+	//	*Reply_Renew
 	Result isReply_Result `protobuf_oneof:"result"`
 	// The file or folder whose name the call took: what Unlink removed, or what
 	// PosixRename replaced. 0 for other calls, if a rename replaced nothing, and
@@ -1348,6 +1371,15 @@ func (x *Reply) GetListHolders() *ListHoldersResult {
 	return nil
 }
 
+func (x *Reply) GetRenew() *RenewResult {
+	if x != nil {
+		if x, ok := x.Result.(*Reply_Renew); ok {
+			return x.Renew
+		}
+	}
+	return nil
+}
+
 func (x *Reply) GetRemoved() uint64 {
 	if x != nil {
 		return x.Removed
@@ -1431,6 +1463,10 @@ type Reply_ListHolders struct {
 	ListHolders *ListHoldersResult `protobuf:"bytes,19,opt,name=list_holders,json=listHolders,proto3,oneof"`
 }
 
+type Reply_Renew struct {
+	Renew *RenewResult `protobuf:"bytes,21,opt,name=renew,proto3,oneof"`
+}
+
 func (*Reply_Error) isReply_Result() {}
 
 func (*Reply_Hello) isReply_Result() {}
@@ -1466,6 +1502,8 @@ func (*Reply_Restore) isReply_Result() {}
 func (*Reply_ListDeleted) isReply_Result() {}
 
 func (*Reply_ListHolders) isReply_Result() {}
+
+func (*Reply_Renew) isReply_Result() {}
 
 // A refused call.
 type Error struct {
@@ -1531,7 +1569,13 @@ type Hello struct {
 	// Identifies the Device, for its cache key (ADR 0024): 32 lowercase hex
 	// characters, random, kept by the client beside its caches. Not secret.
 	// A client that sends none gets no cache key.
-	DeviceId      string `protobuf:"bytes,3,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
+	DeviceId string `protobuf:"bytes,3,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
+	// The client renews its sign-in with Renew (ADR 0041). When its token
+	// expires, the Session's calls are then refused with
+	// CODE_SIGN_IN_EXPIRED, and pushes to it withheld, until a Renew. Without
+	// it, the server closes the WebSocket with 4401 at the first call or push
+	// after the expiry.
+	RenewsSignIn  bool `protobuf:"varint,4,opt,name=renews_sign_in,json=renewsSignIn,proto3" json:"renews_sign_in,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1585,6 +1629,13 @@ func (x *Hello) GetDeviceId() string {
 		return x.DeviceId
 	}
 	return ""
+}
+
+func (x *Hello) GetRenewsSignIn() bool {
+	if x != nil {
+		return x.RenewsSignIn
+	}
+	return false
 }
 
 // The answer to Hello.
@@ -3753,6 +3804,125 @@ func (x *ListHoldersResult) GetHolders() []*Holder {
 	return nil
 }
 
+// Renews the Session's sign-in in place (ADR 0041), with the bearer
+// credential the client would open a Session with: an access token for the
+// Session's Principal, Grant and Device, or a key of the Session's Service
+// account and Device. The server checks it, then moves the Session's expiry
+// to the credential's and pushes the changes it withheld while the Session
+// was expired. Answered even when the Session has expired. A credential
+// that isn't valid, or is for another Principal, Grant, account or Device,
+// gets no Reply: the server closes the WebSocket with 4401 and ends the
+// Session, releasing its Handles.
+type Renew struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Credential    string                 `protobuf:"bytes,1,opt,name=credential,proto3" json:"credential,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Renew) Reset() {
+	*x = Renew{}
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[41]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Renew) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Renew) ProtoMessage() {}
+
+func (x *Renew) ProtoReflect() protoreflect.Message {
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[41]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Renew.ProtoReflect.Descriptor instead.
+func (*Renew) Descriptor() ([]byte, []int) {
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{41}
+}
+
+func (x *Renew) GetCredential() string {
+	if x != nil {
+		return x.Credential
+	}
+	return ""
+}
+
+type RenewResult struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// When the Session's sign-in now expires, in milliseconds since the epoch.
+	// Unset for a credential without an expiry.
+	ExpiresMs *uint64 `protobuf:"varint,1,opt,name=expires_ms,json=expiresMs,proto3,oneof" json:"expires_ms,omitempty"`
+	// The Volume's size and Used space now.
+	Usage *Usage `protobuf:"bytes,2,opt,name=usage,proto3" json:"usage,omitempty"`
+	// The withheld changes weren't pushed, as the changes log no longer
+	// reaches back to them or they were too many: the client clears its
+	// caches, as after a reconnect.
+	CachesStale   bool `protobuf:"varint,3,opt,name=caches_stale,json=cachesStale,proto3" json:"caches_stale,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RenewResult) Reset() {
+	*x = RenewResult{}
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[42]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RenewResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RenewResult) ProtoMessage() {}
+
+func (x *RenewResult) ProtoReflect() protoreflect.Message {
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[42]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RenewResult.ProtoReflect.Descriptor instead.
+func (*RenewResult) Descriptor() ([]byte, []int) {
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{42}
+}
+
+func (x *RenewResult) GetExpiresMs() uint64 {
+	if x != nil && x.ExpiresMs != nil {
+		return *x.ExpiresMs
+	}
+	return 0
+}
+
+func (x *RenewResult) GetUsage() *Usage {
+	if x != nil {
+		return x.Usage
+	}
+	return nil
+}
+
+func (x *RenewResult) GetCachesStale() bool {
+	if x != nil {
+		return x.CachesStale
+	}
+	return false
+}
+
 // One Handle on a file, and who holds it.
 type Holder struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -3771,7 +3941,7 @@ type Holder struct {
 
 func (x *Holder) Reset() {
 	*x = Holder{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[41]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3783,7 +3953,7 @@ func (x *Holder) String() string {
 func (*Holder) ProtoMessage() {}
 
 func (x *Holder) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[41]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3796,7 +3966,7 @@ func (x *Holder) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Holder.ProtoReflect.Descriptor instead.
 func (*Holder) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{41}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *Holder) GetPrincipal() string {
@@ -3832,7 +4002,7 @@ var File_flarefs_v1_flarefs_proto protoreflect.FileDescriptor
 const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\n" +
 	"\x18flarefs/v1/flarefs.proto\x12\n" +
-	"flarefs.v1\"\xb3\a\n" +
+	"flarefs.v1\"\xde\a\n" +
 	"\rClientMessage\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12)\n" +
 	"\x05hello\x18\x02 \x01(\v2\x11.flarefs.v1.HelloH\x00R\x05hello\x12,\n" +
@@ -3854,7 +4024,8 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\x10list_generations\x18\x0f \x01(\v2\x1b.flarefs.v1.ListGenerationsH\x00R\x0flistGenerations\x12/\n" +
 	"\arestore\x18\x10 \x01(\v2\x13.flarefs.v1.RestoreH\x00R\arestore\x12<\n" +
 	"\flist_deleted\x18\x11 \x01(\v2\x17.flarefs.v1.ListDeletedH\x00R\vlistDeleted\x12<\n" +
-	"\flist_holders\x18\x12 \x01(\v2\x17.flarefs.v1.ListHoldersH\x00R\vlistHoldersB\x06\n" +
+	"\flist_holders\x18\x12 \x01(\v2\x17.flarefs.v1.ListHoldersH\x00R\vlistHolders\x12)\n" +
+	"\x05renew\x18\x13 \x01(\v2\x11.flarefs.v1.RenewH\x00R\x05renewB\x06\n" +
 	"\x04call\"\xd9\x01\n" +
 	"\rServerMessage\x12)\n" +
 	"\x05reply\x18\x01 \x01(\v2\x11.flarefs.v1.ReplyH\x00R\x05reply\x12/\n" +
@@ -3877,7 +4048,7 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\x02id\x18\x02 \x01(\x04R\x02id\x12\x16\n" +
 	"\x06parent\x18\x03 \x01(\x04R\x06parent\x12*\n" +
 	"\x04kind\x18\x04 \x01(\x0e2\x16.flarefs.v1.ChangeKindR\x04kind\x12'\n" +
-	"\x05entry\x18\x05 \x01(\v2\x11.flarefs.v1.EntryR\x05entry\"\xa4\b\n" +
+	"\x05entry\x18\x05 \x01(\v2\x11.flarefs.v1.EntryR\x05entry\"\xd5\b\n" +
 	"\x05Reply\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12)\n" +
 	"\x05error\x18\x02 \x01(\v2\x11.flarefs.v1.ErrorH\x00R\x05error\x12/\n" +
@@ -3900,16 +4071,18 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\x10list_generations\x18\x10 \x01(\v2!.flarefs.v1.ListGenerationsResultH\x00R\x0flistGenerations\x12-\n" +
 	"\arestore\x18\x11 \x01(\v2\x11.flarefs.v1.EntryH\x00R\arestore\x12B\n" +
 	"\flist_deleted\x18\x12 \x01(\v2\x1d.flarefs.v1.ListDeletedResultH\x00R\vlistDeleted\x12B\n" +
-	"\flist_holders\x18\x13 \x01(\v2\x1d.flarefs.v1.ListHoldersResultH\x00R\vlistHolders\x12\x18\n" +
+	"\flist_holders\x18\x13 \x01(\v2\x1d.flarefs.v1.ListHoldersResultH\x00R\vlistHolders\x12/\n" +
+	"\x05renew\x18\x15 \x01(\v2\x17.flarefs.v1.RenewResultH\x00R\x05renew\x12\x18\n" +
 	"\aremoved\x18\x14 \x01(\x04R\aremovedB\b\n" +
 	"\x06result\"E\n" +
 	"\x05Error\x12$\n" +
 	"\x04code\x18\x01 \x01(\x0e2\x10.flarefs.v1.CodeR\x04code\x12\x16\n" +
-	"\x06detail\x18\x02 \x01(\tR\x06detail\"i\n" +
+	"\x06detail\x18\x02 \x01(\tR\x06detail\"\x8f\x01\n" +
 	"\x05Hello\x12)\n" +
 	"\x10protocol_version\x18\x01 \x01(\rR\x0fprotocolVersion\x12\x18\n" +
 	"\amachine\x18\x02 \x01(\tR\amachine\x12\x1b\n" +
-	"\tdevice_id\x18\x03 \x01(\tR\bdeviceId\"\xc2\x01\n" +
+	"\tdevice_id\x18\x03 \x01(\tR\bdeviceId\x12$\n" +
+	"\x0erenews_sign_in\x18\x04 \x01(\bR\frenewsSignIn\"\xc2\x01\n" +
 	"\vHelloResult\x12\x18\n" +
 	"\asession\x18\x01 \x01(\tR\asession\x12!\n" +
 	"\fvolume_label\x18\x02 \x01(\tR\vvolumeLabel\x12#\n" +
@@ -4085,7 +4258,17 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\vListHolders\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\"A\n" +
 	"\x11ListHoldersResult\x12,\n" +
-	"\aholders\x18\x01 \x03(\v2\x12.flarefs.v1.HolderR\aholders\"\x96\x01\n" +
+	"\aholders\x18\x01 \x03(\v2\x12.flarefs.v1.HolderR\aholders\"'\n" +
+	"\x05Renew\x12\x1e\n" +
+	"\n" +
+	"credential\x18\x01 \x01(\tR\n" +
+	"credential\"\x8c\x01\n" +
+	"\vRenewResult\x12\"\n" +
+	"\n" +
+	"expires_ms\x18\x01 \x01(\x04H\x00R\texpiresMs\x88\x01\x01\x12'\n" +
+	"\x05usage\x18\x02 \x01(\v2\x11.flarefs.v1.UsageR\x05usage\x12!\n" +
+	"\fcaches_stale\x18\x03 \x01(\bR\vcachesStaleB\r\n" +
+	"\v_expires_ms\"\x96\x01\n" +
 	"\x06Holder\x12\x1c\n" +
 	"\tprincipal\x18\x01 \x01(\tR\tprincipal\x12\x18\n" +
 	"\amachine\x18\x02 \x01(\tR\amachine\x12*\n" +
@@ -4099,7 +4282,7 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\x18CHANGE_KIND_RENAMED_FROM\x10\x03\x12\x1a\n" +
 	"\x16CHANGE_KIND_RENAMED_TO\x10\x04\x12\x18\n" +
 	"\x14CHANGE_KIND_UNLINKED\x10\x05\x12\x17\n" +
-	"\x13CHANGE_KIND_CONTENT\x10\x06*\x87\x04\n" +
+	"\x13CHANGE_KIND_CONTENT\x10\x06*\xa1\x04\n" +
 	"\x04Code\x12\x14\n" +
 	"\x10CODE_UNSPECIFIED\x10\x00\x12\x14\n" +
 	"\x10CODE_BAD_MESSAGE\x10\x01\x12\x16\n" +
@@ -4123,7 +4306,8 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\x12CODE_CANNOT_DELETE\x10\x12\x12\x19\n" +
 	"\x15CODE_STALE_GENERATION\x10\x13\x12\x16\n" +
 	"\x12CODE_MISSING_CHUNK\x10\x14\x12\x11\n" +
-	"\rCODE_NO_SPACE\x10\x15*<\n" +
+	"\rCODE_NO_SPACE\x10\x15\x12\x18\n" +
+	"\x14CODE_SIGN_IN_EXPIRED\x10\x16*<\n" +
 	"\x04Kind\x12\x14\n" +
 	"\x10KIND_UNSPECIFIED\x10\x00\x12\r\n" +
 	"\tKIND_FILE\x10\x01\x12\x0f\n" +
@@ -4157,7 +4341,7 @@ func file_flarefs_v1_flarefs_proto_rawDescGZIP() []byte {
 }
 
 var file_flarefs_v1_flarefs_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_flarefs_v1_flarefs_proto_msgTypes = make([]protoimpl.MessageInfo, 42)
+var file_flarefs_v1_flarefs_proto_msgTypes = make([]protoimpl.MessageInfo, 44)
 var file_flarefs_v1_flarefs_proto_goTypes = []any{
 	(ChangeKind)(0),               // 0: flarefs.v1.ChangeKind
 	(Code)(0),                     // 1: flarefs.v1.Code
@@ -4205,7 +4389,9 @@ var file_flarefs_v1_flarefs_proto_goTypes = []any{
 	(*DeletedFile)(nil),           // 43: flarefs.v1.DeletedFile
 	(*ListHolders)(nil),           // 44: flarefs.v1.ListHolders
 	(*ListHoldersResult)(nil),     // 45: flarefs.v1.ListHoldersResult
-	(*Holder)(nil),                // 46: flarefs.v1.Holder
+	(*Renew)(nil),                 // 46: flarefs.v1.Renew
+	(*RenewResult)(nil),           // 47: flarefs.v1.RenewResult
+	(*Holder)(nil),                // 48: flarefs.v1.Holder
 }
 var file_flarefs_v1_flarefs_proto_depIdxs = []int32{
 	13, // 0: flarefs.v1.ClientMessage.hello:type_name -> flarefs.v1.Hello
@@ -4225,53 +4411,56 @@ var file_flarefs_v1_flarefs_proto_depIdxs = []int32{
 	40, // 14: flarefs.v1.ClientMessage.restore:type_name -> flarefs.v1.Restore
 	41, // 15: flarefs.v1.ClientMessage.list_deleted:type_name -> flarefs.v1.ListDeleted
 	44, // 16: flarefs.v1.ClientMessage.list_holders:type_name -> flarefs.v1.ListHolders
-	11, // 17: flarefs.v1.ServerMessage.reply:type_name -> flarefs.v1.Reply
-	9,  // 18: flarefs.v1.ServerMessage.changes:type_name -> flarefs.v1.Changes
-	8,  // 19: flarefs.v1.ServerMessage.lost_chunks:type_name -> flarefs.v1.LostChunks
-	7,  // 20: flarefs.v1.ServerMessage.usage:type_name -> flarefs.v1.Usage
-	10, // 21: flarefs.v1.Changes.changes:type_name -> flarefs.v1.Change
-	0,  // 22: flarefs.v1.Change.kind:type_name -> flarefs.v1.ChangeKind
-	15, // 23: flarefs.v1.Change.entry:type_name -> flarefs.v1.Entry
-	12, // 24: flarefs.v1.Reply.error:type_name -> flarefs.v1.Error
-	14, // 25: flarefs.v1.Reply.hello:type_name -> flarefs.v1.HelloResult
-	17, // 26: flarefs.v1.Reply.lookup:type_name -> flarefs.v1.LookupResult
-	19, // 27: flarefs.v1.Reply.read_dir:type_name -> flarefs.v1.ReadDirResult
-	22, // 28: flarefs.v1.Reply.open:type_name -> flarefs.v1.OpenResult
-	15, // 29: flarefs.v1.Reply.set_info:type_name -> flarefs.v1.Entry
-	24, // 30: flarefs.v1.Reply.release:type_name -> flarefs.v1.ReleaseResult
-	15, // 31: flarefs.v1.Reply.set_delete:type_name -> flarefs.v1.Entry
-	15, // 32: flarefs.v1.Reply.rename:type_name -> flarefs.v1.Entry
-	15, // 33: flarefs.v1.Reply.posix_rename:type_name -> flarefs.v1.Entry
-	29, // 34: flarefs.v1.Reply.unlink:type_name -> flarefs.v1.UnlinkResult
-	33, // 35: flarefs.v1.Reply.get_extents:type_name -> flarefs.v1.GetExtentsResult
-	35, // 36: flarefs.v1.Reply.missing_chunks:type_name -> flarefs.v1.MissingChunksResult
-	15, // 37: flarefs.v1.Reply.commit:type_name -> flarefs.v1.Entry
-	38, // 38: flarefs.v1.Reply.list_generations:type_name -> flarefs.v1.ListGenerationsResult
-	15, // 39: flarefs.v1.Reply.restore:type_name -> flarefs.v1.Entry
-	42, // 40: flarefs.v1.Reply.list_deleted:type_name -> flarefs.v1.ListDeletedResult
-	45, // 41: flarefs.v1.Reply.list_holders:type_name -> flarefs.v1.ListHoldersResult
-	1,  // 42: flarefs.v1.Error.code:type_name -> flarefs.v1.Code
-	2,  // 43: flarefs.v1.Entry.kind:type_name -> flarefs.v1.Kind
-	15, // 44: flarefs.v1.LookupResult.entry:type_name -> flarefs.v1.Entry
-	15, // 45: flarefs.v1.ReadDirResult.entries:type_name -> flarefs.v1.Entry
-	3,  // 46: flarefs.v1.Open.disposition:type_name -> flarefs.v1.Disposition
-	4,  // 47: flarefs.v1.Open.want:type_name -> flarefs.v1.Want
-	21, // 48: flarefs.v1.Open.access:type_name -> flarefs.v1.Access
-	21, // 49: flarefs.v1.Open.share:type_name -> flarefs.v1.Access
-	15, // 50: flarefs.v1.OpenResult.entry:type_name -> flarefs.v1.Entry
-	31, // 51: flarefs.v1.GetExtentsResult.extents:type_name -> flarefs.v1.Extent
-	31, // 52: flarefs.v1.Commit.extents:type_name -> flarefs.v1.Extent
-	39, // 53: flarefs.v1.ListGenerationsResult.generations:type_name -> flarefs.v1.HistoricGeneration
-	43, // 54: flarefs.v1.ListDeletedResult.files:type_name -> flarefs.v1.DeletedFile
-	39, // 55: flarefs.v1.DeletedFile.newest:type_name -> flarefs.v1.HistoricGeneration
-	46, // 56: flarefs.v1.ListHoldersResult.holders:type_name -> flarefs.v1.Holder
-	21, // 57: flarefs.v1.Holder.access:type_name -> flarefs.v1.Access
-	21, // 58: flarefs.v1.Holder.share:type_name -> flarefs.v1.Access
-	59, // [59:59] is the sub-list for method output_type
-	59, // [59:59] is the sub-list for method input_type
-	59, // [59:59] is the sub-list for extension type_name
-	59, // [59:59] is the sub-list for extension extendee
-	0,  // [0:59] is the sub-list for field type_name
+	46, // 17: flarefs.v1.ClientMessage.renew:type_name -> flarefs.v1.Renew
+	11, // 18: flarefs.v1.ServerMessage.reply:type_name -> flarefs.v1.Reply
+	9,  // 19: flarefs.v1.ServerMessage.changes:type_name -> flarefs.v1.Changes
+	8,  // 20: flarefs.v1.ServerMessage.lost_chunks:type_name -> flarefs.v1.LostChunks
+	7,  // 21: flarefs.v1.ServerMessage.usage:type_name -> flarefs.v1.Usage
+	10, // 22: flarefs.v1.Changes.changes:type_name -> flarefs.v1.Change
+	0,  // 23: flarefs.v1.Change.kind:type_name -> flarefs.v1.ChangeKind
+	15, // 24: flarefs.v1.Change.entry:type_name -> flarefs.v1.Entry
+	12, // 25: flarefs.v1.Reply.error:type_name -> flarefs.v1.Error
+	14, // 26: flarefs.v1.Reply.hello:type_name -> flarefs.v1.HelloResult
+	17, // 27: flarefs.v1.Reply.lookup:type_name -> flarefs.v1.LookupResult
+	19, // 28: flarefs.v1.Reply.read_dir:type_name -> flarefs.v1.ReadDirResult
+	22, // 29: flarefs.v1.Reply.open:type_name -> flarefs.v1.OpenResult
+	15, // 30: flarefs.v1.Reply.set_info:type_name -> flarefs.v1.Entry
+	24, // 31: flarefs.v1.Reply.release:type_name -> flarefs.v1.ReleaseResult
+	15, // 32: flarefs.v1.Reply.set_delete:type_name -> flarefs.v1.Entry
+	15, // 33: flarefs.v1.Reply.rename:type_name -> flarefs.v1.Entry
+	15, // 34: flarefs.v1.Reply.posix_rename:type_name -> flarefs.v1.Entry
+	29, // 35: flarefs.v1.Reply.unlink:type_name -> flarefs.v1.UnlinkResult
+	33, // 36: flarefs.v1.Reply.get_extents:type_name -> flarefs.v1.GetExtentsResult
+	35, // 37: flarefs.v1.Reply.missing_chunks:type_name -> flarefs.v1.MissingChunksResult
+	15, // 38: flarefs.v1.Reply.commit:type_name -> flarefs.v1.Entry
+	38, // 39: flarefs.v1.Reply.list_generations:type_name -> flarefs.v1.ListGenerationsResult
+	15, // 40: flarefs.v1.Reply.restore:type_name -> flarefs.v1.Entry
+	42, // 41: flarefs.v1.Reply.list_deleted:type_name -> flarefs.v1.ListDeletedResult
+	45, // 42: flarefs.v1.Reply.list_holders:type_name -> flarefs.v1.ListHoldersResult
+	47, // 43: flarefs.v1.Reply.renew:type_name -> flarefs.v1.RenewResult
+	1,  // 44: flarefs.v1.Error.code:type_name -> flarefs.v1.Code
+	2,  // 45: flarefs.v1.Entry.kind:type_name -> flarefs.v1.Kind
+	15, // 46: flarefs.v1.LookupResult.entry:type_name -> flarefs.v1.Entry
+	15, // 47: flarefs.v1.ReadDirResult.entries:type_name -> flarefs.v1.Entry
+	3,  // 48: flarefs.v1.Open.disposition:type_name -> flarefs.v1.Disposition
+	4,  // 49: flarefs.v1.Open.want:type_name -> flarefs.v1.Want
+	21, // 50: flarefs.v1.Open.access:type_name -> flarefs.v1.Access
+	21, // 51: flarefs.v1.Open.share:type_name -> flarefs.v1.Access
+	15, // 52: flarefs.v1.OpenResult.entry:type_name -> flarefs.v1.Entry
+	31, // 53: flarefs.v1.GetExtentsResult.extents:type_name -> flarefs.v1.Extent
+	31, // 54: flarefs.v1.Commit.extents:type_name -> flarefs.v1.Extent
+	39, // 55: flarefs.v1.ListGenerationsResult.generations:type_name -> flarefs.v1.HistoricGeneration
+	43, // 56: flarefs.v1.ListDeletedResult.files:type_name -> flarefs.v1.DeletedFile
+	39, // 57: flarefs.v1.DeletedFile.newest:type_name -> flarefs.v1.HistoricGeneration
+	48, // 58: flarefs.v1.ListHoldersResult.holders:type_name -> flarefs.v1.Holder
+	7,  // 59: flarefs.v1.RenewResult.usage:type_name -> flarefs.v1.Usage
+	21, // 60: flarefs.v1.Holder.access:type_name -> flarefs.v1.Access
+	21, // 61: flarefs.v1.Holder.share:type_name -> flarefs.v1.Access
+	62, // [62:62] is the sub-list for method output_type
+	62, // [62:62] is the sub-list for method input_type
+	62, // [62:62] is the sub-list for extension type_name
+	62, // [62:62] is the sub-list for extension extendee
+	0,  // [0:62] is the sub-list for field type_name
 }
 
 func init() { file_flarefs_v1_flarefs_proto_init() }
@@ -4297,6 +4486,7 @@ func file_flarefs_v1_flarefs_proto_init() {
 		(*ClientMessage_Restore)(nil),
 		(*ClientMessage_ListDeleted)(nil),
 		(*ClientMessage_ListHolders)(nil),
+		(*ClientMessage_Renew)(nil),
 	}
 	file_flarefs_v1_flarefs_proto_msgTypes[1].OneofWrappers = []any{
 		(*ServerMessage_Reply)(nil),
@@ -4324,18 +4514,20 @@ func file_flarefs_v1_flarefs_proto_init() {
 		(*Reply_Restore)(nil),
 		(*Reply_ListDeleted)(nil),
 		(*Reply_ListHolders)(nil),
+		(*Reply_Renew)(nil),
 	}
 	file_flarefs_v1_flarefs_proto_msgTypes[9].OneofWrappers = []any{}
 	file_flarefs_v1_flarefs_proto_msgTypes[25].OneofWrappers = []any{}
 	file_flarefs_v1_flarefs_proto_msgTypes[31].OneofWrappers = []any{}
 	file_flarefs_v1_flarefs_proto_msgTypes[34].OneofWrappers = []any{}
+	file_flarefs_v1_flarefs_proto_msgTypes[42].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_flarefs_v1_flarefs_proto_rawDesc), len(file_flarefs_v1_flarefs_proto_rawDesc)),
 			NumEnums:      5,
-			NumMessages:   42,
+			NumMessages:   44,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

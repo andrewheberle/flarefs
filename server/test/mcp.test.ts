@@ -545,7 +545,7 @@ describe("a service account's key at /mcp (ADR 0036)", () => {
     signIn
       ? oauthEnv({ FLAREFS_VOLUMES: KEY_VOLUMES })
       : // The generated Env types FLAREFS_VOLUMES as wrangler.jsonc's value; the Worker validates it.
-        ({ ...env, FLAREFS_VOLUMES: KEY_VOLUMES } as unknown as Env);
+        ({ ...env, FLAREFS_VOLUMES: KEY_VOLUMES, FLAREFS_OIDC: undefined, FLAREFS_OIDC_CLIENT_SECRET: undefined } as unknown as Env);
 
   it.each([
     { name: "on", signIn: true },
