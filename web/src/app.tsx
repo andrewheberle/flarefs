@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { Fragment, type JSX } from "preact";
-import { SignedOut, fetchAccount, signIn, type Account } from "./api";
+import { SignedOut, fetchAccount, renewSession, signIn, type Account } from "./api";
 import { Folder, type FolderState } from "./folder";
 import { formatSize, formatTime } from "./format";
 import { Kind, type Entry } from "./gen/flarefs/v1/flarefs_pb";
 import { isHidden, loadShowHidden, saveShowHidden } from "./hidden";
 import { fileHref, folderHref, routeOf, sessionUrl, type Route } from "./routes";
+import { browserPage, keepRenewed } from "./renew";
 import { WebSocketSession, machineName } from "./session";
 import { sortEntries, type Sort, type SortKey } from "./sort";
 
@@ -145,6 +146,9 @@ function VolumePage({
   readonly hiddenFiles: HiddenFiles;
 }): JSX.Element {
   const [connection, setConnection] = useState<Connection>({ status: "connecting" });
+  // Counts renewals that said the folder may have missed changes, each of
+  // which loads it again.
+  const [reloads, setReloads] = useState(0);
   useEffect(() => {
     let stopped = false;
     // The current attempt's WebSocket, closed on leaving the page even while
@@ -152,9 +156,15 @@ function VolumePage({
     let socket: WebSocket | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let attempt = 0;
+    let stopRenewing = (): void => undefined;
+    // The connected Session, closed with the page: that ends it, and drops
+    // its listeners, at once, before the socket's close event arrives.
+    let current: WebSocketSession | null = null;
     const stop = (): void => {
       stopped = true;
       clearTimeout(timer);
+      stopRenewing();
+      current?.close();
       socket?.close();
     };
     const connect = (): void => {
@@ -191,13 +201,27 @@ function VolumePage({
     const open = (): void => {
       const ws = new WebSocket(sessionUrl(location, volume));
       socket = ws;
-      WebSocketSession.open(ws, machineName(navigator.userAgent)).then(
+      WebSocketSession.open(ws, machineName(navigator.userAgent), (id) => renewSession(volume, id)).then(
         (s) => {
           if (stopped) {
             s.close();
             return;
           }
           attempt = 0;
+          current = s;
+          s.onSignedOut(() => {
+            // Only while this is the page's Session.
+            if (!stopped && socket === ws) {
+              stop();
+              signIn();
+            }
+          });
+          s.onCachesStale(() => {
+            if (!stopped && socket === ws) {
+              setReloads((n) => n + 1);
+            }
+          });
+          stopRenewing = keepRenewed(s, browserPage());
           setConnection({ status: "connected", session: s });
           s.onClose(() => {
             if (!stopped) {
@@ -254,7 +278,7 @@ function VolumePage({
         ))}
       </nav>
       {connection.status === "connected" ? (
-        <FolderView session={connection.session} volume={volume} path={path} navigate={navigate} hiddenFiles={hiddenFiles} />
+        <FolderView key={reloads} session={connection.session} volume={volume} path={path} navigate={navigate} hiddenFiles={hiddenFiles} />
       ) : connection.status === "unavailable" ? (
         <p role="alert">This Volume doesn't exist, or isn't on the web for you.</p>
       ) : connection.status === "connecting" ? (

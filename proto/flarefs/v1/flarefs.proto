@@ -262,6 +262,10 @@ message HelloResult {
   optional uint64 size = 5;
   // The Used space in bytes, as Usage gives it.
   uint64 used = 6;
+  // When the Session's sign-in expires, in milliseconds since the epoch, as
+  // RenewResult gives it; unset for one that doesn't. The web app renews
+  // ahead of it (ADR 0041), as it can't see its token.
+  optional uint64 expires_ms = 7;
 }
 
 // A file or folder, as Lookup, ReadDir and Open return it.

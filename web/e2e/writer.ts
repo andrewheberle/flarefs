@@ -12,15 +12,20 @@ import {
 
 type Call = MessageInitShape<typeof ClientMessageSchema>["call"];
 
-let issued: Promise<string> | undefined;
+/** The keys issued in this run, by the native hostname that issued them. */
+const issued = new Map<string, Promise<string>>();
 
 /**
- * A key of the writer's service account, issued with the operator's token
- * once a run of this file: any account an earlier attempt issued goes
- * first.
+ * A key of the writer's service account on the server at `nativeOrigin`,
+ * issued with the operator's token once a run: any account an earlier
+ * attempt issued goes first.
  */
 export function writerKey(nativeOrigin: string): Promise<string> {
-  issued ??= (async (): Promise<string> => {
+  const known = issued.get(nativeOrigin);
+  if (known !== undefined) {
+    return known;
+  }
+  const pending = (async (): Promise<string> => {
     const accounts = `${nativeOrigin}/v1/admin/service-accounts`;
     const headers = { Authorization: `Bearer ${E2E_ADMIN_TOKEN}` };
     await fetch(`${accounts}/${WRITER_ACCOUNT}`, { method: "DELETE", headers });
@@ -35,7 +40,8 @@ export function writerKey(nativeOrigin: string): Promise<string> {
     }
     return key;
   })();
-  return issued;
+  issued.set(nativeOrigin, pending);
+  return pending;
 }
 
 /** What the writer keeps in its page between calls. */

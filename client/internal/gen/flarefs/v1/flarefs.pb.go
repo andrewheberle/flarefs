@@ -1656,7 +1656,11 @@ type HelloResult struct {
 	// which is unlimited. A Usage push gives it again with each change.
 	Size *uint64 `protobuf:"varint,5,opt,name=size,proto3,oneof" json:"size,omitempty"`
 	// The Used space in bytes, as Usage gives it.
-	Used          uint64 `protobuf:"varint,6,opt,name=used,proto3" json:"used,omitempty"`
+	Used uint64 `protobuf:"varint,6,opt,name=used,proto3" json:"used,omitempty"`
+	// When the Session's sign-in expires, in milliseconds since the epoch, as
+	// RenewResult gives it; unset for one that doesn't. The web app renews
+	// ahead of it (ADR 0041), as it can't see its token.
+	ExpiresMs     *uint64 `protobuf:"varint,7,opt,name=expires_ms,json=expiresMs,proto3,oneof" json:"expires_ms,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1729,6 +1733,13 @@ func (x *HelloResult) GetSize() uint64 {
 func (x *HelloResult) GetUsed() uint64 {
 	if x != nil {
 		return x.Used
+	}
+	return 0
+}
+
+func (x *HelloResult) GetExpiresMs() uint64 {
+	if x != nil && x.ExpiresMs != nil {
+		return *x.ExpiresMs
 	}
 	return 0
 }
@@ -4082,15 +4093,18 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\x10protocol_version\x18\x01 \x01(\rR\x0fprotocolVersion\x12\x18\n" +
 	"\amachine\x18\x02 \x01(\tR\amachine\x12\x1b\n" +
 	"\tdevice_id\x18\x03 \x01(\tR\bdeviceId\x12$\n" +
-	"\x0erenews_sign_in\x18\x04 \x01(\bR\frenewsSignIn\"\xc2\x01\n" +
+	"\x0erenews_sign_in\x18\x04 \x01(\bR\frenewsSignIn\"\xf5\x01\n" +
 	"\vHelloResult\x12\x18\n" +
 	"\asession\x18\x01 \x01(\tR\asession\x12!\n" +
 	"\fvolume_label\x18\x02 \x01(\tR\vvolumeLabel\x12#\n" +
 	"\rholds_commits\x18\x03 \x01(\bR\fholdsCommits\x12\x1b\n" +
 	"\tcache_key\x18\x04 \x01(\fR\bcacheKey\x12\x17\n" +
 	"\x04size\x18\x05 \x01(\x04H\x00R\x04size\x88\x01\x01\x12\x12\n" +
-	"\x04used\x18\x06 \x01(\x04R\x04usedB\a\n" +
-	"\x05_size\"\xc1\x02\n" +
+	"\x04used\x18\x06 \x01(\x04R\x04used\x12\"\n" +
+	"\n" +
+	"expires_ms\x18\a \x01(\x04H\x01R\texpiresMs\x88\x01\x01B\a\n" +
+	"\x05_sizeB\r\n" +
+	"\v_expires_ms\"\xc1\x02\n" +
 	"\x05Entry\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x16\n" +
 	"\x06parent\x18\x02 \x01(\x04R\x06parent\x12\x12\n" +

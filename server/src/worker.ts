@@ -28,6 +28,18 @@ export { VolumeObject } from "./volume/object";
 /** A Session's WebSocket: `/v1/volumes/<volume ID>/session`. */
 const SESSION_PATH = /^\/v1\/volumes\/([^/]+)\/session$/;
 
+/**
+ * Renewing a web Session's sign-in, on the web hostname:
+ * `/v1/volumes/<volume ID>/session/renew` (ADR 0041, #417).
+ */
+const RENEW_PATH = /^\/v1\/volumes\/([^/]+)\/session\/renew$/;
+
+/** How long before its access token expires a web Session's renewal refreshes it: the native client's margin. */
+const WEB_RENEW_MARGIN_MS = 5 * 60 * 1000;
+
+/** The longest renewal request body the Worker reads: a Session ID is a UUID. */
+const MAX_RENEW_BODY = 256;
+
 /** A chunk: `/v1/volumes/<volume ID>/chunks/<sha256>` (design review §3.2.6). */
 const CHUNK_PATH = /^\/v1\/volumes\/([^/]+)\/chunks\/([^/]+)$/;
 
@@ -40,6 +52,7 @@ const VOLUMES_PATH = "/api/volumes";
 /** What a request's path asks for. */
 type Route =
   | { readonly kind: "session"; readonly volume: string }
+  | { readonly kind: "renew"; readonly volume: string }
   | { readonly kind: "chunk"; readonly volume: string; readonly hash: string }
   | { readonly kind: "file"; readonly volume: string; readonly file: string };
 
@@ -148,7 +161,10 @@ async function serveNative(request: Request, env: Env, ctx: ExecutionContext, co
         route.hash,
       );
     case "file":
-      // Downloads by file ID are for browsers, on the web hostname.
+    case "renew":
+      // Downloads by file ID, and renewing through a route, are for
+      // browsers, on the web hostname; a native client renews over its
+      // WebSocket.
       return new Response("Not found", { status: 404 });
     default: {
       const unhandled: never = route;
@@ -190,8 +206,9 @@ async function serveWeb(request: Request, env: Env, ctx: ExecutionContext, confi
 
   const route = routeOf(url.pathname);
   const auth = await authenticateBrowser(request, env, ctx, oauth, {
-    fresh: route?.kind === "session",
+    fresh: route?.kind === "session" || route?.kind === "renew",
     refresh: route?.kind !== "session",
+    ...(route?.kind === "renew" ? { refreshWithin: WEB_RENEW_MARGIN_MS } : {}),
   });
   switch (auth.kind) {
     case "signed-in":
@@ -245,6 +262,8 @@ async function serveSignedIn(
   switch (route.kind) {
     case "session":
       return openSession(request, env, volume, principal);
+    case "renew":
+      return renewWebSession(request, env, volume, principal);
     case "file":
       return serveDownload(
         request,
@@ -332,6 +351,56 @@ function openSession(request: Request, env: Env, volume: VolumeConfig, principal
 }
 
 /**
+ * Renews the web app's Session named in the request's body, as `principal`,
+ * whose cookies the Worker has just checked, renewing them if they were
+ * due (ADR 0041, #417). The answer gives the new expiry, as the app can't
+ * read its token. A Session that isn't `principal`'s is answered as if it
+ * didn't exist, and one whose renewal the Volume refused has been closed.
+ */
+async function renewWebSession(request: Request, env: Env, volume: VolumeConfig, principal: Principal): Promise<Response> {
+  const noStore = { "Cache-Control": "no-store" };
+  if (request.method !== "POST") {
+    return new Response("Method not allowed", { status: 405, headers: { Allow: "POST", ...noStore } });
+  }
+  const session = await readSessionId(request);
+  if (session === null) {
+    return new Response("Expected {\"session\": \"<Session ID>\"}", { status: 400, headers: noStore });
+  }
+  const renewal = await volumeObject(env, volume).renewWebSession(session, principal);
+  switch (renewal.kind) {
+    case "renewed":
+      return Response.json(
+        { expiresMs: renewal.expiresMs === null ? null : String(renewal.expiresMs), cachesStale: renewal.cachesStale },
+        { headers: noStore },
+      );
+    case "unknown":
+      return new Response("Not found", { status: 404, headers: noStore });
+    case "refused":
+      return new Response("The sign-in can't renew this Session, which has ended", { status: 409, headers: noStore });
+    default: {
+      const unhandled: never = renewal;
+      throw new Error(`unhandled renewal ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
+/** The Session ID in a renewal's JSON body, or `null` if it has none or is too long to be one. */
+async function readSessionId(request: Request): Promise<string | null> {
+  const text = await request.text();
+  if (text.length > MAX_RENEW_BODY) {
+    return null;
+  }
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const session: unknown = typeof body === "object" && body !== null ? Reflect.get(body, "session") : undefined;
+  return typeof session === "string" && session !== "" && session.length <= MAX_RENEW_BODY ? session : null;
+}
+
+/**
  * Authenticates a request to the MCP server: a service account's key with
  * the `mcp` scope, or an OAuth access token for `/mcp`. A key's Principal
  * keeps its account's Device, so revoking the account closes and refuses
@@ -367,6 +436,10 @@ async function authenticateNative(request: Request, env: Env, config: Config, fr
 
 /** Works out what `pathname` asks for, or `null` if it's nothing the Worker serves. */
 function routeOf(pathname: string): Route | null {
+  const renew = RENEW_PATH.exec(pathname);
+  if (renew?.[1] !== undefined) {
+    return { kind: "renew", volume: renew[1] };
+  }
   const session = SESSION_PATH.exec(pathname);
   if (session?.[1] !== undefined) {
     return { kind: "session", volume: session[1] };

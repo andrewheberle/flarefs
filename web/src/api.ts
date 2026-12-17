@@ -1,3 +1,6 @@
+import { renewPath } from "./routes";
+import type { Renewal } from "./session";
+
 /** A Volume the signed-in user may use from the web. */
 export interface WebVolume {
   readonly id: string;
@@ -55,6 +58,59 @@ export function parseAccount(value: unknown): Account {
       return { id, label };
     }),
   };
+}
+
+/** How long to wait, in milliseconds, before trying a renewal again that the server couldn't make. */
+const RENEW_RETRY_MS = 30_000;
+
+/**
+ * Asks the Worker to renew the sign-in of the Session `session` on Volume
+ * `volume` (ADR 0041). The Worker renews the browser's cookies if they're
+ * due, so the Session's expiry moves on. Never throws: a request that fails
+ * is `unavailable`.
+ */
+export async function renewSession(volume: string, session: string, fetcher: typeof fetch = fetch): Promise<Renewal> {
+  let response: Response;
+  try {
+    response = await fetcher(renewPath(volume), {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ session }),
+    });
+  } catch (err) {
+    return { kind: "unavailable", reason: err instanceof Error ? err.message : String(err), retryMs: RENEW_RETRY_MS };
+  }
+  switch (response.status) {
+    case 200:
+      break;
+    case 401:
+      return { kind: "signed-out" };
+    case 404:
+    case 409:
+      // The Session has gone, or the Volume closed it: its WebSocket's close
+      // starts the usual reconnect.
+      return { kind: "ended" };
+    default:
+      return { kind: "unavailable", reason: `the server answered ${String(response.status)}`, retryMs: RENEW_RETRY_MS };
+  }
+  try {
+    return parseRenewal(await response.json());
+  } catch (err) {
+    return { kind: "unavailable", reason: err instanceof Error ? err.message : String(err), retryMs: RENEW_RETRY_MS };
+  }
+}
+
+/** Checks the Worker's answer to a renewal has the shape the app expects. */
+export function parseRenewal(value: unknown): Renewal {
+  if (typeof value !== "object" || value === null) {
+    throw new Error("the server's answer isn't an object");
+  }
+  const expiresMs: unknown = Reflect.get(value, "expiresMs");
+  const cachesStale: unknown = Reflect.get(value, "cachesStale");
+  if (typeof cachesStale !== "boolean" || (expiresMs !== null && (typeof expiresMs !== "string" || !/^\d{1,16}$/.test(expiresMs)))) {
+    throw new Error("the server's answer has no expiry or caches_stale");
+  }
+  return { kind: "renewed", expiresMs: expiresMs === null ? null : Number(expiresMs), cachesStale };
 }
 
 /**
