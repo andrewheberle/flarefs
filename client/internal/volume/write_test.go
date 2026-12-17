@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"math/rand/v2"
@@ -51,6 +52,9 @@ type server struct {
 	// onOpen, if set, runs before each Open, outside the lock; an error
 	// it returns is the Open's.
 	onOpen func(*flarefsv1.Open) error
+	// releaseErrs fails that many Release calls, as the Session would
+	// while its connection is down.
+	releaseErrs int
 	// afterOpen, if set, runs after each Open the server applied, outside
 	// the lock, before its reply is returned.
 	afterOpen func(*flarefsv1.OpenResult)
@@ -335,6 +339,17 @@ func (s *server) Call(ctx context.Context, m *flarefsv1.ClientMessage) (*flarefs
 				return nil, err
 			}
 			return nil, session.ErrConnectionLost
+		}
+	}
+	if m.GetRelease() != nil {
+		s.mu.Lock()
+		fail := s.releaseErrs > 0
+		if fail {
+			s.releaseErrs--
+		}
+		s.mu.Unlock()
+		if fail {
+			return nil, fmt.Errorf("the reconnect timeout has passed: %w", session.ErrDisconnected)
 		}
 	}
 	r, err := s.answer(ctx, m)

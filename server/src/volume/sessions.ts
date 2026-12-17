@@ -144,6 +144,14 @@ export function storedSession(sql: SqlStorage, id: string): StoredSession | null
 }
 
 /**
+ * Forgets the secret Session `id`'s last resume used, once its client has
+ * shown it got the new one (ADR 0040), so it can't resume the Session again.
+ */
+export function confirmResume(sql: SqlStorage, id: string): void {
+  sql.exec("UPDATE sessions SET resume_prev_hash = NULL WHERE session = ?", id);
+}
+
+/**
  * Resumes Session `id` (ADR 0040): marks it connected, ends its grace, and
  * gives it `resumeHash` for its next resume, keeping `usedHash`, the hash
  * of the secret this resume used, in case its HelloResult is lost. It

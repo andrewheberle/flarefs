@@ -645,6 +645,27 @@ func TestReleaseCleanupCouldntSendIsSentOnceReconnected(t *testing.T) {
 	waitFor(t, func() bool { return !s.holds(handle) }, "the Release Cleanup couldn't send to be sent again")
 }
 
+func TestReleaseCleanupCouldntSendIsTriedUntilItsSent(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	defer func(d time.Duration) { releaseRetry = d }(releaseRetry)
+	releaseRetry = 10 * time.Millisecond
+	reader := vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: vfs.Access{Read: true}, Share: shareRead}
+	_, h := mustOpen(t, fsys, reader)
+	handle := fsys.ResumeHandles()[0]
+	// Past the reconnect timeout, calls fail at once, though the Session
+	// goes on reconnecting, and can still be resumed.
+	s.mu.Lock()
+	s.sendErr = fmt.Errorf("sending while the connection is down: %w", session.ErrDisconnected)
+	s.releaseErrs = 3
+	s.mu.Unlock()
+	if err := h.Cleanup(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return !s.holds(handle) }, "the Release to be tried until it reached the server")
+}
+
 // lateOpen has the server, once it has applied the next Open, end the
 // Session that got it and resume it without that Handle, as when the
 // reply came in on a connection that then dropped, before the client added

@@ -545,17 +545,40 @@ func (f *FS) logRelease(ctx context.Context, id, handle uint64, err error) {
 	f.log.Log(ctx, level, "releasing a Handle at Cleanup", slog.Uint64("id", id), slog.Uint64("handle", handle), slog.Any("err", err))
 }
 
-// releaseAfterReconnect sends a Release again, in the background, once the
-// connection is back, if err says it didn't reach the server because the
-// connection went: a resumed Session keeps its Handles (ADR 0040). If the
-// Session wasn't resumed, the server has released the Handle, and refuses
-// this; it's safe, as the server never reuses a Handle's ID, and releases
-// only the Session's own.
+// releaseRetry is how long releaseAfterReconnect waits between tries.
+var releaseRetry = 2 * time.Second
+
+// releaseAfterReconnect sends a Release again, in the background, until it
+// reaches the server, if err says it didn't because the connection went: a
+// resumed Session keeps its Handles (ADR 0040). A call fails at once once
+// the reconnect timeout has passed, though the Session goes on reconnecting
+// and can still be resumed, so it tries again every releaseRetry until the
+// server answers or the Session ends. If the Session wasn't resumed, the
+// server has released the Handle, and refuses this; it's safe, as the
+// server never reuses a Handle's ID, and releases only the Session's own.
 func (f *FS) releaseAfterReconnect(ctx context.Context, handle uint64, err error) {
-	if !errors.Is(err, session.ErrDisconnected) && !errors.Is(err, session.ErrConnectionLost) {
+	if !disconnected(err) {
 		return
 	}
-	go f.releaseQuietly(ctx, handle)
+	ctx = context.WithoutCancel(ctx)
+	go func() {
+		for {
+			err := f.release(ctx, handle)
+			if !disconnected(err) {
+				if err != nil {
+					f.log.Debug("releasing a Handle once reconnected", slog.Uint64("handle", handle), slog.Any("err", err))
+				}
+				return
+			}
+			time.Sleep(releaseRetry)
+		}
+	}()
+}
+
+// disconnected reports whether err says a call didn't reach the server, or
+// its reply didn't come back, because the connection went.
+func disconnected(err error) bool {
+	return errors.Is(err, session.ErrDisconnected) || errors.Is(err, session.ErrConnectionLost)
 }
 
 // errConflicted says a Working copy's changes went to a Conflicted copy.

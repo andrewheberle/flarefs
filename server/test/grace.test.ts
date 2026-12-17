@@ -323,6 +323,26 @@ describe("resuming a Session", () => {
     retry.client.close();
   });
 
+  it("forgets the secret it was resumed with once its client makes a call with the new one", async () => {
+    const v = volume();
+    const a = await start(v);
+    const doc = await openDoc(a.client, "doc.docx");
+    a.client.drop();
+    await inGrace(v, a.session);
+    const resumed = await start(v, { session: a.session, secret: a.secret, handles: [doc.handle] });
+    expect(resumed.resumed).toBe(true);
+    // Its HelloResult arrived: the client calls on.
+    expect(codeOf(await resumed.client.call({ case: "lookup", value: { path: ["doc.docx"] } }))).toBe("ok");
+    resumed.client.drop();
+    await inGrace(v, a.session);
+    const replay = await start(v, { session: a.session, secret: a.secret, handles: [doc.handle] });
+    expect(replay.resumed).toBe(false);
+    replay.client.close();
+    const again = await start(v, { session: a.session, secret: resumed.secret, handles: [doc.handle] });
+    expect(again.resumed).toBe(true);
+    again.client.close();
+  });
+
   it("is allowed with another Grant of the same Principal, as after a sign-in again", async () => {
     const v = volume();
     const a = await start(v, undefined, { principal: { name: TEST_PRINCIPAL, grant: "grant-old" } });

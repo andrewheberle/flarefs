@@ -63,6 +63,7 @@ import {
   nextGraceEnd,
   openSession,
   resumeSession,
+  confirmResume,
   storedSession,
 } from "./sessions";
 import { Refusal } from "./refusal";
@@ -223,6 +224,13 @@ interface Attachment {
    * changes after it.
    */
   readonly withheldSince: number | null;
+  /**
+   * Set when the Session was resumed on this WebSocket (ADR 0040), until its
+   * first message, which shows its client got the HelloResult and its new
+   * secret: the previous secret, kept for a client whose HelloResult was
+   * lost, then stops resuming it.
+   */
+  readonly unconfirmed: boolean;
 }
 
 /** A Commit held until the chunks it names are recorded (ADR 0021). */
@@ -433,6 +441,7 @@ export class VolumeObject extends DurableObject<Env> {
       expires: parseExpiry(request.headers.get(EXPIRES_HEADER)),
       renews: false,
       withheldSince: null,
+      unconfirmed: false,
     };
     server.serializeAttachment(attachment);
     return new Response(null, { status: 101, webSocket: client });
@@ -457,6 +466,11 @@ export class VolumeObject extends DurableObject<Env> {
     if (attachment !== null && expired(attachment) && !attachment.renews) {
       this.shut(ws, attachment, EXPIRED_CLOSE, "the sign-in's token expired: reconnect with a renewed one");
       return;
+    }
+    if (attachment?.session != null && attachment.unconfirmed) {
+      // Its client has the new secret, so the one it resumed with goes.
+      confirmResume(this.ctx.storage.sql, attachment.session);
+      ws.serializeAttachment({ ...attachment, unconfirmed: false } satisfies Attachment);
     }
     const since = lastSeq(this.ctx.storage.sql);
     const answer = this.answer(ws, message);
@@ -1563,6 +1577,7 @@ export class VolumeObject extends DurableObject<Env> {
       grant: principal.grant ?? null,
       expires: principal.expires ?? null,
       withheldSince: null,
+      unconfirmed: false,
     } satisfies Attachment);
     const caughtUp = attachment.withheldSince === null || this.catchUp(ws, attachment.withheldSince);
     return {
@@ -1647,7 +1662,7 @@ export class VolumeObject extends DurableObject<Env> {
         device,
         resumeHash: resume.secretHash,
       });
-    const updated: Attachment = { ...attachment, session, renews: hello.renewsSignIn };
+    const updated: Attachment = { ...attachment, session, renews: hello.renewsSignIn, unconfirmed: resumed !== null };
     ws.serializeAttachment(updated);
     return create(ReplySchema, {
       id,
@@ -1882,6 +1897,8 @@ function readAttachment(ws: WebSocket): Attachment | null {
   // WebSockets accepted before Sessions renewed have neither.
   const renews: unknown = Reflect.get(value, "renews") ?? false;
   const withheldSince: unknown = Reflect.get(value, "withheldSince") ?? null;
+  // WebSockets accepted before Sessions resumed have none.
+  const unconfirmed: unknown = Reflect.get(value, "unconfirmed") ?? false;
   if (
     typeof principal !== "string" ||
     typeof volumeLabel !== "string" ||
@@ -1892,11 +1909,12 @@ function readAttachment(ws: WebSocket): Attachment | null {
     typeof tool !== "boolean" ||
     (expires !== null && typeof expires !== "number") ||
     typeof renews !== "boolean" ||
-    (withheldSince !== null && typeof withheldSince !== "number")
+    (withheldSince !== null && typeof withheldSince !== "number") ||
+    typeof unconfirmed !== "boolean"
   ) {
     return null;
   }
-  return { principal, volumeLabel, size, session, grant, device, tool, expires, renews, withheldSince };
+  return { principal, volumeLabel, size, session, grant, device, tool, expires, renews, withheldSince, unconfirmed };
 }
 
 /**
