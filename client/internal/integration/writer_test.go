@@ -164,7 +164,8 @@ func TestTwoMountsSQLite(t *testing.T) {
 		if err != nil {
 			return "failed: " + err.Error() + ": " + string(out)
 		}
-		return strings.TrimSpace(string(out))
+		// Python on Windows ends its lines with CRLF.
+		return strings.TrimSpace(strings.ReplaceAll(string(out), "\r\n", "\n"))
 	}
 	// b sees the database once a's insert is saved, which SQLite's sync
 	// does at its commit.
@@ -173,6 +174,7 @@ func TestTwoMountsSQLite(t *testing.T) {
 		got = write()
 		return strings.HasPrefix(got, "1\n")
 	})
+	t.Logf("b, while a has the database open: %q", got)
 	if !strings.Contains(got, "readonly") {
 		t.Errorf("b's insert while a has the database open: %q, want it refused as read-only", got)
 	}
