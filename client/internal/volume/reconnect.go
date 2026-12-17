@@ -167,6 +167,9 @@ func (f *FS) registerOne(ctx context.Context, round uint64, h *handle) error {
 		v, ok := h.copy.View()
 		unsaved = ok && v.Dirty
 	}
+	// A Commit of this Session's under way may have landed the newer
+	// Generation; its outcome decides, through advanced.
+	committing := f.committing(h.id)
 	h.mu.Lock()
 	current, closed := h.reg.round == round, h.closed || h.cleaned
 	if current && err != nil {
@@ -183,8 +186,12 @@ func (f *FS) registerOne(ctx context.Context, round uint64, h *handle) error {
 		if closed {
 			h.reg.handle = 0 // released below
 		}
-		if h.writable && !unsaved && meta.EntryOf(r.GetEntry()).Generation > h.gen {
-			h.stale = true
+		if gen := meta.EntryOf(r.GetEntry()).Generation; h.writable && !unsaved && gen > h.gen {
+			if committing {
+				h.foreign = max(h.foreign, gen)
+			} else {
+				h.stale = true
+			}
 		}
 	}
 	h.mu.Unlock()

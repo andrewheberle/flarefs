@@ -2520,9 +2520,10 @@ func TestCleanupAfterAConflictedSave(t *testing.T) {
 	_ = h.Close()
 }
 
-// TestPushBeforeTheOpenIsAdded checks that an open whose reply came before
-// a push of another Session's newer change, which was applied before the
-// open was added, is still marked stale.
+// TestPushBeforeTheOpenIsAdded checks that an open is marked stale by a
+// push of another Session's newer change that was applied while the Open
+// was under way, before its handle was added, however many pushes of other
+// files followed it.
 func TestPushBeforeTheOpenIsAdded(t *testing.T) {
 	s := newServer()
 	fsys := newWriteFS(t, s, t.TempDir())
@@ -2530,8 +2531,17 @@ func TestPushBeforeTheOpenIsAdded(t *testing.T) {
 	s.mu.Lock()
 	e := s.entry(3)
 	s.mu.Unlock()
-	e.Generation++
-	fsys.Apply([]*flarefsv1.Change{{Id: 3, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT, Entry: e}})
+	s.setOnOpen(func(*flarefsv1.Open) error {
+		s.setOnOpen(nil)
+		newer := proto.Clone(e).(*flarefsv1.Entry)
+		newer.Generation++
+		changes := []*flarefsv1.Change{{Id: 3, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT, Entry: newer}}
+		for id := uint64(1000); id < 1100; id++ {
+			changes = append(changes, &flarefsv1.Change{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT, Entry: &flarefsv1.Entry{Id: id, Generation: 5}})
+		}
+		fsys.Apply(changes)
+		return nil
+	})
 	// The server answers the open at the Generation before the push.
 	h, err := fsys.OpenWrite(ctx, 3, true)
 	if err != nil {
@@ -2539,4 +2549,98 @@ func TestPushBeforeTheOpenIsAdded(t *testing.T) {
 	}
 	expectChangedElsewhere(t, h)
 	_ = h.Close()
+}
+
+// TestOverwriteKeepsANewerChangeElsewhere checks that overwriting through
+// an open doesn't clear its stale mark when another Session's change is
+// newer than the overwrite.
+func TestOverwriteKeepsANewerChangeElsewhere(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	_, h := mustOpen(t, fsys, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen,
+		Access: vfs.Access{Read: true, Write: true}, Share: shareRead})
+	// A push that names a Generation past the one the overwrite makes.
+	fsys.changedElsewhere(3, 10)
+	if _, err := h.Overwrite(ctx, false, 0); err != nil {
+		t.Fatal(err)
+	}
+	expectChangedElsewhere(t, h)
+	_ = h.Close()
+}
+
+// TestOpenDuringAConflictedCommit checks that an open made while this
+// Session commits older unsaved changes waits for the Commit, and then,
+// as it went to a Conflicted copy, reads the other machine's version
+// rather than those changes.
+func TestOpenDuringAConflictedCommit(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	a, err := fsys.OpenWrite(ctx, 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, a, "mine", 0)
+	read := make(chan string, 1)
+	s.onUpload = func() {
+		s.commitElsewhere(3, []byte("theirs"))
+		go func() {
+			b, err := fsys.OpenWrite(ctx, 3, true)
+			if err != nil {
+				t.Error(err)
+				read <- ""
+				return
+			}
+			defer func() { _ = b.Close() }()
+			buf := make([]byte, 16)
+			n, err := b.ReadAt(ctx, buf, 0)
+			if err != nil && !errors.Is(err, io.EOF) {
+				t.Error(err)
+			}
+			read <- string(buf[:n])
+		}()
+		// Long enough for the open to reach the Working copy.
+		time.Sleep(50 * time.Millisecond)
+	}
+	if err := a.Flush(ctx); !errors.Is(err, vfs.ErrChangedElsewhere) {
+		t.Fatalf("a's Flush = %v, want vfs.ErrChangedElsewhere", err)
+	}
+	if got := <-read; got != "theirs" {
+		t.Errorf("opened during the Commit, the file reads %q", got)
+	}
+	_ = a.Close()
+}
+
+// TestFlushWaitingOnAConflictedCommit checks that a flush of the same
+// unsaved changes, waiting while another flush's Commit of them went to a
+// Conflicted copy, fails too, rather than find nothing left and succeed.
+func TestFlushWaitingOnAConflictedCommit(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	a, err := fsys.OpenWrite(ctx, 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := fsys.OpenWrite(ctx, 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, a, "mine", 0)
+	flushed := make(chan error, 1)
+	s.onUpload = func() {
+		s.commitElsewhere(3, []byte("theirs"))
+		go func() { flushed <- b.Flush(ctx) }()
+		// Long enough for b's flush to wait on the Commit.
+		time.Sleep(50 * time.Millisecond)
+	}
+	if err := a.Flush(ctx); !errors.Is(err, vfs.ErrChangedElsewhere) {
+		t.Fatalf("a's Flush = %v, want vfs.ErrChangedElsewhere", err)
+	}
+	if err := <-flushed; !errors.Is(err, vfs.ErrChangedElsewhere) {
+		t.Errorf("b's Flush = %v, want vfs.ErrChangedElsewhere", err)
+	}
+	_ = a.Close()
+	_ = b.Close()
 }

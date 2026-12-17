@@ -80,6 +80,8 @@ func (f *FS) Open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Hand
 			return vfs.Entry{}, nil, fmt.Errorf("opening %s: %w", tracing.Quote(strings.Join(req.Path, `\`)), err)
 		}
 	}
+	f.beginOpen()
+	defer f.endOpen()
 	r, err := f.open(ctx, o)
 	if err != nil {
 		if code(err) == flarefsv1.Code_CODE_SHARING_VIOLATION && len(req.Path) > 0 {
@@ -231,8 +233,9 @@ func (h *handle) Overwrite(ctx context.Context, supersede bool, attributes uint3
 		h.reg.handle = r.GetHandle()
 	}
 	// The content is replaced whole, so nothing of an earlier Generation
-	// is left to mix with.
-	h.gen, h.created, h.content, h.stale = e.Generation, true, nil, false
+	// is left to mix with, unless another Session has changed it since.
+	h.gen, h.created, h.content = e.Generation, true, nil
+	h.stale = h.foreign > e.Generation
 	h.mu.Unlock()
 	if swapped {
 		h.fs.releaseQuietly(ctx, first)

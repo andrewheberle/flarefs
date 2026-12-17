@@ -1404,6 +1404,20 @@ func (c *Copy) Discard() {
 	c.discardLocked()
 }
 
+// DiscardIfCleanBefore drops the content if it's clean and based on a
+// Generation before gen, and reports whether it did. It checks and drops
+// under one lock, so a write that finishes meanwhile is never lost.
+func (c *Copy) DiscardIfCleanBefore(gen uint64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.content == nil || c.state.Dirty || c.state.Generation >= gen {
+		return false
+	}
+	defer c.publishLocked()
+	c.discardLocked()
+	return true
+}
+
 // discardLocked drops the content. c.mu is held.
 func (c *Copy) discardLocked() {
 	c.closeLocked()

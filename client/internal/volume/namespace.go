@@ -29,6 +29,8 @@ func (f *FS) OpenWrite(ctx context.Context, id uint64, read bool) (vfs.File, err
 		Access:      &flarefsv1.Access{Read: read, Write: true},
 		Posix:       true,
 	}
+	f.beginOpen()
+	defer f.endOpen()
 	r, err := f.open(ctx, o)
 	if err != nil {
 		return nil, fmt.Errorf("opening %d for writing: %w", id, err)
@@ -61,6 +63,8 @@ func (f *FS) Create(ctx context.Context, parent uint64, name string, opts vfs.Cr
 		Access:      &flarefsv1.Access{Read: opts.Read, Write: true},
 		Posix:       true,
 	}
+	f.beginOpen()
+	defer f.endOpen()
 	r, err := f.open(ctx, o)
 	if err != nil {
 		return vfs.Entry{}, nil, fmt.Errorf("creating %s: %w", tracing.Quote(name), err)

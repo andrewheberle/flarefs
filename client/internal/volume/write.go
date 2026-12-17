@@ -47,8 +47,11 @@ type handle struct {
 	// changed the file's content since it was opened, or its save went to
 	// a Conflicted copy: its reads and writes then fail until the file is
 	// opened again (#434). This Session's own changes advance gen instead.
-	stale  bool
-	closed bool
+	stale bool
+	// foreign is the newest Generation learned of from outside this
+	// Session's own changes: other Sessions' pushes, or a reconnect.
+	foreign uint64
+	closed  bool
 	// cleaned is set once Cleanup has released the Handle.
 	cleaned bool
 	reg     registration
@@ -75,22 +78,34 @@ func (f *FS) newHandle(e vfs.Entry, h uint64, empty bool, o *flarefsv1.Open) *ha
 		if o.GetPosix() {
 			f.Hold(e)
 		}
-		if v, ok := fh.copy.View(); ok && !empty && v.Generation < e.Generation && !f.committing(e.ID) {
-			if v.Dirty {
-				// Unsaved changes of an earlier open, on a Generation
-				// another Session has since replaced, are no base for this
-				// one either; they go to a Conflicted copy when that open
-				// saves.
-				fh.stale = true
-			} else {
-				// Nothing unsaved, so this open starts on the Generation it
-				// opened, rather than read the older one.
-				fh.copy.Discard()
-			}
+		if !empty {
+			fh.stale = f.joinStale(fh.copy, e.ID, e.Generation)
 		}
 	}
 	f.addHandle(fh)
 	return fh
+}
+
+// joinStale decides whether a new open at Generation gen can use the
+// file's shared Working copy. A copy based on an earlier Generation with
+// nothing unsaved is dropped, so the open starts on the Generation it
+// opened. One with unsaved changes is no base for the open, which is stale
+// then; those changes go to a Conflicted copy when their open saves. While
+// this Session commits the file, which moves the copy on, the decision
+// waits for the Commit's outcome.
+func (f *FS) joinStale(c *work.Copy, id, gen uint64) bool {
+	v, ok := c.View()
+	if !ok || v.Generation >= gen {
+		return false
+	}
+	if v.Dirty && f.committing(id) {
+		f.waitCommits(id)
+	}
+	if c.DiscardIfCleanBefore(gen) {
+		return false
+	}
+	v, ok = c.View()
+	return ok && v.Dirty && v.Generation < gen
 }
 
 // errStale is the error of a read or write through an open for writing
@@ -137,6 +152,9 @@ func markStale(hs []*handle, gen uint64) int {
 	marked := 0
 	for _, h := range hs {
 		h.mu.Lock()
+		if h.writable && gen > h.foreign {
+			h.foreign = gen
+		}
 		if h.writable && !h.stale && gen > h.gen {
 			h.stale = true
 			marked++
@@ -155,7 +173,12 @@ func (f *FS) advanced(id, gen uint64, empty bool) {
 	f.hmu.Unlock()
 	for _, h := range hs {
 		h.mu.Lock()
-		if !h.stale && gen > h.gen {
+		switch {
+		case h.stale || gen <= h.gen:
+		case h.foreign > gen:
+			// Another Session's change came after this one.
+			h.stale = true
+		default:
 			h.gen, h.created, h.content = gen, empty, nil
 		}
 		h.mu.Unlock()
@@ -366,6 +389,7 @@ func (h *handle) Flush(ctx context.Context) error {
 		return nil
 	}
 	var err error
+	var base uint64
 	for prev := uint64(0); ; {
 		id, rerr := h.registered(ctx)
 		lost := errors.Is(rerr, errLost)
@@ -375,7 +399,7 @@ func (h *handle) Flush(ctx context.Context) error {
 		if rerr != nil && !lost {
 			return rerr
 		}
-		err = h.fs.commit(ctx, h.copy, h.id, id, lost)
+		base, err = h.fs.commit(ctx, h.copy, h.id, id, lost)
 		// A reconnect during the Commit, after it took the Handle's ID,
 		// registered the Handle again under a new one, or lost it: commit
 		// again through that.
@@ -392,8 +416,13 @@ func (h *handle) Flush(ctx context.Context) error {
 		// file, which the application must be told. So are the opens of
 		// the Generation the Commit was based on, which shared the Working
 		// copy; one opened since, at a later Generation, carries on.
-		h.fs.changedElsewhere(h.id, st.Generation+1)
+		h.fs.changedElsewhere(h.id, base+1)
 		return fmt.Errorf("%w: %w", vfs.ErrChangedElsewhere, err)
+	}
+	if err == nil && h.isStale() {
+		// Another flush of the same changes went to a Conflicted copy
+		// first, leaving none for this one to commit.
+		return h.errStale()
 	}
 	return err
 }
@@ -487,7 +516,7 @@ var errAbandoned = errors.New("the file was deleted on this machine")
 // errConflicted. If this machine deletes the file meanwhile, a Commit that
 // fails returns nil, and nothing is saved beside the file; one already under
 // way may still reach the file, which has no name.
-func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost bool) (err error) {
+func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost bool) (base uint64, err error) {
 	f.hmu.Lock()
 	f.commits[id]++
 	f.hmu.Unlock()
@@ -495,6 +524,7 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 		f.hmu.Lock()
 		if f.commits[id]--; f.commits[id] <= 0 {
 			delete(f.commits, id)
+			f.commitsDone.Broadcast()
 		}
 		f.hmu.Unlock()
 	}()
@@ -516,6 +546,9 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 	committed := int64(-1)
 	var gen uint64
 	err = c.Commit(ctx, f.obs, func(content io.ReaderAt, size int64, pieces []work.Piece, st work.State) (uint64, error) {
+		// The Generation this snapshot is based on, which a conflict is
+		// refused on top of.
+		base = st.Generation
 		if c.Abandoned() {
 			return 0, errAbandoned
 		}
@@ -570,7 +603,7 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 		// counts. Writes made during the Commit are kept in the Working
 		// copy: count them against the file's size as it now is.
 		f.keptAfterConflict(ctx, id, c.View)
-		return errConflicted
+		return base, errConflicted
 	}
 	if committed >= 0 {
 		// Settled again now the Working copy says whether anything
@@ -581,20 +614,20 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 	if err != nil && c.Abandoned() {
 		// This machine deleted the file during the Commit, so however it
 		// failed, there's nothing left to save.
-		return nil
+		return 0, nil
 	}
 	if err != nil {
-		return err
+		return 0, err
 	}
 	// This Session's own Commit: its other opens of the file go on.
 	f.advanced(id, gen, false)
 	// Times held while another Commit ran, too late for it.
 	if times, ok := c.TakeTimes(); ok {
 		if _, err := f.setInfoCall(ctx, id, vfs.Info{Created: timeOf(times.Created), Written: timeOf(times.Written), Changed: timeOf(times.Changed)}); err != nil {
-			return err
+			return 0, err
 		}
 	}
-	return nil
+	return 0, nil
 }
 
 // commitPieces uploads what the server lacks, and commits, setting the

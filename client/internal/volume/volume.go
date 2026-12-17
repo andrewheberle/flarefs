@@ -104,11 +104,14 @@ type FS struct {
 	// commits counts this Session's Commits under way, by file ID, so a
 	// new open doesn't take the Working copy's Generation, which one is
 	// moving on, for another Session's change.
-	commits map[uint64]int
-	// pushed is the last pushes of other Sessions' changes to content, so
-	// an open whose push came between its reply and addHandle is caught.
-	pushed     [pushedKept]pushedContent
-	pushedNext int
+	commits     map[uint64]int
+	commitsDone *sync.Cond // on hmu, when a file's last Commit ends
+	// opening counts the Opens under way whose handles aren't added yet,
+	// and pushedDuring keeps, by file ID, the newest Generation other
+	// Sessions' pushes gave meanwhile, so addHandle catches a push that
+	// came between an Open's reply and its handle being added.
+	opening      int
+	pushedDuring map[uint64]uint64
 
 	// The reconnect round registering Handles again, and how to stop it.
 	rmu         sync.Mutex
@@ -141,8 +144,11 @@ func New(c Caller, opts Options) *FS {
 		handles: map[uint64][]*handle{},
 		commits: map[uint64]int{},
 
+		pushedDuring: map[uint64]uint64{},
+
 		holdsCommits: opts.HoldsCommits,
 	}
+	f.commitsDone = sync.NewCond(&f.hmu)
 	if f.work != nil && f.chunks != nil {
 		f.work.SetSources(f.source, f.log)
 	}
@@ -285,8 +291,9 @@ func (f *FS) Apply(changes []*flarefsv1.Change) {
 		// Noted and read under one lock with addHandle's check, so an open
 		// added meanwhile is marked by one or the other.
 		f.hmu.Lock()
-		f.pushed[f.pushedNext] = pushedContent{id: id, gen: gen}
-		f.pushedNext = (f.pushedNext + 1) % pushedKept
+		if f.opening > 0 && gen > f.pushedDuring[id] {
+			f.pushedDuring[id] = gen
+		}
 		hs := slices.Clone(f.handles[id])
 		f.hmu.Unlock()
 		if markStale(hs, gen) > 0 {
@@ -302,13 +309,6 @@ func (f *FS) Reset() {
 	f.Cache.Reset()
 }
 
-// pushedKept is how many pushes of changes to content FS.pushed keeps:
-// enough for those that arrive between an Open's reply and its addHandle.
-const pushedKept = 64
-
-// pushedContent is a push of another Session's change to a file's content.
-type pushedContent struct{ id, gen uint64 }
-
 // addHandle and dropHandle keep track of the open handles. addHandle marks
 // an open for writing stale if a push of another Session's change, newer
 // than its Generation, came before it was added.
@@ -316,10 +316,35 @@ func (f *FS) addHandle(h *handle) {
 	f.hmu.Lock()
 	defer f.hmu.Unlock()
 	f.handles[h.id] = append(f.handles[h.id], h)
-	for _, p := range f.pushed {
-		if p.id == h.id {
-			markStale([]*handle{h}, p.gen)
-		}
+	if gen, ok := f.pushedDuring[h.id]; ok {
+		markStale([]*handle{h}, gen)
+	}
+}
+
+// beginOpen notes an Open under way whose handle isn't added yet, from
+// before its call is sent; endOpen ends it, once the handle is added or
+// the Open failed.
+func (f *FS) beginOpen() {
+	f.hmu.Lock()
+	defer f.hmu.Unlock()
+	f.opening++
+}
+
+func (f *FS) endOpen() {
+	f.hmu.Lock()
+	defer f.hmu.Unlock()
+	if f.opening--; f.opening == 0 {
+		clear(f.pushedDuring)
+	}
+}
+
+// waitCommits waits until this Session has no Commit of the file id under
+// way.
+func (f *FS) waitCommits(id uint64) {
+	f.hmu.Lock()
+	defer f.hmu.Unlock()
+	for f.commits[id] > 0 {
+		f.commitsDone.Wait()
 	}
 }
 
