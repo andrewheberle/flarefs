@@ -29,7 +29,7 @@ func (f *FS) OpenWrite(ctx context.Context, id uint64, read bool) (vfs.File, err
 		Access:      &flarefsv1.Access{Read: read, Write: true},
 		Posix:       true,
 	}
-	f.beginOpen()
+	opened := f.beginOpen()
 	defer f.endOpen()
 	r, err := f.open(ctx, o)
 	if err != nil {
@@ -38,7 +38,7 @@ func (f *FS) OpenWrite(ctx context.Context, id uint64, read bool) (vfs.File, err
 	}
 	e := meta.EntryOf(r.GetEntry())
 	f.Updated(e)
-	h := f.newHandle(e, r.GetHandle(), false, o)
+	h := f.newHandle(e, r.GetHandle(), false, o, opened)
 	if e.ID != id {
 		_ = h.Close()
 		return nil, fmt.Errorf("opening %d for writing: another file has its name: %w", id, fs.ErrNotExist)
@@ -64,7 +64,7 @@ func (f *FS) Create(ctx context.Context, parent uint64, name string, opts vfs.Cr
 		Access:      &flarefsv1.Access{Read: opts.Read, Write: true},
 		Posix:       true,
 	}
-	f.beginOpen()
+	opened := f.beginOpen()
 	defer f.endOpen()
 	r, err := f.open(ctx, o)
 	if err != nil {
@@ -73,7 +73,7 @@ func (f *FS) Create(ctx context.Context, parent uint64, name string, opts vfs.Cr
 	}
 	e := meta.EntryOf(r.GetEntry())
 	f.Created(e)
-	return e, f.newHandle(e, r.GetHandle(), r.GetCreated(), o), nil
+	return e, f.newHandle(e, r.GetHandle(), r.GetCreated(), o, opened), nil
 }
 
 // Mkdir implements vfs.FileSystem.

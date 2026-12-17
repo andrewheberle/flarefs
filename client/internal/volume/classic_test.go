@@ -285,14 +285,18 @@ func TestCleanupDoesntWaitForTheRelease(t *testing.T) {
 		// what's logged, at what level.
 		wantReleases int
 		wantLog      string
+		// later is whether the Release is sent once the connection is
+		// back, rather than before Cleanup returns, as a resumed Session
+		// keeps the Handle (ADR 0040).
+		later bool
 	}{
-		{"released", nil, nil, 1, ""},
+		{"released", nil, nil, 1, "", false},
 		{"a failed Release is logged", nil, errors.New("the server failed"), 1,
-			`level=WARN msg="releasing a Handle at Cleanup"`},
+			`level=WARN msg="releasing a Handle at Cleanup"`, false},
 		{"a dropped connection is logged quietly", nil, session.ErrConnectionLost, 1,
-			`level=DEBUG msg="releasing a Handle at Cleanup"`},
-		{"not sent while disconnected", fmt.Errorf("sending: %w", session.ErrDisconnected), nil, 0,
-			`level=DEBUG msg="releasing a Handle at Cleanup"`},
+			`level=DEBUG msg="releasing a Handle at Cleanup"`, false},
+		{"sent once reconnected", fmt.Errorf("sending: %w", session.ErrDisconnected), nil, 1,
+			`level=DEBUG msg="releasing a Handle at Cleanup"`, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -330,10 +334,13 @@ func TestCleanupDoesntWaitForTheRelease(t *testing.T) {
 				t.Fatal(err)
 			}
 			kinds := s.callKinds()
-			if releases := strings.Count(strings.Join(kinds, " "), "release"); releases != tt.wantReleases {
-				t.Errorf("%d Releases reached the server, want %d (calls %q)", releases, tt.wantReleases, kinds)
+			releases := func() int { return strings.Count(strings.Join(s.callKinds(), " "), "release") }
+			if tt.later {
+				waitFor(t, func() bool { return releases() == tt.wantReleases }, "the Release to be sent once reconnected")
+			} else if n := releases(); n != tt.wantReleases {
+				t.Errorf("%d Releases reached the server, want %d (calls %q)", n, tt.wantReleases, kinds)
 			}
-			if tt.wantReleases > 0 && !slices.Contains(atCleanup, "release") {
+			if !tt.later && tt.wantReleases > 0 && !slices.Contains(atCleanup, "release") {
 				t.Errorf("calls %q when Cleanup returned: want the Release sent before it returns", atCleanup)
 			}
 			if !slices.Contains(kinds[len(atCleanup):], "read_dir") {
@@ -664,7 +671,7 @@ func TestReconnectRegistersClassicHandlesAgain(t *testing.T) {
 	_, before := s.stats()
 
 	s.dropSession()
-	fsys.Reconnected()
+	fsys.Reconnected(false)
 	if err := file.Flush(ctx); err != nil {
 		t.Fatalf("Flush after a reconnect: %v", err)
 	}

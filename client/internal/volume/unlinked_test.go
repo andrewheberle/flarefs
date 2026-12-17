@@ -143,7 +143,7 @@ func TestNoConflictedCopyOfAnUnlinkedFile(t *testing.T) {
 	clear(s.handles)
 	delete(s.files, 3)
 	s.mu.Unlock()
-	fsys.Reconnected()
+	fsys.Reconnected(false)
 	if _, err := f.(*handle).registered(ctx); err == nil {
 		t.Fatal("the Handle was registered again")
 	}

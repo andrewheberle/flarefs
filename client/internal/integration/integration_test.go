@@ -420,8 +420,8 @@ func conflictedCopyOf(dir, name string) string {
 }
 
 // TestOpenFileFailsOnceAnotherMountChangesIt opens a file for writing on
-// one mount, loses that mount's connection so the server releases its
-// Handle, changes the file on the other, and checks that once the first
+// one mount, loses that mount's connection for longer than its Session's
+// grace, so the server releases its Handle, changes the file on the other, and checks that once the first
 // reconnects, writing through its open file fails rather than build on
 // the content it opened (#434). While both are connected, the other
 // mount's write would be refused (ADR 0043).
@@ -458,15 +458,21 @@ func TestOpenFileFailsOnceAnotherMountChangesIt(t *testing.T) {
 	eventually(t, 5*time.Second, "b reads a's write", func() bool { return contentIs(b.path(name), mine) })
 }
 
+// sessionGrace is how long the harness's server keeps a dropped Session's
+// Handles (ADR 0040), through FLAREFS_SESSION_GRACE: long enough for a
+// mount to reconnect after a few seconds' outage, and short enough to
+// wait out.
+const sessionGrace = 15 * time.Second
+
 // changedWhileAway takes the proxy down, which a mount through it reaches
-// the server by, so the server releases its Handles; overwrites path with
-// b, through a mount that reaches the server directly, once the server
-// lets it; and brings the proxy back.
+// the server by, so the server releases its Handles once its Session's
+// grace has ended; overwrites path with b, through a mount that reaches
+// the server directly, once the server lets it; and brings the proxy back.
 func changedWhileAway(t *testing.T, path string, b []byte) {
 	t.Helper()
 	env.proxy.setDown(true)
 	defer env.proxy.setDown(false)
-	eventually(t, 10*time.Second, "the other mount writes the file", func() bool { return overwriteAt(path, b) == nil })
+	eventually(t, sessionGrace+15*time.Second, "the other mount writes the file", func() bool { return overwriteAt(path, b) == nil })
 }
 
 // TestSaveToAConflictedCopyFails writes a file on one mount, changes it on

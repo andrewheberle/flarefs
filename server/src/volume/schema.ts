@@ -6,9 +6,8 @@ export type Migration = (sql: SqlStorage) => void;
  * been deployed, never edit, remove or reorder it.
  */
 export const MIGRATIONS: readonly Migration[] = [
-  // 1: Sessions (design review §4.2). `connected` and `grace_until` wait for
-  // Phase 3's grace period; until then a Session's row goes when its
-  // WebSocket closes.
+  // 1: Sessions (design review §4.2). `connected` and `grace_until` were
+  // first used by step 19's grace (ADR 0040).
   (sql: SqlStorage): void => {
     sql.exec(`CREATE TABLE sessions (
       session     TEXT    PRIMARY KEY,
@@ -335,6 +334,21 @@ export const MIGRATIONS: readonly Migration[] = [
       used INTEGER NOT NULL
     )`);
     sql.exec("INSERT INTO usage (only, used) SELECT 1, COALESCE(SUM(size), 0) FROM inodes");
+  },
+
+  // 19: Resuming a Session (ADR 0040, sessions.ts). `resume_hash` is the
+  // SHA-256 of the secret the Session's last HelloResult gave, or NULL for
+  // one that can't be resumed, `resume_prev_hash` that of the secret its
+  // last resume used, which its client still holds if that resume's
+  // HelloResult was lost, and `device` the Device its Hello named, or NULL. A dropped Session holding Handles keeps its row, with `connected`
+  // 0, until `grace_until`, in milliseconds since the epoch. The partial
+  // index holds only those, so finding the next grace to end reads no
+  // others, and a Session costs it a write only when it drops or resumes.
+  (sql: SqlStorage): void => {
+    sql.exec("ALTER TABLE sessions ADD COLUMN resume_hash BLOB");
+    sql.exec("ALTER TABLE sessions ADD COLUMN resume_prev_hash BLOB");
+    sql.exec("ALTER TABLE sessions ADD COLUMN device TEXT");
+    sql.exec("CREATE INDEX sessions_grace ON sessions (grace_until) WHERE connected = 0");
   },
 ];
 

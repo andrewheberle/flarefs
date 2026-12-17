@@ -58,9 +58,9 @@ type handle struct {
 }
 
 // newHandle returns the open file or folder for a Handle h on e, made by
-// the Open o. A file that's empty starts its Working copy empty, without
-// fetching the content.
-func (f *FS) newHandle(e vfs.Entry, h uint64, empty bool, o *flarefsv1.Open) *handle {
+// the Open o, which began in reconnect round opened (beginOpen). A file
+// that's empty starts its Working copy empty, without fetching the content.
+func (f *FS) newHandle(e vfs.Entry, h uint64, empty bool, o *flarefsv1.Open, opened uint64) *handle {
 	want := flarefsv1.Want_WANT_FILE
 	if e.Folder {
 		want = flarefsv1.Want_WANT_FOLDER
@@ -82,7 +82,7 @@ func (f *FS) newHandle(e vfs.Entry, h uint64, empty bool, o *flarefsv1.Open) *ha
 			fh.stale = f.joinStale(fh.copy, e.ID, e.Generation)
 		}
 	}
-	f.addHandle(fh)
+	f.addHandle(fh, opened)
 	return fh
 }
 
@@ -522,6 +522,7 @@ func (f *FS) releaseLater(ctx context.Context, id, handle uint64, afterReply fun
 	wait, err := f.call.Send(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Release{Release: &flarefsv1.Release{Handle: handle}}})
 	if err != nil {
 		f.logRelease(ctx, id, handle, err)
+		f.releaseAfterReconnect(ctx, handle, err)
 		return
 	}
 	go func() {
@@ -529,6 +530,7 @@ func (f *FS) releaseLater(ctx context.Context, id, handle uint64, afterReply fun
 		afterReply()
 		if err != nil {
 			f.logRelease(ctx, id, handle, err)
+			f.releaseAfterReconnect(ctx, handle, err)
 		}
 	}()
 }
@@ -541,6 +543,42 @@ func (f *FS) logRelease(ctx context.Context, id, handle uint64, err error) {
 		level = slog.LevelDebug
 	}
 	f.log.Log(ctx, level, "releasing a Handle at Cleanup", slog.Uint64("id", id), slog.Uint64("handle", handle), slog.Any("err", err))
+}
+
+// releaseRetry is how long releaseAfterReconnect waits between tries.
+var releaseRetry = 2 * time.Second
+
+// releaseAfterReconnect sends a Release again, in the background, until it
+// reaches the server, if err says it didn't because the connection went: a
+// resumed Session keeps its Handles (ADR 0040). A call fails at once once
+// the reconnect timeout has passed, though the Session goes on reconnecting
+// and can still be resumed, so it tries again every releaseRetry until the
+// server answers or the Session ends. If the Session wasn't resumed, the
+// server has released the Handle, and refuses this; it's safe, as the
+// server never reuses a Handle's ID, and releases only the Session's own.
+func (f *FS) releaseAfterReconnect(ctx context.Context, handle uint64, err error) {
+	if !disconnected(err) {
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	go func() {
+		for {
+			err := f.release(ctx, handle)
+			if !disconnected(err) {
+				if err != nil {
+					f.log.Debug("releasing a Handle once reconnected", slog.Uint64("handle", handle), slog.Any("err", err))
+				}
+				return
+			}
+			time.Sleep(releaseRetry)
+		}
+	}()
+}
+
+// disconnected reports whether err says a call didn't reach the server, or
+// its reply didn't come back, because the connection went.
+func disconnected(err error) bool {
+	return errors.Is(err, session.ErrDisconnected) || errors.Is(err, session.ErrConnectionLost)
 }
 
 // errConflicted says a Working copy's changes went to a Conflicted copy.

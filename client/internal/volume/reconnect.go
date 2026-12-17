@@ -69,21 +69,55 @@ func (h *handle) registered(ctx context.Context) (uint64, error) {
 	}
 }
 
-// Reconnected is for the Session's OnReconnect: it clears the caches, and
-// starts registering every Handle again in the background, since the
-// server released them when the old connection closed. It makes no calls
-// itself, because none can be sent until it returns. Until a Handle is
-// registered again, a Commit through it waits.
-func (f *FS) Reconnected() {
-	f.Reset()
-
+// ResumeHandles is for the Session's Handles: the server Handles a
+// reconnect's resume keeps (ADR 0040). They're those registered with the
+// server, but not closed, released by Cleanup, or lost. One a reconnect's
+// round hasn't registered again yet belongs to an older Session. It
+// records them, as the server releases the rest: a Handle registered
+// after this, by an older round or an Open, isn't among them.
+func (f *FS) ResumeHandles() []uint64 {
 	f.hmu.Lock()
 	var handles []*handle
 	for _, hs := range f.handles {
 		handles = append(handles, hs...)
 	}
 	f.hmu.Unlock()
+	ids := []uint64{}
+	for _, h := range handles {
+		h.mu.Lock()
+		if !h.closed && !h.cleaned && h.reg.state == registered && h.reg.handle != 0 {
+			ids = append(ids, h.reg.handle)
+		}
+		h.mu.Unlock()
+	}
+	offered := make(map[uint64]bool, len(ids))
+	for _, id := range ids {
+		offered[id] = true
+	}
+	f.rmu.Lock()
+	f.offered = offered
+	f.rmu.Unlock()
+	return ids
+}
 
+// Reconnected is for the Session's OnReconnect: it clears the caches, as
+// pushes were missed, and starts registering Handles again in the
+// background. If the reconnect resumed the Session (ADR 0040), the server
+// kept every Handle ResumeHandles gave, so only the others are registered;
+// otherwise the server released them all, so every one is. An Open
+// answered before this but added after it is registered by addHandle. It makes no calls
+// itself, because none can be sent until it returns. Until a Handle is
+// registered again, a Commit through it waits.
+func (f *FS) Reconnected(resumed bool) {
+	f.Reset()
+
+	// The snapshot and the new round together, under hmu, so a handle added
+	// meanwhile is either in the snapshot or sees the new round.
+	f.hmu.Lock()
+	var handles []*handle
+	for _, hs := range f.handles {
+		handles = append(handles, hs...)
+	}
 	f.rmu.Lock()
 	if f.cancelRound != nil {
 		f.cancelRound()
@@ -91,16 +125,20 @@ func (f *FS) Reconnected() {
 	f.round++
 	round := f.round
 	ctx, cancel := context.WithCancel(context.Background())
-	f.cancelRound = cancel
+	f.cancelRound, f.roundCtx = cancel, ctx
+	offered := f.offered
+	f.offered = nil
 	f.rmu.Unlock()
+	f.hmu.Unlock()
 
 	var mine []*handle
 	var dones []chan struct{}
 	for _, h := range handles {
 		h.mu.Lock()
 		// A Handle that's lost, released by Cleanup, or that the open never
-		// had, isn't registered again.
-		if !h.closed && !h.cleaned && h.reg.state != lost && h.reg.handle != 0 {
+		// had, isn't registered again, nor one the resumed Session kept.
+		kept := resumed && h.reg.state == registered && offered[h.reg.handle]
+		if !h.closed && !h.cleaned && h.reg.state != lost && h.reg.handle != 0 && !kept {
 			done := make(chan struct{})
 			h.reg.state, h.reg.round, h.reg.done = pending, round, done
 			mine = append(mine, h)
@@ -109,6 +147,31 @@ func (f *FS) Reconnected() {
 		h.mu.Unlock()
 	}
 	go f.registerAgain(ctx, round, mine, dones)
+}
+
+// fenceLateOpen registers h again if a reconnect's round began after its
+// Open did: the Open may have been answered on the connection before, so
+// its Handle went with that Session, or wasn't among those a resume listed,
+// and the server released it. As it may instead have been answered on the
+// new connection, what it got is released first, then it's opened again.
+// It's called with f.hmu held, so a newer round takes h over.
+func (f *FS) fenceLateOpen(h *handle, opened uint64) {
+	f.rmu.Lock()
+	round, ctx := f.round, f.roundCtx
+	f.rmu.Unlock()
+	h.mu.Lock()
+	old := h.reg.handle
+	if old == 0 || round == opened {
+		h.mu.Unlock()
+		return
+	}
+	done := make(chan struct{})
+	h.reg.state, h.reg.round, h.reg.done = pending, round, done
+	h.mu.Unlock()
+	go func() {
+		f.releaseQuietly(ctx, old)
+		f.registerAgain(ctx, round, []*handle{h}, []chan struct{}{done})
+	}()
 }
 
 // registerAgain is a reconnect's round: it registers each handle again, in

@@ -4,6 +4,7 @@ import {
   allowed,
   oauthSettings,
   parseAccessTokenTtl,
+  parseSessionGrace,
   parseAdminToken,
   parseOAuth,
   parseVolumes,
@@ -290,5 +291,21 @@ describe("oauthSettings", () => {
 
   it("leaves the lifetime out when it isn't set", () => {
     expect(oauthSettings((name) => settings[name])).not.toHaveProperty("accessTokenTtl");
+  });
+});
+
+describe("parseSessionGrace", () => {
+  it.each([
+    { setting: undefined, grace: undefined },
+    { setting: "", grace: undefined },
+    { setting: "1", grace: 1 },
+    { setting: "90", grace: 90 },
+    { setting: 5, grace: 5 },
+  ])("reads $setting as $grace", ({ setting, grace }) => {
+    expect(parseSessionGrace(setting)).toBe(grace);
+  });
+
+  it.each(["0", "91", "1.5", "-1", "ten", 0.5, true])("refuses %s", (setting) => {
+    expect(() => parseSessionGrace(setting)).toThrow(ConfigError);
   });
 });

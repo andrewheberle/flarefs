@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { Code, Disposition, Want } from "../src/gen/flarefs/v1/flarefs_pb";
 import { requireHandle } from "../src/volume/handles";
 import { Refusal } from "../src/volume/refusal";
-import { closeSession, closeSessionsExcept } from "../src/volume/sessions";
+import { closeSession, endGraces, graceSessionsExcept } from "../src/volume/sessions";
 import { ALL, DELETE, READ, WRITE } from "../src/volume/share";
 import { entryById, open, release, type OpenRequest, type OpenResult } from "../src/volume/volume";
 
@@ -230,17 +230,19 @@ describe("releasing Handles", () => {
     expect(result).toEqual(["b"]);
   });
 
-  it("happens when a Session is found stale as the object starts", async () => {
+  it("waits for the grace of a Session found stale as the object starts (ADR 0040)", async () => {
     const result = await inVolume((sql) => {
       sql.exec(
         "INSERT INTO sessions (session, principal, machine, connected) VALUES ('a', 'p', 'm', 1), ('b', 'p', 'm', 1)",
       );
       open(sql, openF("a", WRITE, READ), NOW);
       open(sql, openF("b", WRITE, READ, { path: ["g"] }), NOW);
-      closeSessionsExcept(sql, new Set(["b"]), NOW);
-      return handles(sql).map((h) => h.session);
+      graceSessionsExcept(sql, new Set(["b"]), 1000, NOW);
+      const during = handles(sql).map((h) => h.session).sort();
+      endGraces(sql, 1000, NOW);
+      return { during, after: handles(sql).map((h) => h.session) };
     });
-    expect(result).toEqual(["b"]);
+    expect(result).toEqual({ during: ["a", "b"], after: ["b"] });
   });
 });
 

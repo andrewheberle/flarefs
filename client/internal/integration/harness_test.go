@@ -130,7 +130,9 @@ func setUp(tmp string) error {
 	if env.provider, err = startProvider(); err != nil {
 		return err
 	}
-	if env.server, env.wrangler, err = startWrangler(tmp, ""); err != nil {
+	// A grace shorter than the server's 90 s (ADR 0040), so tests of a drop
+	// past it don't wait that long.
+	if env.server, env.wrangler, err = startWrangler(tmp, "", fmt.Sprintf("FLAREFS_SESSION_GRACE:%d", int(sessionGrace/time.Second))); err != nil {
 		return err
 	}
 	if env.profile, err = proxyProfile(); err != nil {

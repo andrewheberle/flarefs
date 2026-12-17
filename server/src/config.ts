@@ -365,6 +365,31 @@ export function parseAccessTokenTtl(setting: unknown): number | undefined {
   return ttl;
 }
 
+/** The shortest and longest {@link parseSessionGrace} takes, in seconds. */
+export const SESSION_GRACE_RANGE = { min: 1, max: 90 } as const;
+
+/**
+ * Validates the optional `FLAREFS_SESSION_GRACE` setting: how long a
+ * dropped **Session** keeps its Handles (ADR 0040), in whole seconds, from 1
+ * to 90. It's for tests, which need a grace to end within seconds, and can
+ * only shorten the 90 s.
+ *
+ * @returns the grace, or `undefined` if it isn't set.
+ * @throws {@link ConfigError} if it's set to anything else.
+ */
+export function parseSessionGrace(setting: unknown): number | undefined {
+  if (setting === undefined || setting === "") {
+    return undefined;
+  }
+  const grace = typeof setting === "string" && /^[0-9]+$/.test(setting) ? Number(setting) : setting;
+  if (typeof grace !== "number" || !Number.isSafeInteger(grace) || grace < SESSION_GRACE_RANGE.min || grace > SESSION_GRACE_RANGE.max) {
+    throw new ConfigError(
+      `FLAREFS_SESSION_GRACE must be a whole number of seconds from ${String(SESSION_GRACE_RANGE.min)} to ${String(SESSION_GRACE_RANGE.max)}`,
+    );
+  }
+  return grace;
+}
+
 /**
  * Reads the OAuth server's settings (ADR 0034) from the Worker's
  * environment, through `setting`: `FLAREFS_OIDC` and its secret, the web

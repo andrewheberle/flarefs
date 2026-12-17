@@ -54,6 +54,11 @@ type fakeServer struct {
 	// kinds holds the kind of each call other than Hello that was written,
 	// in order.
 	kinds []string
+	// resumes resumes a Session whose Hello names it with the secret its
+	// last HelloResult gave, as a server since ADR 0040 does.
+	resumes bool
+	// secrets holds the resume secret last given for each Session.
+	secrets map[string][]byte
 }
 
 // writtenKinds returns the kind of each call other than Hello written so
@@ -126,13 +131,22 @@ type fakeConn struct {
 	readErr atomic.Pointer[error]
 	// closedNormally is set when the client closed it with code 1000.
 	closedNormally atomic.Bool
+	// normalDelay, if set, is how long CloseNormally takes before it
+	// closes, as a close frame's write takes time.
+	normalDelay atomic.Int64
 }
 
 func (c *fakeConn) Credential() string { return c.credential }
 
+// CloseNormally closes the connection with code 1000, unless it's
+// already closed, as the first close of a WebSocket wins.
 func (c *fakeConn) CloseNormally(string) error {
-	c.closedNormally.Store(true)
-	return c.Close()
+	time.Sleep(time.Duration(c.normalDelay.Load()))
+	c.once.Do(func() {
+		c.closedNormally.Store(true)
+		close(c.closed)
+	})
+	return nil
 }
 
 // closeWith ends the connection from the server's side, with err as the
@@ -207,7 +221,17 @@ func (c *fakeConn) handle(m *flarefsv1.ClientMessage) {
 			c.reply(&flarefsv1.Reply{Id: m.GetId(), Result: &flarefsv1.Reply_Error{Error: &flarefsv1.Error{Code: code, Detail: "no"}}})
 			return
 		}
-		result := &flarefsv1.HelloResult{Session: fmt.Sprintf("s%d", c.n), VolumeLabel: "Test", HoldsCommits: true, Size: size, Used: used}
+		result := &flarefsv1.HelloResult{Session: fmt.Sprintf("s%d", c.n), VolumeLabel: "Test", HoldsCommits: true, Size: size, Used: used,
+			ResumeSecret: []byte(fmt.Sprintf("secret-%d", c.n))}
+		f.mu.Lock()
+		if r := h.GetResume(); f.resumes && r != nil && bytes.Equal(f.secrets[r.GetSession()], r.GetSecret()) {
+			result.Session, result.Resumed = r.GetSession(), true
+		}
+		if f.secrets == nil {
+			f.secrets = map[string][]byte{}
+		}
+		f.secrets[result.GetSession()] = result.GetResumeSecret()
+		f.mu.Unlock()
 		if sendsKey && h.GetDeviceId() != "" {
 			result.CacheKey = cacheKeyFor(h.GetDeviceId())
 		}
@@ -638,7 +662,7 @@ func TestCallWaitsThroughReconnect(t *testing.T) {
 	f.onCall = answerLookups
 	reconnected := make(chan struct{}, 1)
 	cfg := testConfig(f)
-	cfg.OnReconnect = func() { reconnected <- struct{}{} }
+	cfg.OnReconnect = func(bool) { reconnected <- struct{}{} }
 	s := open(t, cfg)
 	first := nextConn(t, f)
 	if st := s.Stats(); !st.Connected || st.Reconnects != 0 {
@@ -991,7 +1015,7 @@ func TestFailedPingReconnects(t *testing.T) {
 	reconnected := make(chan struct{}, 1)
 	cfg := testConfig(f)
 	cfg.PingInterval = 5 * time.Millisecond
-	cfg.OnReconnect = func() { reconnected <- struct{}{} }
+	cfg.OnReconnect = func(bool) { reconnected <- struct{}{} }
 	open(t, cfg)
 	pingErr := errors.New("no pong")
 	nextConn(t, f).pingErr.Store(&pingErr)
@@ -1010,7 +1034,7 @@ func TestStalledPingDropsTheConnection(t *testing.T) {
 	reconnected := make(chan struct{}, 1)
 	cfg := testConfig(f)
 	cfg.PingInterval = 20 * time.Millisecond
-	cfg.OnReconnect = func() { reconnected <- struct{}{} }
+	cfg.OnReconnect = func(bool) { reconnected <- struct{}{} }
 	open(t, cfg)
 	start := time.Now()
 	nextConn(t, f).stallPing.Store(true)
@@ -1278,5 +1302,130 @@ func TestRefusalErrorText(t *testing.T) {
 				t.Errorf("Error() = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// dropAndWait drops conn from the server's side, and waits for s to have
+// reconnected `reconnects` times in all.
+func dropAndWait(t *testing.T, s *Session, conn *fakeConn, reconnects uint64) {
+	t.Helper()
+	conn.drop()
+	for deadline := time.Now().Add(5 * time.Second); s.Stats().Reconnects < reconnects || !s.Stats().Connected; {
+		if time.Now().After(deadline) {
+			t.Fatal("didn't reconnect after the drop")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestReconnectResumesTheSession(t *testing.T) {
+	tests := []struct {
+		name string
+		// resumes is whether the server resumes Sessions.
+		resumes bool
+		// handles is the Handles the client gives, if it gives them.
+		handles []uint64
+		// wantResume is whether the reconnect's Hello carries a resume.
+		wantResume bool
+		wantID     string
+	}{
+		{name: "a server that resumes", resumes: true, handles: []uint64{7, 9}, wantResume: true, wantID: "s1"},
+		{name: "a server from before ADR 0040", resumes: false, handles: []uint64{7, 9}, wantResume: true, wantID: "s2"},
+		{name: "a client that keeps no Handles", resumes: true, wantResume: false, wantID: "s2"},
+		// The server would refuse the resume at every try.
+		{name: "more Handles than a resume can list", resumes: true, handles: make([]uint64, maxResumeHandles+1), wantResume: false, wantID: "s2"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFakeServer()
+			f.resumes = tt.resumes
+			f.onCall = answerLookups
+			resumed := make(chan bool, 1)
+			cfg := testConfig(f)
+			if tt.handles != nil {
+				cfg.Handles = func() []uint64 { return tt.handles }
+			}
+			cfg.OnReconnect = func(r bool) { resumed <- r }
+			s := open(t, cfg)
+			dropAndWait(t, s, nextConn(t, f), 1)
+			if _, err := s.Call(context.Background(), lookup("after")); err != nil {
+				t.Fatalf("Call: %v", err)
+			}
+			wantResumed := tt.wantID == "s1"
+			select {
+			case r := <-resumed:
+				if r != wantResumed {
+					t.Errorf("OnReconnect(%v), want %v", r, wantResumed)
+				}
+			default:
+				t.Error("OnReconnect wasn't called before the call went through")
+			}
+			if info := s.Info(); info.SessionID != tt.wantID || info.Resumed != wantResumed {
+				t.Errorf("Info() = %q, resumed %v; want %q, %v", info.SessionID, info.Resumed, tt.wantID, wantResumed)
+			}
+			f.mu.Lock()
+			hellos := slices.Clone(f.hellos)
+			f.mu.Unlock()
+			if len(hellos) != 2 {
+				t.Fatalf("%d Hellos, want 2", len(hellos))
+			}
+			if r := hellos[0].GetResume(); r != nil {
+				t.Errorf("the first Hello resumes %v: there's nothing to resume", r)
+			}
+			r := hellos[1].GetResume()
+			if !tt.wantResume {
+				if r != nil {
+					t.Errorf("the reconnect's Hello resumes %q with %d Handles, want none", r.GetSession(), len(r.GetHandles()))
+				}
+				return
+			}
+			if r.GetSession() != "s1" || string(r.GetSecret()) != "secret-1" || !slices.Equal(r.GetHandles(), []uint64{7, 9}) {
+				t.Errorf("the reconnect's Hello resumes %q with %d Handles, want s1 with its secret and Handles 7 and 9", r.GetSession(), len(r.GetHandles()))
+			}
+		})
+	}
+}
+
+func TestResumeUsesTheLatestSecret(t *testing.T) {
+	f := newFakeServer()
+	f.resumes = true
+	f.onCall = answerLookups
+	cfg := testConfig(f)
+	cfg.Handles = func() []uint64 { return nil }
+	s := open(t, cfg)
+	dropAndWait(t, s, nextConn(t, f), 1)
+	if _, err := s.Call(context.Background(), lookup("one")); err != nil {
+		t.Fatalf("Call: %v", err)
+	}
+	dropAndWait(t, s, nextConn(t, f), 2)
+	if _, err := s.Call(context.Background(), lookup("two")); err != nil {
+		t.Fatalf("Call: %v", err)
+	}
+	f.mu.Lock()
+	last := f.hellos[len(f.hellos)-1].GetResume()
+	f.mu.Unlock()
+	// The first resume's HelloResult gave a new secret, on connection 2.
+	if last.GetSession() != "s1" || string(last.GetSecret()) != "secret-2" {
+		t.Errorf("the second resume is %v, want s1 with the secret the first resume gave", last)
+	}
+	if info := s.Info(); info.SessionID != "s1" || !info.Resumed {
+		t.Errorf("Info() = %+v, want s1, resumed", info)
+	}
+}
+
+func TestCloseEndsTheSessionWithCode1000(t *testing.T) {
+	// The code-1000 close takes a while to write, long enough for the
+	// supervisor to close the connection first, if it's told to stop then.
+	for range 5 {
+		f := newFakeServer()
+		s := open(t, testConfig(f))
+		conn := nextConn(t, f)
+		conn.normalDelay.Store(int64(50 * time.Millisecond))
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if !conn.closedNormally.Load() {
+			t.Fatal("Close dropped the connection: it should close it with code 1000, so the server releases the Handles at once (ADR 0040)")
+		}
 	}
 }
