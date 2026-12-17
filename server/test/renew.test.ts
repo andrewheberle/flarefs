@@ -279,6 +279,59 @@ describe("renewing a Session's sign-in (ADR 0041)", () => {
     b.close();
   });
 
+  it("withholds from the earliest change when ending another expired Session pushes first", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    const device = newDevice();
+    const { tokens, clientId } = await signIn(device);
+    const a = await mount(tokens, device);
+    const legacy = newDevice();
+    const b = await mount((await signIn(legacy)).tokens, legacy, false);
+    const pending = await create(b, `pending-${legacy}`);
+    expect(codeOf(await b.call({ case: "setDelete", value: { id: pending.id, handle: pending.handle, deletePending: true } }))).toBe("ok");
+    const c = await other();
+    expire();
+
+    // C's create is pushed, and ending B, which doesn't renew, first
+    // removes its Delete pending file in a push nested inside that one.
+    const made = await create(c, `made-${device}`);
+    expect(await b.closed).toBe(EXPIRED_CLOSE);
+
+    const renewed = await refreshed(clientId, tokens);
+    const reply = await a.call({ case: "renew", value: { credential: renewed.access_token } });
+    if (reply.result.case !== "renew") {
+      throw new Error(`expected a RenewResult, got ${JSON.stringify(reply.result)}`);
+    }
+    expect(reply.result.value.cachesStale).toBe(false);
+    expect(a.pushed).toContainEqual(expect.objectContaining({ id: made.id, kind: ChangeKind.CREATED }));
+    a.close();
+    c.close();
+  });
+
+  it("refuses a credential that expired while it was being checked, catching up nothing", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    const device = newDevice();
+    const { tokens } = await signIn(device);
+    const a = await mount(tokens, device);
+    const b = await other();
+    expire();
+    const made = await create(b, `made-${device}`);
+    const attachment = (await attachments()).find((x) => x.device === device);
+    // As the check of a credential read just before its expiry returns it:
+    // for this Session's Principal, Grant and Device, but expired.
+    const answer = await runInDurableObject(dev(), (instance: VolumeObject) =>
+      instance.renewSession(String(attachment?.session), {
+        name: String(attachment?.principal),
+        grant: String(attachment?.grant),
+        device,
+        expires: Date.now() - 1,
+      }),
+    );
+    expect(answer).toBeNull();
+    expect(await a.closed).toBe(EXPIRED_CLOSE);
+    expect(a.pushed).not.toContainEqual(expect.objectContaining({ id: made.id }));
+    b.close();
+  });
+
   it("closes a Session that doesn't renew at its first call after expiry, as before", async () => {
     vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
     const device = newDevice();

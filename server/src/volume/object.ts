@@ -731,10 +731,16 @@ export class VolumeObject extends DurableObject<Env> {
       if (expired(attachment)) {
         if (!attachment.renews) {
           this.shut(ws, attachment, EXPIRED_CLOSE, "the sign-in's token expired: reconnect with a renewed one");
-        } else if (attachment.withheldSince === null) {
+        } else {
           // Withheld until it renews (ADR 0041), from the first change, as
-          // `since` is 0 once trimming has emptied the log.
-          ws.serializeAttachment({ ...attachment, withheldSince: (changes[0]?.seq ?? since + 1) - 1 } satisfies Attachment);
+          // `since` is 0 once trimming has emptied the log. The earliest
+          // boundary wins: ending another Session above pushes its own
+          // changes first, in a push nested in this one, which sets a later
+          // boundary than this push's.
+          const boundary = (changes[0]?.seq ?? since + 1) - 1;
+          if (attachment.withheldSince === null || boundary < attachment.withheldSince) {
+            ws.serializeAttachment({ ...attachment, withheldSince: boundary } satisfies Attachment);
+          }
         }
         continue;
       }
@@ -1512,6 +1518,11 @@ const SIGN_IN_EXPIRED_DETAIL = "the sign-in's token has expired: renew it, then 
 function renewRefusal(sql: SqlStorage, attachment: Attachment, principal: Principal | null): string | null {
   if (principal === null) {
     return "the credential isn't valid";
+  }
+  // Checked again here, as the credential's check read KV, and one that
+  // expired meanwhile mustn't catch up.
+  if (principal.expires !== undefined && principal.expires <= Date.now()) {
+    return "the credential has expired";
   }
   if (principal.name !== attachment.principal) {
     return "the credential is for another Principal";
