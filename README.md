@@ -91,7 +91,7 @@ flowchart LR
 
 - **One Durable Object per Volume** holds the whole namespace in SQLite, so creating, renaming and deleting are single transactions, with no distributed locking between objects.
 - **File content lives in R2** as immutable, content-addressed chunks of about 256 KiB, cut with FastCDC so a small edit to a large file uploads only the chunks it changed.
-- **Close-to-open consistency.** A client works on a local **Working copy** of an open file, and other machines see the changes once they're **committed**, when the file is closed or flushed. Each change is pushed to the other machines' **Sessions**, so their caches stay current.
+- **Close-to-open consistency.** A client works on a local **Working copy** of an open file, and other machines see the changes once they're **committed**, when the file is closed or flushed, in the opens they make after that: a file kept open shows it as it was when it was opened. Each change is pushed to the other machines' **Sessions**, so their caches stay current.
 - **Cross-machine Share modes for Office.** Opens that could conflict are checked against other machines' open **Handles**, so a second editor gets Office's "locked for editing" dialog rather than a silent overwrite.
 - **Go client.** On Windows it uses WinFsp's native API, through a fork of [go-winfsp](https://github.com/winfsp/go-winfsp) with no cgo; on Linux it uses [go-fuse](https://github.com/hanwen/go-fuse).
 
