@@ -125,58 +125,12 @@ func setUp(tmp string) error {
 	b := make([]byte, 32)
 	_, _ = rand.Read(b)
 	env.adminToken = hex.EncodeToString(b)
-	port, err := freePort()
-	if err != nil {
-		return err
-	}
-	log, err := os.Create(filepath.Join(tmp, "wrangler.log"))
-	if err != nil {
-		return err
-	}
-	// Its own token, from --var rather than .dev.vars, and its own state,
-	// so a developer's local Volume is left alone.
-	server, err := filepath.Abs("../../../server")
-	if err != nil {
-		return err
-	}
-	state := filepath.Join(tmp, "state")
-	// A master key of its own (ADR 0023), in the Secrets Store wrangler dev
-	// emulates in that state, under the names server/wrangler.jsonc binds.
-	key := make([]byte, 32)
-	_, _ = rand.Read(key)
-	seed := wranglerCommand(server, "secrets-store", "secret", "create", "flarefs-dev",
-		"--name", "flarefs-master-key", "--value", base64.StdEncoding.EncodeToString(key),
-		"--scopes", "workers", "--persist-to", state)
-	seed.Dir = server
-	if out, err := seed.CombinedOutput(); err != nil {
-		return fmt.Errorf("creating the master key: %w\n%s", err, out)
-	}
-	// The OAuth server, signing users in through the stand-in provider, for
-	// a Volume that lets testUser in.
+	// The OAuth server signs users in through the stand-in provider.
+	var err error
 	if env.provider, err = startProvider(); err != nil {
 		return err
 	}
-	oidc := fmt.Sprintf(`{"origin":"http://127.0.0.1:%d","provider":{"issuer":%q,"clientId":%q}}`, port, env.provider.issuer, providerClientID)
-	volumes := fmt.Sprintf(`[{"id":%q,"label":"FlareFS dev","users":[%q,%q]},{"id":%q,"label":"Small","users":[%q],"size":%d}]`,
-		volume, testUser, "svc:"+serviceAccount, smallVolume, testUser, smallVolumeSize)
-	w := wranglerCommand(server, "dev",
-		"--ip", "127.0.0.1", "--port", fmt.Sprint(port),
-		"--persist-to", state,
-		"--var", "FLAREFS_ADMIN_TOKEN:"+env.adminToken,
-		"--var", "FLAREFS_VOLUMES:"+volumes,
-		"--var", "FLAREFS_OIDC:"+oidc,
-		"--var", "FLAREFS_OIDC_CLIENT_SECRET:"+providerSecret)
-	w.Dir = server
-	w.Stdout, w.Stderr = log, log
-	// Its own process group, so tearDown stops workerd too.
-	newProcessGroup(w)
-	if err := w.Start(); err != nil {
-		return fmt.Errorf("starting wrangler dev: %w", err)
-	}
-	env.wrangler = w.Process.Pid
-	go func() { _ = w.Wait() }()
-	env.server = fmt.Sprintf("127.0.0.1:%d", port)
-	if err := waitForServer("http://" + env.server); err != nil {
+	if env.server, env.wrangler, err = startWrangler(tmp, ""); err != nil {
 		return err
 	}
 	if env.profile, err = proxyProfile(); err != nil {
@@ -192,6 +146,73 @@ func setUp(tmp string) error {
 	env.proxy.withJitter(env.seed)
 	fmt.Fprintf(os.Stderr, "proxy jitter seed %d\n", env.seed)
 	return nil
+}
+
+// startWrangler starts a wrangler dev serving the Volumes every test uses,
+// signing users in through env.provider, with vars ("NAME:value") added to
+// its variables. Its log and state go under tmp, named after name, with ""
+// for the harness's own: wrangler.log and state. It returns its address
+// and process ID, which killTree stops.
+func startWrangler(tmp, name string, vars ...string) (string, int, error) {
+	logName, stateName := "wrangler.log", "state"
+	if name != "" {
+		logName, stateName = "wrangler-"+name+".log", "state-"+name
+	}
+	port, err := freePort()
+	if err != nil {
+		return "", 0, err
+	}
+	log, err := os.Create(filepath.Join(tmp, logName))
+	if err != nil {
+		return "", 0, err
+	}
+	// Its own token, from --var rather than .dev.vars, and its own state,
+	// so a developer's local Volume is left alone.
+	server, err := filepath.Abs("../../../server")
+	if err != nil {
+		return "", 0, err
+	}
+	state := filepath.Join(tmp, stateName)
+	// A master key of its own (ADR 0023), in the Secrets Store wrangler dev
+	// emulates in that state, under the names server/wrangler.jsonc binds.
+	key := make([]byte, 32)
+	_, _ = rand.Read(key)
+	seed := wranglerCommand(server, "secrets-store", "secret", "create", "flarefs-dev",
+		"--name", "flarefs-master-key", "--value", base64.StdEncoding.EncodeToString(key),
+		"--scopes", "workers", "--persist-to", state)
+	seed.Dir = server
+	if out, err := seed.CombinedOutput(); err != nil {
+		return "", 0, fmt.Errorf("creating the master key: %w\n%s", err, out)
+	}
+	// The OAuth server, for Volumes that let testUser in.
+	oidc := fmt.Sprintf(`{"origin":"http://127.0.0.1:%d","provider":{"issuer":%q,"clientId":%q}}`, port, env.provider.issuer, providerClientID)
+	volumes := fmt.Sprintf(`[{"id":%q,"label":"FlareFS dev","users":[%q,%q]},{"id":%q,"label":"Small","users":[%q],"size":%d}]`,
+		volume, testUser, "svc:"+serviceAccount, smallVolume, testUser, smallVolumeSize)
+	args := []string{"dev",
+		"--ip", "127.0.0.1", "--port", fmt.Sprint(port),
+		"--persist-to", state,
+		"--var", "FLAREFS_ADMIN_TOKEN:" + env.adminToken,
+		"--var", "FLAREFS_VOLUMES:" + volumes,
+		"--var", "FLAREFS_OIDC:" + oidc,
+		"--var", "FLAREFS_OIDC_CLIENT_SECRET:" + providerSecret}
+	for _, v := range vars {
+		args = append(args, "--var", v)
+	}
+	w := wranglerCommand(server, args...)
+	w.Dir = server
+	w.Stdout, w.Stderr = log, log
+	// Its own process group, so killTree stops workerd too.
+	newProcessGroup(w)
+	if err := w.Start(); err != nil {
+		return "", 0, fmt.Errorf("starting wrangler dev: %w", err)
+	}
+	go func() { _ = w.Wait() }()
+	addr := fmt.Sprintf("127.0.0.1:%d", port)
+	if err := waitForServer("http://" + addr); err != nil {
+		killTree(w.Process.Pid)
+		return "", 0, err
+	}
+	return addr, w.Process.Pid, nil
 }
 
 // proxySeed is the seed FLAREFS_PROXY_SEED gives, or a random one.

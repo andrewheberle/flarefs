@@ -77,7 +77,7 @@ func (d WebSocketDialer) dial(ctx context.Context, token string) (Transport, int
 		return nil, status, fmt.Errorf("dialing %s: %w", u.Redacted(), err)
 	}
 	c.SetReadLimit(maxMessage)
-	return &wsTransport{c: c}, 0, nil
+	return &wsTransport{c: c, token: token}, 0, nil
 }
 
 // rejection says what the server's refusal of the upgrade means, for the
@@ -95,9 +95,38 @@ func rejection(resp *http.Response, volume string) string {
 	}
 }
 
+// signInEnded is the close code the server ends a Session with when its
+// sign-in has ended, such as after refusing a Renew (ADR 0041).
+const signInEnded websocket.StatusCode = 4401
+
+// refusedRenew reports whether err, a connection's failure, is the server
+// closing it because the sign-in has ended.
+func refusedRenew(err error) bool {
+	return websocket.CloseStatus(err) == signInEnded
+}
+
+// gracefulCloser is a Transport that can tell the other end it's closing
+// normally, rather than just dropping.
+type gracefulCloser interface {
+	CloseNormally(reason string) error
+}
+
 // wsTransport is a Transport over a WebSocket.
 type wsTransport struct {
 	c *websocket.Conn
+	// token is the credential the upgrade carried.
+	token string
+}
+
+// Credential returns the credential the upgrade carried.
+func (t *wsTransport) Credential() string { return t.token }
+
+// CloseNormally closes the WebSocket with code 1000.
+func (t *wsTransport) CloseNormally(reason string) error {
+	if err := t.c.Close(websocket.StatusNormalClosure, reason); err != nil {
+		return fmt.Errorf("closing the WebSocket: %w", err)
+	}
+	return nil
 }
 
 func (t *wsTransport) Read(ctx context.Context) ([]byte, error) {
