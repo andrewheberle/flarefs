@@ -160,7 +160,7 @@ export const TOOLS: readonly Tool[] = [
     name: "get_info",
     title: "Get a file's details",
     description:
-      "Gives a file's or folder's size, times and current Generation, and whether it's Locked: open somewhere in a way that refuses others' writes, such as a document open in Office, and by whom, by email.",
+      "Gives a file's or folder's size, times and current Generation, and whether it's Locked: open somewhere in a way that refuses others' writes, such as a document open in Office or a file open for writing, and by whom, by email.",
     inputSchema: schema({ volume: VOLUME, path: PATH }, ["volume", "path"]),
     run: (context, args) =>
       outcome(() =>
@@ -169,7 +169,12 @@ export const TOOLS: readonly Tool[] = [
           const { entry } = await ask(session, { case: "lookup", value: { path: splitPath(path) } });
           const found = requireEntry(entry);
           const { holders } = await ask(session, { case: "listHolders", value: { id: found.id } });
-          const lockedBy = unique(holders.filter((h) => h.share?.write !== true).map((h) => h.principal));
+          // A Share mode that denies writing refuses others' writes, and so
+          // does a file open for writing (ADR 0043).
+          const isFile = found.kind === Kind.FILE;
+          const lockedBy = unique(
+            holders.filter((h) => h.share?.write !== true || (isFile && h.access?.write === true)).map((h) => h.principal),
+          );
           return {
             content: json({
               path: joinPath(splitPath(path)),

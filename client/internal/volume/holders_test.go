@@ -12,7 +12,8 @@ import (
 
 // TestRefusedWriterLogsTheHolder checks that an open for writing refused
 // with a Sharing violation logs who has the file open for writing, for a
-// Linux and a Windows open, at most once a minute per file (ADR 0043).
+// Linux and a Windows open, at most once a minute per file (ADR 0043),
+// with no lookup at all for one refused again within the minute.
 func TestRefusedWriterLogsTheHolder(t *testing.T) {
 	tests := []struct {
 		name string
@@ -58,15 +59,17 @@ func TestRefusedWriterLogsTheHolder(t *testing.T) {
 				t.Fatalf("open = %v, want a Sharing violation", err)
 			}
 			out := logged.String()
-			if !strings.Contains(out, "principal=writer@example.com") || !strings.Contains(out, "machine=WRITER") {
-				t.Errorf("logged %q: want the writer named", out)
+			if !strings.Contains(out, "principal=writer@example.com machine=WRITER open_for=writing") ||
+				!strings.Contains(out, "principal=reader@example.com machine=READER open_for=reading") {
+				t.Errorf("logged %q: want each holder named, with its access", out)
 			}
-			if strings.Contains(out, "READER") {
-				t.Errorf("logged %q: want only the writer named", out)
-			}
+			readDirs := countOf(s.callKinds(), "read_dir")
 			_ = tt.open(t, fsys)
 			if n := lists(); n != 1 {
 				t.Errorf("%d ListHolders within the minute, want 1", n)
+			}
+			if n := countOf(s.callKinds(), "read_dir") - readDirs; n != 0 {
+				t.Errorf("%d folder listings for the open refused again within the minute, want none", n)
 			}
 			now = now.Add(holdersEvery)
 			_ = tt.open(t, fsys)

@@ -452,8 +452,15 @@ func TestReconnectRefusedByAnotherWriter(t *testing.T) {
 	fsys.Reconnected()
 	_, _ = h.(*handle).registered(ctx)
 	expectChangedElsewhere(t, h)
-	out := logged.String()
-	if !strings.Contains(out, "another machine has it open for writing") || !strings.Contains(out, "machine=WRITER") {
+	// The round logs after it marks the open, so wait for its lines.
+	explained := func(out string) bool {
+		return strings.Contains(out, "another machine has it open for writing") && strings.Contains(out, "machine=WRITER")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for !explained(logged.String()) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if out := logged.String(); !explained(out) {
 		t.Errorf("logged %q: want the refusal explained, naming the writer", out)
 	}
 }

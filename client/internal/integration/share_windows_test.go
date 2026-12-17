@@ -452,9 +452,12 @@ func TestRenameAndDeleteMatchNTFS(t *testing.T) {
 			}
 			requireConnected(t, vol)
 			compare(t, names, ntfsResults, volResults, func(i int) bool {
+				// Refused, the mark leaves the file as it was: every probe
+				// finds it.
 				oneWriter := k.name == "mark an open file delete pending" && firsts[i].access&bitWrite != 0 &&
 					strings.HasPrefix(ntfsResults[i], "mark ok") &&
-					strings.HasPrefix(volResults[i], "mark "+status(uint32(windows.STATUS_SHARING_VIOLATION)))
+					volResults[i] == "mark "+status(uint32(windows.STATUS_SHARING_VIOLATION))+
+						", probe a ok, probe b ok, after the mark closes: probe a ok, at the end: probe a ok"
 				return firsts[i].skipsServer() || oneWriter
 			})
 		})

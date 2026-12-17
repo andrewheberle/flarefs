@@ -203,6 +203,22 @@ describe("a file open for writing in another Session", () => {
     expect(result).toEqual({ marked: true, unmarked: false, unlinkRead: "ok" });
   });
 
+  it("leaves folders to their Share modes", async () => {
+    const result = await inVolume((sql) => {
+      const folder = (session: string): OpenResult =>
+        open(
+          sql,
+          { session, path: ["d"], disposition: Disposition.OPEN_IF, want: Want.FOLDER, attributes: 0, access: READ | WRITE, share: ALL, posix: false },
+          NOW,
+        );
+      folder("a");
+      const second = codeOf(() => folder("b"));
+      openAt(sql, "f", { session: "a", ...WRITER });
+      return { second, file: codeOf(() => openAt(sql, "f", { session: "b", ...WRITER })) };
+    });
+    expect(result).toEqual({ second: "ok", file: Code.SHARING_VIOLATION });
+  });
+
   it("never blocks the Session that has it open", async () => {
     const result = await inVolume((sql) => {
       const f = openAt(sql, "f", { session: "a", ...WRITER });
