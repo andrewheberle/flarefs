@@ -196,10 +196,11 @@ func (f *FS) registerOne(ctx context.Context, round uint64, h *handle) error {
 		}
 	}
 	h.mu.Unlock()
-	if committing && !f.committing(h.id) {
-		// The Commit ended meanwhile, after its own handoff ran: settle the
-		// Generation recorded here. If it's still under way, endCommit will.
-		h.settleForeign()
+	if committing {
+		// The Commit may have ended meanwhile, after its own handoff ran:
+		// settle the Generation recorded here, unless a Commit is under
+		// way, whose end will.
+		f.settleIfIdle(h)
 	}
 	switch {
 	case !current:

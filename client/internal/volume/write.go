@@ -140,20 +140,32 @@ func (f *FS) beginCommit(id uint64) {
 
 func (f *FS) endCommit(id uint64) {
 	f.hmu.Lock()
-	var hs []*handle
-	if f.commits[id]--; f.commits[id] <= 0 {
-		delete(f.commits, id)
-		f.commitsDone.Broadcast()
-		hs = slices.Clone(f.handles[id])
+	defer f.hmu.Unlock()
+	if f.commits[id]--; f.commits[id] > 0 {
+		return
 	}
-	f.hmu.Unlock()
-	for _, h := range hs {
+	delete(f.commits, id)
+	f.commitsDone.Broadcast()
+	// Under the same lock as the count, so a Commit starting now, whose
+	// Generation a reconnect may record before it lands, waits for this.
+	for _, h := range f.handles[id] {
+		h.settleForeign()
+	}
+}
+
+// settleIfIdle settles h as endCommit would, if this Session has no Commit
+// of its file under way; one that has will settle it when it ends.
+func (f *FS) settleIfIdle(h *handle) {
+	f.hmu.Lock()
+	defer f.hmu.Unlock()
+	if f.commits[h.id] == 0 {
 		h.settleForeign()
 	}
 }
 
 // settleForeign marks h stale if it learned of a Generation newer than its
-// own from outside this Session.
+// own from outside this Session. f.hmu is held, so no Commit of the file
+// starts meanwhile.
 func (h *handle) settleForeign() {
 	h.mu.Lock()
 	defer h.mu.Unlock()

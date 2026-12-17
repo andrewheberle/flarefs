@@ -21,6 +21,9 @@ func TestDiscardIfCleanBefore(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// A Copy with changes stays open after its Release, until the
+			// Dir closes: Windows can't remove its files before then.
+			defer d.Close()
 			c := d.Acquire(7)
 			defer d.Release(c)
 			if err := c.Fill(State{Generation: 1}, nil); err != nil {
