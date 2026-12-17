@@ -2618,6 +2618,14 @@ func TestOpenDuringAConflictedCommit(t *testing.T) {
 	_ = a.Close()
 }
 
+// commitsOf is how many of this Session's Commits of the file id are under
+// way.
+func (f *FS) commitsOf(id uint64) int {
+	f.hmu.Lock()
+	defer f.hmu.Unlock()
+	return f.commits[id]
+}
+
 // TestFlushWaitingOnAConflictedCommit checks that a flush of the same
 // unsaved changes, waiting while another flush's Commit of them went to a
 // Conflicted copy, fails too, rather than find nothing left and succeed.
@@ -2638,8 +2646,10 @@ func TestFlushWaitingOnAConflictedCommit(t *testing.T) {
 	s.onUpload = func() {
 		s.commitElsewhere(3, []byte("theirs"))
 		go func() { flushed <- b.Flush(ctx) }()
-		// Long enough for b's flush to wait on the Commit.
-		time.Sleep(50 * time.Millisecond)
+		// Until b's flush has its own Commit under way, which then waits on
+		// a's. A flush started after a's Commit ended would find nothing
+		// left to commit and nothing to wait on.
+		waitFor(t, func() bool { return fsys.commitsOf(3) == 2 }, "b's flush to start its Commit")
 	}
 	if err := a.Flush(ctx); !errors.Is(err, vfs.ErrChangedElsewhere) {
 		t.Fatalf("a's Flush = %v, want vfs.ErrChangedElsewhere", err)
