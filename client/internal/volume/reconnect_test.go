@@ -326,3 +326,24 @@ func TestReconnectFailsAStaleOpen(t *testing.T) {
 		})
 	}
 }
+
+// TestReconnectFailsAStaleCreatedOpen checks the same for a file this
+// Session created, whose open starts empty.
+func TestReconnectFailsAStaleCreatedOpen(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	e, h, err := fsys.Create(ctx, 2, "new.txt", vfs.CreateOptions{Read: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.dropSession()
+	s.mu.Lock()
+	s.put(e.ID, []byte("theirs"))
+	s.files[e.ID].gen++
+	s.mu.Unlock()
+	fsys.Reconnected()
+	_, _ = h.(*handle).registered(ctx)
+	expectChangedElsewhere(t, h)
+	_ = h.Close()
+}

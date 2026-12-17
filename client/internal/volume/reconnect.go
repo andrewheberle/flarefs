@@ -183,7 +183,7 @@ func (f *FS) registerOne(ctx context.Context, round uint64, h *handle) error {
 		if closed {
 			h.reg.handle = 0 // released below
 		}
-		if h.writable && !unsaved && !h.created && meta.EntryOf(r.GetEntry()).Generation > h.gen {
+		if h.writable && !unsaved && meta.EntryOf(r.GetEntry()).Generation > h.gen {
 			h.stale = true
 		}
 	}

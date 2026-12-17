@@ -104,7 +104,7 @@ The terms in bold are defined in [GLOSSARY.md](GLOSSARY.md).
 - **Caching:** a metadata cache that answers repeated lookups, including "not found", without a call, and a chunk cache on disk, with readahead for sequential reads.
 - **Saving safely:**
   - A **Commit** can go alongside its chunk uploads rather than after them.
-  - When two machines save the same document, the second save becomes a **Conflicted copy**, and its application is told the save failed. That isn't enough for a database, as [Known limitations](#known-limitations) says.
+  - When two machines save the same document, the second save becomes a **Conflicted copy**, and its application is told the save failed, except when it saves by closing the file on Windows, which can't report an error then. That isn't enough for a database, as [Known limitations](#known-limitations) says.
   - Changes left by a crash are saved at the next mount as a **Recovered copy**.
   - A save interrupted by a network drop retries within `--reconnect-timeout`.
 - **Riding out a blip:** the client notices a silent drop within about 10 s, reconnects, sends read-only calls again, and keeps answering from its cache meanwhile.
@@ -128,7 +128,7 @@ The terms in bold are defined in [GLOSSARY.md](GLOSSARY.md).
 
 - **Authentication:** everyone who signs in can read and write every **Volume** that lists them: roles, such as read-only users, are Phase 3.
 - **A dropped connection releases its Session's Handles** at once, so another machine can open a document mid-edit. The client registers them again when it reconnects, and a save that can't becomes a **Conflicted copy**. A grace period that keeps them through a blip is Phase 3.
-- **Never write to the same database from two machines at once.** Applications such as Access and SQLite coordinate with byte-range locks, which don't reach other machines, so both are let in. One machine's changes can end up in a **Conflicted copy** that can't be merged back. Its application is told the save failed, and the open file fails until it's opened again, rather than mixing both machines' content, but that machine's work is still out of the database. FlareFS doesn't prevent this yet: refusing the second writer is [#435](https://github.com/andrewheberle/flarefs/issues/435).
+- **Never write to the same database from two machines at once.** Applications such as Access and SQLite coordinate with byte-range locks, which don't reach other machines, so both are let in. One machine's changes can end up in a **Conflicted copy** that can't be merged back. Its application is told the save failed, when it flushes as databases do, and the open file fails until it's opened again, rather than mixing both machines' content, but that machine's work is still out of the database. FlareFS doesn't prevent this yet: refusing the second writer is [#435](https://github.com/andrewheberle/flarefs/issues/435).
 - **Not supported, by design** (ADR 0009 and design review §5.5):
   - databases shared by several machines at once, as byte-range locks stay on the machine that takes them;
   - hard links and junctions (ADR 0042), and symlinks unless a real use appears ([#91](https://github.com/andrewheberle/flarefs/issues/91));

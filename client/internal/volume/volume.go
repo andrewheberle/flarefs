@@ -101,6 +101,14 @@ type FS struct {
 	// handles are the open files and folders, by ID.
 	hmu     sync.Mutex
 	handles map[uint64][]*handle
+	// commits counts this Session's Commits under way, by file ID, so a
+	// new open doesn't take the Working copy's Generation, which one is
+	// moving on, for another Session's change.
+	commits map[uint64]int
+	// pushed is the last pushes of other Sessions' changes to content, so
+	// an open whose push came between its reply and addHandle is caught.
+	pushed     [pushedKept]pushedContent
+	pushedNext int
 
 	// The reconnect round registering Handles again, and how to stop it.
 	rmu         sync.Mutex
@@ -131,6 +139,7 @@ func New(c Caller, opts Options) *FS {
 		now:     opts.Now,
 		obs:     opts.Observer,
 		handles: map[uint64][]*handle{},
+		commits: map[uint64]int{},
 
 		holdsCommits: opts.HoldsCommits,
 	}
@@ -241,7 +250,8 @@ func (f *FS) Truncate(ctx context.Context, id uint64, size int64) error {
 	f.hmu.Lock()
 	var w *handle
 	for _, h := range f.handles[id] {
-		if h.writable {
+		// A stale open fails, but this truncation never read the file.
+		if h.writable && !h.isStale() {
 			w = h
 		}
 	}
@@ -271,7 +281,15 @@ func (f *FS) Apply(changes []*flarefsv1.Change) {
 		if c.GetKind() != flarefsv1.ChangeKind_CHANGE_KIND_CONTENT || c.GetEntry() == nil {
 			continue
 		}
-		if f.changedElsewhere(c.GetId(), c.GetEntry().GetGeneration()) > 0 {
+		id, gen := c.GetId(), c.GetEntry().GetGeneration()
+		// Noted and read under one lock with addHandle's check, so an open
+		// added meanwhile is marked by one or the other.
+		f.hmu.Lock()
+		f.pushed[f.pushedNext] = pushedContent{id: id, gen: gen}
+		f.pushedNext = (f.pushedNext + 1) % pushedKept
+		hs := slices.Clone(f.handles[id])
+		f.hmu.Unlock()
+		if markStale(hs, gen) > 0 {
 			f.log.Warn("another machine changed a file open for writing here: its reads and writes fail until it's opened again",
 				slog.Uint64("id", c.GetId()))
 		}
@@ -284,11 +302,33 @@ func (f *FS) Reset() {
 	f.Cache.Reset()
 }
 
-// addHandle and dropHandle keep track of the open handles.
+// pushedKept is how many pushes of changes to content FS.pushed keeps:
+// enough for those that arrive between an Open's reply and its addHandle.
+const pushedKept = 64
+
+// pushedContent is a push of another Session's change to a file's content.
+type pushedContent struct{ id, gen uint64 }
+
+// addHandle and dropHandle keep track of the open handles. addHandle marks
+// an open for writing stale if a push of another Session's change, newer
+// than its Generation, came before it was added.
 func (f *FS) addHandle(h *handle) {
 	f.hmu.Lock()
 	defer f.hmu.Unlock()
 	f.handles[h.id] = append(f.handles[h.id], h)
+	for _, p := range f.pushed {
+		if p.id == h.id {
+			markStale([]*handle{h}, p.gen)
+		}
+	}
+}
+
+// committing reports whether this Session has a Commit of the file id
+// under way.
+func (f *FS) committing(id uint64) bool {
+	f.hmu.Lock()
+	defer f.hmu.Unlock()
+	return f.commits[id] > 0
 }
 
 func (f *FS) dropHandle(h *handle) {

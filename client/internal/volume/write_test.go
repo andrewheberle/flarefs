@@ -2374,3 +2374,169 @@ func TestConflictKeepsWritesMadeDuringTheCommit(t *testing.T) {
 	_ = a.Close()
 	_ = b.Close()
 }
+
+// TestReopenWithACleanCopyKeptOpen checks that a file opened again for
+// writing after another Session's save reads that save, though a read-only
+// open on this machine keeps the Working copy of an earlier, saved one.
+func TestReopenWithACleanCopyKeptOpen(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	w, err := fsys.OpenWrite(ctx, 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, w, "mine", 0)
+	if err := w.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r, err := fsys.OpenRead(ctx, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	_ = w.Close()
+	s.commitElsewhere(3, []byte("theirs"))
+	pushContent(s, fsys, 3)
+	again, err := fsys.OpenWrite(ctx, 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readAll(t, again); got != "theirs" {
+		t.Errorf("opened again, the file reads %q", got)
+	}
+	mustWrite(t, again, "T", 0)
+	if err := again.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.content(3); got != "Theirs" {
+		t.Errorf("server has %q", got)
+	}
+	_ = again.Close()
+}
+
+// TestConflictLeavesALaterOpenAlone checks that a save that goes to a
+// Conflicted copy fails only the opens of the Generation it was based on,
+// not one this Session made since, which overwrote the file meanwhile.
+func TestConflictLeavesALaterOpenAlone(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	a, err := fsys.OpenWrite(ctx, 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, a, "mine", 0)
+	var b vfs.Handle
+	s.onUpload = func() {
+		_, b = mustOpen(t, fsys, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen,
+			Access: vfs.Access{Read: true, Write: true}, Share: vfs.ShareAll})
+		if _, err := b.Overwrite(ctx, false, 0); err != nil {
+			t.Error(err)
+		}
+	}
+	if err := a.Flush(ctx); !errors.Is(err, vfs.ErrChangedElsewhere) {
+		t.Fatalf("a's Flush = %v, want vfs.ErrChangedElsewhere", err)
+	}
+	if b == nil {
+		t.Fatal("b wasn't opened during the Commit")
+	}
+	mustWrite(t, b, "new", 0)
+	if err := b.Cleanup(ctx, false); err != nil {
+		t.Fatalf("b's Cleanup = %v: b opened after the Generation the conflict was based on", err)
+	}
+	if got, _ := s.content(3); got != "new" {
+		t.Errorf("server has %q", got)
+	}
+	_ = a.Close()
+	_ = b.Close()
+}
+
+// TestOverwriteOfAStaleOpen checks that overwriting the file through a
+// stale open starts it afresh, as nothing of the old content is left.
+func TestOverwriteOfAStaleOpen(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	_, h := mustOpen(t, fsys, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen,
+		Access: vfs.Access{Read: true, Write: true}, Share: shareRead})
+	s.commitElsewhere(3, []byte("theirs"))
+	pushContent(s, fsys, 3)
+	expectChangedElsewhere(t, h)
+	if _, err := h.Overwrite(ctx, false, 0); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, h, "new", 0)
+	if err := h.Cleanup(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.content(3); got != "new" {
+		t.Errorf("server has %q", got)
+	}
+	_ = h.Close()
+}
+
+// TestTruncateSkipsAStaleOpen checks that truncating a file by its path,
+// which reads nothing, isn't refused for another open being stale.
+func TestTruncateSkipsAStaleOpen(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	w, err := fsys.OpenWrite(ctx, 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = w.Close() }()
+	s.commitElsewhere(3, []byte("theirs"))
+	pushContent(s, fsys, 3)
+	if err := fsys.Truncate(ctx, 3, 2); err != nil {
+		t.Fatalf("Truncate = %v", err)
+	}
+	if got, _ := s.content(3); got != "th" {
+		t.Errorf("server has %q", got)
+	}
+}
+
+// TestCleanupAfterAConflictedSave checks that Cleanup releases the Handle
+// and reports nothing once a save went to a Conflicted copy: WinFsp can't
+// report it then, and an error would make Close commit again.
+func TestCleanupAfterAConflictedSave(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	_, h := mustOpen(t, fsys, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen,
+		Access: vfs.Access{Read: true, Write: true}, Share: shareRead})
+	mustWrite(t, h, "mine", 0)
+	s.commitElsewhere(3, []byte("theirs"))
+	if err := h.Cleanup(ctx, false); err != nil {
+		t.Errorf("Cleanup = %v", err)
+	}
+	if _, ok := s.named(2, conflictedA); !ok {
+		t.Error("no Conflicted copy")
+	}
+	if _, _, handles := s.counts(); handles != 0 {
+		t.Errorf("%d Handles left after Cleanup", handles)
+	}
+	_ = h.Close()
+}
+
+// TestPushBeforeTheOpenIsAdded checks that an open whose reply came before
+// a push of another Session's newer change, which was applied before the
+// open was added, is still marked stale.
+func TestPushBeforeTheOpenIsAdded(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	s.mu.Lock()
+	e := s.entry(3)
+	s.mu.Unlock()
+	e.Generation++
+	fsys.Apply([]*flarefsv1.Change{{Id: 3, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT, Entry: e}})
+	// The server answers the open at the Generation before the push.
+	h, err := fsys.OpenWrite(ctx, 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectChangedElsewhere(t, h)
+	_ = h.Close()
+}

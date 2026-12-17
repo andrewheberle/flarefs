@@ -230,7 +230,9 @@ func (h *handle) Overwrite(ctx context.Context, supersede bool, attributes uint3
 	if swapped {
 		h.reg.handle = r.GetHandle()
 	}
-	h.gen, h.created, h.content = e.Generation, true, nil
+	// The content is replaced whole, so nothing of an earlier Generation
+	// is left to mix with.
+	h.gen, h.created, h.content, h.stale = e.Generation, true, nil, false
 	h.mu.Unlock()
 	if swapped {
 		h.fs.releaseQuietly(ctx, first)
@@ -263,14 +265,17 @@ func (h *handle) Cleanup(ctx context.Context, del bool) error {
 	if del {
 		return h.cleanupDelete(ctx)
 	}
-	err := h.Flush(ctx)
-	if err != nil && !h.savedElsewhere(err) {
+	if err := h.Flush(ctx); err != nil && !h.savedElsewhere(err) {
 		return err
 	}
 	// Another Session may have marked the file, so this release removed
-	// it; the server says nothing to this Session when it does.
+	// it; the server says nothing to this Session when it does. A save
+	// that went to a Conflicted copy left nothing to commit, and WinFsp
+	// can't report it at Cleanup, so it's only logged, as the Commit did:
+	// an error here would make Close commit again through the Handle
+	// released here.
 	h.releaseAtCleanup(ctx, func() { h.fs.StaleIfDeletePending(h.id) })
-	return err
+	return nil
 }
 
 // savedElsewhere reports whether err is a Flush's that saved every change

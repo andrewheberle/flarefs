@@ -75,10 +75,18 @@ func (f *FS) newHandle(e vfs.Entry, h uint64, empty bool, o *flarefsv1.Open) *ha
 		if o.GetPosix() {
 			f.Hold(e)
 		}
-		// Unsaved changes of an earlier open, on a Generation another
-		// Session has since replaced, are no base for this one either.
-		if v, ok := fh.copy.View(); ok && !empty && v.Generation != e.Generation {
-			fh.stale = true
+		if v, ok := fh.copy.View(); ok && !empty && v.Generation < e.Generation && !f.committing(e.ID) {
+			if v.Dirty {
+				// Unsaved changes of an earlier open, on a Generation
+				// another Session has since replaced, are no base for this
+				// one either; they go to a Conflicted copy when that open
+				// saves.
+				fh.stale = true
+			} else {
+				// Nothing unsaved, so this open starts on the Generation it
+				// opened, rather than read the older one.
+				fh.copy.Discard()
+			}
 		}
 	}
 	f.addHandle(fh)
@@ -106,17 +114,30 @@ func (h *handle) checkStale() error {
 	return nil
 }
 
-// changedElsewhere marks the opens for writing of the file id stale if
-// another Session has changed its content since they were opened: gen is
-// the file's Generation now, or 0 for any. It returns how many it marked.
+// isStale reports whether h is stale.
+func (h *handle) isStale() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.stale
+}
+
+// changedElsewhere marks stale the opens for writing of the file id that
+// were opened before Generation gen: another Session's, or one that a
+// conflicted Commit was refused on top of. It returns how many it marked.
 func (f *FS) changedElsewhere(id, gen uint64) int {
 	f.hmu.Lock()
 	hs := slices.Clone(f.handles[id])
 	f.hmu.Unlock()
+	return markStale(hs, gen)
+}
+
+// markStale marks stale those of hs that are opens for writing at a
+// Generation before gen, and returns how many.
+func markStale(hs []*handle, gen uint64) int {
 	marked := 0
 	for _, h := range hs {
 		h.mu.Lock()
-		if h.writable && !h.stale && (gen == 0 || gen > h.gen) {
+		if h.writable && !h.stale && gen > h.gen {
 			h.stale = true
 			marked++
 		}
@@ -337,7 +358,11 @@ func (h *handle) sameGeneration(gen uint64) error {
 // Conflicted copy fails with vfs.ErrChangedElsewhere, and so do this
 // Session's opens for writing of the file from then on (#434).
 func (h *handle) Flush(ctx context.Context) error {
-	if !h.writable || h.folder || h.copy.Abandoned() || !h.copy.State().Dirty {
+	if !h.writable || h.folder || h.copy.Abandoned() {
+		return nil
+	}
+	st := h.copy.State()
+	if !st.Dirty {
 		return nil
 	}
 	var err error
@@ -364,9 +389,10 @@ func (h *handle) Flush(ctx context.Context) error {
 	}
 	if errors.Is(err, errConflicted) {
 		// The changes are saved, in the Conflicted copy, but not in the
-		// file, which the application must be told. Every open sharing the
-		// Working copy built on the same stale Generation.
-		h.fs.changedElsewhere(h.id, 0)
+		// file, which the application must be told. So are the opens of
+		// the Generation the Commit was based on, which shared the Working
+		// copy; one opened since, at a later Generation, carries on.
+		h.fs.changedElsewhere(h.id, st.Generation+1)
 		return fmt.Errorf("%w: %w", vfs.ErrChangedElsewhere, err)
 	}
 	return err
@@ -462,6 +488,16 @@ var errAbandoned = errors.New("the file was deleted on this machine")
 // fails returns nil, and nothing is saved beside the file; one already under
 // way may still reach the file, which has no name.
 func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost bool) (err error) {
+	f.hmu.Lock()
+	f.commits[id]++
+	f.hmu.Unlock()
+	defer func() {
+		f.hmu.Lock()
+		if f.commits[id]--; f.commits[id] <= 0 {
+			delete(f.commits, id)
+		}
+		f.hmu.Unlock()
+	}()
 	ctx, span := tracing.Start(ctx, "commit")
 	start := time.Now()
 	defer func() {
