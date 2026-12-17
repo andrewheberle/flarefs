@@ -187,14 +187,20 @@ func (f *FS) registerOne(ctx context.Context, round uint64, h *handle) error {
 			h.reg.handle = 0 // released below
 		}
 		if gen := meta.EntryOf(r.GetEntry()).Generation; h.writable && !unsaved && gen > h.gen {
-			if committing {
-				h.foreign = max(h.foreign, gen)
-			} else {
+			// Recorded either way, so an overwrite under way doesn't clear
+			// the mark.
+			h.foreign = max(h.foreign, gen)
+			if !committing {
 				h.stale = true
 			}
 		}
 	}
 	h.mu.Unlock()
+	if committing && !f.committing(h.id) {
+		// The Commit ended meanwhile, after its own handoff ran: settle the
+		// Generation recorded here. If it's still under way, endCommit will.
+		h.settleForeign()
+	}
 	switch {
 	case !current:
 		// A newer round has it. In case this Open still reached the server,

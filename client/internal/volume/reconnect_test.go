@@ -347,3 +347,81 @@ func TestReconnectFailsAStaleCreatedOpen(t *testing.T) {
 	expectChangedElsewhere(t, h)
 	_ = h.Close()
 }
+
+// TestReconnectHandsOffToACommit checks the handoff between a reconnect that
+// finds a newer Generation while this Session commits the file and that
+// Commit's end: the open goes stale only if another Session made it.
+func TestReconnectHandsOffToACommit(t *testing.T) {
+	tests := []struct {
+		name string
+		// own is the Generation this Session's Commit makes, applied before
+		// the reconnect sees the server's.
+		own   uint64
+		later uint64
+		fails bool
+	}{
+		{name: "this Session's Commit", own: 2, later: 2},
+		{name: "another Session's after this one's", own: 2, later: 3, fails: true},
+		{name: "another Session's, before the Commit lands", later: 2, fails: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newServer()
+			fsys := newWriteFS(t, s, t.TempDir())
+			ctx := t.Context()
+			w, err := fsys.OpenWrite(ctx, 3, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = w.Close() }()
+			h := w.(*handle)
+			fsys.beginCommit(3)
+			if tt.own > 0 {
+				fsys.advanced(3, tt.own, false)
+			}
+			s.dropSession()
+			s.mu.Lock()
+			s.files[3].gen = tt.later
+			s.mu.Unlock()
+			fsys.Reconnected()
+			if _, err := h.registered(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if h.isStale() {
+				t.Fatal("stale before the Commit ended")
+			}
+			fsys.endCommit(3)
+			if got := h.isStale(); got != tt.fails {
+				t.Errorf("stale = %v after the Commit, want %v", got, tt.fails)
+			}
+		})
+	}
+}
+
+// TestReconnectThenOverwrite checks that an overwrite doesn't clear the
+// stale mark a reconnect set for a Generation newer than the overwrite's.
+func TestReconnectThenOverwrite(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	_, h := mustOpen(t, fsys, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen,
+		Access: vfs.Access{Read: true, Write: true}, Share: shareRead})
+	s.dropSession()
+	s.mu.Lock()
+	s.files[3].gen = 10
+	s.mu.Unlock()
+	fsys.Reconnected()
+	if _, err := h.(*handle).registered(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// As if the overwrite's reply came before the change the reconnect saw:
+	// it names an earlier Generation.
+	s.mu.Lock()
+	s.files[3].gen = 1
+	s.mu.Unlock()
+	if _, err := h.Overwrite(ctx, false, 0); err != nil {
+		t.Fatal(err)
+	}
+	expectChangedElsewhere(t, h)
+	_ = h.Close()
+}

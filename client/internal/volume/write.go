@@ -129,6 +129,39 @@ func (h *handle) checkStale() error {
 	return nil
 }
 
+// beginCommit and endCommit bracket a Commit of the file id by this
+// Session. When the file's last one ends, an open that learned of a newer
+// Generation meanwhile, which its Commit didn't make, goes stale.
+func (f *FS) beginCommit(id uint64) {
+	f.hmu.Lock()
+	defer f.hmu.Unlock()
+	f.commits[id]++
+}
+
+func (f *FS) endCommit(id uint64) {
+	f.hmu.Lock()
+	var hs []*handle
+	if f.commits[id]--; f.commits[id] <= 0 {
+		delete(f.commits, id)
+		f.commitsDone.Broadcast()
+		hs = slices.Clone(f.handles[id])
+	}
+	f.hmu.Unlock()
+	for _, h := range hs {
+		h.settleForeign()
+	}
+}
+
+// settleForeign marks h stale if it learned of a Generation newer than its
+// own from outside this Session.
+func (h *handle) settleForeign() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.writable && h.foreign > h.gen {
+		h.stale = true
+	}
+}
+
 // isStale reports whether h is stale.
 func (h *handle) isStale() bool {
 	h.mu.Lock()
@@ -517,17 +550,8 @@ var errAbandoned = errors.New("the file was deleted on this machine")
 // fails returns nil, and nothing is saved beside the file; one already under
 // way may still reach the file, which has no name.
 func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost bool) (base uint64, err error) {
-	f.hmu.Lock()
-	f.commits[id]++
-	f.hmu.Unlock()
-	defer func() {
-		f.hmu.Lock()
-		if f.commits[id]--; f.commits[id] <= 0 {
-			delete(f.commits, id)
-			f.commitsDone.Broadcast()
-		}
-		f.hmu.Unlock()
-	}()
+	f.beginCommit(id)
+	defer f.endCommit(id)
 	ctx, span := tracing.Start(ctx, "commit")
 	start := time.Now()
 	defer func() {
