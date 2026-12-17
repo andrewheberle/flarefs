@@ -236,6 +236,11 @@ export class WebSocketSession implements VolumeSession {
   }
 
   private renewed(renewal: Renewal): void {
+    // A renewal that settles after its Session has ended tells no one: the
+    // app has moved on, perhaps to another Session.
+    if (this.closed) {
+      throw new Disconnected("the Session ended while its sign-in was being renewed");
+    }
     switch (renewal.kind) {
       case "renewed":
         this.expiresMs = renewal.expiresMs;
@@ -251,6 +256,11 @@ export class WebSocketSession implements VolumeSession {
         }
         throw new SignedOut("the sign-in has ended");
       case "ended":
+        // The Volume closed it, or it isn't this sign-in's any more, such as
+        // after another tab signed in as someone else. Either way it can't
+        // be renewed, so it's closed here too, which starts the app's
+        // reconnect.
+        this.close();
         throw new Disconnected("the Session's sign-in couldn't be renewed");
       case "unavailable":
         throw new Disconnected(`the Session's sign-in couldn't be renewed: ${renewal.reason}`);
@@ -362,6 +372,8 @@ export class WebSocketSession implements VolumeSession {
       listener();
     }
     this.closeListeners.clear();
+    this.staleListeners.clear();
+    this.signedOutListeners.clear();
   }
 }
 

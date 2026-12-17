@@ -205,8 +205,11 @@ function VolumePage({
           }
           attempt = 0;
           s.onSignedOut(() => {
-            stop();
-            signIn();
+            // Only while this is the page's Session.
+            if (!stopped && socket === ws) {
+              stop();
+              signIn();
+            }
           });
           s.onCachesStale(() => {
             setReloads((n) => n + 1);

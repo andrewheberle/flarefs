@@ -318,4 +318,38 @@ describe("renewing a WebSocketSession's sign-in (ADR 0041)", () => {
     vi.setSystemTime(Date.now() + 60_000);
     await expect(session.lookup(["a"])).rejects.toBeInstanceOf(Disconnected);
   });
+
+  it("closes itself when the renewal says the Session has ended, so the app reconnects", async () => {
+    const socket = new FakeSocket(renewingServer(Date.now() + 3_600_000));
+    const session = await openedWith(socket, renewer({ kind: "ended" }).renew);
+    let closed = 0;
+    session.onClose(() => closed++);
+    await expect(session.renew()).rejects.toBeInstanceOf(Disconnected);
+    expect(socket.closed).toBe(true);
+    expect(closed).toBe(1);
+  });
+
+  it("keeps its Session open when the renewal may pass", async () => {
+    const socket = new FakeSocket(renewingServer(Date.now() + 3_600_000));
+    const session = await openedWith(socket, renewer({ kind: "unavailable", reason: "503", retryMs: 30_000 }).renew);
+    await expect(session.renew()).rejects.toBeInstanceOf(Disconnected);
+    expect(socket.closed).toBe(false);
+  });
+
+  it("tells no one what a renewal that settles after it closed says", async () => {
+    let answer: (renewal: Renewal) => void = () => undefined;
+    const renew = (): Promise<Renewal> =>
+      new Promise((resolve) => {
+        answer = resolve;
+      });
+    const session = await openedWith(new FakeSocket(renewingServer(Date.now() + 3_600_000)), renew);
+    let told = 0;
+    session.onSignedOut(() => told++);
+    session.onCachesStale(() => told++);
+    const renewing = session.renew();
+    session.close();
+    answer({ kind: "signed-out" });
+    await expect(renewing).rejects.toBeInstanceOf(Disconnected);
+    expect(told).toBe(0);
+  });
 });
