@@ -130,14 +130,17 @@ func TestSessionRenewsItsSignIn(t *testing.T) {
 // stopped when the test ends, after its mounts.
 func startShortTokenServer(t *testing.T) string {
 	t.Helper()
-	addr, pid, err := startWrangler(env.tmp, "short-tokens", fmt.Sprintf("FLAREFS_ACCESS_TOKEN_TTL:%d", shortTokenTTL))
+	// A directory of its own each time, as each start makes a new master
+	// key, which can't open the Volume key an earlier run's state holds.
+	dir := t.TempDir()
+	addr, pid, err := startWrangler(dir, "short-tokens", fmt.Sprintf("FLAREFS_ACCESS_TOKEN_TTL:%d", shortTokenTTL))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
 		killTree(pid)
 		if t.Failed() {
-			if b, err := os.ReadFile(filepath.Join(env.tmp, "wrangler-short-tokens.log")); err == nil {
+			if b, err := os.ReadFile(filepath.Join(dir, "wrangler-short-tokens.log")); err == nil {
 				t.Logf("its wrangler dev's log:\n%s", b)
 			}
 		}

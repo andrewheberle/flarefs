@@ -292,13 +292,6 @@ func (c *connection) closeReason() error {
 	return c.readErr
 }
 
-// lastSent returns the credential the server last had for the connection.
-func (c *connection) lastSent() string {
-	c.renewMu.Lock()
-	defer c.renewMu.Unlock()
-	return c.sent
-}
-
 // err returns why the connection failed.
 func (c *connection) err() error {
 	c.mu.Lock()

@@ -53,11 +53,7 @@ func (s *Session) renewAhead(ctx context.Context, conn *connection) error {
 	if s.cfg.Tokens == nil {
 		return nil
 	}
-	token, err := s.cfg.Tokens.Token(ctx)
-	if err != nil {
-		return s.tokenFailed(conn, err)
-	}
-	return s.renewWith(ctx, conn, token)
+	return s.renewWith(ctx, conn, func() (string, error) { return s.cfg.Tokens.Token(ctx) })
 }
 
 // renewAfterExpiry renews conn's sign-in after the server refused a call
@@ -65,21 +61,27 @@ func (s *Session) renewAhead(ctx context.Context, conn *connection) error {
 // refreshed one if that's the one conn already sent. A service key never
 // changes, so its source refuses the refresh, which ends the Session.
 func (s *Session) renewAfterExpiry(ctx context.Context, conn *connection) error {
-	token, err := s.cfg.Tokens.Token(ctx)
-	if err == nil && token == conn.lastSent() {
-		token, err = s.cfg.Tokens.Refresh(ctx, token)
-	}
-	if err != nil {
-		return s.tokenFailed(conn, err)
-	}
-	return s.renewWith(ctx, conn, token)
+	return s.renewWith(ctx, conn, func() (string, error) {
+		token, err := s.cfg.Tokens.Token(ctx)
+		if err == nil && token == conn.sent {
+			token, err = s.cfg.Tokens.Refresh(ctx, token)
+		}
+		return token, err
+	})
 }
 
-// renewWith sends a Renew carrying token on conn, unless it's the token
-// conn last sent. Whatever is written on conn after it returns reaches the
-// server after the Renew.
-func (s *Session) renewWith(ctx context.Context, conn *connection, token string) error {
+// renewWith sends a Renew on conn carrying the token next gives, unless
+// it's the token conn last sent. Whatever is written on conn after it
+// returns reaches the server after the Renew. next runs under conn's
+// renewMu, with conn.sent readable, so a token taken earlier can't be sent
+// after a later one has renewed the Session.
+func (s *Session) renewWith(ctx context.Context, conn *connection, next func() (string, error)) error {
 	conn.renewMu.Lock()
+	token, err := next()
+	if err != nil {
+		conn.renewMu.Unlock()
+		return s.tokenFailed(conn, err)
+	}
 	defer conn.renewMu.Unlock()
 	if token == conn.sent {
 		return nil
@@ -107,6 +109,10 @@ func (s *Session) renewWith(ctx context.Context, conn *connection, token string)
 // sign-in has ended.
 func (s *Session) renewed(conn *connection, reply *flarefsv1.Reply, err error) {
 	switch {
+	case errors.Is(err, ErrNoReply):
+		// The connection is still open, and drops a late reply. Its close
+		// reason would come only with a later disconnect. A 4401 after the
+		// timeout isn't counted, but the reconnect still ends the sign-in.
 	case err != nil:
 		if reason := conn.closeReason(); refusedRenew(reason) {
 			s.renewals.refused.Add(1)

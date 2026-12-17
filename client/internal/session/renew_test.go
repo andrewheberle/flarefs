@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -352,4 +354,75 @@ func waitFor(t *testing.T, cond func() bool, what string) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
+}
+
+// stalledTokens is a TokenSource whose first Token call gives slow, once
+// release is closed, after closing entered; later calls give fast.
+type stalledTokens struct {
+	slow, fast string
+	entered    chan struct{}
+	release    chan struct{}
+	calls      atomic.Int32
+}
+
+func (s *stalledTokens) Token(context.Context) (string, error) {
+	if s.calls.Add(1) == 1 {
+		close(s.entered)
+		<-s.release
+		return s.slow, nil
+	}
+	return s.fast, nil
+}
+
+func (s *stalledTokens) Refresh(context.Context, string) (string, error) {
+	return "", errors.New("not refreshed")
+}
+
+// TestEarlierTokenIsNotSentAfterALaterOne checks that a call that took its
+// token before another call did can't send it after the other's Renew,
+// undoing it.
+func TestEarlierTokenIsNotSentAfterALaterOne(t *testing.T) {
+	ctx := context.Background()
+	tokens := &stalledTokens{slow: "t2", fast: "t3", entered: make(chan struct{}), release: make(chan struct{})}
+	s, _, _, r := renewSetup(t, func(c *Config) { c.Tokens = tokens })
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		if _, err := s.Call(ctx, lookup("a")); err != nil {
+			t.Errorf("a: %v", err)
+		}
+	})
+	<-tokens.entered
+	wg.Go(func() {
+		if _, err := s.Call(ctx, lookup("b")); err != nil {
+			t.Errorf("b: %v", err)
+		}
+	})
+	// Long enough for b's call to renew first, if it could.
+	time.Sleep(50 * time.Millisecond)
+	close(tokens.release)
+	wg.Wait()
+	if got, want := r.renewedWith(), []string{"t2", "t3"}; !slices.Equal(got, want) {
+		t.Errorf("renewed with %v, want %v: the later token last", got, want)
+	}
+}
+
+// TestUnansweredRenewDoesNotWaitForTheConnection checks that a Renew whose
+// reply times out stops waiting, rather than wait for the connection, which
+// is still open, to close.
+func TestUnansweredRenewDoesNotWaitForTheConnection(t *testing.T) {
+	ctx := context.Background()
+	s, tokens, f, _ := renewSetup(t, func(c *Config) { c.ReplyTimeout = 50 * time.Millisecond })
+	f.onCall = func(c *fakeConn, m *flarefsv1.ClientMessage) {
+		if m.GetLookup() != nil {
+			answerLookups(c, m)
+		}
+	}
+	tokens.set("t2", nil)
+	if _, err := s.Call(ctx, lookup("a")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool {
+		buf := make([]byte, 1<<20)
+		return !strings.Contains(string(buf[:runtime.Stack(buf, true)]), "(*Session).renewWith.func")
+	}, "the Renew's waiter to end")
 }
