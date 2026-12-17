@@ -344,6 +344,8 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 		OnLostChunks:     func(hashes [][]byte) { healer.Heal(healCtx, hashes) },
 		OnUsage:          fsys.SetUsage,
 		OnReconnect:      fsys.Reconnected,
+		Tokens:           sessionTokenSource(cfg),
+		OnCachesStale:    fsys.Reset,
 	})
 	if err != nil {
 		if cause := refusedCredentials(ctx); cause != nil {
@@ -472,13 +474,21 @@ func machineName(hostname func() (string, error)) string {
 
 // webSocketDialer dials the Session endpoint the configuration names.
 func webSocketDialer(cfg mountConfig) session.Dialer {
-	if cfg.keys != nil {
-		return session.WebSocketDialer{Server: cfg.server, Volume: cfg.volume, Tokens: cfg.keys}
+	return session.WebSocketDialer{Server: cfg.server, Volume: cfg.volume, Tokens: sessionTokenSource(cfg)}
+}
+
+// sessionTokenSource returns where the Session's credential comes from: the
+// service key or the sign-in, or nil for neither. The Dialer and the
+// Session share it, so the Session renews in place (ADR 0041) with what
+// the Dialer would use.
+func sessionTokenSource(cfg mountConfig) session.TokenSource {
+	switch {
+	case cfg.keys != nil:
+		return cfg.keys
+	case cfg.tokens != nil:
+		return sessionTokens{cfg.tokens}
 	}
-	if cfg.tokens != nil {
-		return session.WebSocketDialer{Server: cfg.server, Volume: cfg.volume, Tokens: sessionTokens{cfg.tokens}}
-	}
-	return session.WebSocketDialer{Server: cfg.server, Volume: cfg.volume}
+	return nil
 }
 
 // httpFetcher downloads and uploads chunks at the server the configuration

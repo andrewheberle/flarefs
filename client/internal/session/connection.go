@@ -22,6 +22,9 @@ type pushes struct {
 	changes func([]*flarefsv1.Change)
 	lost    func([][]byte)
 	usage   func(Usage)
+	// stale is called when a Renew's reply says the server couldn't send
+	// every change withheld while the sign-in was expired.
+	stale func()
 }
 
 // connection is one Transport, with the calls waiting for replies on it.
@@ -39,11 +42,21 @@ type connection struct {
 	slow      chan struct{}
 	log       *slog.Logger
 
+	// renewMu orders Renews with the calls behind them, and guards sent,
+	// the credential the server last had for this connection: the one it
+	// was opened with, or the last Renew's.
+	renewMu sync.Mutex
+	sent    string
+
 	mu      sync.Mutex
 	pending map[uint64]chan *flarefsv1.Reply
 	failErr error
 	// done is closed once the connection has failed.
 	done chan struct{}
+	// readErr is why reading ended, such as the server's close code, which
+	// a failed write can beat to failErr. It's set before readDone closes.
+	readErr  error
+	readDone chan struct{}
 }
 
 func newConnection(t Transport, p pushes, onFail func(*connection), replyTimeout, slowReply time.Duration, log *slog.Logger) *connection {
@@ -57,6 +70,7 @@ func newConnection(t Transport, p pushes, onFail func(*connection), replyTimeout
 		log:          log,
 		pending:      make(map[uint64]chan *flarefsv1.Reply),
 		done:         make(chan struct{}),
+		readDone:     make(chan struct{}),
 	}
 	go c.read()
 	return c
@@ -174,9 +188,11 @@ func (c *connection) await(ctx context.Context, ch chan *flarefsv1.Reply) (*flar
 
 // read delivers replies and pushes until the Transport fails.
 func (c *connection) read() {
+	defer close(c.readDone)
 	for {
 		b, err := c.t.Read(context.Background())
 		if err != nil {
+			c.readErr = err
 			c.fail(fmt.Errorf("reading: %w", err))
 			return
 		}
@@ -191,6 +207,16 @@ func (c *connection) read() {
 			// sent them, so a Usage push after it can't be overtaken.
 			if h := kind.Reply.GetHello(); h != nil && c.pushes.usage != nil {
 				c.pushes.usage(usageOf(h, h.Size != nil))
+			}
+			// So are a Renew's, and its word that the caches are stale,
+			// before the calls sent behind it are answered.
+			if r := kind.Reply.GetRenew(); r != nil {
+				if u := r.GetUsage(); u != nil && c.pushes.usage != nil {
+					c.pushes.usage(usageOf(u, u.Size != nil))
+				}
+				if r.GetCachesStale() && c.pushes.stale != nil {
+					c.pushes.stale()
+				}
 			}
 			c.deliver(kind.Reply)
 		case *flarefsv1.ServerMessage_Changes:
@@ -247,6 +273,23 @@ func (c *connection) fail(err error) {
 	c.mu.Unlock()
 	_ = c.t.Close()
 	close(c.done)
+}
+
+// closeNormally closes the connection with err, telling the server it's
+// ending (WebSocket close code 1000) where the Transport can, so the server
+// ends its Session at once rather than as after a drop.
+func (c *connection) closeNormally(err error, reason string) {
+	if g, ok := c.t.(gracefulCloser); ok {
+		_ = g.CloseNormally(reason)
+	}
+	c.fail(err)
+}
+
+// closeReason waits for reading to end, which follows the connection
+// failing, and returns why it ended.
+func (c *connection) closeReason() error {
+	<-c.readDone
+	return c.readErr
 }
 
 // err returns why the connection failed.

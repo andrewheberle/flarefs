@@ -144,6 +144,17 @@ type Config struct {
 	// any call is sent on the new connection. Everything cached from the
 	// old connection may be stale.
 	OnReconnect func()
+	// Tokens, if set, is where the Dialer's credential comes from. The
+	// Session then renews its sign-in in place as the credential changes
+	// (ADR 0041), rather than being closed when it expires. It should be
+	// the source the Dialer uses.
+	Tokens TokenSource
+	// OnCachesStale is called when a renewal finds the server couldn't send
+	// every change made while the sign-in was expired, before any reply to
+	// a call sent after the renewal is delivered, on the same goroutine as
+	// OnChanges. Everything cached may be stale, as after a reconnect. It
+	// must not block for long or make calls.
+	OnCachesStale func()
 }
 
 // Info describes the server's side of the current connection.
@@ -190,6 +201,7 @@ type Session struct {
 	nextID atomic.Uint64
 
 	reconnects, changes atomic.Uint64
+	renewals            renewals
 
 	mu sync.Mutex
 	// conn is the live connection, or nil while reconnecting.
@@ -278,6 +290,8 @@ type Stats struct {
 	Reconnects uint64
 	// Changes counts the changes by other Sessions pushed to this one.
 	Changes uint64
+	// Renewals counts the Session's renewals of its sign-in.
+	Renewals Renewals
 }
 
 // Stats returns the Session's state and counts.
@@ -285,7 +299,7 @@ func (s *Session) Stats() Stats {
 	s.mu.Lock()
 	connected := s.conn != nil
 	s.mu.Unlock()
-	return Stats{Connected: connected, Reconnects: s.reconnects.Load(), Changes: s.changes.Load()}
+	return Stats{Connected: connected, Reconnects: s.reconnects.Load(), Changes: s.changes.Load(), Renewals: s.renewals.stats()}
 }
 
 // Close ends the Session. Calls waiting for a reconnect fail with
@@ -338,9 +352,14 @@ func CallKind(msg *flarefsv1.ClientMessage) string {
 // its reply arrives is sent again on the next connection. Any other call
 // then fails with ErrConnectionLost, since whether the server applied it is
 // unknown.
+//
+// With Config.Tokens set, a renewed token is sent ahead of the call, and a
+// call the server refused because the sign-in had expired is renewed and
+// sent once more, as the server didn't apply it.
 func (s *Session) Call(ctx context.Context, msg *flarefsv1.ClientMessage) (reply *flarefsv1.Reply, err error) {
 	ctx, span := tracing.Start(ctx, spanName(msg))
 	defer endCall(span, &err)
+	renewedAfterExpiry := false
 	for {
 		s.mu.Lock()
 		err, conn, up := s.err, s.conn, s.up
@@ -350,9 +369,23 @@ func (s *Session) Call(ctx context.Context, msg *flarefsv1.ClientMessage) (reply
 			return nil, err
 		}
 		if conn != nil {
+			if err := s.renewAhead(ctx, conn); err != nil && !releaseThrough(msg, err) {
+				if errors.Is(err, errNotSent) {
+					continue // the connection had already gone: wait for the next
+				}
+				return nil, err
+			}
 			reply, err := s.callOn(ctx, conn, msg)
 			if errors.Is(err, errNotSent) {
 				continue // the connection had already gone: wait for the next
+			}
+			if expiredRefusal(err) && s.cfg.Tokens != nil && !renewedAfterExpiry {
+				renewedAfterExpiry = true
+				if err := s.renewAfterExpiry(ctx, conn); err != nil && !errors.Is(err, errNotSent) {
+					return nil, err
+				}
+				s.renewals.expired.Add(1)
+				continue
 			}
 			if errors.Is(err, ErrConnectionLost) && resent[CallKind(msg)] {
 				s.log.DebugContext(ctx, "sending a call again after the connection dropped", slog.String("call", CallKind(msg)))
@@ -435,6 +468,11 @@ func endCall(span trace.Span, err *error) {
 // an error wrapping ErrDisconnected at once. It's for calls that don't
 // matter once the Session's connection has gone, such as a Release: the
 // server releases a Session's Handles as it ends the Session.
+//
+// With Config.Tokens set, a renewed token is sent ahead of msg, as Call
+// does. If the server refuses msg because the sign-in had expired, wait
+// renews it and sends msg once more, which then reaches the server after
+// any call sent between Send and wait.
 func (s *Session) Send(ctx context.Context, msg *flarefsv1.ClientMessage) (wait func(context.Context) (*flarefsv1.Reply, error), err error) {
 	ctx, span := tracing.Start(ctx, spanName(msg))
 	defer func() {
@@ -451,6 +489,12 @@ func (s *Session) Send(ctx context.Context, msg *flarefsv1.ClientMessage) (wait 
 	case conn == nil:
 		return nil, fmt.Errorf("sending while the connection is down: %w", ErrDisconnected)
 	}
+	if err := s.renewAhead(ctx, conn); err != nil && !releaseThrough(msg, err) {
+		if errors.Is(err, errNotSent) {
+			return nil, fmt.Errorf("the connection had gone when sending: %w", ErrDisconnected)
+		}
+		return nil, err
+	}
 	m := proto.CloneOf(msg)
 	m.Id = s.nextID.Add(1)
 	await, err := conn.send(ctx, m)
@@ -466,7 +510,16 @@ func (s *Session) Send(ctx context.Context, msg *flarefsv1.ClientMessage) (wait 
 		if err != nil {
 			return nil, err
 		}
-		return s.result(ctx, reply)
+		reply, err = s.result(ctx, reply)
+		if expiredRefusal(err) && s.cfg.Tokens != nil {
+			// Renewed for the calls that follow, but not sent again: a
+			// later message, such as a newer change of the same times, may
+			// have landed since (ADR 0041).
+			if rerr := s.renewAfterExpiry(wctx, conn); rerr != nil && !errors.Is(rerr, errNotSent) {
+				s.log.DebugContext(ctx, "renewing after a message was refused as expired", slog.Any("err", rerr))
+			}
+		}
+		return reply, err
 	}, nil
 }
 
@@ -476,11 +529,16 @@ func (s *Session) connect(ctx context.Context) (*connection, Info, error) {
 	if err != nil {
 		return nil, Info{}, fmt.Errorf("connecting: %w", err)
 	}
-	conn := newConnection(t, pushes{changes: s.cfg.OnChanges, lost: s.cfg.OnLostChunks, usage: s.cfg.OnUsage}, s.markDown, s.cfg.ReplyTimeout, s.cfg.SlowReply, s.log)
+	conn := newConnection(t, pushes{changes: s.cfg.OnChanges, lost: s.cfg.OnLostChunks, usage: s.cfg.OnUsage, stale: s.cfg.OnCachesStale},
+		s.markDown, s.cfg.ReplyTimeout, s.cfg.SlowReply, s.log)
+	if c, ok := t.(credentialed); ok {
+		conn.sent = c.Credential()
+	}
 	hello := &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Hello{Hello: &flarefsv1.Hello{
 		ProtocolVersion: ProtocolVersion,
 		Machine:         s.cfg.Machine,
 		DeviceId:        s.cfg.DeviceID,
+		RenewsSignIn:    s.cfg.Tokens != nil,
 	}}}
 	reply, err := s.callOn(ctx, conn, hello)
 	if err != nil {
@@ -578,9 +636,18 @@ func (s *Session) supervise(conn *connection) {
 			<-conn.done
 			return
 		}
-		s.log.Warn("connection lost", slog.Any("err", conn.err()))
-
-		next, info, err := s.reconnect()
+		// A sign-in that has ended ends the Session (tokenFailed), with
+		// no reconnect.
+		s.mu.Lock()
+		ended := s.err
+		s.mu.Unlock()
+		var next *connection
+		var info Info
+		err := ended
+		if err == nil {
+			s.log.Warn("connection lost", slog.Any("err", conn.err()))
+			next, info, err = s.reconnect()
+		}
 		if err != nil {
 			s.mu.Lock()
 			if s.err == nil {

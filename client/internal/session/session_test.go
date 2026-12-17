@@ -49,6 +49,19 @@ type fakeServer struct {
 	used uint64
 	// usageAfterHello, if set, is pushed right after each Hello's reply.
 	usageAfterHello *flarefsv1.Usage
+	// tokens, if set, gives each connection the token it was dialled with.
+	tokens *settableTokens
+	// kinds holds the kind of each call other than Hello that was written,
+	// in order.
+	kinds []string
+}
+
+// writtenKinds returns the kind of each call other than Hello written so
+// far, in order.
+func (f *fakeServer) writtenKinds() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.kinds)
 }
 
 // cacheKeyFor is the cache key the fake server gives the Device id.
@@ -75,6 +88,9 @@ func (f *fakeServer) Dial(context.Context) (Transport, error) {
 	}
 	f.dials++
 	c := &fakeConn{server: f, n: f.dials, toClient: make(chan []byte, 64), closed: make(chan struct{})}
+	if f.tokens != nil {
+		c.credential, _ = f.tokens.Token(context.Background())
+	}
 	f.conns <- c
 	return c, nil
 }
@@ -103,6 +119,27 @@ type fakeConn struct {
 	// on a connection that has silently died does.
 	stallPing atomic.Bool
 	pings     atomic.Int32
+	// credential is the token the connection was dialled with.
+	credential string
+	// readErr, if set before the connection closes, is what Read returns
+	// then, such as the server's close code.
+	readErr atomic.Pointer[error]
+	// closedNormally is set when the client closed it with code 1000.
+	closedNormally atomic.Bool
+}
+
+func (c *fakeConn) Credential() string { return c.credential }
+
+func (c *fakeConn) CloseNormally(string) error {
+	c.closedNormally.Store(true)
+	return c.Close()
+}
+
+// closeWith ends the connection from the server's side, with err as the
+// reason Read gives.
+func (c *fakeConn) closeWith(err error) {
+	c.readErr.Store(&err)
+	_ = c.Close()
 }
 
 func (c *fakeConn) Read(ctx context.Context) ([]byte, error) {
@@ -110,6 +147,9 @@ func (c *fakeConn) Read(ctx context.Context) ([]byte, error) {
 	case b := <-c.toClient:
 		return b, nil
 	case <-c.closed:
+		if p := c.readErr.Load(); p != nil {
+			return nil, *p
+		}
 		return nil, errors.New("closed")
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -130,6 +170,7 @@ func (c *fakeConn) Write(ctx context.Context, b []byte) error {
 	gate, writing, holdHello := c.server.writeGate, c.server.writing, c.server.holdHello
 	if m.GetHello() == nil {
 		c.server.calls++
+		c.server.kinds = append(c.server.kinds, CallKind(&m))
 	}
 	c.server.mu.Unlock()
 	if holdHello && m.GetHello() != nil {
