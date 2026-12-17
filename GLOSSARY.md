@@ -40,6 +40,10 @@ _Avoid_: Bot, robot user, API user
 A **Principal**'s permission for one client (a **Device**, the web app or an MCP client) to act for them, which outlives that client's **Sessions** until it expires or is revoked.
 _Avoid_: Login, token, Session
 
+**Signed out**:
+The state of a mount whose sign-in has ended: it stays mounted, refuses every call, and keeps its saves on the **Device** until its user signs in again (ADR 0044).
+_Avoid_: Logged out, expired, disconnected (Offline is a dropped connection that's reconnecting)
+
 **Handle**:
 One open of a file that the **Volume** knows about, held by a **Session**, carrying the access it was granted and its **Share mode**.
 _Avoid_: Lease, lock
