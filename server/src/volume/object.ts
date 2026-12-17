@@ -20,7 +20,7 @@ import {
 } from "../gen/flarefs/v1/flarefs_pb";
 import type { MessageInitShape } from "@bufbuild/protobuf";
 import type { Principal } from "../auth";
-import { oauthSettings } from "../config";
+import { oauthSettings, parseSessionGrace } from "../config";
 import { GRANT_IDLE_TTL_S, authenticateToken } from "../oauth";
 import { changesSince, lastSeq, type Change } from "./changes";
 import { chunkCipher, type ChunkCipher, type VolumeKey } from "./cipher";
@@ -54,7 +54,17 @@ import {
 import { MIGRATION_LIMITS, endPass, migrateBatch, needsPass, passInProgress, startPass, type MigrationLimits } from "./migrate";
 import { MIGRATIONS, migrate } from "./schema";
 import { holders } from "./handles";
-import { closeSession, closeSessionsExcept, isValidMachine, openSession } from "./sessions";
+import {
+  closeSession,
+  endGraces,
+  graceSession,
+  graceSessionsExcept,
+  isValidMachine,
+  nextGraceEnd,
+  openSession,
+  resumeSession,
+  storedSession,
+} from "./sessions";
 import { Refusal } from "./refusal";
 import { usedSpace, withinSize } from "./usage";
 import { SERVICE_PREFIX, authenticateServiceKey, isServiceKey, revocationKeysOf } from "../service";
@@ -111,6 +121,26 @@ export const GC_BATCH_GAP_MS = 50;
 
 /** How long after a failed garbage collection batch it's tried again. */
 export const GC_RETRY_MS = 60_000;
+
+/**
+ * How long a dropped Session keeps its Handles, for its client to resume it
+ * (ADR 0040): the client's ~10 s to notice a silent drop and its default
+ * 30 s of reconnecting, with room for a Wi-Fi roam or a VPN re-dial.
+ * `FLAREFS_SESSION_GRACE` shortens it, for tests.
+ */
+export const SESSION_GRACE_MS = 90_000;
+
+/** The close code a client sends when it's done with its Session, at unmount: it ends the Session at once. */
+export const NORMAL_CLOSE = 1000;
+
+/** How many bytes a resume secret has (ADR 0040). */
+export const RESUME_SECRET_BYTES = 32;
+
+/**
+ * The most Handles a resume may list: far more than a client holds, and
+ * about as many as a WebSocket message's 1 MiB carries.
+ */
+export const MAX_RESUME_HANDLES = 100_000;
 
 /** Headers the Worker sets on the upgrade request it forwards. Clients can't set them. */
 export const PRINCIPAL_HEADER = "X-FlareFS-Principal";
@@ -266,6 +296,12 @@ export class VolumeObject extends DurableObject<Env> {
   /** How much a migration pass may do: {@link MIGRATION_LIMITS}. Tests lower them. */
   migrationLimits: MigrationLimits = MIGRATION_LIMITS;
 
+  /** How long a dropped Session keeps its Handles: {@link SESSION_GRACE_MS}, or `FLAREFS_SESSION_GRACE`. Tests shorten it. */
+  graceMs = SESSION_GRACE_MS;
+
+  /** The alarm changes in progress, one after another, so each reads what the last set. */
+  private alarms: Promise<void> = Promise.resolve();
+
   /**
    * The garbage collection run's set of referenced chunks for its current
    * slice, which only memory holds (gc.ts). `null` between runs, and after a
@@ -291,6 +327,10 @@ export class VolumeObject extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     migrate(ctx.storage, MIGRATIONS);
+    const grace = parseSessionGrace(Reflect.get(env, "FLAREFS_SESSION_GRACE"));
+    if (grace !== undefined) {
+      this.graceMs = grace * 1000;
+    }
     this.toldUsed = usedSpace(ctx.storage.sql);
     if (nextRunAt(ctx.storage.sql) === null || passInProgress(ctx.storage.sql)) {
       // A run or migration pass in progress has an alarm pending, unless
@@ -302,7 +342,8 @@ export class VolumeObject extends DurableObject<Env> {
       });
     }
     // A Session whose WebSocket has gone without a close reaching us (a crash
-    // or a deploy) would otherwise keep its row, and later its Handles.
+    // or a deploy) gets a grace, as after a drop, so a deploy keeps every
+    // open document's lock for its client to resume (ADR 0040).
     const live = new Set<string>();
     for (const ws of ctx.getWebSockets()) {
       const session = readAttachment(ws)?.session;
@@ -311,9 +352,50 @@ export class VolumeObject extends DurableObject<Env> {
       }
     }
     const since = lastSeq(ctx.storage.sql);
-    ctx.storage.transactionSync(() => closeSessionsExcept(ctx.storage.sql, live, nowNs()));
+    ctx.storage.transactionSync(() => graceSessionsExcept(ctx.storage.sql, live, Date.now() + this.graceMs, nowNs()));
     // Their Handles going can remove files that were waiting for them.
     this.push(since, null);
+    const graceEnd = nextGraceEnd(ctx.storage.sql);
+    if (graceEnd !== null) {
+      void ctx.blockConcurrencyWhile(() => this.wake(graceEnd));
+    }
+  }
+
+  /**
+   * Has the alarm go off by `atMs`: sets it there, unless it's already set
+   * sooner, so no task's wake-up postpones another's. Garbage collection,
+   * migration passes and graces share the one alarm, and {@link alarm} does
+   * whatever is due. An alarm already past is the one going off now, which
+   * no longer counts.
+   */
+  private wake(atMs: number): Promise<void> {
+    const next = this.alarms.then(async () => {
+      const current = await this.ctx.storage.getAlarm();
+      if (current === null || current <= Date.now() || atMs < current) {
+        await this.ctx.storage.setAlarm(atMs);
+      }
+    });
+    this.alarms = next.catch(() => undefined);
+    return next;
+  }
+
+  /**
+   * After a resume ends a grace: moves the alarm to the next grace's end, or
+   * deletes it, if nothing else needs it, so a reconnect within its grace
+   * costs no alarm. A garbage collection run or migration pass in progress
+   * keeps the alarm as it is.
+   */
+  private settleAlarm(): Promise<void> {
+    const next = this.alarms.then(async () => {
+      const { sql } = this.ctx.storage;
+      if (nextRunAt(sql) === null || passInProgress(sql)) {
+        return;
+      }
+      const graceEnd = nextGraceEnd(sql);
+      await (graceEnd === null ? this.ctx.storage.deleteAlarm() : this.ctx.storage.setAlarm(graceEnd));
+    });
+    this.alarms = next.catch(() => undefined);
+    return next;
   }
 
   /** Accepts a Session's WebSocket, which the Worker has already authenticated. */
@@ -508,24 +590,53 @@ export class VolumeObject extends DurableObject<Env> {
   }
 
   /**
-   * Runs the next batch of the garbage collection run in progress (ADR
-   * 0022), its mark's (gc.ts) or a later phase's (sweep.ts), then schedules
-   * the batch after it, or logs what the run found and did once it's
-   * finished. A finished run is followed by a pass migrating
-   * chunks stored in plaintext, if the Volume has any (migrate.ts), and
-   * the last batch leaves no alarm pending. It catches its own errors
-   * and tries a failed batch of the run again a minute later, rather than
-   * relying on the alarm's limited retries.
+   * Does whatever the one alarm is due for. It ends the Sessions whose grace
+   * has ended (ADR 0040), then runs the next batch of the garbage collection
+   * run in progress (ADR 0022), its mark's (gc.ts) or a later phase's
+   * (sweep.ts), or logs what the run found and did once it's finished. A
+   * finished run is followed by a pass migrating chunks stored in
+   * plaintext, if the Volume has any (migrate.ts). It then sets the alarm
+   * for the earliest of the next batch and the next grace's end, or leaves
+   * none pending. It catches its own errors and tries a failed batch of the
+   * run again a minute later, rather than relying on the alarm's limited
+   * retries. A batch may run early, when a grace ends first: that's harmless.
    */
   override async alarm(): Promise<void> {
+    this.endGraces();
+    const collectAt = await this.collectBatch();
+    const graceEnd = nextGraceEnd(this.ctx.storage.sql);
+    for (const at of [collectAt, graceEnd]) {
+      if (at !== null) {
+        await this.wake(at);
+      }
+    }
+  }
+
+  /** Ends the Sessions whose grace has ended (ADR 0040), and pushes what their Handles going changed. */
+  private endGraces(): void {
+    const { sql } = this.ctx.storage;
+    const since = lastSeq(sql);
+    const ended = this.ctx.storage.transactionSync(() => endGraces(sql, Date.now(), nowNs()));
+    if (ended.length > 0) {
+      this.push(since, null);
+    }
+  }
+
+  /**
+   * Runs garbage collection's next batch, or a migration pass's, if one is
+   * in progress.
+   *
+   * @returns When the next batch is due, in milliseconds since the epoch, or `null` if none is.
+   */
+  private async collectBatch(): Promise<number | null> {
     const { sql } = this.ctx.storage;
     let report: RunReport | undefined;
     try {
       if (nextRunAt(sql) !== null) {
         if (passInProgress(sql)) {
-          await this.migrationBatch();
+          return await this.migrationBatch();
         }
-        return; // Otherwise no run in progress: an alarm left over from before.
+        return null; // Otherwise no run in progress: an alarm for a grace, or left over from before.
       }
       if (marking(sql)) {
         this.gcMark = this.ctx.storage.transactionSync(() => runBatch(sql, this.gcMark, nowNs(), this.gcLimits)).mark;
@@ -536,12 +647,10 @@ export class VolumeObject extends DurableObject<Env> {
       this.gcMark = null;
       this.gcListing = null;
       console.error({ message: "garbage collection batch", error: err instanceof Error ? err.message : String(err) });
-      await this.ctx.storage.setAlarm(Date.now() + GC_RETRY_MS);
-      return;
+      return Date.now() + GC_RETRY_MS;
     }
     if (report === undefined) {
-      await this.ctx.storage.setAlarm(Date.now() + GC_BATCH_GAP_MS);
-      return;
+      return Date.now() + GC_BATCH_GAP_MS;
     }
     console.log({ message: "garbage collection", volume: this.ctx.id.name ?? this.ctx.id.toString(), ...report });
     this.pushLost(report);
@@ -553,9 +662,7 @@ export class VolumeObject extends DurableObject<Env> {
       startPass(sql, run, nowNs());
       return true;
     });
-    if (migrating) {
-      await this.ctx.storage.setAlarm(Date.now() + GC_BATCH_GAP_MS);
-    }
+    return migrating ? Date.now() + GC_BATCH_GAP_MS : null;
   }
 
   /**
@@ -585,8 +692,10 @@ export class VolumeObject extends DurableObject<Env> {
    * the batch after it, or logs what the pass did and what's left once
    * it's finished. A batch that fails ends the pass, which the next run's
    * pass takes up again, rather than keep the object awake retrying.
+   *
+   * @returns When the next batch is due, in milliseconds since the epoch, or `null` if the pass is over.
    */
-  private async migrationBatch(): Promise<void> {
+  private async migrationBatch(): Promise<number | null> {
     const { sql } = this.ctx.storage;
     const volume = this.ctx.id.name;
     try {
@@ -596,8 +705,7 @@ export class VolumeObject extends DurableObject<Env> {
       const { cipher } = await this.volumeKeys();
       const report = await migrateBatch({ bucket: this.env.CHUNKS, cipher, volume }, this.ctx.storage, nowNs, this.migrationLimits);
       if (report === null) {
-        await this.ctx.storage.setAlarm(Date.now() + GC_BATCH_GAP_MS);
-        return;
+        return Date.now() + GC_BATCH_GAP_MS;
       }
       console.log({ message: "chunk migration", volume, ...report });
     } catch (err) {
@@ -606,6 +714,7 @@ export class VolumeObject extends DurableObject<Env> {
       });
       console.error({ message: "chunk migration batch", volume, error: err instanceof Error ? err.message : String(err) });
     }
+    return null;
   }
 
   /**
@@ -624,7 +733,7 @@ export class VolumeObject extends DurableObject<Env> {
     this.ctx.storage.transactionSync(() => {
       startRun(sql, now);
     });
-    void this.ctx.storage.setAlarm(Date.now() + GC_START_MS);
+    void this.wake(Date.now() + GC_START_MS);
   }
 
   /**
@@ -672,27 +781,62 @@ export class VolumeObject extends DurableObject<Env> {
     }
   }
 
-  /** Ends the WebSocket's Session, if it had one. */
-  override webSocketClose(ws: WebSocket): void {
-    this.end(ws);
+  /**
+   * Ends the WebSocket's Session, if it had one, when its client closed it
+   * with {@link NORMAL_CLOSE}, or else puts it into its grace ({@link drop}).
+   */
+  override webSocketClose(ws: WebSocket, code: number): void {
+    this.drop(ws, code === NORMAL_CLOSE);
   }
 
-  /** Ends the WebSocket's Session, if it had one. */
+  /** Puts the WebSocket's Session, if it had one, into its grace ({@link drop}). */
   override webSocketError(ws: WebSocket): void {
-    this.end(ws);
+    this.drop(ws, false);
   }
 
-  private end(ws: WebSocket): void {
-    this.endSession(readAttachment(ws)?.session ?? null);
+  /**
+   * Deals with a WebSocket that has gone. Its Session, if it had one, ends at
+   * once if `done`, or if it's a tool call's, which closes cleanly (ADR
+   * 0035). Otherwise its connection dropped, and it keeps its Handles for
+   * {@link graceMs} for its client to resume it (ADR 0040), if it holds any.
+   */
+  private drop(ws: WebSocket, done: boolean): void {
+    const attachment = readAttachment(ws);
+    const session = attachment?.session ?? null;
+    if (attachment === null || session === null) {
+      return;
+    }
+    if (done || attachment.tool) {
+      this.endSession(session);
+      return;
+    }
+    this.unholdSession(session);
+    const { sql } = this.ctx.storage;
+    const since = lastSeq(sql);
+    const until = Date.now() + this.graceMs;
+    const graced = this.ctx.storage.transactionSync(() => graceSession(sql, session, until, nowNs()));
+    // Ended, if it held no Handles, which can remove files waiting for them.
+    this.push(since, session);
+    if (graced) {
+      void this.wake(until);
+    }
+  }
+
+  /**
+   * Un-holds Session `session`'s held Commits (ADR 0021), when it ends or
+   * its connection goes: their replies have nowhere to go, and the client
+   * commits again once it has reconnected.
+   */
+  private unholdSession(session: string): void {
+    for (const held of [...this.held].filter((h) => h.session === session)) {
+      this.unhold(held);
+    }
   }
 
   /** Ends Session `session`, if there's one, and pushes what its Handles going changed. */
   private endSession(session: string | null): void {
     if (session !== null) {
-      // Its held Commits never land: the reconnecting client commits again.
-      for (const held of [...this.held].filter((h) => h.session === session)) {
-        this.unhold(held);
-      }
+      this.unholdSession(session);
       const { sql } = this.ctx.storage;
       const since = lastSeq(sql);
       this.ctx.storage.transactionSync(() => {
@@ -1291,30 +1435,45 @@ export class VolumeObject extends DurableObject<Env> {
           : "this sign-in belongs to another Device: run flarefs login on this one",
       );
     }
-    if (deviceId === "") {
-      return this.startSession(ws, id, hello, attachment, new Uint8Array(0));
-    }
-    if (!isDeviceId(deviceId)) {
+    if (deviceId !== "" && !isDeviceId(deviceId)) {
       return refusal(id, Code.INVALID_ARGUMENT, "the device ID must be 32 lowercase hex characters");
     }
+    const { resume } = hello;
+    if (resume !== undefined && resume.handles.length > MAX_RESUME_HANDLES) {
+      return refusal(id, Code.INVALID_ARGUMENT, `a resume lists at most ${String(MAX_RESUME_HANDLES)} Handles`);
+    }
     return (async (): Promise<void> => {
-      let cacheKey: Uint8Array;
-      try {
-        const { key } = await this.volumeKeys();
-        cacheKey = await deviceKey(this.ctx.storage.sql, key, deviceId, nowNs());
-      } catch (err) {
-        console.error({ message: "a Device's cache key", error: err instanceof Error ? err.message : String(err) });
-        ws.close(1011, "the server couldn't give the Device its cache key; try again");
-        return;
+      let cacheKey = new Uint8Array(0);
+      if (deviceId !== "") {
+        try {
+          const { key } = await this.volumeKeys();
+          cacheKey = await deviceKey(this.ctx.storage.sql, key, deviceId, nowNs());
+        } catch (err) {
+          console.error({ message: "a Device's cache key", error: err instanceof Error ? err.message : String(err) });
+          ws.close(1011, "the server couldn't give the Device its cache key; try again");
+          return;
+        }
       }
-      // The Device may have gone while this awaited: a Session for a closed
+      // A tool call's Session closes cleanly, so it can't be resumed.
+      const secret = attachment.tool ? null : crypto.getRandomValues(new Uint8Array(RESUME_SECRET_BYTES));
+      const secretHash = secret === null ? null : await crypto.subtle.digest("SHA-256", secret);
+      const offered: OfferedResume | null =
+        resume === undefined || attachment.tool
+          ? null
+          : {
+              session: resume.session,
+              secretHash: await crypto.subtle.digest("SHA-256", resume.secret),
+              // A Handle beyond a safe integer isn't one the server gave.
+              keep: new Set(resume.handles.filter((h) => h <= BigInt(Number.MAX_SAFE_INTEGER)).map(Number)),
+            };
+      // The client may have gone while this awaited: a Session for a closed
       // WebSocket would never be ended by webSocketClose.
       if (ws.readyState !== WebSocket.READY_STATE_OPEN) {
         return;
       }
       // Another Hello on this WebSocket may have started a Session while this one awaited.
       const current = readAttachment(ws) ?? attachment;
-      const reply = this.startSession(ws, id, hello, current, cacheKey);
+      const reply = this.startSession(ws, id, hello, current, cacheKey, { secret, secretHash, offered });
       ws.send(toBinary(ServerMessageSchema, create(ServerMessageSchema, { kind: { case: "reply", value: reply } })));
     })();
   }
@@ -1466,15 +1625,24 @@ export class VolumeObject extends DurableObject<Env> {
     return true;
   }
 
-  /** Records the Session, attaches it to the WebSocket, and answers the Hello. */
-  private startSession(ws: WebSocket, id: bigint, hello: Hello, attachment: Attachment, cacheKey: Uint8Array): Reply {
+  /**
+   * Resumes the Session the Hello offered, or records a new one, attaches it
+   * to the WebSocket, and answers the Hello.
+   */
+  private startSession(ws: WebSocket, id: bigint, hello: Hello, attachment: Attachment, cacheKey: Uint8Array, resume: HelloResume): Reply {
     if (attachment.session !== null) {
       return refusal(id, Code.SESSION_EXISTS, "this WebSocket already has a Session");
     }
-    const session = openSession(this.ctx.storage.sql, {
-      principal: attachment.principal,
-      machine: hello.machine,
-    });
+    const device = hello.deviceId === "" ? null : hello.deviceId;
+    const resumed = resume.offered === null ? null : this.resume(resume.offered, attachment.principal, device, resume.secretHash);
+    const session =
+      resumed ??
+      openSession(this.ctx.storage.sql, {
+        principal: attachment.principal,
+        machine: hello.machine,
+        device,
+        resumeHash: resume.secretHash,
+      });
     const updated: Attachment = { ...attachment, session, renews: hello.renewsSignIn };
     ws.serializeAttachment(updated);
     return create(ReplySchema, {
@@ -1488,10 +1656,78 @@ export class VolumeObject extends DurableObject<Env> {
           cacheKey,
           ...usage(attachment.size, usedSpace(this.ctx.storage.sql)),
           ...(attachment.expires === null ? {} : { expiresMs: BigInt(attachment.expires) }),
+          resumeSecret: resume.secret ?? new Uint8Array(0),
+          resumed: resumed !== null,
         },
       },
     });
   }
+
+  /**
+   * Resumes the Session `offered` names (ADR 0040), if it's still there, its
+   * secret matches, and it's `principal`'s, on `device` if it had one. Its
+   * Grant may differ, after a sign-in again or a renewal: the WebSocket's
+   * attachment, from the new upgrade, is what counts from now on. A
+   * WebSocket of the Session's that the object still thinks open, as after a
+   * half-open drop it hasn't noticed, is detached and closed. The Session's
+   * Handles not in `offered.keep` are released, which can remove files
+   * waiting for them, and that's pushed.
+   *
+   * @returns The Session's ID, or `null` if it can't be resumed, when it keeps any grace it has.
+   */
+  private resume(offered: OfferedResume, principal: string, device: string | null, secretHash: ArrayBuffer | null): string | null {
+    const { sql } = this.ctx.storage;
+    const stored = storedSession(sql, offered.session);
+    if (
+      stored?.resumeHash == null ||
+      !crypto.subtle.timingSafeEqual(stored.resumeHash, offered.secretHash) ||
+      stored.principal !== principal ||
+      (stored.device !== null && stored.device !== device) ||
+      (stored.graceUntil !== null && stored.graceUntil <= Date.now())
+    ) {
+      return null;
+    }
+    for (const other of this.ctx.getWebSockets()) {
+      const attachment = readAttachment(other);
+      if (attachment?.session !== offered.session) {
+        continue;
+      }
+      // Detached first, so its close doesn't end the Session.
+      this.renewing.delete(other);
+      other.serializeAttachment({ ...attachment, session: null } satisfies Attachment);
+      try {
+        other.close(NORMAL_CLOSE, "the Session was resumed on another connection");
+      } catch {
+        // Already closing.
+      }
+    }
+    this.unholdSession(offered.session);
+    const since = lastSeq(sql);
+    this.ctx.storage.transactionSync(() => {
+      resumeSession(sql, offered.session, offered.keep, secretHash, nowNs());
+    });
+    this.push(since, offered.session);
+    void this.settleAlarm();
+    return offered.session;
+  }
+}
+
+/** A Session a Hello offered to resume (ADR 0040). */
+interface OfferedResume {
+  readonly session: string;
+  /** The SHA-256 of the secret the Hello gave. */
+  readonly secretHash: ArrayBuffer;
+  /** The Handles the client still holds. */
+  readonly keep: ReadonlySet<number>;
+}
+
+/** What a Hello gives {@link VolumeObject.startSession} for resuming. */
+interface HelloResume {
+  /** The new resume secret for the HelloResult, or `null` for a Session that can't be resumed. */
+  readonly secret: Uint8Array | null;
+  /** Its SHA-256, to record. */
+  readonly secretHash: ArrayBuffer | null;
+  readonly offered: OfferedResume | null;
 }
 
 /**

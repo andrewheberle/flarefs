@@ -130,8 +130,8 @@ describe("a file open for writing in another Session", () => {
   });
 
   it("refuses a Session that reconnects to write it again once another has it open for writing", async () => {
-    // Until a reconnect resumes its Session (#414), the old Session ends,
-    // and the client registers its Handles again in a new one.
+    // A reconnect that doesn't resume its Session (ADR 0040) gets a new one,
+    // and the client registers its Handles again in it, once the old one ends.
     const result = await inVolume((sql) => {
       openAt(sql, "f", { session: "a", ...WRITER });
       closeSession(sql, "a", NOW);

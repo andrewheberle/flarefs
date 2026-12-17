@@ -2,7 +2,7 @@ import { env, exports } from "cloudflare:workers";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import { Code, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
-import { closeSessionsExcept, isValidMachine } from "../src/volume/sessions";
+import { graceSessionsExcept, isValidMachine } from "../src/volume/sessions";
 import { TEST_PRINCIPAL, connect, hello } from "./client";
 import { devKey } from "./key";
 
@@ -125,15 +125,15 @@ describe("isValidMachine", () => {
   });
 });
 
-describe("closeSessionsExcept", () => {
-  it("ends only the Sessions not listed", async () => {
+describe("graceSessionsExcept", () => {
+  it("deals only with the connected Sessions not listed, ending those without Handles", async () => {
     const stub = env.VOLUMES.get(env.VOLUMES.idFromName("close-except"));
     const left = await runInDurableObject(stub, (_, state) => {
       const { sql } = state.storage;
       for (const id of ["a", "b", "c"]) {
         sql.exec("INSERT INTO sessions (session, principal, machine, connected) VALUES (?, 'p', 'm', 1)", id);
       }
-      const ended = closeSessionsExcept(sql, new Set(["b"]), 0n);
+      const ended = graceSessionsExcept(sql, new Set(["b"]), 1000, 0n);
       return {
         ended: ended.sort(),
         left: sql.exec<{ session: string }>("SELECT session FROM sessions").toArray().map((r) => r.session),

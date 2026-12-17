@@ -66,7 +66,8 @@ describe("Used space", () => {
       const fresh = usedSpace(sql);
       sql.exec("INSERT INTO inodes (type, size, btime_ns, mtime_ns, ctime_ns) VALUES (1, 300, 0, 0, 0), (1, 4000, 0, 0, 0)");
       sql.exec("DROP TABLE usage");
-      const backfill = MIGRATIONS.at(-1);
+      // Step 18, which made the table.
+      const backfill = MIGRATIONS[17];
       if (backfill === undefined) {
         throw new Error("no migrations");
       }
@@ -82,7 +83,7 @@ describe("Used space", () => {
       const look = (step: string): void => {
         seen[step] = [usedSpace(sql), summed(sql)];
       };
-      openSession(sql, { principal: "p", machine: "m" });
+      openSession(sql, { principal: "p", machine: "m", device: null, resumeHash: null });
       const a = openAt(sql, "a", ["a"]);
       save(sql, "a", a, 1000);
       look("a Commit grows");

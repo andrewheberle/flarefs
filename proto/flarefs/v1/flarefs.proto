@@ -242,11 +242,29 @@ message Hello {
   // it, the server closes the WebSocket with 4401 at the first call or push
   // after the expiry.
   bool renews_sign_in = 4;
+  // Resumes a Session whose connection dropped (ADR 0040), as its
+  // HelloResult's resumed says. Without it, or if the Session can't be
+  // resumed, the Hello starts a new Session.
+  Resume resume = 5;
+}
+
+// The Session a reconnecting client had, to resume it within its grace
+// (ADR 0040).
+message Resume {
+  // The Session's ID, as its HelloResult gave it.
+  string session = 1;
+  // The resume secret the Session's last HelloResult gave.
+  bytes secret = 2;
+  // The server Handles the client still holds. The server releases the
+  // Session's others: those closed while it was disconnected, and any whose
+  // Open reply was lost.
+  repeated uint64 handles = 3;
 }
 
 // The answer to Hello.
 message HelloResult {
-  // Identifies the Session for diagnostics. A reconnect starts a new Session.
+  // Identifies the Session, for diagnostics and to resume it. A reconnect
+  // starts a new Session unless it resumes this one (ADR 0040).
   string session = 1;
   // The Volume's label, for example for the Windows volume label.
   string volume_label = 2;
@@ -266,6 +284,14 @@ message HelloResult {
   // RenewResult gives it; unset for one that doesn't. The web app renews
   // ahead of it (ADR 0041), as it can't see its token.
   optional uint64 expires_ms = 7;
+  // The secret to resume this Session with after a drop (ADR 0040): 32
+  // random bytes, new at each Hello. The client keeps it in memory only.
+  // Unset for a tool call's Session (ADR 0035), which can't be resumed.
+  bytes resume_secret = 8;
+  // Whether the Hello resumed the Session its resume named, keeping that
+  // Session's ID and the Handles it listed. Pushes made while it was
+  // disconnected were missed, so the client clears its caches.
+  bool resumed = 9;
 }
 
 // A file or folder, as Lookup, ReadDir and Open return it.

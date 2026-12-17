@@ -29,7 +29,10 @@ export interface TestClient {
   readonly usage: Usage[];
   /** Settles with the close code once the server closes the WebSocket. */
   readonly closed: Promise<number>;
+  /** Closes the WebSocket as a client does at unmount, with code 1000, which ends its Session at once. */
   close(): void;
+  /** Closes the WebSocket with no close code, as the server sees a dropped connection: its Session gets a grace (ADR 0040). */
+  drop(): void;
 }
 
 /** Who a Session {@link toVolume} opens is from, as the Worker would say once it authenticated them. */
@@ -127,6 +130,9 @@ export async function connect(
     usage,
     closed,
     close(): void {
+      ws.close(1000);
+    },
+    drop(): void {
       ws.close();
     },
   };
