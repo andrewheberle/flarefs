@@ -2687,3 +2687,84 @@ func TestFlushWaitingOnAConflictedCommit(t *testing.T) {
 	_ = a.Close()
 	_ = b.Close()
 }
+
+// attrRecorder is a vfs.Invalidator that records attribute invalidations.
+type attrRecorder struct {
+	mu    sync.Mutex
+	attrs []uint64
+}
+
+func (r *attrRecorder) InvalidateEntry(uint64, string) {}
+func (r *attrRecorder) InvalidateInode(uint64)         {}
+func (r *attrRecorder) InvalidateAttributes(id uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.attrs = append(r.attrs, id)
+}
+
+// TestTruncationSetsTimes checks truncating a file with content to zero
+// through an open writer moves its written and change times before the
+// Commit, and the Commit tells the kernel to forget the attributes it
+// cached meanwhile (#407).
+func TestTruncationSetsTimes(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	rec := &attrRecorder{}
+	fsys.SetInvalidator(rec)
+	ctx := t.Context()
+	before, err := fsys.GetInfo(ctx, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Size == 0 {
+		t.Fatal("the file is empty already")
+	}
+	h, err := fsys.OpenWrite(ctx, 3, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	start := time.Now()
+	if err := fsys.Truncate(ctx, 3, 0); err != nil {
+		t.Fatal(err)
+	}
+	e, err := fsys.GetInfo(ctx, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.Written.Before(start) || e.Changed.Before(e.Written) {
+		t.Errorf("before the Commit: written %v, changed %v; want both from %v", e.Written, e.Changed, start)
+	}
+	if err := h.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_ = h.Close()
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if !slices.Contains(rec.attrs, 3) {
+		t.Errorf("attributes invalidated for %v, want 3 after its Commit", rec.attrs)
+	}
+}
+
+// TestWriteMovesChangeTime checks a file with uncommitted writes reports
+// a change time no earlier than its written time (#407).
+func TestWriteMovesChangeTime(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	h, err := fsys.OpenWrite(ctx, 3, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = h.Close() }()
+	time.Sleep(20 * time.Millisecond)
+	start := time.Now()
+	mustWrite(t, h, "x", 0)
+	e, err := fsys.GetInfo(ctx, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.Written.Before(start) || e.Changed.Before(e.Written) {
+		t.Errorf("written %v, changed %v; want both from %v", e.Written, e.Changed, start)
+	}
+}

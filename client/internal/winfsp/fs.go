@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/fserr"
+	"github.com/andrewheberle/flarefs/client/internal/names"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
 	"go.opentelemetry.io/otel/attribute"
@@ -173,7 +174,11 @@ func (f *FS) SecurityByName(name string) (_ uint32, err error) {
 	ctx, span := tracing.Start(f.ctx, "GetSecurityByName")
 	defer f.end(ctx, span, "GetSecurityByName", time.Now(), &err)
 	tracing.SetName(span, name)
-	e, err := f.fsys.Resolve(ctx, split(name))
+	path := split(name)
+	if err := checkNames(path); err != nil {
+		return 0, err
+	}
+	e, err := f.fsys.Resolve(ctx, path)
 	if err != nil {
 		return 0, err
 	}
@@ -193,6 +198,9 @@ func (f *FS) Open(name string, createOptions, grantedAccess, shareAccess uint32)
 	ctx, span := tracing.Start(f.ctx, "Open")
 	defer f.end(ctx, span, "Open", time.Now(), &err)
 	tracing.SetName(span, name)
+	if err := checkNames(split(name)); err != nil {
+		return 0, Info{}, err
+	}
 	req := vfs.OpenRequest{
 		Path:        split(name),
 		Disposition: vfs.DispositionOpen,
@@ -224,10 +232,13 @@ func (f *FS) Create(name string, createOptions, grantedAccess, attributes, share
 		want = vfs.WantFolder
 		allocationSize = 0
 	}
+	path := split(name)
+	if err := checkNames(path); err != nil {
+		return 0, Info{}, err
+	}
 	if err := f.roomFor(allocationSize, 0); err != nil {
 		return 0, Info{}, err
 	}
-	path := split(name)
 	var created vfs.Entry
 	if len(path) > 0 {
 		created.Name = path[len(path)-1]
@@ -675,6 +686,9 @@ func (f *FS) Rename(fc uintptr, target string, replace bool) (err error) {
 		return err
 	}
 	tracing.SetID(span, fl.id)
+	if err := checkNames(split(target)); err != nil {
+		return err
+	}
 	_, err = fl.h.Rename(ctx, split(target), replace)
 	return err
 }
@@ -716,6 +730,19 @@ func (f *FS) ReadDir(fc uintptr) (_ []DirEntry, err error) {
 }
 
 // split turns WinFsp's `\Docs\a.txt` into the names from the root down.
+// checkNames returns vfs.ErrNameTooLong if a name on path is longer than a
+// Volume allows, which NTFS refuses with STATUS_OBJECT_NAME_INVALID (#404).
+// WinFsp leaves MaxComponentLength at its default of 255 too, so this
+// catches only what reaches the file system.
+func checkNames(path []string) error {
+	for _, n := range path {
+		if names.TooLong(n) {
+			return vfs.ErrNameTooLong
+		}
+	}
+	return nil
+}
+
 func split(name string) []string {
 	name = strings.Trim(name, `\`)
 	if name == "" {

@@ -34,6 +34,16 @@ func Key(name string) string {
 	return b.String()
 }
 
+// MaxLength is the longest name, in UTF-16 code units, as on NTFS: the
+// server's MAX_NAME_LENGTH (ADR 0011).
+const MaxLength = 255
+
+// TooLong reports whether name is longer than MaxLength, as the server
+// measures it.
+func TooLong(name string) bool {
+	return utf16Len(name) > MaxLength
+}
+
 func utf16Len(s string) int {
 	n := 0
 	for _, r := range s {

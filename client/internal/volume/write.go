@@ -309,11 +309,13 @@ func (h *handle) committedSize(ctx context.Context) (uint64, error) {
 }
 
 // Truncate implements vfs.File. Truncating to zero starts the Working copy
-// empty, without fetching the content it replaces.
+// empty, without fetching the content it replaces, and that counts as a
+// write of the file's content, if it had any, as cutting it would.
 func (h *handle) Truncate(ctx context.Context, size int64) error {
 	if err := h.canWrite(); err != nil {
 		return err
 	}
+	emptied := size == 0 && !h.copy.HasContent()
 	if err := h.fill(ctx, size == 0); err != nil {
 		return err
 	}
@@ -322,7 +324,15 @@ func (h *handle) Truncate(ctx context.Context, size int64) error {
 		return err
 	}
 	defer done()
-	return h.copy.Truncate(ctx, size)
+	if err := h.copy.Truncate(ctx, size); err != nil {
+		return err
+	}
+	if emptied {
+		if n, err := h.committedSize(ctx); err == nil && n > 0 {
+			h.copy.Touch()
+		}
+	}
+	return nil
 }
 
 func (h *handle) canWrite() error {
@@ -846,7 +856,7 @@ func (f *FS) commitCall(ctx context.Context, id, handle, base uint64, times work
 		return vfs.Entry{}, errors.New("the server answered Commit with something else")
 	}
 	e := meta.EntryOf(r)
-	f.Updated(e)
+	f.Saved(e)
 	content := data.Content{Generation: e.Generation, Size: size, Extents: make([]data.Extent, len(pieces))}
 	for i, p := range pieces {
 		content.Extents[i] = data.Extent{Hash: p.Hash, Offset: p.Offset, Length: p.Length}

@@ -742,3 +742,39 @@ func TestSetBasicInfoTracesWhatWasSet(t *testing.T) {
 		t.Fatalf("the SetBasicInfo span has no flarefs.set: %s", raw)
 	}
 }
+
+func TestNamesTooLongAreInvalid(t *testing.T) {
+	f, fake := newTestFS(t)
+	fc, _ := openA(t, f, fake)
+	before := len(fake.calls())
+	long := strings.Repeat("a", 256)
+	tests := []struct {
+		name string
+		call func() error
+	}{
+		{"SecurityByName", func() error { _, err := f.SecurityByName(`\Docs\` + long); return err }},
+		{"Open", func() error {
+			_, _, err := f.Open(`\Docs\`+long, fileOpen<<24, fileReadData, fileShareRead)
+			return err
+		}},
+		{"Open below a long folder", func() error {
+			_, _, err := f.Open(`\`+long+`\a.txt`, fileOpen<<24, fileReadData, fileShareRead)
+			return err
+		}},
+		{"Create", func() error {
+			_, _, err := f.Create(`\Docs\`+long, fileCreate<<24, fileWriteData, 0, fileShareRead, 0)
+			return err
+		}},
+		{"Rename", func() error { return f.Rename(fc, `\Docs\`+long, false) }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := Status(tt.call()); got != fserr.StatusObjectNameInvalid {
+				t.Errorf("status %#x, want STATUS_OBJECT_NAME_INVALID", got)
+			}
+		})
+	}
+	if got := fake.calls()[before:]; len(got) != 0 {
+		t.Errorf("calls %q reached the file system", got)
+	}
+}
