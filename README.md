@@ -39,7 +39,7 @@ A multi-user file system on Cloudflare Workers, Durable Objects and R2, which Wi
 | Locks kept through a brief network drop | 🚧 | [#414](https://github.com/andrewheberle/flarefs/issues/414); today a drop releases them at once |
 | Sessions kept open as their sign-in renews | 🚧 | [#416](https://github.com/andrewheberle/flarefs/issues/416), and the web app in [#417](https://github.com/andrewheberle/flarefs/issues/417) (ADR 0041); today a busy **Session** reconnects about hourly |
 | Databases and disk images from one machine | ✅ | Correct, though not fast |
-| The same database written from two machines at once | ❌ | ⚠️ Can lose or corrupt data, and isn't blocked yet ([#435](https://github.com/andrewheberle/flarefs/issues/435)) |
+| The same database written from two machines at once | ❌ | Refused: one machine at a time has a file open for writing (ADR 0043) |
 | Hard links and junctions | ❌ | A file has one name (ADR 0042) |
 | Symlinks | ❌ | Waiting for a real use, in [#91](https://github.com/andrewheberle/flarefs/issues/91) |
 | Alternate data streams | ❌ | |
@@ -91,7 +91,7 @@ flowchart LR
 
 - **One Durable Object per Volume** holds the whole namespace in SQLite, so creating, renaming and deleting are single transactions, with no distributed locking between objects.
 - **File content lives in R2** as immutable, content-addressed chunks of about 256 KiB, cut with FastCDC so a small edit to a large file uploads only the chunks it changed.
-- **Close-to-open consistency.** A client works on a local **Working copy** of an open file, and other machines see the changes once they're **committed**, when the file is closed or flushed. Each change is pushed to the other machines' **Sessions**, so their caches stay current.
+- **Close-to-open consistency.** A client works on a local **Working copy** of an open file, and other machines see the changes once they're **committed**, when the file is closed or flushed, in the opens they make after that: a file kept open shows it as it was when it was opened. Each change is pushed to the other machines' **Sessions**, so their caches stay current.
 - **Cross-machine Share modes for Office.** Opens that could conflict are checked against other machines' open **Handles**, so a second editor gets Office's "locked for editing" dialog rather than a silent overwrite.
 - **Go client.** On Windows it uses WinFsp's native API, through a fork of [go-winfsp](https://github.com/winfsp/go-winfsp) with no cgo; on Linux it uses [go-fuse](https://github.com/hanwen/go-fuse).
 
@@ -129,7 +129,7 @@ The terms in bold are defined in [GLOSSARY.md](GLOSSARY.md).
 
 - **Authentication:** everyone who signs in can read and write every **Volume** that lists them: roles, such as read-only users, are Phase 3.
 - **A dropped connection releases its Session's Handles** at once, so another machine can open a document mid-edit. The client registers them again when it reconnects, and a save that can't becomes a **Conflicted copy**. A grace period that keeps them through a blip is Phase 3.
-- **Never write to the same database from two machines at once.** Applications such as Access and SQLite coordinate with byte-range locks, which don't reach other machines, so both are let in. One machine's changes can end up in a **Conflicted copy** that can't be merged back. Its application is told the save failed, when it flushes as databases do, and the open file fails until it's opened again, rather than mixing both machines' content, but that machine's work is still out of the database. FlareFS doesn't prevent this yet: refusing the second writer is [#435](https://github.com/andrewheberle/flarefs/issues/435).
+- **One machine at a time writes a file** (ADR 0043). While a file is open for writing on one machine, another can read it, but can't open it for writing, delete it or replace it: the program sees the file as in use. A program that keeps a file open for writing without writing, or a log several machines keep open, blocks the others. Until [#414](https://github.com/andrewheberle/flarefs/issues/414), a machine whose connection drops can find, as it reconnects, that it's blocked by its own old connection.
 - **Not supported, by design** (ADR 0009 and design review §5.5):
   - databases shared by several machines at once, as byte-range locks stay on the machine that takes them;
   - hard links and junctions (ADR 0042), and symlinks unless a real use appears ([#91](https://github.com/andrewheberle/flarefs/issues/91));

@@ -15,6 +15,7 @@ import { MAX_PATH_LENGTH, nameKey, nameProblem } from "./names";
 import {
   addHandle,
   checkShare,
+  checkWriter,
   hasHandles,
   otherDeniesDelete,
   otherHasHandle,
@@ -208,6 +209,11 @@ export function open(sql: SqlStorage, request: OpenRequest, now: bigint): OpenRe
     if (register) {
       checkShare(sql, request.session, existing.id, shareAccess);
     }
+    // One Session at a time writes a file (ADR 0043), whatever the Share
+    // modes allow: an overwrite or supersede writes it too.
+    if ((shareAccess.access & WRITE) !== 0 || overwrites) {
+      checkWriter(sql, request.session, existing, "opened for writing");
+    }
     const entry = overwrites ? overwrite(sql, existing, request.attributes, now) : existing;
     return { entry, created: false, handle: handleOn(entry.id) };
   }
@@ -293,6 +299,11 @@ export function setDelete(sql: SqlStorage, request: SetDeleteRequest, now: bigin
   }
   if (entry.deletePending === request.deletePending) {
     return entry;
+  }
+  // Marked, the file would go when its writer closes it, with what was
+  // written (ADR 0043).
+  if (request.deletePending) {
+    checkWriter(sql, request.session, entry, "deleted");
   }
   sql.exec("UPDATE inodes SET delete_pending = ? WHERE ino = ?", request.deletePending ? 1 : 0, entry.id);
   recordChange(sql, entry.id, entry.parent, ChangeKind.INFO, now);
@@ -404,6 +415,7 @@ export function posixRename(
     if (otherDeniesDelete(sql, session, target.id)) {
       throw new Refusal(Code.SHARING_VIOLATION, `another Session's open of "${target.name}" denies delete`);
     }
+    checkWriter(sql, session, target, "replaced");
   }
   const gone = target === null ? null : removeName(sql, target, now);
   const moved = move(sql, source, request.toFolder, request.toName, now);
@@ -445,6 +457,7 @@ export function unlink(sql: SqlStorage, request: UnlinkRequest, now: bigint): nu
   if (otherDeniesDelete(sql, request.session, entry.id)) {
     throw new Refusal(Code.SHARING_VIOLATION, `another Session's open of "${entry.name}" denies delete`);
   }
+  checkWriter(sql, request.session, entry, "deleted");
   depart(sql, removeName(sql, entry, now), now);
   return entry.id;
 }

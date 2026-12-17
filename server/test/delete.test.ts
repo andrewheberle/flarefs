@@ -125,7 +125,8 @@ describe("SetDelete", () => {
   it("removes the file when its last Handle in any Session is released", async () => {
     const result = await inVolume((sql) => {
       const a = openAt(sql, ["f"]);
-      const b = openAt(sql, ["f"], { session: "b", access: READ | WRITE });
+      // Reading: an open for writing would refuse the mark (ADR 0043).
+      const b = openAt(sql, ["f"], { session: "b", access: READ, share: READ | DELETE });
       setDelete(sql, { session: "a", id: a.entry.id, handle: a.handle, deletePending: true }, NOW);
       const seq = lastSeq(sql);
       release(sql, "a", a.handle, LATER);
@@ -434,7 +435,9 @@ describe("POSIX Unlink", () => {
   it("keeps a file reachable through an open Handle, and removes it with the last one", async () => {
     const result = await inVolume((sql) => {
       const b = openAt(sql, ["f"], { session: "b", access: READ | WRITE, posix: true });
-      unlink(sql, { session: "a", folder: ROOT, name: "f", isFolder: false }, NOW);
+      // A program deleting a file it has open, as Linux allows; another
+      // Session's delete is refused while it's open for writing (ADR 0043).
+      unlink(sql, { session: "b", folder: ROOT, name: "f", isFolder: false }, NOW);
       const lookedUp = codeOf(() => lookup(sql, ["f"]));
       const kept = entryById(sql, b.entry.id);
       const usable = codeOf(() => { requireHandle(sql, { session: "b", handle: b.handle, ino: b.entry.id, access: WRITE }); });
@@ -482,7 +485,8 @@ describe("POSIX Rename", () => {
     const result = await inVolume((sql) => {
       const f = openAt(sql, ["f"], { access: 0 }).entry;
       const g = openAt(sql, ["g"], { session: "b", access: READ | WRITE, posix: true });
-      const { moved, replaced } = posixRename(sql, { session: "a", folder: ROOT, name: "f", toFolder: ROOT, toName: "g" }, NOW);
+      // By the Session writing it, as another's is refused (ADR 0043).
+      const { moved, replaced } = posixRename(sql, { session: "b", folder: ROOT, name: "f", toFolder: ROOT, toName: "g" }, NOW);
       const kept = exists(sql, g.entry.id);
       release(sql, "b", g.handle, NOW);
       return { f, moved, right: replaced === g.entry.id, kept, gone: !exists(sql, g.entry.id) };

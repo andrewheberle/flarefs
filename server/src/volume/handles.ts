@@ -1,4 +1,4 @@
-import { Code } from "../gen/flarefs/v1/flarefs_pb";
+import { Code, Kind } from "../gen/flarefs/v1/flarefs_pb";
 import { Refusal } from "./refusal";
 import { ALL, DELETE, WRITE, conflicts, type ShareAccess } from "./share";
 
@@ -25,6 +25,47 @@ export function checkShare(sql: SqlStorage, session: string, ino: number, wanted
     .toArray();
   if (others.some((existing) => conflicts(existing, wanted))) {
     throw new Refusal(Code.SHARING_VIOLATION, "another Session's open of the file conflicts");
+  }
+}
+
+/**
+ * Reports whether another Session than `session` has a Handle on file `ino`
+ * with write access (ADR 0043).
+ */
+export function otherWrites(sql: SqlStorage, session: string, ino: number): boolean {
+  return (
+    sql
+      .exec(
+        "SELECT 1 FROM handles WHERE ino = ? AND session != ? AND (access & ?) != 0 LIMIT 1",
+        ino,
+        session,
+        WRITE,
+      )
+      .toArray().length > 0
+  );
+}
+
+/**
+ * Refuses a change to `entry` by `session` while another Session has it
+ * open for writing, whatever either Share mode says: one Session at a time
+ * writes a file (ADR 0043). A Session never blocks itself, and folders,
+ * whose write access adds entries, are left to their Share modes.
+ *
+ * @param what - What's refused, for the detail: "opened for writing",
+ * "deleted" or "replaced".
+ * @throws {@link Refusal} with {@link Code.SHARING_VIOLATION}.
+ */
+export function checkWriter(
+  sql: SqlStorage,
+  session: string,
+  entry: { readonly id: number; readonly kind: Kind },
+  what: string,
+): void {
+  if (entry.kind === Kind.FILE && otherWrites(sql, session, entry.id)) {
+    throw new Refusal(
+      Code.SHARING_VIOLATION,
+      `another Session has the file open for writing, so it can't be ${what}`,
+    );
   }
 }
 

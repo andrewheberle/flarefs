@@ -403,6 +403,24 @@ describe("the MCP server", () => {
     expect(unlocked).toMatchObject({ locked: false, locked_by: [], open_by: [] });
   });
 
+  it("shows a file open for writing as Locked, whatever its Share mode (ADR 0043)", async () => {
+    await writeFile("writing.txt", utf8("draft"));
+    // A Linux open for writing shares everything.
+    const linux = await connect({ Authorization: `Bearer ${cliTokens.access_token}` }, sendOAuth);
+    await linux.call({ case: "hello", value: { protocolVersion: 1, machine: "alice-laptop", deviceId: DEVICE_A } });
+    const opened = resultOf(
+      await linux.call({
+        case: "open",
+        value: { path: [FOLDER, "writing.txt"], disposition: Disposition.OPEN, access: { read: true, write: true }, posix: true },
+      }),
+      "open",
+    );
+    const locked = jsonOf(await callTool("get_info", { volume: "dev", path: `/${FOLDER}/writing.txt` }));
+    await linux.call({ case: "release", value: { handle: opened.handle } });
+    linux.close();
+    expect(locked).toMatchObject({ locked: true, locked_by: ["alice@example.com"], open_by: ["alice@example.com"] });
+  });
+
   it("lists a file's history and reads an earlier Generation", async () => {
     await writeFile("history.txt", utf8("first"));
     await writeFile("history.txt", utf8("second"));

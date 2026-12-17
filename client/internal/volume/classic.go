@@ -85,6 +85,11 @@ func (f *FS) Open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Hand
 	r, err := f.open(ctx, o)
 	if err != nil {
 		if code(err) == flarefsv1.Code_CODE_SHARING_VIOLATION && len(req.Path) > 0 {
+			// While the folder is still cached, so finding the file's ID
+			// doesn't list it.
+			if req.Access.Write || replaces(req.Disposition) {
+				f.refusedWriter(ctx, err, 0, req.Path)
+			}
 			f.StaleFolder(req.Path[:len(req.Path)-1])
 		}
 		return vfs.Entry{}, nil, fmt.Errorf("opening %s: %w", tracing.Quote(strings.Join(req.Path, `\`)), err)

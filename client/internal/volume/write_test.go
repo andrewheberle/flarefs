@@ -51,6 +51,8 @@ type server struct {
 	// onOpen, if set, runs before each Open, outside the lock; an error
 	// it returns is the Open's.
 	onOpen func(*flarefsv1.Open) error
+	// holders answers ListHolders, by file ID.
+	holders map[uint64][]*flarefsv1.Holder
 	// onUpload, if set, runs once, before the next upload, outside the
 	// lock.
 	onUpload func()
@@ -495,6 +497,10 @@ func (s *server) answer(ctx context.Context, m *flarefsv1.ClientMessage) (*flare
 		f := s.files[r.GetId()]
 		f.parent, f.name = folder, to[len(to)-1]
 		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Rename{Rename: s.entry(r.GetId())}}, nil
+	case *flarefsv1.ClientMessage_ListHolders:
+		return &flarefsv1.Reply{Result: &flarefsv1.Reply_ListHolders{ListHolders: &flarefsv1.ListHoldersResult{
+			Holders: s.holders[c.ListHolders.GetId()],
+		}}}, nil
 	case *flarefsv1.ClientMessage_GetExtents:
 		f := s.files[c.GetExtents.GetId()]
 		return &flarefsv1.Reply{Result: &flarefsv1.Reply_GetExtents{GetExtents: &flarefsv1.GetExtentsResult{

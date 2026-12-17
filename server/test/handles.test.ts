@@ -176,12 +176,16 @@ describe("POSIX opens", () => {
     ]);
   });
 
-  it("never block each other", async () => {
+  it("never block each other, unless both write (ADR 0043)", async () => {
     const result = await inVolume((sql) => {
       open(sql, openF("a", ALL, 0, { posix: true }), NOW);
-      return attempt(sql, openF("b", ALL, 0, { posix: true }));
+      return {
+        readAndDelete: attempt(sql, openF("b", READ | DELETE, 0, { posix: true })),
+        write: attempt(sql, openF("b", ALL, 0, { posix: true })),
+      };
     });
-    expect(handleOf(result)).toBeGreaterThan(0);
+    expect(handleOf(result.readAndDelete)).toBeGreaterThan(0);
+    expect(result.write).toBe(Code.SHARING_VIOLATION);
   });
 
   it("can't delete a file Office has open", async () => {

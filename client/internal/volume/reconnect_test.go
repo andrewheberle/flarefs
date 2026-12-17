@@ -2,6 +2,8 @@ package volume
 
 import (
 	"errors"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -424,4 +426,41 @@ func TestReconnectThenOverwrite(t *testing.T) {
 	}
 	expectChangedElsewhere(t, h)
 	_ = h.Close()
+}
+
+// TestReconnectRefusedByAnotherWriter checks that an open for writing whose
+// re-registration after a reconnect is refused, as another machine opened
+// the file for writing meanwhile (ADR 0043), fails, and that the log says
+// so and names that machine.
+func TestReconnectRefusedByAnotherWriter(t *testing.T) {
+	s := newServer()
+	var logged logBuffer
+	fsys := newWriteFS(t, s, t.TempDir(), func(o *Options) { o.Logger = slog.New(slog.NewTextHandler(&logged, nil)) })
+	ctx := t.Context()
+	h, err := fsys.OpenWrite(ctx, 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = h.Close() }()
+	s.mu.Lock()
+	s.holders = map[uint64][]*flarefsv1.Holder{3: {
+		{Principal: "writer@example.com", Machine: "WRITER", Access: &flarefsv1.Access{Read: true, Write: true}},
+	}}
+	s.mu.Unlock()
+	s.setOnOpen(func(*flarefsv1.Open) error { return refusal(flarefsv1.Code_CODE_SHARING_VIOLATION) })
+	s.dropSession()
+	fsys.Reconnected()
+	_, _ = h.(*handle).registered(ctx)
+	expectChangedElsewhere(t, h)
+	// The round logs after it marks the open, so wait for its lines.
+	explained := func(out string) bool {
+		return strings.Contains(out, "another machine has it open for writing") && strings.Contains(out, "machine=WRITER")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for !explained(logged.String()) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if out := logged.String(); !explained(out) {
+		t.Errorf("logged %q: want the refusal explained, naming the writer", out)
+	}
 }

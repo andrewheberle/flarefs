@@ -113,6 +113,9 @@ type FS struct {
 	opening      int
 	pushedDuring map[uint64]uint64
 
+	// holdersLogged limits how often a refused open logs who holds a file.
+	holdersLogged holdersLogged
+
 	// The reconnect round registering Handles again, and how to stop it.
 	rmu         sync.Mutex
 	round       uint64

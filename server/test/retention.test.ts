@@ -411,11 +411,25 @@ describe("listing and restoring Generations", () => {
       }),
     },
   ])("refuses a restore $name", async ({ code, call }) => {
-    const { a, b, name, id } = await withHistory();
+    const { a, b, name, id, opened } = await withHistory();
+    // Released, so b can open it for writing (ADR 0043).
+    await a.call({ case: "release", value: { handle: opened.handle } });
     const value = await call(b, name, id);
     const reply = await b.call({ case: "restore", value });
     expect(resultOf(reply, "error").code).toBe(code);
     expect(await contentOf(b, id)).toBe(2);
+    a.close();
+    b.close();
+  });
+
+  it("refuses to open a file to restore in place while another Session has it open for writing", async () => {
+    const { a, b, name } = await withHistory();
+    // As `flarefs history --restore` opens it, to restore in place.
+    const reply = await b.call({
+      case: "open",
+      value: { path: [name], disposition: Disposition.OPEN, access: { read: true, write: true }, share: { read: true } },
+    });
+    expect(resultOf(reply, "error").code).toBe(Code.SHARING_VIOLATION);
     a.close();
     b.close();
   });
