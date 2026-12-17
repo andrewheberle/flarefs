@@ -389,44 +389,42 @@ func (f *fakeFS) remove(id uint64) {
 }
 
 func TestRewindListsTheFolderAgain(t *testing.T) {
-	f := newFakeFS()
-	dir, _ := mount(t, f, time.Minute)
-
-	// rewinddir straight after opendir, as stress-ng's dir stressor does.
-	d0, err := os.Open(filepath.Join(dir, "Docs"))
-	if err != nil {
-		t.Fatal(err)
+	tests := []struct {
+		name string
+		// readFirst is whether a whole pass is read before the change.
+		readFirst bool
+	}{
+		// As stress-ng's dir stressor does.
+		{"rewinddir straight after opendir", false},
+		{"rewinddir after a pass", true},
 	}
-	f.add(vfs.Entry{ID: 51, Parent: 2, Name: "early.txt"})
-	if _, err := d0.Seek(0, io.SeekStart); err != nil {
-		t.Fatal(err)
-	}
-	names, err := d0.Readdirnames(-1)
-	_ = d0.Close()
-	if err != nil || !slices.Contains(names, "early.txt") {
-		t.Fatalf("listing after opendir, a create and rewinddir = %q, %v; want early.txt in it", names, err)
-	}
-	f.remove(51)
-
-	d, err := os.Open(filepath.Join(dir, "Docs"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = d.Close() }()
-	if names, err := d.Readdirnames(-1); err != nil || !slices.Equal(names, []string{"readonly.txt"}) {
-		t.Fatalf("first listing = %q, %v", names, err)
-	}
-	f.add(vfs.Entry{ID: 50, Parent: 2, Name: "new.txt"})
-	f.remove(4)
-	// rewinddir
-	if _, err := d.Seek(0, io.SeekStart); err != nil {
-		t.Fatal(err)
-	}
-	names, err = d.Readdirnames(-1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(names, []string{"new.txt"}) {
-		t.Errorf("listing after rewinddir = %q, want the folder as it is now: [new.txt]", names)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFakeFS()
+			dir, _ := mount(t, f, time.Minute)
+			d, err := os.Open(filepath.Join(dir, "Docs"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = d.Close() }()
+			if tt.readFirst {
+				if names, err := d.Readdirnames(-1); err != nil || !slices.Equal(names, []string{"readonly.txt"}) {
+					t.Fatalf("first listing = %q, %v", names, err)
+				}
+			}
+			f.add(vfs.Entry{ID: 50, Parent: 2, Name: "new.txt"})
+			f.remove(4)
+			// rewinddir
+			if _, err := d.Seek(0, io.SeekStart); err != nil {
+				t.Fatal(err)
+			}
+			names, err := d.Readdirnames(-1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(names, []string{"new.txt"}) {
+				t.Errorf("listing after rewinddir = %q, want the folder as it is now: [new.txt]", names)
+			}
+		})
 	}
 }
