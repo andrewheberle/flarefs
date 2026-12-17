@@ -29,6 +29,7 @@ message ClientMessage {
     Restore restore = 16;
     ListDeleted list_deleted = 17;
     ListHolders list_holders = 18;
+    Renew renew = 19;
   }
 }
 
@@ -143,6 +144,7 @@ message Reply {
     Entry restore = 17;
     ListDeletedResult list_deleted = 18;
     ListHoldersResult list_holders = 19;
+    RenewResult renew = 21;
   }
 
   // The file or folder whose name the call took: what Unlink removed, or what
@@ -218,6 +220,10 @@ enum Code {
   // 0037). Only growth is refused. Clients return ENOSPC or
   // STATUS_DISK_FULL.
   CODE_NO_SPACE = 21;
+  // The token that signed the Session in has expired (ADR 0041), and the
+  // call wasn't applied. Sent only to a Session whose Hello set
+  // renews_sign_in: the client sends Renew, then the call again.
+  CODE_SIGN_IN_EXPIRED = 22;
 }
 
 // The first call of a Session. Every other call is refused until it succeeds.
@@ -230,6 +236,12 @@ message Hello {
   // characters, random, kept by the client beside its caches. Not secret.
   // A client that sends none gets no cache key.
   string device_id = 3;
+  // The client renews its sign-in with Renew (ADR 0041). When its token
+  // expires, the Session's calls are then refused with
+  // CODE_SIGN_IN_EXPIRED, and pushes to it withheld, until a Renew. Without
+  // it, the server closes the WebSocket with 4401 at the first call or push
+  // after the expiry.
+  bool renews_sign_in = 4;
 }
 
 // The answer to Hello.
@@ -642,6 +654,31 @@ message ListHoldersResult {
   // One per Handle, oldest first. The calling Session's own Handles are
   // listed too.
   repeated Holder holders = 1;
+}
+
+// Renews the Session's sign-in in place (ADR 0041), with the bearer
+// credential the client would open a Session with: an access token for the
+// Session's Principal, Grant and Device, or a key of the Session's Service
+// account and Device. The server checks it, then moves the Session's expiry
+// to the credential's and pushes the changes it withheld while the Session
+// was expired. Answered even when the Session has expired. A credential
+// that isn't valid, or is for another Principal, Grant, account or Device,
+// gets no Reply: the server closes the WebSocket with 4401 and ends the
+// Session, releasing its Handles.
+message Renew {
+  string credential = 1;
+}
+
+message RenewResult {
+  // When the Session's sign-in now expires, in milliseconds since the epoch.
+  // Unset for a credential without an expiry.
+  optional uint64 expires_ms = 1;
+  // The Volume's size and Used space now.
+  Usage usage = 2;
+  // The withheld changes weren't pushed, as the changes log no longer
+  // reaches back to them or they were too many: the client clears its
+  // caches, as after a reconnect.
+  bool caches_stale = 3;
 }
 
 // One Handle on a file, and who holds it.

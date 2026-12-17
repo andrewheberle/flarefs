@@ -287,6 +287,11 @@ export interface OAuthConfig {
    * the resource its tokens are for, and where its sign-ins return.
    */
   readonly web?: string;
+  /**
+   * How long an access token lasts, in seconds, from `FLAREFS_ACCESS_TOKEN_TTL`
+   * ({@link parseAccessTokenTtl}), when it's set to shorten the hour.
+   */
+  readonly accessTokenTtl?: number;
 }
 
 /**
@@ -332,6 +337,56 @@ export function parseOAuth(setting: unknown, secret: unknown): OAuthConfig | nul
     throw new ConfigError("FLAREFS_OIDC_CLIENT_SECRET must be set when FLAREFS_OIDC is");
   }
   return { origin, provider: { issuer, clientId, clientSecret: secret } };
+}
+
+/** The shortest and longest {@link parseAccessTokenTtl} takes, in seconds. */
+export const ACCESS_TOKEN_TTL_RANGE = { min: 60, max: 60 * 60 } as const;
+
+/**
+ * Validates the optional `FLAREFS_ACCESS_TOKEN_TTL` setting: how long an
+ * access token lasts, in whole seconds, from 60 to 3600. It's for tests, which
+ * need a Session's sign-in to expire and renew (ADR 0041) within minutes, and
+ * can only shorten the hour: a shorter lifetime costs more refreshes, and
+ * weakens nothing.
+ *
+ * @returns the lifetime, or `undefined` if it isn't set.
+ * @throws {@link ConfigError} if it's set to anything else.
+ */
+export function parseAccessTokenTtl(setting: unknown): number | undefined {
+  if (setting === undefined || setting === "") {
+    return undefined;
+  }
+  const ttl = typeof setting === "string" && /^[0-9]+$/.test(setting) ? Number(setting) : setting;
+  if (typeof ttl !== "number" || !Number.isSafeInteger(ttl) || ttl < ACCESS_TOKEN_TTL_RANGE.min || ttl > ACCESS_TOKEN_TTL_RANGE.max) {
+    throw new ConfigError(
+      `FLAREFS_ACCESS_TOKEN_TTL must be a whole number of seconds from ${String(ACCESS_TOKEN_TTL_RANGE.min)} to ${String(ACCESS_TOKEN_TTL_RANGE.max)}`,
+    );
+  }
+  return ttl;
+}
+
+/**
+ * Reads the OAuth server's settings (ADR 0034) from the Worker's
+ * environment, through `setting`: `FLAREFS_OIDC` and its secret, the web
+ * hostname's origin from `FLAREFS_WEB`, and `FLAREFS_ACCESS_TOKEN_TTL`.
+ * The Worker reads them for every request, and a **Volume**'s object to
+ * check a Renew's token (ADR 0041).
+ *
+ * @returns the settings, or `null` if signing in is off.
+ * @throws {@link ConfigError} if any is malformed.
+ */
+export function oauthSettings(setting: (name: string) => unknown): OAuthConfig | null {
+  const oauth = parseOAuth(setting("FLAREFS_OIDC"), setting("FLAREFS_OIDC_CLIENT_SECRET"));
+  if (oauth === null) {
+    return null;
+  }
+  const web = parseWeb(setting("FLAREFS_WEB"));
+  const accessTokenTtl = parseAccessTokenTtl(setting("FLAREFS_ACCESS_TOKEN_TTL"));
+  return {
+    ...oauth,
+    ...(web === null ? {} : { web: webOriginOf(oauth, web) }),
+    ...(accessTokenTtl === undefined ? {} : { accessTokenTtl }),
+  };
 }
 
 /** Validates an OIDC issuer: an `https` URL, or `http` on a loopback address, that isn't one shared by Entra's tenants. */

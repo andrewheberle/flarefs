@@ -16,7 +16,12 @@ import {
   HistoricGenerationSchema,
   type Hello,
   type Reply,
+  type RenewResultSchema,
 } from "../gen/flarefs/v1/flarefs_pb";
+import type { MessageInitShape } from "@bufbuild/protobuf";
+import type { Principal } from "../auth";
+import { oauthSettings } from "../config";
+import { GRANT_IDLE_TTL_S, authenticateToken } from "../oauth";
 import { changesSince, lastSeq, type Change } from "./changes";
 import { chunkCipher, type ChunkCipher, type VolumeKey } from "./cipher";
 import { isChunkHash, markLost, storeChunk, type Stored } from "./chunks";
@@ -52,7 +57,7 @@ import { holders } from "./handles";
 import { closeSession, closeSessionsExcept, isValidMachine, openSession } from "./sessions";
 import { Refusal } from "./refusal";
 import { usedSpace, withinSize } from "./usage";
-import { SERVICE_PREFIX, revocationKeysOf } from "../service";
+import { SERVICE_PREFIX, authenticateServiceKey, isServiceKey, revocationKeysOf } from "../service";
 import { DELETE, READ, WRITE } from "./share";
 import {
   MAX_LOST_PUSHED,
@@ -126,10 +131,18 @@ export const EXPIRES_HEADER = "X-FlareFS-Expires";
 export const TOOL_HEADER = "X-FlareFS-Tool";
 
 /**
- * The close code for a Session whose token has expired: the client should
- * reconnect with a renewed one. 1008 means the sign-in was revoked.
+ * The close code for a Session whose sign-in has ended: its token expired
+ * and its client doesn't renew, or a Renew was refused (ADR 0041). 1008
+ * means the sign-in was revoked.
  */
 export const EXPIRED_CLOSE = 4401;
+
+/**
+ * The most changes a Renew pushes to catch its Session up (ADR 0041). Past
+ * it, the reply sets `caches_stale` instead, and the client clears its
+ * caches, so a Session expired over a busy weekend costs no more rows read.
+ */
+export const MAX_CATCH_UP = 10_000;
 
 /**
  * How long a revoked Grant's key is kept: past the hour its last access
@@ -164,9 +177,22 @@ interface Attachment {
   /**
    * When the OAuth token that opened the WebSocket expires, in milliseconds
    * since the epoch. The first call or push after it closes the WebSocket,
-   * so an identity provider's refusal to renew it ends the Session (ADR 0034).
+   * so an identity provider's refusal to renew it ends the Session (ADR 0034),
+   * unless {@link renews}.
    */
   readonly expires: number | null;
+  /**
+   * Whether the Session's Hello set `renews_sign_in` (ADR 0041). Once it
+   * has expired, its calls are then refused with CODE_SIGN_IN_EXPIRED and
+   * pushes to it withheld, until a Renew, rather than the WebSocket closed.
+   */
+  readonly renews: boolean;
+  /**
+   * For an expired Session that renews, the change sequence after which
+   * pushes were withheld, or `null` if none were. A Renew pushes the
+   * changes after it.
+   */
+  readonly withheldSince: number | null;
 }
 
 /** A Commit held until the chunks it names are recorded (ADR 0021). */
@@ -202,6 +228,11 @@ interface VolumeKeys {
 export class VolumeObject extends DurableObject<Env> {
   /** The Commits waiting for their chunks, in the order they arrived. */
   private readonly held = new Set<HeldCommit>();
+  /**
+   * Each WebSocket's Renew in progress, which its later messages wait for
+   * (ADR 0041). It settles once the Session is renewed or ended.
+   */
+  private readonly renewing = new Map<WebSocket, Promise<void>>();
 
   /**
    * The held Commits waiting for each chunk (lowercase hex), in the order
@@ -316,6 +347,8 @@ export class VolumeObject extends DurableObject<Env> {
       device: request.headers.get(DEVICE_HEADER),
       tool: request.headers.get(TOOL_HEADER) === "1",
       expires: parseExpiry(request.headers.get(EXPIRES_HEADER)),
+      renews: false,
+      withheldSince: null,
     };
     server.serializeAttachment(attachment);
     return new Response(null, { status: 101, webSocket: client });
@@ -330,8 +363,14 @@ export class VolumeObject extends DurableObject<Env> {
    */
   override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     this.collect();
+    // A Renew is answered after reading KV, which lets the WebSocket's next
+    // messages in: they wait for it, in the order they came, so a call the
+    // client sent just behind a Renew finds the Session renewed (ADR 0041).
+    for (let ahead = this.renewing.get(ws); ahead !== undefined; ahead = this.renewing.get(ws)) {
+      await ahead;
+    }
     const attachment = readAttachment(ws);
-    if (attachment !== null && expired(attachment)) {
+    if (attachment !== null && expired(attachment) && !attachment.renews) {
       this.shut(ws, attachment, EXPIRED_CLOSE, "the sign-in's token expired: reconnect with a renewed one");
       return;
     }
@@ -621,6 +660,7 @@ export class VolumeObject extends DurableObject<Env> {
 
   /** Ends a WebSocket's Session, if it has one, and closes it with `code`. */
   private shut(ws: WebSocket, attachment: Attachment, code: number, reason: string): void {
+    this.renewing.delete(ws);
     // Detached first, so the push that ending it makes doesn't reach it,
     // nor try to end it again.
     ws.serializeAttachment({ ...attachment, session: null } satisfies Attachment);
@@ -681,24 +721,7 @@ export class VolumeObject extends DurableObject<Env> {
     if (changes.length === 0) {
       return;
     }
-    const entries = new Map<number, Entry | null>();
-    const message = toBinary(
-      ServerMessageSchema,
-      create(ServerMessageSchema, {
-        kind: {
-          case: "changes",
-          value: {
-            changes: changes.map((c) => ({
-              seq: BigInt(c.seq),
-              id: BigInt(c.ino),
-              parent: BigInt(c.parent),
-              kind: c.kind,
-              entry: pushedEntry(sql, c, entries),
-            })),
-          },
-        },
-      }),
-    );
+    const message = changesMessage(sql, changes);
     for (const ws of this.ctx.getWebSockets()) {
       const attachment = readAttachment(ws);
       const session = attachment?.session;
@@ -706,7 +729,19 @@ export class VolumeObject extends DurableObject<Env> {
         continue;
       }
       if (expired(attachment)) {
-        this.shut(ws, attachment, EXPIRED_CLOSE, "the sign-in's token expired: reconnect with a renewed one");
+        if (!attachment.renews) {
+          this.shut(ws, attachment, EXPIRED_CLOSE, "the sign-in's token expired: reconnect with a renewed one");
+        } else {
+          // Withheld until it renews (ADR 0041), from the first change, as
+          // `since` is 0 once trimming has emptied the log. The earliest
+          // boundary wins: ending another Session above pushes its own
+          // changes first, in a push nested in this one, which sets a later
+          // boundary than this push's.
+          const boundary = (changes[0]?.seq ?? since + 1) - 1;
+          if (attachment.withheldSince === null || boundary < attachment.withheldSince) {
+            ws.serializeAttachment({ ...attachment, withheldSince: boundary } satisfies Attachment);
+          }
+        }
         continue;
       }
       try {
@@ -719,13 +754,17 @@ export class VolumeObject extends DurableObject<Env> {
 
   /**
    * Ends the Sessions whose token has expired, but `except`'s, which the
-   * caller is already ending. A push is the first after expiry for every
-   * Session it would reach, so each ends then, as {@link expired} says.
+   * caller is already ending, and those that renew (ADR 0041), unless their
+   * Grant must have expired unused ({@link abandoned}). A push is the first
+   * after expiry for every Session it would reach, so each ends then, as
+   * {@link expired} says.
    */
   private shutExpired(except: string | null): void {
     const due = this.ctx.getWebSockets().flatMap((ws) => {
       const attachment = readAttachment(ws);
-      return attachment?.session != null && attachment.session !== except && expired(attachment) ? [{ ws, attachment }] : [];
+      return attachment?.session != null && attachment.session !== except && expired(attachment) && (!attachment.renews || abandoned(attachment))
+        ? [{ ws, attachment }]
+        : [];
     });
     for (const { ws, attachment } of due) {
       // An earlier one's push may have ended it already.
@@ -876,7 +915,11 @@ export class VolumeObject extends DurableObject<Env> {
     // A Commit held past its Session's token lands no more than a new call would.
     const attachment = readAttachment(held.ws);
     if (attachment !== null && expired(attachment)) {
-      this.shut(held.ws, attachment, EXPIRED_CLOSE, "the sign-in's token expired: reconnect with a renewed one");
+      if (attachment.renews) {
+        sendReply(held.ws, refusal(held.id, Code.SIGN_IN_EXPIRED, SIGN_IN_EXPIRED_DETAIL));
+      } else {
+        this.shut(held.ws, attachment, EXPIRED_CLOSE, "the sign-in's token expired: reconnect with a renewed one");
+      }
       return;
     }
     const { sql } = this.ctx.storage;
@@ -956,6 +999,13 @@ export class VolumeObject extends DurableObject<Env> {
     }
     if (attachment.session === null) {
       return refusal(call.id, Code.NO_SESSION, "the Session's first call must be Hello");
+    }
+    if (c.case === "renew") {
+      return this.renew(ws, call.id, c.value.credential);
+    }
+    // Only a Session that renews gets here expired (ADR 0041).
+    if (expired(attachment)) {
+      return refusal(call.id, Code.SIGN_IN_EXPIRED, SIGN_IN_EXPIRED_DETAIL);
     }
     const { id } = call;
     const { session } = attachment;
@@ -1267,6 +1317,126 @@ export class VolumeObject extends DurableObject<Env> {
     })();
   }
 
+  /**
+   * Answers a Renew (ADR 0041): checks `credential` as the Worker checks
+   * one at an upgrade, reading KV rather than the isolate's cache, then
+   * renews the Session through {@link renewSession}. The WebSocket's later
+   * messages wait until it's done. If the credential can't be checked, the
+   * WebSocket is closed with 1011, and the client reconnects.
+   */
+  private renew(ws: WebSocket, id: bigint, credential: string): Promise<void> {
+    const work = (async (): Promise<void> => {
+      let principal: Principal | null;
+      try {
+        principal = await this.authenticate(credential);
+      } catch (err) {
+        console.error({ message: "checking a Renew's credential", error: err instanceof Error ? err.message : String(err) });
+        ws.close(1011, "the server couldn't check the sign-in; try again");
+        return;
+      }
+      // The WebSocket may have closed, or its Session ended, while this awaited.
+      const session = readAttachment(ws)?.session;
+      if (ws.readyState !== WebSocket.READY_STATE_OPEN || session == null) {
+        return;
+      }
+      const result = this.renewSession(session, principal);
+      if (result !== null) {
+        sendReply(ws, create(ReplySchema, { id, result: { case: "renew", value: result } }));
+      }
+    })();
+    const turn: Promise<void> = work.finally(() => {
+      if (this.renewing.get(ws) === turn) {
+        this.renewing.delete(ws);
+      }
+    });
+    this.renewing.set(ws, turn);
+    return turn;
+  }
+
+  /**
+   * Checks a Renew's credential: a service account's key with the `client`
+   * scope, or an OAuth access token for native clients, read from KV.
+   *
+   * @returns its Principal, or `null` if it isn't valid.
+   */
+  private async authenticate(credential: string): Promise<Principal | null> {
+    if (isServiceKey(credential)) {
+      return authenticateServiceKey(credential, this.env.OAUTH_KV, "client", true);
+    }
+    const config = oauthSettings((name) => Reflect.get(this.env, name));
+    return config === null ? null : authenticateToken(credential, this.env, config, true);
+  }
+
+  /**
+   * Renews Session `session`'s sign-in in place (ADR 0041) with
+   * `principal`, a credential already checked: `null` if it wasn't valid.
+   * It must be for the Session's Principal and Device, and, for a token,
+   * its Grant, and none of them revoked. The Session's expiry moves to the
+   * credential's, and it's pushed the changes withheld while it was expired,
+   * up to {@link MAX_CATCH_UP}. Otherwise the WebSocket is closed with
+   * {@link EXPIRED_CLOSE} and the Session ended at once, releasing its
+   * Handles.
+   *
+   * @returns what to answer, or `null` if it was refused, or there's no such Session.
+   */
+  renewSession(session: string, principal: Principal | null): MessageInitShape<typeof RenewResultSchema> | null {
+    const ws = this.ctx.getWebSockets().find((w) => readAttachment(w)?.session === session);
+    const attachment = ws === undefined ? null : readAttachment(ws);
+    if (ws === undefined || attachment === null) {
+      return null;
+    }
+    const refused = renewRefusal(this.ctx.storage.sql, attachment, principal);
+    if (refused !== null || principal === null) {
+      const reason = refused ?? "the credential isn't valid";
+      console.warn({ message: "refused to renew a Session's sign-in", principal: attachment.principal, device: attachment.device, reason });
+      this.shut(ws, attachment, EXPIRED_CLOSE, `the sign-in has ended: ${reason}`);
+      return null;
+    }
+    ws.serializeAttachment({
+      ...attachment,
+      // A service account's renewed key has a Session key of its own, which revoking it closes.
+      grant: principal.grant ?? null,
+      expires: principal.expires ?? null,
+      withheldSince: null,
+    } satisfies Attachment);
+    const caughtUp = attachment.withheldSince === null || this.catchUp(ws, attachment.withheldSince);
+    return {
+      ...(principal.expires === undefined ? {} : { expiresMs: BigInt(principal.expires) }),
+      usage: usage(attachment.size, usedSpace(this.ctx.storage.sql)),
+      cachesStale: !caughtUp,
+    };
+  }
+
+  /**
+   * Pushes `ws` the changes after `since`, withheld while its Session was
+   * expired.
+   *
+   * @returns whether it could: `false` if the `changes` log no longer
+   * reaches back to them, or there are more than {@link MAX_CATCH_UP}.
+   */
+  private catchUp(ws: WebSocket, since: number): boolean {
+    const { sql } = this.ctx.storage;
+    // The log's sequence numbers count up by one, so the gap gives how many
+    // there are without reading them, and whether trimming took the first.
+    const last = latestSeq(sql);
+    if (last <= since) {
+      return true;
+    }
+    if (last - since > MAX_CATCH_UP) {
+      return false;
+    }
+    const changes = changesSince(sql, since);
+    if (changes[0]?.seq !== since + 1) {
+      return false;
+    }
+    try {
+      ws.send(changesMessage(sql, changes));
+    } catch {
+      // The WebSocket is closing; its close handler ends its Session.
+    }
+    return true;
+  }
+
   /** Records the Session, attaches it to the WebSocket, and answers the Hello. */
   private startSession(ws: WebSocket, id: bigint, hello: Hello, attachment: Attachment, cacheKey: Uint8Array): Reply {
     if (attachment.session !== null) {
@@ -1276,7 +1446,7 @@ export class VolumeObject extends DurableObject<Env> {
       principal: attachment.principal,
       machine: hello.machine,
     });
-    const updated: Attachment = { ...attachment, session };
+    const updated: Attachment = { ...attachment, session, renews: hello.renewsSignIn };
     ws.serializeAttachment(updated);
     return create(ReplySchema, {
       id,
@@ -1339,6 +1509,72 @@ function sendReply(ws: WebSocket, reply: Reply): void {
   }
 }
 
+/** The detail of a call refused with CODE_SIGN_IN_EXPIRED. */
+const SIGN_IN_EXPIRED_DETAIL = "the sign-in's token has expired: renew it, then send the call again";
+
+/**
+ * Why a Renew with `principal` can't renew a Session with `attachment`
+ * (ADR 0041), or `null` if it can.
+ */
+function renewRefusal(sql: SqlStorage, attachment: Attachment, principal: Principal | null): string | null {
+  if (principal === null) {
+    return "the credential isn't valid";
+  }
+  // Checked again here, as the credential's check read KV, and one that
+  // expired meanwhile mustn't catch up.
+  if (principal.expires !== undefined && principal.expires <= Date.now()) {
+    return "the credential has expired";
+  }
+  if (principal.name !== attachment.principal) {
+    return "the credential is for another Principal";
+  }
+  if ((principal.device ?? null) !== attachment.device) {
+    return "the credential is for another Device";
+  }
+  // A token must be for the Session's Grant. A service account's renewed
+  // key has a Session key of its own, so only its account and Device count.
+  if (!principal.name.startsWith(SERVICE_PREFIX) && (principal.grant ?? null) !== attachment.grant) {
+    return "the token is for another Grant";
+  }
+  if (revocationKeysOf(principal.name, principal.grant ?? null, principal.device ?? null).some((key) => revoked(sql, key))) {
+    return "the sign-in was revoked";
+  }
+  return null;
+}
+
+/** The Changes message for `changes`, each with the file's entry as it is now where {@link pushedEntry} gives one. */
+function changesMessage(sql: SqlStorage, changes: readonly Change[]): Uint8Array {
+  const entries = new Map<number, Entry | null>();
+  return toBinary(
+    ServerMessageSchema,
+    create(ServerMessageSchema, {
+      kind: {
+        case: "changes",
+        value: {
+          changes: changes.map((c) => ({
+            seq: BigInt(c.seq),
+            id: BigInt(c.ino),
+            parent: BigInt(c.parent),
+            kind: c.kind,
+            entry: pushedEntry(sql, c, entries),
+          })),
+        },
+      },
+    }),
+  );
+}
+
+/**
+ * The latest change's sequence number, from SQLite's own counter for the
+ * `changes` log, so it's right once trimming has emptied the log, unlike
+ * {@link lastSeq}, which every call reads more cheaply. Sequence numbers
+ * count up by one, as a rolled-back transaction rolls the counter back too.
+ */
+function latestSeq(sql: SqlStorage): number {
+  const row = sql.exec("SELECT seq FROM sqlite_sequence WHERE name = 'changes'").toArray()[0];
+  return typeof row?.seq === "number" ? row.seq : 0;
+}
+
 /** Reads a WebSocket's {@link Attachment}, or `null` if it has none or it's malformed. */
 function readAttachment(ws: WebSocket): Attachment | null {
   const value: unknown = ws.deserializeAttachment();
@@ -1356,6 +1592,9 @@ function readAttachment(ws: WebSocket): Attachment | null {
   // WebSockets accepted before tool Sessions were marked have none.
   const tool: unknown = Reflect.get(value, "tool") ?? false;
   const expires: unknown = Reflect.get(value, "expires") ?? null;
+  // WebSockets accepted before Sessions renewed have neither.
+  const renews: unknown = Reflect.get(value, "renews") ?? false;
+  const withheldSince: unknown = Reflect.get(value, "withheldSince") ?? null;
   if (
     typeof principal !== "string" ||
     typeof volumeLabel !== "string" ||
@@ -1364,11 +1603,13 @@ function readAttachment(ws: WebSocket): Attachment | null {
     (grant !== null && typeof grant !== "string") ||
     (device !== null && typeof device !== "string") ||
     typeof tool !== "boolean" ||
-    (expires !== null && typeof expires !== "number")
+    (expires !== null && typeof expires !== "number") ||
+    typeof renews !== "boolean" ||
+    (withheldSince !== null && typeof withheldSince !== "number")
   ) {
     return null;
   }
-  return { principal, volumeLabel, size, session, grant, device, tool, expires };
+  return { principal, volumeLabel, size, session, grant, device, tool, expires, renews, withheldSince };
 }
 
 /**
@@ -1396,6 +1637,16 @@ function revoked(sql: SqlStorage, key: string): boolean {
 /** Whether the token that opened a WebSocket has expired. */
 function expired(attachment: Attachment): boolean {
   return attachment.expires !== null && Date.now() >= attachment.expires;
+}
+
+/**
+ * Whether a Session that renews has been expired so long that it can't
+ * renew: {@link GRANT_IDLE_TTL_S} past its token's expiry, its Grant has gone
+ * unused that long since its last refresh, and has expired. Nothing could
+ * revoke it then, as the Grant is gone, so a push ends it (ADR 0041).
+ */
+function abandoned(attachment: Attachment): boolean {
+  return attachment.expires !== null && Date.now() >= attachment.expires + GRANT_IDLE_TTL_S * 1000;
 }
 
 /** Reads the Worker's expiry header: milliseconds since the epoch, or `null` for a token that doesn't expire. */

@@ -6,11 +6,10 @@ import {
   ConfigError,
   allowed,
   parseAdminToken,
-  parseOAuth,
+  oauthSettings,
   parseVolumes,
   parseWeb,
   warnRetiredToken,
-  webOriginOf,
   type OAuthConfig,
   type VolumeConfig,
   type WebConfig,
@@ -417,13 +416,11 @@ function loadConfig(env: Env): Config | null {
     // Env type, nor is FLAREFS_TOKEN, which a deployment may still have.
     const retired: unknown = Reflect.get(env, "FLAREFS_TOKEN");
     warnRetiredToken(retired);
-    const web = parseWeb(Reflect.get(env, "FLAREFS_WEB"));
-    const oauth = parseOAuth(Reflect.get(env, "FLAREFS_OIDC"), Reflect.get(env, "FLAREFS_OIDC_CLIENT_SECRET"));
     return {
       adminToken: parseAdminToken(Reflect.get(env, "FLAREFS_ADMIN_TOKEN"), retired),
       volumes: parseVolumes(env.FLAREFS_VOLUMES),
-      web,
-      oauth: oauth === null || web === null ? oauth : { ...oauth, web: webOriginOf(oauth, web) },
+      web: parseWeb(Reflect.get(env, "FLAREFS_WEB")),
+      oauth: oauthSettings((name) => Reflect.get(env, name)),
     };
   } catch (err) {
     if (err instanceof ConfigError) {

@@ -158,6 +158,11 @@ describe("discovery", () => {
 });
 
 describe("signing in from the command line", () => {
+  it("gives tokens that last FLAREFS_ACCESS_TOKEN_TTL when it's set, for tests (ADR 0041)", async () => {
+    const tokens = await signInCli(provider, DEVICE_A, undefined, oauthEnv({ FLAREFS_ACCESS_TOKEN_TTL: "60" }));
+    expect(tokens.expires_in).toBe(60);
+  });
+
   it("signs in end to end, and opens a Session on a Volume that lists the user", async () => {
     const tokens = await signInCli(provider);
     expect(tokens.expires_in).toBe(3600);
