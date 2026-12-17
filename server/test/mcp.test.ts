@@ -5,7 +5,8 @@ import { env } from "cloudflare:workers";
 import { connect, hello, toVolume, type TestClient } from "./client";
 import { sealedKeyOf } from "./sealed";
 import { DEVICE_A, ORIGIN, oauthEnv, signInCli, signInMcp, standInForProvider, type Tokens } from "./oidc";
-import { devAuth } from "./key";
+import { devAuth, issueKey } from "./key";
+import { accountSessionKeyOf } from "../src/service";
 import { RETIRED_TOKEN } from "./token";
 import { send } from "./web";
 
@@ -126,14 +127,18 @@ function png(length: number): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
-/** An MCP client connected to the Worker with `token`, speaking the 2025-11-25 protocol unless `modern`. */
-async function mcpClient(token: string = mcpTokens.access_token, modern = false): Promise<Client> {
+/**
+ * An MCP client connected to the Worker with `token`, speaking the
+ * 2025-11-25 protocol unless `modern`, with the OAuth server on unless
+ * `environment` says otherwise.
+ */
+async function mcpClient(token: string = mcpTokens.access_token, modern = false, environment: Env = oauthEnv()): Promise<Client> {
   const client = new Client(
     { name: "flarefs-test", version: "1" },
     modern ? { versionNegotiation: { mode: "auto" } } : {},
   );
   const transport = new StreamableHTTPClientTransport(new URL(`${ORIGIN}/mcp`), {
-    fetch: (url, init) => sendOAuth(new Request(url, init)),
+    fetch: (url, init) => send(new Request(url, init), environment),
     requestInit: { headers: { Authorization: `Bearer ${token}` } },
   });
   await client.connect(transport);
@@ -494,6 +499,100 @@ describe("the MCP server", () => {
     expect(generations).toEqual(Array.from({ length: 201 }, (_, i) => 201 - i));
     expect(second.next_cursor).toBeUndefined();
   }, 60_000);
+});
+
+/**
+ * The Volumes the service account tests' Worker serves: the dev Volume, which
+ * names the reader's account, one for everyone who signs in, which doesn't
+ * include it, and one naming another account.
+ */
+const KEY_VOLUMES = [
+  { id: "dev", label: "FlareFS dev", users: ["alice@example.com", "svc:mcp-reader", "svc:mcp-client-only", "svc:mcp-backup-only", "svc:mcp-fenced"] },
+  { id: "open", label: "Open", users: ["*"] },
+  { id: "bobs", label: "Bob's", users: ["bob@example.com", "svc:someone-else"] },
+];
+
+/** A request for the tools list at /mcp with `token`, as an MCP client starts. */
+function listToolsRequest(token: string): Request {
+  return new Request(`${ORIGIN}/mcp`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+  });
+}
+
+describe("a service account's key at /mcp (ADR 0036)", () => {
+  /** The Worker with the OAuth server on, or off, serving {@link KEY_VOLUMES}. */
+  const keyEnv = (signIn: boolean): Env =>
+    signIn
+      ? oauthEnv({ FLAREFS_VOLUMES: KEY_VOLUMES })
+      : // The generated Env types FLAREFS_VOLUMES as wrangler.jsonc's value; the Worker validates it.
+        ({ ...env, FLAREFS_VOLUMES: KEY_VOLUMES } as unknown as Env);
+
+  it.each([
+    { name: "on", signIn: true },
+    { name: "off", signIn: false },
+  ])("lists and reads the Volumes that name its account, with the mcp scope, with signing in $name", async ({ signIn }) => {
+    const id = await writeFile("for-a-robot.txt", utf8("hello, robot"));
+    const { key } = await issueKey("mcp-reader", ["mcp"]);
+    const log = vi.spyOn(console, "log");
+    // The same spy across variants: only this one's lines count.
+    log.mockClear();
+    const client = await mcpClient(key, false, keyEnv(signIn));
+    try {
+      expect(jsonOf(await client.callTool({ name: "list_volumes", arguments: {} }))).toEqual({ volumes: [{ id: "dev", label: "FlareFS dev" }] });
+      const read = await client.callTool({ name: "read_file", arguments: { volume: "dev", path: `/${FOLDER}/for-a-robot.txt` } });
+      expect(textOf(read)).toBe("hello, robot");
+      for (const volume of ["bobs", "open"]) {
+        const refused = await client.callTool({ name: "list_folder", arguments: { volume } });
+        expect(refused.isError).toBe(true);
+        expect(textOf(refused)).toContain("There's no Volume");
+      }
+    } finally {
+      await client.close();
+    }
+    const lines = log.mock.calls.map(([line]) => line as unknown).filter((line) => (line as { message?: unknown }).message === "mcp tool call");
+    expect(lines).toContainEqual(expect.objectContaining({ principal: "svc:mcp-reader", tool: "read_file", volume: "dev", file: id.toString(), result: "ok" }));
+  });
+
+  it.each([
+    { name: "on", signIn: true },
+    { name: "off", signIn: false },
+  ])("refuses a key without the mcp scope, or one never issued, with signing in $name", async ({ signIn }) => {
+    const keys = [
+      (await issueKey("mcp-client-only", ["client"])).key,
+      (await issueKey("mcp-backup-only", ["backup"])).key,
+      `flarefs_sa_${"a".repeat(32)}_${"A".repeat(43)}`,
+    ];
+    for (const key of keys) {
+      const response = await send(listToolsRequest(key), keyEnv(signIn));
+      expect(response.status).toBe(401);
+      expect(response.headers.get("WWW-Authenticate")).toBe(
+        signIn ? `Bearer realm="flarefs", resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/mcp"` : 'Bearer realm="flarefs"',
+      );
+    }
+  });
+
+  it("refuses a tool call once its account is revoked, even while KV still shows the key", async () => {
+    await writeFile("fenced.txt", utf8("fenced"));
+    const { key, device } = await issueKey("mcp-fenced", ["mcp"]);
+    const client = await mcpClient(key, false, keyEnv(true));
+    try {
+      const path = `/${FOLDER}/fenced.txt`;
+      expect(textOf(await client.callTool({ name: "read_file", arguments: { volume: "dev", path } }))).toBe("fenced");
+      // What revoking the account records in each Volume's object first; a
+      // Worker whose KV still shows the key, which no listing found, accepts it.
+      await env.VOLUMES.get(env.VOLUMES.idFromName("dev")).closeSessions([accountSessionKeyOf(device)]);
+      const refused = await client.callTool({ name: "read_file", arguments: { volume: "dev", path } });
+      expect(refused.isError).toBe(true);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("refuses an OAuth token when signing in is off", async () => {
+    expect((await send(listToolsRequest(mcpTokens.access_token), keyEnv(false))).status).toBe(401);
+  });
 });
 
 describe("comparing Generations", () => {

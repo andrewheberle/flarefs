@@ -57,7 +57,7 @@ A CI job, a script or a scheduled **Backup** has no person to sign in, so it use
 An account holds one or more scopes:
 
 - `client`: mounts the **Volumes** that list it, as a native client.
-- `mcp`: reads them through the MCP server. It's accepted now, and takes effect with #349.
+- `mcp`: reads them through the MCP server, with the key as a bearer header (using.md, "Agents: the MCP server"). It works whether or not signing in is on.
 - `backup`: reads a **Backup**'s export (#222). It's always an account's only scope.
 
 Names are 1-32 lower-case letters, digits or dashes. Each account gets a **Device** ID when it's issued, and its keys name it, as `flarefs_sa_<device ID>_<secret>`, so a client takes its **Device** from the key and the key works only as that **Device**. A client gives the key in `FLAREFS_SERVICE_KEY` or a file named by `--service-key-file` (using.md, "Scripts, CI and servers: a service key"). A new key can be refused for a minute or so in other locations, until KV shows it there, and a client exits at once when its key is refused, so wait a minute before relying on it. A key expires after `days`, a year at most and by default, and is shown only once, in the answer that issues it:
@@ -129,7 +129,7 @@ The Worker logs to Workers Logs (`"observability"` in the config), and `npx wran
 - `garbage collection listing` errors: an object in R2 of the wrong size, found by the listing of the bucket at most once a week. That's a damaged chunk (ADR 0030).
 - `chunk migration`: chunks stored before encryption (v0.2.0) being sealed, with how many remain.
 - `re-wrapped the Volume's key`: a rotation reaching a **Volume**.
-- `mcp tool call`: one per agent's call to the MCP server, with the **Principal**, the OAuth client, the tool, the **Volume**, the file's ID, the result and how long it took, and no file names (ADR 0035). An agent's **Grant** is listed and revoked like any other.
+- `mcp tool call`: one per agent's call to the MCP server, with the **Principal**, the OAuth client (none for a **Service account**'s key), the tool, the **Volume**, the file's ID, the result and how long it took, and no file names (ADR 0035). An agent's **Grant** is listed and revoked like any other.
 
 ## Backups and rollback
 

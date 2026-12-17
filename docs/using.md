@@ -219,7 +219,23 @@ Connecting asks you to sign in through your organisation's identity provider, th
 - **Claude Code:** `claude mcp add --transport http flarefs https://<server>/mcp`, then run `/mcp` in Claude Code and choose to authenticate `flarefs`.
 - **ChatGPT:** in Settings, under Apps & Connectors, turn on developer mode in the advanced settings, then create a connector with the `/mcp` address and OAuth.
 
-These menus move between releases of each app; any client that speaks MCP over Streamable HTTP with OAuth works. The server speaks the 2026-07-28 protocol, and the 2025 ones, such as 2025-11-25, without sessions. Its tools are:
+These menus move between releases of each app; any client that speaks MCP over Streamable HTTP with OAuth works.
+
+An agent with no person to sign in, such as one in a CI job or a scheduled script, uses a **Service account**'s key with the `mcp` scope instead, which your operator issues ([operating.md](operating.md#service-accounts)). It sees the **Volumes** whose `users` list names the account, and nothing else. Configure the client with the `/mcp` address and the key as a bearer header, `Authorization: Bearer flarefs_sa_…`, and no OAuth. Give the key through the client's config, never as an option's value on the command line, where other users can see it. For Claude Code, a `.mcp.json` reads it from `FLAREFS_SERVICE_KEY` when Claude Code starts:
+
+```json
+{
+  "mcpServers": {
+    "flarefs": {
+      "type": "http",
+      "url": "https://<server>/mcp",
+      "headers": { "Authorization": "Bearer ${FLAREFS_SERVICE_KEY}" }
+    }
+  }
+}
+```
+
+Keep the key itself out of files you commit, as you would a password. A key without the `mcp` scope is refused at `/mcp`, and one with only the `mcp` scope can't mount. The server speaks the 2026-07-28 protocol, and the 2025 ones, such as 2025-11-25, without sessions. Its tools are:
 
 | Tool | What it does |
 |---|---|

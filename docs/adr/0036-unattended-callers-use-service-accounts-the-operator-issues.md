@@ -35,6 +35,6 @@ ADR 0034 signs every person in through the Worker's OAuth server, and the client
 
 - **ADR 0028's backup token becomes a `backup` service account,** and #222 is built that way.
 - **ADR 0034's shared token goes only after this is built,** so automation has a way in when #338 removes it.
-- **ADR 0035's MCP server also takes keys with the `mcp` scope.**
+- **ADR 0035's MCP server also takes keys with the `mcp` scope.** A tool call's **Session** isn't a **Device**, so its Hello names none and it adds no cache key row, but it carries the account's **Device**, so revoking the key or the account closes and refuses it.
 - **Cost:** a few KV writes a month for issuing, renewing and revoking, and two reads a minute in each isolate while a key is in use, a few thousand a month for a daily **Backup** and a handful of CI runs a day. Each account adds one cache key row in each **Volume** it opens. Agents cost what ADR 0035 already counts. All of it is far inside the included amounts.
 - **Built in #340:** the server's accounts and the `client` scope, the client's key, and the `mcp` scope after #337.

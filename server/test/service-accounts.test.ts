@@ -11,7 +11,7 @@ import { send } from "./web";
 const ORIGIN = "https://flarefs.test";
 
 // KV outlives each test, so each issues accounts of its own, which these Volumes name.
-const ACCOUNTS = ["revoking", "unlisted", "revoking-reissued", "unseen", "replaced", "ci", "client-one", "device", "expiring", "revoke-one", "revoke-all", "renewed", "mcp-only", "backup-only", "ci-cache", "sized"];
+const ACCOUNTS = ["revoking", "unlisted", "revoking-reissued", "unseen", "replaced", "ci", "client-one", "device", "expiring", "revoke-one", "revoke-all", "renewed", "mcp-only", "backup-only", "ci-cache", "sized", "device-tool"];
 
 /**
  * The tests' Volumes: one that names the accounts, one for everyone who
@@ -397,6 +397,18 @@ describe("a service account's key", () => {
     const reply = await helloOver(ws, issued.account.device);
     ws.close();
     expect(reply.result).toMatchObject({ case: "hello", value: { volumeLabel: "Robots", size: 2n ** 30n } });
+  });
+
+  it("refuses a Hello naming no Device even when the client says it's a tool call's Session", async () => {
+    const issued = await issue("device-tool");
+    const response = await send(
+      new Request(`${ORIGIN}/v1/volumes/robots/session`, {
+        headers: { Upgrade: "websocket", Authorization: `Bearer ${issued.key.key}`, "X-FlareFS-Tool": "1" },
+      }),
+      serviceEnv(),
+    );
+    const reply = await helloOver(socket(response), "");
+    expect(reply.result).toMatchObject({ case: "error", value: { code: Code.ACCESS_DENIED } });
   });
 
   it("refuses a Hello from another Device than its account's, or none", async () => {

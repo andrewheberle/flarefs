@@ -118,6 +118,12 @@ export const GRANT_HEADER = "X-FlareFS-Grant";
 export const DEVICE_HEADER = "X-FlareFS-Device";
 /** When the OAuth token that opened the Session expires, in milliseconds since the epoch. */
 export const EXPIRES_HEADER = "X-FlareFS-Expires";
+/**
+ * Present, as "1", on a Session the Worker holds for one MCP tool call (ADR
+ * 0035). It isn't a Device, so its Hello names none, even for a Principal
+ * that has one, whose Device still fences the Session against revocation.
+ */
+export const TOOL_HEADER = "X-FlareFS-Tool";
 
 /**
  * The close code for a Session whose token has expired: the client should
@@ -148,8 +154,13 @@ interface Attachment {
   readonly session: string | null;
   /** The Grant's own key, if the Session was opened with an OAuth token, so revoking it closes the Session. */
   readonly grant: string | null;
-  /** The Device the Grant is tied to, which the Hello must name. */
+  /**
+   * The Device the Grant or service account is tied to, which the Hello
+   * must name, unless {@link tool}, and whose revocation closes the Session.
+   */
   readonly device: string | null;
+  /** Whether the Worker holds the Session for one MCP tool call, so its Hello names no Device ({@link TOOL_HEADER}). */
+  readonly tool: boolean;
   /**
    * When the OAuth token that opened the WebSocket expires, in milliseconds
    * since the epoch. The first call or push after it closes the WebSocket,
@@ -303,6 +314,7 @@ export class VolumeObject extends DurableObject<Env> {
       session: null,
       grant: request.headers.get(GRANT_HEADER),
       device: request.headers.get(DEVICE_HEADER),
+      tool: request.headers.get(TOOL_HEADER) === "1",
       expires: parseExpiry(request.headers.get(EXPIRES_HEADER)),
     };
     server.serializeAttachment(attachment);
@@ -1212,9 +1224,13 @@ export class VolumeObject extends DurableObject<Env> {
       return refusal(id, Code.INVALID_ARGUMENT, "the machine name must be 1-255 characters, with no control characters");
     }
     const { deviceId } = hello;
+    // A tool call's Session isn't a Device (ADR 0035), so gets no cache key.
+    if (attachment.tool && deviceId !== "") {
+      return refusal(id, Code.INVALID_ARGUMENT, "a tool call's Session names no Device");
+    }
     // A `flarefs login` Grant works only on the Device that signed in (ADR 0034),
     // and a service account's key only on the account's Device (ADR 0036).
-    if (attachment.device !== null && deviceId !== attachment.device) {
+    if (attachment.device !== null && !attachment.tool && deviceId !== attachment.device) {
       return refusal(
         id,
         Code.ACCESS_DENIED,
@@ -1337,6 +1353,8 @@ function readAttachment(ws: WebSocket): Attachment | null {
   // WebSockets accepted before Grants existed have none of these.
   const grant: unknown = Reflect.get(value, "grant") ?? null;
   const device: unknown = Reflect.get(value, "device") ?? null;
+  // WebSockets accepted before tool Sessions were marked have none.
+  const tool: unknown = Reflect.get(value, "tool") ?? false;
   const expires: unknown = Reflect.get(value, "expires") ?? null;
   if (
     typeof principal !== "string" ||
@@ -1345,11 +1363,12 @@ function readAttachment(ws: WebSocket): Attachment | null {
     (session !== null && typeof session !== "string") ||
     (grant !== null && typeof grant !== "string") ||
     (device !== null && typeof device !== "string") ||
+    typeof tool !== "boolean" ||
     (expires !== null && typeof expires !== "number")
   ) {
     return null;
   }
-  return { principal, volumeLabel, size, session, grant, device, expires };
+  return { principal, volumeLabel, size, session, grant, device, tool, expires };
 }
 
 /**
