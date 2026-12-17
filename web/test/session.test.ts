@@ -352,4 +352,25 @@ describe("renewing a WebSocketSession's sign-in (ADR 0041)", () => {
     await expect(renewing).rejects.toBeInstanceOf(Disconnected);
     expect(told).toBe(0);
   });
+
+  it("drops its listeners when closed, before its socket's close event arrives", async () => {
+    let answer: (renewal: Renewal) => void = () => undefined;
+    const renew = (): Promise<Renewal> =>
+      new Promise((resolve) => {
+        answer = resolve;
+      });
+    // A browser's socket says it has closed only later, if at all.
+    const socket = new FakeSocket(renewingServer(Date.now() + 3_600_000));
+    socket.close = (): void => {
+      socket.closed = true;
+    };
+    const session = await openedWith(socket, renew);
+    let told = 0;
+    session.onCachesStale(() => told++);
+    const renewing = session.renew();
+    session.close();
+    answer({ kind: "renewed", expiresMs: Date.now() + 3_600_000, cachesStale: true });
+    await expect(renewing).rejects.toBeInstanceOf(Disconnected);
+    expect(told).toBe(0);
+  });
 });

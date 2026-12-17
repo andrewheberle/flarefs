@@ -157,10 +157,14 @@ function VolumePage({
     let timer: ReturnType<typeof setTimeout> | undefined;
     let attempt = 0;
     let stopRenewing = (): void => undefined;
+    // The connected Session, closed with the page: that ends it, and drops
+    // its listeners, at once, before the socket's close event arrives.
+    let current: WebSocketSession | null = null;
     const stop = (): void => {
       stopped = true;
       clearTimeout(timer);
       stopRenewing();
+      current?.close();
       socket?.close();
     };
     const connect = (): void => {
@@ -204,6 +208,7 @@ function VolumePage({
             return;
           }
           attempt = 0;
+          current = s;
           s.onSignedOut(() => {
             // Only while this is the page's Session.
             if (!stopped && socket === ws) {
@@ -212,7 +217,9 @@ function VolumePage({
             }
           });
           s.onCachesStale(() => {
-            setReloads((n) => n + 1);
+            if (!stopped && socket === ws) {
+              setReloads((n) => n + 1);
+            }
           });
           stopRenewing = keepRenewed(s, browserPage());
           setConnection({ status: "connected", session: s });
