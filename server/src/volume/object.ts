@@ -21,7 +21,7 @@ import {
 import type { MessageInitShape } from "@bufbuild/protobuf";
 import type { Principal } from "../auth";
 import { oauthSettings } from "../config";
-import { authenticateToken } from "../oauth";
+import { GRANT_IDLE_TTL_S, authenticateToken } from "../oauth";
 import { changesSince, lastSeq, type Change } from "./changes";
 import { chunkCipher, type ChunkCipher, type VolumeKey } from "./cipher";
 import { isChunkHash, markLost, storeChunk, type Stored } from "./chunks";
@@ -754,14 +754,15 @@ export class VolumeObject extends DurableObject<Env> {
 
   /**
    * Ends the Sessions whose token has expired, but `except`'s, which the
-   * caller is already ending, and those that renew (ADR 0041). A push is the
-   * first after expiry for every Session it would reach, so each ends then,
-   * as {@link expired} says.
+   * caller is already ending, and those that renew (ADR 0041), unless their
+   * Grant must have expired unused ({@link abandoned}). A push is the first
+   * after expiry for every Session it would reach, so each ends then, as
+   * {@link expired} says.
    */
   private shutExpired(except: string | null): void {
     const due = this.ctx.getWebSockets().flatMap((ws) => {
       const attachment = readAttachment(ws);
-      return attachment?.session != null && attachment.session !== except && expired(attachment) && !attachment.renews
+      return attachment?.session != null && attachment.session !== except && expired(attachment) && (!attachment.renews || abandoned(attachment))
         ? [{ ws, attachment }]
         : [];
     });
@@ -1636,6 +1637,16 @@ function revoked(sql: SqlStorage, key: string): boolean {
 /** Whether the token that opened a WebSocket has expired. */
 function expired(attachment: Attachment): boolean {
   return attachment.expires !== null && Date.now() >= attachment.expires;
+}
+
+/**
+ * Whether a Session that renews has been expired so long that it can't
+ * renew: {@link GRANT_IDLE_TTL_S} past its token's expiry, its Grant has gone
+ * unused that long since its last refresh, and has expired. Nothing could
+ * revoke it then, as the Grant is gone, so a push ends it (ADR 0041).
+ */
+function abandoned(attachment: Attachment): boolean {
+  return attachment.expires !== null && Date.now() >= attachment.expires + GRANT_IDLE_TTL_S * 1000;
 }
 
 /** Reads the Worker's expiry header: milliseconds since the epoch, or `null` for a token that doesn't expire. */

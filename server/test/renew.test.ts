@@ -332,6 +332,30 @@ describe("renewing a Session's sign-in (ADR 0041)", () => {
     b.close();
   });
 
+  it("ends a Session that renews once its Grant must have expired unused, at the next push", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    const device = newDevice();
+    const { tokens } = await signIn(device);
+    const a = await mount(tokens, device);
+    await create(a, `held-${device}`);
+    const b = await other();
+    const DAY_MS = 24 * HOUR_MS;
+
+    // 29 days after the token expired, the Grant may still renew it.
+    vi.setSystemTime(Date.now() + HOUR_MS + 29 * DAY_MS);
+    await create(b, `early-${device}`);
+    expect(await attachments()).toContainEqual(expect.objectContaining({ device }));
+
+    // Past 30, it can't, and its Handles go, freeing the file.
+    vi.setSystemTime(Date.now() + DAY_MS + 1000);
+    await create(b, `late-${device}`);
+    expect(await a.closed).toBe(EXPIRED_CLOSE);
+    expect(await attachments()).not.toContainEqual(expect.objectContaining({ device }));
+    const opened = await b.call({ case: "open", value: { path: [`held-${device}`], disposition: Disposition.OPEN, access: { read: true, write: true }, share: { read: true, write: true } } });
+    expect(opened.result.case).toBe("open");
+    b.close();
+  });
+
   it("closes a Session that doesn't renew at its first call after expiry, as before", async () => {
     vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
     const device = newDevice();
