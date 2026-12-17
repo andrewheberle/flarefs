@@ -260,10 +260,22 @@ func (f *FS) Truncate(ctx context.Context, id uint64, size int64) error {
 	return errors.Join(err, h.Close())
 }
 
-// Apply hands a push to both caches. It doesn't block.
+// Apply hands a push to both caches, and fails this Session's opens for
+// writing of a file whose content another Session has changed since they
+// were opened (#434). Pushes carry only other Sessions' changes. It
+// doesn't block.
 func (f *FS) Apply(changes []*flarefsv1.Change) {
 	f.extents.Apply(changes)
 	f.Cache.Apply(changes)
+	for _, c := range changes {
+		if c.GetKind() != flarefsv1.ChangeKind_CHANGE_KIND_CONTENT || c.GetEntry() == nil {
+			continue
+		}
+		if f.changedElsewhere(c.GetId(), c.GetEntry().GetGeneration()) > 0 {
+			f.log.Warn("another machine changed a file open for writing here: its reads and writes fail until it's opened again",
+				slog.Uint64("id", c.GetId()))
+		}
+	}
 }
 
 // Reset clears both caches, for a reconnect.

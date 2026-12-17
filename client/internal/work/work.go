@@ -898,7 +898,9 @@ func (c *Copy) Stat() (int64, time.Time, error) {
 // when it was last written, and the times held for the next Commit.
 type View struct {
 	Dirty bool
-	Size  int64
+	// Generation is the one the content is based on.
+	Generation uint64
+	Size       int64
 	// Written is zero if the content hasn't been written since the Copy
 	// was filled.
 	Written time.Time
@@ -934,7 +936,7 @@ func (c *Copy) publishLocked() {
 		c.view.Store(nil)
 		return
 	}
-	c.view.Store(&View{Dirty: c.state.Dirty, Size: c.content.Size(), Written: c.written, Times: c.state.Times})
+	c.view.Store(&View{Dirty: c.state.Dirty, Generation: c.state.Generation, Size: c.content.Size(), Written: c.written, Times: c.state.Times})
 }
 
 // State returns what's known of the Copy.

@@ -796,7 +796,7 @@ func TestCleanCloseCommitsNothing(t *testing.T) {
 	}
 }
 
-func TestStaleGenerationMakesAConflictedCopy(t *testing.T) {
+func TestStaleGenerationMakesAConflictedCopyAndFails(t *testing.T) {
 	s := newServer()
 	fsys := newWriteFS(t, s, t.TempDir())
 	ctx := t.Context()
@@ -807,8 +807,10 @@ func TestStaleGenerationMakesAConflictedCopy(t *testing.T) {
 	mustWrite(t, h, "mine", 0)
 	s.commitElsewhere(3, []byte("theirs"))
 
-	if err := h.Flush(ctx); err != nil {
-		t.Fatalf("Flush: %v: a conflict should still save the changes", err)
+	// The changes are saved beside the file, but the application is told
+	// the save failed, rather than believe its data is in the file (#434).
+	if err := h.Flush(ctx); !errors.Is(err, vfs.ErrChangedElsewhere) {
+		t.Fatalf("Flush = %v, want vfs.ErrChangedElsewhere", err)
 	}
 	if got, _ := s.content(3); got != "theirs" {
 		t.Errorf("the original now has %q: it should keep the other version", got)
@@ -820,23 +822,199 @@ func TestStaleGenerationMakesAConflictedCopy(t *testing.T) {
 	if e, err := fsys.Lookup(ctx, 2, name); err != nil || e.Size != 8 {
 		t.Errorf("the cache has the Conflicted copy as %v, %v", e, err)
 	}
-	// The Working copy is gone: the Handle reads the file as it now is.
-	if got := readAll(t, h); got != "theirs" {
-		t.Errorf("after the conflict the Handle reads %q", got)
-	}
-	// Writing on through the same Handle commits on the new Generation,
-	// with no second conflict, even after truncating to zero.
-	if err := h.Truncate(ctx, 0); err != nil {
-		t.Fatal(err)
-	}
-	mustWrite(t, h, "again", 0)
+	// From then on the open file fails, rather than show the application
+	// the other version under its feet, or build its writes on it.
+	expectChangedElsewhere(t, h)
 	if err := h.Flush(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if got, gen := s.content(3); got != "again" || gen != 3 {
-		t.Errorf("server has %q at generation %d", got, gen)
+		t.Errorf("a second Flush, with nothing to save, = %v", err)
 	}
 	_ = h.Close()
+	if got, gen := s.content(3); got != "theirs" || gen != 2 {
+		t.Errorf("server has %q at generation %d, want the other Session's", got, gen)
+	}
+
+	// Opened again, it reads the current Generation, and saves on it.
+	again, err := fsys.OpenWrite(ctx, 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readAll(t, again); got != "theirs" {
+		t.Errorf("opened again, the file reads %q", got)
+	}
+	mustWrite(t, again, "T", 0)
+	if err := again.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, gen := s.content(3); got != "Theirs" || gen != 3 {
+		t.Errorf("server has %q at generation %d", got, gen)
+	}
+	_ = again.Close()
+}
+
+// expectChangedElsewhere checks that reading, writing and truncating
+// through f fail with vfs.ErrChangedElsewhere.
+func expectChangedElsewhere(t *testing.T, f vfs.File) {
+	t.Helper()
+	ctx := t.Context()
+	if _, err := f.ReadAt(ctx, make([]byte, 8), 0); !errors.Is(err, vfs.ErrChangedElsewhere) {
+		t.Errorf("ReadAt = %v, want vfs.ErrChangedElsewhere", err)
+	}
+	if _, err := f.WriteAt(ctx, []byte("x"), 0); !errors.Is(err, vfs.ErrChangedElsewhere) {
+		t.Errorf("WriteAt = %v, want vfs.ErrChangedElsewhere", err)
+	}
+	if err := f.Truncate(ctx, 0); !errors.Is(err, vfs.ErrChangedElsewhere) {
+		t.Errorf("Truncate = %v, want vfs.ErrChangedElsewhere", err)
+	}
+}
+
+// pushContent hands fsys the push another Session's change to the content
+// of the file id sends.
+func pushContent(s *server, fsys *FS, id uint64) {
+	s.mu.Lock()
+	e := s.entry(id)
+	s.mu.Unlock()
+	fsys.Apply([]*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT, Entry: e}})
+}
+
+// TestFirstWriteAfterAnotherSessionsCommit checks that a file open for
+// writing, with nothing written yet, isn't written on another Session's
+// Commit made since it was opened, whether this Session heard of the
+// Commit or not (#434).
+func TestFirstWriteAfterAnotherSessionsCommit(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		// read reads the file before the other Commit, caching its extents.
+		read, push bool
+	}{
+		{name: "pushed", push: true},
+		{name: "pushed, after a read", read: true, push: true},
+		{name: "not pushed"},
+		{name: "not pushed, after a read", read: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newServer()
+			fsys := newWriteFS(t, s, t.TempDir())
+			ctx := t.Context()
+			h, err := fsys.OpenWrite(ctx, 3, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.read {
+				if got := readAll(t, h); got != "original" {
+					t.Fatalf("reads %q", got)
+				}
+			}
+			s.commitElsewhere(3, []byte("theirs"))
+			if tt.push {
+				pushContent(s, fsys, 3)
+				expectChangedElsewhere(t, h)
+			} else {
+				// Not told yet, so at worst the write lands in the
+				// Working copy, and the flush finds the Commit.
+				if _, err := h.WriteAt(ctx, []byte("mine"), 0); err != nil && !errors.Is(err, vfs.ErrChangedElsewhere) {
+					t.Fatalf("WriteAt = %v", err)
+				}
+				if err := h.Flush(ctx); err != nil && !errors.Is(err, vfs.ErrChangedElsewhere) {
+					t.Fatalf("Flush = %v", err)
+				}
+				expectChangedElsewhere(t, h)
+			}
+			_ = h.Close()
+			if got, gen := s.content(3); got != "theirs" || gen != 2 {
+				t.Errorf("server has %q at generation %d, want the other Session's Commit", got, gen)
+			}
+		})
+	}
+}
+
+// TestReadOnlyOpensCarryOn checks that another Session's change fails only
+// opens for writing.
+func TestReadOnlyOpensCarryOn(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	r, err := fsys.OpenRead(ctx, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.commitElsewhere(3, []byte("theirs"))
+	pushContent(s, fsys, 3)
+	if _, err := r.ReadAt(ctx, make([]byte, 8), 0); err != nil && !errors.Is(err, io.EOF) {
+		t.Errorf("a read-only open fails: %v", err)
+	}
+	_ = r.Close()
+}
+
+// TestOwnSessionsChangesDontCount checks that a Commit through one of this
+// Session's Handles doesn't fail its others on the file (#434).
+func TestOwnSessionsChangesDontCount(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	a, err := fsys.OpenWrite(ctx, 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readAll(t, a); got != "original" {
+		t.Fatalf("a reads %q", got)
+	}
+	b, err := fsys.OpenWrite(ctx, 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, b, "B", 0)
+	if err := b.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_ = b.Close()
+	// Truncating without a Handle of its own goes through a's.
+	c, err := fsys.OpenWrite(ctx, 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Truncate(ctx, 4); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Close()
+	mustWrite(t, a, "!", 4)
+	if err := a.Flush(ctx); err != nil {
+		t.Fatalf("a's Flush after this Session's own Commits = %v", err)
+	}
+	if got, gen := s.content(3); got != "Brig!" || gen != 4 {
+		t.Errorf("server has %q at generation %d", got, gen)
+	}
+	_ = a.Close()
+}
+
+// TestOpenJoiningAStaleWorkingCopy checks that a file opened again while
+// an earlier open holds unsaved changes on a Generation another Session has
+// since replaced fails too, rather than read and build on those changes.
+func TestOpenJoiningAStaleWorkingCopy(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	a, err := fsys.OpenWrite(ctx, 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, a, "mine", 0)
+	s.commitElsewhere(3, []byte("theirs"))
+	b, err := fsys.OpenWrite(ctx, 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectChangedElsewhere(t, b)
+	if err := a.Flush(ctx); !errors.Is(err, vfs.ErrChangedElsewhere) {
+		t.Errorf("a's Flush = %v, want vfs.ErrChangedElsewhere", err)
+	}
+	_ = a.Close()
+	_ = b.Close()
+	if got, _ := s.content(3); got != "theirs" {
+		t.Errorf("server has %q", got)
+	}
 }
 
 // randomBytes returns n bytes that chunk into chunks of their own.
@@ -1844,7 +2022,10 @@ func TestCommitsAreCountedAndObserved(t *testing.T) {
 		t.Errorf("after a known chunk, CommitStats() = %+v, want %+v", got, want)
 	}
 	s.commitElsewhere(3, []byte("theirs"))
-	save("mine")
+	mustWrite(t, h, "mine", 0)
+	if err := h.Flush(ctx); !errors.Is(err, vfs.ErrChangedElsewhere) {
+		t.Fatalf("Flush = %v, want vfs.ErrChangedElsewhere", err)
+	}
 
 	obs.mu.Lock()
 	defer obs.mu.Unlock()
@@ -2169,18 +2350,16 @@ func TestConflictKeepsWritesMadeDuringTheCommit(t *testing.T) {
 			}
 		})
 	}
-	if err := a.Flush(ctx); err != nil {
-		t.Fatal(err)
+	if err := a.Flush(ctx); !errors.Is(err, vfs.ErrChangedElsewhere) {
+		t.Fatalf("Flush = %v, want vfs.ErrChangedElsewhere", err)
 	}
 	if got, ok := s.named(2, conflictedA); !ok || got != "mineinal" {
 		t.Errorf("first Conflicted copy has %q, %v", got, ok)
 	}
 	// b's write isn't lost: the Working copy still holds it, still based on
 	// the Generation the Commit was refused at, so its next flush saves it
-	// as a Conflicted copy too.
-	if got := readAll(t, b); got != "mineinal!" {
-		t.Errorf("b reads %q", got)
-	}
+	// as a Conflicted copy too. Meanwhile b fails, as a does (#434).
+	expectChangedElsewhere(t, b)
 	if st := b.(*handle).copy.State(); !st.Dirty || st.Generation != 1 {
 		t.Errorf("Working copy state %+v, want dirty at Generation 1", st)
 	}

@@ -158,15 +158,33 @@ func (f *FS) registerOne(ctx context.Context, round uint64, h *handle) error {
 		return err
 	}
 
+	// While the connection was down, another Session may have changed the
+	// file, which this one wasn't told of. With unsaved changes, the next
+	// Commit finds out, as one of this Session's own may have landed
+	// without its reply; without, nothing tells the open but this (#434).
+	var unsaved bool
+	if h.copy != nil {
+		v, ok := h.copy.View()
+		unsaved = ok && v.Dirty
+	}
 	h.mu.Lock()
 	current, closed := h.reg.round == round, h.closed || h.cleaned
 	if current && err != nil {
 		h.reg.state = lost
+		// Another Session may have the file meanwhile, as this one no
+		// longer holds it.
+		// A file this machine deleted has nothing to save, as today.
+		if h.writable && (h.copy == nil || !h.copy.Abandoned()) {
+			h.stale = true
+		}
 	}
 	if current && err == nil {
 		h.reg.state, h.reg.handle = registered, r.GetHandle()
 		if closed {
 			h.reg.handle = 0 // released below
+		}
+		if h.writable && !unsaved && !h.created && meta.EntryOf(r.GetEntry()).Generation > h.gen {
+			h.stale = true
 		}
 	}
 	h.mu.Unlock()

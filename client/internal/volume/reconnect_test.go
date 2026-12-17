@@ -7,6 +7,7 @@ import (
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/session"
+	"github.com/andrewheberle/flarefs/client/internal/vfs"
 )
 
 // dropSession is the server's side of a WebSocket that closed: the
@@ -121,8 +122,10 @@ func TestReconnectLosesHandles(t *testing.T) {
 			s.mu.Unlock()
 			fsys.Reconnected()
 
-			if err := h.Flush(ctx); err != nil {
-				t.Fatalf("Flush: %v: a lost Handle should still save the changes", err)
+			// The changes are saved, but not in the file, which the
+			// application is told (#434).
+			if err := h.Flush(ctx); !errors.Is(err, vfs.ErrChangedElsewhere) {
+				t.Fatalf("Flush = %v, want vfs.ErrChangedElsewhere: a lost Handle should still save the changes, and fail", err)
 			}
 			if got, ok := s.named(2, conflictedA); !ok || got != "mineinal" {
 				t.Errorf("Conflicted copy has %q, %v", got, ok)
@@ -257,7 +260,11 @@ func TestReconnectDuringACommit(t *testing.T) {
 				s.dropSession()
 				fsys.Reconnected()
 			}
-			if err := h.Flush(ctx); err != nil {
+			err = h.Flush(ctx)
+			if tt.lose && !errors.Is(err, vfs.ErrChangedElsewhere) {
+				t.Fatalf("Flush = %v, want vfs.ErrChangedElsewhere", err)
+			}
+			if !tt.lose && err != nil {
 				t.Fatalf("Flush: %v", err)
 			}
 			if tt.lose {
@@ -270,6 +277,52 @@ func TestReconnectDuringACommit(t *testing.T) {
 			if err := h.Close(); err != nil {
 				t.Errorf("Close: %v", err)
 			}
+		})
+	}
+}
+
+// TestReconnectFailsAStaleOpen checks that an open for writing with nothing
+// unsaved fails after a reconnect if another Session changed the file while
+// the connection was down, or the Handle was lost, as this Session wasn't
+// told (#434). Without either, it carries on.
+func TestReconnectFailsAStaleOpen(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		meanwhile func(s *server)
+		fails     bool
+	}{
+		{name: "nothing changed", meanwhile: func(*server) {}},
+		{name: "another Session committed", meanwhile: func(s *server) { s.put(3, []byte("theirs")); s.files[3].gen++ }, fails: true},
+		{name: "another Session opened it", meanwhile: func(s *server) {
+			s.onOpen = func(*flarefsv1.Open) error { return refusal(flarefsv1.Code_CODE_SHARING_VIOLATION) }
+		}, fails: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newServer()
+			fsys := newWriteFS(t, s, t.TempDir())
+			ctx := t.Context()
+			h, err := fsys.OpenWrite(ctx, 3, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := readAll(t, h); got != "original" {
+				t.Fatalf("reads %q", got)
+			}
+			s.dropSession()
+			s.mu.Lock()
+			tt.meanwhile(s)
+			s.mu.Unlock()
+			fsys.Reconnected()
+			_, _ = h.(*handle).registered(ctx)
+			if tt.fails {
+				expectChangedElsewhere(t, h)
+			} else {
+				mustWrite(t, h, "O", 0)
+				if err := h.Flush(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_ = h.Close()
 		})
 	}
 }
