@@ -27,7 +27,7 @@ A multi-user file system on Cloudflare Workers, Durable Objects and R2, which Wi
 | Linux client | ✅ | Through FUSE 3 |
 | Read-only web access in the browser | ✅ | Browse and download, signed in through the Worker's own OAuth server |
 | Uploads, renames, moves and deletes on the web | 🚧 | [#211](https://github.com/andrewheberle/flarefs/issues/211), [#212](https://github.com/andrewheberle/flarefs/issues/212) |
-| Agents (MCP Access) | ✅ | Read-only, at `/mcp`, signed in through the Worker's own OAuth server |
+| Agents (MCP Access) | ✅ | Read-only, at `/mcp`, signed in through the Worker's own OAuth server, or with a service account's key |
 | Windows mount at sign-in, with "Map network drive" | ✅ | Through the WinFsp Launcher, registered by the MSI, or for the zip with [client/contrib/windows](client/contrib/windows/README.md) |
 | Windows installer (MSI) and code signing | ✅ | An amd64 MSI that needs WinFsp, and Authenticode-signed exes (ADR 0033) |
 | macOS | ➖ | Out of scope |
@@ -55,7 +55,8 @@ A multi-user file system on Cloudflare Workers, Durable Objects and R2, which Wi
 | Per-user sign-in through one identity provider | ✅ | The Worker's own OAuth server (ADR 0034), for `flarefs login`, the web app and agents |
 | Per-**Volume** lists of who may use it | ✅ | Each **Volume**'s `users` list, for every client that signs in |
 | Service accounts for mounts in CI, scripts and servers | ✅ | Keys the operator issues, scoped and expiring (ADR 0036), taken by `flarefs mount` and `flarefs history` |
-| Service accounts for agents and backups | 🚧 | The `mcp` scope in [#349](https://github.com/andrewheberle/flarefs/issues/349), and the `backup` scope with [#222](https://github.com/andrewheberle/flarefs/issues/222) |
+| Service accounts for agents | ✅ | Keys with the `mcp` scope, given to an MCP client as a bearer header |
+| Service accounts for backups | 🚧 | The `backup` scope, with [#222](https://github.com/andrewheberle/flarefs/issues/222) |
 | Agents signing in over OAuth | ✅ | The Worker's own OAuth server (ADR 0034), after a consent page for each new client |
 | Roles, such as read-only users | 🚧 | Phase 3 |
 | Permissions finer than per **Volume** | ❌ | |
@@ -114,7 +115,7 @@ The terms in bold are defined in [GLOSSARY.md](GLOSSARY.md).
   - Logs, like traces and metrics, name files only by their extension unless `--trace-names` is given.
 - **Garbage collection:** once a day, each **Volume** finds which chunks nothing references, condemns them, and deletes them from R2 once they've been condemned for 31 days. Once a week it lists R2, deletes objects an abandoned upload left without a row, and reports chunks whose object is missing or the wrong size. Uploads and **Commits** are fenced against each step.
 - **Web access, read-only:** a file manager in the browser on a hostname of its own, signed in through the Worker's own OAuth server and the deployment's identity provider, with each **Volume** on the web only for the emails it lists. It browses folders, which update as other machines change them, sorts them, leaves out hidden files and dotfiles until asked to show them, and downloads files.
-- **Agents, read-only:** an MCP server at `/mcp` that lists **Volumes** and folders, reads text and images, and shows earlier **Generations**, deleted files and who has a file **Locked**, each call as the signed-in user through a short-lived **Session** (ADR 0035).
+- **Agents, read-only:** an MCP server at `/mcp` that lists **Volumes** and folders, reads text and images, and shows earlier **Generations**, deleted files and who has a file **Locked**, each call as the signed-in user, or a **Service account** with the `mcp` scope, through a short-lived **Session** (ADR 0035, ADR 0036).
 - **Observability:** OpenTelemetry traces (`--trace`, `--trace-file`) and Prometheus metrics (`--metrics-addr`), which name files only by their extension unless `--trace-names` is given.
 - **Testing:**
   - Integration tests run on Linux and Windows against a local server, behind a proxy that adds latency and drops connections.
