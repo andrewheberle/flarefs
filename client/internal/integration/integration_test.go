@@ -420,12 +420,14 @@ func conflictedCopyOf(dir, name string) string {
 }
 
 // TestOpenFileFailsOnceAnotherMountChangesIt opens a file for writing on
-// one mount, changes it on the other, and checks that the first mount's
-// open fails rather than write on the other's content, and that the file
-// keeps the other's change (#434). Opened again, it works.
+// one mount, loses that mount's connection so the server releases its
+// Handle, changes the file on the other, and checks that once the first
+// reconnects, writing through its open file fails rather than build on
+// the content it opened (#434). While both are connected, the other
+// mount's write would be refused (ADR 0043).
 func TestOpenFileFailsOnceAnotherMountChangesIt(t *testing.T) {
 	a := startMount(t, "")
-	b := startMount(t, "")
+	b := startMountAt(t, env.server, "")
 	const name = "changed-while-open.txt"
 	original := []byte("the original content\n")
 	theirs := []byte("their newer contents\n")
@@ -438,11 +440,8 @@ func TestOpenFileFailsOnceAnotherMountChangesIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := overwriteAt(b.path(name), theirs); err != nil {
-		_ = f.Close()
-		t.Fatal(err)
-	}
-	eventually(t, 5*time.Second, "a reads b's change", func() bool { return contentIs(a.path(name), theirs) })
+	changedWhileAway(t, b.path(name), theirs)
+	eventually(t, 10*time.Second, "a reads b's change", func() bool { return contentIs(a.path(name), theirs) })
 	_, writeErr := f.WriteAt([]byte("mine"), 0)
 	syncErr := f.Sync()
 	closeErr := f.Close()
@@ -455,19 +454,28 @@ func TestOpenFileFailsOnceAnotherMountChangesIt(t *testing.T) {
 	}
 
 	mine := []byte("mine, opened again!!\n")
-	if err := overwriteAt(a.path(name), mine); err != nil {
-		t.Fatalf("writing the file opened again: %v", err)
-	}
+	eventually(t, 5*time.Second, "a writes the file opened again", func() bool { return overwriteAt(a.path(name), mine) == nil })
 	eventually(t, 5*time.Second, "b reads a's write", func() bool { return contentIs(b.path(name), mine) })
 }
 
+// changedWhileAway takes the proxy down, which a mount through it reaches
+// the server by, so the server releases its Handles; overwrites path with
+// b, through a mount that reaches the server directly, once the server
+// lets it; and brings the proxy back.
+func changedWhileAway(t *testing.T, path string, b []byte) {
+	t.Helper()
+	env.proxy.setDown(true)
+	defer env.proxy.setDown(false)
+	eventually(t, 10*time.Second, "the other mount writes the file", func() bool { return overwriteAt(path, b) == nil })
+}
+
 // TestSaveToAConflictedCopyFails writes a file on one mount, changes it on
-// the other before the first saves, and checks that the first mount's save
-// goes to a Conflicted copy and is reported as failed, rather than as
-// saved (#434).
+// the other while the first's connection is lost, before the first saves,
+// and checks that the first mount's save goes to a Conflicted copy and is
+// reported as failed, rather than as saved (#434).
 func TestSaveToAConflictedCopyFails(t *testing.T) {
 	a := startMount(t, "")
-	b := startMount(t, "")
+	b := startMountAt(t, env.server, "")
 	const name = "conflicted-save.txt"
 	original := []byte("the original content\n")
 	theirs := []byte("their newer contents\n")
@@ -484,10 +492,7 @@ func TestSaveToAConflictedCopyFails(t *testing.T) {
 		_ = f.Close()
 		t.Fatal(err)
 	}
-	if err := overwriteAt(b.path(name), theirs); err != nil {
-		_ = f.Close()
-		t.Fatal(err)
-	}
+	changedWhileAway(t, b.path(name), theirs)
 	// Windows can't report a failure at the close, so the save is a sync,
 	// as a database makes.
 	if err := f.Sync(); err == nil {
@@ -496,7 +501,7 @@ func TestSaveToAConflictedCopyFails(t *testing.T) {
 	_ = f.Close()
 
 	var copied string
-	eventually(t, 5*time.Second, "b sees the Conflicted copy", func() bool {
+	eventually(t, 10*time.Second, "b sees the Conflicted copy", func() bool {
 		copied = conflictedCopyOf(b.dir, name)
 		return copied != ""
 	})
@@ -506,7 +511,5 @@ func TestSaveToAConflictedCopyFails(t *testing.T) {
 	if !contentIs(b.path(name), theirs) {
 		t.Error("the file lost b's change")
 	}
-	if !contentIs(a.path(name), theirs) {
-		t.Error("opened again on a, the file doesn't read b's change")
-	}
+	eventually(t, 5*time.Second, "a reads b's change", func() bool { return contentIs(a.path(name), theirs) })
 }

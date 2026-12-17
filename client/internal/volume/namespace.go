@@ -33,6 +33,7 @@ func (f *FS) OpenWrite(ctx context.Context, id uint64, read bool) (vfs.File, err
 	defer f.endOpen()
 	r, err := f.open(ctx, o)
 	if err != nil {
+		f.refusedWriter(ctx, err, id, path)
 		return nil, fmt.Errorf("opening %d for writing: %w", id, err)
 	}
 	e := meta.EntryOf(r.GetEntry())
@@ -67,6 +68,7 @@ func (f *FS) Create(ctx context.Context, parent uint64, name string, opts vfs.Cr
 	defer f.endOpen()
 	r, err := f.open(ctx, o)
 	if err != nil {
+		f.refusedWriter(ctx, err, 0, path)
 		return vfs.Entry{}, nil, fmt.Errorf("creating %s: %w", tracing.Quote(name), err)
 	}
 	e := meta.EntryOf(r.GetEntry())

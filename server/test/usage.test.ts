@@ -108,7 +108,8 @@ describe("Used space", () => {
       look("an unlink with no Handle");
       const c = openAt(sql, "c", ["c"]);
       save(sql, "c", c, 60, 4);
-      unlink(sql, { session: "x", folder: 1, name: "c", isFolder: false }, NOW);
+      // By the Session writing it, as another's is refused (ADR 0043).
+      unlink(sql, { session: "c", folder: 1, name: "c", isFolder: false }, NOW);
       look("an unlink with a Handle open");
       release(sql, "c", c.handle, NOW);
       look("its last Handle released");
@@ -128,11 +129,11 @@ describe("Used space", () => {
       save(sql, "f", f, 90, 7);
       release(sql, "f", f.handle, NOW);
       openAt(sql, "f2", ["f2"]);
-      posixRename(sql, { session: "x", folder: 1, name: "f", toFolder: 1, toName: "f2" }, NOW);
+      posixRename(sql, { session: "f2", folder: 1, name: "f", toFolder: 1, toName: "f2" }, NOW);
       look("a POSIX rename replacing a file");
       const h = openAt(sql, "s", ["h"]);
       save(sql, "s", h, 110, 8);
-      unlink(sql, { session: "x", folder: 1, name: "h", isFolder: false }, NOW);
+      unlink(sql, { session: "s", folder: 1, name: "h", isFolder: false }, NOW);
       closeSession(sql, "s", NOW);
       look("its Session closing");
       return seen;
@@ -223,7 +224,10 @@ function chunksIn(id: string, lengths: readonly number[]): Promise<Extent[]> {
   return runInDurableObject(stub(id), (_, state) => lengths.map((length, n) => chunk(state.storage.sql, n + 1, length)));
 }
 
-/** Creates `name` and commits `extents` to it, returning the Commit's Reply. */
+/**
+ * Creates `name`, commits `extents` to it and releases its Handle, as a
+ * client's close does, returning the Commit's Reply.
+ */
 async function write(client: TestClient, name: string, extents: readonly Extent[]): Promise<Reply> {
   const opened = await client.call({
     case: "open",
@@ -233,7 +237,7 @@ async function write(client: TestClient, name: string, extents: readonly Extent[
     throw new Error(`open: ${JSON.stringify(opened.result)}`);
   }
   const { entry, handle } = opened.result.value;
-  return client.call({
+  const committed = await client.call({
     case: "commit",
     value: {
       id: entry?.id ?? 0n,
@@ -243,6 +247,8 @@ async function write(client: TestClient, name: string, extents: readonly Extent[
       extents: [...extents],
     },
   });
+  await client.call({ case: "release", value: { handle } });
+  return committed;
 }
 
 /** Opens a file, returning its ID and Handle, failing if the open is refused. */

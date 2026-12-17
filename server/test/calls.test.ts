@@ -266,10 +266,12 @@ describe("deletes and renames across Sessions", () => {
   it("keep a file a POSIX delete removed reachable by ID while a Handle is open", async () => {
     const [a, b] = await sessions();
     const name = uniqueName();
+    // Open for reading, sharing delete: one open for writing would refuse
+    // the delete (ADR 0043).
     const f = openResult(
       await a.call({
         case: "open",
-        value: { path: [name], disposition: Disposition.OPEN_IF, access: { read: true, write: true }, posix: true },
+        value: { path: [name], disposition: Disposition.OPEN_IF, access: { read: true }, share: { read: true, delete: true } },
       }),
     );
     const unlinked = await b.call({ case: "unlink", value: { folder: 1n, name } });

@@ -69,6 +69,12 @@ func (o open) accessMask() uint32 {
 	return mask
 }
 
+// writes reports whether the open writes the file: it asks for write
+// access, or overwrites or supersedes it.
+func (o open) writes() bool {
+	return o.access&bitWrite != 0 || o.disposition != windows.FILE_OPEN
+}
+
 // skipsServer reports whether the client answers the open without
 // registering a Handle (ADR 0006): it opens, and has no data access or
 // only reads and shares everything.
@@ -306,8 +312,10 @@ func compare(t *testing.T, cases []string, ntfs, vol []string, deviation func(i 
 // TestShareModesMatchNTFS opens a file twice, the second open from the
 // other Session, for every access × Share mode of the first and every
 // access × Share mode × open, overwrite or supersede of the second: 12,288
-// pairs. The only allowed difference is ADR 0006's: an open that skips the
-// server neither refuses nor is refused by another Session's open.
+// pairs. The allowed differences are ADR 0006's, that an open that skips
+// the server neither refuses nor is refused by another Session's open, and
+// ADR 0043's, that a second Session can't write a file the first has open
+// for writing, whatever the Share modes allow.
 func TestShareModesMatchNTFS(t *testing.T) {
 	ntfs, vol := shareSetUp(t)
 	var pairs [][2]open
@@ -354,10 +362,14 @@ func TestShareModesMatchNTFS(t *testing.T) {
 	for i, p := range pairs {
 		names[i] = fmt.Sprintf("first %s, second %s", p[0], p[1])
 	}
+	sharing := "second " + status(uint32(windows.STATUS_SHARING_VIOLATION))
 	compare(t, names, ntfsResults, volResults, func(i int) bool {
 		first, second := pairs[i][0], pairs[i][1]
-		return ntfsResults[i] == "second "+status(uint32(windows.STATUS_SHARING_VIOLATION)) && volResults[i] == "second ok" &&
+		skipped := ntfsResults[i] == sharing && volResults[i] == "second ok" &&
 			(first.skipsServer() || second.skipsServer())
+		oneWriter := ntfsResults[i] == "second ok" && volResults[i] == sharing &&
+			first.access&bitWrite != 0 && second.writes()
+		return skipped || oneWriter
 	})
 	noConflictedCopies(t, vol, "open")
 }
@@ -403,8 +415,9 @@ func noConflictedCopies(t *testing.T, s sides, dir string) {
 // TestRenameAndDeleteMatchNTFS holds a file open through the first
 // Session, with every access × Share mode, and then from the other renames
 // a file onto it, renames its folder, or marks it delete pending (ADR
-// 0007's classic rules). The only allowed difference is ADR 0006's: an
-// open that skips the server blocks nothing in another Session.
+// 0007's classic rules). The allowed differences are ADR 0006's, that an
+// open that skips the server blocks nothing in another Session, and ADR
+// 0043's, that a file open for writing can't be marked from another.
 func TestRenameAndDeleteMatchNTFS(t *testing.T) {
 	ntfs, vol := shareSetUp(t)
 	firsts := firstOpens()
@@ -438,7 +451,12 @@ func TestRenameAndDeleteMatchNTFS(t *testing.T) {
 				volResults[i] = k.run(vol, i, first)
 			}
 			requireConnected(t, vol)
-			compare(t, names, ntfsResults, volResults, func(i int) bool { return firsts[i].skipsServer() })
+			compare(t, names, ntfsResults, volResults, func(i int) bool {
+				oneWriter := k.name == "mark an open file delete pending" && firsts[i].access&bitWrite != 0 &&
+					strings.HasPrefix(ntfsResults[i], "mark ok") &&
+					strings.HasPrefix(volResults[i], "mark "+status(uint32(windows.STATUS_SHARING_VIOLATION)))
+				return firsts[i].skipsServer() || oneWriter
+			})
 		})
 	}
 }
@@ -520,8 +538,9 @@ func deletePending(s sides, i int, first open) string {
 }
 
 // TestPlainDeleteIsDeletePending deletes a file with DeleteFileW while the
-// other Session has it open for writing, which registers a Handle (an open
-// that skips the server wouldn't stop the delete, ADR 0006). Windows tries
+// other Session has it open for reading, sharing delete, which registers a
+// Handle (an open that skips the server wouldn't stop the delete, ADR
+// 0006, and one for writing refuses it, ADR 0043). Windows tries
 // a POSIX delete first: NTFS
 // removes the name at once, while the Volume takes the classic delete and
 // leaves the file delete pending until the last Handle closes (ADR 0007).
@@ -532,7 +551,7 @@ func TestPlainDeleteIsDeletePending(t *testing.T) {
 	makeFiles(t, vol, []string{name, syncFile})
 	run := func(s sides) string {
 		pa, pb := s.paths(name)
-		h1, s1 := openFile(pa, open{access: bitRead | bitWrite, share: shareAll, disposition: windows.FILE_OPEN})
+		h1, s1 := openFile(pa, open{access: bitRead, share: bitRead | bitDelete, disposition: windows.FILE_OPEN})
 		if s1 != 0 {
 			return "first " + status(s1)
 		}
@@ -559,6 +578,54 @@ func TestPlainDeleteIsDeletePending(t *testing.T) {
 	}{
 		{"NTFS", ntfs, "delete ok, probe b NAME_NOT_FOUND, at the end: probe a NAME_NOT_FOUND"},
 		{"the Volume", vol, "delete ok, probe b DELETE_PENDING, at the end: probe a NAME_NOT_FOUND"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := run(tt.s)
+			requireConnected(t, tt.s)
+			if got != tt.want {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestPlainDeleteOfAFileOpenForWriting deletes a file with DeleteFileW
+// while the other Session has it open for writing, sharing everything.
+// NTFS removes it; the Volume refuses, leaving it as it was, as it would
+// otherwise go when its writer closes it, with what was written (ADR 0043).
+func TestPlainDeleteOfAFileOpenForWriting(t *testing.T) {
+	ntfs, vol := shareSetUp(t)
+	const name = `plain\writing`
+	makeFiles(t, ntfs, []string{name, syncFile})
+	makeFiles(t, vol, []string{name, syncFile})
+	run := func(s sides) string {
+		pa, pb := s.paths(name)
+		h1, s1 := openFile(pa, open{access: bitRead | bitWrite, share: shareAll, disposition: windows.FILE_OPEN})
+		if s1 != 0 {
+			return "first " + status(s1)
+		}
+		result := "delete ok"
+		switch err := windows.DeleteFile(windows.StringToUTF16Ptr(pb)); {
+		case errors.Is(err, windows.ERROR_SHARING_VIOLATION):
+			result = "delete SHARING_VIOLATION"
+		case err != nil:
+			result = "delete " + err.Error()
+		}
+		if c := catchUp(s.a); c != "ok" {
+			result += ", catch up " + c
+		}
+		result += ", probe b " + probe(pb)
+		_ = windows.CloseHandle(h1)
+		return result + ", at the end: probe a " + probe(pa)
+	}
+	tests := []struct {
+		name string
+		s    sides
+		want string
+	}{
+		{"NTFS", ntfs, "delete ok, probe b NAME_NOT_FOUND, at the end: probe a NAME_NOT_FOUND"},
+		{"the Volume", vol, "delete SHARING_VIOLATION, probe b ok, at the end: probe a ok"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

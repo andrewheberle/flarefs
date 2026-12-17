@@ -89,7 +89,7 @@ What a **Handle** allows other **Handles** on the same file to do: read, write a
 _Avoid_: Share access, deny mode
 
 **Sharing violation**:
-The refusal of an open, rename or delete because it conflicts with another **Handle**'s access or **Share mode**.
+The refusal of an open, rename or delete because it conflicts with another **Handle**'s access or **Share mode**, or because another **Session** has the file open for writing (ADR 0043).
 
 **Delete pending**:
 The state of a file deleted while **Handles** on it are still open: its name stays, new opens of it fail, and it is removed when the last of those **Handles** closes.

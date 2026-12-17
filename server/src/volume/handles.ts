@@ -29,6 +29,41 @@ export function checkShare(sql: SqlStorage, session: string, ino: number, wanted
 }
 
 /**
+ * Reports whether another Session than `session` has a Handle on file `ino`
+ * with write access (ADR 0043).
+ */
+export function otherWrites(sql: SqlStorage, session: string, ino: number): boolean {
+  return (
+    sql
+      .exec(
+        "SELECT 1 FROM handles WHERE ino = ? AND session != ? AND (access & ?) != 0 LIMIT 1",
+        ino,
+        session,
+        WRITE,
+      )
+      .toArray().length > 0
+  );
+}
+
+/**
+ * Refuses a change to file `ino` by `session` while another Session has it
+ * open for writing, whatever either Share mode says: one Session at a time
+ * writes a file (ADR 0043). A Session never blocks itself.
+ *
+ * @param what - What's refused, for the detail: "opened for writing",
+ * "deleted" or "replaced".
+ * @throws {@link Refusal} with {@link Code.SHARING_VIOLATION}.
+ */
+export function checkWriter(sql: SqlStorage, session: string, ino: number, what: string): void {
+  if (otherWrites(sql, session, ino)) {
+    throw new Refusal(
+      Code.SHARING_VIOLATION,
+      `another Session has the file open for writing, so it can't be ${what}`,
+    );
+  }
+}
+
+/**
  * Registers a Handle on `ino` for `session`. Check it with {@link checkShare}
  * first.
  *

@@ -233,3 +233,10 @@ func saveAgain(path string) bool {
 	defer func() { _ = f.Close() }()
 	return f.Sync() == nil
 }
+
+// isBusy reports whether err is the refusal of an open, delete or rename
+// of a file another Session has open for writing (ADR 0043): a Sharing
+// violation, or for a rename onto it, access denied (ADR 0007).
+func isBusy(err error) bool {
+	return errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_ACCESS_DENIED)
+}

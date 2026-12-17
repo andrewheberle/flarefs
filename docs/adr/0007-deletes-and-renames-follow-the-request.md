@@ -1,5 +1,7 @@
 # Deletes and renames follow the semantics of the request
 
+> Amended by ADR 0043: while another **Session** has a file open for writing, a POSIX delete of it, or a POSIX rename onto it, is refused with a **Sharing violation**, and so is marking it **Delete pending**, even when the writer's **Handle** shares delete.
+
 Each delete or rename is judged by how it was asked for, so Windows clients get file-server behaviour and Linux programs can still remove files they have open.
 
 - **Classic requests** (Windows clients): renaming onto a file, or renaming a folder, is refused with access denied while another **Session** has a **Handle** on the file or on anything inside the folder. A delete marks the file delete pending: other **Sessions**' opens of it fail, and it's removed when the last **Handle** closes.

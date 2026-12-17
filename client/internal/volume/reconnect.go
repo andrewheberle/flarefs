@@ -211,6 +211,13 @@ func (f *FS) registerOne(ctx context.Context, round uint64, h *handle) error {
 		}
 	case err != nil && h.copy != nil && h.copy.Abandoned():
 		// This machine deleted the file, so there's nothing to save.
+	case err != nil && code(err) == flarefsv1.Code_CODE_SHARING_VIOLATION && h.writable:
+		// Another machine opened it for writing while this one was away
+		// (ADR 0043): this open fails, and its unsaved changes go to a
+		// Conflicted copy.
+		f.log.Warn("can't open a file for writing again after a reconnect, as another machine has it open for writing: reads and writes through it fail until it's opened again, and its next save goes to a Conflicted copy",
+			tracing.LogPath("file", path))
+		f.logHolders(ctx, h.id, path)
 	case err != nil:
 		f.log.Warn("can't register a file's Handle again after a reconnect: its next save goes to a Conflicted copy",
 			tracing.LogPath("file", path), slog.Any("err", err))

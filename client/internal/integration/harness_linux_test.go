@@ -100,3 +100,9 @@ func saveAgain(path string) bool {
 	}
 	return f.Close() == nil
 }
+
+// isBusy reports whether err is the refusal of an open, delete or rename
+// of a file another Session has open for writing (ADR 0043): EBUSY.
+func isBusy(err error) bool {
+	return errors.Is(err, syscall.EBUSY)
+}
