@@ -38,6 +38,12 @@ var ErrDeletePending = errors.New("delete pending")
 // reason wraps it too.
 var ErrNoSpace = errors.New("the Volume is full")
 
+// ErrChangedElsewhere is returned for reading or writing through a file
+// open for writing whose content another Session changed while it was
+// open, and for the flush that found it so, which saved the changes as a
+// Conflicted copy. The application must open the file again (#434).
+var ErrChangedElsewhere = errors.New("another machine changed the file while it was open for writing: open it again")
+
 // Space is a mounted Volume's size and free space, in bytes, as the
 // adapters report them.
 type Space struct {

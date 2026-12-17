@@ -391,3 +391,122 @@ func TestSaveShowsInMetrics(t *testing.T) {
 		}
 	}
 }
+
+// overwriteAt writes b at the start of the file at path, opened for
+// reading and writing as a database would, without truncating it.
+func overwriteAt(path string, b []byte) error {
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteAt(b, 0)
+	return errors.Join(err, f.Close())
+}
+
+// conflictedCopyOf returns the name of a Conflicted copy of the file
+// called name in dir, or "" if there's none.
+func conflictedCopyOf(dir, name string) string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return ""
+	}
+	stem := strings.TrimSuffix(name, filepath.Ext(name))
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), stem+" (") && strings.Contains(e.Name(), "conflicted copy") {
+			return e.Name()
+		}
+	}
+	return ""
+}
+
+// TestOpenFileFailsOnceAnotherMountChangesIt opens a file for writing on
+// one mount, changes it on the other, and checks that the first mount's
+// open fails rather than write on the other's content, and that the file
+// keeps the other's change (#434). Opened again, it works.
+func TestOpenFileFailsOnceAnotherMountChangesIt(t *testing.T) {
+	a := startMount(t, "")
+	b := startMount(t, "")
+	const name = "changed-while-open.txt"
+	original := []byte("the original content\n")
+	theirs := []byte("their newer contents\n")
+	if err := writeFile(a.path(name), original); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 5*time.Second, "b reads the file", func() bool { return contentIs(b.path(name), original) })
+
+	f, err := os.OpenFile(a.path(name), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := overwriteAt(b.path(name), theirs); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	eventually(t, 5*time.Second, "a reads b's change", func() bool { return contentIs(a.path(name), theirs) })
+	_, writeErr := f.WriteAt([]byte("mine"), 0)
+	syncErr := f.Sync()
+	closeErr := f.Close()
+	if writeErr == nil && syncErr == nil && closeErr == nil {
+		t.Error("writing through the open file, then syncing and closing it, all succeeded: want it to fail")
+	}
+	time.Sleep(time.Second)
+	if !contentIs(b.path(name), theirs) {
+		t.Error("the file lost b's change")
+	}
+
+	mine := []byte("mine, opened again!!\n")
+	if err := overwriteAt(a.path(name), mine); err != nil {
+		t.Fatalf("writing the file opened again: %v", err)
+	}
+	eventually(t, 5*time.Second, "b reads a's write", func() bool { return contentIs(b.path(name), mine) })
+}
+
+// TestSaveToAConflictedCopyFails writes a file on one mount, changes it on
+// the other before the first saves, and checks that the first mount's save
+// goes to a Conflicted copy and is reported as failed, rather than as
+// saved (#434).
+func TestSaveToAConflictedCopyFails(t *testing.T) {
+	a := startMount(t, "")
+	b := startMount(t, "")
+	const name = "conflicted-save.txt"
+	original := []byte("the original content\n")
+	theirs := []byte("their newer contents\n")
+	if err := writeFile(a.path(name), original); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 5*time.Second, "b reads the file", func() bool { return contentIs(b.path(name), original) })
+
+	f, err := os.OpenFile(a.path(name), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteAt([]byte("MINE"), 0); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := overwriteAt(b.path(name), theirs); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	// Windows can't report a failure at the close, so the save is a sync,
+	// as a database makes.
+	if err := f.Sync(); err == nil {
+		t.Error("the sync succeeded: want it to fail, as the changes didn't reach the file")
+	}
+	_ = f.Close()
+
+	var copied string
+	eventually(t, 5*time.Second, "b sees the Conflicted copy", func() bool {
+		copied = conflictedCopyOf(b.dir, name)
+		return copied != ""
+	})
+	if want := []byte("MINEoriginal content\n"); !contentIs(b.path(copied), want) {
+		t.Errorf("the Conflicted copy %q doesn't hold a's changes", copied)
+	}
+	if !contentIs(b.path(name), theirs) {
+		t.Error("the file lost b's change")
+	}
+	if !contentIs(a.path(name), theirs) {
+		t.Error("opened again on a, the file doesn't read b's change")
+	}
+}

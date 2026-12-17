@@ -85,8 +85,9 @@ var codes = map[flarefsv1.Code]Status{
 // code's Status. The vfs errors for what the cache knows, such as an entry
 // that doesn't exist or is Delete pending, give the Status of the refusal
 // the server would make. Writing a file open only for reading gives EBADF;
-// a lost or ended connection, or a chunk transfer that kept failing, EIO
-// and STATUS_UNEXPECTED_NETWORK_ERROR; and anything else EIO.
+// a file another machine changed while it was open for writing, a lost or
+// ended connection, or a chunk transfer that kept failing, EIO and
+// STATUS_UNEXPECTED_NETWORK_ERROR; and anything else EIO.
 func Of(err error) Status {
 	if err == nil {
 		return Status{0, StatusSuccess}
@@ -113,6 +114,10 @@ func Of(err error) Status {
 		return codes[flarefsv1.Code_CODE_NO_SPACE]
 	case errors.Is(err, vfs.ErrNotWritable):
 		return Status{syscall.EBADF, StatusAccessDenied}
+	case errors.Is(err, vfs.ErrChangedElsewhere):
+		// What Windows reports for a file on a network share that went
+		// away under an open (#434).
+		return Status{syscall.EIO, StatusUnexpectedNetworkError}
 	case errors.Is(err, session.ErrDisconnected),
 		errors.Is(err, session.ErrConnectionLost),
 		errors.Is(err, session.ErrRejected),

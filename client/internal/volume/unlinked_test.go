@@ -208,7 +208,7 @@ func TestUnlinkDuringASave(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := fsys.commit(ctx, h.copy, h.id, id, tt.lost); err != nil {
+			if _, err := fsys.commit(ctx, h.copy, h.id, id, tt.lost); err != nil {
 				t.Errorf("commit: %v", err)
 			}
 			if commits, uploads, _ := s.counts(); commits != 0 || uploads != tt.uploads {

@@ -635,7 +635,7 @@ func TestSparseViewDoesntWaitForAFetch(t *testing.T) {
 			if !c.HoldTimes(Times{Created: created}) {
 				t.Fatal("HoldTimes of a dirty Copy held nothing")
 			}
-			want := View{Dirty: true, Size: size + 4, Times: Times{Created: created}}
+			want := View{Dirty: true, Generation: 3, Size: size + 4, Times: Times{Created: created}}
 
 			done := tc.hold(c, started)
 			got := make(chan View, 1)

@@ -1,6 +1,7 @@
 package volume
 
 import (
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -184,8 +185,8 @@ func TestConflictedCopyGetsTheHeldTimes(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.commitElsewhere(3, []byte("theirs"))
-	if err := h.Flush(ctx); err != nil {
-		t.Fatal(err)
+	if err := h.Flush(ctx); !errors.Is(err, vfs.ErrChangedElsewhere) {
+		t.Fatalf("Flush = %v, want vfs.ErrChangedElsewhere", err)
 	}
 	const name = "a (test-host's conflicted copy 2026-12-03 090507).txt"
 	s.mu.Lock()

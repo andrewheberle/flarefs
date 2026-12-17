@@ -158,18 +158,50 @@ func (f *FS) registerOne(ctx context.Context, round uint64, h *handle) error {
 		return err
 	}
 
+	// While the connection was down, another Session may have changed the
+	// file, which this one wasn't told of. With unsaved changes, the next
+	// Commit finds out, as one of this Session's own may have landed
+	// without its reply; without, nothing tells the open but this (#434).
+	var unsaved bool
+	if h.copy != nil {
+		v, ok := h.copy.View()
+		unsaved = ok && v.Dirty
+	}
+	// A Commit of this Session's under way may have landed the newer
+	// Generation; its outcome decides, through advanced.
+	committing := f.committing(h.id)
 	h.mu.Lock()
 	current, closed := h.reg.round == round, h.closed || h.cleaned
 	if current && err != nil {
 		h.reg.state = lost
+		// Another Session may have the file meanwhile, as this one no
+		// longer holds it.
+		// A file this machine deleted has nothing to save, as today.
+		if h.writable && (h.copy == nil || !h.copy.Abandoned()) {
+			h.stale = true
+		}
 	}
 	if current && err == nil {
 		h.reg.state, h.reg.handle = registered, r.GetHandle()
 		if closed {
 			h.reg.handle = 0 // released below
 		}
+		if gen := meta.EntryOf(r.GetEntry()).Generation; h.writable && !unsaved && gen > h.gen {
+			// Recorded either way, so an overwrite under way doesn't clear
+			// the mark.
+			h.foreign = max(h.foreign, gen)
+			if !committing {
+				h.stale = true
+			}
+		}
 	}
 	h.mu.Unlock()
+	if committing {
+		// The Commit may have ended meanwhile, after its own handoff ran:
+		// settle the Generation recorded here, unless a Commit is under
+		// way, whose end will.
+		f.settleIfIdle(h)
+	}
 	switch {
 	case !current:
 		// A newer round has it. In case this Open still reached the server,

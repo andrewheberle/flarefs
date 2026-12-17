@@ -101,6 +101,17 @@ type FS struct {
 	// handles are the open files and folders, by ID.
 	hmu     sync.Mutex
 	handles map[uint64][]*handle
+	// commits counts this Session's Commits under way, by file ID, so a
+	// new open doesn't take the Working copy's Generation, which one is
+	// moving on, for another Session's change.
+	commits     map[uint64]int
+	commitsDone *sync.Cond // on hmu, when a file's last Commit ends
+	// opening counts the Opens under way whose handles aren't added yet,
+	// and pushedDuring keeps, by file ID, the newest Generation other
+	// Sessions' pushes gave meanwhile, so addHandle catches a push that
+	// came between an Open's reply and its handle being added.
+	opening      int
+	pushedDuring map[uint64]uint64
 
 	// The reconnect round registering Handles again, and how to stop it.
 	rmu         sync.Mutex
@@ -131,9 +142,13 @@ func New(c Caller, opts Options) *FS {
 		now:     opts.Now,
 		obs:     opts.Observer,
 		handles: map[uint64][]*handle{},
+		commits: map[uint64]int{},
+
+		pushedDuring: map[uint64]uint64{},
 
 		holdsCommits: opts.HoldsCommits,
 	}
+	f.commitsDone = sync.NewCond(&f.hmu)
 	if f.work != nil && f.chunks != nil {
 		f.work.SetSources(f.source, f.log)
 	}
@@ -241,7 +256,8 @@ func (f *FS) Truncate(ctx context.Context, id uint64, size int64) error {
 	f.hmu.Lock()
 	var w *handle
 	for _, h := range f.handles[id] {
-		if h.writable {
+		// A stale open fails, but this truncation never read the file.
+		if h.writable && !h.isStale() {
 			w = h
 		}
 	}
@@ -260,10 +276,31 @@ func (f *FS) Truncate(ctx context.Context, id uint64, size int64) error {
 	return errors.Join(err, h.Close())
 }
 
-// Apply hands a push to both caches. It doesn't block.
+// Apply hands a push to both caches, and fails this Session's opens for
+// writing of a file whose content another Session has changed since they
+// were opened (#434). Pushes carry only other Sessions' changes. It
+// doesn't block.
 func (f *FS) Apply(changes []*flarefsv1.Change) {
 	f.extents.Apply(changes)
 	f.Cache.Apply(changes)
+	for _, c := range changes {
+		if c.GetKind() != flarefsv1.ChangeKind_CHANGE_KIND_CONTENT || c.GetEntry() == nil {
+			continue
+		}
+		id, gen := c.GetId(), c.GetEntry().GetGeneration()
+		// Noted and read under one lock with addHandle's check, so an open
+		// added meanwhile is marked by one or the other.
+		f.hmu.Lock()
+		if f.opening > 0 && gen > f.pushedDuring[id] {
+			f.pushedDuring[id] = gen
+		}
+		hs := slices.Clone(f.handles[id])
+		f.hmu.Unlock()
+		if markStale(hs, gen) > 0 {
+			f.log.Warn("another machine changed a file open for writing here: its reads and writes fail until it's opened again",
+				slog.Uint64("id", c.GetId()))
+		}
+	}
 }
 
 // Reset clears both caches, for a reconnect.
@@ -272,11 +309,51 @@ func (f *FS) Reset() {
 	f.Cache.Reset()
 }
 
-// addHandle and dropHandle keep track of the open handles.
+// addHandle and dropHandle keep track of the open handles. addHandle marks
+// an open for writing stale if a push of another Session's change, newer
+// than its Generation, came before it was added.
 func (f *FS) addHandle(h *handle) {
 	f.hmu.Lock()
 	defer f.hmu.Unlock()
 	f.handles[h.id] = append(f.handles[h.id], h)
+	if gen, ok := f.pushedDuring[h.id]; ok {
+		markStale([]*handle{h}, gen)
+	}
+}
+
+// beginOpen notes an Open under way whose handle isn't added yet, from
+// before its call is sent; endOpen ends it, once the handle is added or
+// the Open failed.
+func (f *FS) beginOpen() {
+	f.hmu.Lock()
+	defer f.hmu.Unlock()
+	f.opening++
+}
+
+func (f *FS) endOpen() {
+	f.hmu.Lock()
+	defer f.hmu.Unlock()
+	if f.opening--; f.opening == 0 {
+		clear(f.pushedDuring)
+	}
+}
+
+// waitCommits waits until this Session has no Commit of the file id under
+// way.
+func (f *FS) waitCommits(id uint64) {
+	f.hmu.Lock()
+	defer f.hmu.Unlock()
+	for f.commits[id] > 0 {
+		f.commitsDone.Wait()
+	}
+}
+
+// committing reports whether this Session has a Commit of the file id
+// under way.
+func (f *FS) committing(id uint64) bool {
+	f.hmu.Lock()
+	defer f.hmu.Unlock()
+	return f.commits[id] > 0
 }
 
 func (f *FS) dropHandle(h *handle) {

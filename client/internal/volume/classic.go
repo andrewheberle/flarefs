@@ -80,6 +80,8 @@ func (f *FS) Open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Hand
 			return vfs.Entry{}, nil, fmt.Errorf("opening %s: %w", tracing.Quote(strings.Join(req.Path, `\`)), err)
 		}
 	}
+	f.beginOpen()
+	defer f.endOpen()
 	r, err := f.open(ctx, o)
 	if err != nil {
 		if code(err) == flarefsv1.Code_CODE_SHARING_VIOLATION && len(req.Path) > 0 {
@@ -100,6 +102,8 @@ func (f *FS) Open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Hand
 			f.work.Release(c)
 		}
 		f.dropped(e.ID)
+		// This Session's own change: its other opens of the file go on.
+		f.advanced(e.ID, e.Generation, true)
 	}
 	h := f.newHandle(e, r.GetHandle(), empty, o)
 	return f.overlay(e), h, nil
@@ -222,12 +226,16 @@ func (h *handle) Overwrite(ctx context.Context, supersede bool, attributes uint3
 	}
 	h.fs.dropped(h.id)
 
+	h.fs.advanced(h.id, e.Generation, true)
 	h.mu.Lock()
 	swapped := h.reg.state == registered && h.reg.handle == first
 	if swapped {
 		h.reg.handle = r.GetHandle()
 	}
+	// The content is replaced whole, so nothing of an earlier Generation
+	// is left to mix with, unless another Session has changed it since.
 	h.gen, h.created, h.content = e.Generation, true, nil
+	h.stale = h.foreign > e.Generation
 	h.mu.Unlock()
 	if swapped {
 		h.fs.releaseQuietly(ctx, first)
@@ -260,13 +268,27 @@ func (h *handle) Cleanup(ctx context.Context, del bool) error {
 	if del {
 		return h.cleanupDelete(ctx)
 	}
-	if err := h.Flush(ctx); err != nil {
+	if err := h.Flush(ctx); err != nil && !h.savedElsewhere(err) {
 		return err
 	}
 	// Another Session may have marked the file, so this release removed
-	// it; the server says nothing to this Session when it does.
+	// it; the server says nothing to this Session when it does. A save
+	// that went to a Conflicted copy left nothing to commit, and WinFsp
+	// can't report it at Cleanup, so it's only logged, as the Commit did:
+	// an error here would make Close commit again through the Handle
+	// released here.
 	h.releaseAtCleanup(ctx, func() { h.fs.StaleIfDeletePending(h.id) })
 	return nil
+}
+
+// savedElsewhere reports whether err is a Flush's that saved every change
+// to a Conflicted copy, leaving nothing for the Handle to commit (#434).
+func (h *handle) savedElsewhere(err error) bool {
+	if !errors.Is(err, vfs.ErrChangedElsewhere) {
+		return false
+	}
+	v, ok := h.copy.View()
+	return !ok || !v.Dirty
 }
 
 // cleanupDelete deletes the file or folder: it's marked Delete pending, if
