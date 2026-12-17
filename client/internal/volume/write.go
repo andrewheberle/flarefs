@@ -434,7 +434,6 @@ func (h *handle) Flush(ctx context.Context) error {
 		return nil
 	}
 	var err error
-	var base uint64
 	for prev := uint64(0); ; {
 		id, rerr := h.registered(ctx)
 		lost := errors.Is(rerr, errLost)
@@ -444,7 +443,7 @@ func (h *handle) Flush(ctx context.Context) error {
 		if rerr != nil && !lost {
 			return rerr
 		}
-		base, err = h.fs.commit(ctx, h.copy, h.id, id, lost)
+		_, err = h.fs.commit(ctx, h.copy, h.id, id, lost)
 		// A reconnect during the Commit, after it took the Handle's ID,
 		// registered the Handle again under a new one, or lost it: commit
 		// again through that.
@@ -457,11 +456,8 @@ func (h *handle) Flush(ctx context.Context) error {
 		}
 	}
 	if errors.Is(err, errConflicted) {
-		// The changes are saved, in the Conflicted copy, but not in the
-		// file, which the application must be told. So are the opens of
-		// the Generation the Commit was based on, which shared the Working
-		// copy; one opened since, at a later Generation, carries on.
-		h.fs.changedElsewhere(h.id, base+1)
+		// commit marked this open, and the others it shared the Working
+		// copy with, stale.
 		return fmt.Errorf("%w: %w", vfs.ErrChangedElsewhere, err)
 	}
 	if err == nil && h.isStale() {
@@ -623,6 +619,13 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 				msg = "the file's Handle couldn't be registered again after a reconnect: saved this machine's changes as a Conflicted copy"
 			}
 			f.log.WarnContext(ctx, msg, tracing.LogPath("file", st.Path), tracing.LogPath("conflicted_copy", where))
+			// The changes are saved, in the Conflicted copy, but not in the
+			// file, which the application must be told. So are the opens of
+			// the Generation the Commit was based on, which shared the
+			// Working copy; one opened since, at a later Generation, carries
+			// on. Marked before the Working copy is let go, so a flush of the
+			// same changes waiting on it finds its open stale.
+			f.changedElsewhere(id, base+1)
 			return 0, errConflicted
 		}
 		if err != nil {
