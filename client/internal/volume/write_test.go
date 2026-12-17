@@ -2768,3 +2768,36 @@ func TestWriteMovesChangeTime(t *testing.T) {
 		t.Errorf("written %v, changed %v; want both from %v", e.Written, e.Changed, start)
 	}
 }
+
+// TestTouchDoesntHoldTimes checks a same-size truncation of a file with
+// uncommitted writes counts as a write, so a later write still moves its
+// times, where times held for the Commit would win over it (#407).
+func TestTouchDoesntHoldTimes(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	h, err := fsys.OpenWrite(ctx, 3, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, h, "x", 0)
+	time.Sleep(20 * time.Millisecond)
+	touched := time.Now()
+	e, err := fsys.Touch(ctx, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.Written.Before(touched) || e.Changed.Before(touched) {
+		t.Errorf("Touch gave written %v, changed %v; want both from %v", e.Written, e.Changed, touched)
+	}
+	time.Sleep(20 * time.Millisecond)
+	wrote := time.Now()
+	mustWrite(t, h, "y", 1)
+	if e, err = fsys.GetInfo(ctx, 3); err != nil {
+		t.Fatal(err)
+	}
+	if e.Written.Before(wrote) || e.Changed.Before(wrote) {
+		t.Errorf("after a later write: written %v, changed %v; want both from %v", e.Written, e.Changed, wrote)
+	}
+	_ = h.Close()
+}

@@ -162,9 +162,9 @@ func (r *rawFS) SetAttr(cancel <-chan struct{}, in *fuse.SetAttrIn, out *fuse.At
 		info.Written = &t
 		changed = true
 	} else if same {
-		now := time.Now()
-		info.Written, info.Changed = &now, &now
-		changed = true
+		if e, err = r.touch(ctx, in.NodeId); err != nil {
+			return o.fail(err)
+		}
 	}
 	if t, ok := in.GetCTime(); ok {
 		info.Changed = &t
@@ -178,6 +178,23 @@ func (r *rawFS) SetAttr(cancel <-chan struct{}, in *fuse.SetAttrIn, out *fuse.At
 	out.SetTimeout(r.opts.Timeout)
 	r.fill(&out.Attr, e)
 	return fuse.OK
+}
+
+// toucher is a file system that can set a file's times as a change to
+// its content that leaves it as it is would, rather than as times set by
+// hand, which win over later writes.
+type toucher interface {
+	Touch(ctx context.Context, id uint64) (vfs.Entry, error)
+}
+
+// touch sets id's written and change times to now, for a size change that
+// leaves its size as it is (#407).
+func (r *rawFS) touch(ctx context.Context, id uint64) (vfs.Entry, error) {
+	if t, ok := r.fsys.(toucher); ok {
+		return t.Touch(ctx, id)
+	}
+	now := time.Now()
+	return r.fsys.SetInfo(ctx, id, vfs.Info{Written: &now, Changed: &now})
 }
 
 // truncate changes a file's size: through the open file if the kernel

@@ -947,16 +947,19 @@ func (c *Copy) State() State {
 }
 
 // Touch notes now as when the content was last changed, if the Copy is
-// dirty, for a change the content file doesn't show: filling it empty in
-// place of content the server holds, then truncating it to zero (#407).
-func (c *Copy) Touch() {
+// dirty, and reports whether it did, for a change the content file doesn't
+// show: filling it empty in place of content the server holds, or a
+// truncation to the same size (#407). Unlike HoldTimes, later writes move
+// the time on.
+func (c *Copy) Touch() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.publishLocked()
 	if c.content == nil || !c.state.Dirty {
-		return
+		return false
 	}
 	c.written = time.Now()
+	return true
 }
 
 // HoldTimes holds t for the next Commit, over any times held already, if
