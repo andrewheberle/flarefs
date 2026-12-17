@@ -323,6 +323,24 @@ describe("resuming a Session", () => {
     retry.client.close();
   });
 
+  it("still forgets the secret it was resumed with if a renewal through the Worker comes before its first call", async () => {
+    const v = volume();
+    const a = await start(v);
+    const doc = await openDoc(a.client, "doc.docx");
+    a.client.drop();
+    await inGrace(v, a.session);
+    const resumed = await start(v, { session: a.session, secret: a.secret, handles: [doc.handle] });
+    expect(resumed.resumed).toBe(true);
+    // As the web app renews (ADR 0041), before the client's first message.
+    expect(await v.stub.renewSession(a.session, { name: TEST_PRINCIPAL })).not.toBeNull();
+    expect(codeOf(await resumed.client.call({ case: "lookup", value: { path: ["doc.docx"] } }))).toBe("ok");
+    resumed.client.drop();
+    await inGrace(v, a.session);
+    const replay = await start(v, { session: a.session, secret: a.secret, handles: [doc.handle] });
+    expect(replay.resumed).toBe(false);
+    replay.client.close();
+  });
+
   it("forgets the secret it was resumed with once its client makes a call with the new one", async () => {
     const v = volume();
     const a = await start(v);

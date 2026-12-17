@@ -1577,7 +1577,6 @@ export class VolumeObject extends DurableObject<Env> {
       grant: principal.grant ?? null,
       expires: principal.expires ?? null,
       withheldSince: null,
-      unconfirmed: false,
     } satisfies Attachment);
     const caughtUp = attachment.withheldSince === null || this.catchUp(ws, attachment.withheldSince);
     return {
