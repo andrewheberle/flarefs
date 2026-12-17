@@ -65,6 +65,7 @@ A multi-user file system on Cloudflare Workers, Durable Objects and R2, which Wi
 | Metrics and logs pushed over OTLP | 🚧 | [#232](https://github.com/andrewheberle/flarefs/issues/232), [#233](https://github.com/andrewheberle/flarefs/issues/233) |
 | Telemetry settings managed per **Volume** | 🚧 | [#241](https://github.com/andrewheberle/flarefs/issues/241) |
 | A size per **Volume**, with free space shown on every client | ✅ | Counted in the bytes of live files (ADR 0037) |
+| A tray app showing each mount's state, and signing the user back in | 🚧 | [#444](https://github.com/andrewheberle/flarefs/issues/444) (ADR 0044); today an ended sign-in is only in the mount's log, and the mount unmounts |
 
 [What works](#what-works) and [Known limitations](#known-limitations) give the detail, and the [Roadmap](#roadmap) gives the order of what's planned.
 
@@ -226,6 +227,11 @@ The design review's plan is in phases. Phases 0 and 1 (decisions and spikes) are
 - **Sessions through drops and renewals** (ADR 0041), in order:
   1. renewing a **Session**'s sign-in over its WebSocket, rather than closing it when its token expires ([#416](https://github.com/andrewheberle/flarefs/issues/416)), then in the web app through a Worker route ([#417](https://github.com/andrewheberle/flarefs/issues/417));
   2. keeping a dropped **Session**'s **Handles** for 90 s, and resuming it on reconnect ([#414](https://github.com/andrewheberle/flarefs/issues/414)).
+- **A tray app** ([#444](https://github.com/andrewheberle/flarefs/issues/444), ADR 0044), in order:
+  1. a mount whose sign-in ends staying up, **Signed out**, until its user signs in again ([#445](https://github.com/andrewheberle/flarefs/issues/445));
+  2. a local channel each mount serves, with its state ([#446](https://github.com/andrewheberle/flarefs/issues/446));
+  3. `flarefs tray`, with each **Volume**'s state and Sign in, Open and Show log ([#447](https://github.com/andrewheberle/flarefs/issues/447)), then notifications ([#448](https://github.com/andrewheberle/flarefs/issues/448));
+  4. starting it without a console window ([#449](https://github.com/andrewheberle/flarefs/issues/449)), and at sign-in, from the MSI ([#450](https://github.com/andrewheberle/flarefs/issues/450)) and the Linux packages ([#451](https://github.com/andrewheberle/flarefs/issues/451)).
 - **Multi-user (Phase 3):** per-**Volume** roles, catch-up through `ChangesSince`, and handling lost **Handles**. Not yet broken into issues.
 - **Being considered:**
   - asynchronous commits ([#129](https://github.com/andrewheberle/flarefs/issues/129), [#138](https://github.com/andrewheberle/flarefs/issues/138));
