@@ -109,7 +109,7 @@ async function serveNative(request: Request, env: Env, ctx: ExecutionContext, co
     }
   }
   if (new URL(request.url).pathname === MCP_PATH) {
-    return config.oauth === null ? new Response("Not found", { status: 404 }) : serveMcpRoute(request, env, ctx, config, config.oauth);
+    return serveMcpRoute(request, env, ctx, config);
   }
   // Authenticate before anything else, so the responses reveal nothing
   // about which Volumes exist. Opening a Session checks the token afresh,
@@ -288,15 +288,19 @@ async function serveApp(request: Request, env: Env, url: URL): Promise<Response>
 }
 
 /**
- * Authenticates a request to the MCP server by an OAuth token issued for
- * `/mcp`, never one for `/v1`, and serves it
- * with the Volumes whose list includes the Principal (ADR 0035).
+ * Authenticates a request to the MCP server by a service account's key with
+ * the `mcp` scope (ADR 0036), or an OAuth token issued for `/mcp`, never one
+ * for `/v1`, and serves it with the Volumes whose list includes the
+ * Principal (ADR 0035). Service accounts don't need signing in on, so
+ * neither does a key here.
  */
-async function serveMcpRoute(request: Request, env: Env, ctx: ExecutionContext, config: Config, oauth: OAuthConfig): Promise<Response> {
-  const token = bearerToken(request);
-  const principal = token === null ? null : await authenticateToken(token, env, oauth, false, resourcesOf(oauth).mcp);
+async function serveMcpRoute(request: Request, env: Env, ctx: ExecutionContext, config: Config): Promise<Response> {
+  const principal = await authenticateMcp(request, env, config);
   if (principal === null) {
-    return new Response("Unauthorized", { status: 401, headers: { "WWW-Authenticate": challenge(oauth.origin, "mcp") } });
+    return new Response("Unauthorized", {
+      status: 401,
+      headers: { "WWW-Authenticate": config.oauth === null ? 'Bearer realm="flarefs"' : challenge(config.oauth.origin, "mcp") },
+    });
   }
   const volumes = config.volumes.filter((v) => allowed(v, principal.name));
   const configOf = (id: string): VolumeConfig => {
@@ -326,6 +330,25 @@ function openSession(request: Request, env: Env, volume: VolumeConfig, principal
   const headers = new Headers(request.headers);
   setSessionHeaders(headers, principal, volume);
   return volumeObject(env, volume).fetch(new Request(request, { headers }));
+}
+
+/**
+ * Authenticates a request to the MCP server: a service account's key with
+ * the `mcp` scope, or an OAuth access token for `/mcp`. A tool call's
+ * Session isn't a Device (ADR 0035), so a key's Principal opens it without
+ * the account's Device, which the Hello would otherwise have to name; the
+ * key's own Session key still closes it when the key is revoked.
+ */
+async function authenticateMcp(request: Request, env: Env, config: Config): Promise<Principal | null> {
+  const token = bearerToken(request);
+  if (token === null) {
+    return null;
+  }
+  if (isServiceKey(token)) {
+    const principal = await authenticateServiceKey(token, env.OAUTH_KV, "mcp");
+    return principal === null ? null : { ...principal, device: null };
+  }
+  return config.oauth === null ? null : authenticateToken(token, env, config.oauth, false, resourcesOf(config.oauth).mcp);
 }
 
 /**
