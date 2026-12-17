@@ -120,6 +120,12 @@ type FS struct {
 	rmu         sync.Mutex
 	round       uint64
 	cancelRound context.CancelFunc
+	// offered is the server Handles the latest resume offered, from
+	// ResumeHandles, and unreleased those whose Release at Cleanup didn't
+	// reach the server, as the connection was down. Both are under rmu, and
+	// Reconnected clears them.
+	offered    map[uint64]bool
+	unreleased []uint64
 }
 
 var _ vfs.FileSystem = (*FS)(nil)

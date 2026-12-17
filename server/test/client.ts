@@ -33,6 +33,8 @@ export interface TestClient {
   close(): void;
   /** Closes the WebSocket with no close code, as the server sees a dropped connection: its Session gets a grace (ADR 0040). */
   drop(): void;
+  /** Closes the WebSocket with close code `code`. */
+  closeWith(code: number): void;
 }
 
 /** Who a Session {@link toVolume} opens is from, as the Worker would say once it authenticated them. */
@@ -134,6 +136,9 @@ export async function connect(
     },
     drop(): void {
       ws.close();
+    },
+    closeWith(code: number): void {
+      ws.close(code);
     },
   };
 }

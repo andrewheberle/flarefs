@@ -45,6 +45,8 @@ func TestDropWithinTheGraceKeepsTheLock(t *testing.T) {
 	}
 
 	env.proxy.setDown(true)
+	// Up again if the test fails meanwhile, so later tests' mounts connect.
+	defer env.proxy.setDown(false)
 	refused("as the connection drops")
 	time.Sleep(3 * time.Second)
 	refused("3 s into the outage")
@@ -96,6 +98,8 @@ func TestDropPastTheGraceRegistersAgain(t *testing.T) {
 	}
 
 	env.proxy.setDown(true)
+	// Up again if the test fails meanwhile, so later tests' mounts connect.
+	defer env.proxy.setDown(false)
 	start := time.Now()
 	// Opened and closed again without a change, once the grace has let it go.
 	eventually(t, sessionGrace+15*time.Second, "b opens the file for writing", func() bool {

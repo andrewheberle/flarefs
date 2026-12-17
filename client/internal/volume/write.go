@@ -535,10 +535,16 @@ func (f *FS) releaseLater(ctx context.Context, id, handle uint64, afterReply fun
 
 // logRelease logs a Release that failed: at debug level if the connection
 // went, as the server releases a Session's Handles as it ends the Session.
+// It records one the connection going stopped, which a resumed Session
+// keeps.
 func (f *FS) logRelease(ctx context.Context, id, handle uint64, err error) {
 	level := slog.LevelWarn
 	if errors.Is(err, session.ErrDisconnected) || errors.Is(err, session.ErrConnectionLost) || errors.Is(err, session.ErrClosed) {
 		level = slog.LevelDebug
+	}
+	if errors.Is(err, session.ErrDisconnected) || errors.Is(err, session.ErrConnectionLost) {
+		// A resume can keep it (ADR 0040).
+		f.unreleasedAtCleanup(handle)
 	}
 	f.log.Log(ctx, level, "releasing a Handle at Cleanup", slog.Uint64("id", id), slog.Uint64("handle", handle), slog.Any("err", err))
 }

@@ -135,9 +135,14 @@ type fakeConn struct {
 
 func (c *fakeConn) Credential() string { return c.credential }
 
+// CloseNormally closes the connection with code 1000, unless it's
+// already closed, as the first close of a WebSocket wins.
 func (c *fakeConn) CloseNormally(string) error {
-	c.closedNormally.Store(true)
-	return c.Close()
+	c.once.Do(func() {
+		c.closedNormally.Store(true)
+		close(c.closed)
+	})
+	return nil
 }
 
 // closeWith ends the connection from the server's side, with err as the
@@ -1314,15 +1319,17 @@ func TestReconnectResumesTheSession(t *testing.T) {
 		name string
 		// resumes is whether the server resumes Sessions.
 		resumes bool
-		// handles is whether the client gives its Handles.
-		handles bool
+		// handles is the Handles the client gives, if it gives them.
+		handles []uint64
 		// wantResume is whether the reconnect's Hello carries a resume.
 		wantResume bool
 		wantID     string
 	}{
-		{name: "a server that resumes", resumes: true, handles: true, wantResume: true, wantID: "s1"},
-		{name: "a server from before ADR 0040", resumes: false, handles: true, wantResume: true, wantID: "s2"},
-		{name: "a client that keeps no Handles", resumes: true, handles: false, wantResume: false, wantID: "s2"},
+		{name: "a server that resumes", resumes: true, handles: []uint64{7, 9}, wantResume: true, wantID: "s1"},
+		{name: "a server from before ADR 0040", resumes: false, handles: []uint64{7, 9}, wantResume: true, wantID: "s2"},
+		{name: "a client that keeps no Handles", resumes: true, wantResume: false, wantID: "s2"},
+		// The server would refuse the resume at every try.
+		{name: "more Handles than a resume can list", resumes: true, handles: make([]uint64, maxResumeHandles+1), wantResume: false, wantID: "s2"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1331,8 +1338,8 @@ func TestReconnectResumesTheSession(t *testing.T) {
 			f.onCall = answerLookups
 			resumed := make(chan bool, 1)
 			cfg := testConfig(f)
-			if tt.handles {
-				cfg.Handles = func() []uint64 { return []uint64{7, 9} }
+			if tt.handles != nil {
+				cfg.Handles = func() []uint64 { return tt.handles }
 			}
 			cfg.OnReconnect = func(r bool) { resumed <- r }
 			s := open(t, cfg)
@@ -1364,12 +1371,12 @@ func TestReconnectResumesTheSession(t *testing.T) {
 			r := hellos[1].GetResume()
 			if !tt.wantResume {
 				if r != nil {
-					t.Errorf("the reconnect's Hello resumes %v, want none", r)
+					t.Errorf("the reconnect's Hello resumes %q with %d Handles, want none", r.GetSession(), len(r.GetHandles()))
 				}
 				return
 			}
 			if r.GetSession() != "s1" || string(r.GetSecret()) != "secret-1" || !slices.Equal(r.GetHandles(), []uint64{7, 9}) {
-				t.Errorf("the reconnect's Hello resumes %v, want s1 with its secret and Handles 7 and 9", r)
+				t.Errorf("the reconnect's Hello resumes %q with %d Handles, want s1 with its secret and Handles 7 and 9", r.GetSession(), len(r.GetHandles()))
 			}
 		})
 	}
@@ -1403,13 +1410,17 @@ func TestResumeUsesTheLatestSecret(t *testing.T) {
 }
 
 func TestCloseEndsTheSessionWithCode1000(t *testing.T) {
-	f := newFakeServer()
-	s := open(t, testConfig(f))
-	conn := nextConn(t, f)
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if !conn.closedNormally.Load() {
-		t.Error("Close dropped the connection: it should close it with code 1000, so the server releases the Handles at once (ADR 0040)")
+	// Many times, as the supervisor racing Close to the connection's close
+	// loses the code only sometimes.
+	for range 50 {
+		f := newFakeServer()
+		s := open(t, testConfig(f))
+		conn := nextConn(t, f)
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if !conn.closedNormally.Load() {
+			t.Fatal("Close dropped the connection: it should close it with code 1000, so the server releases the Handles at once (ADR 0040)")
+		}
 	}
 }

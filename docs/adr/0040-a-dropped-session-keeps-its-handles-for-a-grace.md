@@ -7,7 +7,7 @@ A **Session**'s **Handles** are released as soon as its WebSocket closes, and th
 - **Which ends start a grace.** A close with any code but 1000, and a WebSocket error. The client drops a connection it has given up on without a close frame, which the object sees as code 1006. These release at once:
   - a close with code 1000, which the client sends at unmount;
   - a revoked sign-in, which closes the WebSocket with 1008;
-  - a 4401 close, since the sign-in has ended (ADR 0041) and the **Session** can't resume;
+  - a 4401 close, from either end, since the sign-in has ended (ADR 0041) and the **Session** can't resume;
   - a **Session** the MCP server holds for one tool call (ADR 0035), which can't resume.
 - **An object restart gives a grace too.** When the object starts, a connected **Session** with no WebSocket (after a deploy, an eviction or a crash) gets a grace from the restart, rather than ending. One already in a grace keeps it. A deploy no longer drops every open document's lock.
 - **A client resumes its Session in its Hello.**

@@ -2,6 +2,7 @@ package volume
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -587,5 +588,105 @@ func TestResumeHandlesLeavesOutLostHandles(t *testing.T) {
 	}
 	if kept := fsys.ResumeHandles(); len(kept) != 0 {
 		t.Errorf("ResumeHandles() = %v, want none: the Handle is lost", kept)
+	}
+}
+
+func TestResumedReconnectRegistersHandlesRegisteredAfterTheOffer(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	// The resume's offer is taken, then a Handle is registered, as by an
+	// Open whose reply came in meanwhile: the server releases it, as the
+	// resume didn't list it.
+	if offered := fsys.ResumeHandles(); len(offered) != 0 {
+		t.Fatalf("ResumeHandles() = %v, want none", offered)
+	}
+	h, err := fsys.OpenWrite(ctx, 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, h, "mine", 0)
+
+	opens := countOpens(s)
+	fsys.Reconnected(true)
+	if err := h.Flush(ctx); err != nil {
+		t.Fatalf("Flush after the resumed reconnect: %v", err)
+	}
+	if n := opens(); n != 1 {
+		t.Errorf("%d Opens, want 1 to register the Handle the resume didn't list", n)
+	}
+}
+
+func TestResumedReconnectReleasesHandlesCleanupCouldnt(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	// Sharing only reads, so it registers.
+	reader := vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: vfs.Access{Read: true}, Share: shareRead}
+	_, h := mustOpen(t, fsys, reader)
+	offered := fsys.ResumeHandles()
+	if len(offered) != 1 {
+		t.Fatalf("ResumeHandles() = %v, want the one Handle", offered)
+	}
+	// Cleanup runs while the reconnect's Hello is on its way, so its
+	// Release can't be sent; the resume keeps the Handle.
+	s.mu.Lock()
+	s.sendErr = fmt.Errorf("sending while the connection is down: %w", session.ErrDisconnected)
+	s.mu.Unlock()
+	if err := h.Cleanup(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	s.sendErr = nil
+	_, held := s.handles[offered[0]]
+	s.mu.Unlock()
+	if !held {
+		t.Fatal("the Handle was released while the connection was down")
+	}
+
+	fsys.Reconnected(true)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		s.mu.Lock()
+		_, held = s.handles[offered[0]]
+		s.mu.Unlock()
+		if !held {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the resumed Session still holds the Handle Cleanup couldn't release")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestResumedReconnectLeavesHandlesItDidntListToTheServer(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	reader := vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: vfs.Access{Read: true}, Share: shareRead}
+	_, h := mustOpen(t, fsys, reader)
+	handle := fsys.ResumeHandles()[0]
+	s.mu.Lock()
+	s.sendErr = fmt.Errorf("sending while the connection is down: %w", session.ErrDisconnected)
+	s.mu.Unlock()
+	if err := h.Cleanup(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	s.sendErr = nil
+	s.mu.Unlock()
+	// A later try at resuming, which doesn't list it, so the real server
+	// releases it. This fake doesn't, so a Release the client sent would
+	// show.
+	fsys.ResumeHandles()
+
+	fsys.Reconnected(true)
+	time.Sleep(100 * time.Millisecond)
+	s.mu.Lock()
+	_, held := s.handles[handle]
+	s.mu.Unlock()
+	if !held {
+		t.Error("the client released a Handle the resume didn't list, which the server had already released")
 	}
 }

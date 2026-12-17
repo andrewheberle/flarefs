@@ -132,7 +132,8 @@ async function inGrace(v: Volume, session: string): Promise<Row> {
 /** What another Session may do to file `name`, which a Session holds open for writing. */
 async function tries(other: TestClient, name: string): Promise<Record<string, Code | "ok">> {
   const spare = `spare-${crypto.randomUUID()}`;
-  await other.call({ case: "open", value: { path: [spare], disposition: Disposition.OPEN_IF, posix: true } });
+  // So renaming it onto the file is a real test.
+  expect(codeOf(await other.call({ case: "open", value: { path: [spare], disposition: Disposition.OPEN_IF, posix: true } }))).toBe("ok");
   return {
     write: codeOf(await other.call({ case: "open", value: { path: [name], disposition: Disposition.OPEN, access: { write: true }, share: { read: true, write: true, delete: true } } })),
     unlink: codeOf(await other.call({ case: "unlink", value: { folder: 1n, name } })),
@@ -154,8 +155,9 @@ describe("a dropped Session", () => {
     expect(grace.graceUntil).toBeGreaterThanOrEqual(before + SESSION_GRACE_MS);
     expect(await alarm(v)).toBe(grace.graceUntil);
     expect(await handleCount(v, a.session)).toBe(2);
-    expect(whileConnected.write).toBe(Code.SHARING_VIOLATION);
-    expect(await tries(b.client, "dropped.docx")).toEqual(whileConnected);
+    const refused = { write: Code.SHARING_VIOLATION, unlink: Code.SHARING_VIOLATION, renameOnto: Code.SHARING_VIOLATION };
+    expect(whileConnected).toEqual(refused);
+    expect(await tries(b.client, "dropped.docx")).toEqual(refused);
     b.client.close();
   });
 
@@ -169,12 +171,14 @@ describe("a dropped Session", () => {
     expect(codeOf(await a.client.call({ case: "setDelete", value: { id: doc.id, handle: doc.handle, deletePending: true } }))).toBe("ok");
     a.client.drop();
     const grace = await inGrace(v, a.session);
+    // Only what the alarm pushes counts: the open and the setDelete pushed the file too.
+    const pushedBefore = b.client.pushed.length;
     vi.setSystemTime((grace.graceUntil ?? 0) + 1);
     expect(await runDurableObjectAlarm(v.stub)).toBe(true);
     expect(await row(v, a.session)).toBeNull();
     expect(await handleCount(v, a.session)).toBe(0);
     expect(codeOf(await b.client.call({ case: "lookup", value: { path: ["doc.docx"] } }))).toBe(Code.NOT_FOUND);
-    expect(b.client.pushed.map((c) => c.id)).toContain(doc.id);
+    expect(b.client.pushed.slice(pushedBefore).map((c) => c.id)).toContain(doc.id);
     expect(await alarm(v)).toBeNull();
     b.client.close();
   });
@@ -227,6 +231,17 @@ describe("a Session that ends at once, Handles and all", () => {
     void a.client.call({ case: "lookup", value: { path: ["doc.docx"] } });
     expect(await a.client.closed).toBe(EXPIRED_CLOSE);
     expect(await row(v, a.session)).toBeNull();
+  });
+
+  it("is one whose client closed it with 4401", async () => {
+    const v = volume();
+    const a = await start(v);
+    await openDoc(a.client, "doc.docx");
+    a.client.closeWith(EXPIRED_CLOSE);
+    await vi.waitFor(async () => {
+      expect(await row(v, a.session)).toBeNull();
+    });
+    expect(await alarm(v)).toBeNull();
   });
 
   it("is one whose sign-in was revoked", async () => {
@@ -410,6 +425,26 @@ describe("the alarm, shared with garbage collection", () => {
     }
     expect(await row(v, a.session)).toBeNull();
     expect(await running(v)).toBe(false);
+  });
+
+  it("keeps an alarm that's due but hasn't gone off, rather than move it to a later grace's end", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    const v = volume();
+    const a = await start(v);
+    const b = await start(v);
+    await openDoc(a.client, "a.docx");
+    await openDoc(b.client, "b.docx");
+    a.client.drop();
+    const graceA = await inGrace(v, a.session);
+    expect(await alarm(v)).toBe(graceA.graceUntil);
+    // a's grace has ended, but the alarm hasn't gone off yet when b drops.
+    vi.setSystemTime((graceA.graceUntil ?? 0) + 1);
+    b.client.drop();
+    const graceB = await inGrace(v, b.session);
+    expect(await alarm(v)).toBe(graceA.graceUntil);
+    expect(await runDurableObjectAlarm(v.stub)).toBe(true);
+    expect(await row(v, a.session)).toBeNull();
+    expect(await alarm(v)).toBe(graceB.graceUntil);
   });
 
   it("runs a run whose batch is due first, keeping the grace's alarm for after it", async () => {

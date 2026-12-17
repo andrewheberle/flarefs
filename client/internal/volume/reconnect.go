@@ -72,7 +72,9 @@ func (h *handle) registered(ctx context.Context) (uint64, error) {
 // ResumeHandles is for the Session's Handles: the server Handles a
 // reconnect's resume keeps (ADR 0040). They're those registered with the
 // server, but not closed, released by Cleanup, or lost. One a reconnect's
-// round hasn't registered again yet belongs to an older Session.
+// round hasn't registered again yet belongs to an older Session. It
+// records them, as the server releases the rest: a Handle registered
+// after this, by an older round or an Open, isn't among them.
 func (f *FS) ResumeHandles() []uint64 {
 	f.hmu.Lock()
 	var handles []*handle
@@ -88,17 +90,34 @@ func (f *FS) ResumeHandles() []uint64 {
 		}
 		h.mu.Unlock()
 	}
+	offered := make(map[uint64]bool, len(ids))
+	for _, id := range ids {
+		offered[id] = true
+	}
+	f.rmu.Lock()
+	f.offered = offered
+	f.rmu.Unlock()
 	return ids
+}
+
+// unreleasedAtCleanup records that a Release at Cleanup didn't reach the
+// server, as the connection was down. A Session that ends releases it; one
+// that's resumed keeps it if its resume offered it, so Reconnected releases
+// it then.
+func (f *FS) unreleasedAtCleanup(handle uint64) {
+	f.rmu.Lock()
+	f.unreleased = append(f.unreleased, handle)
+	f.rmu.Unlock()
 }
 
 // Reconnected is for the Session's OnReconnect: it clears the caches, as
 // pushes were missed, and starts registering Handles again in the
 // background. If the reconnect resumed the Session (ADR 0040), the server
-// kept every Handle ResumeHandles gave, so only those a round hadn't
-// registered yet are registered; otherwise the server released them all,
-// so every one is. It makes no calls itself, because none can be sent
-// until it returns. Until a Handle is registered again, a Commit through it
-// waits.
+// kept every Handle ResumeHandles gave, so only the others are registered,
+// and those of them Cleanup couldn't release are released; otherwise the
+// server released them all, so every one is registered. It makes no calls
+// itself, because none can be sent until it returns. Until a Handle is
+// registered again, a Commit through it waits.
 func (f *FS) Reconnected(resumed bool) {
 	f.Reset()
 
@@ -117,7 +136,25 @@ func (f *FS) Reconnected(resumed bool) {
 	round := f.round
 	ctx, cancel := context.WithCancel(context.Background())
 	f.cancelRound = cancel
+	offered, unreleased := f.offered, f.unreleased
+	f.offered, f.unreleased = nil, nil
 	f.rmu.Unlock()
+
+	if resumed {
+		var release []uint64
+		for _, u := range unreleased {
+			if offered[u] {
+				release = append(release, u)
+			}
+		}
+		if len(release) > 0 {
+			go func() {
+				for _, u := range release {
+					f.releaseQuietly(context.Background(), u)
+				}
+			}()
+		}
+	}
 
 	var mine []*handle
 	var dones []chan struct{}
@@ -125,7 +162,7 @@ func (f *FS) Reconnected(resumed bool) {
 		h.mu.Lock()
 		// A Handle that's lost, released by Cleanup, or that the open never
 		// had, isn't registered again, nor one the resumed Session kept.
-		kept := resumed && h.reg.state == registered
+		kept := resumed && h.reg.state == registered && offered[h.reg.handle]
 		if !h.closed && !h.cleaned && h.reg.state != lost && h.reg.handle != 0 && !kept {
 			done := make(chan struct{})
 			h.reg.state, h.reg.round, h.reg.done = pending, round, done

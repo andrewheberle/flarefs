@@ -325,12 +325,14 @@ func (s *Session) Close() error {
 		}
 		conn := s.conn
 		s.mu.Unlock()
-		close(s.closed)
 		if conn != nil {
 			// Code 1000 ends the Session at once, releasing its Handles,
 			// rather than leaving them for the grace a drop gets (ADR 0040).
+			// It's sent before closed is, so supervise can't close the
+			// connection first, without a code.
 			conn.closeNormally(ErrClosed, "unmounting")
 		}
+		close(s.closed)
 	})
 	<-s.done
 	return nil
@@ -599,8 +601,20 @@ func (s *Session) resumeOf(prev *Info) *flarefsv1.Resume {
 	if prev == nil || s.cfg.Handles == nil || prev.SessionID == "" || len(prev.resumeSecret) == 0 {
 		return nil
 	}
-	return &flarefsv1.Resume{Session: prev.SessionID, Secret: prev.resumeSecret, Handles: s.cfg.Handles()}
+	handles := s.cfg.Handles()
+	if len(handles) > maxResumeHandles {
+		// The server would refuse it at every try. Without a resume, a new
+		// Session starts, and the Handles are registered again.
+		s.log.Warn("not resuming the Session: it holds more Handles than a resume can list",
+			slog.Int("handles", len(handles)), slog.Int("max", maxResumeHandles))
+		return nil
+	}
+	return &flarefsv1.Resume{Session: prev.SessionID, Secret: prev.resumeSecret, Handles: handles}
 }
+
+// maxResumeHandles is the most Handles a resume may list: the server
+// refuses more (MAX_RESUME_HANDLES in server/src/volume/object.ts).
+const maxResumeHandles = 100_000
 
 // open connects, with backoff, until it succeeds, the failure is
 // permanent, or the reconnect timeout has passed since it was called. It

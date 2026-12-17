@@ -365,13 +365,15 @@ export class VolumeObject extends DurableObject<Env> {
    * Has the alarm go off by `atMs`: sets it there, unless it's already set
    * sooner, so no task's wake-up postpones another's. Garbage collection,
    * migration passes and graces share the one alarm, and {@link alarm} does
-   * whatever is due. An alarm already past is the one going off now, which
-   * no longer counts.
+   * whatever is due. An alarm already past is still pending, and goes off
+   * soon, setting the next: so it stays, as moving it would postpone what's
+   * due. While {@link alarm} runs, `getAlarm()` returns `null`, so its own
+   * wake-ups set the next.
    */
   private wake(atMs: number): Promise<void> {
     const next = this.alarms.then(async () => {
       const current = await this.ctx.storage.getAlarm();
-      if (current === null || current <= Date.now() || atMs < current) {
+      if (current === null || atMs < current) {
         await this.ctx.storage.setAlarm(atMs);
       }
     });
@@ -786,7 +788,9 @@ export class VolumeObject extends DurableObject<Env> {
    * with {@link NORMAL_CLOSE}, or else puts it into its grace ({@link drop}).
    */
   override webSocketClose(ws: WebSocket, code: number): void {
-    this.drop(ws, code === NORMAL_CLOSE);
+    // 4401 says the sign-in has ended, as when the object sends it: nothing
+    // will resume the Session.
+    this.drop(ws, code === NORMAL_CLOSE || code === EXPIRED_CLOSE);
   }
 
   /** Puts the WebSocket's Session, if it had one, into its grace ({@link drop}). */
