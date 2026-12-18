@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797584431934,
+  "lastUpdate": 1797584432144,
   "repoUrl": "https://github.com/andrewheberle/flarefs",
   "entries": {
     "scenarios-linux-steady": [
@@ -8432,6 +8432,58 @@ window.BENCHMARK_DATA = {
             "name": "write-large-file-warm/close",
             "value": 76.5,
             "range": "p90 +1.0",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "b1f7d08a01bf0541228a7c4a8f43cb6bd2e151e1",
+          "message": "chore(deps): group the MCP SDK's packages in Renovate (#477)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-18T08:36:33Z",
+          "tree_id": "9e40643ada137dd713a1ed951fb8dacbe7bc3aed",
+          "url": "https://github.com/andrewheberle/flarefs/commit/b1f7d08a01bf0541228a7c4a8f43cb6bd2e151e1"
+        },
+        "date": 1797584432116,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4345.9,
+            "range": "p90 +5.9",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1208.4,
+            "range": "p90 +148.0",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 225.4,
+            "range": "p90 +1.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 72.4,
+            "range": "p90 +0.9",
             "unit": "ms",
             "extra": "3 runs, kept cache"
           }
