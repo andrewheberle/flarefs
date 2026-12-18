@@ -20,7 +20,7 @@
   "devDependencies": {
     "@bufbuild/buf": "1.76.0",
     "@bufbuild/protoc-gen-es": "2.17.0",
-    "@cloudflare/vitest-plugin": "1.12.0",
+    "@cloudflare/vitest-plugin": "1.13.0",
     "@modelcontextprotocol/client": "2.6.0",
     "@vitest/coverage-istanbul": "5.1.2",
     "eslint": "10.17.0",
