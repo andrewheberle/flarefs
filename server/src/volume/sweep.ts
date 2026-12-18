@@ -1,6 +1,6 @@
 import { SEAL_OVERHEAD, toHex, type ChunkCipher } from "./cipher";
 import { ChunkState, LOCKED, chunkKey, markLost, sealedChunkKey } from "./chunks";
-import { GRACE_NS, MARGIN_NS, Phase, type Report } from "./gc";
+import { SLICE_PREFIXES, GRACE_NS, MARGIN_NS, Phase, type Report } from "./gc";
 import { expireBatch, type ExpiryLimits } from "./history";
 import { PageSweep, type PageLimits } from "./pages";
 
@@ -105,6 +105,7 @@ export const SWEEP_LIMITS: SweepLimits = {
   pageGenerations: 4_096,
   pageNames: 65_536,
   pageRows: 16_384,
+  pagePrefixes: SLICE_PREFIXES,
 };
 
 /** Where a batch finds and deletes chunks: the bucket, the Volume's cipher and its ID. */
@@ -1065,7 +1066,7 @@ function pagesBatch(
   now: bigint,
   limits: SweepLimits,
 ): Omit<SweepResult, "listing"> {
-  const current = pages?.run === state.run ? pages : new PageSweep(state.run);
+  const current = pages?.run === state.run ? pages : new PageSweep(state.run, limits.pagePrefixes);
   const { deleted, done } = current.batch(sql, limits);
   sql.exec("UPDATE gc SET pages_deleted = pages_deleted + ?", deleted);
   return done ? { report: finishRun(sql, now), pages: null } : { pages: current };

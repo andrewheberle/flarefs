@@ -100,7 +100,7 @@ export const LIMITS: Limits = {
 };
 
 /** One past the largest first 4 bytes of a hash: a slice that ends here runs to the end of the hash space. */
-const TOP = 2 ** 32;
+export const TOP = 2 ** 32;
 
 /** What a run's mark found, which the run's report includes. */
 export interface Report {
@@ -150,7 +150,7 @@ export interface Batch {
  * A prefix a Commit adds then that it has no room for marks it overflowed
  * instead, and its {@link Mark} is set aside.
  */
-class Prefixes {
+export class Prefixes {
   private highs: Uint32Array;
   private lows: Uint32Array;
   private used: Uint8Array;
@@ -261,7 +261,6 @@ class Prefixes {
 function indexOf(high: number, low: number, mask: number): number {
   return Math.imul(high ^ Math.imul(low, 0x85ebca6b), 0x9e3779b1) & mask;
 }
-
 /** A table the mark reads extents from. */
 interface Source {
   /** Takes {@link Source.key}'s values, then the most rows to read. */
@@ -503,7 +502,7 @@ export class Mark {
 }
 
 /** The first 4 bytes of a hash, as the 4-byte big-endian key that sorts before every hash it starts. */
-function sliceKey(start: number): ArrayBuffer {
+export function sliceKey(start: number): ArrayBuffer {
   const key = new ArrayBuffer(4);
   new DataView(key).setUint32(0, start);
   return key;

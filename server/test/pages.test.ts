@@ -25,9 +25,9 @@ function pageCount(sql: SqlStorage): number {
 }
 
 /** Starts a run, and returns the collection of its pages. */
-function startSweep(sql: SqlStorage): PageSweep {
+function startSweep(sql: SqlStorage, limits: PageLimits = SWEEP_LIMITS): PageSweep {
   startRun(sql, NOW);
-  return new PageSweep(sql.exec<{ run: number }>("SELECT run FROM gc").one().run);
+  return new PageSweep(sql.exec<{ run: number }>("SELECT run FROM gc").one().run, limits.pagePrefixes);
 }
 
 /** Runs `sweep` to its end, and returns how many pages it deleted. */
@@ -43,12 +43,14 @@ function finish(sql: SqlStorage, sweep: PageSweep, limits: PageLimits = SWEEP_LI
 }
 
 /** One Generation, or one page, a batch. */
-const ONE: PageLimits = { pageGenerations: 1, pageNames: 1, pageRows: 1 };
+const ONE: PageLimits = { pageGenerations: 1, pageNames: 1, pageRows: 1, pagePrefixes: SWEEP_LIMITS.pagePrefixes };
 
 describe("collecting extent pages", () => {
   it.each([
     { name: "in one batch", limits: SWEEP_LIMITS },
     { name: "over many batches", limits: ONE },
+    { name: "over many slices", limits: { ...SWEEP_LIMITS, pagePrefixes: 2 } },
+    { name: "over many batches of many slices", limits: { ...ONE, pagePrefixes: 2 } },
   ])("deletes the pages no Generation names, and keeps those another still does, $name", async ({ limits }) => {
     await inVolume((sql) => {
       const list = listOf(0, 10_000);
@@ -60,10 +62,24 @@ describe("collecting extent pages", () => {
       const all = pageCount(sql);
       removeExtents(sql, 10, 1);
       removeExtents(sql, 11, 1);
-      expect(finish(sql, startSweep(sql), limits)).toBe(all - pages);
+      expect(finish(sql, startSweep(sql, limits), limits)).toBe(all - pages);
       expect(pageCount(sql)).toBe(pages);
       expect(plain(readExtents(sql, 10, 2))).toEqual(plain(edited));
-      expect(finish(sql, startSweep(sql), limits)).toBe(0);
+      expect(finish(sql, startSweep(sql, limits), limits)).toBe(0);
+    });
+  });
+
+  it("holds no more names than a slice may, reading the indexes again for each slice", async () => {
+    await inVolume((sql) => {
+      writeExtents(sql, 10, 1, listOf(0, 20_000));
+      const pages = pageCount(sql);
+      const limits = { ...SWEEP_LIMITS, pagePrefixes: 4 };
+      const sweep = startSweep(sql, limits);
+      const exec = vi.spyOn(sql, "exec");
+      expect(finish(sql, sweep, limits)).toBe(0);
+      const reads = exec.mock.calls.filter(([query]) => query.includes("FROM generations")).length;
+      exec.mockRestore();
+      expect(reads).toBeGreaterThanOrEqual(pages / 4);
     });
   });
 

@@ -1,4 +1,5 @@
 import { pagesNamed } from "./extents";
+import { Prefixes, TOP, sliceKey } from "./gc";
 
 /**
  * Collecting extent pages (ADR 0039): the last phase of a garbage collection
@@ -9,7 +10,10 @@ import { pagesNamed } from "./extents";
  *
  * The phase reads the index of every Generation that has one into a set in
  * the object's memory, a {@link PageSweep}, then goes through the pages and
- * deletes those outside it. It runs in batches, as the phases before it do,
+ * deletes those outside it. The set has a fixed size, so it covers a slice
+ * of the hash space, as the mark's does (gc.ts), and the phase reads the
+ * indexes again for each slice. Only a Volume naming more than a million
+ * distinct pages needs a second. It runs in batches, as the phases before it do,
  * and Commits land between them. A page that one writes, or finds stored
  * though its base doesn't name it, is marked with the run's number and
  * kept. Any other page its Generation names is named by its base too, which
@@ -28,27 +32,35 @@ export interface PageLimits {
   readonly pageNames: number;
   /** The most pages one batch looks up in the set. */
   readonly pageRows: number;
+  /** The most pages one slice holds in memory, at 18 bytes each. A power of 2, at least 2. */
+  readonly pagePrefixes: number;
 }
 
-/** A hash's first 53 bits, as a number. Two pages sharing them only keeps an unnamed one longer. */
-function prefixOf(view: DataView, at: number): number {
-  return view.getUint32(at) * 2 ** 21 + (view.getUint32(at + 4) >>> 11);
-}
+/** Sorts after every hash. */
+const PAST_HASHES = new Uint8Array(33).fill(0xff).buffer;
 
-/** The phase's part that lives in the object's memory: the pages Generations name, and how far it has got. */
+/**
+ * The phase's part that lives in the object's memory: the pages of one slice
+ * that Generations name, and how far it has got.
+ */
 export class PageSweep {
-  private readonly named = new Set<number>();
+  /** The slice's pages that Generations name, by their hashes' first 8 bytes. Two pages sharing them only keeps an unnamed one longer. */
+  private named: Prefixes;
 
-  /** The last Generation whose index was read, or `null` once they all have been. */
+  /** The last Generation whose index was read for the slice, or `null` once they all have been. */
   private after: { ino: number; generation: number } | null = { ino: 0, generation: 0 };
 
-  /** The last page looked up. Sorts before every hash to start with. */
-  private last = new ArrayBuffer(0);
+  /** The last page looked up, or a key that sorts before the slice's first. */
+  private last = sliceKey(0);
 
   constructor(
     /** The run's number. */
     readonly run: number,
-  ) {}
+    /** {@link PageLimits.pagePrefixes}. */
+    private readonly capacity: number,
+  ) {
+    this.named = new Prefixes(0, capacity);
+  }
 
   /**
    * Does one batch, inside the caller's transaction. If it throws, this must
@@ -63,22 +75,34 @@ export class PageSweep {
     }
     // Few Volumes have more indexes than one batch reads, so the same batch
     // starts on the pages, saving an alarm.
+    const { end } = this.named;
     const rows = sql
       .exec<{ hash: ArrayBuffer; run: number }>(
-        "SELECT hash, run FROM pages WHERE hash > ? ORDER BY hash LIMIT ?",
+        "SELECT hash, run FROM pages WHERE hash > ? AND hash < ? ORDER BY hash LIMIT ?",
         this.last,
+        end < TOP ? sliceKey(end) : PAST_HASHES,
         limits.pageRows,
       )
       .toArray();
     let deleted = 0;
     for (const { hash, run } of rows) {
-      if (run !== this.run && !this.named.has(prefixOf(new DataView(hash), 0))) {
+      const view = new DataView(hash);
+      if (run !== this.run && !this.named.has(view.getUint32(0), view.getUint32(4))) {
         sql.exec("DELETE FROM pages WHERE hash = ?", hash);
         deleted++;
       }
     }
     this.last = rows.at(-1)?.hash ?? this.last;
-    return { deleted, done: rows.length < limits.pageRows };
+    if (rows.length === limits.pageRows) {
+      return { deleted, done: false };
+    }
+    if (end < TOP) {
+      this.named = new Prefixes(end, this.capacity);
+      this.after = { ino: 0, generation: 0 };
+      this.last = sliceKey(end);
+      return { deleted, done: false };
+    }
+    return { deleted, done: true };
   }
 
   /** Reads the indexes of the Generations after `after` into the set, and returns whether that was the last of them. */
@@ -95,7 +119,8 @@ export class PageSweep {
     let names = 0;
     for (const { ino, generation, extents } of rows) {
       for (const hash of pagesNamed(extents)) {
-        this.named.add(prefixOf(new DataView(hash.buffer, hash.byteOffset), 0));
+        const view = new DataView(hash.buffer, hash.byteOffset);
+        this.named.add(view.getUint32(0), view.getUint32(4));
         names++;
       }
       generations++;
