@@ -172,3 +172,87 @@ describe("the change feed", () => {
   });
 });
 
+/** The folder Lookup gives at `path`. */
+async function folderAt(client: TestClient, path: string[]): Promise<{ id: bigint; writtenNs: bigint; changedNs: bigint }> {
+  const reply = await client.call({ case: "lookup", value: { path } });
+  if (reply.result.case !== "lookup" || reply.result.value.entry === undefined) {
+    throw new Error(`expected a LookupResult, got ${JSON.stringify(reply.result)}`);
+  }
+  const { id, writtenNs, changedNs } = reply.result.value.entry;
+  return { id, writtenNs, changedNs };
+}
+
+describe("folder times (#406)", () => {
+  it("gives the reply to a call that adds or takes a name the folders it changed, as they are after it", async () => {
+    const a = await session("A");
+    const name = uniqueName();
+    const made = await a.call(create([name], Want.FOLDER));
+    expect(made.folders.map((f) => f.id)).toEqual([ROOT]);
+    const folder = idOf(made);
+    const other = idOf(await a.call(create([uniqueName()], Want.FOLDER)));
+
+    const created = await a.call(create([name, "f.txt"]));
+    expect(created.folders.map((f) => f.id)).toEqual([folder]);
+    const after = await folderAt(a, [name]);
+    expect(created.folders[0]).toMatchObject({ kind: Kind.FOLDER, writtenNs: after.writtenNs, changedNs: after.changedNs });
+
+    const moved = await a.call({ case: "posixRename", value: { folder, name: "f.txt", toFolder: other, toName: "g.txt" } });
+    expect(moved.folders.map((f) => f.id).sort()).toEqual([folder, other].sort());
+
+    const file = idOf(await a.call(create([name, "h.txt"])));
+    const info = await a.call({ case: "setInfo", value: { id: file, attributes: 0x2 } });
+    expect(info.folders).toEqual([]);
+    const looked = await a.call({ case: "lookup", value: { path: [name] } });
+    expect(looked.folders).toEqual([]);
+
+    const unlinked = await a.call({ case: "unlink", value: { folder, name: "h.txt" } });
+    expect(unlinked.folders.map((f) => f.id)).toEqual([folder]);
+    a.close();
+  });
+
+  it("pushes the folder with each change that adds a name to it or takes one from it", async () => {
+    const a = await session("A");
+    const b = await session("B");
+    const name = uniqueName();
+    const folder = idOf(await a.call(create([name], Want.FOLDER)));
+    const file = idOf(await a.call(create([name, "f.txt"])));
+    await a.call({ case: "setInfo", value: { id: file, attributes: 0x2 } });
+    await a.call({ case: "posixRename", value: { folder, name: "f.txt", toFolder: ROOT, toName: `${name}.txt` } });
+    await a.call({ case: "unlink", value: { folder: ROOT, name: `${name}.txt` } });
+    await vi.waitFor(() => {
+      expect(about(b.pushed, [file])).toHaveLength(5);
+    });
+    const last = await folderAt(a, [name]);
+    a.close();
+    b.close();
+    const pushed = b.pushed.filter((c) => c.id === file);
+    expect(pushed.map((c) => [c.kind, c.folder?.id])).toEqual([
+      [ChangeKind.CREATED, folder],
+      [ChangeKind.INFO, undefined],
+      [ChangeKind.RENAMED_FROM, folder],
+      [ChangeKind.RENAMED_TO, ROOT],
+      [ChangeKind.UNLINKED, ROOT],
+    ]);
+    // As the folder is when the push is sent.
+    expect(pushed[2]?.folder).toMatchObject({ kind: Kind.FOLDER, writtenNs: last.writtenNs, changedNs: last.changedNs });
+  });
+
+  it("gives the reply to the Release that removes a file Delete pending its folder", async () => {
+    const a = await session("A");
+    const name = uniqueName();
+    const folder = idOf(await a.call(create([name], Want.FOLDER)));
+    const opened = await a.call({
+      case: "open",
+      value: { path: [name, "f.txt"], disposition: Disposition.CREATE, access: { delete: true } },
+    });
+    if (opened.result.case !== "open") {
+      throw new Error("expected an OpenResult");
+    }
+    const { handle, entry } = opened.result.value;
+    const marked = await a.call({ case: "setDelete", value: { id: entry?.id ?? 0n, handle, deletePending: true } });
+    expect(marked.folders).toEqual([]);
+    const released = await a.call({ case: "release", value: { handle } });
+    expect(released.folders.map((f) => f.id)).toEqual([folder]);
+    a.close();
+  });
+});

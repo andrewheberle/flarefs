@@ -110,8 +110,9 @@ func (n *Notifier) run() {
 }
 
 // notifications describes changes as Windows sees them: a name added to or
-// removed from a folder (renames as both), or a file modified. A change it
-// can't place is left out: nothing on this machine looked at it.
+// removed from a folder (renames as both), with the folder's written time
+// changed by it (#406), or a file modified. A change it can't place is
+// left out: nothing on this machine looked at it.
 func (n *Notifier) notifications(changes []vfs.Change) []Notification {
 	var out []Notification
 	add := func(path []string, filter, action uint32) {
@@ -120,12 +121,19 @@ func (n *Notifier) notifications(changes []vfs.Change) []Notification {
 			out = append(out, nt)
 		}
 	}
+	// A folder whose names changed has a new written time, as on NTFS.
+	folderChanged := func(path []string) {
+		if path != nil {
+			add(path, notifyLastWrite, actionModified)
+		}
+	}
 	for _, ch := range changes {
 		switch ch.Kind {
 		case vfs.ChangeCreated, vfs.ChangeRenamedTo:
 			if path, folder, ok := n.newPath(ch); ok {
 				add(path, nameFilter(folder), actionAdded)
 			}
+			folderChanged(n.folderPath(ch.Parent))
 		case vfs.ChangeRenamedFrom, vfs.ChangeUnlinked:
 			if ch.OldPath != nil {
 				filter := uint32(notifyFileName | notifyDirName)
@@ -133,6 +141,9 @@ func (n *Notifier) notifications(changes []vfs.Change) []Notification {
 					filter = notifyDirName
 				}
 				add(ch.OldPath, filter, actionRemoved)
+				folderChanged(ch.OldPath[:len(ch.OldPath)-1])
+			} else {
+				folderChanged(n.folderPath(ch.Parent))
 			}
 		case vfs.ChangeInfo, vfs.ChangeContent:
 			path := ch.OldPath
@@ -151,6 +162,18 @@ func (n *Notifier) notifications(changes []vfs.Change) []Notification {
 		}
 	}
 	return out
+}
+
+// folderPath returns where folder is, or nil if it can't place it.
+func (n *Notifier) folderPath(folder uint64) []string {
+	if n.paths == nil || folder == 0 {
+		return nil
+	}
+	path, err := n.paths.Path(n.ctx, folder)
+	if err != nil {
+		return nil
+	}
+	return path
 }
 
 // newPath finds where a created or renamed file or folder now is, by

@@ -117,13 +117,6 @@ expected_failures = [
 
   # By design: a folder's st_nlink is 1, which Linux reads as "not counted".
   "rename::updates_link_parent",
-
-  # #406: a folder's mtime and ctime don't change when entries are created,
-  # removed or renamed in it.
-  "mkdir::changed_time_fields_success",
-  "open::changed_time_fields_success",
-  "rmdir::changed_time_parent_success",
-  "unlink::update_mtime_ctime_success_folder::regular",
 ]
 
 # Users that exist on Ubuntu, for the tests that switch users. Those need

@@ -704,3 +704,67 @@ func TestSavedInvalidatesAttributes(t *testing.T) {
 		t.Errorf("attributes %v and inodes %v invalidated, want attributes of 7 alone", rec.attrs, rec.inodes)
 	}
 }
+
+// TestFolderTimes checks a folder's entry, sent with a change to its names
+// in a push or in the reply to this Session's own call, updates the cached
+// folder, so GetInfo gives its new times without a call (#406).
+func TestFolderTimes(t *testing.T) {
+	ctx := context.Background()
+	t1, t2, t3 := int64(1e18), int64(2e18), int64(3e18)
+	docs := func(changed int64) *flarefsv1.Entry {
+		return &flarefsv1.Entry{Id: 2, Parent: 1, Name: "Docs", Kind: flarefsv1.Kind_KIND_FOLDER, WrittenNs: changed, ChangedNs: changed}
+	}
+	root := func(changed int64) *flarefsv1.Entry {
+		return &flarefsv1.Entry{Id: 1, Kind: flarefsv1.Kind_KIND_FOLDER, WrittenNs: changed, ChangedNs: changed}
+	}
+	created := func(folder *flarefsv1.Entry) func(c *Cache) {
+		return func(c *Cache) {
+			c.Apply([]*flarefsv1.Change{{Id: 9, Parent: folder.GetId(), Kind: flarefsv1.ChangeKind_CHANGE_KIND_CREATED, Folder: folder}})
+		}
+	}
+	replied := func(folders ...*flarefsv1.Entry) func(c *Cache) {
+		return func(c *Cache) { c.Folders(folders) }
+	}
+	tests := []struct {
+		name string
+		do   []func(c *Cache)
+		id   uint64
+		want int64
+	}{
+		{"pushed", []func(c *Cache){created(docs(t2))}, 2, t2},
+		{"pushed for the root", []func(c *Cache){created(root(t2))}, 1, t2},
+		{"in a reply", []func(c *Cache){replied(docs(t2))}, 2, t2},
+		{"an older one after a newer", []func(c *Cache){replied(docs(t3)), created(docs(t2))}, 2, t3},
+		// The cache has Docs under the root; this places it elsewhere.
+		{"one placed elsewhere", []func(c *Cache){replied(&flarefsv1.Entry{Id: 2, Parent: 5, Name: "Docs", Kind: flarefsv1.Kind_KIND_FOLDER, ChangedNs: t2, WrittenNs: t2})}, 2, t1},
+		{"a file's", []func(c *Cache){replied(&flarefsv1.Entry{Id: 3, Parent: 1, Name: "Report.docx", Kind: flarefsv1.Kind_KIND_FILE, ChangedNs: t2, WrittenNs: t2})}, 3, t1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := newFakeVolume()
+			v.root = root(t1)
+			v.set(1, docs(t1), &flarefsv1.Entry{Id: 3, Parent: 1, Name: "Report.docx", Kind: flarefsv1.Kind_KIND_FILE, WrittenNs: t1, ChangedNs: t1})
+			c := New(v)
+			if _, err := c.GetInfo(ctx, 1); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.Lookup(ctx, 1, "Docs"); err != nil {
+				t.Fatal(err)
+			}
+			for _, do := range tt.do {
+				do(c)
+			}
+			calls := v.callCount()
+			e, err := c.GetInfo(ctx, tt.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := e.Written.UnixNano(); got != tt.want || e.Changed.UnixNano() != tt.want {
+				t.Errorf("written %d, changed %d; want %d", got, e.Changed.UnixNano(), tt.want)
+			}
+			if v.callCount() != calls {
+				t.Errorf("GetInfo made %d calls, want none", v.callCount()-calls)
+			}
+		})
+	}
+}

@@ -103,6 +103,22 @@ func (c *Cache) Saved(e vfs.Entry) {
 	}
 }
 
+// Folders records the folders a call of this Session's added a name to or
+// took one from, as its reply gives them: their written and changed times
+// moved with their names, and the Session isn't pushed its own changes
+// (#406).
+func (c *Cache) Folders(folders []*flarefsv1.Entry) {
+	if len(folders) == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.epoch++
+	for _, f := range folders {
+		c.folderLocked(f)
+	}
+}
+
 // Removed records that this Session removed a name.
 func (c *Cache) Removed(parent uint64, name string) {
 	c.mu.Lock()

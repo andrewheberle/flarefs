@@ -83,6 +83,7 @@ import {
 import {
   entryById,
   lookup,
+  folderEntry,
   namedEntry,
   open,
   posixRename,
@@ -477,6 +478,9 @@ export class VolumeObject extends DurableObject<Env> {
     if (answer instanceof Promise) {
       await answer;
       return;
+    }
+    if (NAMING_CALLS.has(answer.result.case)) {
+      answer.folders = changedFolders(this.ctx.storage.sql, since);
     }
     ws.send(toBinary(ServerMessageSchema, create(ServerMessageSchema, { kind: { case: "reply", value: answer } })));
     this.push(since, readAttachment(ws)?.session ?? null);
@@ -1843,9 +1847,14 @@ function renewRefusal(sql: SqlStorage, attachment: Attachment, principal: Princi
   return null;
 }
 
-/** The Changes message for `changes`, each with the file's entry as it is now where {@link pushedEntry} gives one. */
+/**
+ * The Changes message for `changes`, each with the file's entry as it is
+ * now where {@link pushedEntry} gives one, and its folder's where
+ * {@link pushedFolder} does.
+ */
 function changesMessage(sql: SqlStorage, changes: readonly Change[]): Uint8Array {
   const entries = new Map<number, Entry | null>();
+  const folders = new Map<number, Entry | null>();
   return toBinary(
     ServerMessageSchema,
     create(ServerMessageSchema, {
@@ -1858,6 +1867,7 @@ function changesMessage(sql: SqlStorage, changes: readonly Change[]): Uint8Array
             parent: BigInt(c.parent),
             kind: c.kind,
             entry: pushedEntry(sql, c, entries),
+            folder: pushedFolder(sql, c, folders),
           })),
         },
       },
@@ -2047,6 +2057,62 @@ function pushedEntry(sql: SqlStorage, change: Change, read: Map<number, Entry | 
     read.set(change.ino, entry);
   }
   return entry === null ? undefined : toMessage(entry);
+}
+
+/**
+ * The replies to calls that can add a name to a folder or take one from
+ * it: a Release can remove a file Delete pending. Others, such as a
+ * Commit, read nothing back for {@link changedFolders}.
+ */
+const NAMING_CALLS: ReadonlySet<Reply["result"]["case"]> = new Set(["open", "unlink", "rename", "posixRename", "release"]);
+
+/** The kinds of change that add a name to their folder or take one from it, which moves its times. */
+const IN_FOLDER: ReadonlySet<ChangeKind> = new Set([
+  ChangeKind.CREATED,
+  ChangeKind.RENAMED_FROM,
+  ChangeKind.RENAMED_TO,
+  ChangeKind.UNLINKED,
+]);
+
+/**
+ * The folder to push with a change that added a name to it or took one
+ * from it, as it is now (#406). `read` holds the folders already read for
+ * this push.
+ */
+function pushedFolder(sql: SqlStorage, change: Change, read: Map<number, Entry | null>): EntryMessage | undefined {
+  if (!IN_FOLDER.has(change.kind) || change.parent === 0) {
+    return undefined;
+  }
+  let folder = read.get(change.parent);
+  if (folder === undefined) {
+    folder = folderEntry(sql, change.parent);
+    read.set(change.parent, folder);
+  }
+  return folder === null ? undefined : toMessage(folder);
+}
+
+/**
+ * The folders the changes after `since` added a name to or took one from,
+ * as they are now, for the reply to the call that made them: the Session
+ * isn't pushed its own changes (#406). A call that changed nothing reads
+ * no rows.
+ */
+function changedFolders(sql: SqlStorage, since: number): EntryMessage[] {
+  if (lastSeq(sql) === since) {
+    return [];
+  }
+  const read = new Map<number, Entry | null>();
+  const folders: EntryMessage[] = [];
+  for (const change of changesSince(sql, since)) {
+    if (read.has(change.parent)) {
+      continue;
+    }
+    const folder = pushedFolder(sql, change, read);
+    if (folder !== undefined) {
+      folders.push(folder);
+    }
+  }
+  return folders;
 }
 
 function toMessage(entry: Entry): EntryMessage {
