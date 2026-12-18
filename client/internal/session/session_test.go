@@ -32,6 +32,10 @@ type fakeServer struct {
 	// written holds the path of each Lookup, in the order they were
 	// written.
 	written []string
+	// renewed holds the credential of each Renew, in the order they were
+	// written. Each message is handled on a goroutine of its own, so only
+	// Write sees them in order.
+	renewed []string
 	// writeGate, if set, holds each write of a call other than Hello until
 	// it's closed, after a send to writing. Like coder/websocket, a write
 	// whose context is cancelled while it's held closes the connection.
@@ -79,6 +83,14 @@ func (f *fakeServer) writtenLookups() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.written)
+}
+
+// writtenRenews returns the credential of each Renew written so far, in
+// order.
+func (f *fakeServer) writtenRenews() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.renewed)
 }
 
 func newFakeServer() *fakeServer {
@@ -204,6 +216,11 @@ func (c *fakeConn) Write(ctx context.Context, b []byte) error {
 	if l := m.GetLookup(); l != nil {
 		c.server.mu.Lock()
 		c.server.written = append(c.server.written, l.GetPath()[0])
+		c.server.mu.Unlock()
+	}
+	if r := m.GetRenew(); r != nil {
+		c.server.mu.Lock()
+		c.server.renewed = append(c.server.renewed, r.GetCredential())
 		c.server.mu.Unlock()
 	}
 	go c.handle(&m)

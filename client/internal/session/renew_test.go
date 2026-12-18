@@ -53,8 +53,7 @@ func (f *settableTokens) set(token string, err error) {
 	f.token, f.err = token, err
 }
 
-// renewServer answers each Renew with result, recording its credential, and
-// each Lookup with an Entry, after refusing the first expired Lookups with
+// renewServer answers each Renew with result, and each Lookup with an Entry, after refusing the first expired Lookups with
 // CODE_SIGN_IN_EXPIRED.
 type renewServer struct {
 	result *flarefsv1.RenewResult
@@ -62,9 +61,9 @@ type renewServer struct {
 	expired atomic.Int32
 	// close4401, if set, closes the connection with 4401 instead of
 	// answering a Renew.
-	close4401   bool
-	mu          sync.Mutex
-	credentials []string
+	close4401 bool
+	// server is the fake server whose connections hand calls to onCall.
+	server *fakeServer
 	// replied is closed once a Renew is answered. The fake handles each
 	// message on a goroutine of its own, so a call written after a Renew
 	// waits for it, to be answered in order, as the server answers.
@@ -74,9 +73,6 @@ type renewServer struct {
 
 func (r *renewServer) onCall(c *fakeConn, m *flarefsv1.ClientMessage) {
 	if renew := m.GetRenew(); renew != nil {
-		r.mu.Lock()
-		r.credentials = append(r.credentials, renew.GetCredential())
-		r.mu.Unlock()
 		if r.close4401 {
 			c.closeWith(websocket.CloseError{Code: signInEnded, Reason: "the sign-in has ended"})
 			return
@@ -103,10 +99,10 @@ func (r *renewServer) onCall(c *fakeConn, m *flarefsv1.ClientMessage) {
 	answerLookups(c, m)
 }
 
+// renewedWith returns the credential of each Renew, in the order the
+// client wrote them.
 func (r *renewServer) renewedWith() []string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return slices.Clone(r.credentials)
+	return r.server.writtenRenews()
 }
 
 // renewSetup opens a Session that renews, with its token source, fake server
@@ -114,8 +110,8 @@ func (r *renewServer) renewedWith() []string {
 func renewSetup(t *testing.T, change func(*Config)) (*Session, *settableTokens, *fakeServer, *renewServer) {
 	t.Helper()
 	tokens := &settableTokens{token: "t1"}
-	r := &renewServer{result: &flarefsv1.RenewResult{}, replied: make(chan struct{})}
 	f := newFakeServer()
+	r := &renewServer{result: &flarefsv1.RenewResult{}, server: f, replied: make(chan struct{})}
 	f.tokens = tokens
 	f.onCall = r.onCall
 	cfg := testConfig(f)
