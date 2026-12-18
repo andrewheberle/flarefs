@@ -532,4 +532,44 @@ describe("a held delta Commit", () => {
     expect(await runInDurableObject(dev(), (instance) => Reflect.get(instance, "heldExtents") as unknown)).toBe(0);
     client.close();
   });
+
+  it("counts the lost chunks it waits for, though it carries none of them", async () => {
+    const client = await session("DELTA-LOST");
+    const file = await create(client);
+    const base = await Promise.all([newChunk(), newChunk(), newChunk()]);
+    await Promise.all(base.map(upload));
+    resultOf(await commitOf(client, file, base), "commit");
+    const lost = base.slice(0, 2);
+    await runInDurableObject(dev(), (_, { storage }) => {
+      const later = BigInt(Date.now() + 1000) * 1_000_000n;
+      for (const { hex } of lost) {
+        expect(markLost(storage.sql, hex, later, later)).toBe(true);
+      }
+    });
+    /** A delta that changes nothing, so it keeps the lost chunks. */
+    const same = (): Promise<Reply> =>
+      client.call({
+        case: "commit",
+        value: {
+          id: file.id,
+          handle: file.handle,
+          baseGeneration: 1n,
+          size: 300n,
+          delta: { splices: [], extents: 3 },
+          awaitChunks: true,
+          uploading: lost.map((c) => c.sha256),
+        },
+      });
+    const held = (): Promise<unknown> => runInDurableObject(dev(), (instance) => Reflect.get(instance, "heldExtents") as unknown);
+    await tune(COMMIT_HOLD_MS, 3);
+    const landing = same();
+    await client.call({ case: "getExtents", value: { id: file.id } });
+    expect(await held()).toBe(2);
+    // There's no room to hold another, so it's refused at once.
+    expect(resultOf(await same(), "error").value.code).toBe(Code.MISSING_CHUNK);
+    await Promise.all(lost.map(upload));
+    expect(resultOf(await landing, "commit").value.generation).toBe(2n);
+    expect(await held()).toBe(0);
+    client.close();
+  });
 });

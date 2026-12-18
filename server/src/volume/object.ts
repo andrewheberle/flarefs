@@ -245,6 +245,8 @@ interface HeldCommit {
   readonly id: bigint;
   readonly session: string;
   readonly request: CommitRequest;
+  /** What it counts towards {@link MAX_HELD_EXTENTS}: the extents and splices it carries, or the chunks it waits for if they're more. */
+  readonly charge: number;
   /** The chunks it still waits for, as lowercase hex. */
   readonly waiting: Set<string>;
   readonly timer: ReturnType<typeof setTimeout>;
@@ -283,7 +285,7 @@ export class VolumeObject extends DurableObject<Env> {
    */
   private readonly waiters = new Map<string, HeldCommit[]>();
 
-  /** How many extents and splices the held Commits carry between them ({@link carriedBy}). */
+  /** The held Commits' {@link HeldCommit.charge}s between them. */
   private heldExtents = 0;
 
   /**
@@ -1069,7 +1071,10 @@ export class VolumeObject extends DurableObject<Env> {
   private hold(ws: WebSocket, id: bigint, request: CommitRequest): Promise<void> | null {
     checkCommit(request);
     const waiting = awaitedChunks(this.ctx.storage.sql, request);
-    if (waiting.size === 0 || this.heldExtents + carriedBy(request) > this.maxHeldExtents) {
+    // A whole list names every chunk it waits for, but a delta can wait for
+    // lost chunks its base holds, which it doesn't carry.
+    const charge = Math.max(carriedBy(request), waiting.size);
+    if (waiting.size === 0 || this.heldExtents + charge > this.maxHeldExtents) {
       return null;
     }
     return new Promise((settle) => {
@@ -1079,13 +1084,14 @@ export class VolumeObject extends DurableObject<Env> {
         session: request.session,
         request,
         waiting,
+        charge,
         settle,
         timer: setTimeout(() => {
           this.expire(held);
         }, this.holdMs),
       };
       this.held.add(held);
-      this.heldExtents += carriedBy(request);
+      this.heldExtents += charge;
       for (const hash of waiting) {
         const list = this.waiters.get(hash);
         if (list === undefined) {
@@ -1172,7 +1178,7 @@ export class VolumeObject extends DurableObject<Env> {
       return;
     }
     clearTimeout(held.timer);
-    this.heldExtents -= carriedBy(held.request);
+    this.heldExtents -= held.charge;
     for (const hash of held.waiting) {
       const list = this.waiters.get(hash)?.filter((h) => h !== held) ?? [];
       if (list.length === 0) {

@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { Code, Disposition, Want } from "../src/gen/flarefs/v1/flarefs_pb";
 import { ChunkState, markLost, recordChunk } from "../src/volume/chunks";
 import { MAX_EXTENTS, awaitedChunks, checkCommit, commit, givenBy, type CommitRequest, type Delta } from "../src/volume/content";
-import { cutPages, readExtents, spliceExtents, writeExtents, writeSpliced, type Extent, type Splice } from "../src/volume/extents";
+import { cutPages, openBase, readExtents, spliceExtents, writeExtents, writeSpliced, type Extent, type Splice } from "../src/volume/extents";
 import { LIMITS, runBatch, startRun, type Mark } from "../src/volume/gc";
 import { Refusal } from "../src/volume/refusal";
 import { ALL, READ, WRITE } from "../src/volume/share";
@@ -65,10 +65,7 @@ describe("spliceExtents", () => {
       for (let n = 0; n < 60; n++) {
         const splices = randomSplices(random, list.length, cutPages(list), 1_000_000 * (n + 1));
         const expected = applied(list, splices);
-        const spliced = spliceExtents(sql, 10, generation, splices);
-        if (spliced === null) {
-          throw new Error("expected the splices to fit");
-        }
+        const spliced = spliceExtents(openBase(sql, 10, generation), splices);
         expect([spliced.count, spliced.bytes]).toEqual([expected.length, sizeOf(expected)]);
         generation++;
         writeSpliced(sql, 10, generation, spliced);
@@ -91,11 +88,7 @@ describe("spliceExtents", () => {
       const list = listOf(0, 3000);
       writeOldExtents(sql, 10, 1, list);
       const splices = [{ at: 1500, remove: 1, insert: listOf(9000, 9002) }];
-      const spliced = spliceExtents(sql, 10, 1, splices);
-      if (spliced === null) {
-        throw new Error("expected the splice to fit");
-      }
-      writeSpliced(sql, 10, 2, spliced);
+      writeSpliced(sql, 10, 2, spliceExtents(openBase(sql, 10, 1), splices));
       expect(plain(readExtents(sql, 10, 2))).toEqual(plain(applied(list, splices)));
     });
   });
@@ -105,11 +98,9 @@ describe("spliceExtents", () => {
       const list = listOf(0, 12_000);
       const [end = 0] = cutPages(list);
       writeExtents(sql, 10, 1, list);
-      const spliced = spliceExtents(sql, 10, 1, [{ at: end, remove: list.length - end, insert: [] }]);
-      expect(spliced?.pages.map((page) => page.kind)).toEqual(["kept"]);
-      if (spliced !== null) {
-        writeSpliced(sql, 10, 2, spliced);
-      }
+      const spliced = spliceExtents(openBase(sql, 10, 1), [{ at: end, remove: list.length - end, insert: [] }]);
+      expect(spliced.pages.map((page) => page.kind)).toEqual(["kept"]);
+      writeSpliced(sql, 10, 2, spliced);
       expect(plain(readExtents(sql, 10, 2))).toEqual(plain(list.slice(0, end)));
     });
   });
@@ -118,15 +109,15 @@ describe("spliceExtents", () => {
     await inVolume((sql) => {
       writeExtents(sql, 10, 1, listOf(0, 12_000));
       const exec = vi.spyOn(sql, "exec");
-      const spliced = spliceExtents(sql, 10, 1, [
+      const spliced = spliceExtents(openBase(sql, 10, 1), [
         { at: 6000, remove: 1, insert: listOf(20_000, 20_001) },
         { at: 6002, remove: 1, insert: [] },
       ]);
       const reads = exec.mock.calls.filter(([query]) => query.includes("FROM pages")).length;
       exec.mockRestore();
       expect(reads).toBeLessThanOrEqual(2);
-      expect(spliced?.pages.filter((page) => page.kind === "new").length).toBeLessThanOrEqual(3);
-      expect(spliced?.pages.filter((page) => page.kind === "kept").length).toBeGreaterThan(5);
+      expect(spliced.pages.filter((page) => page.kind === "new").length).toBeLessThanOrEqual(3);
+      expect(spliced.pages.filter((page) => page.kind === "kept").length).toBeGreaterThan(5);
     });
   });
 });
@@ -159,13 +150,17 @@ function refusalOf(fn: () => unknown): { code: Code; message: string } | null {
 }
 
 describe("a delta Commit", () => {
-  const BASE = listOf(0, 3000);
-  const SPLICES = [{ at: 10, remove: 1, insert: listOf(3000, 3001) }];
+  const BASE = listOf(0, 12_000);
+  const SPLICES = [{ at: 10, remove: 1, insert: listOf(12_000, 12_001) }];
   const RESULT = applied(BASE, SPLICES);
+
+  it("has a base of many pages to work on", () => {
+    expect(cutPages(BASE).length).toBeGreaterThan(5);
+  });
 
   it("makes the next Generation, and one with no splices keeps the content", async () => {
     await inVolume((sql) => {
-      const { id, request } = committed(sql, BASE, 3001);
+      const { id, request } = committed(sql, BASE, 12_001);
       const entry = commit(sql, request({ splices: SPLICES, extents: RESULT.length }, sizeOf(RESULT)), NOW);
       expect(entry).toMatchObject({ generation: 2, size: sizeOf(RESULT) });
       expect(plain(readExtents(sql, id, 2))).toEqual(plain(RESULT));
@@ -182,9 +177,9 @@ describe("a delta Commit", () => {
     { name: "has splices out of order", splices: [{ at: 5, remove: 1, insert: [] }, { at: 2, remove: 1, insert: [] }], message: /ascending/ },
     { name: "has splices that overlap", splices: [{ at: 5, remove: 3, insert: [] }, { at: 7, remove: 1, insert: [] }], message: /overlap/ },
     { name: "has a splice that does nothing", splices: [{ at: 5, remove: 0, insert: [] }], message: /removes or inserts/ },
-    { name: "has a splice past the base's end", splices: [{ at: 2999, remove: 2, insert: [] }], message: /past the end/ },
-    { name: "inserts past the base's end", splices: [{ at: 3001, remove: 0, insert: one }], message: /past the end/ },
-    { name: "gives another extent count", splices: SPLICES, extents: 2999, message: /3000 extents, not 2999/ },
+    { name: "has a splice past the base's end", splices: [{ at: 11_999, remove: 2, insert: [] }], message: /past the end/ },
+    { name: "inserts past the base's end", splices: [{ at: 12_001, remove: 0, insert: one }], message: /past the end/ },
+    { name: "gives another extent count", splices: SPLICES, extents: 11_999, message: /12000 extents, not 11999/ },
     { name: "gives another size", splices: SPLICES, size: 5, message: /not the size 5/ },
     { name: "makes too many extents", splices: SPLICES, extents: MAX_EXTENTS + 1, message: /at most 400000 extents/ },
     {
@@ -201,7 +196,7 @@ describe("a delta Commit", () => {
     { name: "inserts an empty extent", splices: [{ at: 0, remove: 0, insert: [{ ...extentOf(0), length: 0 }] }], message: /an extent is/ },
   ])("is refused if it $name", async ({ splices, extents = RESULT.length, size = sizeOf(RESULT), full = false, message }) => {
     await inVolume((sql) => {
-      const { id, request } = committed(sql, BASE, 3001);
+      const { id, request } = committed(sql, BASE, 12_001);
       const bad = { ...request({ splices, extents }, size), extents: full ? BASE : [] };
       const refusal = refusalOf(() => commit(sql, bad, NOW));
       expect(refusal?.code).toBe(Code.INVALID_ARGUMENT);
@@ -210,29 +205,40 @@ describe("a delta Commit", () => {
     });
   });
 
+  it("is refused for its extent count before any page is read", async () => {
+    await inVolume((sql) => {
+      const { request } = committed(sql, BASE, 12_001);
+      const exec = vi.spyOn(sql, "exec");
+      expect(refusalOf(() => commit(sql, request({ splices: SPLICES, extents: 5 }, sizeOf(RESULT)), NOW))?.code).toBe(Code.INVALID_ARGUMENT);
+      const reads = exec.mock.calls.filter(([query]) => query.includes("FROM pages")).length;
+      exec.mockRestore();
+      expect(reads).toBe(0);
+    });
+  });
+
   it("is refused if its base isn't current", async () => {
     await inVolume((sql) => {
-      const { request } = committed(sql, BASE, 3001);
+      const { request } = committed(sql, BASE, 12_001);
       const stale = { ...request({ splices: SPLICES, extents: RESULT.length }, sizeOf(RESULT)), baseGeneration: 7 };
       expect(refusalOf(() => commit(sql, stale, NOW))?.code).toBe(Code.STALE_GENERATION);
     });
   });
 
   it.each([
-    { name: "it inserts a missing chunk", recorded: 3000, lost: [], code: Code.MISSING_CHUNK },
-    { name: "it keeps a lost chunk of the base", recorded: 3001, lost: [2000], code: Code.MISSING_CHUNK },
-    { name: "it removes the base's lost chunk", recorded: 3001, lost: [10], code: null },
-    { name: "only another file's chunk is lost", recorded: 3002, lost: [3001], code: null },
+    { name: "it inserts a missing chunk", recorded: 12_000, lost: [], code: Code.MISSING_CHUNK },
+    { name: "it keeps a lost chunk of the base", recorded: 12_001, lost: [2000], code: Code.MISSING_CHUNK },
+    { name: "it removes the base's lost chunk", recorded: 12_001, lost: [10], code: null },
+    { name: "only another file's chunk is lost", recorded: 12_002, lost: [12_001], code: null },
     {
       name: "it keeps one of more lost chunks than are listed",
-      recorded: 5000,
-      lost: [2000, ...Array.from({ length: MAX_LOST_PUSHED }, (_, i) => 3500 + i)],
+      recorded: 14_000,
+      lost: [2000, ...Array.from({ length: MAX_LOST_PUSHED }, (_, i) => 12_500 + i)],
       code: Code.MISSING_CHUNK,
     },
     {
       name: "more other chunks are lost than are listed",
-      recorded: 5000,
-      lost: Array.from({ length: MAX_LOST_PUSHED + 1 }, (_, i) => 3500 + i),
+      recorded: 14_000,
+      lost: Array.from({ length: MAX_LOST_PUSHED + 1 }, (_, i) => 12_500 + i),
       code: null,
     },
   ])("is refused, or lands, as a full one would when $name", async ({ recorded, lost, code }) => {
@@ -250,19 +256,19 @@ describe("a delta Commit", () => {
 
   it("looks up only the chunks it inserts for a Handle that can't write, without reading the base", async () => {
     await inVolume((sql) => {
-      const { request } = committed(sql, BASE, 3000);
+      const { request } = committed(sql, BASE, 12_000);
       const exec = vi.spyOn(sql, "exec");
-      const waiting = awaitedChunks(sql, { ...request({ splices: SPLICES, extents: 3000 }, sizeOf(RESULT)), session: "b" });
+      const waiting = awaitedChunks(sql, { ...request({ splices: SPLICES, extents: 12_000 }, sizeOf(RESULT)), session: "b" });
       const queries = exec.mock.calls.map(([query]) => query);
       exec.mockRestore();
-      expect(waiting).toEqual(new Set([extentOf(3000).sha256.toHex()]));
+      expect(waiting).toEqual(new Set([extentOf(12_000).sha256.toHex()]));
       expect(queries.filter((query) => /FROM (generations|pages|extent_pages)/.test(query))).toEqual([]);
     });
   });
 
   it("keeps every chunk of its content referenced when it lands during a garbage collection run's mark", async () => {
     await inVolume((sql) => {
-      const { request } = committed(sql, BASE, 3001);
+      const { request } = committed(sql, BASE, 12_001);
       startRun(sql, NOW);
       let mark: Mark | null = null;
       // Until the run has read every page and is sweeping.

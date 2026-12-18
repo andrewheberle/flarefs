@@ -378,20 +378,29 @@ export interface SplicedList {
   readonly stored: ReadonlySet<string>;
 }
 
+/** A Generation's extents, for {@link spliceExtents} to change. */
+export interface SpliceBase {
+  /** How many it has. */
+  readonly length: number;
+  /** Its pages in order, each with where it starts and ends in the list, and its index entry if it's a row of its own. */
+  readonly sources: readonly {
+    readonly start: number;
+    readonly end: number;
+    readonly entry: IndexEntry | null;
+    readonly read: () => Page;
+  }[];
+  /** The pages its index names, by their SHA-256s in hex. */
+  readonly stored: ReadonlySet<string>;
+}
+
 /**
- * Applies `splices` to the extents of file `ino`'s Generation `base`,
- * writing nothing, or returns `null` if one runs past their end. The splices
- * are in ascending order and don't overlap.
- *
- * It reads the base's index, and only the pages a splice touches and those
- * after them until a page ends where one of the base's did: from there, the
- * rest are the base's own ({@link cutPages}). So the list is cut as
- * {@link writeExtents} would cut it. A base of one page, or one stored before
- * ADR 0039, is read whole.
+ * Opens file `ino`'s `generation` to be spliced. It reads its index alone,
+ * and each page once, when it's needed. A Generation of one page, or one
+ * stored before ADR 0039, is read whole.
  */
-export function spliceExtents(sql: SqlStorage, ino: number, base: number, splices: readonly Splice[]): SplicedList | null {
-  const index = indexOf(sql, ino, base);
-  const sources: { start: number; end: number; entry: IndexEntry | null; read: () => Page }[] = [];
+export function openBase(sql: SqlStorage, ino: number, generation: number): SpliceBase {
+  const index = indexOf(sql, ino, generation);
+  const sources: SpliceBase["sources"][number][] = [];
   let length = 0;
   const source = (count: number, entry: IndexEntry | null, read: () => Page): void => {
     sources.push({ start: length, end: length + count, entry, read });
@@ -402,15 +411,23 @@ export function spliceExtents(sql: SqlStorage, ino: number, base: number, splice
     source(entry.count, entry, () => (page ??= readPage(sql, entry.hash)));
   }
   if (index.length === 0) {
-    for (const page of readPages(sql, ino, base)) {
+    for (const page of readPages(sql, ino, generation)) {
       source(countOf(page), null, () => page);
     }
   }
-  const last = splices.at(-1);
-  if (last !== undefined && last.at + last.remove > length) {
-    return null;
-  }
+  return { length, sources, stored: namedBy(index) };
+}
 
+/**
+ * Applies `splices` to the extents of `base`, writing nothing. The splices
+ * are in ascending order, don't overlap, and end within the base.
+ *
+ * It reads only the pages a splice touches and those
+ * after them until a page ends where one of the base's did: from there, the
+ * rest are the base's own ({@link cutPages}). So the list is cut as
+ * {@link writeExtents} would cut it.
+ */
+export function spliceExtents({ length, sources, stored }: SpliceBase, splices: readonly Splice[]): SplicedList {
   const pages: SplicedPage[] = [];
   // The extents since the last page ended.
   let open: Extent[] = [];
@@ -468,7 +485,7 @@ export function spliceExtents(sql: SqlStorage, ino: number, base: number, splice
     count: pages.reduce((n, page) => n + page.count, 0),
     bytes: pages.reduce((n, page) => n + page.bytes, 0),
     pages,
-    stored: namedBy(index),
+    stored,
   };
 }
 

@@ -2,6 +2,7 @@ import { ChangeKind, Code, Kind } from "../gen/flarefs/v1/flarefs_pb";
 import { MAX_CHUNK_LENGTH, chunkLength } from "./chunks";
 import {
   copyExtents,
+  openBase,
   readExtents,
   readHeldChunks,
   spliceExtents,
@@ -356,13 +357,17 @@ function checkSize(sum: number, size: number): void {
  * result doesn't have the extents or the size the Commit gives.
  */
 function splice(sql: SqlStorage, id: number, { baseGeneration, size }: CommitRequest, delta: Delta): SplicedList {
-  const list = spliceExtents(sql, id, baseGeneration, delta.splices);
-  if (list === null) {
+  const base = openBase(sql, id, baseGeneration);
+  const last = delta.splices.at(-1);
+  if (last !== undefined && last.at + last.remove > base.length) {
     throw new Refusal(Code.INVALID_ARGUMENT, `a splice runs past the end of Generation ${String(baseGeneration)}'s extents`);
   }
-  if (list.count !== delta.extents) {
-    throw new Refusal(Code.INVALID_ARGUMENT, `the splices make ${String(list.count)} extents, not ${String(delta.extents)}`);
+  // Checked before the pages are read, so a result over the limit costs no more.
+  const count = delta.splices.reduce((n, { remove, insert }) => n - remove + insert.length, base.length);
+  if (count !== delta.extents) {
+    throw new Refusal(Code.INVALID_ARGUMENT, `the splices make ${String(count)} extents, not ${String(delta.extents)}`);
   }
+  const list = spliceExtents(base, delta.splices);
   checkSize(list.bytes, size);
   return list;
 }
