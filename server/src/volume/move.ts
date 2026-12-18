@@ -91,25 +91,25 @@ export function moveBatch(sql: SqlStorage, now: bigint, limits: MoveLimits = MOV
   }
   const limit = Math.min(limits.batchGenerations, limits.perRun - pass.moved);
   // Grouped in key order, so it reads only the rows of the Generations it
-  // returns. It's read in full first, as moving them deletes those rows.
-  const next = sql
-    .exec<{ ino: number; generation: number; bytes: number }>(
-      `SELECT ino, generation, SUM(LENGTH(extents)) AS bytes FROM extent_pages
-       GROUP BY ino, generation ORDER BY ino, generation LIMIT ?`,
-      limit,
-    )
-    .toArray();
+  // has returned, and stopping early reads no more. They're picked before any
+  // moves, as moving one deletes its rows.
+  const picked: { ino: number; generation: number }[] = [];
   let bytes = 0;
-  let count = 0;
-  for (const generation of next) {
-    bytes += generation.bytes;
-    if (count > 0 && bytes > limits.batchBytes) {
+  for (const next of sql.exec<{ ino: number; generation: number; bytes: number }>(
+    `SELECT ino, generation, SUM(LENGTH(extents)) AS bytes FROM extent_pages
+     GROUP BY ino, generation ORDER BY ino, generation LIMIT ?`,
+    limit,
+  )) {
+    bytes += next.bytes;
+    if (picked.length > 0 && bytes > limits.batchBytes) {
       break;
     }
-    moveExtents(sql, generation.ino, generation.generation);
-    count++;
+    picked.push({ ino: next.ino, generation: next.generation });
   }
-  const moved = pass.moved + count;
+  for (const { ino, generation } of picked) {
+    moveExtents(sql, ino, generation);
+  }
+  const moved = pass.moved + picked.length;
   const batches = pass.batches + 1;
   sql.exec("UPDATE extent_move SET batches = ?, moved = ?", batches, moved);
   if (moved < limits.perRun && needsMove(sql)) {

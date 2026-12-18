@@ -117,6 +117,22 @@ describe("moving extent lists", () => {
     });
   });
 
+  it("reads no further than the Generations a batch has room for", async () => {
+    await inVolume((sql) => {
+      // 3 pages each, 100 Generations.
+      for (let generation = 1; generation <= 100; generation++) {
+        writeOldExtents(sql, 10, generation, listOf(generation, generation + 3000));
+      }
+      startMove(sql, 1, NOW);
+      const exec = vi.spyOn(sql, "exec");
+      expect(moveBatch(sql, NOW, { ...MOVE_LIMITS, batchBytes: 1 })).toBeNull();
+      const read = exec.mock.results.reduce((n, { value }) => n + (value as SqlStorageCursor<Record<string, SqlStorageValue>>).rowsRead, 0);
+      exec.mockRestore();
+      expect(count(sql, "generations")).toBe(1);
+      expect(read).toBeLessThan(30);
+    });
+  });
+
   it("lets a Commit to a file land before its Generation moves, and keeps both", async () => {
     await inVolume((sql) => {
       const file = open(
