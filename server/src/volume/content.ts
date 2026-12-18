@@ -278,7 +278,10 @@ export function checkCommit(request: CommitRequest): void {
  * extents name that the Volume lacks, has condemned or is deleting (ADR
  * 0021, ADR 0022). A chunk recorded with another length isn't waited for,
  * as its row won't change. Chunks the base Generation holds aren't looked
- * up, unless they're lost ({@link unheldExtents}).
+ * up, unless they're lost ({@link unheldExtents}), if the Session may write
+ * the file and the base is current. Otherwise every chunk is, so that a
+ * Commit that will be refused costs no more than the extents it carries.
+ * It isn't refused here, as the base may be current by the time it lands.
  *
  * A Commit that lists the chunks uploaded alongside it waits only for
  * those. If another chunk it names is missing, this returns an empty set,
@@ -286,7 +289,10 @@ export function checkCommit(request: CommitRequest): void {
  */
 export function awaitedChunks(sql: SqlStorage, request: CommitRequest): Set<string> {
   const missing = new Set<string>();
-  for (const extent of unheldExtents(sql, request.id, request.baseGeneration, request.extents)) {
+  const extents = mayWrite(sql, request)
+    ? unheldExtents(sql, request.id, request.baseGeneration, request.extents)
+    : request.extents;
+  for (const extent of extents) {
     if (chunkLength(sql, extent.sha256) === null) {
       missing.add(toHex(extent.sha256));
     }
@@ -395,6 +401,19 @@ function writableFile(
   return entry;
 }
 
+/** Whether {@link writableFile} would let the Commit `request` through now. */
+function mayWrite(sql: SqlStorage, request: CommitRequest): boolean {
+  try {
+    writableFile(sql, request, "Commit");
+    return true;
+  } catch (err) {
+    if (err instanceof Refusal) {
+      return false;
+    }
+    throw err;
+  }
+}
+
 /**
  * Returns those of `extents` whose chunk must be checked before file `id`
  * can name it, given its Generation `generation`, which the change is based
@@ -408,7 +427,8 @@ function writableFile(
  * lost to list, every extent is returned.
  */
 function unheldExtents(sql: SqlStorage, id: number, generation: number, extents: readonly Extent[]): readonly Extent[] {
-  const lost = lostChunks(sql);
+  // A truncation names no chunk, so the base's pages needn't be read.
+  const lost = extents.length === 0 ? null : lostChunks(sql);
   if (lost === null) {
     return extents;
   }

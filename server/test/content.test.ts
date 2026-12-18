@@ -3,7 +3,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import { ChangeKind, Code, Disposition, Want, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
 import { ChunkState, MAX_CHUNK_LENGTH, markLost, recordChunk } from "../src/volume/chunks";
-import { MAX_EXTENTS, commit, getExtents, missingChunks, type CommitRequest } from "../src/volume/content";
+import { MAX_EXTENTS, awaitedChunks, commit, getExtents, missingChunks, type CommitRequest } from "../src/volume/content";
 import { EXTENTS_PER_PAGE, type Extent } from "../src/volume/extents";
 import { Refusal } from "../src/volume/refusal";
 import { ALL, DELETE, READ, WRITE } from "../src/volume/share";
@@ -317,6 +317,33 @@ describe("commit over a base Generation", () => {
     expect(result.refused).toBe(code);
     expect(result.after.generation).toBe(code === "none" ? 2 : 1);
     expect(plain(result.after.extents)).toEqual(plain(code === "none" ? result.extents : result.base));
+  });
+
+  it.each<{ name: string; overrides: Partial<CommitRequest>; readsPages: boolean }>([
+    { name: "reads the base's pages for the Handle that may write it", overrides: {}, readsPages: true },
+    { name: "doesn't for another Session's Handle", overrides: { session: "b" }, readsPages: false },
+    { name: "doesn't for a Handle that isn't open", overrides: { handle: 999 }, readsPages: false },
+    { name: "doesn't for a Generation that isn't current", overrides: { baseGeneration: 1 }, readsPages: false },
+    { name: "doesn't for a missing file", overrides: { id: 999 }, readsPages: false },
+    { name: "doesn't for a Commit of no extents", overrides: { extents: [], size: 0 }, readsPages: false },
+  ])("to find what a held Commit waits for, $name", async ({ overrides, readsPages }) => {
+    const result = await inVolume((sql) => {
+      const file = writable(sql, ["f"]);
+      const base = chunks(sql, 3);
+      const entry = commit(sql, commitOf(file, base), NOW);
+      const current = commit(sql, commitOf({ ...file, entry }, base), NOW);
+      const missing = chunks(sql, 1, { salt: 1, recorded: false });
+      const request = commitOf({ ...file, entry: current }, [...base, ...missing], overrides);
+      const exec = vi.spyOn(sql, "exec");
+      try {
+        const awaited = awaitedChunks(sql, request);
+        return { awaited: [...awaited], pages: exec.mock.calls.some(([query]) => query.includes("FROM extent_pages")) };
+      } finally {
+        exec.mockRestore();
+      }
+    });
+    expect(result.pages).toBe(readsPages);
+    expect(result.awaited).toEqual(overrides.extents === undefined ? [toHex(hashOf(0, 1))] : []);
   });
 
   it("clears unreferenced_since from a new chunk", async () => {
