@@ -63,7 +63,10 @@ func (c Cache) String() string {
 // Action is a named list of operations, measured together.
 type Action struct {
 	Name string
-	Ops  []Op
+	// Noisy marks an action whose time varies widely between runs of the
+	// same code, so a comparison of its times allows a larger change.
+	Noisy bool
+	Ops   []Op
 }
 
 // Kind is what an operation does.
@@ -249,6 +252,16 @@ func (p *parser) parseLine(f []string) error {
 		}
 		p.section = "action"
 		p.sc.Actions = append(p.sc.Actions, Action{Name: f[1]})
+		return nil
+	case "noisy":
+		if p.section != "action" || len(f) != 1 {
+			return errors.New("noisy must be a line of its own, in an action")
+		}
+		a := &p.sc.Actions[len(p.sc.Actions)-1]
+		if a.Noisy {
+			return fmt.Errorf("a second noisy line in the action %s", a.Name)
+		}
+		a.Noisy = true
 		return nil
 	}
 	if p.section == "" {

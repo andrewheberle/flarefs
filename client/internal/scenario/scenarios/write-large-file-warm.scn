@@ -19,8 +19,12 @@ setup
 seed large.bin 268435456 ok
 
 action fill
+# Its time varies up to twofold between runs of the same code on Windows
+# (#390), as does the close's.
+noisy
 open h large.bin open rw rwd file ok
 write h 134217728 4096 ok
 
 action close
+noisy
 close h ok
