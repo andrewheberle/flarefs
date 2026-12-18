@@ -14,7 +14,7 @@
     "preact": "11.3.0"
   },
   "devDependencies": {
-    "@playwright/test": "1.66.0",
+    "@playwright/test": "1.66.1",
     "@types/node": "26.6.12",
     "eslint": "10.17.0",
     "typescript": "6.0.3",
