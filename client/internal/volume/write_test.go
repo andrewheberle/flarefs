@@ -60,6 +60,9 @@ type server struct {
 	afterOpen func(*flarefsv1.OpenResult)
 	// holders answers ListHolders, by file ID.
 	holders map[uint64][]*flarefsv1.Holder
+	// onListHolders, if set, runs before each ListHolders, outside the
+	// lock; an error it returns is the call's.
+	onListHolders func(context.Context) error
 	// onUpload, if set, runs once, before the next upload, outside the
 	// lock.
 	onUpload func()
@@ -380,6 +383,16 @@ func (s *server) answer(ctx context.Context, m *flarefsv1.ClientMessage) (*flare
 		s.mu.Unlock()
 		if hook != nil {
 			if err := hook(o); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if m.GetListHolders() != nil {
+		s.mu.Lock()
+		hook := s.onListHolders
+		s.mu.Unlock()
+		if hook != nil {
+			if err := hook(ctx); err != nil {
 				return nil, err
 			}
 		}
