@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="780" height="324" viewBox="0 0 780 324" role="img" aria-labelledby="t d">
+<title id="t">FlareFS scenario times on Linux</title>
+<desc id="d">The median time of 4 actions in each run of the scenario suite on main. Lower is better.</desc>
+<style>
+svg{--surface:#ffffff;--text:#191919;--muted:#666666;--grid:#e5e5e5;--line:#257de0}
+@media (prefers-color-scheme:dark){svg{--surface:#191919;--text:#efefef;--muted:#9c9c9c;--grid:#383838;--line:#338ced}}
+text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;fill:var(--text)}
+.m{fill:var(--muted);font-size:11px}.h{font-size:15px;font-weight:600}.a{font-size:12px;font-weight:600}.v{font-size:12px}
+.g{stroke:var(--grid);stroke-width:1}.l{fill:none;stroke:var(--line);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.p{fill:var(--line);stroke:var(--surface);stroke-width:2}
+</style>
+<rect width="100%" height="100%" rx="6" fill="var(--surface)"/>
+<text class="h" x="12" y="22">Scenario times on Linux</text>
+<text class="m" x="12" y="40">Median ms per run on main, lower is better, 15 Dec 2026 to 18 Dec 2026</text>
+<g transform="translate(6 52)">
+<text class="a" x="6" y="16">list-folder/list</text>
+<line class="g" x1="6.0" y1="114.0" x2="190.0" y2="114.0"/>
+<line class="g" x1="6.0" y1="40.0" x2="190.0" y2="40.0"/>
+<text class="m" x="196.0" y="44.0">200 ms</text>
+<text class="m" x="196.0" y="118.0">0</text>
+<path class="l" d="M6.0 53.6L10.7 53.4L15.4 53.2L20.2 53.8L24.9 53.2L29.6 53.9L34.3 53.3L39.0 53.7L43.7 53.4L48.5 53.3L53.2 53.5L57.9 53.6L62.6 53.9L67.3 53.5L72.1 53.2L76.8 53.2L81.5 53.4L86.2 53.2L90.9 53.4L95.6 53.7L100.4 53.3L105.1 53.2L109.8 53.5L114.5 54.1L119.2 53.4L123.9 53.2L128.7 53.7L133.4 53.2L138.1 53.6L142.8 53.1L147.5 53.2L152.3 53.8L157.0 53.5L161.7 54.0L166.4 53.4L171.1 53.4L175.8 53.1L180.6 53.3L185.3 53.6L190.0 53.2"/>
+<circle class="p" cx="190.0" cy="53.2" r="4"/>
+<text class="v" x="248" y="16" text-anchor="end">164 ms</text>
+<text class="m" x="6.0" y="128.0">40 runs</text>
+</g>
+<g transform="translate(266 52)">
+<text class="a" x="6" y="16">create-rename-delete/rename</text>
+<line class="g" x1="6.0" y1="114.0" x2="190.0" y2="114.0"/>
+<line class="g" x1="6.0" y1="40.0" x2="190.0" y2="40.0"/>
+<text class="m" x="196.0" y="44.0">100 ms</text>
+<text class="m" x="196.0" y="118.0">0</text>
+<path class="l" d="M6.0 73.2L10.7 72.9L15.4 72.6L20.2 73.2L24.9 72.8L29.6 73.3L34.3 73.2L39.0 72.6L43.7 73.2L48.5 72.6L53.2 73.1L57.9 73.2L62.6 73.2L67.3 73.1L72.1 72.6L76.8 72.6L81.5 72.6L86.2 73.1L90.9 73.0L95.6 73.2L100.4 72.9L105.1 72.5L109.8 72.5L114.5 73.4L119.2 72.9L123.9 72.6L128.7 72.8L133.4 73.1L138.1 73.2L142.8 73.1L147.5 73.2L152.3 73.2L157.0 73.3L161.7 73.4L166.4 72.6L171.1 73.4L175.8 72.9L180.6 72.6L185.3 73.2L190.0 72.9"/>
+<circle class="p" cx="190.0" cy="72.9" r="4"/>
+<text class="v" x="248" y="16" text-anchor="end">56 ms</text>
+<text class="m" x="6.0" y="128.0">40 runs</text>
+</g>
+<g transform="translate(526 52)">
+<text class="a" x="6" y="16">read-large-file-cold/read</text>
+<line class="g" x1="6.0" y1="114.0" x2="190.0" y2="114.0"/>
+<line class="g" x1="6.0" y1="40.0" x2="190.0" y2="40.0"/>
+<text class="m" x="196.0" y="44.0">5.0 s</text>
+<text class="m" x="196.0" y="118.0">0</text>
+<path class="l" d="M6.0 49.9L10.7 49.8L15.4 49.8L20.2 49.6L24.9 49.8L29.6 49.8L34.3 49.8L39.0 48.3L43.7 49.8L48.5 49.8L53.2 49.8L57.9 47.0L62.6 50.0L67.3 49.6L72.1 49.9L76.8 49.5L81.5 49.7L86.2 49.8L90.9 49.8L95.6 49.9L100.4 49.9L105.1 50.0L109.8 49.9L114.5 50.0L119.2 49.8L123.9 49.7L128.7 49.8L133.4 49.6L138.1 49.9L142.8 49.9L147.5 47.1L152.3 43.1L157.0 47.3L161.7 47.9L166.4 50.0L171.1 49.9L175.8 50.1L180.6 49.9L185.3 50.1L190.0 49.7"/>
+<circle class="p" cx="190.0" cy="49.7" r="4"/>
+<text class="v" x="248" y="16" text-anchor="end">4.3 s</text>
+<text class="m" x="6.0" y="128.0">40 runs</text>
+</g>
+<g transform="translate(6 184)">
+<text class="a" x="6" y="16">write-large-file/flush-append</text>
+<line class="g" x1="6.0" y1="114.0" x2="190.0" y2="114.0"/>
+<line class="g" x1="6.0" y1="40.0" x2="190.0" y2="40.0"/>
+<text class="m" x="196.0" y="44.0">1.0 s</text>
+<text class="m" x="196.0" y="118.0">0</text>
+<path class="l" d="M6.0 66.0L10.7 65.9L15.4 65.8L20.2 66.1L24.9 66.1L29.6 66.0L34.3 66.1L39.0 66.0L43.7 66.0L48.5 65.9L53.2 66.0L57.9 66.1L62.6 66.1L67.3 66.0L72.1 65.9L76.8 65.9L81.5 65.6L86.2 66.0L90.9 65.9L95.6 66.1L100.4 66.1L105.1 66.0L109.8 66.1L114.5 66.2L119.2 65.8L123.9 65.9L128.7 65.9L133.4 65.9L138.1 66.0L142.8 66.0L147.5 65.9L152.3 65.7L157.0 66.0L161.7 66.1L166.4 66.0L171.1 65.7L175.8 66.1L180.6 65.8L185.3 65.9L190.0 66.0"/>
+<circle class="p" cx="190.0" cy="66.0" r="4"/>
+<text class="v" x="248" y="16" text-anchor="end">649 ms</text>
+<text class="m" x="6.0" y="128.0">40 runs</text>
+</g>
+</svg>

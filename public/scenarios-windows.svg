@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="780" height="324" viewBox="0 0 780 324" role="img" aria-labelledby="t d">
+<title id="t">FlareFS scenario times on Windows</title>
+<desc id="d">The median time of 5 actions in each run of the scenario suite on main. Lower is better.</desc>
+<style>
+svg{--surface:#ffffff;--text:#191919;--muted:#666666;--grid:#e5e5e5;--line:#257de0}
+@media (prefers-color-scheme:dark){svg{--surface:#191919;--text:#efefef;--muted:#9c9c9c;--grid:#383838;--line:#338ced}}
+text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;fill:var(--text)}
+.m{fill:var(--muted);font-size:11px}.h{font-size:15px;font-weight:600}.a{font-size:12px;font-weight:600}.v{font-size:12px}
+.g{stroke:var(--grid);stroke-width:1}.l{fill:none;stroke:var(--line);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.p{fill:var(--line);stroke:var(--surface);stroke-width:2}
+</style>
+<rect width="100%" height="100%" rx="6" fill="var(--surface)"/>
+<text class="h" x="12" y="22">Scenario times on Windows</text>
+<text class="m" x="12" y="40">Median ms per run on main, lower is better, 15 Dec 2026 to 18 Dec 2026</text>
+<g transform="translate(6 52)">
+<text class="a" x="6" y="16">list-folder/list</text>
+<line class="g" x1="6.0" y1="114.0" x2="190.0" y2="114.0"/>
+<line class="g" x1="6.0" y1="40.0" x2="190.0" y2="40.0"/>
+<text class="m" x="196.0" y="44.0">500 ms</text>
+<text class="m" x="196.0" y="118.0">0</text>
+<path class="l" d="M6.0 81.6L10.5 81.4L15.0 81.0L19.5 81.4L24.0 81.4L28.4 81.3L32.9 81.2L37.4 81.3L41.9 80.8L46.4 81.5L50.9 81.0L55.4 80.7L59.9 81.2L64.3 81.3L68.8 81.3L73.3 81.1L77.8 81.1L82.3 81.5L86.8 81.6L91.3 81.4L95.8 80.9L100.2 81.2L104.7 81.3L109.2 81.4L113.7 81.6L118.2 81.4L122.7 81.4L127.2 81.7L131.7 81.5L136.1 81.2L140.6 81.6L145.1 81.5L149.6 81.3L154.1 81.6L158.6 81.4L163.1 81.2L167.6 81.3L172.0 80.8L176.5 80.8L181.0 81.0L185.5 81.4L190.0 81.5"/>
+<circle class="p" cx="190.0" cy="81.5" r="4"/>
+<text class="v" x="248" y="16" text-anchor="end">219 ms</text>
+<text class="m" x="6.0" y="128.0">42 runs</text>
+</g>
+<g transform="translate(266 52)">
+<text class="a" x="6" y="16">create-rename-delete/rename</text>
+<line class="g" x1="6.0" y1="114.0" x2="190.0" y2="114.0"/>
+<line class="g" x1="6.0" y1="40.0" x2="190.0" y2="40.0"/>
+<text class="m" x="196.0" y="44.0">500 ms</text>
+<text class="m" x="196.0" y="118.0">0</text>
+<path class="l" d="M6.0 81.7L10.5 81.0L15.0 80.6L19.5 81.5L24.0 81.1L28.4 80.9L32.9 81.0L37.4 80.9L41.9 80.6L46.4 81.5L50.9 80.6L55.4 79.8L59.9 81.2L64.3 81.2L68.8 81.5L73.3 80.9L77.8 80.8L82.3 81.1L86.8 81.2L91.3 81.0L95.8 80.4L100.2 81.1L104.7 81.1L109.2 81.4L113.7 81.6L118.2 81.5L122.7 80.9L127.2 81.3L131.7 81.4L136.1 81.0L140.6 81.6L145.1 81.3L149.6 80.8L154.1 81.0L158.6 81.1L163.1 80.6L167.6 81.2L172.0 80.7L176.5 80.8L181.0 80.8L185.5 81.4L190.0 81.4"/>
+<circle class="p" cx="190.0" cy="81.4" r="4"/>
+<text class="v" x="248" y="16" text-anchor="end">220 ms</text>
+<text class="m" x="6.0" y="128.0">42 runs</text>
+</g>
+<g transform="translate(526 52)">
+<text class="a" x="6" y="16">read-large-file-cold/read</text>
+<line class="g" x1="6.0" y1="114.0" x2="190.0" y2="114.0"/>
+<line class="g" x1="6.0" y1="40.0" x2="190.0" y2="40.0"/>
+<text class="m" x="196.0" y="44.0">10 s</text>
+<text class="m" x="196.0" y="118.0">0</text>
+<path class="l" d="M6.0 76.1L10.5 76.7L15.0 76.5L19.5 77.3L24.0 76.8L28.4 76.7L32.9 76.2L37.4 77.0L41.9 76.5L46.4 77.1L50.9 77.1L55.4 77.0L59.9 76.9L64.3 76.6L68.8 76.4L73.3 76.5L77.8 77.1L82.3 76.6L86.8 76.6L91.3 76.6L95.8 76.6L100.2 75.4L104.7 76.5L109.2 76.4L113.7 76.5L118.2 77.0L122.7 75.6L127.2 76.2L131.7 75.7L136.1 76.5L140.6 76.7L145.1 76.8L149.6 76.6L154.1 76.9L158.6 76.3L163.1 76.5L167.6 76.6L172.0 76.3L176.5 76.6L181.0 77.2L185.5 76.3L190.0 77.2"/>
+<circle class="p" cx="190.0" cy="77.2" r="4"/>
+<text class="v" x="248" y="16" text-anchor="end">5.0 s</text>
+<text class="m" x="6.0" y="128.0">42 runs</text>
+</g>
+<g transform="translate(6 184)">
+<text class="a" x="6" y="16">write-large-file/flush-append</text>
+<line class="g" x1="6.0" y1="114.0" x2="190.0" y2="114.0"/>
+<line class="g" x1="6.0" y1="40.0" x2="190.0" y2="40.0"/>
+<text class="m" x="196.0" y="44.0">1.0 s</text>
+<text class="m" x="196.0" y="118.0">0</text>
+<path class="l" d="M6.0 65.3L10.5 64.8L15.0 65.0L19.5 65.1L24.0 65.4L28.4 65.3L32.9 65.2L37.4 64.8L41.9 65.0L46.4 65.0L50.9 64.8L55.4 64.4L59.9 65.3L64.3 65.0L68.8 65.3L73.3 64.0L77.8 64.7L82.3 65.2L86.8 65.2L91.3 64.9L95.8 64.1L100.2 65.2L104.7 65.2L109.2 65.1L113.7 65.2L118.2 65.4L122.7 65.3L127.2 65.2L131.7 65.2L136.1 65.4L140.6 65.1L145.1 65.2L149.6 64.9L154.1 65.0L158.6 65.0L163.1 64.8L167.6 64.9L172.0 65.1L176.5 64.9L181.0 64.9L185.5 65.1L190.0 65.1"/>
+<circle class="p" cx="190.0" cy="65.1" r="4"/>
+<text class="v" x="248" y="16" text-anchor="end">660 ms</text>
+<text class="m" x="6.0" y="128.0">42 runs</text>
+</g>
+<g transform="translate(266 184)">
+<text class="a" x="6" y="16">word-open-save-close/save</text>
+<line class="g" x1="6.0" y1="114.0" x2="190.0" y2="114.0"/>
+<line class="g" x1="6.0" y1="40.0" x2="190.0" y2="40.0"/>
+<text class="m" x="196.0" y="44.0">2.0 s</text>
+<text class="m" x="196.0" y="118.0">0</text>
+<path class="l" d="M6.0 72.9L10.5 72.1L15.0 71.9L19.5 72.6L24.0 72.2L28.4 72.4L32.9 72.3L37.4 71.7L41.9 71.5L46.4 72.3L50.9 71.6L55.4 70.9L59.9 72.4L64.3 72.3L68.8 72.4L73.3 72.1L77.8 71.6L82.3 72.5L86.8 72.6L91.3 72.1L95.8 71.3L100.2 72.5L104.7 72.6L109.2 72.5L113.7 72.6L118.2 72.6L122.7 72.4L127.2 72.4L131.7 72.7L136.1 72.6L140.6 72.6L145.1 72.5L149.6 71.7L154.1 72.2L158.6 72.7L163.1 71.9L167.6 72.0L172.0 71.6L176.5 71.8L181.0 71.6L185.5 72.4L190.0 72.6"/>
+<circle class="p" cx="190.0" cy="72.6" r="4"/>
+<text class="v" x="248" y="16" text-anchor="end">1.1 s</text>
+<text class="m" x="6.0" y="128.0">42 runs</text>
+</g>
+</svg>
