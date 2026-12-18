@@ -95,8 +95,13 @@ type server struct {
 	// that lists the chunks uploading alongside it is held only for those,
 	// and refused at once if another is missing (ADR 0022). uploading
 	// lists each Commit's list.
-	awaits        []bool
-	uploading     [][][32]byte
+	awaits    []bool
+	uploading [][][32]byte
+	// deltas lists each Commit's delta, nil for a whole list, in the order
+	// they arrived. With ignoreDeltas the server doesn't know the field, as
+	// an older one doesn't.
+	deltas        []*flarefsv1.Delta
+	ignoreDeltas  bool
 	commitArrived chan struct{}
 	holdFor       time.Duration
 	// stored is closed and replaced by each upload.
@@ -135,11 +140,13 @@ func (s *server) arrive(ctx context.Context, cm *flarefsv1.Commit) {
 	s.mu.Lock()
 	s.awaits = append(s.awaits, cm.GetAwaitChunks())
 	s.uploading = append(s.uploading, uploading)
+	s.deltas = append(s.deltas, cm.GetDelta())
+	given := givenBy(cm)
 	if len(s.awaits) == 1 {
 		close(s.commitArrived)
 	}
 	hold := cmp.Or(s.holdFor, 5*time.Second)
-	unlisted := len(listed) > 0 && slices.ContainsFunc(cm.GetExtents(), func(e *flarefsv1.Extent) bool {
+	unlisted := len(listed) > 0 && slices.ContainsFunc(given, func(e *flarefsv1.Extent) bool {
 		_, ok := s.chunks[[32]byte(e.GetSha256())]
 		return !ok && !listed[[32]byte(e.GetSha256())]
 	})
@@ -150,7 +157,7 @@ func (s *server) arrive(ctx context.Context, cm *flarefsv1.Commit) {
 	deadline := time.After(hold)
 	for {
 		s.mu.Lock()
-		missing := slices.ContainsFunc(cm.GetExtents(), func(e *flarefsv1.Extent) bool {
+		missing := slices.ContainsFunc(given, func(e *flarefsv1.Extent) bool {
 			_, ok := s.chunks[[32]byte(e.GetSha256())]
 			return !ok
 		})
@@ -167,6 +174,40 @@ func (s *server) arrive(ctx context.Context, cm *flarefsv1.Commit) {
 			return
 		}
 	}
+}
+
+// givenBy returns the extents cm carries, whole or in a delta.
+func givenBy(cm *flarefsv1.Commit) []*flarefsv1.Extent {
+	given := slices.Clone(cm.GetExtents())
+	for _, sp := range cm.GetDelta().GetSplices() {
+		given = append(given, sp.GetInsert()...)
+	}
+	return given
+}
+
+// applyDelta returns base with d's splices made, or false if the server
+// would refuse them.
+func applyDelta(base []*flarefsv1.Extent, d *flarefsv1.Delta) ([]*flarefsv1.Extent, bool) {
+	var out []*flarefsv1.Extent
+	pos := 0
+	for _, sp := range d.GetSplices() {
+		at, end := int(sp.GetAt()), int(sp.GetAt())+int(sp.GetRemove())
+		if at < pos || end > len(base) || (sp.GetRemove() == 0 && len(sp.GetInsert()) == 0) {
+			return nil, false
+		}
+		out = append(append(out, base[pos:at]...), sp.GetInsert()...)
+		pos = end
+	}
+	out = append(out, base[pos:]...)
+	return out, len(out) == int(d.GetExtents())
+}
+
+// commitDeltas returns each Commit's delta, nil for a whole list, in the
+// order they arrived.
+func (s *server) commitDeltas() []*flarefsv1.Delta {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.deltas)
 }
 
 // commitUploading returns the chunks each Commit listed as uploading
@@ -568,15 +609,29 @@ func (s *server) answer(ctx context.Context, m *flarefsv1.ClientMessage) (*flare
 		if cm.GetBaseGeneration() != f.gen {
 			return nil, refusal(flarefsv1.Code_CODE_STALE_GENERATION)
 		}
+		extents := cm.GetExtents()
+		if d := cm.GetDelta(); d != nil && !s.ignoreDeltas {
+			var ok bool
+			if extents, ok = applyDelta(f.extents, d); !ok {
+				return nil, refusal(flarefsv1.Code_CODE_INVALID_ARGUMENT)
+			}
+		}
+		var sum uint64
+		for _, e := range extents {
+			sum += uint64(e.GetLength())
+		}
+		if sum != cm.GetSize() {
+			return nil, refusal(flarefsv1.Code_CODE_INVALID_ARGUMENT)
+		}
 		var content []byte
-		for _, e := range cm.GetExtents() {
+		for _, e := range extents {
 			b, ok := s.chunks[[32]byte(e.GetSha256())]
 			if !ok {
 				return nil, refusal(flarefsv1.Code_CODE_MISSING_CHUNK)
 			}
 			content = append(content, b...)
 		}
-		f.content, f.extents = content, cm.GetExtents()
+		f.content, f.extents = content, extents
 		f.gen++
 		f.written, f.changed = cmp.Or(cm.GetWrittenNs(), serverNow), cmp.Or(cm.GetChangedNs(), serverNow)
 		f.created = cmp.Or(cm.GetCreatedNs(), f.created)

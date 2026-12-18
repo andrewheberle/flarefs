@@ -9,6 +9,8 @@ import (
 	"time"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -129,6 +131,9 @@ func (c *connection) send(ctx context.Context, msg *flarefsv1.ClientMessage) (fu
 	}
 
 	kind := CallKind(msg)
+	if kind == "commit" {
+		trace.SpanFromContext(ctx).SetAttributes(attribute.Int("flarefs.message_bytes", len(b)))
+	}
 	wctx := context.WithoutCancel(ctx)
 	if kind == "hello" {
 		wctx = ctx
