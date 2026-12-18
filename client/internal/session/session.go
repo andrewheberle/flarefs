@@ -179,6 +179,9 @@ type Info struct {
 	// HoldsCommits says the server holds a Commit marked await_chunks
 	// until its chunks are recorded (ADR 0021).
 	HoldsCommits bool
+	// AcceptsDeltas says the server takes a Commit that carries a delta in
+	// place of its extents (ADR 0039).
+	AcceptsDeltas bool
 	// CacheKey is the Device's cache key for the Volume (ADR 0024), when
 	// Config.DeviceID is set: 32 bytes, held only in memory.
 	CacheKey []byte
@@ -576,11 +579,12 @@ func (s *Session) connect(ctx context.Context, prev *Info) (*connection, Info, e
 		return nil, Info{}, err
 	}
 	info := Info{
-		SessionID:    h.GetSession(),
-		VolumeLabel:  h.GetVolumeLabel(),
-		HoldsCommits: h.GetHoldsCommits(),
-		Resumed:      h.GetResumed(),
-		resumeSecret: h.GetResumeSecret(),
+		SessionID:     h.GetSession(),
+		VolumeLabel:   h.GetVolumeLabel(),
+		HoldsCommits:  h.GetHoldsCommits(),
+		AcceptsDeltas: h.GetAcceptsDeltas(),
+		Resumed:       h.GetResumed(),
+		resumeSecret:  h.GetResumeSecret(),
 	}
 	if s.cfg.DeviceID != "" {
 		if len(h.GetCacheKey()) != CacheKeyLength {
@@ -593,7 +597,7 @@ func (s *Session) connect(ctx context.Context, prev *Info) (*connection, Info, e
 		s.log.Info("session resumed", slog.String("session", info.SessionID))
 	} else {
 		s.log.Info("session started", slog.String("session", info.SessionID), slog.String("volume_label", info.VolumeLabel),
-			slog.Bool("holds_commits", info.HoldsCommits))
+			slog.Bool("holds_commits", info.HoldsCommits), slog.Bool("accepts_deltas", info.AcceptsDeltas))
 	}
 	go s.ping(conn)
 	return conn, info, nil

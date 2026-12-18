@@ -830,12 +830,9 @@ func holds(r *flarefsv1.GetExtentsResult, size int64, pieces []work.Piece) bool 
 // commitCall makes the Commit, and records the new content. The server
 // sets the written and change times it isn't given to now. With chunks
 // uploading alongside it, the Commit is marked await_chunks and lists them,
-// and the server holds it until they're recorded.
+// and the server holds it until they're recorded. It carries only what
+// changed since base if it can (deltaOf).
 func (f *FS) commitCall(ctx context.Context, id, handle, base uint64, times work.Times, size int64, pieces, uploading []work.Piece) (vfs.Entry, error) {
-	extents := make([]*flarefsv1.Extent, len(pieces))
-	for i, p := range pieces {
-		extents[i] = &flarefsv1.Extent{Sha256: p.Hash[:], Length: p.Length}
-	}
 	var hashes [][]byte
 	if len(uploading) > 0 {
 		hashes = make([][]byte, len(uploading))
@@ -843,11 +840,26 @@ func (f *FS) commitCall(ctx context.Context, id, handle, base uint64, times work
 			hashes[i] = p.Hash[:]
 		}
 	}
-	reply, err := f.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Commit{Commit: &flarefsv1.Commit{
-		Id: id, Handle: handle, BaseGeneration: base, Size: uint64(size), Extents: extents,
-		CreatedNs: nsOf(times.Created), WrittenNs: nsOf(times.Written), ChangedNs: nsOf(times.Changed),
-		AwaitChunks: len(uploading) > 0, Uploading: hashes,
-	}}})
+	send := func(delta *flarefsv1.Delta) (*flarefsv1.Reply, error) {
+		cm := &flarefsv1.Commit{
+			Id: id, Handle: handle, BaseGeneration: base, Size: uint64(size), Delta: delta,
+			CreatedNs: nsOf(times.Created), WrittenNs: nsOf(times.Written), ChangedNs: nsOf(times.Changed),
+			AwaitChunks: len(uploading) > 0, Uploading: hashes,
+		}
+		if delta == nil {
+			cm.Extents = extentsOf(pieces)
+		}
+		trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("flarefs.delta", delta != nil))
+		return f.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Commit{Commit: cm}})
+	}
+	delta := f.deltaOf(id, base, pieces)
+	reply, err := send(delta)
+	if delta != nil && code(err) == flarefsv1.Code_CODE_INVALID_ARGUMENT {
+		// Such as by an older server, reached by a reconnect since it was
+		// asked: it sees a Commit of no extents, whose size is wrong.
+		f.log.WarnContext(ctx, "the server refused a Commit of only what changed: sending the whole list", slog.Uint64("id", id), slog.Any("err", err))
+		reply, err = send(nil)
+	}
 	if err != nil {
 		return vfs.Entry{}, fmt.Errorf("committing %d: %w", id, err)
 	}

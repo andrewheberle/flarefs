@@ -318,7 +318,8 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 		Logger:   logger,
 		Observer: m,
 		// Asked at each Commit, as each connection's Hello says.
-		HoldsCommits: caller.holdsCommits,
+		HoldsCommits:  caller.holdsCommits,
+		AcceptsDeltas: caller.acceptsDeltas,
 	})
 	m.WatchMetadata(fsys.Cache)
 	m.WatchVolume(fsys)
@@ -451,6 +452,13 @@ func (l *lazyCaller) Call(ctx context.Context, msg *flarefsv1.ClientMessage) (*f
 func (l *lazyCaller) holdsCommits() bool {
 	s := l.s.Load()
 	return s != nil && s.Info().HoldsCommits
+}
+
+// acceptsDeltas reports whether the Session's server takes Commits that
+// carry only what changed: not before the Session is open.
+func (l *lazyCaller) acceptsDeltas() bool {
+	s := l.s.Load()
+	return s != nil && s.Info().AcceptsDeltas
 }
 
 func (l *lazyCaller) Send(ctx context.Context, msg *flarefsv1.ClientMessage) (func(context.Context) (*flarefsv1.Reply, error), error) {

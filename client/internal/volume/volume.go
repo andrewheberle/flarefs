@@ -51,6 +51,10 @@ type Options struct {
 	// uploads (ADR 0021). The Session's Hello reply says, for each
 	// connection.
 	HoldsCommits func() bool
+	// AcceptsDeltas, if set, reports whether the server takes a Commit that
+	// carries only what changed (ADR 0039), as its Hello reply says, for
+	// each connection.
+	AcceptsDeltas func() bool
 }
 
 // Observer is told how long each Commit took, and its error: one wrapping
@@ -91,6 +95,8 @@ type FS struct {
 	obs     Observer
 	// holdsCommits is Options.HoldsCommits.
 	holdsCommits func() bool
+	// acceptsDeltas is Options.AcceptsDeltas.
+	acceptsDeltas func() bool
 
 	uploaded, reused, recovered atomic.Uint64
 
@@ -154,7 +160,8 @@ func New(c Caller, opts Options) *FS {
 
 		pushedDuring: map[uint64]uint64{},
 
-		holdsCommits: opts.HoldsCommits,
+		holdsCommits:  opts.HoldsCommits,
+		acceptsDeltas: opts.AcceptsDeltas,
 	}
 	f.commitsDone = sync.NewCond(&f.hmu)
 	if f.work != nil && f.chunks != nil {

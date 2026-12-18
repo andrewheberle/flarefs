@@ -238,7 +238,7 @@ func (c *fakeConn) handle(m *flarefsv1.ClientMessage) {
 			c.reply(&flarefsv1.Reply{Id: m.GetId(), Result: &flarefsv1.Reply_Error{Error: &flarefsv1.Error{Code: code, Detail: "no"}}})
 			return
 		}
-		result := &flarefsv1.HelloResult{Session: fmt.Sprintf("s%d", c.n), VolumeLabel: "Test", HoldsCommits: true, Size: size, Used: used,
+		result := &flarefsv1.HelloResult{Session: fmt.Sprintf("s%d", c.n), VolumeLabel: "Test", HoldsCommits: true, AcceptsDeltas: true, Size: size, Used: used,
 			ResumeSecret: []byte(fmt.Sprintf("secret-%d", c.n))}
 		f.mu.Lock()
 		if r := h.GetResume(); f.resumes && r != nil && bytes.Equal(f.secrets[r.GetSession()], r.GetSecret()) {
@@ -345,7 +345,7 @@ func nextConn(t *testing.T, f *fakeServer) *fakeConn {
 func TestOpenSaysHello(t *testing.T) {
 	f := newFakeServer()
 	s := open(t, testConfig(f))
-	if got := s.Info(); got.SessionID != "s1" || got.VolumeLabel != "Test" || !got.HoldsCommits || got.CacheKey != nil {
+	if got := s.Info(); got.SessionID != "s1" || got.VolumeLabel != "Test" || !got.HoldsCommits || !got.AcceptsDeltas || got.CacheKey != nil {
 		t.Errorf("Info() = %+v", got)
 	}
 	h := f.hellos[0]

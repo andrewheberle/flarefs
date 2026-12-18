@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -350,6 +351,71 @@ func TestSaveIsTraced(t *testing.T) {
 		}
 		t.Logf("%q is under %q", name, r)
 	}
+}
+
+// TestLargeFileSavesSendWhatChanged checks that a save of a small change to
+// a large file sends the server only that (ADR 0039), and that another
+// mount reads the file with the change.
+func TestLargeFileSavesSendWhatChanged(t *testing.T) {
+	const size = 32 << 20
+	traceFile := filepath.Join(t.TempDir(), "trace.json")
+	a, b := startMount(t, "", "--trace-file", traceFile), startMount(t, "")
+	want := randomBytes(size)
+	if err := writeFile(a.path("large.pst"), want); err != nil {
+		t.Fatal(err)
+	}
+	// At the middle, then past the end.
+	for _, off := range []int64{size / 2, size} {
+		change := randomBytes(4096)
+		f, err := os.OpenFile(a.path("large.pst"), os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = f.WriteAt(change, off)
+		if err := errors.Join(err, f.Sync(), f.Close()); err != nil {
+			t.Fatal(err)
+		}
+		want = append(want[:off], append(change, want[min(off+4096, int64(len(want))):]...)...)
+	}
+	eventually(t, 10*time.Second, "the other mount reads the changes", func() bool {
+		got, err := os.ReadFile(b.path("large.pst"))
+		return err == nil && bytes.Equal(got, want)
+	})
+	a.stop() // flushes the spans not yet written
+	trace, err := os.ReadFile(traceFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var deltas []bool
+	var sizes []float64
+	for line := range strings.Lines(string(trace)) {
+		var s struct {
+			Name       string
+			Attributes []map[string]any
+		}
+		if err := json.Unmarshal([]byte(line), &s); err != nil {
+			t.Fatalf("decoding %q: %v", line, err)
+		}
+		for _, attr := range s.Attributes {
+			if v, ok := attr["flarefs.delta"].(bool); ok && s.Name == "commit" {
+				deltas = append(deltas, v)
+			}
+			if v, ok := attr["flarefs.message_bytes"].(float64); ok && s.Name == "call commit" {
+				sizes = append(sizes, v)
+			}
+		}
+	}
+	// Windows can commit the new file more than once, as it's written.
+	if n := len(deltas); n < 3 || !deltas[n-2] || !deltas[n-1] {
+		t.Fatalf("the Commits carried deltas: %v, want the last two", deltas)
+	}
+	// 32 MiB is about 120 extents, each about 40 bytes of a whole list.
+	for _, n := range sizes[len(sizes)-2:] {
+		if n > 1000 {
+			t.Errorf("a Commit's message was %.0f bytes, want only what changed", n)
+		}
+	}
+	t.Logf("the Commits' messages were %.0f bytes", sizes)
 }
 
 // metricsAddr matches the log line that says where metrics are served.
