@@ -129,35 +129,6 @@ type FS struct {
 
 var _ vfs.FileSystem = (*FS)(nil)
 
-// foldersCaller is a Caller that records in the cache the folders each
-// reply says the call changed the names of (#406).
-type foldersCaller struct {
-	Caller
-	cache *meta.Cache
-}
-
-func (c foldersCaller) Call(ctx context.Context, msg *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
-	reply, err := c.Caller.Call(ctx, msg)
-	if err == nil {
-		c.cache.Folders(reply.GetFolders())
-	}
-	return reply, err
-}
-
-func (c foldersCaller) Send(ctx context.Context, msg *flarefsv1.ClientMessage) (func(context.Context) (*flarefsv1.Reply, error), error) {
-	wait, err := c.Caller.Send(ctx, msg)
-	if err != nil {
-		return nil, err
-	}
-	return func(ctx context.Context) (*flarefsv1.Reply, error) {
-		reply, err := wait(ctx)
-		if err == nil {
-			c.cache.Folders(reply.GetFolders())
-		}
-		return reply, err
-	}, nil
-}
-
 // New returns the file system, calling c for metadata, extents and
 // Commits.
 func New(c Caller, opts Options) *FS {
@@ -167,10 +138,9 @@ func New(c Caller, opts Options) *FS {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	cache := meta.New(c)
 	f := &FS{
-		Cache:   cache,
-		call:    foldersCaller{c, cache},
+		Cache:   meta.New(c),
+		call:    c,
 		extents: data.NewExtentCache(c),
 		chunks:  opts.Chunks,
 		upload:  opts.Uploader,

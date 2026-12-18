@@ -106,7 +106,8 @@ func (c *Cache) Saved(e vfs.Entry) {
 // Folders records the folders a call of this Session's added a name to or
 // took one from, as its reply gives them: their written and changed times
 // moved with their names, and the Session isn't pushed its own changes
-// (#406).
+// (#406). Like Apply, it takes them in the order the server sent them, on
+// the Session's reading goroutine, so a later push isn't overwritten.
 func (c *Cache) Folders(folders []*flarefsv1.Entry) {
 	if len(folders) == 0 {
 		return

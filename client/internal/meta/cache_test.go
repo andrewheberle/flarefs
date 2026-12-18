@@ -734,7 +734,10 @@ func TestFolderTimes(t *testing.T) {
 		{"pushed", []func(c *Cache){created(docs(t2))}, 2, t2},
 		{"pushed for the root", []func(c *Cache){created(root(t2))}, 1, t2},
 		{"in a reply", []func(c *Cache){replied(docs(t2))}, 2, t2},
-		{"an older one after a newer", []func(c *Cache){replied(docs(t3)), created(docs(t2))}, 2, t3},
+		// What the server sent later wins, whatever its times: they can be
+		// set by hand.
+		{"a push after a reply", []func(c *Cache){replied(docs(t3)), created(docs(t2))}, 2, t2},
+		{"a reply after a push", []func(c *Cache){created(docs(t3)), replied(docs(t2))}, 2, t2},
 		// The cache has Docs under the root; this places it elsewhere.
 		{"one placed elsewhere", []func(c *Cache){replied(&flarefsv1.Entry{Id: 2, Parent: 5, Name: "Docs", Kind: flarefsv1.Kind_KIND_FOLDER, ChangedNs: t2, WrittenNs: t2})}, 2, t1},
 		{"a file's", []func(c *Cache){replied(&flarefsv1.Entry{Id: 3, Parent: 1, Name: "Report.docx", Kind: flarefsv1.Kind_KIND_FILE, ChangedNs: t2, WrittenNs: t2})}, 3, t1},

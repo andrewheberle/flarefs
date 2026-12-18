@@ -31,10 +31,7 @@ import (
 // server is a Volume in memory that checks Commits as the real one does:
 // through a Handle, against the base Generation, with every chunk present.
 type server struct {
-	mu sync.Mutex
-	// folders, if set, go with every reply but a refusal, as the folders
-	// the call changed the names of.
-	folders []*flarefsv1.Entry
+	mu      sync.Mutex
 	files   map[uint64]*sfile
 	chunks  map[[32]byte][]byte
 	handles map[uint64]uint64 // Handle -> file ID
@@ -356,11 +353,6 @@ func (s *server) Call(ctx context.Context, m *flarefsv1.ClientMessage) (*flarefs
 		}
 	}
 	r, err := s.answer(ctx, m)
-	s.mu.Lock()
-	if folders := s.folders; err == nil && folders != nil {
-		r.Folders = folders
-	}
-	s.mu.Unlock()
 	if err == nil && r.GetOpen() != nil {
 		s.mu.Lock()
 		hook := s.afterOpen
@@ -2808,57 +2800,4 @@ func TestTouchDoesntHoldTimes(t *testing.T) {
 		t.Errorf("after a later write: written %v, changed %v; want both from %v", e.Written, e.Changed, wrote)
 	}
 	_ = h.Close()
-}
-
-// TestRepliesUpdateFolders checks the folders a reply says the call
-// changed the names of are recorded in the cache, through Call and Send,
-// so the folder's new times show without a call (#406).
-func TestRepliesUpdateFolders(t *testing.T) {
-	ctx := t.Context()
-	at := func(ns int64) []*flarefsv1.Entry {
-		return []*flarefsv1.Entry{{Id: 2, Parent: 1, Name: "Docs", Kind: flarefsv1.Kind_KIND_FOLDER, WrittenNs: ns, ChangedNs: ns}}
-	}
-	tests := []struct {
-		name string
-		call func(fsys *FS) error
-	}{
-		{"Call", func(fsys *FS) error {
-			_, h, err := fsys.Create(ctx, 2, "b.txt", vfs.CreateOptions{})
-			if err == nil {
-				_ = h.Close()
-			}
-			return err
-		}},
-		{"Send", func(fsys *FS) error {
-			wait, err := fsys.call.Send(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Unlink{Unlink: &flarefsv1.Unlink{Folder: 2, Name: "a.txt"}}})
-			if err != nil {
-				return err
-			}
-			_, err = wait(ctx)
-			return err
-		}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			s := newServer()
-			fsys := newWriteFS(t, s, t.TempDir())
-			if _, err := fsys.Lookup(ctx, 1, "Docs"); err != nil {
-				t.Fatal(err)
-			}
-			const later = int64(2e18)
-			s.mu.Lock()
-			s.folders = at(later)
-			s.mu.Unlock()
-			if err := tt.call(fsys); err != nil {
-				t.Fatal(err)
-			}
-			e, err := fsys.Cache.GetInfo(ctx, 2)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if e.Written.UnixNano() != later || e.Changed.UnixNano() != later {
-				t.Errorf("Docs written %v, changed %v; want the reply's times", e.Written, e.Changed)
-			}
-		})
-	}
 }

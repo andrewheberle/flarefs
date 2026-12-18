@@ -22,6 +22,9 @@ type pushes struct {
 	changes func([]*flarefsv1.Change)
 	lost    func([][]byte)
 	usage   func(Usage)
+	// folders receives the folders a reply says its call changed the
+	// names of, before the reply is delivered.
+	folders func([]*flarefsv1.Entry)
 	// stale is called when a Renew's reply says the server couldn't send
 	// every change withheld while the sign-in was expired.
 	stale func()
@@ -217,6 +220,11 @@ func (c *connection) read() {
 				if r.GetCachesStale() && c.pushes.stale != nil {
 					c.pushes.stale()
 				}
+			}
+			// So are the folders a call changed the names of, so a push
+			// read after the reply can't be overwritten by them (#406).
+			if f := kind.Reply.GetFolders(); len(f) > 0 && c.pushes.folders != nil {
+				c.pushes.folders(f)
 			}
 			c.deliver(kind.Reply)
 		case *flarefsv1.ServerMessage_Changes:
