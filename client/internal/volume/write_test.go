@@ -191,7 +191,7 @@ func applyDelta(base []*flarefsv1.Extent, d *flarefsv1.Delta) ([]*flarefsv1.Exte
 	var out []*flarefsv1.Extent
 	pos := 0
 	for _, sp := range d.GetSplices() {
-		at, end := int(sp.GetAt()), int(sp.GetAt()+sp.GetRemove())
+		at, end := int(sp.GetAt()), int(sp.GetAt())+int(sp.GetRemove())
 		if at < pos || end > len(base) || (sp.GetRemove() == 0 && len(sp.GetInsert()) == 0) {
 			return nil, false
 		}
