@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797605947178,
+  "lastUpdate": 1797605947365,
   "repoUrl": "https://github.com/andrewheberle/flarefs",
   "entries": {
     "scenarios-linux-steady": [
@@ -9644,6 +9644,58 @@ window.BENCHMARK_DATA = {
             "name": "write-large-file-warm/close",
             "value": 68.8,
             "range": "p90 +0.5",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "29139614+renovate[bot]@users.noreply.github.com",
+            "name": "renovate[bot]",
+            "username": "renovate[bot]"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "e655d22764a9b37712b6904ab478916c46f3e05a",
+          "message": "fix(deps): update mcp typescript sdk to v2.6.0 (#479)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-18T22:04:13+08:00",
+          "tree_id": "cdfabcec296fc2df71c2a4cf50d0d41a8919694c",
+          "url": "https://github.com/andrewheberle/flarefs/commit/e655d22764a9b37712b6904ab478916c46f3e05a"
+        },
+        "date": 1797605947326,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4424.5,
+            "range": "p90 +151.0",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1200.9,
+            "range": "p90 +20.9",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 224.8,
+            "range": "p90 +2.0",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 69.4,
+            "range": "p90 +0.4",
             "unit": "ms",
             "extra": "3 runs, kept cache"
           }
