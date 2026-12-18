@@ -303,6 +303,9 @@ message HelloResult {
   // Session's ID and the Handles it listed. Pushes made while it was
   // disconnected were missed, so the client clears its caches.
   bool resumed = 9;
+  // The server takes a Commit that carries a delta in place of its extents
+  // (ADR 0039). A client sends one only when this is set.
+  bool accepts_deltas = 10;
 }
 
 // A file or folder, as Lookup, ReadDir and Open return it.
@@ -556,7 +559,7 @@ message Commit {
   // In bytes: must be the sum of the extents' lengths.
   uint64 size = 4;
   // The whole content, in order: at most 400,000 extents, which is about
-  // 400 GiB at 1 MiB chunks.
+  // 400 GiB at 1 MiB chunks. Empty with a delta.
   repeated Extent extents = 5;
   // Set to now unless given.
   optional int64 written_ns = 6;
@@ -580,6 +583,33 @@ message Commit {
   // Left empty, the server holds the Commit for every chunk it lacks, as
   // above. Ignored without await_chunks.
   repeated bytes uploading = 10;
+  // In place of extents: what changed since base_generation (ADR 0039). Set
+  // only when HelloResult.accepts_deltas says the server takes one, as
+  // another server would see a Commit of no extents.
+  Delta delta = 11;
+}
+
+// New content as changes to the base Generation's extent list. With no
+// splices, the content is the base Generation's.
+message Delta {
+  // In ascending order, and not overlapping. They insert at most 400,000
+  // extents between them.
+  repeated Splice splices = 1;
+  // How many extents the new content has, at most 400,000. The Commit is
+  // refused unless the splices give that many.
+  uint32 extents = 2;
+}
+
+// Replaces some of the base Generation's extents.
+message Splice {
+  // The index, in the base Generation's extent list, of the first extent
+  // replaced, or of the one to insert before; the list's length to append.
+  // Splices don't move it: each one's index is in the list as it was.
+  uint32 at = 1;
+  // How many extents to remove.
+  uint32 remove = 2;
+  // What to put in their place. A splice removes or inserts something.
+  repeated Extent insert = 3;
 }
 
 // Lists the earlier Generations a file's Generation history keeps (ADR

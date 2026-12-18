@@ -5,7 +5,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ClientMessageSchema, Disposition } from "../src/gen/flarefs/v1/flarefs_pb";
 import { recordChunk } from "../src/volume/chunks";
-import type { Extent } from "../src/volume/extents";
+import type { Extent, Splice } from "../src/volume/extents";
 import { connect, hello, toVolume, type Call } from "./client";
 
 /**
@@ -28,12 +28,13 @@ function extentOf(n: number): Extent {
   return { sha256: hashOf(n), length: CHUNK_LENGTH };
 }
 
-/** A Commit as the client sends one alongside its uploads (ADR 0021). */
+/** A Commit as the client sends one alongside its uploads (ADR 0021), of `extents` whole, or as the `splices` that make them. */
 function commitCall(
   file: { readonly id: bigint; readonly handle: bigint },
   baseGeneration: bigint,
   extents: readonly Extent[],
   uploading: readonly Extent[],
+  splices?: readonly Splice[],
 ): Call {
   return {
     case: "commit",
@@ -42,7 +43,9 @@ function commitCall(
       handle: file.handle,
       baseGeneration,
       size: BigInt(extents.length * CHUNK_LENGTH),
-      extents: [...extents],
+      ...(splices === undefined
+        ? { extents: [...extents] }
+        : { delta: { splices: splices.map((s) => ({ ...s, insert: [...s.insert] })), extents: extents.length } }),
       writtenNs: NOW,
       changedNs: NOW,
       awaitChunks: uploading.length > 0,
@@ -65,10 +68,13 @@ interface Cost {
 /**
  * Commits a file of {@link EXTENTS} extents to a new Volume, then Commits
  * it again as `change` makes it, with one new chunk, and returns what the
- * second Commit cost. The new chunk is recorded before the Commit arrives,
+ * second Commit cost, sent whole or as the splices `delta` gives. The new chunk is recorded before the Commit arrives,
  * so the cost of its upload isn't counted.
  */
-async function costOf(change: (extents: readonly Extent[], added: Extent) => Extent[]): Promise<Cost> {
+async function costOf(
+  change: (extents: readonly Extent[], added: Extent) => Extent[],
+  delta?: (added: Extent) => Splice[],
+): Promise<Cost> {
   const volume = `cost-${crypto.randomUUID()}`;
   const stub = env.VOLUMES.get(env.VOLUMES.idFromName(volume));
   const client = await connect({}, toVolume(volume));
@@ -96,7 +102,7 @@ async function costOf(change: (extents: readonly Extent[], added: Extent) => Ext
   const first = await client.call(commitCall(file, 0n, base, []));
   expect(first.result).toMatchObject({ case: "commit", value: { generation: 1n } });
 
-  const call = commitCall(file, 1n, change(base, added), [added]);
+  const call = commitCall(file, 1n, change(base, added), [added], delta?.(added));
   const cursors: SqlStorageCursor<Record<string, SqlStorageValue>>[] = [];
   await runInDurableObject(stub, (_, { storage }) => {
     const { sql } = storage;
@@ -135,7 +141,12 @@ describe("a Commit of a 5 GiB file", () => {
     vi.restoreAllMocks();
   });
 
-  it.each<{ name: string; change: (extents: readonly Extent[], added: Extent) => Extent[]; budget: Cost }>([
+  it.each<{
+    name: string;
+    change: (extents: readonly Extent[], added: Extent) => Extent[];
+    delta?: (added: Extent) => Splice[];
+    budget: Cost;
+  }>([
     {
       name: "one extent changed mid-file",
       change: (extents, added) => extents.with(EXTENTS / 2, added),
@@ -146,7 +157,19 @@ describe("a Commit of a 5 GiB file", () => {
       change: (extents, added) => [...extents, added],
       budget: { rowsRead: 68, rowsWritten: 8, pageBytes: 739_116, messageBytes: 800_114 },
     },
-  ])("costs its budget with $name", async ({ change, budget }) => {
-    expect(await costOf(change)).toEqual(budget);
+    {
+      name: "one extent changed mid-file, sent as a delta",
+      change: (extents, added) => extents.with(EXTENTS / 2, added),
+      delta: (added) => [{ at: EXTENTS / 2, remove: 1, insert: [added] }],
+      budget: { rowsRead: 30, rowsWritten: 7, pageBytes: 787_428, messageBytes: 125 },
+    },
+    {
+      name: "one extent appended, sent as a delta",
+      change: (extents, added) => [...extents, added],
+      delta: (added) => [{ at: EXTENTS, remove: 0, insert: [added] }],
+      budget: { rowsRead: 31, rowsWritten: 8, pageBytes: 739_116, messageBytes: 124 },
+    },
+  ])("costs its budget with $name", async ({ change, delta, budget }) => {
+    expect(await costOf(change, delta)).toEqual(budget);
   });
 });

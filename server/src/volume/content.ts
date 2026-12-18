@@ -1,6 +1,20 @@
 import { ChangeKind, Code, Kind } from "../gen/flarefs/v1/flarefs_pb";
 import { MAX_CHUNK_LENGTH, chunkLength } from "./chunks";
-import { copyExtents, readExtents, readHeldChunks, writeExtents, type Extent } from "./extents";
+import {
+  copyExtents,
+  openBase,
+  readExtents,
+  readHeldChunks,
+  spliceExtents,
+  splicedChunks,
+  splicedExtents,
+  writeExtents,
+  writeSpliced,
+  type Extent,
+  type HeldChunks,
+  type Splice,
+  type SplicedList,
+} from "./extents";
 import { clearUnreferenced } from "./gc";
 import { requireHandle } from "./handles";
 import {
@@ -212,6 +226,27 @@ export function missingChunks(sql: SqlStorage, hashes: readonly Uint8Array[]): U
   return hashes.filter((hash) => chunkLength(sql, hash) === null);
 }
 
+/** New content as changes to the base Generation's extents (ADR 0039). */
+export interface Delta {
+  /** In ascending order, and not overlapping. */
+  readonly splices: readonly Splice[];
+  /** How many extents the new content has. */
+  readonly extents: number;
+}
+
+/**
+ * How many extents and splices a Commit carries, which is what it costs in
+ * memory: its whole content's, or its delta's.
+ */
+export function carriedBy({ extents, delta }: CommitRequest): number {
+  return extents.length + (delta?.splices.reduce((n, splice) => n + 1 + splice.insert.length, 0) ?? 0);
+}
+
+/** The extents a Commit gives: its whole content, or what its delta inserts. */
+export function givenBy({ extents, delta }: CommitRequest): readonly Extent[] {
+  return delta === undefined ? extents : delta.splices.flatMap((splice) => splice.insert);
+}
+
 /** What {@link commit} is asked to do. */
 export interface CommitRequest {
   readonly session: string;
@@ -220,7 +255,10 @@ export interface CommitRequest {
   readonly handle: number;
   readonly baseGeneration: number;
   readonly size: number;
+  /** The whole content, or empty with a {@link delta}. */
   readonly extents: readonly Extent[];
+  /** What changed since the base Generation, in place of its whole content. */
+  readonly delta?: Delta;
   /**
    * For a held Commit, the SHA-256 of each chunk the client is uploading
    * alongside it (ADR 0022). Empty if it didn't say.
@@ -237,14 +275,22 @@ export interface CommitRequest {
 /**
  * Checks what a Commit carries, as nothing the Volume does can change: the
  * extents' count, hashes and lengths, that they add up to the size, and the
- * hashes of the chunks uploaded alongside. A Commit held for its chunks
+ * hashes of the chunks uploaded alongside. A delta's splices must be in order
+ * and within the limits; what they make of the base is checked once it's
+ * read ({@link splice}). A Commit held for its chunks
  * (ADR 0021) is checked this far before it waits.
  *
  * @throws {@link Refusal} if the extents or uploads are malformed or too
  * many, or the size isn't the extents' sum.
  */
 export function checkCommit(request: CommitRequest): void {
-  const { extents, uploading = [] } = request;
+  const { extents, delta, uploading = [] } = request;
+  if (delta !== undefined) {
+    if (extents.length > 0) {
+      throw new Refusal(Code.INVALID_ARGUMENT, "a Commit carries extents or a delta, not both");
+    }
+    checkDelta(delta);
+  }
   if (extents.length > MAX_EXTENTS) {
     throw new Refusal(Code.INVALID_ARGUMENT, `a Commit carries at most ${String(MAX_EXTENTS)} extents`);
   }
@@ -256,26 +302,79 @@ export function checkCommit(request: CommitRequest): void {
   }
   let sum = 0;
   for (const extent of extents) {
-    checkHash(extent.sha256);
-    if (!Number.isInteger(extent.length) || extent.length < 1 || extent.length > MAX_CHUNK_LENGTH) {
-      throw new Refusal(
-        Code.INVALID_ARGUMENT,
-        `an extent is 1 to ${String(MAX_CHUNK_LENGTH)} bytes, not ${String(extent.length)}`,
-      );
-    }
+    checkExtent(extent);
     sum += extent.length;
   }
-  if (sum !== request.size) {
-    throw new Refusal(
-      Code.INVALID_ARGUMENT,
-      `the extents add up to ${String(sum)} bytes, not the size ${String(request.size)}`,
-    );
+  if (delta === undefined) {
+    checkSize(sum, request.size);
+  }
+}
+
+/** Refuses a delta whose splices are out of order, overlap, do nothing or carry too much, or whose extents are malformed. */
+function checkDelta({ splices, extents }: Delta): void {
+  if (extents > MAX_EXTENTS) {
+    throw new Refusal(Code.INVALID_ARGUMENT, `a file has at most ${String(MAX_EXTENTS)} extents`);
+  }
+  if (splices.length > MAX_EXTENTS) {
+    throw new Refusal(Code.INVALID_ARGUMENT, `a delta has at most ${String(MAX_EXTENTS)} splices`);
+  }
+  let inserted = 0;
+  let end = 0;
+  for (const { at, remove, insert } of splices) {
+    if (at < end) {
+      throw new Refusal(Code.INVALID_ARGUMENT, "a delta's splices are in ascending order, and don't overlap");
+    }
+    if (remove === 0 && insert.length === 0) {
+      throw new Refusal(Code.INVALID_ARGUMENT, "a splice removes or inserts extents");
+    }
+    end = at + remove;
+    inserted += insert.length;
+    if (inserted > MAX_EXTENTS) {
+      throw new Refusal(Code.INVALID_ARGUMENT, `a delta inserts at most ${String(MAX_EXTENTS)} extents`);
+    }
+    insert.forEach(checkExtent);
+  }
+}
+
+function checkExtent({ sha256, length }: Extent): void {
+  checkHash(sha256);
+  if (!Number.isInteger(length) || length < 1 || length > MAX_CHUNK_LENGTH) {
+    throw new Refusal(Code.INVALID_ARGUMENT, `an extent is 1 to ${String(MAX_CHUNK_LENGTH)} bytes, not ${String(length)}`);
+  }
+}
+
+function checkSize(sum: number, size: number): void {
+  if (sum !== size) {
+    throw new Refusal(Code.INVALID_ARGUMENT, `the extents add up to ${String(sum)} bytes, not the size ${String(size)}`);
   }
 }
 
 /**
+ * Applies a Commit's delta to its base Generation, which must be file
+ * `id`'s current one, writing nothing.
+ *
+ * @throws {@link Refusal} if a splice runs past the base's end, or the
+ * result doesn't have the extents or the size the Commit gives.
+ */
+function splice(sql: SqlStorage, id: number, { baseGeneration, size }: CommitRequest, delta: Delta): SplicedList {
+  const base = openBase(sql, id, baseGeneration);
+  const last = delta.splices.at(-1);
+  if (last !== undefined && last.at + last.remove > base.length) {
+    throw new Refusal(Code.INVALID_ARGUMENT, `a splice runs past the end of Generation ${String(baseGeneration)}'s extents`);
+  }
+  // Checked before the pages are read, so a result over the limit costs no more.
+  const count = delta.splices.reduce((n, { remove, insert }) => n - remove + insert.length, base.length);
+  if (count !== delta.extents) {
+    throw new Refusal(Code.INVALID_ARGUMENT, `the splices make ${String(count)} extents, not ${String(delta.extents)}`);
+  }
+  const list = spliceExtents(base, delta.splices);
+  checkSize(list.bytes, size);
+  return list;
+}
+
+/**
  * Returns the chunks a held Commit waits for, as lowercase hex: those its
- * extents name that the Volume lacks, has condemned or is deleting (ADR
+ * content names that the Volume lacks, has condemned or is deleting (ADR
  * 0021, ADR 0022). A chunk recorded with another length isn't waited for,
  * as its row won't change. Chunks the base Generation holds aren't looked
  * up, unless they're lost ({@link unheldExtents}), if the Session may write
@@ -289,9 +388,15 @@ export function checkCommit(request: CommitRequest): void {
  */
 export function awaitedChunks(sql: SqlStorage, request: CommitRequest): Set<string> {
   const missing = new Set<string>();
-  const extents = mayWrite(sql, request)
-    ? unheldExtents(sql, request.id, request.baseGeneration, request.extents)
-    : request.extents;
+  const given = givenBy(request);
+  const { delta } = request;
+  let extents = given;
+  if (mayWrite(sql, request)) {
+    extents =
+      delta === undefined
+        ? unheldExtents(sql, request.id, request.baseGeneration, given)
+        : unheldSpliced(sql, given, () => splice(sql, request.id, request, delta));
+  }
   for (const extent of extents) {
     if (chunkLength(sql, extent.sha256) === null) {
       missing.add(toHex(extent.sha256));
@@ -311,14 +416,15 @@ export function awaitedChunks(sql: SqlStorage, request: CommitRequest): Set<stri
 }
 
 /**
- * Makes `extents` file `id`'s content, as its next Generation: the one it
+ * Makes `extents`, or the base Generation with `delta` applied, file
+ * `id`'s content, as its next Generation: the one it
  * supersedes joins the file's history, keeping its extents, the new ones are
  * stored, and the file's size, times, archive attribute and the Session's
  * machine follow. Allowed on a file that's Delete pending or has lost its
  * name, as long as the Handle is still held.
  *
  * @throws {@link Refusal} if the extents are malformed or too many, the size
- * isn't their sum, the file is missing or a folder, the Handle isn't the
+ * isn't their sum, the delta doesn't fit the base, the file is missing or a folder, the Handle isn't the
  * Session's or lacks write, `baseGeneration` isn't current
  * ({@link Code.STALE_GENERATION}), or a chunk is missing, condemned,
  * deleting or the wrong length ({@link Code.MISSING_CHUNK}), in which case
@@ -326,8 +432,17 @@ export function awaitedChunks(sql: SqlStorage, request: CommitRequest): Set<stri
  */
 export function commit(sql: SqlStorage, request: CommitRequest, now: bigint): Entry {
   checkCommit(request);
-  const { extents } = request;
+  const { extents, delta } = request;
   const entry = writableFile(sql, request, "Commit");
+  if (delta !== undefined) {
+    const list = splice(sql, entry.id, request, delta);
+    const given = unheldSpliced(sql, givenBy(request), () => list);
+    requireChunks(sql, given);
+    return supersede(sql, entry, request, now, (generation) => {
+      writeSpliced(sql, entry.id, generation, list);
+      clearUnreferenced(sql, given);
+    });
+  }
   const unheld = unheldExtents(sql, entry.id, entry.generation, extents);
   requireChunks(sql, unheld);
   return supersede(sql, entry, request, now, (generation) => {
@@ -446,6 +561,29 @@ function unheldExtents(sql: SqlStorage, id: number, generation: number, extents:
 }
 
 /**
+ * Returns the extents whose chunk must be checked before a delta's result can
+ * be a file's content: those it inserts, `given`, and any of the rest whose
+ * chunk is lost, as {@link unheldExtents} does. `list` gives the result,
+ * which is read in full only when the Volume has lost chunks. If too many are
+ * lost to list, every extent of it is returned.
+ */
+function unheldSpliced(sql: SqlStorage, given: readonly Extent[], list: () => SplicedList): readonly Extent[] {
+  const lost = lostChunks(sql);
+  if (lost === null) {
+    return splicedExtents(sql, list());
+  }
+  return lost.length === 0 ? given : [...given, ...lostAmong(splicedChunks(sql, list()), lost)];
+}
+
+/** Those of the `lost` chunks that `held` names, as extents. */
+function lostAmong(held: HeldChunks, lost: readonly Uint8Array[]): Extent[] {
+  return lost.flatMap((sha256) => {
+    const length = held.lengthOf(sha256);
+    return length === null ? [] : [{ sha256, length }];
+  });
+}
+
+/**
  * Refuses a Generation a history keeps if it names a lost chunk (ADR 0030).
  * Its other chunks are live, as garbage collection counts them referenced,
  * so they aren't looked up unless too many are lost to list.
@@ -459,14 +597,7 @@ function requireKept(sql: SqlStorage, ino: number, generation: number): void {
   if (lost.length === 0) {
     return;
   }
-  const held = readHeldChunks(sql, ino, generation);
-  requireChunks(
-    sql,
-    lost.flatMap((sha256) => {
-      const length = held.lengthOf(sha256);
-      return length === null ? [] : [{ sha256, length }];
-    }),
-  );
+  requireChunks(sql, lostAmong(readHeldChunks(sql, ino, generation), lost));
 }
 
 /** Refuses extents naming a chunk the Volume lacks, has condemned or is deleting, or giving it the wrong length. */

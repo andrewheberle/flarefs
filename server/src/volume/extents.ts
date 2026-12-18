@@ -97,14 +97,47 @@ export function eachPrefix({ view, layout }: Page, each: (high: number, low: num
 
 /** The SHA-256s of the pages an index names, in order. Each is a view onto the index. */
 export function pagesNamed(index: SqlStorageValue | undefined): Uint8Array<ArrayBuffer>[] {
+  return entriesOf(index).map((entry) => entry.hash);
+}
+
+/** A page, as an index names it. */
+interface IndexEntry {
+  /** The page's SHA-256. */
+  readonly hash: Uint8Array<ArrayBuffer>;
+  /** How many extents it holds. */
+  readonly count: number;
+  /** How many bytes of content they cover. */
+  readonly bytes: number;
+}
+
+/** Reads an index's entries, in order. */
+function entriesOf(index: SqlStorageValue | undefined): IndexEntry[] {
   if (!(index instanceof ArrayBuffer) || index.byteLength % ENTRY_LENGTH !== 0) {
     throw new Error("malformed index of extent pages");
   }
-  const hashes: Uint8Array<ArrayBuffer>[] = [];
+  const view = new DataView(index);
+  const entries: IndexEntry[] = [];
   for (let at = 0; at < index.byteLength; at += ENTRY_LENGTH) {
-    hashes.push(new Uint8Array(index, at, HASH_LENGTH));
+    entries.push({
+      hash: new Uint8Array(index, at, HASH_LENGTH),
+      count: view.getUint32(at + HASH_LENGTH, true),
+      bytes: Number(view.getBigUint64(at + HASH_LENGTH + 4, true)),
+    });
   }
-  return hashes;
+  return entries;
+}
+
+/** Packs an index of `entries`. */
+function packIndex(entries: readonly IndexEntry[]): Uint8Array<ArrayBuffer> {
+  const index = new Uint8Array(entries.length * ENTRY_LENGTH);
+  const view = new DataView(index.buffer);
+  for (const [i, { hash, count, bytes }] of entries.entries()) {
+    const at = i * ENTRY_LENGTH;
+    index.set(hash, at);
+    view.setUint32(at + HASH_LENGTH, count, true);
+    view.setBigUint64(at + HASH_LENGTH + 4, BigInt(bytes), true);
+  }
+  return index;
 }
 
 /**
@@ -116,10 +149,8 @@ export function pagesNamed(index: SqlStorageValue | undefined): Uint8Array<Array
 export function cutPages(extents: readonly Extent[]): number[] {
   const ends: number[] = [];
   let start = 0;
-  for (const [i, { sha256 }] of extents.entries()) {
-    const count = i + 1 - start;
-    const low = ((sha256[HASH_LENGTH - 2] ?? 0) << 8) | (sha256[HASH_LENGTH - 1] ?? 0);
-    if (count === MAX_PAGE_EXTENTS || (count >= MIN_PAGE_EXTENTS && (low & BOUNDARY_MASK) === 0)) {
+  for (const [i, extent] of extents.entries()) {
+    if (endsPage(i + 1 - start, extent)) {
       ends.push(i + 1);
       start = i + 1;
     }
@@ -128,6 +159,12 @@ export function cutPages(extents: readonly Extent[]): number[] {
     ends.push(extents.length);
   }
   return ends;
+}
+
+/** Whether a page ends after `extent`, its `count`th. */
+function endsPage(count: number, { sha256 }: Extent): boolean {
+  const low = ((sha256[HASH_LENGTH - 2] ?? 0) << 8) | (sha256[HASH_LENGTH - 1] ?? 0);
+  return count === MAX_PAGE_EXTENTS || (count >= MIN_PAGE_EXTENTS && (low & BOUNDARY_MASK) === 0);
 }
 
 /** Packs `extents` as one page, and adds up their lengths. */
@@ -169,31 +206,37 @@ export function writeExtents(
     insertGeneration(sql, ino, generation, 0, pack(extents).packed);
     return;
   }
-  const stored = new Set((base === null ? [] : indexOf(sql, ino, base)).map((hash) => hash.toHex()));
-  const index = new Uint8Array(ends.length * ENTRY_LENGTH);
-  const view = new DataView(index.buffer);
+  const stored = namedBy(base === null ? [] : indexOf(sql, ino, base));
+  const entries: IndexEntry[] = [];
   let start = 0;
-  for (const [i, end] of ends.entries()) {
+  for (const end of ends) {
     const { packed, bytes } = pack(extents.slice(start, end));
-    // Copied, as Node's digest can be a view onto a larger buffer.
-    const hash = new Uint8Array(createHash("sha256").update(packed).digest());
-    const at = i * ENTRY_LENGTH;
-    index.set(hash, at);
-    view.setUint32(at + HASH_LENGTH, end - start, true);
-    view.setBigUint64(at + HASH_LENGTH + 4, BigInt(bytes), true);
-    const hex = hash.toHex();
-    if (!stored.has(hex)) {
-      stored.add(hex);
-      sql.exec(
-        `INSERT INTO pages (hash, run, extents) VALUES (?, (SELECT run FROM gc), ?)
-         ON CONFLICT (hash) DO UPDATE SET run = excluded.run WHERE pages.run <> excluded.run`,
-        hash.buffer,
-        packed.buffer,
-      );
-    }
+    entries.push({ hash: storePage(sql, packed, stored), count: end - start, bytes });
     start = end;
   }
-  insertGeneration(sql, ino, generation, 1, index);
+  insertGeneration(sql, ino, generation, 1, packIndex(entries));
+}
+
+/** The pages `entries` name, by their SHA-256s in hex. */
+function namedBy(entries: readonly IndexEntry[]): Set<string> {
+  return new Set(entries.map(({ hash }) => hash.toHex()));
+}
+
+/** Writes a page unless it's among `stored`, which it then joins, and returns its SHA-256. */
+function storePage(sql: SqlStorage, packed: Uint8Array<ArrayBuffer>, stored: Set<string>): Uint8Array<ArrayBuffer> {
+  // Copied, as Node's digest can be a view onto a larger buffer.
+  const hash = new Uint8Array(createHash("sha256").update(packed).digest());
+  const hex = hash.toHex();
+  if (!stored.has(hex)) {
+    stored.add(hex);
+    sql.exec(
+      `INSERT INTO pages (hash, run, extents) VALUES (?, (SELECT run FROM gc), ?)
+       ON CONFLICT (hash) DO UPDATE SET run = excluded.run WHERE pages.run <> excluded.run`,
+      hash.buffer,
+      packed.buffer,
+    );
+  }
+  return hash;
 }
 
 function insertGeneration(sql: SqlStorage, ino: number, generation: number, paged: 0 | 1, extents: Uint8Array<ArrayBuffer>): void {
@@ -244,12 +287,21 @@ export function removeExtents(sql: SqlStorage, ino: number, generation: number):
   sql.exec("DELETE FROM extent_pages WHERE ino = ? AND generation = ?", ino, generation);
 }
 
-/** The SHA-256s of the pages file `ino`'s `generation` names: none if its list is in its own row, or isn't kept. */
-function indexOf(sql: SqlStorage, ino: number, generation: number): Uint8Array<ArrayBuffer>[] {
+/** The pages file `ino`'s `generation` names: none if its list is in its own row, or isn't kept. */
+function indexOf(sql: SqlStorage, ino: number, generation: number): IndexEntry[] {
   const row = sql
     .exec("SELECT extents FROM generations WHERE ino = ? AND generation = ? AND paged = 1", ino, generation)
     .toArray()[0];
-  return row === undefined ? [] : pagesNamed(row.extents);
+  return row === undefined ? [] : entriesOf(row.extents);
+}
+
+/** Reads the page whose SHA-256 is `hash`. */
+function readPage(sql: SqlStorage, hash: Uint8Array<ArrayBuffer>): Page {
+  const stored = sql.exec("SELECT extents FROM pages WHERE hash = ?", hash.slice().buffer).toArray()[0];
+  if (stored === undefined) {
+    throw new Error(`extent page ${hash.toHex()} is named, but isn't stored`);
+  }
+  return pageOf(stored.extents);
 }
 
 /** Reads file `ino`'s pages for `generation`, in order. */
@@ -272,11 +324,7 @@ function readPages(sql: SqlStorage, ino: number, generation: number): Page[] {
     const hex = hash.toHex();
     let page = read.get(hex);
     if (page === undefined) {
-      const stored = sql.exec("SELECT extents FROM pages WHERE hash = ?", hash.slice().buffer).toArray()[0];
-      if (stored === undefined) {
-        throw new Error(`file ${String(ino)}'s Generation ${String(generation)} names extent page ${hex}, which isn't stored`);
-      }
-      page = pageOf(stored.extents);
+      page = readPage(sql, hash);
       read.set(hex, page);
     }
     return page;
@@ -286,17 +334,191 @@ function readPages(sql: SqlStorage, ino: number, generation: number): Page[] {
 /** Reads file `ino`'s extents for `generation`, in order. */
 export function readExtents(sql: SqlStorage, ino: number, generation: number): Extent[] {
   const extents: Extent[] = [];
-  for (const { view, layout } of readPages(sql, ino, generation)) {
-    for (let at = 0; at < view.byteLength; at += layout.stride) {
-      // A view onto the page rather than a copy: a file can have hundreds of
-      // thousands of extents, and the Volume object has 128 MB.
-      extents.push({
-        length: view.getUint32(at + layout.length, true),
-        sha256: new Uint8Array(view.buffer, at + layout.hash, HASH_LENGTH),
-      });
+  for (const page of readPages(sql, ino, generation)) {
+    for (let i = 0; i < countOf(page); i++) {
+      extents.push(extentAt(page, i));
     }
   }
   return extents;
+}
+
+/**
+ * The `i`th extent of `page`. Its hash is a view onto the page rather than a
+ * copy: a file can have hundreds of thousands of extents, and the Volume
+ * object has 128 MB.
+ */
+function extentAt({ view, layout }: Page, i: number): Extent {
+  const at = i * layout.stride;
+  return {
+    length: view.getUint32(at + layout.length, true),
+    sha256: new Uint8Array(view.buffer, at + layout.hash, HASH_LENGTH),
+  };
+}
+
+/** A change to a Generation's extent list: `remove` extents from index `at`, replaced by `insert`. */
+export interface Splice {
+  readonly at: number;
+  readonly remove: number;
+  readonly insert: readonly Extent[];
+}
+
+/** A page of a {@link SplicedList}: one the base names, or a new one, packed. */
+type SplicedPage =
+  | ({ readonly kind: "kept" } & IndexEntry)
+  | { readonly kind: "new"; readonly packed: Uint8Array<ArrayBuffer>; readonly count: number; readonly bytes: number };
+
+/** The list {@link spliceExtents} makes, cut into pages and not yet stored. */
+export interface SplicedList {
+  /** How many extents it has. */
+  readonly count: number;
+  /** How many bytes of content they cover. */
+  readonly bytes: number;
+  readonly pages: readonly SplicedPage[];
+  /** The pages the base names, by their SHA-256s in hex. */
+  readonly stored: ReadonlySet<string>;
+}
+
+/** A Generation's extents, for {@link spliceExtents} to change. */
+export interface SpliceBase {
+  /** How many it has. */
+  readonly length: number;
+  /** Its pages in order, each with where it starts and ends in the list, and its index entry if it's a row of its own. */
+  readonly sources: readonly {
+    readonly start: number;
+    readonly end: number;
+    readonly entry: IndexEntry | null;
+    readonly read: () => Page;
+  }[];
+  /** The pages its index names, by their SHA-256s in hex. */
+  readonly stored: ReadonlySet<string>;
+}
+
+/**
+ * Opens file `ino`'s `generation` to be spliced. It reads its index alone,
+ * and each page once, when it's needed. A Generation of one page, or one
+ * stored before ADR 0039, is read whole.
+ */
+export function openBase(sql: SqlStorage, ino: number, generation: number): SpliceBase {
+  const index = indexOf(sql, ino, generation);
+  const sources: SpliceBase["sources"][number][] = [];
+  let length = 0;
+  const source = (count: number, entry: IndexEntry | null, read: () => Page): void => {
+    sources.push({ start: length, end: length + count, entry, read });
+    length += count;
+  };
+  for (const entry of index) {
+    let page: Page | null = null;
+    source(entry.count, entry, () => (page ??= readPage(sql, entry.hash)));
+  }
+  if (index.length === 0) {
+    for (const page of readPages(sql, ino, generation)) {
+      source(countOf(page), null, () => page);
+    }
+  }
+  return { length, sources, stored: namedBy(index) };
+}
+
+/**
+ * Applies `splices` to the extents of `base`, writing nothing. The splices
+ * are in ascending order, don't overlap, and end within the base.
+ *
+ * It reads only the pages a splice touches and those
+ * after them until a page ends where one of the base's did: from there, the
+ * rest are the base's own ({@link cutPages}). So the list is cut as
+ * {@link writeExtents} would cut it.
+ */
+export function spliceExtents({ length, sources, stored }: SpliceBase, splices: readonly Splice[]): SplicedList {
+  const pages: SplicedPage[] = [];
+  // The extents since the last page ended.
+  let open: Extent[] = [];
+  const close = (): void => {
+    const { packed, bytes } = pack(open);
+    pages.push({ kind: "new", packed, count: open.length, bytes });
+    open = [];
+  };
+  const add = (extent: Extent): void => {
+    open.push(extent);
+    if (endsPage(open.length, extent)) {
+      close();
+    }
+  };
+
+  // Where in the base's list it has got to, and the page that's in.
+  let at = 0;
+  let p = 0;
+  const copyTo = (to: number, final: boolean): void => {
+    for (; at < to; p++) {
+      const page = sources[p];
+      if (page === undefined) {
+        throw new Error("an extent list ended before its length");
+      }
+      if (page.end <= at) {
+        continue; // Passed over: removed, or copied already.
+      }
+      const whole = at === page.start && page.end <= to;
+      // The list's last page ends where the list does, rather than at a
+      // boundary, so it's kept only if nothing follows it.
+      if (page.entry !== null && open.length === 0 && whole && (final || page.end < length)) {
+        pages.push({ kind: "kept", ...page.entry });
+        at = page.end;
+        continue;
+      }
+      const extents = page.read();
+      for (; at < Math.min(to, page.end); at++) {
+        add(extentAt(extents, at - page.start));
+      }
+      if (at < page.end) {
+        break; // The next copy goes on in this page.
+      }
+    }
+  };
+  for (const { at: from, remove, insert } of splices) {
+    copyTo(from, false);
+    insert.forEach(add);
+    at += remove;
+  }
+  copyTo(length, true);
+  if (open.length > 0) {
+    close();
+  }
+  return {
+    count: pages.reduce((n, page) => n + page.count, 0),
+    bytes: pages.reduce((n, page) => n + page.bytes, 0),
+    pages,
+    stored,
+  };
+}
+
+/** Stores `list`, as {@link spliceExtents} made it, as file `ino`'s `generation`, as {@link writeExtents} does. */
+export function writeSpliced(sql: SqlStorage, ino: number, generation: number, list: SplicedList): void {
+  const [first] = list.pages;
+  if (first === undefined) {
+    return;
+  }
+  if (list.pages.length === 1) {
+    const packed = first.kind === "new" ? first.packed : new Uint8Array(readPage(sql, first.hash).view.buffer);
+    insertGeneration(sql, ino, generation, 0, packed);
+    return;
+  }
+  const stored = new Set(list.stored);
+  const entries = list.pages.map((page) =>
+    page.kind === "kept" ? page : { hash: storePage(sql, page.packed, stored), count: page.count, bytes: page.bytes },
+  );
+  insertGeneration(sql, ino, generation, 1, packIndex(entries));
+}
+
+/** The extents of `list`, in order. */
+export function splicedExtents(sql: SqlStorage, list: SplicedList): Extent[] {
+  return splicedPages(sql, list).flatMap((page) => Array.from({ length: countOf(page) }, (_, i) => extentAt(page, i)));
+}
+
+function splicedPages(sql: SqlStorage, list: SplicedList): Page[] {
+  return list.pages.map((page) => (page.kind === "kept" ? readPage(sql, page.hash) : pageOf(page.packed.buffer)));
+}
+
+/** Reads the chunks `list` names, as {@link readHeldChunks} does a stored Generation's. */
+export function splicedChunks(sql: SqlStorage, list: SplicedList): HeldChunks {
+  return new HeldChunks(splicedPages(sql, list));
 }
 
 /** Reads the chunks file `ino`'s `generation` names, to look up by hash. None if its pages aren't kept. */
