@@ -126,6 +126,16 @@ The terms in bold are defined in [GLOSSARY.md](GLOSSARY.md).
 
 `client/README.md`, `server/README.md` and `web/README.md` cover the details and the flags.
 
+## Performance
+
+CI runs a suite of scenarios, such as listing a folder, renaming a file or saving a Word document, against mounts through a proxy that adds the round trips measured from Perth, and records each action's median time from every run on `main` (`client/README.md`).
+
+[![Scenario times on Linux](https://flarefs-bench.hebswebdesign.workers.dev/scenarios-linux.svg)](https://flarefs-bench.hebswebdesign.workers.dev/)
+
+[![Scenario times on Windows](https://flarefs-bench.hebswebdesign.workers.dev/scenarios-windows.svg)](https://flarefs-bench.hebswebdesign.workers.dev/)
+
+Every action's history is on the [dashboard](https://flarefs-bench.hebswebdesign.workers.dev/).
+
 ## Known limitations
 
 - **Authentication:** everyone who signs in can read and write every **Volume** that lists them: roles, such as read-only users, are Phase 3.

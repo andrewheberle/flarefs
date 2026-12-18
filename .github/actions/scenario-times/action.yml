@@ -76,9 +76,9 @@ runs:
       run: git fetch --depth=1 origin bench-data:bench-data
     - name: Check the run is newer than the last recorded
       # The queue runs main's runs in the order they get here, which isn't
-      # always the order of their commits. The last recorded commit is in
-      # the subject of bench-data's latest commit, which the comparison
-      # makes.
+      # always the order of their commits. The last recorded commit ends
+      # the subject of bench-data's latest commit, which the comparison or
+      # the chart step makes.
       id: order
       if: inputs.record == 'true'
       shell: bash
@@ -89,7 +89,7 @@ runs:
       run: |
         set -euo pipefail
         subject=$(git log -1 --format=%s bench-data)
-        last=$(sed -n 's/.* benchmark result for \([0-9a-f]\{40\}\)$/\1/p' <<< "$subject")
+        last=$(sed -n 's/.* for \([0-9a-f]\{40\}\)$/\1/p' <<< "$subject")
         status=ahead
         # A last commit GitHub can't compare with, such as one force-pushed
         # away, doesn't stop recording.
@@ -188,3 +188,28 @@ runs:
           flag "$WINDOWS_STEADY" scenarios-windows-steady 120%
           flag "$WINDOWS_NOISY" scenarios-windows-noisy 200%
         } >> "$GITHUB_STEP_SUMMARY"
+    - name: Chart the headline actions
+      # For the README (#470): an SVG per platform, of a few actions with
+      # their own scales, drawn from the history the comparisons committed
+      # and pushed with it. _headers keeps GitHub's image proxy from
+      # holding a chart for more than an hour.
+      if: inputs.record == 'true' && steps.order.outputs.record == 'true'
+      shell: bash
+      env:
+        SHA: ${{ github.sha }}
+        # Steady actions well over the 5 ms floor, and one noisy one.
+        LINUX: list-folder/list,create-rename-delete/rename,read-large-file-cold/read,write-large-file/flush-append
+        WINDOWS: list-folder/list,create-rename-delete/rename,read-large-file-cold/read,write-large-file/flush-append,word-open-save-close/save
+      run: |
+        set -euo pipefail
+        wt="$RUNNER_TEMP/bench-data"
+        git worktree add --quiet "$wt" bench-data
+        "$RUNNER_TEMP/flarefs-bench" chart -platform linux -actions "$LINUX" -o "$wt/public/scenarios-linux.svg" "$wt/public/data.js"
+        "$RUNNER_TEMP/flarefs-bench" chart -platform windows -actions "$WINDOWS" -o "$wt/public/scenarios-windows.svg" "$wt/public/data.js"
+        printf '%s\n' /scenarios-linux.svg '  Cache-Control: max-age=3600' /scenarios-windows.svg '  Cache-Control: max-age=3600' > "$wt/public/_headers"
+        git -C "$wt" add public
+        if ! git -C "$wt" diff --cached --quiet; then
+          git -C "$wt" -c user.name=github-action-benchmark -c user.email=github@users.noreply.github.com \
+            commit --quiet -m "chart scenario times for $SHA"
+        fi
+        git worktree remove "$wt"
