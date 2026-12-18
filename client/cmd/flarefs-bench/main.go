@@ -11,7 +11,9 @@
 //
 // flarefs-bench convert turns a Process Monitor capture of Office into a
 // scenario file, and flarefs-bench series turns a results file into the
-// JSON that CI's comparison of scenario times reads (#390).
+// JSON that CI's comparison of scenario times reads, and flarefs-bench
+// compare flags the actions that grew past a threshold in its history
+// (#390).
 package main
 
 import (
@@ -74,6 +76,7 @@ func parseFlags(args []string, stderr io.Writer) (*config, error) {
 		_, _ = fmt.Fprint(stderr, `Usage: flarefs-bench -a MOUNT -a-metrics ADDR [flags]
        flarefs-bench convert [flags] CAPTURE.csv
        flarefs-bench series -set steady|noisy [flags] RESULTS.json
+       flarefs-bench compare -name NAME -threshold PERCENT DATA.js
 
 Runs the scenario suite against running mounts of a Volume, in a new folder
 in the root of each mount, and removes the folder at the end. Cold-cache
@@ -161,7 +164,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		case "convert":
 			return runConvert(args[1:], stdout, stderr)
 		case "series":
-			return runSeries(args[1:], stdout, stderr)
+			return runSeries(ctx, args[1:], stdout, stderr)
+		case "compare":
+			return runCompare(ctx, args[1:], stdout, stderr)
 		}
 	}
 	cfg, err := parseFlags(args, stderr)

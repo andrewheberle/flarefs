@@ -536,7 +536,11 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/scenario-times
+        id: times
+        with:
+          record: "true"
       - name: Push bench-data
+        if: steps.times.outputs.record == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}

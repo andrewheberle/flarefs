@@ -2,8 +2,22 @@ name: Scenario times
 description: >-
   Compares the scenario suite's times with those of the latest main run on
   the bench-data branch, in the job summary, and commits them to a local
-  bench-data (#390). It pushes nothing: the caller pushes, on main only.
-  Needs the repository checked out, with client/ at the run's commit.
+  bench-data (#390). It pushes nothing: the caller pushes, on main only,
+  when the record output is true. Needs the repository checked out, with
+  client/ at the run's commit.
+
+inputs:
+  record:
+    description: >-
+      "true" to check that the run's commit is newer than the last one
+      recorded, so an older run that finishes late isn't recorded after a
+      newer one.
+    default: "false"
+
+outputs:
+  record:
+    description: '"true" when the run should be pushed to bench-data.'
+    value: ${{ steps.order.outputs.record }}
 
 runs:
   using: composite
@@ -16,14 +30,17 @@ runs:
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         # A pattern, so a platform with no results is missing rather than
-        # an error.
+        # an error. Merged, so the files are in the same place whether one
+        # artifact matches or both.
         pattern: scenarios-*
+        merge-multiple: true
         path: ${{ runner.temp }}/scenarios
     - name: Turn the results into series
       # Each platform's actions split into two sets: those marked noisy in
-      # their scenario, compared at 200%, and the others at 120%. The
-      # series are written outside the work tree, as the comparison
-      # switches it to bench-data.
+      # their scenario, compared at 200%, and the others at 120%. A set
+      # with no times, as from a run whose scenarios all failed, is
+      # skipped. The series are written outside the work tree, as the
+      # comparison switches it to bench-data.
       id: series
       shell: bash
       working-directory: client
@@ -35,24 +52,57 @@ runs:
         mkdir -p "$OUT"
         go build -o "$RUNNER_TEMP/flarefs-bench" ./cmd/flarefs-bench
         for platform in linux windows; do
-          results="$IN/scenarios-$platform/scenarios-$platform.json"
+          results="$IN/scenarios-$platform.json"
           if [ ! -f "$results" ]; then
-            echo "$platform=false" >> "$GITHUB_OUTPUT"
             echo "**No $platform scenario results:** its scenario job wrote none, so $platform's times are neither compared nor recorded in this run." >> "$GITHUB_STEP_SUMMARY"
+            echo >> "$GITHUB_STEP_SUMMARY"
             continue
           fi
           for set in steady noisy; do
-            "$RUNNER_TEMP/flarefs-bench" series -set "$set" -o "$OUT/$platform-$set.json" "$results"
+            # series names the scenarios a partial run has no times for.
+            "$RUNNER_TEMP/flarefs-bench" series -set "$set" -o "$OUT/$platform-$set.json" "$results" 2> "$OUT/$platform-$set.log"
+            if [ "$set" = steady ] && [ -s "$OUT/$platform-$set.log" ]; then
+              { echo "**Partial $platform results:** $(cat "$OUT/$platform-$set.log")"; echo; } >> "$GITHUB_STEP_SUMMARY"
+            fi
+            if [ "$(tr -d ' \n' < "$OUT/$platform-$set.json")" != "[]" ]; then
+              echo "$platform-$set=true" >> "$GITHUB_OUTPUT"
+            fi
           done
-          echo "$platform=true" >> "$GITHUB_OUTPUT"
         done
     - name: Fetch bench-data
       # Once, here: each comparison below commits to the local branch, so
       # a fetch of its own would refuse the branch that's ahead of origin.
       shell: bash
       run: git fetch --depth=1 origin bench-data:bench-data
+    - name: Check the run is newer than the last recorded
+      # The queue runs main's runs in the order they get here, which isn't
+      # always the order of their commits. The last recorded commit is in
+      # the subject of bench-data's latest commit, which the comparison
+      # makes.
+      id: order
+      if: inputs.record == 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ github.repository }}
+        SHA: ${{ github.sha }}
+      run: |
+        set -euo pipefail
+        subject=$(git log -1 --format=%s bench-data)
+        last=$(sed -n 's/.* benchmark result for \([0-9a-f]\{40\}\)$/\1/p' <<< "$subject")
+        status=ahead
+        # A last commit GitHub can't compare with, such as one force-pushed
+        # away, doesn't stop recording.
+        if [ -n "$last" ]; then
+          status=$(gh api "repos/$REPO/compare/$last...$SHA" --jq .status) || status=ahead
+        fi
+        if [ "$status" = ahead ]; then
+          echo "record=true" >> "$GITHUB_OUTPUT"
+        else
+          { echo "**Not recorded:** $SHA is $status of $last, the last commit recorded, so recording it would put an older run after a newer one."; echo; } >> "$GITHUB_STEP_SUMMARY"
+        fi
     - name: Compare Linux's steady actions
-      if: steps.series.outputs.linux == 'true'
+      if: steps.series.outputs.linux-steady == 'true'
       uses: benchmark-action/github-action-benchmark@4322e5726e6334590d251fc4f92bec0efafc45dc # v1.22.2
       with:
         name: scenarios-linux-steady
@@ -67,7 +117,7 @@ runs:
         summary-always: true
         max-items-in-chart: 1000
     - name: Compare Linux's noisy actions
-      if: steps.series.outputs.linux == 'true'
+      if: steps.series.outputs.linux-noisy == 'true'
       uses: benchmark-action/github-action-benchmark@4322e5726e6334590d251fc4f92bec0efafc45dc # v1.22.2
       with:
         name: scenarios-linux-noisy
@@ -82,7 +132,7 @@ runs:
         summary-always: true
         max-items-in-chart: 1000
     - name: Compare Windows's steady actions
-      if: steps.series.outputs.windows == 'true'
+      if: steps.series.outputs.windows-steady == 'true'
       uses: benchmark-action/github-action-benchmark@4322e5726e6334590d251fc4f92bec0efafc45dc # v1.22.2
       with:
         name: scenarios-windows-steady
@@ -97,7 +147,7 @@ runs:
         summary-always: true
         max-items-in-chart: 1000
     - name: Compare Windows's noisy actions
-      if: steps.series.outputs.windows == 'true'
+      if: steps.series.outputs.windows-noisy == 'true'
       uses: benchmark-action/github-action-benchmark@4322e5726e6334590d251fc4f92bec0efafc45dc # v1.22.2
       with:
         name: scenarios-windows-noisy
@@ -111,3 +161,30 @@ runs:
         fail-on-alert: false
         summary-always: true
         max-items-in-chart: 1000
+    - name: Flag the actions over their threshold
+      # github-action-benchmark computes its alerts only when it comments
+      # or fails, and this comparison does neither, so flarefs-bench
+      # compare reads the history the steps above committed.
+      if: steps.series.outputs.linux-steady == 'true' || steps.series.outputs.linux-noisy == 'true' || steps.series.outputs.windows-steady == 'true' || steps.series.outputs.windows-noisy == 'true'
+      shell: bash
+      env:
+        LINUX_STEADY: ${{ steps.series.outputs.linux-steady }}
+        LINUX_NOISY: ${{ steps.series.outputs.linux-noisy }}
+        WINDOWS_STEADY: ${{ steps.series.outputs.windows-steady }}
+        WINDOWS_NOISY: ${{ steps.series.outputs.windows-noisy }}
+      run: |
+        set -euo pipefail
+        data="$RUNNER_TEMP/data.js"
+        git show bench-data:public/data.js > "$data"
+        flag() {
+          [ "$1" = true ] || return 0
+          "$RUNNER_TEMP/flarefs-bench" compare -name "$2" -threshold "$3" "$data"
+        }
+        {
+          echo "## Scenario times over their threshold"
+          echo
+          flag "$LINUX_STEADY" scenarios-linux-steady 120%
+          flag "$LINUX_NOISY" scenarios-linux-noisy 200%
+          flag "$WINDOWS_STEADY" scenarios-windows-steady 120%
+          flag "$WINDOWS_NOISY" scenarios-windows-noisy 200%
+        } >> "$GITHUB_STEP_SUMMARY"

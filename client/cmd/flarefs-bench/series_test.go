@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -108,7 +110,50 @@ func TestRunSeries(t *testing.T) {
 	}
 }
 
+func TestRunSeriesNamesMissingScenarios(t *testing.T) {
+	in := filepath.Join(t.TempDir(), "results.json")
+	res := &scenario.Results{Platform: "linux", Scenarios: []*scenario.Result{
+		{Scenario: "list-folder", Cache: "warm", Runs: 9, Actions: []scenario.ActionResult{{Name: "list", MedianMS: 164}}},
+	}}
+	if err := res.WriteFile(in); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if err := run(t.Context(), []string{"series", "-set", "steady", in}, &stdout, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	// sharing-violation runs on Windows only, so Linux doesn't miss it.
+	if s := stderr.String(); !strings.Contains(s, "scenarios that run on linux: create-rename-delete,") || strings.Contains(s, "sharing-violation") {
+		t.Errorf("stderr = %q", s)
+	}
+}
+
+func TestRunSeriesCancelled(t *testing.T) {
+	dir := t.TempDir()
+	in := filepath.Join(dir, "results.json")
+	if err := (&scenario.Results{Platform: "linux"}).WriteFile(in); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "out.json")
+	if err := os.WriteFile(out, []byte("before"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var stdout, stderr bytes.Buffer
+	if err := run(ctx, []string{"series", "-set", "steady", "-o", out, in}, &stdout, &stderr); !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want context.Canceled", err)
+	}
+	if b, _ := os.ReadFile(out); string(b) != "before" {
+		t.Errorf("the output became %q", b)
+	}
+}
+
 func TestRunSeriesRefuses(t *testing.T) {
+	notJSON := filepath.Join(t.TempDir(), "results.json")
+	if err := os.WriteFile(notJSON, []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	tests := []struct {
 		name string
 		args []string
@@ -118,6 +163,7 @@ func TestRunSeriesRefuses(t *testing.T) {
 		{"bad set", []string{"series", "-set", "all", "x.json"}, "-set must be steady or noisy"},
 		{"no file", []string{"series", "-set", "steady"}, "one results file"},
 		{"missing file", []string{"series", "-set", "steady", filepath.Join(t.TempDir(), "none.json")}, "reading the results"},
+		{"not JSON", []string{"series", "-set", "steady", notJSON}, "reading the results"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

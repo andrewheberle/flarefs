@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -8,6 +9,8 @@ import (
 	"io"
 	"math"
 	"os"
+	"slices"
+	"strings"
 
 	"github.com/andrewheberle/flarefs/client/internal/scenario"
 )
@@ -31,7 +34,7 @@ const floorMS = 5
 
 // runSeries turns a results file into the points of one set: the actions
 // marked noisy, or the others.
-func runSeries(args []string, stdout, stderr io.Writer) error {
+func runSeries(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("flarefs-bench series", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
@@ -58,6 +61,9 @@ its own. A time under `+fmt.Sprint(floorMS)+` ms is given as `+fmt.Sprint(floorM
 	if fs.NArg() != 1 {
 		return errors.New("series takes one results file")
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	b, err := os.ReadFile(fs.Arg(0))
 	if err != nil {
 		return fmt.Errorf("reading the results: %w", err)
@@ -71,11 +77,18 @@ its own. A time under `+fmt.Sprint(floorMS)+` ms is given as `+fmt.Sprint(floorM
 		return err
 	}
 	pts := series(&res, noisyActions(all), set == "noisy")
+	if gone := missing(&res, all); len(gone) > 0 {
+		// A scenario that failed leaves no times, and the run is partial.
+		_, _ = fmt.Fprintf(stderr, "flarefs-bench: the results have no times for %d of the scenarios that run on %s: %s\n", len(gone), res.Platform, strings.Join(gone, ", "))
+	}
 	j, err := json.MarshalIndent(pts, "", "  ")
 	if err != nil {
 		return err
 	}
 	j = append(j, '\n')
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if out == "" {
 		_, err = stdout.Write(j)
 		return err
@@ -84,6 +97,21 @@ its own. A time under `+fmt.Sprint(floorMS)+` ms is given as `+fmt.Sprint(floorM
 		return fmt.Errorf("writing the series: %w", err)
 	}
 	return nil
+}
+
+// missing returns the scenarios that run on the results' platform but
+// have no times in them, sorted.
+func missing(res *scenario.Results, all []*scenario.Scenario) []string {
+	var gone []string
+	for _, sc := range all {
+		if !sc.RunsOn(res.Platform) {
+			continue
+		}
+		if !slices.ContainsFunc(res.Scenarios, func(r *scenario.Result) bool { return r.Scenario == sc.Name }) {
+			gone = append(gone, sc.Name)
+		}
+	}
+	return gone
 }
 
 // noisyActions returns the actions marked noisy, as SCENARIO/ACTION.
