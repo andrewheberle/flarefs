@@ -1,5 +1,5 @@
 import { ChunkState } from "./chunks";
-import type { Extent } from "./extents";
+import { countOf, eachPrefix, oldPageOf, pageOf, type Extent, type Page } from "./extents";
 
 /**
  * Garbage collection's mark (ADR 0022): the first phase of a run, which finds
@@ -38,6 +38,8 @@ export const Phase = {
   LIST: 2,
   /** Trimming the `changes` log, then expiring earlier Generations: sweep.ts's. */
   TRIM: 3,
+  /** Deleting the extent pages no Generation names: pages.ts's. */
+  PAGES: 4,
 } as const;
 
 /** One of the {@link Phase} values. */
@@ -97,10 +99,6 @@ export const LIMITS: Limits = {
   slicePrefixes: SLICE_PREFIXES,
 };
 
-/** A packed extent's length in a page, and where its SHA-256 starts: see extents.ts (ADR 0012). */
-const PACKED_LENGTH = 8 + 4 + 32;
-const PACKED_HASH = 8 + 4;
-
 /** One past the largest first 4 bytes of a hash: a slice that ends here runs to the end of the hash space. */
 const TOP = 2 ** 32;
 
@@ -141,13 +139,6 @@ export interface Batch {
   readonly chunks: number;
   /** Set when this batch finished the mark, and the run moved on to deletion. */
   readonly report?: Report;
-}
-
-/** An extent page's key. */
-interface PageKey {
-  readonly ino: number;
-  readonly generation: number;
-  readonly page: number;
 }
 
 /**
@@ -271,6 +262,52 @@ function indexOf(high: number, low: number, mask: number): number {
   return Math.imul(high ^ Math.imul(low, 0x85ebca6b), 0x9e3779b1) & mask;
 }
 
+/** A table the mark reads extents from. */
+interface Source {
+  /** Takes {@link Source.key}'s values, then the most rows to read. */
+  readonly query: string;
+  /** Sorts before every row's key. */
+  readonly start: readonly SqlStorageValue[];
+  readonly key: (row: Record<string, SqlStorageValue>) => readonly SqlStorageValue[];
+  /** The page a row holds, or `null` for an index, whose pages are rows of their own. */
+  readonly page: (row: Record<string, SqlStorageValue>) => Page | null;
+}
+
+/**
+ * Where extents are stored (extents.ts), in the order the mark reads them:
+ * the lists in their Generation's own row, each distinct page once, then the
+ * pages from before ADR 0039. A page no Generation names any more still
+ * counts, until the run deletes it (pages.ts).
+ */
+const SOURCES: readonly [Source, ...Source[]] = [
+  {
+    query: `SELECT ino, generation, paged, extents FROM generations
+            WHERE (ino, generation) > (?, ?) ORDER BY ino, generation LIMIT ?`,
+    start: [0, 0],
+    key: (row) => [row.ino ?? null, row.generation ?? null],
+    page: (row) => (row.paged === 1 ? null : pageOf(row.extents)),
+  },
+  {
+    query: "SELECT hash, extents FROM pages WHERE hash > ? ORDER BY hash LIMIT ?",
+    start: [new ArrayBuffer(0)],
+    key: (row) => [row.hash ?? null],
+    page: (row) => pageOf(row.extents),
+  },
+  {
+    query: `SELECT ino, generation, page, extents FROM extent_pages
+            WHERE (ino, generation, page) > (?, ?, ?) ORDER BY ino, generation, page LIMIT ?`,
+    start: [0, 0, 0],
+    key: (row) => [row.ino ?? null, row.generation ?? null, row.page ?? null],
+    page: (row) => oldPageOf(row.extents),
+  },
+];
+
+/** How far the mark has read: the last row read of one of {@link SOURCES}. */
+interface Cursor {
+  readonly source: number;
+  readonly after: readonly SqlStorageValue[];
+}
+
 /**
  * The part of a run that lives in the object's memory: the referenced
  * chunks of one slice, and how far the run has read and swept it. The
@@ -279,8 +316,8 @@ function indexOf(high: number, low: number, mask: number): number {
 export class Mark {
   private readonly prefixes: Prefixes;
 
-  /** The last extent page read into the set, or `null` once every page has been and the slice is being swept. */
-  private page: PageKey | null = { ino: 0, generation: 0, page: 0 };
+  /** Where the next batch reads extents from, or `null` once they've all been read into the set and the slice is being swept. */
+  private cursor: Cursor | null = { source: 0, after: SOURCES[0].start };
 
   /** The last chunk swept, or `null` before the first. */
   private swept: ArrayBuffer | null = null;
@@ -327,48 +364,58 @@ export class Mark {
   /** Does one batch: reads pages into the set, or sweeps chunks. */
   batch(sql: SqlStorage, now: bigint, limits: Limits): { batch: Batch; next: Mark | null } {
     this.batches++;
-    if (this.page !== null) {
-      return { batch: this.read(sql, this.page, limits), next: this };
+    if (this.cursor !== null) {
+      return { batch: this.read(sql, this.cursor, limits), next: this };
     }
     return this.sweep(sql, now, limits);
   }
 
-  /** Reads the extents of the pages after `after` into the set. */
-  private read(sql: SqlStorage, after: PageKey, limits: Limits): Batch {
-    const rows = sql.exec<{ ino: number; generation: number; page: number; extents: ArrayBuffer }>(
-      `SELECT ino, generation, page, extents FROM extent_pages
-       WHERE (ino, generation, page) > (?, ?, ?)
-       ORDER BY ino, generation, page LIMIT ?`,
-      after.ino,
-      after.generation,
-      after.page,
-      limits.markPages,
-    );
+  /**
+   * Reads the extents after `from` into the set, going on to the next of
+   * {@link SOURCES} as each ends. A batch that finds no more seals the set.
+   */
+  private read(sql: SqlStorage, from: Cursor, limits: Limits): Batch {
     let pages = 0;
     let extents = 0;
-    let last: PageKey | null = null;
-    for (const row of rows) {
-      const { extents: blob } = row;
-      if (!(blob instanceof ArrayBuffer) || blob.byteLength % PACKED_LENGTH !== 0) {
-        throw new Error(`malformed extent page of ${String(row.ino)}`);
+    let { after } = from;
+    for (const [i, source] of SOURCES.entries()) {
+      if (i < from.source) {
+        continue;
       }
-      const count = blob.byteLength / PACKED_LENGTH;
-      // The first page is always read, however many extents it holds.
-      if (pages > 0 && extents + count > limits.markExtents) {
-        break;
+      if (i > from.source) {
+        after = source.start;
       }
-      const view = new DataView(blob);
-      for (let at = PACKED_HASH; at < blob.byteLength; at += PACKED_LENGTH) {
-        this.prefixes.add(view.getUint32(at), view.getUint32(at + 4));
+      const limit = limits.markPages - pages;
+      let read = 0;
+      for (const row of sql.exec(source.query, ...after, limit)) {
+        const page = source.page(row);
+        const count = page === null ? 0 : countOf(page);
+        // The first page is always read, however many extents it holds.
+        if (pages > 0 && extents + count > limits.markExtents) {
+          this.cursor = { source: i, after };
+          return { pages, extents, chunks: 0 };
+        }
+        if (page !== null) {
+          eachPrefix(page, (high, low) => {
+            this.prefixes.add(high, low);
+          });
+        }
+        read++;
+        pages++;
+        extents += count;
+        after = source.key(row);
       }
-      pages++;
-      extents += count;
-      last = { ino: row.ino, generation: row.generation, page: row.page };
+      if (read === limit) {
+        this.cursor = { source: i, after };
+        return { pages, extents, chunks: 0 };
+      }
     }
-    if (last === null) {
+    if (pages === 0) {
       this.prefixes.seal();
+      this.cursor = null;
+    } else {
+      this.cursor = { source: SOURCES.length - 1, after };
     }
-    this.page = last;
     return { pages, extents, chunks: 0 };
   }
 
@@ -485,7 +532,7 @@ export function startRun(sql: SqlStorage, now: bigint): void {
        referenced = 0, referenced_bytes = 0, unreferenced = 0, unreferenced_bytes = 0,
        expired = 0, expired_bytes = 0, written = 0, after = NULL, list_slice = 0, list_slices = 0,
        condemned = 0, deleted = 0, deleted_bytes = 0, failed = 0, listed = 0, orphans_deleted = 0,
-       orphans_kept = 0, missing = 0, mismatched = 0, trimmed = 0, history_after = NULL, generations_expired = 0`,
+       orphans_kept = 0, missing = 0, mismatched = 0, trimmed = 0, history_after = NULL, generations_expired = 0, pages_deleted = 0`,
     now.toString(),
     Phase.MARK,
   );

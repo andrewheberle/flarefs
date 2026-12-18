@@ -2,6 +2,7 @@ import { SEAL_OVERHEAD, toHex, type ChunkCipher } from "./cipher";
 import { ChunkState, LOCKED, chunkKey, markLost, sealedChunkKey } from "./chunks";
 import { GRACE_NS, MARGIN_NS, Phase, type Report } from "./gc";
 import { expireBatch, type ExpiryLimits } from "./history";
+import { PageSweep, type PageLimits } from "./pages";
 
 /**
  * Garbage collection's phases after the mark (ADR 0022): condemning and
@@ -32,8 +33,9 @@ import { expireBatch, type ExpiryLimits } from "./history";
  *   past the bucket lock.
  * - **Trimming.** Rows of `changes` more than {@link CHANGES_KEPT_NS} old go.
  *   Then each file's history loses the earlier Generations its schedule no
- *   longer keeps (history.ts's expireBatch), with their extent pages. The
- *   next run's mark finds their chunks unreferenced.
+ *   longer keeps (history.ts's expireBatch).
+ * - **Collecting pages.** The extent pages no Generation names any more go
+ *   (pages.ts). The next run's mark finds their chunks unreferenced.
  *
  * An object without a row has no hash to give a row to, only its keyed
  * name, so it's fenced by name instead: a `sweeping` row, written before
@@ -68,7 +70,7 @@ const OBJECT_NAME = /^[0-9a-f]{64}$/;
 const BEFORE_ALL = new ArrayBuffer(0);
 
 /** How much one batch, and one slice, may do. Tests lower the limits to make runs of many batches and slices. */
-export interface SweepLimits extends ExpiryLimits {
+export interface SweepLimits extends ExpiryLimits, PageLimits {
   /** The most chunk rows one batch of the deletion pass reads. */
   readonly deleteRows: number;
   /** The most chunks one batch deletes, in one call to R2 of two names each. */
@@ -100,6 +102,9 @@ export const SWEEP_LIMITS: SweepLimits = {
   trimRows: 16_384,
   expiryLineages: 4_096,
   expiryRows: 16_384,
+  pageGenerations: 4_096,
+  pageNames: 65_536,
+  pageRows: 16_384,
 };
 
 /** Where a batch finds and deletes chunks: the bucket, the Volume's cipher and its ID. */
@@ -144,6 +149,15 @@ export interface RunReport extends Report {
   readonly trimmed: number;
   /** Earlier Generations the run expired from Generation history. */
   readonly generationsExpired: number;
+  /** Extent pages the run deleted, as no Generation named them any more. */
+  readonly pagesDeleted: number;
+}
+
+/** What {@link sweepBatch} returns: the run's report if the batch finished it, and what the object holds for the next batch. */
+export interface SweepResult {
+  readonly report?: RunReport;
+  readonly listing: Listing | null;
+  readonly pages: PageSweep | null;
 }
 
 /** The `gc` row's state for a batch after the mark. */
@@ -166,7 +180,7 @@ function readState(sql: SqlStorage): State {
   if (row.started === null) {
     throw new Error("no garbage collection run is in progress");
   }
-  if (row.phase !== Phase.DELETE && row.phase !== Phase.LIST && row.phase !== Phase.TRIM) {
+  if (row.phase !== Phase.DELETE && row.phase !== Phase.LIST && row.phase !== Phase.TRIM && row.phase !== Phase.PAGES) {
     throw new Error(`the garbage collection run in progress is in phase ${String(row.phase)}, not after its mark`);
   }
   return {
@@ -203,9 +217,11 @@ export function listingFor(sql: SqlStorage, listing: Listing | null): Listing | 
  * the run's report if the batch finished it, with the {@link Listing} for
  * the next batch. `listing` is what {@link listingFor} returned, which the
  * object holds while the batch runs; any other is set aside, and the slice
- * starts again.
+ * starts again. `pages` is what the last batch returned, or `null` if the
+ * object has none, which starts collecting pages again.
  *
- * If the batch throws, `listing` must be set aside: it may have moved on.
+ * If the batch throws, `listing` and `pages` must be set aside: they may
+ * have moved on.
  *
  * @throws Error if no run is in progress, or it's still marking, or R2 or
  * the storage fails.
@@ -216,23 +232,31 @@ export async function sweepBatch(
   listing: Listing | null,
   now: () => bigint,
   limits: SweepLimits = SWEEP_LIMITS,
-): Promise<{ report?: RunReport; listing: Listing | null }> {
+  pages: PageSweep | null = null,
+): Promise<SweepResult> {
   const { sql } = storage;
   const state = readState(sql);
   switch (state.phase) {
     case Phase.DELETE:
       await deleteBatch(store, storage, state, now(), limits);
-      return { listing: null };
+      return { listing: null, pages: null };
     case Phase.LIST: {
       const current = listingFor(sql, listing);
       if (current === null) {
         throw new Error("unreachable: the run is listing");
       }
-      return { listing: await listBatch(store, storage, current, now, limits) };
+      return { listing: await listBatch(store, storage, current, now, limits), pages: null };
     }
     case Phase.TRIM: {
-      const report = storage.transactionSync(() => trimBatch(sql, state, now(), limits));
-      return report === null ? { listing: null } : { report, listing: null };
+      const result = storage.transactionSync(() => trimBatch(sql, state, now(), limits));
+      return { ...result, listing: null };
+    }
+    case Phase.PAGES: {
+      const result = storage.transactionSync(() => {
+        sql.exec("UPDATE gc SET batches = batches + 1");
+        return pagesBatch(sql, state, pages, now(), limits);
+      });
+      return { ...result, listing: null };
     }
     case Phase.MARK:
       throw new Error("unreachable: readState refuses the mark");
@@ -989,7 +1013,7 @@ async function listBatch(
  * rather than the rest of the log, which has no index on time. A row whose
  * time went backwards is only kept until a later run.
  */
-function trimBatch(sql: SqlStorage, state: State, now: bigint, limits: SweepLimits): RunReport | null {
+function trimBatch(sql: SqlStorage, state: State, now: bigint, limits: SweepLimits): Omit<SweepResult, "listing"> {
   const { history_after: after } = sql.exec<{ history_after: number | null }>("SELECT history_after FROM gc").one();
   if (after !== null) {
     sql.exec("UPDATE gc SET batches = batches + 1");
@@ -1006,22 +1030,45 @@ function trimBatch(sql: SqlStorage, state: State, now: bigint, limits: SweepLimi
   sql.exec("UPDATE gc SET trimmed = trimmed + ?, batches = batches + 1", trimmed);
   // Done with `changes`: the same batch starts on the histories, which a
   // Volume without many finishes at once, saving an alarm.
-  return trimmed < limits.trimRows ? expiryBatch(sql, 0, state, now, limits) : null;
+  return trimmed < limits.trimRows ? expiryBatch(sql, 0, state, now, limits) : { pages: null };
 }
 
 /**
  * Expires the earlier Generations after lineage `after` that the schedule
- * no longer keeps at the run's start, and finishes the run once every
- * history is done.
+ * no longer keeps at the run's start, and moves on to collecting pages once
+ * every history is done. The same batch starts on that, which a Volume
+ * without many large files finishes at once, saving an alarm.
  */
-function expiryBatch(sql: SqlStorage, after: number, state: State, now: bigint, limits: SweepLimits): RunReport | null {
+function expiryBatch(sql: SqlStorage, after: number, state: State, now: bigint, limits: SweepLimits): Omit<SweepResult, "listing"> {
   const batch = expireBatch(sql, after, state.started, limits);
   sql.exec(
     "UPDATE gc SET generations_expired = generations_expired + ?, history_after = ?",
     batch.expired,
     batch.after ?? after,
   );
-  return batch.after === null ? finishRun(sql, now) : null;
+  if (batch.after !== null) {
+    return { pages: null };
+  }
+  sql.exec("UPDATE gc SET phase = ?", Phase.PAGES);
+  return pagesBatch(sql, state, null, now, limits);
+}
+
+/**
+ * Deletes a batch of the extent pages no Generation names, going on from
+ * `pages` if it's the run's, and finishes the run once every page has been
+ * looked at.
+ */
+function pagesBatch(
+  sql: SqlStorage,
+  state: State,
+  pages: PageSweep | null,
+  now: bigint,
+  limits: SweepLimits,
+): Omit<SweepResult, "listing"> {
+  const current = pages?.run === state.run ? pages : new PageSweep(state.run);
+  const { deleted, done } = current.batch(sql, limits);
+  sql.exec("UPDATE gc SET pages_deleted = pages_deleted + ?", deleted);
+  return done ? { report: finishRun(sql, now), pages: null } : { pages: current };
 }
 
 /** Ends the run in progress at `now`, and returns what it found and did. */
@@ -1052,12 +1099,13 @@ function finishRun(sql: SqlStorage, now: bigint): RunReport {
       mismatched: number;
       trimmed: number;
       generations_expired: number;
+      pages_deleted: number;
       healed: number;
     }>(
       `SELECT run, CAST(started_ns AS TEXT) AS started, batches, slices, referenced, referenced_bytes,
          unreferenced, unreferenced_bytes, expired, expired_bytes, written, condemned, revived, deleted,
          deleted_bytes, failed, list_slices, listed, orphans_deleted, orphans_kept, missing, mismatched, trimmed,
-         generations_expired, healed
+         generations_expired, pages_deleted, healed
        FROM gc`,
     )
     .one();
@@ -1095,6 +1143,7 @@ function finishRun(sql: SqlStorage, now: bigint): RunReport {
     mismatched: row.mismatched,
     trimmed: row.trimmed,
     generationsExpired: row.generations_expired,
+    pagesDeleted: row.pages_deleted,
     lost,
     healed: row.healed,
   };

@@ -47,6 +47,23 @@ describe("migrate", () => {
   });
 });
 
+describe("step 20, shared extent pages", () => {
+  it("keeps the phase of a garbage collection run in progress, and admits the new one", async () => {
+    const stub = env.VOLUMES.get(env.VOLUMES.newUniqueId());
+    const phases = await runInDurableObject(stub, async (_, { storage }) => {
+      await storage.deleteAll();
+      migrate(storage, MIGRATIONS.slice(0, 19));
+      storage.sql.exec("UPDATE gc SET started_ns = 1, phase = 2");
+      migrate(storage, MIGRATIONS);
+      const phase = (): number => storage.sql.exec<{ phase: number }>("SELECT phase FROM gc").one().phase;
+      const kept = phase();
+      storage.sql.exec("UPDATE gc SET phase = 4");
+      return [kept, phase()];
+    });
+    expect(phases).toEqual([2, 4]);
+  });
+});
+
 describe("a Volume's object", () => {
   it("is at the latest schema when it starts, and still after a restart", async () => {
     const stub = env.VOLUMES.get(env.VOLUMES.idFromName("restart"));

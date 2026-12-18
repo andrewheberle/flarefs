@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { create, toBinary } from "@bufbuild/protobuf";
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
@@ -18,11 +19,9 @@ const EXTENTS = 20_000;
 const CHUNK_LENGTH = 256 * 1024;
 const NOW = 1_800_000_000_000_000_000n;
 
-/** A made-up SHA-256, different for each `n`. */
+/** The SHA-256 of `n`: as random as a chunk's, as where pages end depends on it (ADR 0039). */
 function hashOf(n: number): Uint8Array {
-  const hash = new Uint8Array(32);
-  new DataView(hash.buffer).setUint32(0, n);
-  return hash;
+  return new Uint8Array(createHash("sha256").update(String(n)).digest());
 }
 
 function extentOf(n: number): Extent {
@@ -57,7 +56,7 @@ interface Cost {
   /** By every statement the call runs, the checks before it and the push after it included. */
   readonly rowsRead: number;
   readonly rowsWritten: number;
-  /** Of the file's extent pages after it, its earlier Generation's included. */
+  /** Of the Volume's extent pages and their indexes after it, its earlier Generation's included. */
   readonly pageBytes: number;
   /** Of the encoded ClientMessage. */
   readonly messageBytes: number;
@@ -116,7 +115,9 @@ async function costOf(change: (extents: readonly Extent[], added: Extent) => Ext
     stub,
     (_, { storage }) =>
       storage.sql
-        .exec<{ n: number }>("SELECT SUM(LENGTH(extents)) AS n FROM extent_pages WHERE ino = ?", Number(file.id))
+        .exec<{ n: number }>(
+          "SELECT (SELECT SUM(LENGTH(extents)) FROM generations) + (SELECT SUM(LENGTH(extents)) FROM pages) AS n",
+        )
         .one().n,
   );
   client.close();
@@ -138,12 +139,12 @@ describe("a Commit of a 5 GiB file", () => {
     {
       name: "one extent changed mid-file",
       change: (extents, added) => extents.with(EXTENTS / 2, added),
-      budget: { rowsRead: 67, rowsWritten: 24, pageBytes: 1_760_000, messageBytes: 800_074 },
+      budget: { rowsRead: 67, rowsWritten: 7, pageBytes: 787_428, messageBytes: 800_074 },
     },
     {
       name: "one extent appended",
       change: (extents, added) => [...extents, added],
-      budget: { rowsRead: 68, rowsWritten: 25, pageBytes: 1_760_044, messageBytes: 800_114 },
+      budget: { rowsRead: 68, rowsWritten: 8, pageBytes: 739_116, messageBytes: 800_114 },
     },
   ])("costs its budget with $name", async ({ change, budget }) => {
     expect(await costOf(change)).toEqual(budget);

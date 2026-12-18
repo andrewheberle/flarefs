@@ -1021,7 +1021,7 @@ describe("expiring Generation history", () => {
     await inVolume(stub, volume, async (v) => {
       const now = nowNs();
       const deleted = now - days(31);
-      // Three deleted files' histories, of two Generations each, and their pages.
+      // Three deleted files' histories, of two Generations each, and their extents.
       for (const lineage of [1001, 1002, 1003]) {
         for (const generation of [1, 2]) {
           v.sql.exec(
@@ -1039,7 +1039,7 @@ describe("expiring Generation history", () => {
       const report = await wholeRun(v, now, v.store(), { ...SWEEP_LIMITS, trimRows: 1, expiryLineages: 1 });
       expect(report).toMatchObject({ trimmed: 1, generationsExpired: 6 });
       expect(v.sql.exec("SELECT count(*) AS n FROM history").one()).toEqual({ n: 0 });
-      expect(v.sql.exec("SELECT count(*) AS n FROM extent_pages").one()).toEqual({ n: 0 });
+      expect(v.sql.exec("SELECT count(*) AS n FROM generations").one()).toEqual({ n: 0 });
     });
   });
 });

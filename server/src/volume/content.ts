@@ -1,6 +1,6 @@
 import { ChangeKind, Code, Kind } from "../gen/flarefs/v1/flarefs_pb";
 import { MAX_CHUNK_LENGTH, chunkLength } from "./chunks";
-import { readExtents, readHeldChunks, writeExtents, type Extent } from "./extents";
+import { copyExtents, readExtents, readHeldChunks, writeExtents, type Extent } from "./extents";
 import { clearUnreferenced } from "./gc";
 import { requireHandle } from "./handles";
 import {
@@ -312,8 +312,8 @@ export function awaitedChunks(sql: SqlStorage, request: CommitRequest): Set<stri
 
 /**
  * Makes `extents` file `id`'s content, as its next Generation: the one it
- * supersedes joins the file's history, keeping its pages, the new pages are
- * written, and the file's size, times, archive attribute and the Session's
+ * supersedes joins the file's history, keeping its extents, the new ones are
+ * stored, and the file's size, times, archive attribute and the Session's
  * machine follow. Allowed on a file that's Delete pending or has lost its
  * name, as long as the Handle is still held.
  *
@@ -330,7 +330,13 @@ export function commit(sql: SqlStorage, request: CommitRequest, now: bigint): En
   const entry = writableFile(sql, request, "Commit");
   const unheld = unheldExtents(sql, entry.id, entry.generation, extents);
   requireChunks(sql, unheld);
-  return supersede(sql, entry, request, unheld, now);
+  return supersede(sql, entry, request, now, (generation) => {
+    writeExtents(sql, entry.id, generation, extents, entry.generation);
+    // A chunk found unreferenced is no longer; one the superseded Generation
+    // holds wasn't. A garbage collection run in progress learns of them from
+    // the object (gc.ts's Mark.note).
+    clearUnreferenced(sql, unheld);
+  });
 }
 
 /** A {@link restore}'s request, as the object makes it from the wire. */
@@ -371,13 +377,13 @@ export function restore(sql: SqlStorage, request: RestoreRequest, now: bigint): 
     );
   }
   const entry = writableFile(sql, request, "restore");
-  const extents = readExtents(sql, request.fromId, request.fromGeneration);
-  const unheld = unheldExtents(sql, entry.id, entry.generation, extents);
-  requireChunks(sql, unheld);
+  requireKept(sql, request.fromId, request.fromGeneration);
   if (history.deletedPathKey !== null && entry.name !== "" && pathKey(pathOf(sql, entry.id)) === history.deletedPathKey) {
     inherit(sql, entry.id, history.lineage);
   }
-  return supersede(sql, entry, { session: request.session, size: kept.size, extents }, unheld, now);
+  return supersede(sql, entry, { session: request.session, size: kept.size }, now, (generation) => {
+    copyExtents(sql, request.fromId, request.fromGeneration, entry.id, generation);
+  });
 }
 
 /**
@@ -439,6 +445,30 @@ function unheldExtents(sql: SqlStorage, id: number, generation: number, extents:
   return extents.filter((extent) => held.lengthOf(extent.sha256) !== extent.length);
 }
 
+/**
+ * Refuses a Generation a history keeps if it names a lost chunk (ADR 0030).
+ * Its other chunks are live, as garbage collection counts them referenced,
+ * so they aren't looked up unless too many are lost to list.
+ */
+function requireKept(sql: SqlStorage, ino: number, generation: number): void {
+  const lost = lostChunks(sql);
+  if (lost === null) {
+    requireChunks(sql, readExtents(sql, ino, generation));
+    return;
+  }
+  if (lost.length === 0) {
+    return;
+  }
+  const held = readHeldChunks(sql, ino, generation);
+  requireChunks(
+    sql,
+    lost.flatMap((sha256) => {
+      const length = held.lengthOf(sha256);
+      return length === null ? [] : [{ sha256, length }];
+    }),
+  );
+}
+
 /** Refuses extents naming a chunk the Volume lacks, has condemned or is deleting, or giving it the wrong length. */
 function requireChunks(sql: SqlStorage, extents: readonly Extent[]): void {
   const problems = new Map<string, string>();
@@ -463,25 +493,20 @@ function requireChunks(sql: SqlStorage, extents: readonly Extent[]): void {
 
 /**
  * Makes `content` file `entry`'s next Generation: the one it supersedes
- * joins the file's history, keeping its pages, the new pages are written,
- * and the file's size, times, archive attribute and the Session's machine
- * follow. `unheld` is {@link unheldExtents}' answer for its extents.
+ * joins the file's history, keeping its extents, `store` stores the new
+ * Generation's, and the file's size, times, archive attribute and the
+ * Session's machine follow.
  */
 function supersede(
   sql: SqlStorage,
   entry: Entry,
-  content: Pick<CommitRequest, "session" | "size" | "extents" | "writtenNs" | "changedNs" | "createdNs">,
-  unheld: readonly Extent[],
+  content: Pick<CommitRequest, "session" | "size" | "writtenNs" | "changedNs" | "createdNs">,
   now: bigint,
+  store: (generation: number) => void,
 ): Entry {
-  const { extents } = content;
   const generation = entry.generation + 1;
   capture(sql, entry.id, now);
-  writeExtents(sql, entry.id, generation, extents);
-  // A chunk found unreferenced is no longer; one the superseded Generation
-  // holds wasn't. A garbage collection run in progress learns of them from
-  // the object (gc.ts's Mark.note).
-  clearUnreferenced(sql, unheld);
+  store(generation);
   addUsed(sql, content.size - entry.size);
   sql.exec(
     `UPDATE inodes SET size = ?, generation = ?, win_attrs = win_attrs | ?,

@@ -1,8 +1,9 @@
+import { removeExtents } from "./extents";
 import { nameKey } from "./names";
 
 /**
  * Generation history (ADR 0022): a file's earlier Generations, captured
- * whenever its content is replaced, and kept with their extent pages. Like
+ * whenever its content is replaced, and kept with their extents. Like
  * volume.ts, the SQL here runs inside the caller's transaction.
  *
  * History follows the name in its folder rather than the file's ID, since
@@ -32,7 +33,7 @@ export const TUNNEL_KEPT_NS = 60n * 60n * 1_000_000_000n;
 
 /**
  * Captures file `ino`'s current Generation in its history, as superseded
- * at `now`, unless it's empty or already captured. Its extent pages stay
+ * at `now`, unless it's empty or already captured. Its extents stay
  * where they are, and garbage collection's mark reads them with the rest.
  */
 export function capture(sql: SqlStorage, ino: number, now: bigint): void {
@@ -274,8 +275,8 @@ export interface ExpiryLimits {
 /**
  * Expires the earlier Generations the schedule no longer keeps (see
  * {@link expired}) in the histories after lineage `after`, in lineage
- * order: each goes with its extent pages, whose chunks the next mark then
- * finds unreferenced. A file is deleted once no file with a name has its
+ * order: each goes with its extents. The run then deletes the pages only it
+ * named (pages.ts), and the next mark finds its chunks unreferenced. A file is deleted once no file with a name has its
  * lineage, and counts from its delete as {@link depart} recorded it, even
  * while a Handle keeps it open without a name. Its record goes
  * with the last of its history. A file deleted before deletes were
@@ -283,7 +284,7 @@ export interface ExpiryLimits {
  * superseded, as a delete captures the file's content then, which dates
  * one emptied before its delete from when it was emptied.
  *
- * The pages of a Generation that's still a file's current one, as for a
+ * The extents of a Generation that's still a file's current one, as for a
  * file a POSIX delete left open, stay.
  *
  * @returns how many Generations expired, and the last lineage handled, or
@@ -341,14 +342,10 @@ export function expireBatch(
         continue;
       }
       sql.exec("DELETE FROM history WHERE lineage = ? AND ino = ? AND generation = ?", lineage, h.ino, h.generation);
-      sql.exec(
-        `DELETE FROM extent_pages WHERE ino = ? AND generation = ?
-           AND NOT EXISTS (SELECT 1 FROM inodes WHERE ino = ? AND generation = ?)`,
-        h.ino,
-        h.generation,
-        h.ino,
-        h.generation,
-      );
+      const current = sql.exec("SELECT 1 FROM inodes WHERE ino = ? AND generation = ?", h.ino, h.generation).toArray().length > 0;
+      if (!current) {
+        removeExtents(sql, h.ino, h.generation);
+      }
       count++;
     }
   }

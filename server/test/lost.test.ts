@@ -310,7 +310,7 @@ describe("asking Sessions to heal lost chunks", () => {
     await runInDurableObject(dev(), (_, state) => {
       const { sql } = state.storage;
       sql.exec("DELETE FROM chunks");
-      sql.exec("DELETE FROM extent_pages");
+      sql.exec("DELETE FROM generations");
       sql.exec("UPDATE gc SET healed = 0");
     });
   });

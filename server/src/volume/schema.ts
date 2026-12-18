@@ -350,6 +350,38 @@ export const MIGRATIONS: readonly Migration[] = [
     sql.exec("ALTER TABLE sessions ADD COLUMN device TEXT");
     sql.exec("CREATE INDEX sessions_grace ON sessions (grace_until) WHERE connected = 0");
   },
+
+  // 20: Shared extent pages (ADR 0039, extents.ts). A `generations` row is
+  // a Generation's extent list: the packed extents themselves if they fit
+  // in one page, with `paged` 0, or an index of its pages, with `paged` 1.
+  // A `pages` row is a page, by the SHA-256 of its packed extents, shared
+  // by every Generation that names it, and `run` is the garbage collection
+  // run in progress, or the last, when a Commit last wrote it. The partial
+  // index holds only the Generations with an index, so collecting pages
+  // (pages.ts) reads no others. That's a run's new last phase, 4, which step
+  // 13's CHECK doesn't admit, so `gc.phase` is a new column holding the old
+  // one's value. `gc.pages_deleted` counts the pages a run deleted.
+  // Generations from before stay in `extent_pages` until they're moved.
+  (sql: SqlStorage): void => {
+    sql.exec(`CREATE TABLE generations (
+      ino        INTEGER NOT NULL,
+      generation INTEGER NOT NULL,
+      paged      INTEGER NOT NULL CHECK (paged IN (0, 1)),
+      extents    BLOB    NOT NULL,
+      PRIMARY KEY (ino, generation)
+    ) WITHOUT ROWID`);
+    sql.exec("CREATE INDEX generations_paged ON generations (ino, generation) WHERE paged = 1");
+    sql.exec(`CREATE TABLE pages (
+      hash    BLOB    PRIMARY KEY,
+      run     INTEGER NOT NULL,
+      extents BLOB    NOT NULL
+    ) WITHOUT ROWID`);
+    sql.exec("ALTER TABLE gc ADD COLUMN pages_deleted INTEGER NOT NULL DEFAULT 0");
+    sql.exec("ALTER TABLE gc ADD COLUMN new_phase INTEGER NOT NULL DEFAULT 0 CHECK (new_phase IN (0, 1, 2, 3, 4))");
+    sql.exec("UPDATE gc SET new_phase = phase");
+    sql.exec("ALTER TABLE gc DROP COLUMN phase");
+    sql.exec("ALTER TABLE gc RENAME COLUMN new_phase TO phase");
+  },
 ];
 
 /**

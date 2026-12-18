@@ -6,7 +6,7 @@ The **Volume**'s object decides everything, because it sees every **Commit**. A 
 
 - **Finding unreferenced chunks: a periodic mark, held in memory.**
   - A run reads the extent pages in batches and builds the set of referenced chunks in the object's memory, by the first 8 bytes of each hash. Two chunks sharing those only keeps an unreferenced one longer.
-  - The set is bounded, at about a million chunks (18 MB). A **Volume** with more is marked in slices of the hash space, reading every extent page once per slice. When the object restarts mid-run, the set is lost and the run starts its slice again.
+  - The set is bounded, at about a million chunks (18 MB). A **Volume** with more is marked in slices of the hash space, reading every extent list once per slice, and a page **Generations** share only once (ADR 0039). When the object restarts mid-run, the set is lost and the run starts its slice again.
   - A **Commit** adds its own chunks to the set as it lands, so a run in progress can't miss them.
   - A chunk a run finds unmarked gets `unreferenced_since`, the object's time when the run found it. A chunk that's marked again, or that a **Commit** references, has the time cleared.
   - Only those changes write a chunk's row. Rows written are billed and rows read nearly free, so a run costs reads in proportion to the **Volume**, and writes in proportion to what changed since the last run.
@@ -32,6 +32,7 @@ The **Volume**'s object decides everything, because it sees every **Commit**. A 
   - Every **Generation** superseded in the last 24 hours, then one per hour for 7 days, one per day for 30 days, and one per week for 180 days.
   - A **Generation** expires only when it's past that schedule and also outside the file's 10 newest earlier **Generations**, as S3's lifecycle rules require both limits. A file nobody edits keeps its recent history.
   - A deleted file's history is kept for 30 days after the delete. The delete is recorded as it happens, with the path the file had, rather than inferred from the history, which a file emptied before its delete would date too early.
+  - Expiring a **Generation** removes its own row. The extent pages it named can be shared, so the run's last phase deletes those no **Generation** names any more (ADR 0039), and the next run's mark finds their chunks unreferenced.
   - These start as constants on the server, with settings per **Volume** later.
 - **Restoring a Generation** makes it the file's next **Generation**, so the restore can itself be undone. It can also be restored beside the file as a new file. It needs write access to the file. Purging history waits for an admin role (design review §3.2.5); until then, expiry is the only thing that removes history.
 - **Restoring a deleted file.** Deleted files can be listed, newest first, by the path they had, and any **Generation** their history keeps restored, by default at that path, recreating folders that have gone too. Without this, a deleted file could only come back by rolling back the whole **Volume** (#177).
