@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797583975658,
+  "lastUpdate": 1797583976383,
   "repoUrl": "https://github.com/andrewheberle/flarefs",
   "entries": {
     "scenarios-linux-steady": [
@@ -18390,6 +18390,65 @@ window.BENCHMARK_DATA = {
             "name": "write-large-file-warm/close",
             "value": 75.4,
             "range": "p90 +0.7",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "abc4ef519698665194b44ab915a11b354fa96923",
+          "message": "ci(client): keep an action's history when its noisy mark changes (#476)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-18T08:29:42Z",
+          "tree_id": "5123c5ef86d503217ad9561c8ee744b74f5eeffd",
+          "url": "https://github.com/andrewheberle/flarefs/commit/abc4ef519698665194b44ab915a11b354fa96923"
+        },
+        "date": 1797583976339,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5195.9,
+            "range": "p90 +12.6",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "value": 109.4,
+            "range": "p90 +1.9",
+            "unit": "ms",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1213,
+            "range": "p90 +866.9",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 430.7,
+            "range": "p90 +5.9",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 75.5,
+            "range": "p90 +13.2",
             "unit": "ms",
             "extra": "3 runs, kept cache"
           }
