@@ -1,0 +1,5 @@
+{
+  "name": "flarefs-bench",
+  "compatibility_date": "<today>",
+  "assets": { "directory": "./public" }
+}
