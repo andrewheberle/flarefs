@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797584432446,
+  "lastUpdate": 1797584432679,
   "repoUrl": "https://github.com/andrewheberle/flarefs",
   "entries": {
     "scenarios-linux-steady": [
@@ -18829,6 +18829,65 @@ window.BENCHMARK_DATA = {
             "name": "write-large-file-warm/close",
             "value": 75.5,
             "range": "p90 +13.2",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "b1f7d08a01bf0541228a7c4a8f43cb6bd2e151e1",
+          "message": "chore(deps): group the MCP SDK's packages in Renovate (#477)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-18T08:36:33Z",
+          "tree_id": "9e40643ada137dd713a1ed951fb8dacbe7bc3aed",
+          "url": "https://github.com/andrewheberle/flarefs/commit/b1f7d08a01bf0541228a7c4a8f43cb6bd2e151e1"
+        },
+        "date": 1797584432627,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5048.9,
+            "range": "p90 +109.6",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "value": 110.1,
+            "range": "p90 +0.7",
+            "unit": "ms",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1200.6,
+            "range": "p90 +478.1",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 397.8,
+            "range": "p90 +37.1",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 77.6,
+            "range": "p90 +20.5",
             "unit": "ms",
             "extra": "3 runs, kept cache"
           }
