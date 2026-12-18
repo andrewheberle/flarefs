@@ -90,7 +90,7 @@ Each scenario's counts are checked against the budget committed beside it. On Li
 
 #### Times over time
 
-CI compares each pull request's times with those of the latest `main` run, in the job summary of `scenarios (compare)` (#390). `flarefs-bench compare` flags an action whose median grew past 120%, or past 200% for an action marked `noisy` in its scenario, whose time varies widely between runs of the same code. It never fails a check; the budgets do that for the counts. Each run on `main` records its times on the `bench-data` branch, which the dashboard charts: <https://flarefs-bench.hebswebdesign.workers.dev/>.
+CI compares each pull request's times with those of the latest `main` run, in the job summary of `scenarios (compare)` (#390). `flarefs-bench compare` flags an action whose median grew past 120%, or past 200% for an action marked `noisy` in its scenario, whose time varies widely between runs of the same code. When an action gains or loses that mark, `flarefs-bench regroup` moves its recorded times to the set it's in now, so its history stays in one line. It never fails a check; the budgets do that for the counts. Each run on `main` records its times on the `bench-data` branch, which the dashboard charts: <https://flarefs-bench.hebswebdesign.workers.dev/>.
 
 - An action is compared by its median, named `SCENARIO/ACTION`. Renaming either starts a new line on the chart.
 - A median under 5 ms counts as 5 ms: the cache answered the action, and the difference between 0.3 ms and 0.6 ms is noise.

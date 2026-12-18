@@ -101,6 +101,26 @@ runs:
         else
           { echo "**Not recorded:** $SHA is $status of $last, the last commit recorded, so recording it would put an older run after a newer one."; echo; } >> "$GITHUB_STEP_SUMMARY"
         fi
+    - name: Move the history of actions that changed set
+      # When an action gains or loses its noisy mark, its recorded times
+      # move to the set it's in now, so its history stays in one line and
+      # the comparisons below have a time before to compare with. It comes
+      # after the check above, which reads bench-data's latest commit, and
+      # isn't pushed unless the run is recorded.
+      shell: bash
+      env:
+        SHA: ${{ github.sha }}
+      run: |
+        set -euo pipefail
+        wt="$RUNNER_TEMP/regroup"
+        git worktree add --quiet "$wt" bench-data
+        moved=$("$RUNNER_TEMP/flarefs-bench" regroup "$wt/public/data.js")
+        if [ -n "$moved" ]; then
+          { echo "**Moved between the steady and noisy sets, with their history:**"; echo; sed 's/^/- /' <<< "$moved"; echo; } >> "$GITHUB_STEP_SUMMARY"
+          git -C "$wt" -c user.name=github-action-benchmark -c user.email=github@users.noreply.github.com \
+            commit --quiet -am "move scenario times between sets for $SHA"
+        fi
+        git worktree remove "$wt"
     - name: Compare Linux's steady actions
       if: steps.series.outputs.linux-steady == 'true'
       uses: benchmark-action/github-action-benchmark@4322e5726e6334590d251fc4f92bec0efafc45dc # v1.22.2
