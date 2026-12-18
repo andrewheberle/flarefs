@@ -1,5 +1,38 @@
 # Changelog
 
+## [0.7.0](https://github.com/andrewheberle/flarefs/compare/v0.6.0...v0.7.0) (2026-12-18)
+
+
+### ⚠ BREAKING CHANGES
+
+* **server:** a file open for writing on one machine can't be opened for writing, deleted or replaced from another. Give each machine its own log file, and close a database on one machine before opening it on another.
+
+### Features
+
+* **client:** renew a Session's sign-in in place ([#454](https://github.com/andrewheberle/flarefs/issues/454)) ([4f6088f](https://github.com/andrewheberle/flarefs/commit/4f6088fc5fc79b74868b01d2f5a86fb54675db46))
+* **client:** resume a dropped Session on reconnect, keeping its Handles ([737b08b](https://github.com/andrewheberle/flarefs/commit/737b08b4782226a47a5efa73e137eac94684666c))
+* **client:** show dotfiles as hidden on Windows ([#424](https://github.com/andrewheberle/flarefs/issues/424)) ([2e5d71c](https://github.com/andrewheberle/flarefs/commit/2e5d71c4df2f8547b37e602ff5e9bc1d13ee41ab))
+* **server:** keep a dropped Session's Handles for 90 s, and resume the Session on reconnect ([737b08b](https://github.com/andrewheberle/flarefs/commit/737b08b4782226a47a5efa73e137eac94684666c))
+* **server:** renew a Session's sign-in over its WebSocket ([#443](https://github.com/andrewheberle/flarefs/issues/443)) ([248c8bb](https://github.com/andrewheberle/flarefs/commit/248c8bb82e52c22e9c880d314ed563509a91278b))
+* **server:** renew a web Session's sign-in through POST /v1/volumes/&lt;volume&gt;/session/renew, and give the expiry in HelloResult ([ebd4473](https://github.com/andrewheberle/flarefs/commit/ebd447310dd7aa6853877afd9a02921f1c1a8e69))
+* **server:** take service keys with the mcp scope at /mcp ([#438](https://github.com/andrewheberle/flarefs/issues/438)) ([009d5c3](https://github.com/andrewheberle/flarefs/commit/009d5c3f2c644182127f8673b5a2214e51085894))
+* **web:** leave hidden files and dotfiles out of listings ([#423](https://github.com/andrewheberle/flarefs/issues/423)) ([466ec08](https://github.com/andrewheberle/flarefs/commit/466ec088c93793e6c29e35e13b5fa0f350d69aab))
+* **web:** renew a Session's sign-in through a Worker route ([ebd4473](https://github.com/andrewheberle/flarefs/commit/ebd447310dd7aa6853877afd9a02921f1c1a8e69))
+
+
+### Bug Fixes
+
+* **client:** don't save changes to a file this machine deleted while open ([59a9473](https://github.com/andrewheberle/flarefs/commit/59a9473b7d3d066034e30c693d09edcbc453159c))
+* **client:** fail a flush waiting on a Commit that went to a Conflicted copy ([#455](https://github.com/andrewheberle/flarefs/issues/455)) ([86420a7](https://github.com/andrewheberle/flarefs/commit/86420a7797e89f82bb36073ba5353fcaf597140b))
+* **client:** fail an open file whose content another machine changed ([#441](https://github.com/andrewheberle/flarefs/issues/441)) ([f55ec31](https://github.com/andrewheberle/flarefs/commit/f55ec31b0279f4874c5c11f710ccac516e05fe09))
+* **client:** keep a file usable on Linux after it's unlinked while open ([59a9473](https://github.com/andrewheberle/flarefs/commit/59a9473b7d3d066034e30c693d09edcbc453159c))
+* **client:** keep an allocation size asked for on Windows ([#412](https://github.com/andrewheberle/flarefs/issues/412)) ([a211654](https://github.com/andrewheberle/flarefs/commit/a21165430d252adce853b53c710b5197043d392d))
+* **client:** refuse a name over 255 UTF-16 units with ENAMETOOLONG, or STATUS_OBJECT_NAME_INVALID on Windows ([f92286b](https://github.com/andrewheberle/flarefs/commit/f92286b67a9912504e0e50a83d70f7c00c88b868))
+* **client:** set a file's times at once on truncation and O_TRUNC on Linux ([f92286b](https://github.com/andrewheberle/flarefs/commit/f92286b67a9912504e0e50a83d70f7c00c88b868))
+* **client:** show the folder as it is now after rewinddir on Linux ([f92286b](https://github.com/andrewheberle/flarefs/commit/f92286b67a9912504e0e50a83d70f7c00c88b868))
+* **server:** let only one Session at a time have a file open for writing ([21ab407](https://github.com/andrewheberle/flarefs/commit/21ab407d855a3383e4b8dc8658097028033196c5))
+* show a folder's new times after a name in it changes ([#464](https://github.com/andrewheberle/flarefs/issues/464)) ([b907bc4](https://github.com/andrewheberle/flarefs/commit/b907bc4ba3e94486efbe3825dabf42d3049de73d))
+
 ## [0.6.0](https://github.com/andrewheberle/flarefs/compare/v0.5.0...v0.6.0) (2026-12-15)
 
 
