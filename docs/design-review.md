@@ -214,12 +214,18 @@ CREATE TABLE dirents (
 ) WITHOUT ROWID;
 CREATE INDEX dirents_by_ino ON dirents (ino);
 
-CREATE TABLE extent_pages (                -- file content = ordered chunk list per generation (ADR 0012)
+CREATE TABLE generations (                 -- file content = ordered chunk list per generation (ADR 0039)
   ino        INTEGER NOT NULL,
   generation INTEGER NOT NULL,
-  page       INTEGER NOT NULL,
-  extents    BLOB    NOT NULL,             -- up to 1,024 packed (off, len, 32-byte SHA-256)
-  PRIMARY KEY (ino, generation, page)
+  paged      INTEGER NOT NULL,             -- 1 if `extents` is an index of pages
+  extents    BLOB    NOT NULL,             -- one page's packed extents, or (page hash, extent count, bytes) for each page
+  PRIMARY KEY (ino, generation)
+) WITHOUT ROWID;
+
+CREATE TABLE pages (                       -- extent pages, shared by every generation that names them
+  hash    BLOB    PRIMARY KEY,             -- SHA-256 of `extents`
+  run     INTEGER NOT NULL,                -- the garbage collection run when it was last written
+  extents BLOB    NOT NULL                 -- 64 to 4,096 packed (len, 32-byte SHA-256), cut by content
 ) WITHOUT ROWID;
 
 CREATE TABLE chunks (                      -- chunks in R2 (ADR 0013): "what's missing?" + GC
@@ -259,7 +265,7 @@ CREATE INDEX handles_by_ino ON handles (ino);
 
 **Files that have lost their name.** An inode stays after its last `dirents` row is gone for as long as any `handles` row refers to it, and is removed, with its extents, when the last of those is deleted. Linux clients need this: deleting a file removes its name at once, while programs that have it open carry on. A Windows client's classic delete instead leaves the name in place, marked *delete pending* (a flag on the inode, not a new table), until the last Handle closes. See §4.4 for which applies when. *Added after the #13/#14 grilling, December 2026.*
 
-**Extent lists are stored in packed pages** (ADR 0012) rather than a row per chunk, as this sketch first had: up to 1,024 extents per row, so a **Commit** writes about one row per GB of file rather than one per chunk. *Decided in the Phase 2 grilling, December 2026.*
+**Extent lists are stored in packed pages** rather than a row per chunk, as this sketch first had. *Decided in the Phase 2 grilling, December 2026 (ADR 0012).* The pages are cut by content, at about 1,024 extents each, and shared between **Generations**, so a **Commit** writes only the pages around what it changed. *Decided in the #372 grilling, December 2026 (ADR 0039).*
 
 ### 4.3 Operation sketch
 
@@ -282,7 +288,7 @@ The calls over the **Session**'s WebSocket, as decided in the Phase 2 grilling (
 
 **File content, as decided in the milestone 2 grilling (December 2026):**
 - **`GetExtents`** is how a client learns which chunks to read. It needs no **Handle**, because an open that only reads and shares everything registers none (ADR 0006), and it returns only the current **Generation**. A client still reading an older **Generation** finds its chunks in R2, which garbage collection keeps for 30 days after their last reference (§3.2.8, ADR 0022).
-- **Extents** are `(sha256, length)` in file order, contiguous and without holes, so their offsets are implied. A **Commit** carries at most 400,000, which is about 100 GiB at 256 KiB chunks (ADR 0016) and the largest file a **Volume** takes. Against the deployed Worker, a **Commit** of 400,000 took 8 s and one of 800,000 (on a test build) 15 s; the 32 MiB message limit, not the **Volume** object, is the ceiling (spike S4). Each costs about 150 bytes of the **Volume** object's 128 MB while a call is decoded: measured under `wrangler dev` with V8's heap capped, 800,000 (near the 32 MiB message limit) only just fit in 128 MB, and 400,000 fit in 64 MB. *Measured while building #74, December 2026.* A **Commit** is refused unless the lengths add up to the size, each from 1 B to 4 MiB, and every hash has a `chunks` row of the same length (ADR 0013). The pages store each extent's offset too, so a range read can search a page.
+- **Extents** are `(sha256, length)` in file order, contiguous and without holes, so their offsets are implied. A **Commit** carries at most 400,000, which is about 100 GiB at 256 KiB chunks (ADR 0016) and the largest file a **Volume** takes. Against the deployed Worker, a **Commit** of 400,000 took 8 s and one of 800,000 (on a test build) 15 s; the 32 MiB message limit, not the **Volume** object, is the ceiling (spike S4). Each costs about 150 bytes of the **Volume** object's 128 MB while a call is decoded: measured under `wrangler dev` with V8's heap capped, 800,000 (near the 32 MiB message limit) only just fit in 128 MB, and 400,000 fit in 64 MB. *Measured while building #74, December 2026.* A **Commit** is refused unless the lengths add up to the size, each from 1 B to 4 MiB, and every hash has a `chunks` row of the same length (ADR 0013). The server stores no offsets either; its index of a file's pages holds how many bytes each covers (ADR 0039).
 - **A stale base Generation** is refused with its own code, and the client makes the **Conflicted copy**. A **Commit** may carry the creation, written and changed times, as the client holds times set on a file with changes until its **Commit** (#135); a written or changed time it doesn't carry comes from the server's clock.
 - **Overwrite and supersede truncate at `Open`,** as on NTFS: in the `Open`'s transaction, the file's size becomes 0 and it moves to its next **Generation**, which is the base for its next **Commit**.
 - **A change to content has its own kind** in the change feed, so a client can tell "drop the file's cached content and extents" from "refresh its attributes".

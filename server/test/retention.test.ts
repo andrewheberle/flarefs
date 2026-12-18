@@ -168,10 +168,10 @@ function kept(sql: SqlStorage, ino: number): number[] {
     .map((r) => r.generation);
 }
 
-/** The Generations file `ino` has extent pages for, oldest first. */
+/** The Generations file `ino` has extents stored for, oldest first. */
 function paged(sql: SqlStorage, ino: number): number[] {
   return sql
-    .exec<{ generation: number }>("SELECT DISTINCT generation FROM extent_pages WHERE ino = ? ORDER BY generation", ino)
+    .exec<{ generation: number }>("SELECT generation FROM generations WHERE ino = ? ORDER BY generation", ino)
     .toArray()
     .map((r) => r.generation);
 }
@@ -189,7 +189,7 @@ function expireAll(sql: SqlStorage, now: bigint, lineages = 4_096, rows = 16_384
 }
 
 describe("expiring Generation history", () => {
-  it("removes expired Generations with their extent pages, and keeps the current Generation's", async () => {
+  it("removes expired Generations with their extents, and keeps the current Generation's", async () => {
     await inVolume((sql) => {
       const old = NOW - 400n * NS_PER_DAY;
       const file = openAt(sql, "a.txt", old);

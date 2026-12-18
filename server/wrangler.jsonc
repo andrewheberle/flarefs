@@ -11,7 +11,9 @@
   "compatibility_date": "2026-11-29",
   // The OAuth server's outbound fetches, of MCP clients' metadata documents,
   // go over the public internet rather than to this zone (ADR 0034).
-  "compatibility_flags": ["global_fetch_strictly_public"],
+  // node:crypto's synchronous SHA-256 names extent pages inside a Commit's
+  // transaction, where WebCrypto's async one can't run (ADR 0039).
+  "compatibility_flags": ["global_fetch_strictly_public", "nodejs_compat"],
   // The brand's SVGs, inlined in the sign-in pages (src/pages.ts).
   "rules": [{ "type": "Text", "globs": ["**/*.svg"], "fallthrough": true }],
   "durable_objects": {

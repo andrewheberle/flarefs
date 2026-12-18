@@ -68,6 +68,7 @@ import {
 } from "./sessions";
 import { Refusal } from "./refusal";
 import { usedSpace, withinSize } from "./usage";
+import type { PageSweep } from "./pages";
 import { SERVICE_PREFIX, authenticateServiceKey, isServiceKey, revocationKeysOf } from "../service";
 import { DELETE, READ, WRITE } from "./share";
 import {
@@ -325,6 +326,9 @@ export class VolumeObject extends DurableObject<Env> {
    * a failed batch, when the listing starts its slice again.
    */
   private gcListing: Listing | null = null;
+
+  /** The run's set of the extent pages Generations name (ADR 0039), while it collects the rest. Lost on a restart, which starts that again. */
+  private gcPages: PageSweep | null = null;
 
   /**
    * The Used space as the Sessions were last told it, or as it was when
@@ -666,6 +670,7 @@ export class VolumeObject extends DurableObject<Env> {
     } catch (err) {
       this.gcMark = null;
       this.gcListing = null;
+      this.gcPages = null;
       console.error({ message: "garbage collection batch", error: err instanceof Error ? err.message : String(err) });
       return Date.now() + GC_RETRY_MS;
     }
@@ -696,14 +701,16 @@ export class VolumeObject extends DurableObject<Env> {
       throw new Error("the object wasn't given its Volume's ID as its name");
     }
     this.gcListing = listingFor(this.ctx.storage.sql, this.gcListing);
-    const { report, listing } = await sweepBatch(
+    const { report, listing, pages } = await sweepBatch(
       { bucket: this.env.CHUNKS, cipher: async () => (await this.volumeKeys()).cipher, volume },
       this.ctx.storage,
       this.gcListing,
       nowNs,
       this.sweepLimits,
+      this.gcPages,
     );
     this.gcListing = listing;
+    this.gcPages = pages;
     return report;
   }
 

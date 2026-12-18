@@ -3,8 +3,8 @@ import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import { ChangeKind, Code, Disposition, Want, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
 import { ChunkState, MAX_CHUNK_LENGTH, markLost, recordChunk } from "../src/volume/chunks";
-import { MAX_EXTENTS, awaitedChunks, commit, getExtents, missingChunks, type CommitRequest } from "../src/volume/content";
-import { EXTENTS_PER_PAGE, type Extent } from "../src/volume/extents";
+import { MAX_EXTENTS, awaitedChunks, commit, getExtents, missingChunks, restore, type CommitRequest } from "../src/volume/content";
+import { MAX_PAGE_EXTENTS, MIN_PAGE_EXTENTS, type Extent } from "../src/volume/extents";
 import { Refusal } from "../src/volume/refusal";
 import { ALL, DELETE, READ, WRITE } from "../src/volume/share";
 import { MAX_LOST_PUSHED } from "../src/volume/sweep";
@@ -120,13 +120,15 @@ function commitOf(
   };
 }
 
-function pageCount(sql: SqlStorage, ino: number): number {
-  return sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM extent_pages WHERE ino = ?", ino).one().n;
+/** How many of file `ino`'s Generations have their extents stored. */
+function storedCount(sql: SqlStorage, ino: number): number {
+  return sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM generations WHERE ino = ?", ino).one().n;
 }
 
-function currentPages(sql: SqlStorage, ino: number, generation: number): number {
+/** 1 if file `ino`'s `generation` has extents stored, or 0. */
+function currentStored(sql: SqlStorage, ino: number, generation: number): number {
   return sql
-    .exec<{ n: number }>("SELECT COUNT(*) AS n FROM extent_pages WHERE ino = ? AND generation = ?", ino, generation)
+    .exec<{ n: number }>("SELECT COUNT(*) AS n FROM generations WHERE ino = ? AND generation = ?", ino, generation)
     .one().n;
 }
 
@@ -136,20 +138,20 @@ function plain(extents: readonly Extent[]): { hash: string; length: number }[] {
 }
 
 describe("commit", () => {
-  it.each([0, 1, EXTENTS_PER_PAGE, EXTENTS_PER_PAGE + 1])(
-    "stores %i extents across pages, and getExtents returns them",
+  it.each([0, 1, MIN_PAGE_EXTENTS, MIN_PAGE_EXTENTS + 1, MAX_PAGE_EXTENTS + 1])(
+    "stores %i extents, and getExtents returns them",
     async (count) => {
       const result = await inVolume((sql) => {
         const file = writable(sql, ["f"]);
         const extents = chunks(sql, count);
         const entry = commit(sql, commitOf(file, extents), LATER);
-        return { extents, entry, content: getExtents(sql, file.entry.id), pages: pageCount(sql, file.entry.id) };
+        return { extents, entry, content: getExtents(sql, file.entry.id), stored: storedCount(sql, file.entry.id) };
       });
       expect(result.entry).toMatchObject({ size: count * 1000, generation: 1 });
       expect(result.content.generation).toBe(1);
       expect(result.content.size).toBe(count * 1000);
       expect(plain(result.content.extents)).toEqual(plain(result.extents));
-      expect(result.pages).toBe(Math.ceil(count / EXTENTS_PER_PAGE));
+      expect(result.stored).toBe(count === 0 ? 0 : 1);
     },
   );
 
@@ -158,11 +160,11 @@ describe("commit", () => {
       const file = writable(sql, ["disk.vhdx"]);
       const extents = chunks(sql, 20_000, { length: MAX_CHUNK_LENGTH });
       commit(sql, commitOf(file, extents), LATER);
-      return { extents, content: getExtents(sql, file.entry.id), pages: pageCount(sql, file.entry.id) };
+      return { extents, content: getExtents(sql, file.entry.id), stored: storedCount(sql, file.entry.id) };
     });
     expect(result.content.size).toBe(20_000 * MAX_CHUNK_LENGTH);
     expect(plain(result.content.extents)).toEqual(plain(result.extents));
-    expect(result.pages).toBe(20);
+    expect(result.stored).toBe(1);
   });
 
   it("sets the size, the next Generation, the times and the archive attribute, and records the change", async () => {
@@ -183,7 +185,7 @@ describe("commit", () => {
       const change = sql
         .exec<{ ino: number; kind: number }>("SELECT ino, kind FROM changes ORDER BY seq DESC LIMIT 1")
         .one();
-      return { first, second, change, created: file.entry.createdNs, pages: pageCount(sql, file.entry.id) };
+      return { first, second, change, created: file.entry.createdNs, stored: storedCount(sql, file.entry.id) };
     });
     expect(result.first).toMatchObject({ size: 2000, generation: 1, writtenNs: LATER, changedNs: LATER });
     // The creation time stays unless given.
@@ -191,8 +193,8 @@ describe("commit", () => {
     expect(result.first.attributes & ARCHIVE).toBe(ARCHIVE);
     expect(result.second).toMatchObject({ size: 1000, generation: 2, writtenNs: 5n, changedNs: 6n, createdNs: 4n });
     expect(result.change).toEqual({ ino: result.second.id, kind: ChangeKind.CONTENT });
-    // The first Commit's page stays, for the file's history.
-    expect(result.pages).toBe(2);
+    // The first Commit's extents stay, for the file's history.
+    expect(result.stored).toBe(2);
   });
 
   it.each([
@@ -308,7 +310,7 @@ describe("commit over a base Generation", () => {
   ])("$name", async ({ make, code }) => {
     const result = await inVolume((sql) => {
       const file = writable(sql, ["f"]);
-      const base = chunks(sql, EXTENTS_PER_PAGE + 10);
+      const base = chunks(sql, MAX_PAGE_EXTENTS + 10);
       const entry = commit(sql, commitOf(file, base), NOW);
       const extents = make(sql, base);
       const refused = codeOf(() => commit(sql, commitOf({ ...file, entry }, extents), LATER));
@@ -337,7 +339,7 @@ describe("commit over a base Generation", () => {
       const exec = vi.spyOn(sql, "exec");
       try {
         const awaited = awaitedChunks(sql, request);
-        return { awaited: [...awaited], pages: exec.mock.calls.some(([query]) => query.includes("FROM extent_pages")) };
+        return { awaited: [...awaited], pages: exec.mock.calls.some(([query]) => query.includes("FROM generations")) };
       } finally {
         exec.mockRestore();
       }
@@ -357,6 +359,46 @@ describe("commit over a base Generation", () => {
       return sql.exec("SELECT unreferenced_since AS since FROM chunks WHERE hash = ?", hashOf(0, 1).buffer).one().since;
     });
     expect(since).toBeNull();
+  });
+});
+
+describe("restore of a Generation of many pages", () => {
+  /** A file whose first Generation, of many pages, its second replaced with a chunk of its own. */
+  function replaced(sql: SqlStorage): { file: OpenFile; first: Extent[]; request: Parameters<typeof restore>[1] } {
+    const file = writable(sql, ["f"]);
+    const first = chunks(sql, MAX_PAGE_EXTENTS + 10);
+    const entry = commit(sql, commitOf(file, first), NOW);
+    commit(sql, commitOf({ ...file, entry }, chunks(sql, 1, { salt: 1 })), NOW);
+    const { id } = file.entry;
+    return { file, first, request: { session: "a", id, handle: file.handle, baseGeneration: 2, historyId: id, fromId: id, fromGeneration: 1 } };
+  }
+
+  it("shares its pages, writing none", async () => {
+    await inVolume((sql) => {
+      const { file, first, request } = replaced(sql);
+      const exec = vi.spyOn(sql, "exec");
+      const entry = restore(sql, request, LATER);
+      const queries = exec.mock.calls.map(([query]) => query);
+      exec.mockRestore();
+      expect(entry).toMatchObject({ generation: 3, size: first.length * 1000 });
+      expect(plain(getExtents(sql, file.entry.id).extents)).toEqual(plain(first));
+      expect(queries.filter((query) => /\b(FROM|INTO) pages\b/.test(query))).toEqual([]);
+    });
+  });
+
+  it.each([
+    { name: "a chunk of it is lost", others: 0, inIt: true, code: Code.MISSING_CHUNK },
+    { name: "a chunk of it is lost, and more are than are listed", others: MAX_LOST_PUSHED, inIt: true, code: Code.MISSING_CHUNK },
+    { name: "only other chunks are lost", others: 2, inIt: false, code: "none" as const },
+  ])("answers $code when $name", async ({ others, inIt, code }) => {
+    await inVolume((sql) => {
+      const { file, first, request } = replaced(sql);
+      for (const extent of [...chunks(sql, others, { salt: 2 }), ...(inIt ? first.slice(5, 6) : [])]) {
+        expect(markLost(sql, toHex(extent.sha256), LATER, LATER)).toBe(true);
+      }
+      expect(codeOf(() => restore(sql, request, LATER))).toBe(code);
+      expect(getExtents(sql, file.entry.id).generation).toBe(code === "none" ? 3 : 2);
+    });
   });
 });
 
@@ -414,14 +456,14 @@ describe("truncating at Open", () => {
           LATER,
         );
         const content = getExtents(sql, file.entry.id);
-        const pages = currentPages(sql, file.entry.id, reopened.entry.generation);
+        const stored = currentStored(sql, file.entry.id, reopened.entry.generation);
         const stale = codeOf(() => commit(sql, commitOf({ ...file, entry: committed }, chunks(sql, 1, { salt: 2 })), LATER));
         const fresh = commit(sql, commitOf(reopened, chunks(sql, 1, { salt: 3 })), LATER);
-        return { reopened: reopened.entry, content, pages, stale, fresh };
+        return { reopened: reopened.entry, content, stored, stale, fresh };
       });
       expect(result.reopened).toMatchObject({ size: 0, generation: 2 });
       expect(result.content).toEqual({ generation: 2, size: 0, extents: [] });
-      expect(result.pages).toBe(0);
+      expect(result.stored).toBe(0);
       expect(result.stale).toBe(Code.STALE_GENERATION);
       expect(result.fresh).toMatchObject({ size: 1000, generation: 3 });
     },
@@ -460,15 +502,15 @@ describe("removing a file", () => {
         posixRename(sql, { session: "a", folder: 1, name: "g", toFolder: 1, toName: "f" }, LATER);
       },
     },
-  ])("keeps its extent pages after $name, for its history", async ({ remove }) => {
+  ])("keeps its extents after $name, for its history", async ({ remove }) => {
     const result = await inVolume((sql) => {
       const file = writable(sql, ["f"]);
-      commit(sql, commitOf(file, chunks(sql, EXTENTS_PER_PAGE + 1)), NOW);
-      const before = pageCount(sql, file.entry.id);
+      commit(sql, commitOf(file, chunks(sql, MIN_PAGE_EXTENTS + 1)), NOW);
+      const before = storedCount(sql, file.entry.id);
       remove(sql, file);
-      return { before, after: pageCount(sql, file.entry.id) };
+      return { before, after: storedCount(sql, file.entry.id) };
     });
-    expect(result).toEqual({ before: 2, after: 2 });
+    expect(result).toEqual({ before: 1, after: 1 });
   });
 });
 

@@ -8,7 +8,7 @@
   "name": "flarefs",
   "main": "src/worker.ts",
   "compatibility_date": "2026-11-29",
-  "compatibility_flags": ["global_fetch_strictly_public"],
+  "compatibility_flags": ["global_fetch_strictly_public", "nodejs_compat"],
   "rules": [{ "type": "Text", "globs": ["**/*.svg"], "fallthrough": true }],
   "durable_objects": {
     "bindings": [{ "name": "VOLUMES", "class_name": "VolumeObject" }]

@@ -1,5 +1,7 @@
 # A file's extent list is stored in packed pages, not a row per chunk
 
+> Superseded by ADR 0039: lists are still packed, but cut into pages by content, which **Generations** share.
+
 Each **Generation**'s list of chunks is stored packed into BLOB rows of up to 1,024 extents, about 45 KB a row against a Durable Object's 2 MB row limit. With a row per chunk (design review §4.2), a **Commit** of a 20 GB VM disk at 1 MiB chunks writes about 40,000 rows, the new list in and the old list out: about 4 cents a **Commit** at $1 per million rows written, and ADR 0009 says such files must work. Packed, it's about 40 rows, and a typical Office document is one. The `chunks` table, which answers "which chunks are missing?" and drives garbage collection, keeps one row per distinct chunk, so a **Commit** adds rows only for chunks that are new.
 
 ## Considered Options
