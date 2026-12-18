@@ -138,12 +138,12 @@ describe("a Commit of a 5 GiB file", () => {
     {
       name: "one extent changed mid-file",
       change: (extents, added) => extents.with(EXTENTS / 2, added),
-      budget: { rowsRead: 60_019, rowsWritten: 24, pageBytes: 1_760_000, messageBytes: 800_074 },
+      budget: { rowsRead: 67, rowsWritten: 24, pageBytes: 1_760_000, messageBytes: 800_074 },
     },
     {
       name: "one extent appended",
       change: (extents, added) => [...extents, added],
-      budget: { rowsRead: 60_023, rowsWritten: 25, pageBytes: 1_760_044, messageBytes: 800_114 },
+      budget: { rowsRead: 68, rowsWritten: 25, pageBytes: 1_760_044, messageBytes: 800_114 },
     },
   ])("costs its budget with $name", async ({ change, budget }) => {
     expect(await costOf(change)).toEqual(budget);

@@ -11,7 +11,7 @@ import {
   ExtentSchema,
   type Reply,
 } from "../src/gen/flarefs/v1/flarefs_pb";
-import { ChunkState } from "../src/volume/chunks";
+import { ChunkState, markLost } from "../src/volume/chunks";
 import { COMMIT_HOLD_MS, MAX_HELD_EXTENTS, decodeClientMessage, type VolumeObject } from "../src/volume/object";
 import worker from "../src/worker";
 import { connect, hello, type TestClient } from "./client";
@@ -274,6 +274,48 @@ describe("a Commit held for its chunks (ADR 0021)", () => {
     const file = await create(a);
     const reply = await commitOf(a, file, [await newChunk()], { size: 1n });
     expect(resultOf(reply, "error").value.code).toBe(Code.INVALID_ARGUMENT);
+    a.close();
+  });
+
+  it("waits only for the chunks its base Generation lacks, listed or not", async () => {
+    const a = await session("A");
+    const file = await create(a);
+    const kept = await newChunk();
+    await upload(kept);
+    expect(resultOf(await commitOf(a, file, [kept]), "commit").value.generation).toBe(1n);
+
+    for (const [baseGeneration, listed] of [[1n, true], [2n, false]] as const) {
+      const added = await newChunk();
+      const committed = commitOf(a, file, [kept, added], { baseGeneration, uploading: listed ? [added] : [] });
+      expect(await settled(committed, a)).toBe(false);
+      await upload(added);
+      expect(resultOf(await committed, "commit").value.generation).toBe(baseGeneration + 1n);
+    }
+    a.close();
+  });
+
+  it("waits for a lost chunk its base Generation holds if it's uploading it again, and is refused at once if not", async () => {
+    const a = await session("A");
+    const file = await create(a);
+    const kept = await newChunk();
+    await upload(kept);
+    expect(resultOf(await commitOf(a, file, [kept]), "commit").value.generation).toBe(1n);
+    await runInDurableObject(dev(), (_, ctx) => {
+      const later = BigInt(Date.now() + 60_000) * 1_000_000n;
+      expect(markLost(ctx.storage.sql, kept.hex, later, later)).toBe(true);
+    });
+    const added = await newChunk();
+
+    const refused = await commitOf(a, file, [kept, added], { baseGeneration: 1n, uploading: [added] });
+    const error = resultOf(refused, "error").value;
+    expect(error.code).toBe(Code.MISSING_CHUNK);
+    expect(error.detail).toContain(kept.hex);
+
+    const committed = commitOf(a, file, [kept, added], { baseGeneration: 1n, uploading: [kept, added] });
+    await upload(added);
+    expect(await settled(committed, a)).toBe(false);
+    await upload(kept);
+    expect(resultOf(await committed, "commit").value.generation).toBe(2n);
     a.close();
   });
 

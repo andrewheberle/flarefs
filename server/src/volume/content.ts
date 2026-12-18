@@ -1,6 +1,6 @@
 import { ChangeKind, Code, Kind } from "../gen/flarefs/v1/flarefs_pb";
 import { MAX_CHUNK_LENGTH, chunkLength } from "./chunks";
-import { readExtents, writeExtents, type Extent } from "./extents";
+import { readExtents, readHeldChunks, writeExtents, type Extent } from "./extents";
 import { clearUnreferenced } from "./gc";
 import { requireHandle } from "./handles";
 import {
@@ -22,6 +22,7 @@ import {
 import { nameProblem } from "./names";
 import { Refusal } from "./refusal";
 import { WRITE } from "./share";
+import { lostChunks } from "./sweep";
 import { addUsed } from "./usage";
 import { ARCHIVE, entryById, namedEntry, recordChange, type Entry } from "./volume";
 
@@ -276,7 +277,11 @@ export function checkCommit(request: CommitRequest): void {
  * Returns the chunks a held Commit waits for, as lowercase hex: those its
  * extents name that the Volume lacks, has condemned or is deleting (ADR
  * 0021, ADR 0022). A chunk recorded with another length isn't waited for,
- * as its row won't change.
+ * as its row won't change. Chunks the base Generation holds aren't looked
+ * up, unless they're lost ({@link unheldExtents}), if the Session may write
+ * the file and the base is current. Otherwise every chunk is, so that a
+ * Commit that will be refused costs no more than the extents it carries.
+ * It isn't refused here, as the base may be current by the time it lands.
  *
  * A Commit that lists the chunks uploaded alongside it waits only for
  * those. If another chunk it names is missing, this returns an empty set,
@@ -284,7 +289,10 @@ export function checkCommit(request: CommitRequest): void {
  */
 export function awaitedChunks(sql: SqlStorage, request: CommitRequest): Set<string> {
   const missing = new Set<string>();
-  for (const extent of request.extents) {
+  const extents = mayWrite(sql, request)
+    ? unheldExtents(sql, request.id, request.baseGeneration, request.extents)
+    : request.extents;
+  for (const extent of extents) {
     if (chunkLength(sql, extent.sha256) === null) {
       missing.add(toHex(extent.sha256));
     }
@@ -320,8 +328,9 @@ export function commit(sql: SqlStorage, request: CommitRequest, now: bigint): En
   checkCommit(request);
   const { extents } = request;
   const entry = writableFile(sql, request, "Commit");
-  requireChunks(sql, extents);
-  return supersede(sql, entry, request, now);
+  const unheld = unheldExtents(sql, entry.id, entry.generation, extents);
+  requireChunks(sql, unheld);
+  return supersede(sql, entry, request, unheld, now);
 }
 
 /** A {@link restore}'s request, as the object makes it from the wire. */
@@ -363,11 +372,12 @@ export function restore(sql: SqlStorage, request: RestoreRequest, now: bigint): 
   }
   const entry = writableFile(sql, request, "restore");
   const extents = readExtents(sql, request.fromId, request.fromGeneration);
-  requireChunks(sql, extents);
+  const unheld = unheldExtents(sql, entry.id, entry.generation, extents);
+  requireChunks(sql, unheld);
   if (history.deletedPathKey !== null && entry.name !== "" && pathKey(pathOf(sql, entry.id)) === history.deletedPathKey) {
     inherit(sql, entry.id, history.lineage);
   }
-  return supersede(sql, entry, { session: request.session, size: kept.size, extents }, now);
+  return supersede(sql, entry, { session: request.session, size: kept.size, extents }, unheld, now);
 }
 
 /**
@@ -389,6 +399,44 @@ function writableFile(
     );
   }
   return entry;
+}
+
+/** Whether {@link writableFile} would let the Commit `request` through now. */
+function mayWrite(sql: SqlStorage, request: CommitRequest): boolean {
+  try {
+    writableFile(sql, request, "Commit");
+    return true;
+  } catch (err) {
+    if (err instanceof Refusal) {
+      return false;
+    }
+    throw err;
+  }
+}
+
+/**
+ * Returns those of `extents` whose chunk must be checked before file `id`
+ * can name it, given its Generation `generation`, which the change is based
+ * on: the chunks that Generation doesn't hold, or holds at another length.
+ *
+ * Every chunk a kept Generation names is live, and has no
+ * `unreferenced_since`, as garbage collection counts it referenced. So
+ * almost every chunk of a large file committed again needs no row read. The
+ * exception is a chunk found lost since (ADR 0030), so those are returned
+ * too, found through the index that holds only lost chunks. If too many are
+ * lost to list, every extent is returned.
+ */
+function unheldExtents(sql: SqlStorage, id: number, generation: number, extents: readonly Extent[]): readonly Extent[] {
+  // A truncation names no chunk, so the base's pages needn't be read.
+  const lost = extents.length === 0 ? null : lostChunks(sql);
+  if (lost === null) {
+    return extents;
+  }
+  const held = readHeldChunks(sql, id, generation);
+  for (const hash of lost) {
+    held.forget(hash);
+  }
+  return extents.filter((extent) => held.lengthOf(extent.sha256) !== extent.length);
 }
 
 /** Refuses extents naming a chunk the Volume lacks, has condemned or is deleting, or giving it the wrong length. */
@@ -417,21 +465,23 @@ function requireChunks(sql: SqlStorage, extents: readonly Extent[]): void {
  * Makes `content` file `entry`'s next Generation: the one it supersedes
  * joins the file's history, keeping its pages, the new pages are written,
  * and the file's size, times, archive attribute and the Session's machine
- * follow.
+ * follow. `unheld` is {@link unheldExtents}' answer for its extents.
  */
 function supersede(
   sql: SqlStorage,
   entry: Entry,
   content: Pick<CommitRequest, "session" | "size" | "extents" | "writtenNs" | "changedNs" | "createdNs">,
+  unheld: readonly Extent[],
   now: bigint,
 ): Entry {
   const { extents } = content;
   const generation = entry.generation + 1;
   capture(sql, entry.id, now);
   writeExtents(sql, entry.id, generation, extents);
-  // A chunk found unreferenced is no longer. A garbage collection run in
-  // progress learns of them from the object (gc.ts's Mark.note).
-  clearUnreferenced(sql, extents);
+  // A chunk found unreferenced is no longer; one the superseded Generation
+  // holds wasn't. A garbage collection run in progress learns of them from
+  // the object (gc.ts's Mark.note).
+  clearUnreferenced(sql, unheld);
   addUsed(sql, content.size - entry.size);
   sql.exec(
     `UPDATE inodes SET size = ?, generation = ?, win_attrs = win_attrs | ?,
