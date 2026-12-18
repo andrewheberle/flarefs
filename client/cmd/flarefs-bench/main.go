@@ -13,7 +13,8 @@
 // scenario file, and flarefs-bench series turns a results file into the
 // JSON that CI's comparison of scenario times reads, and flarefs-bench
 // compare flags the actions that grew past a threshold in its history,
-// and flarefs-bench chart draws headline actions over time as an SVG
+// flarefs-bench regroup keeps an action's history in one set when its noisy
+// mark changes, and flarefs-bench chart draws headline actions over time as an SVG
 // (#390).
 package main
 
@@ -78,6 +79,7 @@ func parseFlags(args []string, stderr io.Writer) (*config, error) {
        flarefs-bench convert [flags] CAPTURE.csv
        flarefs-bench series -set steady|noisy [flags] RESULTS.json
        flarefs-bench compare -name NAME -threshold PERCENT DATA.js
+       flarefs-bench regroup DATA.js
        flarefs-bench chart -platform linux|windows -actions A,B,... [flags] DATA.js
 
 Runs the scenario suite against running mounts of a Volume, in a new folder
@@ -169,6 +171,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			return runSeries(ctx, args[1:], stdout, stderr)
 		case "compare":
 			return runCompare(ctx, args[1:], stdout, stderr)
+		case "regroup":
+			return runRegroup(ctx, args[1:], stdout, stderr)
 		case "chart":
 			return runChart(ctx, args[1:], stdout, stderr)
 		}
