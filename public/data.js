@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797605313976,
+  "lastUpdate": 1797605314265,
   "repoUrl": "https://github.com/andrewheberle/flarefs",
   "entries": {
     "scenarios-linux-steady": [
@@ -9442,6 +9442,58 @@ window.BENCHMARK_DATA = {
             "name": "write-large-file-warm/close",
             "value": 68.6,
             "range": "p90 +0.8",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "29139614+renovate[bot]@users.noreply.github.com",
+            "name": "renovate[bot]",
+            "username": "renovate[bot]"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "35e0643b136ed22f73c826cb72c5345e40096d0a",
+          "message": "fix(deps): update module github.com/coder/websocket to v1.8.17 (#483)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-18T22:03:53+08:00",
+          "tree_id": "cd28a8c588d203323c7522c67fb185b00baf3d52",
+          "url": "https://github.com/andrewheberle/flarefs/commit/35e0643b136ed22f73c826cb72c5345e40096d0a"
+        },
+        "date": 1797605314210,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4334.3,
+            "range": "p90 +20.4",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1208.4,
+            "range": "p90 +10.5",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 225.8,
+            "range": "p90 +1.0",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 68.8,
+            "range": "p90 +0.5",
             "unit": "ms",
             "extra": "3 runs, kept cache"
           }
