@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797608926793,
+  "lastUpdate": 1797608927020,
   "repoUrl": "https://github.com/andrewheberle/flarefs",
   "entries": {
     "scenarios-linux-steady": [
@@ -10452,6 +10452,58 @@ window.BENCHMARK_DATA = {
             "name": "write-large-file-warm/close",
             "value": 73,
             "range": "p90 +0.0",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "29139614+renovate[bot]@users.noreply.github.com",
+            "name": "renovate[bot]",
+            "username": "renovate[bot]"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "574a8a72c96007859107c841e2353e6da696c9e7",
+          "message": "chore(deps): update dependency @cloudflare/vitest-plugin to v1.13.0 (#439)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-18T23:14:30+08:00",
+          "tree_id": "15e2e5773f48635d572d925e6262efab4c12d4bb",
+          "url": "https://github.com/andrewheberle/flarefs/commit/574a8a72c96007859107c841e2353e6da696c9e7"
+        },
+        "date": 1797608926974,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4345.5,
+            "range": "p90 +18.9",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1205.6,
+            "range": "p90 +8.1",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 225.8,
+            "range": "p90 +2.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 72.4,
+            "range": "p90 +0.2",
             "unit": "ms",
             "extra": "3 runs, kept cache"
           }
