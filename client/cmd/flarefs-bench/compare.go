@@ -24,6 +24,7 @@ type entry struct {
 	Commit struct {
 		ID string `json:"id"`
 	} `json:"commit"`
+	Date    int64   `json:"date"`
 	Benches []point `json:"benches"`
 }
 

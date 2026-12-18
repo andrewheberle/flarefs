@@ -113,7 +113,7 @@ go run ./cmd/flarefs-bench -a /mnt/flarefs -a-metrics 127.0.0.1:9464 -results re
 - Differences from the budgets are reported, but don't fail the run, as a real **Volume** has other users and other latencies.
 - `-run` picks scenarios by a regular expression, and `-repeat` sets the number of runs. The results file has the same format as CI's.
 
-`flarefs-bench series` turns a results file into the JSON the comparison reads, so a run against a real mount can be compared or charted the same way.
+`flarefs-bench series` turns a results file into the JSON the comparison reads, so a run against a real mount can be compared or charted the same way. `flarefs-bench chart` draws a few actions from the dashboard's `data.js` as an SVG, one panel each on its own scale; each run on `main` redraws the two the README shows.
 
 `flarefs-bench convert` turns a Process Monitor capture of Office into a scenario, with neutral names. The capture steps are in [`internal/scenario/scenarios`](internal/scenario/scenarios/README.md#capturing-an-office-action).
 
