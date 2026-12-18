@@ -96,6 +96,11 @@ message Change {
   // for the other kinds, for the root, and for a file without a name by
   // then: removed, or left without one by a POSIX delete.
   Entry entry = 5;
+  // The folder parent names, as it is when the push is sent, for CREATED,
+  // RENAMED_FROM, RENAMED_TO and UNLINKED: a folder's written and changed
+  // times move when a name in it does. Unset for the other kinds, if the
+  // folder has gone by then, and from a server older than this field.
+  Entry folder = 6;
 }
 
 // What changed. A client with the change's entry updates its cached entry
@@ -153,6 +158,12 @@ message Reply {
   // unsaved changes, so it must be told which file it was: its cache can be
   // behind, and name another.
   uint64 removed = 20;
+
+  // The folders the call added a name to or took one from, as they are
+  // after it: a folder's written and changed times move when a name in it
+  // does, and the Session that made the call isn't pushed its changes.
+  // Empty for other calls, and from a server older than this field.
+  repeated Entry folders = 22;
 }
 
 // A refused call.

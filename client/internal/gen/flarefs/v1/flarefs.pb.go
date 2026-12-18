@@ -1058,7 +1058,12 @@ type Change struct {
 	// later changes to it, for CREATED, INFO, RENAMED_TO and CONTENT. Unset
 	// for the other kinds, for the root, and for a file without a name by
 	// then: removed, or left without one by a POSIX delete.
-	Entry         *Entry `protobuf:"bytes,5,opt,name=entry,proto3" json:"entry,omitempty"`
+	Entry *Entry `protobuf:"bytes,5,opt,name=entry,proto3" json:"entry,omitempty"`
+	// The folder parent names, as it is when the push is sent, for CREATED,
+	// RENAMED_FROM, RENAMED_TO and UNLINKED: a folder's written and changed
+	// times move when a name in it does. Unset for the other kinds, if the
+	// folder has gone by then, and from a server older than this field.
+	Folder        *Entry `protobuf:"bytes,6,opt,name=folder,proto3" json:"folder,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1128,6 +1133,13 @@ func (x *Change) GetEntry() *Entry {
 	return nil
 }
 
+func (x *Change) GetFolder() *Entry {
+	if x != nil {
+		return x.Folder
+	}
+	return nil
+}
+
 // The answer to one ClientMessage.
 type Reply struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -1160,7 +1172,12 @@ type Reply struct {
 	// from a server older than this field. The client discards that file's
 	// unsaved changes, so it must be told which file it was: its cache can be
 	// behind, and name another.
-	Removed       uint64 `protobuf:"varint,20,opt,name=removed,proto3" json:"removed,omitempty"`
+	Removed uint64 `protobuf:"varint,20,opt,name=removed,proto3" json:"removed,omitempty"`
+	// The folders the call added a name to or took one from, as they are
+	// after it: a folder's written and changed times move when a name in it
+	// does, and the Session that made the call isn't pushed its changes.
+	// Empty for other calls, and from a server older than this field.
+	Folders       []*Entry `protobuf:"bytes,22,rep,name=folders,proto3" json:"folders,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1385,6 +1402,13 @@ func (x *Reply) GetRemoved() uint64 {
 		return x.Removed
 	}
 	return 0
+}
+
+func (x *Reply) GetFolders() []*Entry {
+	if x != nil {
+		return x.Folders
+	}
+	return nil
 }
 
 type isReply_Result interface {
@@ -4154,13 +4178,14 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"LostChunks\x12\x16\n" +
 	"\x06hashes\x18\x01 \x03(\fR\x06hashes\"7\n" +
 	"\aChanges\x12,\n" +
-	"\achanges\x18\x01 \x03(\v2\x12.flarefs.v1.ChangeR\achanges\"\x97\x01\n" +
+	"\achanges\x18\x01 \x03(\v2\x12.flarefs.v1.ChangeR\achanges\"\xc2\x01\n" +
 	"\x06Change\x12\x10\n" +
 	"\x03seq\x18\x01 \x01(\x04R\x03seq\x12\x0e\n" +
 	"\x02id\x18\x02 \x01(\x04R\x02id\x12\x16\n" +
 	"\x06parent\x18\x03 \x01(\x04R\x06parent\x12*\n" +
 	"\x04kind\x18\x04 \x01(\x0e2\x16.flarefs.v1.ChangeKindR\x04kind\x12'\n" +
-	"\x05entry\x18\x05 \x01(\v2\x11.flarefs.v1.EntryR\x05entry\"\xd5\b\n" +
+	"\x05entry\x18\x05 \x01(\v2\x11.flarefs.v1.EntryR\x05entry\x12)\n" +
+	"\x06folder\x18\x06 \x01(\v2\x11.flarefs.v1.EntryR\x06folder\"\x82\t\n" +
 	"\x05Reply\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12)\n" +
 	"\x05error\x18\x02 \x01(\v2\x11.flarefs.v1.ErrorH\x00R\x05error\x12/\n" +
@@ -4185,7 +4210,8 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\flist_deleted\x18\x12 \x01(\v2\x1d.flarefs.v1.ListDeletedResultH\x00R\vlistDeleted\x12B\n" +
 	"\flist_holders\x18\x13 \x01(\v2\x1d.flarefs.v1.ListHoldersResultH\x00R\vlistHolders\x12/\n" +
 	"\x05renew\x18\x15 \x01(\v2\x17.flarefs.v1.RenewResultH\x00R\x05renew\x12\x18\n" +
-	"\aremoved\x18\x14 \x01(\x04R\aremovedB\b\n" +
+	"\aremoved\x18\x14 \x01(\x04R\aremoved\x12+\n" +
+	"\afolders\x18\x16 \x03(\v2\x11.flarefs.v1.EntryR\afoldersB\b\n" +
 	"\x06result\"E\n" +
 	"\x05Error\x12$\n" +
 	"\x04code\x18\x01 \x01(\x0e2\x10.flarefs.v1.CodeR\x04code\x12\x16\n" +
@@ -4542,49 +4568,51 @@ var file_flarefs_v1_flarefs_proto_depIdxs = []int32{
 	10, // 22: flarefs.v1.Changes.changes:type_name -> flarefs.v1.Change
 	0,  // 23: flarefs.v1.Change.kind:type_name -> flarefs.v1.ChangeKind
 	16, // 24: flarefs.v1.Change.entry:type_name -> flarefs.v1.Entry
-	12, // 25: flarefs.v1.Reply.error:type_name -> flarefs.v1.Error
-	15, // 26: flarefs.v1.Reply.hello:type_name -> flarefs.v1.HelloResult
-	18, // 27: flarefs.v1.Reply.lookup:type_name -> flarefs.v1.LookupResult
-	20, // 28: flarefs.v1.Reply.read_dir:type_name -> flarefs.v1.ReadDirResult
-	23, // 29: flarefs.v1.Reply.open:type_name -> flarefs.v1.OpenResult
-	16, // 30: flarefs.v1.Reply.set_info:type_name -> flarefs.v1.Entry
-	25, // 31: flarefs.v1.Reply.release:type_name -> flarefs.v1.ReleaseResult
-	16, // 32: flarefs.v1.Reply.set_delete:type_name -> flarefs.v1.Entry
-	16, // 33: flarefs.v1.Reply.rename:type_name -> flarefs.v1.Entry
-	16, // 34: flarefs.v1.Reply.posix_rename:type_name -> flarefs.v1.Entry
-	30, // 35: flarefs.v1.Reply.unlink:type_name -> flarefs.v1.UnlinkResult
-	34, // 36: flarefs.v1.Reply.get_extents:type_name -> flarefs.v1.GetExtentsResult
-	36, // 37: flarefs.v1.Reply.missing_chunks:type_name -> flarefs.v1.MissingChunksResult
-	16, // 38: flarefs.v1.Reply.commit:type_name -> flarefs.v1.Entry
-	39, // 39: flarefs.v1.Reply.list_generations:type_name -> flarefs.v1.ListGenerationsResult
-	16, // 40: flarefs.v1.Reply.restore:type_name -> flarefs.v1.Entry
-	43, // 41: flarefs.v1.Reply.list_deleted:type_name -> flarefs.v1.ListDeletedResult
-	46, // 42: flarefs.v1.Reply.list_holders:type_name -> flarefs.v1.ListHoldersResult
-	48, // 43: flarefs.v1.Reply.renew:type_name -> flarefs.v1.RenewResult
-	1,  // 44: flarefs.v1.Error.code:type_name -> flarefs.v1.Code
-	14, // 45: flarefs.v1.Hello.resume:type_name -> flarefs.v1.Resume
-	2,  // 46: flarefs.v1.Entry.kind:type_name -> flarefs.v1.Kind
-	16, // 47: flarefs.v1.LookupResult.entry:type_name -> flarefs.v1.Entry
-	16, // 48: flarefs.v1.ReadDirResult.entries:type_name -> flarefs.v1.Entry
-	3,  // 49: flarefs.v1.Open.disposition:type_name -> flarefs.v1.Disposition
-	4,  // 50: flarefs.v1.Open.want:type_name -> flarefs.v1.Want
-	22, // 51: flarefs.v1.Open.access:type_name -> flarefs.v1.Access
-	22, // 52: flarefs.v1.Open.share:type_name -> flarefs.v1.Access
-	16, // 53: flarefs.v1.OpenResult.entry:type_name -> flarefs.v1.Entry
-	32, // 54: flarefs.v1.GetExtentsResult.extents:type_name -> flarefs.v1.Extent
-	32, // 55: flarefs.v1.Commit.extents:type_name -> flarefs.v1.Extent
-	40, // 56: flarefs.v1.ListGenerationsResult.generations:type_name -> flarefs.v1.HistoricGeneration
-	44, // 57: flarefs.v1.ListDeletedResult.files:type_name -> flarefs.v1.DeletedFile
-	40, // 58: flarefs.v1.DeletedFile.newest:type_name -> flarefs.v1.HistoricGeneration
-	49, // 59: flarefs.v1.ListHoldersResult.holders:type_name -> flarefs.v1.Holder
-	7,  // 60: flarefs.v1.RenewResult.usage:type_name -> flarefs.v1.Usage
-	22, // 61: flarefs.v1.Holder.access:type_name -> flarefs.v1.Access
-	22, // 62: flarefs.v1.Holder.share:type_name -> flarefs.v1.Access
-	63, // [63:63] is the sub-list for method output_type
-	63, // [63:63] is the sub-list for method input_type
-	63, // [63:63] is the sub-list for extension type_name
-	63, // [63:63] is the sub-list for extension extendee
-	0,  // [0:63] is the sub-list for field type_name
+	16, // 25: flarefs.v1.Change.folder:type_name -> flarefs.v1.Entry
+	12, // 26: flarefs.v1.Reply.error:type_name -> flarefs.v1.Error
+	15, // 27: flarefs.v1.Reply.hello:type_name -> flarefs.v1.HelloResult
+	18, // 28: flarefs.v1.Reply.lookup:type_name -> flarefs.v1.LookupResult
+	20, // 29: flarefs.v1.Reply.read_dir:type_name -> flarefs.v1.ReadDirResult
+	23, // 30: flarefs.v1.Reply.open:type_name -> flarefs.v1.OpenResult
+	16, // 31: flarefs.v1.Reply.set_info:type_name -> flarefs.v1.Entry
+	25, // 32: flarefs.v1.Reply.release:type_name -> flarefs.v1.ReleaseResult
+	16, // 33: flarefs.v1.Reply.set_delete:type_name -> flarefs.v1.Entry
+	16, // 34: flarefs.v1.Reply.rename:type_name -> flarefs.v1.Entry
+	16, // 35: flarefs.v1.Reply.posix_rename:type_name -> flarefs.v1.Entry
+	30, // 36: flarefs.v1.Reply.unlink:type_name -> flarefs.v1.UnlinkResult
+	34, // 37: flarefs.v1.Reply.get_extents:type_name -> flarefs.v1.GetExtentsResult
+	36, // 38: flarefs.v1.Reply.missing_chunks:type_name -> flarefs.v1.MissingChunksResult
+	16, // 39: flarefs.v1.Reply.commit:type_name -> flarefs.v1.Entry
+	39, // 40: flarefs.v1.Reply.list_generations:type_name -> flarefs.v1.ListGenerationsResult
+	16, // 41: flarefs.v1.Reply.restore:type_name -> flarefs.v1.Entry
+	43, // 42: flarefs.v1.Reply.list_deleted:type_name -> flarefs.v1.ListDeletedResult
+	46, // 43: flarefs.v1.Reply.list_holders:type_name -> flarefs.v1.ListHoldersResult
+	48, // 44: flarefs.v1.Reply.renew:type_name -> flarefs.v1.RenewResult
+	16, // 45: flarefs.v1.Reply.folders:type_name -> flarefs.v1.Entry
+	1,  // 46: flarefs.v1.Error.code:type_name -> flarefs.v1.Code
+	14, // 47: flarefs.v1.Hello.resume:type_name -> flarefs.v1.Resume
+	2,  // 48: flarefs.v1.Entry.kind:type_name -> flarefs.v1.Kind
+	16, // 49: flarefs.v1.LookupResult.entry:type_name -> flarefs.v1.Entry
+	16, // 50: flarefs.v1.ReadDirResult.entries:type_name -> flarefs.v1.Entry
+	3,  // 51: flarefs.v1.Open.disposition:type_name -> flarefs.v1.Disposition
+	4,  // 52: flarefs.v1.Open.want:type_name -> flarefs.v1.Want
+	22, // 53: flarefs.v1.Open.access:type_name -> flarefs.v1.Access
+	22, // 54: flarefs.v1.Open.share:type_name -> flarefs.v1.Access
+	16, // 55: flarefs.v1.OpenResult.entry:type_name -> flarefs.v1.Entry
+	32, // 56: flarefs.v1.GetExtentsResult.extents:type_name -> flarefs.v1.Extent
+	32, // 57: flarefs.v1.Commit.extents:type_name -> flarefs.v1.Extent
+	40, // 58: flarefs.v1.ListGenerationsResult.generations:type_name -> flarefs.v1.HistoricGeneration
+	44, // 59: flarefs.v1.ListDeletedResult.files:type_name -> flarefs.v1.DeletedFile
+	40, // 60: flarefs.v1.DeletedFile.newest:type_name -> flarefs.v1.HistoricGeneration
+	49, // 61: flarefs.v1.ListHoldersResult.holders:type_name -> flarefs.v1.Holder
+	7,  // 62: flarefs.v1.RenewResult.usage:type_name -> flarefs.v1.Usage
+	22, // 63: flarefs.v1.Holder.access:type_name -> flarefs.v1.Access
+	22, // 64: flarefs.v1.Holder.share:type_name -> flarefs.v1.Access
+	65, // [65:65] is the sub-list for method output_type
+	65, // [65:65] is the sub-list for method input_type
+	65, // [65:65] is the sub-list for extension type_name
+	65, // [65:65] is the sub-list for extension extendee
+	0,  // [0:65] is the sub-list for field type_name
 }
 
 func init() { file_flarefs_v1_flarefs_proto_init() }

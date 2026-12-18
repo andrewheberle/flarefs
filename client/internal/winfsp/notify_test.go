@@ -23,9 +23,13 @@ func TestNotifications(t *testing.T) {
 			name:    "a file created",
 			add:     []vfs.Entry{{ID: 9, Parent: 2, Name: "New.txt"}},
 			changes: []vfs.Change{{Kind: vfs.ChangeCreated, ID: 9, Parent: 2}},
-			want:    []Notification{{`\Docs\New.txt`, notifyFileName, actionAdded}},
+			want: []Notification{
+				{`\Docs\New.txt`, notifyFileName, actionAdded},
+				{`\Docs`, notifyLastWrite, actionModified},
+			},
 		},
 		{
+			// The root has no folder to tell of its written time.
 			name:    "a folder created at the root",
 			add:     []vfs.Entry{{ID: 9, Parent: 1, Name: "Inbox", Folder: true}},
 			changes: []vfs.Change{{Kind: vfs.ChangeCreated, ID: 9, Parent: 1}},
@@ -39,7 +43,16 @@ func TestNotifications(t *testing.T) {
 			},
 			want: []Notification{
 				{`\Docs\old.txt`, notifyFileName | notifyDirName, actionRemoved},
+				{`\Docs`, notifyLastWrite, actionModified},
 				{`\Docs\a.txt`, notifyFileName, actionAdded},
+			},
+		},
+		{
+			name:    "a file unlinked",
+			changes: []vfs.Change{{Kind: vfs.ChangeUnlinked, ID: 3, Parent: 2, OldPath: []string{"Docs", "a.txt"}}},
+			want: []Notification{
+				{`\Docs\a.txt`, notifyFileName | notifyDirName, actionRemoved},
+				{`\Docs`, notifyLastWrite, actionModified},
 			},
 		},
 		{
@@ -65,6 +78,7 @@ func TestNotifications(t *testing.T) {
 			want:     []Notification{{`\Docs\New.txt`, notifyAttributes | notifySize | notifyLastWrite, actionModified}},
 		},
 		{
+			// Their folder can be placed, so it's told of all the same.
 			name: "what it can't place is left out",
 			changes: []vfs.Change{
 				{Kind: vfs.ChangeCreated, ID: 77, Parent: 2},       // not in the listing
@@ -72,7 +86,9 @@ func TestNotifications(t *testing.T) {
 				{Kind: vfs.ChangeContent, ID: 79, Parent: 2},       // nowhere
 				{ID: 3, Parent: 2, OldPath: []string{"Docs", "x"}}, // a kind it doesn't know
 				{Kind: vfs.ChangeInfo, ID: 1},                      // the root
+				{Kind: vfs.ChangeCreated, ID: 80, Parent: 70},      // nor its folder
 			},
+			want: []Notification{{`\Docs`, notifyLastWrite, actionModified}},
 		},
 	}
 	for _, tt := range tests {
@@ -104,7 +120,10 @@ func TestNotifierSends(t *testing.T) {
 	n.Close()
 	n.Changed([]vfs.Change{{Kind: vfs.ChangeUnlinked, ID: 2, OldPath: []string{"Docs"}}}) // after Close: ignored
 
-	want := []Notification{{`\Docs\a.txt`, notifyFileName | notifyDirName, actionRemoved}}
+	want := []Notification{
+		{`\Docs\a.txt`, notifyFileName | notifyDirName, actionRemoved},
+		{`\Docs`, notifyLastWrite, actionModified},
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	if !slices.Equal(sent, want) {

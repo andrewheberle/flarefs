@@ -503,6 +503,15 @@ export function namedEntry(sql: SqlStorage, id: number): Entry | null {
   return entry === null || entry.name === "" ? null : entry;
 }
 
+/**
+ * Returns the folder with ID `id`, the root included, or null if there's
+ * none: the folder whose names a change moved, whose times move with them.
+ */
+export function folderEntry(sql: SqlStorage, id: number): Entry | null {
+  const entry = findById(sql, id);
+  return entry?.kind === Kind.FOLDER ? entry : null;
+}
+
 function findById(sql: SqlStorage, id: number): Entry | null {
   const row = sql
     .exec(`SELECT ${ENTRY_COLUMNS} FROM inodes i LEFT JOIN dirents d ON d.ino = i.ino WHERE i.ino = ?`, id)

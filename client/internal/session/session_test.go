@@ -1429,3 +1429,47 @@ func TestCloseEndsTheSessionWithCode1000(t *testing.T) {
 		}
 	}
 }
+
+// TestRepliedFoldersInOrder checks a reply's folders reach OnFolders in the
+// order the server sent them among the pushes, before the reply is
+// delivered, so a push read after the reply isn't overwritten by them
+// (#406).
+func TestRepliedFoldersInOrder(t *testing.T) {
+	ctx := context.Background()
+	f := newFakeServer()
+	var mu sync.Mutex
+	var seen []string
+	note := func(s string) {
+		mu.Lock()
+		defer mu.Unlock()
+		seen = append(seen, s)
+	}
+	push := func(c *fakeConn, id uint64) {
+		c.send(&flarefsv1.ServerMessage{Kind: &flarefsv1.ServerMessage_Changes{Changes: &flarefsv1.Changes{
+			Changes: []*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_INFO}},
+		}}})
+	}
+	f.onCall = func(c *fakeConn, m *flarefsv1.ClientMessage) {
+		push(c, 1)
+		c.reply(&flarefsv1.Reply{Id: m.GetId(), Folders: []*flarefsv1.Entry{{Id: 2, Kind: flarefsv1.Kind_KIND_FOLDER}}})
+		push(c, 3)
+	}
+	cfg := testConfig(f)
+	cfg.OnChanges = func(cs []*flarefsv1.Change) { note(fmt.Sprintf("push %d", cs[0].GetId())) }
+	cfg.OnFolders = func(fs []*flarefsv1.Entry) { note(fmt.Sprintf("folder %d", fs[0].GetId())) }
+	s := open(t, cfg)
+	if _, err := s.Call(ctx, lookup("a")); err != nil {
+		t.Fatal(err)
+	}
+	note("delivered")
+	waitFor(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(seen) == 4
+	}, "the second push")
+	mu.Lock()
+	defer mu.Unlock()
+	if seen[0] != "push 1" || seen[1] != "folder 2" || !slices.Contains(seen[2:], "push 3") || !slices.Contains(seen[2:], "delivered") {
+		t.Errorf("seen %q, want push 1, then folder 2, then the reply and push 3", seen)
+	}
+}

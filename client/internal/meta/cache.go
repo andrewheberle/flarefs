@@ -406,6 +406,7 @@ func (c *Cache) Apply(changes []*flarefsv1.Change) {
 		default:
 			c.dropLocked(ch, n, nameChanged)
 		}
+		c.folderLocked(ch.GetFolder())
 	}
 	inv := c.inval
 	c.mu.Unlock()
@@ -422,6 +423,24 @@ func (c *Cache) Apply(changes []*flarefsv1.Change) {
 	for _, id := range inodes {
 		inv.InvalidateInode(id)
 	}
+}
+
+// folderLocked records the entry of a folder whose names changed, as the
+// server sent it with the change or the reply to the call that made it
+// (#406), if the cache has the folder where the entry places it. Each is
+// applied in the order the server sent it, so it's the newest. c.mu is
+// held.
+func (c *Cache) folderLocked(pb *flarefsv1.Entry) {
+	if pb == nil || pb.GetKind() != flarefsv1.Kind_KIND_FOLDER {
+		return
+	}
+	e := toEntry(pb)
+	n := c.nodes[e.ID]
+	if n == nil || (e.ID != vfs.RootID && (n.parent != e.Parent || n.name != e.Name)) {
+		return
+	}
+	n.entry = &e
+	c.noteLocked(e)
 }
 
 // applyEntryLocked records the entry ch carries, as the file is now, and

@@ -140,6 +140,11 @@ type Config struct {
 	// Usage push, on the same goroutine as OnChanges. It must not block for
 	// long or make calls.
 	OnUsage func(Usage)
+	// OnFolders receives the folders a reply says its call added a name to
+	// or took one from, as they are after it (#406), on the same goroutine
+	// as OnChanges, in order with the pushes, before the reply is
+	// delivered. It must not block for long or make calls.
+	OnFolders func(folders []*flarefsv1.Entry)
 	// Handles, if set, gives the server Handles the client still holds, for
 	// a reconnect to resume the Session with (ADR 0040). It's called during
 	// each reconnect, before its Hello, and must not block for long or make
@@ -547,7 +552,7 @@ func (s *Session) connect(ctx context.Context, prev *Info) (*connection, Info, e
 	if err != nil {
 		return nil, Info{}, fmt.Errorf("connecting: %w", err)
 	}
-	conn := newConnection(t, pushes{changes: s.cfg.OnChanges, lost: s.cfg.OnLostChunks, usage: s.cfg.OnUsage, stale: s.cfg.OnCachesStale},
+	conn := newConnection(t, pushes{changes: s.cfg.OnChanges, lost: s.cfg.OnLostChunks, usage: s.cfg.OnUsage, folders: s.cfg.OnFolders, stale: s.cfg.OnCachesStale},
 		s.markDown, s.cfg.ReplyTimeout, s.cfg.SlowReply, s.log)
 	if c, ok := t.(credentialed); ok {
 		conn.sent = c.Credential()
