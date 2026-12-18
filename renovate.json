@@ -6,6 +6,11 @@
       "description": "client/go.mod pins a commit on the go-winfsp fork's flarefs branch, moved by hand when the fork is resynced (ADR 0019). Renovate would move it to the fork's default branch, which is upstream without the client's changes",
       "matchPackageNames": ["github.com/andrewheberle/go-winfsp"],
       "enabled": false
+    },
+    {
+      "description": "The MCP SDK's packages are released together and each pins the same version of @modelcontextprotocol/core, so updating one alone installs two copies of it",
+      "matchPackageNames": ["@modelcontextprotocol/**"],
+      "groupName": "MCP TypeScript SDK"
     }
   ]
 }
