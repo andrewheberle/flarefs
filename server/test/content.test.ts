@@ -2,11 +2,12 @@ import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import { ChangeKind, Code, Disposition, Want, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
-import { ChunkState, MAX_CHUNK_LENGTH, recordChunk } from "../src/volume/chunks";
+import { ChunkState, MAX_CHUNK_LENGTH, markLost, recordChunk } from "../src/volume/chunks";
 import { MAX_EXTENTS, commit, getExtents, missingChunks, type CommitRequest } from "../src/volume/content";
 import { EXTENTS_PER_PAGE, type Extent } from "../src/volume/extents";
 import { Refusal } from "../src/volume/refusal";
 import { ALL, DELETE, READ, WRITE } from "../src/volume/share";
+import { MAX_LOST_PUSHED } from "../src/volume/sweep";
 import {
   open,
   posixRename,
@@ -77,6 +78,15 @@ function chunks(
     extents.push({ sha256, length });
   }
   return extents;
+}
+
+/** The first of `extents`, which must have one. */
+function first(extents: readonly Extent[]): Extent {
+  const [extent] = extents;
+  if (extent === undefined) {
+    throw new Error("no extents");
+  }
+  return extent;
 }
 
 /** An open file, as {@link writable} returns it. */
@@ -253,6 +263,73 @@ describe("commit", () => {
       ];
     });
     expect(result).toEqual(["none", "none", 1]);
+  });
+});
+
+describe("commit over a base Generation", () => {
+  /** Marks the chunk `extent` names lost, as a download that found its object missing would. */
+  function lose(sql: SqlStorage, extent: Extent | undefined): void {
+    expect(markLost(sql, toHex(extent?.sha256 ?? new Uint8Array()), LATER, LATER)).toBe(true);
+  }
+
+  it.each<{ name: string; make: (sql: SqlStorage, base: readonly Extent[]) => Extent[]; code: Code | "none" }>([
+    { name: "lands with one chunk changed", make: (sql, base) => base.with(1, first(chunks(sql, 1, { salt: 1 }))), code: "none" },
+    { name: "lands with chunks repeated, moved and dropped", make: (_, base) => [...base.slice(5), ...base.slice(5), ...base.slice(0, 2)], code: "none" },
+    { name: "is refused for a new chunk that's missing", make: (sql, base) => base.with(1, first(chunks(sql, 1, { salt: 1, recorded: false }))), code: Code.MISSING_CHUNK },
+    { name: "is refused for a new chunk that's condemned", make: (sql, base) => base.with(1, first(chunks(sql, 1, { salt: 1, state: ChunkState.CONDEMNED }))), code: Code.MISSING_CHUNK },
+    { name: "is refused for a chunk of the base given another length", make: (_, base) => base.map((e, i) => (i === 1 ? { ...e, length: 999 } : e)), code: Code.MISSING_CHUNK },
+    {
+      name: "is refused for a chunk of the base that's lost",
+      make: (sql, base) => {
+        lose(sql, base[1]);
+        return [...base];
+      },
+      code: Code.MISSING_CHUNK,
+    },
+    {
+      name: "lands when the base's lost chunk isn't in it",
+      make: (sql, base) => {
+        lose(sql, base[1]);
+        return base.toSpliced(1, 1);
+      },
+      code: "none",
+    },
+    {
+      name: "is refused for a lost chunk of the base when more are lost than are listed",
+      make: (sql, base) => {
+        for (const extent of chunks(sql, MAX_LOST_PUSHED, { salt: 2 })) {
+          lose(sql, extent);
+        }
+        lose(sql, base[1]);
+        return [...base];
+      },
+      code: Code.MISSING_CHUNK,
+    },
+  ])("$name", async ({ make, code }) => {
+    const result = await inVolume((sql) => {
+      const file = writable(sql, ["f"]);
+      const base = chunks(sql, EXTENTS_PER_PAGE + 10);
+      const entry = commit(sql, commitOf(file, base), NOW);
+      const extents = make(sql, base);
+      const refused = codeOf(() => commit(sql, commitOf({ ...file, entry }, extents), LATER));
+      return { refused, extents, base, after: getExtents(sql, file.entry.id) };
+    });
+    expect(result.refused).toBe(code);
+    expect(result.after.generation).toBe(code === "none" ? 2 : 1);
+    expect(plain(result.after.extents)).toEqual(plain(code === "none" ? result.extents : result.base));
+  });
+
+  it("clears unreferenced_since from a new chunk", async () => {
+    const since = await inVolume((sql) => {
+      const file = writable(sql, ["f"]);
+      const base = chunks(sql, 2);
+      const entry = commit(sql, commitOf(file, base), NOW);
+      const added = chunks(sql, 1, { salt: 1 });
+      sql.exec("UPDATE chunks SET unreferenced_since = 1 WHERE hash = ?", hashOf(0, 1).buffer);
+      commit(sql, commitOf({ ...file, entry }, [...base, ...added]), LATER);
+      return sql.exec("SELECT unreferenced_since AS since FROM chunks WHERE hash = ?", hashOf(0, 1).buffer).one().since;
+    });
+    expect(since).toBeNull();
   });
 });
 
