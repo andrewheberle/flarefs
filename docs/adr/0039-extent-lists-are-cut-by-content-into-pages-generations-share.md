@@ -15,7 +15,7 @@ ADR 0012 stores each **Generation**'s extent list whole, in pages of 1,024 exten
   - A partial index finds the **Generations** with an index, so the phase doesn't read the 2M or so without one. It costs a row written for each **Commit** of a file of more than one page.
 - **The chunk mark reads each distinct page once** for each slice, rather than each **Generation**'s copy. A page nothing names still counts as referencing its chunks until it's deleted, in the same run that expired its last **Generation**. The next run's mark finds them unreferenced, as before.
 - **Restoring a kept Generation copies its row,** sharing every page. Its chunks are live, as history references them, so only lost ones (ADR 0030) are looked for.
-- **Both formats are read until the old one is gone.** New **Generations** are written in the new format. Those stored before stay in `extent_pages` until [#384](https://github.com/andrewheberle/flarefs/issues/384) moves them.
+- **Both formats are read until the old one is gone.** New **Generations** are written in the new format. Those stored before stay in `extent_pages` until a pass after each garbage collection run moves them, up to 250,000 a run ([#384](https://github.com/andrewheberle/flarefs/issues/384)). Each moves whole, deleting its old rows, so the table itself records what's left. No batch runs during a garbage collection run, whose mark could miss a **Generation** that moved behind it. A later release drops the table.
 
 ## Considered options
 
