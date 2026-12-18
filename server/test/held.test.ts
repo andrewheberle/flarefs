@@ -496,3 +496,40 @@ describe("decodeClientMessage", () => {
     expect(decoded.call.value.extents[0]?.length).toBe(1);
   });
 });
+
+describe("a held delta Commit", () => {
+  it("is advertised at Hello, waits for the chunk it inserts, and counts what it carries", async () => {
+    const client = await connect();
+    expect(resultOf(await client.call(hello("DELTA")), "hello").value.acceptsDeltas).toBe(true);
+    const file = await create(client);
+    const base = await Promise.all([newChunk(), newChunk(), newChunk()]);
+    await Promise.all(base.map(upload));
+    resultOf(await commitOf(client, file, base), "commit");
+
+    const added = await newChunk();
+    const landing = client.call({
+      case: "commit",
+      value: {
+        id: file.id,
+        handle: file.handle,
+        baseGeneration: 1n,
+        size: 400n,
+        delta: { splices: [{ at: 1, remove: 0, insert: [{ sha256: added.sha256, length: 100 }] }], extents: 4 },
+        awaitChunks: true,
+        uploading: [added.sha256],
+      },
+    });
+    // Answered while the Commit, sent first, is held.
+    const during = resultOf(await client.call({ case: "getExtents", value: { id: file.id } }), "getExtents").value;
+    expect(during.generation).toBe(1n);
+    // One splice, and the extent it inserts.
+    expect(await runInDurableObject(dev(), (instance) => Reflect.get(instance, "heldExtents") as unknown)).toBe(2);
+    await upload(added);
+    expect(resultOf(await landing, "commit").value).toMatchObject({ generation: 2n, size: 400n });
+    const after = resultOf(await client.call({ case: "getExtents", value: { id: file.id } }), "getExtents").value;
+    const [first, ...rest] = base;
+    expect(after.extents.map((e) => e.sha256)).toEqual([first, added, ...rest].map((c) => c.sha256));
+    expect(await runInDurableObject(dev(), (instance) => Reflect.get(instance, "heldExtents") as unknown)).toBe(0);
+    client.close();
+  });
+});

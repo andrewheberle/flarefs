@@ -351,7 +351,9 @@ export class Mark {
 
   /**
    * Adds the chunks a Commit has just written to the set, as the run may
-   * have read the file's pages already.
+   * have read the file's pages already. For a delta, those it inserts are
+   * enough: the rest are named by its base too, which the file's history
+   * keeps until the run is past its mark.
    */
   note(extents: readonly Extent[]): void {
     for (const { sha256 } of extents) {

@@ -28,6 +28,7 @@ import { isChunkHash, markLost, storeChunk, type Stored } from "./chunks";
 import {
   MAX_EXTENTS,
   awaitedChunks,
+  carriedBy,
   checkCommit,
   commit,
   deletedFiles,
@@ -37,6 +38,7 @@ import {
   getKeptExtents,
   missingChunks,
   restore,
+  givenBy,
   type CommitRequest,
   type Download,
 } from "./content";
@@ -281,7 +283,7 @@ export class VolumeObject extends DurableObject<Env> {
    */
   private readonly waiters = new Map<string, HeldCommit[]>();
 
-  /** How many extents the held Commits carry between them. */
+  /** How many extents and splices the held Commits carry between them ({@link carriedBy}). */
   private heldExtents = 0;
 
   /**
@@ -1067,7 +1069,7 @@ export class VolumeObject extends DurableObject<Env> {
   private hold(ws: WebSocket, id: bigint, request: CommitRequest): Promise<void> | null {
     checkCommit(request);
     const waiting = awaitedChunks(this.ctx.storage.sql, request);
-    if (waiting.size === 0 || this.heldExtents + request.extents.length > this.maxHeldExtents) {
+    if (waiting.size === 0 || this.heldExtents + carriedBy(request) > this.maxHeldExtents) {
       return null;
     }
     return new Promise((settle) => {
@@ -1083,7 +1085,7 @@ export class VolumeObject extends DurableObject<Env> {
         }, this.holdMs),
       };
       this.held.add(held);
-      this.heldExtents += request.extents.length;
+      this.heldExtents += carriedBy(request);
       for (const hash of waiting) {
         const list = this.waiters.get(hash);
         if (list === undefined) {
@@ -1134,7 +1136,7 @@ export class VolumeObject extends DurableObject<Env> {
     let reply: Reply;
     try {
       const entry = this.ctx.storage.transactionSync(() => withinSize(sql, attachment?.size ?? null, () => commit(sql, held.request, nowNs())));
-      this.gcMark?.note(held.request.extents);
+      this.gcMark?.note(givenBy(held.request));
       reply = create(ReplySchema, { id: held.id, result: { case: "commit", value: toMessage(entry) } });
     } catch (err) {
       if (!(err instanceof Refusal)) {
@@ -1170,7 +1172,7 @@ export class VolumeObject extends DurableObject<Env> {
       return;
     }
     clearTimeout(held.timer);
-    this.heldExtents -= held.request.extents.length;
+    this.heldExtents -= carriedBy(held.request);
     for (const hash of held.waiting) {
       const list = this.waiters.get(hash)?.filter((h) => h !== held) ?? [];
       if (list.length === 0) {
@@ -1374,7 +1376,7 @@ export class VolumeObject extends DurableObject<Env> {
           case "commit": {
             const request = commitRequest(c.value, session);
             const entry = withinSize(sql, attachment.size, () => commit(sql, request, now));
-            this.gcMark?.note(request.extents);
+            this.gcMark?.note(givenBy(request));
             return create(ReplySchema, { id, result: { case: "commit", value: toMessage(entry) } });
           }
           case "listGenerations": {
@@ -1716,6 +1718,7 @@ export class VolumeObject extends DurableObject<Env> {
           session,
           volumeLabel: attachment.volumeLabel,
           holdsCommits: true,
+          acceptsDeltas: true,
           cacheKey,
           ...usage(attachment.size, usedSpace(this.ctx.storage.sql)),
           ...(attachment.expires === null ? {} : { expiresMs: BigInt(attachment.expires) }),
@@ -1824,6 +1827,7 @@ function commitRequest(call: Commit, session: string): CommitRequest {
     // As decoded: copying them would cost memory a large file can't spare
     // (the Volume object has 128 MB).
     extents: call.extents,
+    ...(call.delta === undefined ? {} : { delta: call.delta }),
     // Only a held Commit's are read (ADR 0022).
     uploading: call.awaitChunks ? call.uploading : [],
     writtenNs,
