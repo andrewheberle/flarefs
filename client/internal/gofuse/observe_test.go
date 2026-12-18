@@ -42,7 +42,7 @@ func TestRequestsAreObserved(t *testing.T) {
 		RawFileSystem: fuse.NewDefaultRawFileSystem(),
 		fsys:          newFakeFS(),
 		opts:          Options{Timeout: time.Second, Logger: slog.New(slog.DiscardHandler), Observer: obs},
-		dirs:          map[uint64][]vfs.Entry{},
+		dirs:          map[uint64]*dir{},
 		files:         map[uint64]vfs.File{},
 	}
 	var out fuse.EntryOut

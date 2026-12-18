@@ -89,6 +89,20 @@ func (c *Cache) Updated(e vfs.Entry) {
 	c.place(e)
 }
 
+// Saved records the entry a Commit of this Session's returned, and tells
+// the kernel to forget the file's attributes: it may hold ones from before
+// the Commit, from the reply to a write or a size change, for as long as
+// their timeout (#407).
+func (c *Cache) Saved(e vfs.Entry) {
+	c.Updated(e)
+	c.mu.Lock()
+	inv := c.inval
+	c.mu.Unlock()
+	if inv != nil {
+		inv.InvalidateAttributes(e.ID)
+	}
+}
+
 // Removed records that this Session removed a name.
 func (c *Cache) Removed(parent uint64, name string) {
 	c.mu.Lock()

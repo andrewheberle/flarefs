@@ -38,6 +38,10 @@ var ErrDeletePending = errors.New("delete pending")
 // reason wraps it too.
 var ErrNoSpace = errors.New("the Volume is full")
 
+// ErrNameTooLong is returned for a name longer than a Volume allows: 255
+// UTF-16 code units (ADR 0011), checked before any call.
+var ErrNameTooLong = errors.New("the name is longer than 255 UTF-16 code units")
+
 // ErrChangedElsewhere is returned for reading or writing through a file
 // open for writing whose content another Session changed while it was
 // open, and for the flush that found it so, which saved the changes as a
@@ -285,4 +289,7 @@ type Invalidator interface {
 	// InvalidateInode says the attributes, the content or, for a folder,
 	// the listing of id may have changed.
 	InvalidateInode(id uint64)
+	// InvalidateAttributes says the attributes of id may have changed,
+	// but not its content.
+	InvalidateAttributes(id uint64)
 }

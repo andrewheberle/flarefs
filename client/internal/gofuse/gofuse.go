@@ -18,6 +18,7 @@ import (
 
 	"github.com/andrewheberle/flarefs/client/internal/data"
 	"github.com/andrewheberle/flarefs/client/internal/fserr"
+	"github.com/andrewheberle/flarefs/client/internal/names"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
 	"github.com/hanwen/go-fuse/v2/fuse"
@@ -77,7 +78,7 @@ func New(mountpoint string, fsys vfs.FileSystem, opts Options) (*Mount, error) {
 		RawFileSystem: fuse.NewDefaultRawFileSystem(),
 		fsys:          fsys,
 		opts:          opts,
-		dirs:          map[uint64][]vfs.Entry{},
+		dirs:          map[uint64]*dir{},
 		files:         map[uint64]vfs.File{},
 		notes:         make(chan note, notifyQueue),
 		notifierDone:  make(chan struct{}),
@@ -141,7 +142,7 @@ type rawFS struct {
 	server *fuse.Server
 
 	mu     sync.Mutex
-	dirs   map[uint64][]vfs.Entry
+	dirs   map[uint64]*dir
 	files  map[uint64]vfs.File
 	nextFh uint64
 
@@ -157,6 +158,8 @@ type note struct {
 	parent uint64
 	name   string
 	id     uint64
+	// attrs is set for an inode's attributes alone.
+	attrs bool
 }
 
 func (r *rawFS) Init(s *fuse.Server) { r.server = s }
@@ -167,6 +170,9 @@ func (r *rawFS) Lookup(cancel <-chan struct{}, header *fuse.InHeader, name strin
 	ctx, o := r.begin(ctxOf(cancel), "lookup")
 	defer o.end()
 	tracing.SetName(o.span, name)
+	if names.TooLong(name) {
+		return o.fail(vfs.ErrNameTooLong)
+	}
 	e, err := r.fsys.Lookup(ctx, header.NodeId, name)
 	if err != nil {
 		st := o.fail(err)
@@ -204,18 +210,46 @@ func (r *rawFS) OpenDir(cancel <-chan struct{}, in *fuse.OpenIn, out *fuse.OpenO
 	r.mu.Lock()
 	r.nextFh++
 	out.Fh = r.nextFh
-	r.dirs[out.Fh] = entries
+	r.dirs[out.Fh] = &dir{entries: entries}
 	r.mu.Unlock()
 	return fuse.OK
 }
 
-func (r *rawFS) ReadDir(_ <-chan struct{}, in *fuse.ReadIn, out *fuse.DirEntryList) fuse.Status {
+// dir is an open folder: the listing its reads page through.
+type dir struct {
+	entries []vfs.Entry
+}
+
+// ReadDir pages through a listing of the folder taken at its read from
+// offset 0, which starts each pass, so rewinddir shows the folder as it is
+// now (#403); other reads keep to the listing their pass started from, so
+// one pass is consistent. The kernel can't tell the first pass from one
+// after rewinddir, so the first lists again too: the listing OpenDir took
+// is in the metadata cache, so that usually makes no call.
+func (r *rawFS) ReadDir(cancel <-chan struct{}, in *fuse.ReadIn, out *fuse.DirEntryList) fuse.Status {
 	r.mu.Lock()
-	entries, ok := r.dirs[in.Fh]
+	d, ok := r.dirs[in.Fh]
+	again := ok && in.Offset == 0
 	r.mu.Unlock()
 	if !ok {
 		return fuse.EBADF
 	}
+	if again {
+		ctx, o := r.begin(ctxOf(cancel), "readdir")
+		entries, err := r.fsys.ReadDir(ctx, in.NodeId)
+		if err != nil {
+			st := o.fail(err)
+			o.end()
+			return st
+		}
+		o.end()
+		r.mu.Lock()
+		d.entries = entries
+		r.mu.Unlock()
+	}
+	r.mu.Lock()
+	entries := d.entries
+	r.mu.Unlock()
 	// Offsets count from 1 after "." and "..", which come first.
 	all := make([]fuse.DirEntry, 0, len(entries)+2)
 	all = append(all,
@@ -307,6 +341,12 @@ func (r *rawFS) InvalidateInode(id uint64) {
 	r.queue(note{id: id})
 }
 
+// InvalidateAttributes implements vfs.Invalidator. The kernel keeps the
+// pages it has cached.
+func (r *rawFS) InvalidateAttributes(id uint64) {
+	r.queue(note{id: id, attrs: true})
+}
+
 func (r *rawFS) queue(n note) {
 	r.notesMu.RLock()
 	defer r.notesMu.RUnlock()
@@ -331,7 +371,12 @@ func (r *rawFS) notifier() {
 		if n.entry {
 			st = r.server.EntryNotify(n.parent, n.name)
 		} else {
-			st = r.server.InodeNotify(n.id, 0, 0)
+			// An offset below zero leaves the page cache alone.
+			off := int64(0)
+			if n.attrs {
+				off = -1
+			}
+			st = r.server.InodeNotify(n.id, off, 0)
 		}
 		// ENOENT means the kernel had nothing cached for it.
 		if st != fuse.OK && st != fuse.ENOENT {

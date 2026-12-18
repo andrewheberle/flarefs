@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -286,5 +287,94 @@ func waitClosed(t *testing.T, f *fakeFS) {
 		if time.Now().After(deadline) {
 			t.Fatal("a file is still open")
 		}
+	}
+}
+
+func TestNamesTooLongFailWithENAMETOOLONG(t *testing.T) {
+	f := newFakeFS()
+	dir, _ := mount(t, f, time.Minute)
+	long := strings.Repeat("a", 256)
+	tests := []struct {
+		name string
+		op   func() error
+	}{
+		{"create", func() error { return os.WriteFile(filepath.Join(dir, long), nil, 0o644) }},
+		{"mkdir", func() error { return os.Mkdir(filepath.Join(dir, long), 0o755) }},
+		{"stat", func() error { _, err := os.Stat(filepath.Join(dir, long)); return err }},
+		{"unlink", func() error { return syscall.Unlink(filepath.Join(dir, long)) }},
+		{"rmdir", func() error { return syscall.Rmdir(filepath.Join(dir, long)) }},
+		{"rename to", func() error { return os.Rename(filepath.Join(dir, "Report.docx"), filepath.Join(dir, long)) }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := tt.op(); !errors.Is(err, syscall.ENAMETOOLONG) {
+				t.Errorf("got %v, want ENAMETOOLONG", err)
+			}
+		})
+	}
+	// A name of 255 UTF-16 units but more than 255 bytes, as Windows makes,
+	// is allowed.
+	if err := os.WriteFile(filepath.Join(dir, strings.Repeat("あ", 255)), nil, 0o644); err != nil {
+		t.Errorf("creating a 255-character name of 765 bytes: %v", err)
+	}
+}
+
+// TestSizeChangeSetsTimes checks a size change that leaves the size as it
+// is still sets the file's times, as on Linux (#407), and the kernel sees
+// them at once.
+func TestSizeChangeSetsTimes(t *testing.T) {
+	f := newFakeFS()
+	t0 := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	f.add(vfs.Entry{ID: 60, Parent: 1, Name: "empty.txt", Written: t0, Changed: t0})
+	dir, _ := mount(t, f, time.Minute)
+	tests := []struct {
+		name string
+		id   uint64
+		op   func() error
+	}{
+		{"open with O_TRUNC of an empty file", 60, func() error {
+			fh, err := os.OpenFile(filepath.Join(dir, "empty.txt"), os.O_WRONLY|os.O_TRUNC, 0)
+			if err != nil {
+				return err
+			}
+			return fh.Close()
+		}},
+		{"ftruncate to the same size", 3, func() error {
+			fh, err := os.OpenFile(filepath.Join(dir, "Report.docx"), os.O_WRONLY, 0)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = fh.Close() }()
+			return fh.Truncate(1234)
+		}},
+		{"truncate to the same size", 3, func() error {
+			return os.Truncate(filepath.Join(dir, "Report.docx"), 1234)
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f.mu.Lock()
+			e := f.entries[tt.id]
+			e.Written, e.Changed = t0, t0
+			f.entries[tt.id] = e
+			f.mu.Unlock()
+			f.takeLog()
+			start := time.Now().Add(-time.Second)
+			if err := tt.op(); err != nil {
+				t.Fatal(err)
+			}
+			want := fmt.Sprintf("setinfo %d written=", tt.id)
+			if log := f.takeLog(); !slices.ContainsFunc(log, func(s string) bool { return strings.HasPrefix(s, want) }) {
+				t.Errorf("log %q, want a SetInfo of the times", log)
+			}
+			var st unix.Stat_t
+			if err := unix.Stat(filepath.Join(dir, e.Name), &st); err != nil {
+				t.Fatal(err)
+			}
+			mtime, ctime := time.Unix(st.Mtim.Unix()), time.Unix(st.Ctim.Unix())
+			if mtime.Before(start) || ctime.Before(start) {
+				t.Errorf("stat gives mtime %v and ctime %v, want both now", mtime, ctime)
+			}
+		})
 	}
 }

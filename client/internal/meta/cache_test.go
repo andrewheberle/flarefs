@@ -92,6 +92,7 @@ type recorder struct {
 	mu      sync.Mutex
 	entries []string
 	inodes  []uint64
+	attrs   []uint64
 }
 
 func (r *recorder) InvalidateEntry(parent uint64, name string) {
@@ -104,6 +105,12 @@ func (r *recorder) InvalidateInode(id uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.inodes = append(r.inodes, id)
+}
+
+func (r *recorder) InvalidateAttributes(id uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.attrs = append(r.attrs, id)
 }
 
 func change(kind flarefsv1.ChangeKind, id, parent uint64) []*flarefsv1.Change {
@@ -685,5 +692,15 @@ func TestApplyTellsTheObserver(t *testing.T) {
 				t.Errorf("observed %+v, want %+v", o.changes, tt.want)
 			}
 		})
+	}
+}
+
+func TestSavedInvalidatesAttributes(t *testing.T) {
+	c := New(newFakeVolume())
+	rec := &recorder{}
+	c.SetInvalidator(rec)
+	c.Saved(vfs.Entry{ID: 7, Parent: 1, Name: "a.txt"})
+	if !slices.Equal(rec.attrs, []uint64{7}) || len(rec.inodes) != 0 {
+		t.Errorf("attributes %v and inodes %v invalidated, want attributes of 7 alone", rec.attrs, rec.inodes)
 	}
 }

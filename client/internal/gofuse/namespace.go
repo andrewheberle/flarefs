@@ -6,7 +6,9 @@ import (
 	"context"
 	"math"
 	"syscall"
+	"time"
 
+	"github.com/andrewheberle/flarefs/client/internal/names"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
 	"github.com/hanwen/go-fuse/v2/fuse"
@@ -44,6 +46,9 @@ func (r *rawFS) Create(cancel <-chan struct{}, in *fuse.CreateIn, name string, o
 	ctx, o := r.begin(ctxOf(cancel), "create")
 	defer o.end()
 	tracing.SetName(o.span, name)
+	if names.TooLong(name) {
+		return o.fail(vfs.ErrNameTooLong)
+	}
 	opts := vfs.CreateOptions{
 		Exclusive: in.Flags&syscall.O_EXCL != 0,
 		Read:      in.Flags&syscall.O_ACCMODE == syscall.O_RDWR,
@@ -65,6 +70,9 @@ func (r *rawFS) Mkdir(cancel <-chan struct{}, in *fuse.MkdirIn, name string, out
 	ctx, o := r.begin(ctxOf(cancel), "mkdir")
 	defer o.end()
 	tracing.SetName(o.span, name)
+	if names.TooLong(name) {
+		return o.fail(vfs.ErrNameTooLong)
+	}
 	e, err := r.fsys.Mkdir(ctx, in.NodeId, name)
 	if err != nil {
 		return o.fail(err)
@@ -77,6 +85,9 @@ func (r *rawFS) Unlink(cancel <-chan struct{}, header *fuse.InHeader, name strin
 	ctx, o := r.begin(ctxOf(cancel), "unlink")
 	defer o.end()
 	tracing.SetName(o.span, name)
+	if names.TooLong(name) {
+		return o.fail(vfs.ErrNameTooLong)
+	}
 	return o.fail(r.fsys.Unlink(ctx, header.NodeId, name, false))
 }
 
@@ -84,6 +95,9 @@ func (r *rawFS) Rmdir(cancel <-chan struct{}, header *fuse.InHeader, name string
 	ctx, o := r.begin(ctxOf(cancel), "rmdir")
 	defer o.end()
 	tracing.SetName(o.span, name)
+	if names.TooLong(name) {
+		return o.fail(vfs.ErrNameTooLong)
+	}
 	return o.fail(r.fsys.Unlink(ctx, header.NodeId, name, true))
 }
 
@@ -95,6 +109,9 @@ func (r *rawFS) Rename(cancel <-chan struct{}, in *fuse.RenameIn, oldName, newNa
 	// RENAME_NOREPLACE and RENAME_EXCHANGE have no call. EINVAL is what a
 	// file system without them returns, and tools such as mv then make a
 	// plain rename.
+	if names.TooLong(oldName) || names.TooLong(newName) {
+		return o.fail(vfs.ErrNameTooLong)
+	}
 	if in.Flags != 0 {
 		return fuse.EINVAL
 	}
@@ -119,7 +136,12 @@ func (r *rawFS) SetAttr(cancel <-chan struct{}, in *fuse.SetAttrIn, out *fuse.At
 	if gid, ok := in.GetGID(); ok && gid != r.opts.GID {
 		return fuse.EPERM
 	}
-	if size, ok := in.GetSize(); ok && size != e.Size {
+	// A size change sets the times even when the size is the same, as
+	// open with O_TRUNC and ftruncate do on Linux (#407). One that changes
+	// the size sets them through the Working copy, as a write would.
+	size, sized := in.GetSize()
+	same := sized && size == e.Size && !e.Folder
+	if sized && !same {
 		if e, err = r.truncate(ctx, in, size); err != nil {
 			return o.fail(err)
 		}
@@ -139,6 +161,10 @@ func (r *rawFS) SetAttr(cancel <-chan struct{}, in *fuse.SetAttrIn, out *fuse.At
 	if t, ok := in.GetMTime(); ok {
 		info.Written = &t
 		changed = true
+	} else if same {
+		if e, err = r.touch(ctx, in.NodeId); err != nil {
+			return o.fail(err)
+		}
 	}
 	if t, ok := in.GetCTime(); ok {
 		info.Changed = &t
@@ -152,6 +178,23 @@ func (r *rawFS) SetAttr(cancel <-chan struct{}, in *fuse.SetAttrIn, out *fuse.At
 	out.SetTimeout(r.opts.Timeout)
 	r.fill(&out.Attr, e)
 	return fuse.OK
+}
+
+// toucher is a file system that can set a file's times as a change to
+// its content that leaves it as it is would, rather than as times set by
+// hand, which win over later writes.
+type toucher interface {
+	Touch(ctx context.Context, id uint64) (vfs.Entry, error)
+}
+
+// touch sets id's written and change times to now, for a size change that
+// leaves its size as it is (#407).
+func (r *rawFS) touch(ctx context.Context, id uint64) (vfs.Entry, error) {
+	if t, ok := r.fsys.(toucher); ok {
+		return t.Touch(ctx, id)
+	}
+	now := time.Now()
+	return r.fsys.SetInfo(ctx, id, vfs.Info{Written: &now, Changed: &now})
 }
 
 // truncate changes a file's size: through the open file if the kernel

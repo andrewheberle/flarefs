@@ -373,3 +373,58 @@ func TestReopenSeesNewContent(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// add puts e in the tree, as another Session's create would.
+func (f *fakeFS) add(e vfs.Entry) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.entries[e.ID] = e
+}
+
+// remove takes id out of the tree, as another Session's delete would.
+func (f *fakeFS) remove(id uint64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.entries, id)
+}
+
+func TestRewindListsTheFolderAgain(t *testing.T) {
+	tests := []struct {
+		name string
+		// readFirst is whether a whole pass is read before the change.
+		readFirst bool
+	}{
+		// As stress-ng's dir stressor does.
+		{"rewinddir straight after opendir", false},
+		{"rewinddir after a pass", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFakeFS()
+			dir, _ := mount(t, f, time.Minute)
+			d, err := os.Open(filepath.Join(dir, "Docs"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = d.Close() }()
+			if tt.readFirst {
+				if names, err := d.Readdirnames(-1); err != nil || !slices.Equal(names, []string{"readonly.txt"}) {
+					t.Fatalf("first listing = %q, %v", names, err)
+				}
+			}
+			f.add(vfs.Entry{ID: 50, Parent: 2, Name: "new.txt"})
+			f.remove(4)
+			// rewinddir
+			if _, err := d.Seek(0, io.SeekStart); err != nil {
+				t.Fatal(err)
+			}
+			names, err := d.Readdirnames(-1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(names, []string{"new.txt"}) {
+				t.Errorf("listing after rewinddir = %q, want the folder as it is now: [new.txt]", names)
+			}
+		})
+	}
+}

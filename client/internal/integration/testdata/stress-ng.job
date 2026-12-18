@@ -8,9 +8,6 @@
 # stress-ng in ubuntu-latest's apt, whose version moves with the image, so
 # keep to long-standing stressors and options.
 #
-# Left out until their bugs are fixed, each fix adding its stressors back:
-# - #403, readdir after rewinddir shows the folder as it was at opendir: dir.
-# - #404, a name over 255 bytes fails with EINVAL, not ENAMETOOLONG: filename.
 # In stress-ng-timed.job instead: fstat and fpunch, which run to the timeout
 # on any file system, whatever their op counts.
 # Left out by design: link, symlink, mknod and xattr, which FlareFS refuses
@@ -41,6 +38,10 @@ dentry 2
 dentries 64
 dentry-ops 65
 
+dir 2
+dir-dirs 64
+dir-ops 128
+
 dirdeep 2
 dirdeep-ops 128
 
@@ -49,6 +50,9 @@ dirmany-ops 128
 
 dup 2
 dup-ops 16
+
+filename 2
+filename-ops 128
 
 metamix 2
 metamix-ops 1

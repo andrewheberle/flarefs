@@ -115,6 +115,9 @@ func Of(err error) Status {
 		return codes[flarefsv1.Code_CODE_DELETE_PENDING]
 	case errors.Is(err, vfs.ErrNoSpace):
 		return codes[flarefsv1.Code_CODE_NO_SPACE]
+	case errors.Is(err, vfs.ErrNameTooLong):
+		// What Linux and NTFS return for a name that's too long (#404).
+		return Status{syscall.ENAMETOOLONG, StatusObjectNameInvalid}
 	case errors.Is(err, vfs.ErrNotWritable):
 		return Status{syscall.EBADF, StatusAccessDenied}
 	case errors.Is(err, vfs.ErrChangedElsewhere):

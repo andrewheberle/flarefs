@@ -180,6 +180,23 @@ func (f *FS) SetInfo(ctx context.Context, id uint64, info vfs.Info) (vfs.Entry, 
 	return f.overlay(e), nil
 }
 
+// Touch sets a file's written and change times to now, as a change to its
+// content that leaves it as it is would, such as a truncation to the same
+// size (#407). A file with uncommitted writes notes it as a write of its
+// Working copy, so later writes still move the times, and the Commit sets
+// them; any other file gets a SetInfo of the times, sent without waiting.
+func (f *FS) Touch(ctx context.Context, id uint64) (vfs.Entry, error) {
+	if c := f.work.Peek(id); c != nil {
+		touched := c.Touch()
+		f.work.Release(c)
+		if touched {
+			return f.GetInfo(ctx, id)
+		}
+	}
+	now := f.now()
+	return f.setTimesLater(ctx, id, vfs.Info{Written: &now, Changed: &now})
+}
+
 // setInfoCall makes a SetInfo call, and records its result.
 func (f *FS) setInfoCall(ctx context.Context, id uint64, info vfs.Info) (vfs.Entry, error) {
 	reply, err := f.call.Call(ctx, setInfoMessage(id, info))
