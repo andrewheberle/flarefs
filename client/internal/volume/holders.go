@@ -46,10 +46,10 @@ func (l *holdersLogged) due(key string, now time.Time) bool {
 	return true
 }
 
-// logHolders logs who has the file id at path open, after the server
-// refused to open it for writing here with a Sharing violation: another
-// Session has it open for writing (ADR 0043), or a Share mode denies this
-// open. The list includes this Session's own Handles, and doesn't say which
+// logHolders logs who has the file id at path open, in the background,
+// after the server refused to open it for writing here with a Sharing
+// violation: another Session has it open for writing (ADR 0043), or a Share
+// mode denies this open. The list includes this Session's own Handles, and doesn't say which
 // Session's caused the refusal, so each holder is logged with its access.
 func (f *FS) logHolders(ctx context.Context, id uint64, path []string) {
 	if id == 0 || !f.holdersLogged.due("id:"+strconv.FormatUint(id, 10), f.now()) {
@@ -58,9 +58,21 @@ func (f *FS) logHolders(ctx context.Context, id uint64, path []string) {
 	f.listHolders(ctx, id, path)
 }
 
+// listHolders asks the server who has the file id open and logs them, in
+// the background: only the log needs the answer, so the refused open
+// doesn't wait a round trip for it (#472). It goes on after ctx is
+// cancelled, as the open's is once it's answered.
 func (f *FS) listHolders(ctx context.Context, id uint64, path []string) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
+	ctx = context.WithoutCancel(ctx)
+	go func() {
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		f.logHoldersOf(ctx, id, path)
+	}()
+}
+
+// logHoldersOf is listHolders' call and its log lines.
+func (f *FS) logHoldersOf(ctx context.Context, id uint64, path []string) {
 	reply, err := f.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_ListHolders{ListHolders: &flarefsv1.ListHolders{Id: id}}})
 	if err != nil {
 		f.log.DebugContext(ctx, "can't find who has a file open", tracing.LogPath("file", path), slog.Any("err", err))
@@ -78,7 +90,8 @@ func (f *FS) listHolders(ctx context.Context, id uint64, path []string) {
 
 // refusedWriter logs who holds the file at path, if err is the server's
 // Sharing violation for an open for writing; id is the file's ID, or 0 to
-// find it from the path. It's limited before any lookup, so a program
+// find it from the path, which it does before it returns, while the caller
+// still has the folder cached. It's limited before any lookup, so a program
 // retrying a refused open doesn't list the folder or the holders each time.
 func (f *FS) refusedWriter(ctx context.Context, err error, id uint64, path []string) {
 	if code(err) != flarefsv1.Code_CODE_SHARING_VIOLATION {

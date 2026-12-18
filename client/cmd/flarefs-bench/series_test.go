@@ -64,7 +64,7 @@ func TestNoisyActionsComeFromTheScenarios(t *testing.T) {
 		t.Fatal(err)
 	}
 	noisy := noisyActions(all)
-	for _, name := range []string{"read-large-file-cold/read", "sharing-violation/refused"} {
+	for _, name := range []string{"read-large-file-cold/read", "write-large-file/flush-middle"} {
 		if !noisy[name] {
 			t.Errorf("%s isn't noisy", name)
 		}
