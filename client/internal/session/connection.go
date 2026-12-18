@@ -149,6 +149,7 @@ func (c *connection) send(ctx context.Context, msg *flarefsv1.ClientMessage) (fu
 		// next connection.
 		return nil, errNotSent
 	}
+	span := trace.SpanFromContext(ctx)
 	return func(ctx context.Context) (*flarefsv1.Reply, error) {
 		defer forget()
 		if kind == "hello" {
@@ -161,6 +162,9 @@ func (c *connection) send(ctx context.Context, msg *flarefsv1.ClientMessage) (fu
 		reply, err := c.await(ctx, ch)
 		if errors.Is(err, context.DeadlineExceeded) {
 			return nil, fmt.Errorf("%w within %s: %w", ErrNoReply, c.replyTimeout, err)
+		}
+		if err == nil && kind == "get_extents" && span.IsRecording() {
+			span.SetAttributes(attribute.Int("flarefs.reply_bytes", proto.Size(reply)))
 		}
 		return reply, err
 	}, nil

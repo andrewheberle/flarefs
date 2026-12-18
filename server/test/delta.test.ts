@@ -10,7 +10,7 @@ import { Refusal } from "../src/volume/refusal";
 import { ALL, READ, WRITE } from "../src/volume/share";
 import { MAX_LOST_PUSHED } from "../src/volume/sweep";
 import { open } from "../src/volume/volume";
-import { extentOf, listOf, plain, randomFrom, writeOldExtents } from "./lists";
+import { applied, extentOf, listOf, plain, randomFrom, randomSplices, writeOldExtents } from "./lists";
 
 const NOW = 1_800_000_000_000_000_000n;
 
@@ -25,31 +25,7 @@ function rowsOf(sql: SqlStorage, ino: number, generation: number): unknown {
   return row === undefined ? null : { paged: row.paged, extents: new Uint8Array(row.extents).toHex() };
 }
 
-/** `list` with `splices` applied, worked out the plain way. */
-function applied(list: readonly Extent[], splices: readonly Splice[]): Extent[] {
-  return splices.reduceRight<Extent[]>((result, { at, remove, insert }) => result.toSpliced(at, remove, ...insert), [...list]);
-}
-
 const sizeOf = (extents: readonly Extent[]): number => extents.reduce((n, e) => n + e.length, 0);
-
-/** Splices at random places in a list of `length` extents, at its start, its end and page boundaries included. */
-function randomSplices(random: (n: number) => number, length: number, ends: readonly number[], fresh: number): Splice[] {
-  const splices: Splice[] = [];
-  let at = 0;
-  let n = fresh;
-  for (let i = random(6); i >= 0 && at <= length; i--) {
-    const boundary = ends.filter((end) => end >= at);
-    at = random(3) === 0 && boundary.length > 0 ? (boundary[random(boundary.length)] ?? at) : at + random(length - at + 1);
-    const remove = Math.min(random(4) === 0 ? random(6000) : random(3), length - at);
-    const added = random(5) === 0 ? random(3000) : random(3);
-    if (remove + added > 0) {
-      splices.push({ at, remove, insert: listOf(n, n + added) });
-      n += added;
-    }
-    at += remove;
-  }
-  return splices;
-}
 
 describe("spliceExtents", () => {
   it.each([

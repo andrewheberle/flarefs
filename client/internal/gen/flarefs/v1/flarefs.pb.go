@@ -2986,8 +2986,12 @@ type GetExtents struct {
 	// the history doesn't keep it.
 	FromId         uint64 `protobuf:"varint,2,opt,name=from_id,json=fromId,proto3" json:"from_id,omitempty"`
 	FromGeneration uint64 `protobuf:"varint,3,opt,name=from_generation,json=fromGeneration,proto3" json:"from_generation,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// A Generation of the file whose extents the client holds, or 0. The result
+	// can then be a delta from it (ADR 0039). Ignored when reading an earlier
+	// Generation.
+	SinceGeneration uint64 `protobuf:"varint,4,opt,name=since_generation,json=sinceGeneration,proto3" json:"since_generation,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *GetExtents) Reset() {
@@ -3041,12 +3045,24 @@ func (x *GetExtents) GetFromGeneration() uint64 {
 	return 0
 }
 
+func (x *GetExtents) GetSinceGeneration() uint64 {
+	if x != nil {
+		return x.SinceGeneration
+	}
+	return 0
+}
+
 type GetExtentsResult struct {
 	state      protoimpl.MessageState `protogen:"open.v1"`
 	Generation uint64                 `protobuf:"varint,1,opt,name=generation,proto3" json:"generation,omitempty"`
 	// In bytes: the sum of the extents' lengths.
-	Size          uint64    `protobuf:"varint,2,opt,name=size,proto3" json:"size,omitempty"`
-	Extents       []*Extent `protobuf:"bytes,3,rep,name=extents,proto3" json:"extents,omitempty"`
+	Size uint64 `protobuf:"varint,2,opt,name=size,proto3" json:"size,omitempty"`
+	// The whole content, in order. Empty with a delta.
+	Extents []*Extent `protobuf:"bytes,3,rep,name=extents,proto3" json:"extents,omitempty"`
+	// In place of extents: what changed since since_generation. Not given when
+	// the server no longer keeps that Generation, or when the delta would be no
+	// smaller than the whole list.
+	Delta         *Delta `protobuf:"bytes,4,opt,name=delta,proto3" json:"delta,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3098,6 +3114,13 @@ func (x *GetExtentsResult) GetSize() uint64 {
 func (x *GetExtentsResult) GetExtents() []*Extent {
 	if x != nil {
 		return x.Extents
+	}
+	return nil
+}
+
+func (x *GetExtentsResult) GetDelta() *Delta {
+	if x != nil {
+		return x.Delta
 	}
 	return nil
 }
@@ -3346,14 +3369,15 @@ func (x *Commit) GetDelta() *Delta {
 	return nil
 }
 
-// New content as changes to the base Generation's extent list. With no
-// splices, the content is the base Generation's.
+// New content as changes to the extent list of a base Generation: a Commit's
+// base_generation, or a GetExtents's since_generation. With no splices, the
+// content is the base Generation's.
 type Delta struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// In ascending order, and not overlapping. They insert at most 400,000
 	// extents between them.
 	Splices []*Splice `protobuf:"bytes,1,rep,name=splices,proto3" json:"splices,omitempty"`
-	// How many extents the new content has, at most 400,000. The Commit is
+	// How many extents the new content has, at most 400,000. A Commit is
 	// refused unless the splices give that many.
 	Extents       uint32 `protobuf:"varint,2,opt,name=extents,proto3" json:"extents,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -4473,18 +4497,20 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\v_changed_ns\"8\n" +
 	"\x06Extent\x12\x16\n" +
 	"\x06sha256\x18\x01 \x01(\fR\x06sha256\x12\x16\n" +
-	"\x06length\x18\x02 \x01(\rR\x06length\"^\n" +
+	"\x06length\x18\x02 \x01(\rR\x06length\"\x89\x01\n" +
 	"\n" +
 	"GetExtents\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x17\n" +
 	"\afrom_id\x18\x02 \x01(\x04R\x06fromId\x12'\n" +
-	"\x0ffrom_generation\x18\x03 \x01(\x04R\x0efromGeneration\"t\n" +
+	"\x0ffrom_generation\x18\x03 \x01(\x04R\x0efromGeneration\x12)\n" +
+	"\x10since_generation\x18\x04 \x01(\x04R\x0fsinceGeneration\"\x9d\x01\n" +
 	"\x10GetExtentsResult\x12\x1e\n" +
 	"\n" +
 	"generation\x18\x01 \x01(\x04R\n" +
 	"generation\x12\x12\n" +
 	"\x04size\x18\x02 \x01(\x04R\x04size\x12,\n" +
-	"\aextents\x18\x03 \x03(\v2\x12.flarefs.v1.ExtentR\aextents\"'\n" +
+	"\aextents\x18\x03 \x03(\v2\x12.flarefs.v1.ExtentR\aextents\x12'\n" +
+	"\x05delta\x18\x04 \x01(\v2\x11.flarefs.v1.DeltaR\x05delta\"'\n" +
 	"\rMissingChunks\x12\x16\n" +
 	"\x06hashes\x18\x01 \x03(\fR\x06hashes\"/\n" +
 	"\x13MissingChunksResult\x12\x18\n" +
@@ -4757,22 +4783,23 @@ var file_flarefs_v1_flarefs_proto_depIdxs = []int32{
 	22, // 54: flarefs.v1.Open.share:type_name -> flarefs.v1.Access
 	16, // 55: flarefs.v1.OpenResult.entry:type_name -> flarefs.v1.Entry
 	32, // 56: flarefs.v1.GetExtentsResult.extents:type_name -> flarefs.v1.Extent
-	32, // 57: flarefs.v1.Commit.extents:type_name -> flarefs.v1.Extent
-	38, // 58: flarefs.v1.Commit.delta:type_name -> flarefs.v1.Delta
-	39, // 59: flarefs.v1.Delta.splices:type_name -> flarefs.v1.Splice
-	32, // 60: flarefs.v1.Splice.insert:type_name -> flarefs.v1.Extent
-	42, // 61: flarefs.v1.ListGenerationsResult.generations:type_name -> flarefs.v1.HistoricGeneration
-	46, // 62: flarefs.v1.ListDeletedResult.files:type_name -> flarefs.v1.DeletedFile
-	42, // 63: flarefs.v1.DeletedFile.newest:type_name -> flarefs.v1.HistoricGeneration
-	51, // 64: flarefs.v1.ListHoldersResult.holders:type_name -> flarefs.v1.Holder
-	7,  // 65: flarefs.v1.RenewResult.usage:type_name -> flarefs.v1.Usage
-	22, // 66: flarefs.v1.Holder.access:type_name -> flarefs.v1.Access
-	22, // 67: flarefs.v1.Holder.share:type_name -> flarefs.v1.Access
-	68, // [68:68] is the sub-list for method output_type
-	68, // [68:68] is the sub-list for method input_type
-	68, // [68:68] is the sub-list for extension type_name
-	68, // [68:68] is the sub-list for extension extendee
-	0,  // [0:68] is the sub-list for field type_name
+	38, // 57: flarefs.v1.GetExtentsResult.delta:type_name -> flarefs.v1.Delta
+	32, // 58: flarefs.v1.Commit.extents:type_name -> flarefs.v1.Extent
+	38, // 59: flarefs.v1.Commit.delta:type_name -> flarefs.v1.Delta
+	39, // 60: flarefs.v1.Delta.splices:type_name -> flarefs.v1.Splice
+	32, // 61: flarefs.v1.Splice.insert:type_name -> flarefs.v1.Extent
+	42, // 62: flarefs.v1.ListGenerationsResult.generations:type_name -> flarefs.v1.HistoricGeneration
+	46, // 63: flarefs.v1.ListDeletedResult.files:type_name -> flarefs.v1.DeletedFile
+	42, // 64: flarefs.v1.DeletedFile.newest:type_name -> flarefs.v1.HistoricGeneration
+	51, // 65: flarefs.v1.ListHoldersResult.holders:type_name -> flarefs.v1.Holder
+	7,  // 66: flarefs.v1.RenewResult.usage:type_name -> flarefs.v1.Usage
+	22, // 67: flarefs.v1.Holder.access:type_name -> flarefs.v1.Access
+	22, // 68: flarefs.v1.Holder.share:type_name -> flarefs.v1.Access
+	69, // [69:69] is the sub-list for method output_type
+	69, // [69:69] is the sub-list for method input_type
+	69, // [69:69] is the sub-list for extension type_name
+	69, // [69:69] is the sub-list for extension extendee
+	0,  // [0:69] is the sub-list for field type_name
 }
 
 func init() { file_flarefs_v1_flarefs_proto_init() }

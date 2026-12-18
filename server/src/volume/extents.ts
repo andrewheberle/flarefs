@@ -378,7 +378,7 @@ export interface SplicedList {
   readonly stored: ReadonlySet<string>;
 }
 
-/** A Generation's extents, for {@link spliceExtents} to change. */
+/** A Generation's extents, for {@link spliceExtents} to change or {@link splicesBetween} to compare. */
 export interface SpliceBase {
   /** How many it has. */
   readonly length: number;
@@ -394,7 +394,8 @@ export interface SpliceBase {
 }
 
 /**
- * Opens file `ino`'s `generation` to be spliced. It reads its index alone,
+ * Opens file `ino`'s `generation` to be spliced or compared. It has no
+ * extents if it's empty, or isn't kept. It reads its index alone,
  * and each page once, when it's needed. A Generation of one page, or one
  * stored before ADR 0039, is read whole.
  */
@@ -416,6 +417,134 @@ export function openBase(sql: SqlStorage, ino: number, generation: number): Spli
     }
   }
   return { length, sources, stored: namedBy(index) };
+}
+
+/** Something at a place in a file's content, in bytes: a page or an extent. */
+interface Placed {
+  readonly offset: number;
+}
+
+/** Items `from` up to `to` (exclusive) of one list, in the place of which the other has `newFrom` up to `newTo`. */
+interface Run {
+  readonly from: number;
+  to: number;
+  readonly newFrom: number;
+  newTo: number;
+}
+
+/**
+ * Finds where `after` differs from `before`, both in order of offset. Two
+ * items match if `same` says so and they're at the same offset, as what a
+ * write in place leaves alone is.
+ */
+function runsBetween<T extends Placed>(before: readonly T[], after: readonly T[], same: (a: T, b: T) => boolean): Run[] {
+  const runs: Run[] = [];
+  let open: Run | null = null;
+  let i = 0;
+  let j = 0;
+  for (;;) {
+    const a = before[i];
+    const b = after[j];
+    if (a === undefined && b === undefined) {
+      return runs;
+    }
+    if (a !== undefined && a.offset === b?.offset && same(a, b)) {
+      open = null;
+      i++;
+      j++;
+      continue;
+    }
+    if (open === null) {
+      open = { from: i, to: i, newFrom: j, newTo: j };
+      runs.push(open);
+    }
+    // The one that starts first has no match, and with a tie neither has.
+    const first = Math.min(a?.offset ?? Infinity, b?.offset ?? Infinity);
+    if (a?.offset === first) {
+      open.to = ++i;
+    }
+    if (b?.offset === first) {
+      open.newTo = ++j;
+    }
+  }
+}
+
+/**
+ * Returns the splices that turn the extents of `before` into those of
+ * `after`, or `null` if they'd be no smaller than the whole list, which is
+ * so of an empty one. It reads only the pages that aren't in both.
+ */
+export function splicesBetween(before: SpliceBase, after: SpliceBase): Splice[] | null {
+  const oldPages = placedPages(before);
+  const newPages = placedPages(after);
+  const splices: Splice[] = [];
+  // At least the splices' size, counted in extents, as one costs less than an extent.
+  let cost = 0;
+  for (const pages of runsBetween(oldPages, newPages, (a, b) => a.hash !== null && a.hash === b.hash)) {
+    const olds = placedExtents(oldPages.slice(pages.from, pages.to));
+    const news = placedExtents(newPages.slice(pages.newFrom, pages.newTo));
+    const start = oldPages[pages.from]?.source.start ?? before.length;
+    for (const run of runsBetween(olds, news, sameExtent)) {
+      splices.push({
+        at: start + run.from,
+        remove: run.to - run.from,
+        insert: news.slice(run.newFrom, run.newTo).map(({ extent }) => extent),
+      });
+      cost += 1 + run.newTo - run.newFrom;
+    }
+    if (cost >= after.length) {
+      return null;
+    }
+  }
+  return after.length === 0 ? null : splices;
+}
+
+/** A page, where its content starts, and its SHA-256 in hex, if an index names it. */
+interface PlacedPage extends Placed {
+  readonly source: SpliceBase["sources"][number];
+  readonly hash: string | null;
+}
+
+function placedPages({ sources }: SpliceBase): PlacedPage[] {
+  let offset = 0;
+  return sources.map((source) => {
+    const placed = { offset, source, hash: source.entry?.hash.toHex() ?? null };
+    offset += source.entry === null ? bytesOf(source.read()) : source.entry.bytes;
+    return placed;
+  });
+}
+
+/** How many bytes of content `page`'s extents cover. */
+function bytesOf(page: Page): number {
+  let bytes = 0;
+  for (let i = 0; i < countOf(page); i++) {
+    bytes += extentAt(page, i).length;
+  }
+  return bytes;
+}
+
+/** An extent, and where it starts. */
+interface PlacedExtent extends Placed {
+  readonly extent: Extent;
+}
+
+/** The extents of `pages`, which follow one another. */
+function placedExtents(pages: readonly PlacedPage[]): PlacedExtent[] {
+  let offset = pages[0]?.offset ?? 0;
+  const extents: PlacedExtent[] = [];
+  for (const { source } of pages) {
+    const page = source.read();
+    for (let i = 0; i < countOf(page); i++) {
+      const extent = extentAt(page, i);
+      extents.push({ offset, extent });
+      offset += extent.length;
+    }
+  }
+  return extents;
+}
+
+function sameExtent({ extent: a }: PlacedExtent, { extent: b }: PlacedExtent): boolean {
+  return a.length === b.length && a.sha256.every((byte, i) => byte === b.sha256[i]);
 }
 
 /**

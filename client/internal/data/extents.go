@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"sync"
 
@@ -34,25 +35,71 @@ type Content struct {
 	Extents    []Extent
 }
 
-// newContent checks a GetExtents result and works out each extent's offset.
+// newContent checks a GetExtents result that carries the whole list, and
+// works out each extent's offset.
 func newContent(r *flarefsv1.GetExtentsResult) (Content, error) {
 	c := Content{Generation: r.GetGeneration(), Extents: make([]Extent, 0, len(r.GetExtents()))}
-	for i, e := range r.GetExtents() {
+	if err := c.add(r.GetExtents()); err != nil {
+		return Content{}, err
+	}
+	return c, c.hasSize(r.GetSize())
+}
+
+// changed returns the content r gives as changes to c, which the server was
+// asked for changes since.
+func (c Content) changed(r *flarefsv1.GetExtentsResult) (Content, error) {
+	d := r.GetDelta()
+	out := Content{Generation: r.GetGeneration(), Extents: make([]Extent, 0, d.GetExtents())}
+	pos := 0
+	keep := func(to int) {
+		for _, e := range c.Extents[pos:to] {
+			out.place(e.Hash, e.Length)
+		}
+	}
+	for i, sp := range d.GetSplices() {
+		at, end := int(sp.GetAt()), int(sp.GetAt())+int(sp.GetRemove())
+		if at < pos || end > len(c.Extents) {
+			return Content{}, fmt.Errorf("splice %d replaces extents %d to %d of %d, and the one before it ended at %d", i, at, end, len(c.Extents), pos)
+		}
+		keep(at)
+		if err := out.add(sp.GetInsert()); err != nil {
+			return Content{}, fmt.Errorf("splice %d: %w", i, err)
+		}
+		pos = end
+	}
+	keep(len(c.Extents))
+	if len(out.Extents) != int(d.GetExtents()) {
+		return Content{}, fmt.Errorf("the splices make %d extents, not %d", len(out.Extents), d.GetExtents())
+	}
+	return out, out.hasSize(r.GetSize())
+}
+
+// add checks extents from the server, and puts them at the end.
+func (c *Content) add(extents []*flarefsv1.Extent) error {
+	for i, e := range extents {
 		if len(e.GetSha256()) != 32 {
-			return Content{}, fmt.Errorf("extent %d has a %d-byte hash", i, len(e.GetSha256()))
+			return fmt.Errorf("extent %d has a %d-byte hash", i, len(e.GetSha256()))
 		}
 		if e.GetLength() == 0 || e.GetLength() > MaxChunkLength {
-			return Content{}, fmt.Errorf("extent %d is %d bytes long", i, e.GetLength())
+			return fmt.Errorf("extent %d is %d bytes long", i, e.GetLength())
 		}
-		x := Extent{Offset: c.Size, Length: e.GetLength()}
-		copy(x.Hash[:], e.GetSha256())
-		c.Extents = append(c.Extents, x)
-		c.Size += int64(e.GetLength())
+		c.place([32]byte(e.GetSha256()), e.GetLength())
 	}
-	if uint64(c.Size) != r.GetSize() {
-		return Content{}, fmt.Errorf("the extents add up to %d bytes, not the size %d", c.Size, r.GetSize())
+	return nil
+}
+
+// place puts an extent at the end.
+func (c *Content) place(hash [32]byte, length uint32) {
+	c.Extents = append(c.Extents, Extent{Hash: hash, Offset: c.Size, Length: length})
+	c.Size += int64(length)
+}
+
+// hasSize checks that the extents add up to size.
+func (c *Content) hasSize(size uint64) error {
+	if uint64(c.Size) != size {
+		return fmt.Errorf("the extents add up to %d bytes, not the size %d", c.Size, size)
 	}
-	return c, nil
+	return nil
 }
 
 // locate returns the index of the extent holding byte off, or
@@ -65,49 +112,96 @@ func (c Content) locate(off int64) int {
 }
 
 // ExtentCache keeps each file's current extents until a push says its
-// content changed, so opening a file again costs no call.
+// content changed, so opening a file again costs no call. It then keeps
+// them as stale, to ask the server only for what changed since (ADR 0039).
 type ExtentCache struct {
 	call Caller
+	log  *slog.Logger
 
 	mu    sync.Mutex
 	epoch uint64
-	byID  map[uint64]Content
+	byID  map[uint64]cachedContent
 }
 
-// NewExtentCache returns an empty ExtentCache that calls c.
-func NewExtentCache(c Caller) *ExtentCache {
-	return &ExtentCache{call: c, byID: map[uint64]Content{}}
+// cachedContent is a file's content in the cache: stale if a push has said
+// it changed since.
+type cachedContent struct {
+	Content
+	stale bool
+}
+
+// NewExtentCache returns an empty ExtentCache that calls c. log may be nil.
+func NewExtentCache(c Caller, log *slog.Logger) *ExtentCache {
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	return &ExtentCache{call: c, log: log, byID: map[uint64]cachedContent{}}
 }
 
 // Get returns the file's current content.
 func (x *ExtentCache) Get(ctx context.Context, id uint64) (Content, error) {
 	x.mu.Lock()
-	c, ok := x.byID[id]
+	held, ok := x.byID[id]
 	epoch := x.epoch
 	x.mu.Unlock()
-	if ok {
-		return c, nil
+	if ok && !held.stale {
+		return held.Content, nil
 	}
-	reply, err := x.call.Call(ctx, &flarefsv1.ClientMessage{
-		Call: &flarefsv1.ClientMessage_GetExtents{GetExtents: &flarefsv1.GetExtents{Id: id}},
-	})
+	c, err := x.fetch(ctx, id, held.Content)
 	if err != nil {
-		return Content{}, fmt.Errorf("getting the extents of %d: %w", id, err)
-	}
-	r := reply.GetGetExtents()
-	if r == nil {
-		return Content{}, errors.New("the server answered GetExtents with something else")
-	}
-	c, err = newContent(r)
-	if err != nil {
-		return Content{}, fmt.Errorf("the extents of %d: %w", id, err)
+		return Content{}, err
 	}
 	x.mu.Lock()
 	if x.epoch == epoch {
-		x.byID[id] = c
+		x.byID[id] = cachedContent{Content: c}
 	}
 	x.mu.Unlock()
 	return c, nil
+}
+
+// fetch asks the server for the file's current content: only for what
+// changed since held, if held has any extents.
+func (x *ExtentCache) fetch(ctx context.Context, id uint64, held Content) (Content, error) {
+	var since uint64
+	if len(held.Extents) > 0 {
+		since = held.Generation
+	}
+	r, err := x.ask(ctx, id, since)
+	if err != nil {
+		return Content{}, err
+	}
+	if since != 0 && r.GetDelta() != nil {
+		c, err := held.changed(r)
+		if err == nil {
+			return c, nil
+		}
+		x.log.WarnContext(ctx, "the server's changes to a file's extents don't fit the ones held: asking for the whole list",
+			slog.Uint64("id", id), slog.Uint64("since", since), slog.Any("err", err))
+		if r, err = x.ask(ctx, id, 0); err != nil {
+			return Content{}, err
+		}
+	}
+	c, err := newContent(r)
+	if err != nil {
+		return Content{}, fmt.Errorf("the extents of %d: %w", id, err)
+	}
+	return c, nil
+}
+
+// ask makes the GetExtents call, for what changed since a Generation if
+// since isn't 0. A server older than that field gives the whole list.
+func (x *ExtentCache) ask(ctx context.Context, id, since uint64) (*flarefsv1.GetExtentsResult, error) {
+	reply, err := x.call.Call(ctx, &flarefsv1.ClientMessage{
+		Call: &flarefsv1.ClientMessage_GetExtents{GetExtents: &flarefsv1.GetExtents{Id: id, SinceGeneration: since}},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("getting the extents of %d: %w", id, err)
+	}
+	r := reply.GetGetExtents()
+	if r == nil {
+		return nil, errors.New("the server answered GetExtents with something else")
+	}
+	return r, nil
 }
 
 // Peek returns the file's current content if it's cached, without a call.
@@ -115,7 +209,10 @@ func (x *ExtentCache) Peek(id uint64) (Content, bool) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	c, ok := x.byID[id]
-	return c, ok
+	if !ok || c.stale {
+		return Content{}, false
+	}
+	return c.Content, true
 }
 
 // Put records a file's content after this Session committed it: the server
@@ -124,27 +221,34 @@ func (x *ExtentCache) Put(id uint64, c Content) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	x.epoch++
-	x.byID[id] = c
+	x.byID[id] = cachedContent{Content: c}
 }
 
-// Apply drops the extents of files whose content a push changed, or that
-// were removed. It doesn't block.
+// Apply marks stale the extents of files whose content a push changed, and
+// drops those of files that were removed. It doesn't block.
 func (x *ExtentCache) Apply(changes []*flarefsv1.Change) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	x.epoch++
 	for _, ch := range changes {
 		switch ch.GetKind() {
-		case flarefsv1.ChangeKind_CHANGE_KIND_CONTENT, flarefsv1.ChangeKind_CHANGE_KIND_UNLINKED:
+		case flarefsv1.ChangeKind_CHANGE_KIND_CONTENT:
+			if c, ok := x.byID[ch.GetId()]; ok {
+				c.stale = true
+				x.byID[ch.GetId()] = c
+			}
+		case flarefsv1.ChangeKind_CHANGE_KIND_UNLINKED:
 			delete(x.byID, ch.GetId())
 		}
 	}
 }
 
-// Reset drops everything, for a reconnect.
+// Reset drops everything, for a reconnect. Nothing is kept as stale: the
+// Volume may have been rolled back meanwhile, and a Generation's number
+// then used again for other content (ADR 0022).
 func (x *ExtentCache) Reset() {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	x.epoch++
-	x.byID = map[uint64]Content{}
+	x.byID = map[uint64]cachedContent{}
 }

@@ -249,7 +249,7 @@ The design review's plan is in phases. Phases 0 and 1 (decisions and spikes) are
   - a shared chunk cache for an office ([#152](https://github.com/andrewheberle/flarefs/issues/152));
   - letting Windows cache file data ([#172](https://github.com/andrewheberle/flarefs/issues/172));
   - trace context from the client to the Worker ([#158](https://github.com/andrewheberle/flarefs/issues/158));
-  - large files written in place ([#89](https://github.com/andrewheberle/flarefs/issues/89)): Commits cut only what changed, and the first write fetches only what it touches (ADR 0038); next, the server's cost per Commit ([#372](https://github.com/andrewheberle/flarefs/issues/372));
+  - large files written in place ([#89](https://github.com/andrewheberle/flarefs/issues/89)): Commits cut only what changed, and the first write fetches only what it touches (ADR 0038), and what a Commit costs the server and sends follows what changed ([#372](https://github.com/andrewheberle/flarefs/issues/372), ADR 0039);
   - performance ideas held until real use shows they matter ([#130](https://github.com/andrewheberle/flarefs/issues/130));
   - change notifications upstream in go-winfsp ([#90](https://github.com/andrewheberle/flarefs/issues/90)).
 
