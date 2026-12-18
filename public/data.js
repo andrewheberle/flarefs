@@ -1,8 +1,5708 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797574802890,
+  "lastUpdate": 1797574892667,
   "repoUrl": "https://github.com/andrewheberle/flarefs",
   "entries": {
     "scenarios-linux-steady": [
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "b237787cde0f79b195a373f50bd388bf0139725b",
+          "message": "test(client): draw the integration proxy's delays with jitter (#397)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-15T03:04:14Z",
+          "tree_id": "d3feadd641fe2d5ab251e51be90f4cb9ea43c911",
+          "url": "https://github.com/andrewheberle/flarefs/commit/b237787cde0f79b195a373f50bd388bf0139725b"
+        },
+        "date": 1797303859000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 541.6,
+            "range": "p90 +1.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 55.2,
+            "range": "p90 +0.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 55.1,
+            "range": "p90 +1.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 163.2,
+            "range": "p90 +0.3",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.2",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 107.6,
+            "range": "p90 +0.9",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.2",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1002.2,
+            "range": "p90 +2.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 490.8,
+            "range": "p90 +2.5",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.9",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 548.6,
+            "range": "p90 +1.0",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.4",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 491.9,
+            "range": "p90 +1.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 230.4,
+            "range": "p90 +1.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 221.6,
+            "range": "p90 +0.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 648,
+            "range": "p90 +0.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "72304b12a9139e49e1c210574929d7c0e1711bf1",
+          "message": "docs: describe FlareFS as a beta in the README's status (#398)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-15T03:09:19Z",
+          "tree_id": "501138a303d4a4f471859238f61c69145ff5e25c",
+          "url": "https://github.com/andrewheberle/flarefs/commit/72304b12a9139e49e1c210574929d7c0e1711bf1"
+        },
+        "date": 1797304162000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 543.1,
+            "range": "p90 +0.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 55.5,
+            "range": "p90 +1.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 55.3,
+            "range": "p90 +0.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 163.8,
+            "range": "p90 +1.0",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108,
+            "range": "p90 +1.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1008.2,
+            "range": "p90 +1.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 493.6,
+            "range": "p90 +0.0",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 549.5,
+            "range": "p90 +3.3",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.9",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 493.4,
+            "range": "p90 +0.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 231.6,
+            "range": "p90 +0.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 226.5,
+            "range": "p90 +1.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 649.4,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "29139614+renovate[bot]@users.noreply.github.com",
+            "name": "renovate[bot]",
+            "username": "renovate[bot]"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "753265d9557dab7104c9a2ced686fef24ad81eee",
+          "message": "chore(deps): update dependency typescript-eslint to v8.76.0 (#392)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-15T04:00:13Z",
+          "tree_id": "b8bdfcb3737d9c637715182d87024c3b2e5ae5e4",
+          "url": "https://github.com/andrewheberle/flarefs/commit/753265d9557dab7104c9a2ced686fef24ad81eee"
+        },
+        "date": 1797307217000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 542.8,
+            "range": "p90 +0.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 55.9,
+            "range": "p90 +1.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 55.5,
+            "range": "p90 +2.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 164.4,
+            "range": "p90 +0.5",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.2",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 107.8,
+            "range": "p90 +1.2",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.4",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1008.6,
+            "range": "p90 +0.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 493.3,
+            "range": "p90 +2.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 552,
+            "range": "p90 +0.7",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 492.9,
+            "range": "p90 +1.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 231.5,
+            "range": "p90 +0.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 226.2,
+            "range": "p90 +2.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 650.8,
+            "range": "p90 +3.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "460c13a20e71d4403dceb8d3d2286b30f5972368",
+          "message": "feat(server): give a Volume a size, and count and push its Used space (#399)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-15T04:33:58Z",
+          "tree_id": "70975ac6573ee5edce1012722ca0e16eb6a5cfe0",
+          "url": "https://github.com/andrewheberle/flarefs/commit/460c13a20e71d4403dceb8d3d2286b30f5972368"
+        },
+        "date": 1797309242000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 542.3,
+            "range": "p90 +88.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 55.1,
+            "range": "p90 +12.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 55.5,
+            "range": "p90 +10.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 162.8,
+            "range": "p90 +0.5",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 107.7,
+            "range": "p90 +1.1",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1003.7,
+            "range": "p90 +1.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 492.7,
+            "range": "p90 +3.7",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 549.4,
+            "range": "p90 +0.9",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 493.1,
+            "range": "p90 +60.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 230.6,
+            "range": "p90 +0.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 224.2,
+            "range": "p90 +2.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 647.8,
+            "range": "p90 +0.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "22bd00f245a2b756fa21ceb746b05a56843d6eb8",
+          "message": "docs: describe FlareFS as a multi-user file system on Workers, Durable Objects and R2 (#401)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-15T07:29:45Z",
+          "tree_id": "0c6323aa6667e351de384a4bbb13fc9a42cb04ed",
+          "url": "https://github.com/andrewheberle/flarefs/commit/22bd00f245a2b756fa21ceb746b05a56843d6eb8"
+        },
+        "date": 1797319788000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 543.3,
+            "range": "p90 +1.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 55.7,
+            "range": "p90 +0.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 55.9,
+            "range": "p90 +0.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 164.3,
+            "range": "p90 +2.9",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108.3,
+            "range": "p90 +1.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1009.7,
+            "range": "p90 +2.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 492.8,
+            "range": "p90 +0.7",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 551.8,
+            "range": "p90 +1.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +1.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 493,
+            "range": "p90 +0.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 231.1,
+            "range": "p90 +1.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 227.4,
+            "range": "p90 +1.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 647.3,
+            "range": "p90 +0.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "a6efffd082a061836aa4e95ee6915d5455e349b4",
+          "message": "feat(client): show a Volume's free space and refuse growth past its size (#400)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-15T07:32:07Z",
+          "tree_id": "7bac39b315f60bb1f35a668bd5ada4081a51d203",
+          "url": "https://github.com/andrewheberle/flarefs/commit/a6efffd082a061836aa4e95ee6915d5455e349b4"
+        },
+        "date": 1797319931000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 542.9,
+            "range": "p90 +12.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 55,
+            "range": "p90 +9.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 55.3,
+            "range": "p90 +3.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 162.5,
+            "range": "p90 +1.4",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 107.5,
+            "range": "p90 +0.9",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1003.2,
+            "range": "p90 +0.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 491.4,
+            "range": "p90 +1.7",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 549.5,
+            "range": "p90 +1.4",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.4",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 492.9,
+            "range": "p90 +4.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 231,
+            "range": "p90 +1.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 235.7,
+            "range": "p90 +158.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 648.6,
+            "range": "p90 +2.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "339930010+shrew-releaser[bot]@users.noreply.github.com",
+            "name": "shrew-releaser[bot]",
+            "username": "shrew-releaser[bot]"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "bc41022d97b3cbcaa454b60b32f2ed7072ee926d",
+          "message": "chore(release): v0.6.0 (#374)\n\nCo-authored-by: shrew-releaser[bot] <339930010+shrew-releaser[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-15T08:14:10Z",
+          "tree_id": "bc8a3196aa51485102b87e22a52bf36892cf2516",
+          "url": "https://github.com/andrewheberle/flarefs/commit/bc41022d97b3cbcaa454b60b32f2ed7072ee926d"
+        },
+        "date": 1797322453000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 542.1,
+            "range": "p90 +63.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 55.1,
+            "range": "p90 +3.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 55.1,
+            "range": "p90 +3.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 164.1,
+            "range": "p90 +0.9",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 107.5,
+            "range": "p90 +1.2",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1004.4,
+            "range": "p90 +0.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 491.5,
+            "range": "p90 +2.0",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.5",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 548.4,
+            "range": "p90 +1.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 493,
+            "range": "p90 +1.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 231,
+            "range": "p90 +0.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 224.7,
+            "range": "p90 +0.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 647.3,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "8770812b7444766152687ecfbc710dff39fffe82",
+          "message": "test(client): run pjdfstest against a mount in the posix job (#408)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-15T12:03:54Z",
+          "tree_id": "08ee0f862d3cf20bd705bd11d76ae165e869c62e",
+          "url": "https://github.com/andrewheberle/flarefs/commit/8770812b7444766152687ecfbc710dff39fffe82"
+        },
+        "date": 1797336238000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 542.8,
+            "range": "p90 +69.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 56,
+            "range": "p90 +40.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 55.1,
+            "range": "p90 +0.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 163,
+            "range": "p90 +1.3",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 107.5,
+            "range": "p90 +0.8",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1005.5,
+            "range": "p90 +0.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 493,
+            "range": "p90 +0.8",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 550.8,
+            "range": "p90 +28.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 492.5,
+            "range": "p90 +31.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 230.8,
+            "range": "p90 +0.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 226.4,
+            "range": "p90 +2.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 648.6,
+            "range": "p90 +0.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "29139614+renovate[bot]@users.noreply.github.com",
+            "name": "renovate[bot]",
+            "username": "renovate[bot]"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "b48fed8fcb641ad95cf9e754fee65d3e8c184c06",
+          "message": "chore(deps): update dependency vite to v8.4.4 (#410)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-15T13:20:42Z",
+          "tree_id": "6df2db25b478b0d914cd20594bcac4f3b121ce2b",
+          "url": "https://github.com/andrewheberle/flarefs/commit/b48fed8fcb641ad95cf9e754fee65d3e8c184c06"
+        },
+        "date": 1797340845000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 542.4,
+            "range": "p90 +1.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 55.2,
+            "range": "p90 +1.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 55.1,
+            "range": "p90 +0.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 163.9,
+            "range": "p90 +1.3",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 107.9,
+            "range": "p90 +0.1",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1006.7,
+            "range": "p90 +3.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 493.2,
+            "range": "p90 +0.3",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 549.6,
+            "range": "p90 +1.8",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 493.2,
+            "range": "p90 +2.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 231.4,
+            "range": "p90 +0.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 227.9,
+            "range": "p90 +2.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 648.5,
+            "range": "p90 +1.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "a21165430d252adce853b53c710b5197043d392d",
+          "message": "fix(client): keep an allocation size asked for on Windows (#412)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-15T14:27:56Z",
+          "tree_id": "358dd9199b4b6753d0f91c1384d7aa6ea89583dd",
+          "url": "https://github.com/andrewheberle/flarefs/commit/a21165430d252adce853b53c710b5197043d392d"
+        },
+        "date": 1797344880000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 543.4,
+            "range": "p90 +5.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 56,
+            "range": "p90 +0.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 55.9,
+            "range": "p90 +0.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 164.1,
+            "range": "p90 +1.1",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108.3,
+            "range": "p90 +1.3",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.2",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1007,
+            "range": "p90 +1.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 493.5,
+            "range": "p90 +1.0",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 553.6,
+            "range": "p90 +2.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 493.7,
+            "range": "p90 +1.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 231.8,
+            "range": "p90 +0.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 225.4,
+            "range": "p90 +0.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 649.5,
+            "range": "p90 +0.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "2c1b23b2d113b5844f8df97f1b63734cd0300739",
+          "message": "docs: a Session renews its sign-in in place (ADR 0041) (#415)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T00:40:21Z",
+          "tree_id": "e4c3a8c1c64f8968fe7e3ea189c007ca8294c130",
+          "url": "https://github.com/andrewheberle/flarefs/commit/2c1b23b2d113b5844f8df97f1b63734cd0300739"
+        },
+        "date": 1797381624000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 542.5,
+            "range": "p90 +1.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 55.3,
+            "range": "p90 +0.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 55.5,
+            "range": "p90 +0.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 163.6,
+            "range": "p90 +1.2",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 107.6,
+            "range": "p90 +1.2",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1004.6,
+            "range": "p90 +0.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 492.5,
+            "range": "p90 +0.4",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.4",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 549.6,
+            "range": "p90 +0.9",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 492.5,
+            "range": "p90 +1.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 232,
+            "range": "p90 +0.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 223.5,
+            "range": "p90 +2.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 649.3,
+            "range": "p90 +0.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "f96115ab0c82c03ff4f37fa8272c3627295a9e5f",
+          "message": "chore(docs): change whats allowed for PR descriptions (#419)",
+          "timestamp": "2026-12-16T01:20:18Z",
+          "tree_id": "4039c1f1d063e3d7a84dd3b518944acc57a59ab5",
+          "url": "https://github.com/andrewheberle/flarefs/commit/f96115ab0c82c03ff4f37fa8272c3627295a9e5f"
+        },
+        "date": 1797384021000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 542.1,
+            "range": "p90 +0.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 55.1,
+            "range": "p90 +18.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 55.2,
+            "range": "p90 +28.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 163.3,
+            "range": "p90 +1.5",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.4",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108.4,
+            "range": "p90 +0.7",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1006.6,
+            "range": "p90 +4.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 490.4,
+            "range": "p90 +0.6",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 549.4,
+            "range": "p90 +2.5",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.6",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 492.3,
+            "range": "p90 +0.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 231,
+            "range": "p90 +0.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 227.1,
+            "range": "p90 +0.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 647.9,
+            "range": "p90 +0.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "0649cb7328026a578928d809cba41e1ab08f151c",
+          "message": "docs: a file has one name (ADR 0042) (#422)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T01:58:10Z",
+          "tree_id": "e08b4aaa48d2ea98bb086f848afd8004c4a5e22b",
+          "url": "https://github.com/andrewheberle/flarefs/commit/0649cb7328026a578928d809cba41e1ab08f151c"
+        },
+        "date": 1797386293000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 541.1,
+            "range": "p90 +0.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 55.1,
+            "range": "p90 +0.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 55,
+            "range": "p90 +0.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 162.3,
+            "range": "p90 +0.7",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.5",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 107.1,
+            "range": "p90 +0.4",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.2",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1002.1,
+            "range": "p90 +1.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 491.7,
+            "range": "p90 +0.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 548.8,
+            "range": "p90 +0.3",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.7",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 492.6,
+            "range": "p90 +0.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 231.5,
+            "range": "p90 +0.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 220.2,
+            "range": "p90 +2.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 647.6,
+            "range": "p90 +2.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "8e404fff2cfbf6bb964e9956d459e8d0b9e3723e",
+          "message": "chore: add runing file (#418)",
+          "timestamp": "2026-12-16T02:19:28Z",
+          "tree_id": "e3d861dd1026550b2b964f60a1e2680540fd7bc5",
+          "url": "https://github.com/andrewheberle/flarefs/commit/8e404fff2cfbf6bb964e9956d459e8d0b9e3723e"
+        },
+        "date": 1797387574000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 542.5,
+            "range": "p90 +2.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 55.3,
+            "range": "p90 +0.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 55.3,
+            "range": "p90 +1.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 163.5,
+            "range": "p90 +0.8",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 107.6,
+            "range": "p90 +0.2",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1006.9,
+            "range": "p90 +1.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 492,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.7",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 550.5,
+            "range": "p90 +1.9",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 492.8,
+            "range": "p90 +1.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 231.2,
+            "range": "p90 +0.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 227.4,
+            "range": "p90 +0.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 649.1,
+            "range": "p90 +1.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "466ec088c93793e6c29e35e13b5fa0f350d69aab",
+          "message": "feat(web): leave hidden files and dotfiles out of listings (#423)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T02:27:00Z",
+          "tree_id": "c8e78756345caea618d86ed27f8b77eef04751d0",
+          "url": "https://github.com/andrewheberle/flarefs/commit/466ec088c93793e6c29e35e13b5fa0f350d69aab"
+        },
+        "date": 1797388024000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 543.3,
+            "range": "p90 +1.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 55.9,
+            "range": "p90 +1.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 55.9,
+            "range": "p90 +2.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 164.3,
+            "range": "p90 +0.1",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108.4,
+            "range": "p90 +0.8",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1007.7,
+            "range": "p90 +2.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 494.1,
+            "range": "p90 +0.4",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 552,
+            "range": "p90 +0.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 494.1,
+            "range": "p90 +2.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 231.4,
+            "range": "p90 +1.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 226,
+            "range": "p90 +1.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 650.4,
+            "range": "p90 +2.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.2",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "2e5d71c4df2f8547b37e602ff5e9bc1d13ee41ab",
+          "message": "feat(client): show dotfiles as hidden on Windows (#424)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T05:55:01Z",
+          "tree_id": "87b593db0ae59cde4ffc7efb043e1e07ccc2c3f6",
+          "url": "https://github.com/andrewheberle/flarefs/commit/2e5d71c4df2f8547b37e602ff5e9bc1d13ee41ab"
+        },
+        "date": 1797400504000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 543.9,
+            "range": "p90 +1.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 55.9,
+            "range": "p90 +0.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 55.7,
+            "range": "p90 +1.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 164.4,
+            "range": "p90 +0.3",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.2",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108.2,
+            "range": "p90 +0.9",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1011,
+            "range": "p90 +0.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 493.2,
+            "range": "p90 +0.0",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 551.9,
+            "range": "p90 +1.3",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 493.3,
+            "range": "p90 +2.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 231.6,
+            "range": "p90 +1.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 226,
+            "range": "p90 +1.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 649.9,
+            "range": "p90 +6.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "6f69748054fcdc37a0ac1a3ec43294c533a8427e",
+          "message": "ci: save a core dump when stress-ng crashes (#425)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T06:37:48Z",
+          "tree_id": "f1eef79f829d9af4a08a13c550db81e185a7a3e0",
+          "url": "https://github.com/andrewheberle/flarefs/commit/6f69748054fcdc37a0ac1a3ec43294c533a8427e"
+        },
+        "date": 1797403072000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 543.6,
+            "range": "p90 +2.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 56,
+            "range": "p90 +0.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 56,
+            "range": "p90 +1.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 163.8,
+            "range": "p90 +0.2",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.2",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 107.8,
+            "range": "p90 +1.3",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1004,
+            "range": "p90 +5.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 493.9,
+            "range": "p90 +0.9",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 555,
+            "range": "p90 +1.8",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +1.0",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 493.8,
+            "range": "p90 +1.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 231.6,
+            "range": "p90 +1.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 227.5,
+            "range": "p90 +64.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 654.5,
+            "range": "p90 +48.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "1dfd1c22add721526cb1c3c379e376fb6aa8085c",
+          "message": "test(client): run stress-ng's fstat and fpunch against a mount (#426)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T07:11:16Z",
+          "tree_id": "faf0e94c5a5900557795cbcf8a81864ef18ece2f",
+          "url": "https://github.com/andrewheberle/flarefs/commit/1dfd1c22add721526cb1c3c379e376fb6aa8085c"
+        },
+        "date": 1797405080000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 542.6,
+            "range": "p90 +3.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 55.3,
+            "range": "p90 +0.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 55.2,
+            "range": "p90 +0.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 164.2,
+            "range": "p90 +0.3",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 107.7,
+            "range": "p90 +0.9",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1005.4,
+            "range": "p90 +1.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 493.7,
+            "range": "p90 +1.5",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.5",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 550.8,
+            "range": "p90 +4.3",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 493.2,
+            "range": "p90 +0.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 231,
+            "range": "p90 +0.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 229.6,
+            "range": "p90 +1.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 649.3,
+            "range": "p90 +1.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "59a9473b7d3d066034e30c693d09edcbc453159c",
+          "message": "fix(client): keep a file usable on Linux after it's unlinked while open (#427)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T09:17:21Z",
+          "tree_id": "f0b71ea1de44334ed8f1964a675d670432f4adb7",
+          "url": "https://github.com/andrewheberle/flarefs/commit/59a9473b7d3d066034e30c693d09edcbc453159c"
+        },
+        "date": 1797412645000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 542.6,
+            "range": "p90 +0.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 55.4,
+            "range": "p90 +0.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 55.4,
+            "range": "p90 +1.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 163.8,
+            "range": "p90 +1.1",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108.3,
+            "range": "p90 +0.8",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.6",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1006.5,
+            "range": "p90 +0.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 493.6,
+            "range": "p90 +0.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.5",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 549.9,
+            "range": "p90 +1.3",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 492.1,
+            "range": "p90 +1.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 231.7,
+            "range": "p90 +1.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 223.3,
+            "range": "p90 +0.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 649.7,
+            "range": "p90 +1.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.2",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "982f7e4bf8233549f778f580e3ce5fe4b9a3ad82",
+          "message": "test(server): budget what a large file's Commit costs (#430)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T10:44:34Z",
+          "tree_id": "267801b41ce33f9ecc97712eb3d8799a3504a914",
+          "url": "https://github.com/andrewheberle/flarefs/commit/982f7e4bf8233549f778f580e3ce5fe4b9a3ad82"
+        },
+        "date": 1797417878000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 541.7,
+            "range": "p90 +1.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 55.2,
+            "range": "p90 +0.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 55.1,
+            "range": "p90 +2.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 163.1,
+            "range": "p90 +1.1",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 107.6,
+            "range": "p90 +0.1",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1007.2,
+            "range": "p90 +0.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 491.8,
+            "range": "p90 +0.7",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 551.4,
+            "range": "p90 +1.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.7",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 493.9,
+            "range": "p90 +0.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 231.4,
+            "range": "p90 +0.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 228.7,
+            "range": "p90 +0.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 647.7,
+            "range": "p90 +2.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "28958e0ee19afed1320686ccfed06d9245981026",
+          "message": "ci: stop the chown stressor and the scenario suite failing on timing (#431)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T11:14:23Z",
+          "tree_id": "0806a42dc8c0b685858f9e503884def51f3a6138",
+          "url": "https://github.com/andrewheberle/flarefs/commit/28958e0ee19afed1320686ccfed06d9245981026"
+        },
+        "date": 1797419667000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 542,
+            "range": "p90 +1.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 55.6,
+            "range": "p90 +1.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 55.5,
+            "range": "p90 +0.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 164.1,
+            "range": "p90 +0.2",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.3",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108.4,
+            "range": "p90 +0.7",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.2",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1008.8,
+            "range": "p90 +1.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 493.5,
+            "range": "p90 +0.6",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 550.1,
+            "range": "p90 +0.9",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.3",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 492.7,
+            "range": "p90 +1.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 231.7,
+            "range": "p90 +2.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 221.8,
+            "range": "p90 +2.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 647.3,
+            "range": "p90 +1.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "29139614+renovate[bot]@users.noreply.github.com",
+            "name": "renovate[bot]",
+            "username": "renovate[bot]"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "773bebd944f8240f45da811316f5b53b0d093ee0",
+          "message": "chore(deps): update dependency @cloudflare/vitest-plugin to v1.12.0 (#428)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-16T11:52:56Z",
+          "tree_id": "26526d613f3e8a1b0814e07e1cdd16eab4f551a2",
+          "url": "https://github.com/andrewheberle/flarefs/commit/773bebd944f8240f45da811316f5b53b0d093ee0"
+        },
+        "date": 1797421980000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 542.5,
+            "range": "p90 +2.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 56.1,
+            "range": "p90 +2.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 55.3,
+            "range": "p90 +0.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 164.3,
+            "range": "p90 +0.5",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 107.9,
+            "range": "p90 +0.8",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1004.8,
+            "range": "p90 +0.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 492.6,
+            "range": "p90 +0.8",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.3",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 549.4,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 493.1,
+            "range": "p90 +1.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 230.9,
+            "range": "p90 +0.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 225.8,
+            "range": "p90 +0.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 648.7,
+            "range": "p90 +0.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "7781a2543126c4bfb97645ec26c4bb4660ca6c34",
+          "message": "chore: enhance README with additional badges (#432)",
+          "timestamp": "2026-12-16T12:05:10Z",
+          "tree_id": "1e846233a79c80deee7168e6157d8e3433d6be09",
+          "url": "https://github.com/andrewheberle/flarefs/commit/7781a2543126c4bfb97645ec26c4bb4660ca6c34"
+        },
+        "date": 1797422713000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 542.4,
+            "range": "p90 +16.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 56.1,
+            "range": "p90 +0.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 55.4,
+            "range": "p90 +2.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 163.5,
+            "range": "p90 +0.8",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +1.5",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 107.8,
+            "range": "p90 +1.1",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1004.4,
+            "range": "p90 +3.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 492.4,
+            "range": "p90 +3.7",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 548.9,
+            "range": "p90 +0.5",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 493.1,
+            "range": "p90 +0.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 230.8,
+            "range": "p90 +1.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 225.6,
+            "range": "p90 +32.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 647.3,
+            "range": "p90 +16.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "29139614+renovate[bot]@users.noreply.github.com",
+            "name": "renovate[bot]",
+            "username": "renovate[bot]"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "55f1b0fc75902bb961a03c0f0719af6facc70d69",
+          "message": "chore(deps): update dependency wrangler to v4.174.0 (#429)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-16T12:05:33Z",
+          "tree_id": "e124d8f3c0f125728fb05a89584416e360cd4b15",
+          "url": "https://github.com/andrewheberle/flarefs/commit/55f1b0fc75902bb961a03c0f0719af6facc70d69"
+        },
+        "date": 1797422737000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 540.2,
+            "range": "p90 +2.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 54.9,
+            "range": "p90 +1.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 54.6,
+            "range": "p90 +0.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 161.9,
+            "range": "p90 +0.6",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.7",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 107.3,
+            "range": "p90 +1.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.2",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1001,
+            "range": "p90 +3.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 493.3,
+            "range": "p90 +0.3",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 547.5,
+            "range": "p90 +0.5",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 491.8,
+            "range": "p90 +0.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 231.7,
+            "range": "p90 +1.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 220.9,
+            "range": "p90 +0.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 645.7,
+            "range": "p90 +3.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "35becb5fd1540c2afc48724d9e1dc8ed9178a76b",
+          "message": "docs: warn that writing a database from two machines can lose data (#437)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T14:15:48Z",
+          "tree_id": "16d1cc654a6c8be79778d3701a1e94ab8e373503",
+          "url": "https://github.com/andrewheberle/flarefs/commit/35becb5fd1540c2afc48724d9e1dc8ed9178a76b"
+        },
+        "date": 1797430552000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 542.6,
+            "range": "p90 +1.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 55.5,
+            "range": "p90 +0.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 55.3,
+            "range": "p90 +0.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 163.9,
+            "range": "p90 +1.3",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 107.9,
+            "range": "p90 +0.1",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1008.4,
+            "range": "p90 +0.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 493.7,
+            "range": "p90 +0.9",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 549.8,
+            "range": "p90 +13.5",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 492.7,
+            "range": "p90 +1.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 231.2,
+            "range": "p90 +0.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 227.6,
+            "range": "p90 +1.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 651,
+            "range": "p90 +3.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "009d5c3f2c644182127f8673b5a2214e51085894",
+          "message": "feat(server): take service keys with the mcp scope at /mcp (#438)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T02:45:33Z",
+          "tree_id": "8af2d7c72ae3949592a538b2e98f18ee5038d7c5",
+          "url": "https://github.com/andrewheberle/flarefs/commit/009d5c3f2c644182127f8673b5a2214e51085894"
+        },
+        "date": 1797475537000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 543.7,
+            "range": "p90 +1.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 56,
+            "range": "p90 +0.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 55.6,
+            "range": "p90 +0.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 164.2,
+            "range": "p90 +2.5",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.2",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108.2,
+            "range": "p90 +0.9",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1007.9,
+            "range": "p90 +0.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 492.7,
+            "range": "p90 +0.9",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 549.6,
+            "range": "p90 +0.7",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +1.0",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 493.6,
+            "range": "p90 +2.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 231.4,
+            "range": "p90 +0.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 229.4,
+            "range": "p90 +0.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 650.1,
+            "range": "p90 +1.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "f55ec31b0279f4874c5c11f710ccac516e05fe09",
+          "message": "fix(client): fail an open file whose content another machine changed (#441)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T04:16:56Z",
+          "tree_id": "d742a7bac397da648ddb3c016c3aeb89fdd63ab6",
+          "url": "https://github.com/andrewheberle/flarefs/commit/f55ec31b0279f4874c5c11f710ccac516e05fe09"
+        },
+        "date": 1797481020000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 541.6,
+            "range": "p90 +16.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 55.7,
+            "range": "p90 +8.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 54.7,
+            "range": "p90 +1.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +2.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 162.9,
+            "range": "p90 +1.1",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +1.8",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 107.6,
+            "range": "p90 +1.3",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1006.5,
+            "range": "p90 +0.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 491.9,
+            "range": "p90 +5.7",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 548.4,
+            "range": "p90 +0.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 492.7,
+            "range": "p90 +0.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 230.7,
+            "range": "p90 +1.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 224.2,
+            "range": "p90 +0.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 650.2,
+            "range": "p90 +3.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "21ab407d855a3383e4b8dc8658097028033196c5",
+          "message": "fix(server)!: let only one Session at a time have a file open for writing (#442)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T06:01:40Z",
+          "tree_id": "81a1bb1d1a6c5693e2d9a5458d5cab202f955da2",
+          "url": "https://github.com/andrewheberle/flarefs/commit/21ab407d855a3383e4b8dc8658097028033196c5"
+        },
+        "date": 1797487304000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 542.1,
+            "range": "p90 +1.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 55.3,
+            "range": "p90 +0.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 55.1,
+            "range": "p90 +0.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 164.2,
+            "range": "p90 +0.2",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108.9,
+            "range": "p90 +0.1",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1005.2,
+            "range": "p90 +17.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 492.5,
+            "range": "p90 +1.0",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.6",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 549,
+            "range": "p90 +5.0",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 493.3,
+            "range": "p90 +1.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 231.4,
+            "range": "p90 +1.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 227.4,
+            "range": "p90 +1.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 649.5,
+            "range": "p90 +2.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "3b60b94f622b8e17248d53871a3633e5da1d014e",
+          "message": "docs: record ADR 0044, a tray app that shows each mount and signs the user back in (#452)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T07:28:10Z",
+          "tree_id": "09ac04ee6ed7cbfcd1f9394e21f556c1dd2f36ff",
+          "url": "https://github.com/andrewheberle/flarefs/commit/3b60b94f622b8e17248d53871a3633e5da1d014e"
+        },
+        "date": 1797492493000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 542.4,
+            "range": "p90 +1.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 55.1,
+            "range": "p90 +1.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 55,
+            "range": "p90 +1.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 163.3,
+            "range": "p90 +1.5",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 107.8,
+            "range": "p90 +0.1",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1005.2,
+            "range": "p90 +1.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 491.8,
+            "range": "p90 +0.8",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +1.3",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 549.6,
+            "range": "p90 +2.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 492.9,
+            "range": "p90 +1.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 230.6,
+            "range": "p90 +0.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 226.8,
+            "range": "p90 +19.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 648.9,
+            "range": "p90 +8.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "248c8bb82e52c22e9c880d314ed563509a91278b",
+          "message": "feat(server): renew a Session's sign-in over its WebSocket (#443)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T07:43:51Z",
+          "tree_id": "879d075cb590e54d1bbd27c47ac6deb16bae31ee",
+          "url": "https://github.com/andrewheberle/flarefs/commit/248c8bb82e52c22e9c880d314ed563509a91278b"
+        },
+        "date": 1797493435000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 542.4,
+            "range": "p90 +0.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 55.3,
+            "range": "p90 +0.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 55.2,
+            "range": "p90 +1.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 164.7,
+            "range": "p90 +0.6",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.3",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108,
+            "range": "p90 +0.3",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.2",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1003.7,
+            "range": "p90 +0.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 493.1,
+            "range": "p90 +0.3",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 548.9,
+            "range": "p90 +1.6",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 492.8,
+            "range": "p90 +0.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 231.8,
+            "range": "p90 +0.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 224.6,
+            "range": "p90 +0.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 648.5,
+            "range": "p90 +1.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "86420a7797e89f82bb36073ba5353fcaf597140b",
+          "message": "fix(client): fail a flush waiting on a Commit that went to a Conflicted copy (#455)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T09:10:55Z",
+          "tree_id": "307cb773dc5459fc49bdc50cd8fd86be746393c9",
+          "url": "https://github.com/andrewheberle/flarefs/commit/86420a7797e89f82bb36073ba5353fcaf597140b"
+        },
+        "date": 1797498659000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 542.7,
+            "range": "p90 +88.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 55.2,
+            "range": "p90 +31.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 54.9,
+            "range": "p90 +9.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 164.2,
+            "range": "p90 +24.3",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 107.7,
+            "range": "p90 +1.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1003.3,
+            "range": "p90 +0.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 493.4,
+            "range": "p90 +0.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 549.8,
+            "range": "p90 +21.6",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 493,
+            "range": "p90 +19.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 231.1,
+            "range": "p90 +1.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 226.7,
+            "range": "p90 +7.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 649.8,
+            "range": "p90 +12.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "4f6088fc5fc79b74868b01d2f5a86fb54675db46",
+          "message": "feat(client): renew a Session's sign-in in place (#454)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T09:37:59Z",
+          "tree_id": "f3bfac4bf50c57b2f45009d9bdf3b6a196b44d9d",
+          "url": "https://github.com/andrewheberle/flarefs/commit/4f6088fc5fc79b74868b01d2f5a86fb54675db46"
+        },
+        "date": 1797500283000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 541.6,
+            "range": "p90 +4.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 55.2,
+            "range": "p90 +12.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 54.9,
+            "range": "p90 +82.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 162.6,
+            "range": "p90 +0.7",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 107.2,
+            "range": "p90 +1.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1006.1,
+            "range": "p90 +255.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 491.2,
+            "range": "p90 +12.3",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +1.0",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 549.1,
+            "range": "p90 +0.4",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.4",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 493,
+            "range": "p90 +6.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 231.3,
+            "range": "p90 +83.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 225,
+            "range": "p90 +110.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 652.7,
+            "range": "p90 +77.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "ebd447310dd7aa6853877afd9a02921f1c1a8e69",
+          "message": "feat(web): renew a Session's sign-in through a Worker route (#456)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T10:42:01Z",
+          "tree_id": "4a7a775b2523bbd41c70f169418afb6a4963b5b5",
+          "url": "https://github.com/andrewheberle/flarefs/commit/ebd447310dd7aa6853877afd9a02921f1c1a8e69"
+        },
+        "date": 1797504126000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 541.6,
+            "range": "p90 +72.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 55,
+            "range": "p90 +130.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 54.7,
+            "range": "p90 +0.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 163.6,
+            "range": "p90 +0.6",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 107.4,
+            "range": "p90 +1.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1004.2,
+            "range": "p90 +480.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 492.3,
+            "range": "p90 +0.4",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.5",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 615.8,
+            "range": "p90 +223.3",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 492.5,
+            "range": "p90 +5.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 230.9,
+            "range": "p90 +1.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 226,
+            "range": "p90 +0.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 649.3,
+            "range": "p90 +0.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "737b08b4782226a47a5efa73e137eac94684666c",
+          "message": "feat(server): keep a dropped Session's Handles for 90 s, and resume it on reconnect (#458)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T14:15:16Z",
+          "tree_id": "667af49ba410c89f118347016579d19885d5b6d4",
+          "url": "https://github.com/andrewheberle/flarefs/commit/737b08b4782226a47a5efa73e137eac94684666c"
+        },
+        "date": 1797516921000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 541.3,
+            "range": "p90 +73.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 54.8,
+            "range": "p90 +30.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 54.8,
+            "range": "p90 +8.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 162.2,
+            "range": "p90 +1.1",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 107.8,
+            "range": "p90 +27.1",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1004.5,
+            "range": "p90 +0.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 492.2,
+            "range": "p90 +0.9",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.7",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 549.7,
+            "range": "p90 +1.0",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 492.3,
+            "range": "p90 +115.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 230.9,
+            "range": "p90 +1.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 224.4,
+            "range": "p90 +0.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 647.3,
+            "range": "p90 +5.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "f92286b67a9912504e0e50a83d70f7c00c88b868",
+          "message": "fix(client): rewinddir, long names and truncation times on Linux (#460)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-18T00:12:49Z",
+          "tree_id": "dcca053e714b363d33d08bc3858ab874074120d1",
+          "url": "https://github.com/andrewheberle/flarefs/commit/f92286b67a9912504e0e50a83d70f7c00c88b868"
+        },
+        "date": 1797552773000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 543.6,
+            "range": "p90 +1.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 55.9,
+            "range": "p90 +0.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 55.6,
+            "range": "p90 +1.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 163.8,
+            "range": "p90 +0.9",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.2",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108.3,
+            "range": "p90 +0.9",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1006.1,
+            "range": "p90 +1.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 493.7,
+            "range": "p90 +3.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.4",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 551.7,
+            "range": "p90 +0.4",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 492.9,
+            "range": "p90 +1.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 231.8,
+            "range": "p90 +3.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 224.8,
+            "range": "p90 +0.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 648.6,
+            "range": "p90 +2.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "b907bc4ba3e94486efbe3825dabf42d3049de73d",
+          "message": "fix: show a folder's new times after a name in it changes (#464)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-18T02:49:55Z",
+          "tree_id": "0c71147a849fdf77544669d118d0970c8e0d634c",
+          "url": "https://github.com/andrewheberle/flarefs/commit/b907bc4ba3e94486efbe3825dabf42d3049de73d"
+        },
+        "date": 1797562198000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 541.7,
+            "range": "p90 +2.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 54.9,
+            "range": "p90 +1.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 54.9,
+            "range": "p90 +13.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 163.8,
+            "range": "p90 +1.0",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 107.3,
+            "range": "p90 +0.1",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1003.7,
+            "range": "p90 +0.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 493.1,
+            "range": "p90 +2.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.4",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 549.5,
+            "range": "p90 +0.9",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 492.7,
+            "range": "p90 +7.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 230.9,
+            "range": "p90 +0.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 224.6,
+            "range": "p90 +2.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 652.7,
+            "range": "p90 +2.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "d03d48454dc4411cfce0847aa444dcaad7d701fe",
+          "message": "test(client): record Renews in the order they were written (#467)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-18T03:49:14Z",
+          "tree_id": "61510fc1e3bf131d3d00d59a85d71b013cd4e6ca",
+          "url": "https://github.com/andrewheberle/flarefs/commit/d03d48454dc4411cfce0847aa444dcaad7d701fe"
+        },
+        "date": 1797565757000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 543,
+            "range": "p90 +1.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 55.6,
+            "range": "p90 +0.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 55.6,
+            "range": "p90 +0.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 164.5,
+            "range": "p90 +0.3",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.4",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108.1,
+            "range": "p90 +0.3",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1006.9,
+            "range": "p90 +0.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 492,
+            "range": "p90 +1.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 548.7,
+            "range": "p90 +0.8",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.8",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 492.4,
+            "range": "p90 +0.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 231.3,
+            "range": "p90 +1.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 224.2,
+            "range": "p90 +1.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 647.3,
+            "range": "p90 +1.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "339930010+shrew-releaser[bot]@users.noreply.github.com",
+            "name": "shrew-releaser[bot]",
+            "username": "shrew-releaser[bot]"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "52873fb61f24bf6b08b557089e801ae141768cb9",
+          "message": "chore(release): v0.7.0 (#413)\n\nCo-authored-by: shrew-releaser[bot] <339930010+shrew-releaser[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-18T04:15:40Z",
+          "tree_id": "f7c75f4adbcb2638734c96e7257619a6ed7eb078",
+          "url": "https://github.com/andrewheberle/flarefs/commit/52873fb61f24bf6b08b557089e801ae141768cb9"
+        },
+        "date": 1797567343000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 543.8,
+            "range": "p90 +1.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 55.9,
+            "range": "p90 +0.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 55.8,
+            "range": "p90 +0.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 164,
+            "range": "p90 +0.1",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108.2,
+            "range": "p90 +1.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1007.3,
+            "range": "p90 +0.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 493.3,
+            "range": "p90 +1.9",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 552.3,
+            "range": "p90 +0.7",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 493.9,
+            "range": "p90 +2.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 231.1,
+            "range": "p90 +0.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 224.7,
+            "range": "p90 +1.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 651.9,
+            "range": "p90 +7.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
       {
         "commit": {
           "author": {
@@ -168,6 +5868,1982 @@ window.BENCHMARK_DATA = {
             "username": "web-flow"
           },
           "distinct": true,
+          "id": "b237787cde0f79b195a373f50bd388bf0139725b",
+          "message": "test(client): draw the integration proxy's delays with jitter (#397)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-15T03:04:14Z",
+          "tree_id": "d3feadd641fe2d5ab251e51be90f4cb9ea43c911",
+          "url": "https://github.com/andrewheberle/flarefs/commit/b237787cde0f79b195a373f50bd388bf0139725b"
+        },
+        "date": 1797303859000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4327.8,
+            "range": "p90 +2.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1190.4,
+            "range": "p90 +16.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 222.5,
+            "range": "p90 +1.6",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 78,
+            "range": "p90 +5.2",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "72304b12a9139e49e1c210574929d7c0e1711bf1",
+          "message": "docs: describe FlareFS as a beta in the README's status (#398)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-15T03:09:19Z",
+          "tree_id": "501138a303d4a4f471859238f61c69145ff5e25c",
+          "url": "https://github.com/andrewheberle/flarefs/commit/72304b12a9139e49e1c210574929d7c0e1711bf1"
+        },
+        "date": 1797304162000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4340.4,
+            "range": "p90 +40.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1216.4,
+            "range": "p90 +127.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 227.2,
+            "range": "p90 +0.4",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 85.3,
+            "range": "p90 +0.3",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "29139614+renovate[bot]@users.noreply.github.com",
+            "name": "renovate[bot]",
+            "username": "renovate[bot]"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "753265d9557dab7104c9a2ced686fef24ad81eee",
+          "message": "chore(deps): update dependency typescript-eslint to v8.76.0 (#392)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-15T04:00:13Z",
+          "tree_id": "b8bdfcb3737d9c637715182d87024c3b2e5ae5e4",
+          "url": "https://github.com/andrewheberle/flarefs/commit/753265d9557dab7104c9a2ced686fef24ad81eee"
+        },
+        "date": 1797307217000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4341.1,
+            "range": "p90 +1.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1335.3,
+            "range": "p90 +25.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 223.8,
+            "range": "p90 +3.6",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 87.3,
+            "range": "p90 +1.0",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "460c13a20e71d4403dceb8d3d2286b30f5972368",
+          "message": "feat(server): give a Volume a size, and count and push its Used space (#399)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-15T04:33:58Z",
+          "tree_id": "70975ac6573ee5edce1012722ca0e16eb6a5cfe0",
+          "url": "https://github.com/andrewheberle/flarefs/commit/460c13a20e71d4403dceb8d3d2286b30f5972368"
+        },
+        "date": 1797309242000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4350.4,
+            "range": "p90 +43.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1226.2,
+            "range": "p90 +160.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 225.2,
+            "range": "p90 +15.3",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 80.8,
+            "range": "p90 +0.7",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "22bd00f245a2b756fa21ceb746b05a56843d6eb8",
+          "message": "docs: describe FlareFS as a multi-user file system on Workers, Durable Objects and R2 (#401)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-15T07:29:45Z",
+          "tree_id": "0c6323aa6667e351de384a4bbb13fc9a42cb04ed",
+          "url": "https://github.com/andrewheberle/flarefs/commit/22bd00f245a2b756fa21ceb746b05a56843d6eb8"
+        },
+        "date": 1797319788000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4341.2,
+            "range": "p90 +6.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1201.6,
+            "range": "p90 +2.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 225.3,
+            "range": "p90 +0.1",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 84.5,
+            "range": "p90 +1.0",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "a6efffd082a061836aa4e95ee6915d5455e349b4",
+          "message": "feat(client): show a Volume's free space and refuse growth past its size (#400)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-15T07:32:07Z",
+          "tree_id": "7bac39b315f60bb1f35a668bd5ada4081a51d203",
+          "url": "https://github.com/andrewheberle/flarefs/commit/a6efffd082a061836aa4e95ee6915d5455e349b4"
+        },
+        "date": 1797319931000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4340.6,
+            "range": "p90 +196.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1217.6,
+            "range": "p90 +159.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 226,
+            "range": "p90 +2.7",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 82.2,
+            "range": "p90 +2.5",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "339930010+shrew-releaser[bot]@users.noreply.github.com",
+            "name": "shrew-releaser[bot]",
+            "username": "shrew-releaser[bot]"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "bc41022d97b3cbcaa454b60b32f2ed7072ee926d",
+          "message": "chore(release): v0.6.0 (#374)\n\nCo-authored-by: shrew-releaser[bot] <339930010+shrew-releaser[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-15T08:14:10Z",
+          "tree_id": "bc8a3196aa51485102b87e22a52bf36892cf2516",
+          "url": "https://github.com/andrewheberle/flarefs/commit/bc41022d97b3cbcaa454b60b32f2ed7072ee926d"
+        },
+        "date": 1797322453000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4335.3,
+            "range": "p90 +0.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1206.8,
+            "range": "p90 +9.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 225.3,
+            "range": "p90 +100.3",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 80.8,
+            "range": "p90 +0.8",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "8770812b7444766152687ecfbc710dff39fffe82",
+          "message": "test(client): run pjdfstest against a mount in the posix job (#408)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-15T12:03:54Z",
+          "tree_id": "08ee0f862d3cf20bd705bd11d76ae165e869c62e",
+          "url": "https://github.com/andrewheberle/flarefs/commit/8770812b7444766152687ecfbc710dff39fffe82"
+        },
+        "date": 1797336238000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4440.9,
+            "range": "p90 +2.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1179.9,
+            "range": "p90 +26.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 227,
+            "range": "p90 +1.6",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 141.7,
+            "range": "p90 +139.7",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "29139614+renovate[bot]@users.noreply.github.com",
+            "name": "renovate[bot]",
+            "username": "renovate[bot]"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "b48fed8fcb641ad95cf9e754fee65d3e8c184c06",
+          "message": "chore(deps): update dependency vite to v8.4.4 (#410)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-15T13:20:42Z",
+          "tree_id": "6df2db25b478b0d914cd20594bcac4f3b121ce2b",
+          "url": "https://github.com/andrewheberle/flarefs/commit/b48fed8fcb641ad95cf9e754fee65d3e8c184c06"
+        },
+        "date": 1797340845000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4337.9,
+            "range": "p90 +16.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1193.7,
+            "range": "p90 +2.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 224.7,
+            "range": "p90 +2.6",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 85.1,
+            "range": "p90 +0.1",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "a21165430d252adce853b53c710b5197043d392d",
+          "message": "fix(client): keep an allocation size asked for on Windows (#412)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-15T14:27:56Z",
+          "tree_id": "358dd9199b4b6753d0f91c1384d7aa6ea89583dd",
+          "url": "https://github.com/andrewheberle/flarefs/commit/a21165430d252adce853b53c710b5197043d392d"
+        },
+        "date": 1797344880000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4337.5,
+            "range": "p90 +0.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1207.4,
+            "range": "p90 +109.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 225.5,
+            "range": "p90 +3.2",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 83.7,
+            "range": "p90 +2.2",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "2c1b23b2d113b5844f8df97f1b63734cd0300739",
+          "message": "docs: a Session renews its sign-in in place (ADR 0041) (#415)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T00:40:21Z",
+          "tree_id": "e4c3a8c1c64f8968fe7e3ea189c007ca8294c130",
+          "url": "https://github.com/andrewheberle/flarefs/commit/2c1b23b2d113b5844f8df97f1b63734cd0300739"
+        },
+        "date": 1797381624000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4335.1,
+            "range": "p90 +2.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1197.6,
+            "range": "p90 +161.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 222.3,
+            "range": "p90 +0.1",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 78.5,
+            "range": "p90 +0.8",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "f96115ab0c82c03ff4f37fa8272c3627295a9e5f",
+          "message": "chore(docs): change whats allowed for PR descriptions (#419)",
+          "timestamp": "2026-12-16T01:20:18Z",
+          "tree_id": "4039c1f1d063e3d7a84dd3b518944acc57a59ab5",
+          "url": "https://github.com/andrewheberle/flarefs/commit/f96115ab0c82c03ff4f37fa8272c3627295a9e5f"
+        },
+        "date": 1797384021000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4526.7,
+            "range": "p90 +96.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1192.6,
+            "range": "p90 +6.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 225.9,
+            "range": "p90 +1.2",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 81.1,
+            "range": "p90 +0.3",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "0649cb7328026a578928d809cba41e1ab08f151c",
+          "message": "docs: a file has one name (ADR 0042) (#422)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T01:58:10Z",
+          "tree_id": "e08b4aaa48d2ea98bb086f848afd8004c4a5e22b",
+          "url": "https://github.com/andrewheberle/flarefs/commit/0649cb7328026a578928d809cba41e1ab08f151c"
+        },
+        "date": 1797386293000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4323.4,
+            "range": "p90 +6.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1207.7,
+            "range": "p90 +3.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 222.5,
+            "range": "p90 +1.7",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 77.5,
+            "range": "p90 +0.2",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "8e404fff2cfbf6bb964e9956d459e8d0b9e3723e",
+          "message": "chore: add runing file (#418)",
+          "timestamp": "2026-12-16T02:19:28Z",
+          "tree_id": "e3d861dd1026550b2b964f60a1e2680540fd7bc5",
+          "url": "https://github.com/andrewheberle/flarefs/commit/8e404fff2cfbf6bb964e9956d459e8d0b9e3723e"
+        },
+        "date": 1797387574000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4351.6,
+            "range": "p90 +7.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1202.9,
+            "range": "p90 +156.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 226.8,
+            "range": "p90 +0.5",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 84.5,
+            "range": "p90 +1.1",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "466ec088c93793e6c29e35e13b5fa0f350d69aab",
+          "message": "feat(web): leave hidden files and dotfiles out of listings (#423)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T02:27:00Z",
+          "tree_id": "c8e78756345caea618d86ed27f8b77eef04751d0",
+          "url": "https://github.com/andrewheberle/flarefs/commit/466ec088c93793e6c29e35e13b5fa0f350d69aab"
+        },
+        "date": 1797388024000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4333.7,
+            "range": "p90 +2.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1194,
+            "range": "p90 +7.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 227.5,
+            "range": "p90 +0.6",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 85,
+            "range": "p90 +0.4",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "2e5d71c4df2f8547b37e602ff5e9bc1d13ee41ab",
+          "message": "feat(client): show dotfiles as hidden on Windows (#424)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T05:55:01Z",
+          "tree_id": "87b593db0ae59cde4ffc7efb043e1e07ccc2c3f6",
+          "url": "https://github.com/andrewheberle/flarefs/commit/2e5d71c4df2f8547b37e602ff5e9bc1d13ee41ab"
+        },
+        "date": 1797400504000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4359.4,
+            "range": "p90 +0.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1205.5,
+            "range": "p90 +23.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 225.2,
+            "range": "p90 +1.5",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 86.7,
+            "range": "p90 +5.8",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "6f69748054fcdc37a0ac1a3ec43294c533a8427e",
+          "message": "ci: save a core dump when stress-ng crashes (#425)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T06:37:48Z",
+          "tree_id": "f1eef79f829d9af4a08a13c550db81e185a7a3e0",
+          "url": "https://github.com/andrewheberle/flarefs/commit/6f69748054fcdc37a0ac1a3ec43294c533a8427e"
+        },
+        "date": 1797403072000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4346,
+            "range": "p90 +8.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1208.9,
+            "range": "p90 +4.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 225.2,
+            "range": "p90 +3.3",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 85,
+            "range": "p90 +1.6",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "1dfd1c22add721526cb1c3c379e376fb6aa8085c",
+          "message": "test(client): run stress-ng's fstat and fpunch against a mount (#426)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T07:11:16Z",
+          "tree_id": "faf0e94c5a5900557795cbcf8a81864ef18ece2f",
+          "url": "https://github.com/andrewheberle/flarefs/commit/1dfd1c22add721526cb1c3c379e376fb6aa8085c"
+        },
+        "date": 1797405080000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4336.9,
+            "range": "p90 +13.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1181.5,
+            "range": "p90 +12.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 228.7,
+            "range": "p90 +0.1",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 86.3,
+            "range": "p90 +0.0",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "59a9473b7d3d066034e30c693d09edcbc453159c",
+          "message": "fix(client): keep a file usable on Linux after it's unlinked while open (#427)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T09:17:21Z",
+          "tree_id": "f0b71ea1de44334ed8f1964a675d670432f4adb7",
+          "url": "https://github.com/andrewheberle/flarefs/commit/59a9473b7d3d066034e30c693d09edcbc453159c"
+        },
+        "date": 1797412645000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4337.1,
+            "range": "p90 +9.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1200.5,
+            "range": "p90 +7.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 222.7,
+            "range": "p90 +0.3",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 78.4,
+            "range": "p90 +0.3",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "982f7e4bf8233549f778f580e3ce5fe4b9a3ad82",
+          "message": "test(server): budget what a large file's Commit costs (#430)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T10:44:34Z",
+          "tree_id": "267801b41ce33f9ecc97712eb3d8799a3504a914",
+          "url": "https://github.com/andrewheberle/flarefs/commit/982f7e4bf8233549f778f580e3ce5fe4b9a3ad82"
+        },
+        "date": 1797417878000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4331.7,
+            "range": "p90 +9.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1201.8,
+            "range": "p90 +1.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 225,
+            "range": "p90 +2.2",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 84.1,
+            "range": "p90 +0.9",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "28958e0ee19afed1320686ccfed06d9245981026",
+          "message": "ci: stop the chown stressor and the scenario suite failing on timing (#431)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T11:14:23Z",
+          "tree_id": "0806a42dc8c0b685858f9e503884def51f3a6138",
+          "url": "https://github.com/andrewheberle/flarefs/commit/28958e0ee19afed1320686ccfed06d9245981026"
+        },
+        "date": 1797419667000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4327.8,
+            "range": "p90 +3.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1200.7,
+            "range": "p90 +16.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 222.4,
+            "range": "p90 +1.6",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 78,
+            "range": "p90 +0.4",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "29139614+renovate[bot]@users.noreply.github.com",
+            "name": "renovate[bot]",
+            "username": "renovate[bot]"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "773bebd944f8240f45da811316f5b53b0d093ee0",
+          "message": "chore(deps): update dependency @cloudflare/vitest-plugin to v1.12.0 (#428)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-16T11:52:56Z",
+          "tree_id": "26526d613f3e8a1b0814e07e1cdd16eab4f551a2",
+          "url": "https://github.com/andrewheberle/flarefs/commit/773bebd944f8240f45da811316f5b53b0d093ee0"
+        },
+        "date": 1797421980000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4324.7,
+            "range": "p90 +14.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1201.4,
+            "range": "p90 +5.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 224.1,
+            "range": "p90 +2.2",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 78.6,
+            "range": "p90 +0.4",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "7781a2543126c4bfb97645ec26c4bb4660ca6c34",
+          "message": "chore: enhance README with additional badges (#432)",
+          "timestamp": "2026-12-16T12:05:10Z",
+          "tree_id": "1e846233a79c80deee7168e6157d8e3433d6be09",
+          "url": "https://github.com/andrewheberle/flarefs/commit/7781a2543126c4bfb97645ec26c4bb4660ca6c34"
+        },
+        "date": 1797422713000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4332.9,
+            "range": "p90 +5.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1204,
+            "range": "p90 +11.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 225.5,
+            "range": "p90 +0.7",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 79.2,
+            "range": "p90 +0.1",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "29139614+renovate[bot]@users.noreply.github.com",
+            "name": "renovate[bot]",
+            "username": "renovate[bot]"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "55f1b0fc75902bb961a03c0f0719af6facc70d69",
+          "message": "chore(deps): update dependency wrangler to v4.174.0 (#429)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-16T12:05:33Z",
+          "tree_id": "e124d8f3c0f125728fb05a89584416e360cd4b15",
+          "url": "https://github.com/andrewheberle/flarefs/commit/55f1b0fc75902bb961a03c0f0719af6facc70d69"
+        },
+        "date": 1797422737000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4325.5,
+            "range": "p90 +5.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1199.1,
+            "range": "p90 +5.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 220.5,
+            "range": "p90 +3.2",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 71.3,
+            "range": "p90 +0.7",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "35becb5fd1540c2afc48724d9e1dc8ed9178a76b",
+          "message": "docs: warn that writing a database from two machines can lose data (#437)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T14:15:48Z",
+          "tree_id": "16d1cc654a6c8be79778d3701a1e94ab8e373503",
+          "url": "https://github.com/andrewheberle/flarefs/commit/35becb5fd1540c2afc48724d9e1dc8ed9178a76b"
+        },
+        "date": 1797430552000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4339.1,
+            "range": "p90 +15.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1204.2,
+            "range": "p90 +5.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 228.2,
+            "range": "p90 +0.1",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 77.2,
+            "range": "p90 +2.0",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "009d5c3f2c644182127f8673b5a2214e51085894",
+          "message": "feat(server): take service keys with the mcp scope at /mcp (#438)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T02:45:33Z",
+          "tree_id": "8af2d7c72ae3949592a538b2e98f18ee5038d7c5",
+          "url": "https://github.com/andrewheberle/flarefs/commit/009d5c3f2c644182127f8673b5a2214e51085894"
+        },
+        "date": 1797475537000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4344.1,
+            "range": "p90 +2.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1212.7,
+            "range": "p90 +19.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 226.7,
+            "range": "p90 +1.1",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 78.3,
+            "range": "p90 +0.7",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "f55ec31b0279f4874c5c11f710ccac516e05fe09",
+          "message": "fix(client): fail an open file whose content another machine changed (#441)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T04:16:56Z",
+          "tree_id": "d742a7bac397da648ddb3c016c3aeb89fdd63ab6",
+          "url": "https://github.com/andrewheberle/flarefs/commit/f55ec31b0279f4874c5c11f710ccac516e05fe09"
+        },
+        "date": 1797481020000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4336.1,
+            "range": "p90 +2.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1208.2,
+            "range": "p90 +153.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 226.4,
+            "range": "p90 +0.8",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 73,
+            "range": "p90 +1.5",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "21ab407d855a3383e4b8dc8658097028033196c5",
+          "message": "fix(server)!: let only one Session at a time have a file open for writing (#442)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T06:01:40Z",
+          "tree_id": "81a1bb1d1a6c5693e2d9a5458d5cab202f955da2",
+          "url": "https://github.com/andrewheberle/flarefs/commit/21ab407d855a3383e4b8dc8658097028033196c5"
+        },
+        "date": 1797487304000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4350.1,
+            "range": "p90 +26.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1191.3,
+            "range": "p90 +190.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 225.3,
+            "range": "p90 +7.7",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 73.7,
+            "range": "p90 +1.0",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "3b60b94f622b8e17248d53871a3633e5da1d014e",
+          "message": "docs: record ADR 0044, a tray app that shows each mount and signs the user back in (#452)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T07:28:10Z",
+          "tree_id": "09ac04ee6ed7cbfcd1f9394e21f556c1dd2f36ff",
+          "url": "https://github.com/andrewheberle/flarefs/commit/3b60b94f622b8e17248d53871a3633e5da1d014e"
+        },
+        "date": 1797492493000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4329.1,
+            "range": "p90 +11.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1201.4,
+            "range": "p90 +8.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 223.4,
+            "range": "p90 +3.6",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 74.5,
+            "range": "p90 +0.1",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "248c8bb82e52c22e9c880d314ed563509a91278b",
+          "message": "feat(server): renew a Session's sign-in over its WebSocket (#443)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T07:43:51Z",
+          "tree_id": "879d075cb590e54d1bbd27c47ac6deb16bae31ee",
+          "url": "https://github.com/andrewheberle/flarefs/commit/248c8bb82e52c22e9c880d314ed563509a91278b"
+        },
+        "date": 1797493435000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4332.2,
+            "range": "p90 +1.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1209.9,
+            "range": "p90 +13.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 223,
+            "range": "p90 +0.2",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 72.1,
+            "range": "p90 +0.7",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "86420a7797e89f82bb36073ba5353fcaf597140b",
+          "message": "fix(client): fail a flush waiting on a Commit that went to a Conflicted copy (#455)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T09:10:55Z",
+          "tree_id": "307cb773dc5459fc49bdc50cd8fd86be746393c9",
+          "url": "https://github.com/andrewheberle/flarefs/commit/86420a7797e89f82bb36073ba5353fcaf597140b"
+        },
+        "date": 1797498659000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4521.3,
+            "range": "p90 +0.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1193.7,
+            "range": "p90 +157.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 224.9,
+            "range": "p90 +11.8",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 98.9,
+            "range": "p90 +49.5",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "4f6088fc5fc79b74868b01d2f5a86fb54675db46",
+          "message": "feat(client): renew a Session's sign-in in place (#454)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T09:37:59Z",
+          "tree_id": "f3bfac4bf50c57b2f45009d9bdf3b6a196b44d9d",
+          "url": "https://github.com/andrewheberle/flarefs/commit/4f6088fc5fc79b74868b01d2f5a86fb54675db46"
+        },
+        "date": 1797500283000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4789.8,
+            "range": "p90 +318.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1325.4,
+            "range": "p90 +173.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 226,
+            "range": "p90 +352.8",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 81.6,
+            "range": "p90 +134.1",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "ebd447310dd7aa6853877afd9a02921f1c1a8e69",
+          "message": "feat(web): renew a Session's sign-in through a Worker route (#456)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T10:42:01Z",
+          "tree_id": "4a7a775b2523bbd41c70f169418afb6a4963b5b5",
+          "url": "https://github.com/andrewheberle/flarefs/commit/ebd447310dd7aa6853877afd9a02921f1c1a8e69"
+        },
+        "date": 1797504126000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4507.5,
+            "range": "p90 +208.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1204.8,
+            "range": "p90 +66.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 225.8,
+            "range": "p90 +6.4",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 75,
+            "range": "p90 +13.6",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "737b08b4782226a47a5efa73e137eac94684666c",
+          "message": "feat(server): keep a dropped Session's Handles for 90 s, and resume it on reconnect (#458)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T14:15:16Z",
+          "tree_id": "667af49ba410c89f118347016579d19885d5b6d4",
+          "url": "https://github.com/andrewheberle/flarefs/commit/737b08b4782226a47a5efa73e137eac94684666c"
+        },
+        "date": 1797516921000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4465.1,
+            "range": "p90 +102.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1200.4,
+            "range": "p90 +44.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 302.4,
+            "range": "p90 +4.1",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 74.9,
+            "range": "p90 +1.6",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "f92286b67a9912504e0e50a83d70f7c00c88b868",
+          "message": "fix(client): rewinddir, long names and truncation times on Linux (#460)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-18T00:12:49Z",
+          "tree_id": "dcca053e714b363d33d08bc3858ab874074120d1",
+          "url": "https://github.com/andrewheberle/flarefs/commit/f92286b67a9912504e0e50a83d70f7c00c88b868"
+        },
+        "date": 1797552773000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4327.5,
+            "range": "p90 +3.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1210.4,
+            "range": "p90 +1.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 223.8,
+            "range": "p90 +0.7",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 75.4,
+            "range": "p90 +0.4",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "b907bc4ba3e94486efbe3825dabf42d3049de73d",
+          "message": "fix: show a folder's new times after a name in it changes (#464)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-18T02:49:55Z",
+          "tree_id": "0c71147a849fdf77544669d118d0970c8e0d634c",
+          "url": "https://github.com/andrewheberle/flarefs/commit/b907bc4ba3e94486efbe3825dabf42d3049de73d"
+        },
+        "date": 1797562198000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4332,
+            "range": "p90 +133.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1198.1,
+            "range": "p90 +171.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 225.6,
+            "range": "p90 +2.1",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 73.1,
+            "range": "p90 +3.2",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "d03d48454dc4411cfce0847aa444dcaad7d701fe",
+          "message": "test(client): record Renews in the order they were written (#467)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-18T03:49:14Z",
+          "tree_id": "61510fc1e3bf131d3d00d59a85d71b013cd4e6ca",
+          "url": "https://github.com/andrewheberle/flarefs/commit/d03d48454dc4411cfce0847aa444dcaad7d701fe"
+        },
+        "date": 1797565757000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4318.7,
+            "range": "p90 +57.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1348.2,
+            "range": "p90 +2.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 219.3,
+            "range": "p90 +1.5",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 71.7,
+            "range": "p90 +1.1",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "339930010+shrew-releaser[bot]@users.noreply.github.com",
+            "name": "shrew-releaser[bot]",
+            "username": "shrew-releaser[bot]"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "52873fb61f24bf6b08b557089e801ae141768cb9",
+          "message": "chore(release): v0.7.0 (#413)\n\nCo-authored-by: shrew-releaser[bot] <339930010+shrew-releaser[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-18T04:15:40Z",
+          "tree_id": "f7c75f4adbcb2638734c96e7257619a6ed7eb078",
+          "url": "https://github.com/andrewheberle/flarefs/commit/52873fb61f24bf6b08b557089e801ae141768cb9"
+        },
+        "date": 1797567343000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4331.5,
+            "range": "p90 +1.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1203.5,
+            "range": "p90 +20.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 224.6,
+            "range": "p90 +0.1",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 74.3,
+            "range": "p90 +1.4",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
           "id": "fa761596ed0d94b2dc3fcced1d9fcfb1730078ef",
           "message": "ci(client): compare scenario times with the latest main run (#473)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
           "timestamp": "2026-12-18T13:57:11+08:00",
@@ -209,6 +7885,7098 @@ window.BENCHMARK_DATA = {
       }
     ],
     "scenarios-windows-steady": [
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "b237787cde0f79b195a373f50bd388bf0139725b",
+          "message": "test(client): draw the integration proxy's delays with jitter (#397)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-15T03:04:14Z",
+          "tree_id": "d3feadd641fe2d5ab251e51be90f4cb9ea43c911",
+          "url": "https://github.com/andrewheberle/flarefs/commit/b237787cde0f79b195a373f50bd388bf0139725b"
+        },
+        "date": 1797303859000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 494.7,
+            "range": "p90 +20.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 218.1,
+            "range": "p90 +0.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 109.5,
+            "range": "p90 +2.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 54.2,
+            "range": "p90 +0.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 218.6,
+            "range": "p90 +0.6",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 55.7,
+            "range": "p90 +0.9",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108.8,
+            "range": "p90 +23.5",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1020.7,
+            "range": "p90 +2.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 605.9,
+            "range": "p90 +0.8",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 55.8,
+            "range": "p90 +0.9",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 665,
+            "range": "p90 +0.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 55.7,
+            "range": "p90 +2.0",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 606,
+            "range": "p90 +13.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 237.4,
+            "range": "p90 +1.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 346.4,
+            "range": "p90 +2.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 608.1,
+            "range": "p90 +5.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1110.3,
+            "range": "p90 +12.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 221.1,
+            "range": "p90 +3.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 222.7,
+            "range": "p90 +58.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 657.6,
+            "range": "p90 +1.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "72304b12a9139e49e1c210574929d7c0e1711bf1",
+          "message": "docs: describe FlareFS as a beta in the README's status (#398)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-15T03:09:19Z",
+          "tree_id": "501138a303d4a4f471859238f61c69145ff5e25c",
+          "url": "https://github.com/andrewheberle/flarefs/commit/72304b12a9139e49e1c210574929d7c0e1711bf1"
+        },
+        "date": 1797304162000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 497.8,
+            "range": "p90 +22.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 223,
+            "range": "p90 +2.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 112.4,
+            "range": "p90 +14.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 54.4,
+            "range": "p90 +0.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 220.4,
+            "range": "p90 +2.4",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 56.3,
+            "range": "p90 +0.5",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108.8,
+            "range": "p90 +0.6",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1035.8,
+            "range": "p90 +2.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 612.3,
+            "range": "p90 +1.4",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 57.7,
+            "range": "p90 +1.6",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 670.9,
+            "range": "p90 +17.0",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 57.3,
+            "range": "p90 +0.7",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 612.3,
+            "range": "p90 +9.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 239.7,
+            "range": "p90 +0.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 349.4,
+            "range": "p90 +1.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 623,
+            "range": "p90 +5.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1131.4,
+            "range": "p90 +21.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 227,
+            "range": "p90 +2.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 227.9,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 664.4,
+            "range": "p90 +23.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "29139614+renovate[bot]@users.noreply.github.com",
+            "name": "renovate[bot]",
+            "username": "renovate[bot]"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "753265d9557dab7104c9a2ced686fef24ad81eee",
+          "message": "chore(deps): update dependency typescript-eslint to v8.76.0 (#392)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-15T04:00:13Z",
+          "tree_id": "b8bdfcb3737d9c637715182d87024c3b2e5ae5e4",
+          "url": "https://github.com/andrewheberle/flarefs/commit/753265d9557dab7104c9a2ced686fef24ad81eee"
+        },
+        "date": 1797307217000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 498.4,
+            "range": "p90 +16.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 225.4,
+            "range": "p90 +11.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 113.1,
+            "range": "p90 +1.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 55.1,
+            "range": "p90 +0.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 222.9,
+            "range": "p90 +1.3",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 56.9,
+            "range": "p90 +0.4",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108.8,
+            "range": "p90 +1.7",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.4",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1034.5,
+            "range": "p90 +2.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 614.6,
+            "range": "p90 +0.9",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 58.2,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 671.8,
+            "range": "p90 +2.8",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 57.8,
+            "range": "p90 +1.4",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 613.1,
+            "range": "p90 +24.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 239.2,
+            "range": "p90 +1.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 350.1,
+            "range": "p90 +1.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 622.4,
+            "range": "p90 +11.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1137.7,
+            "range": "p90 +33.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 227.1,
+            "range": "p90 +1.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 229.2,
+            "range": "p90 +1.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 662.6,
+            "range": "p90 +2.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "460c13a20e71d4403dceb8d3d2286b30f5972368",
+          "message": "feat(server): give a Volume a size, and count and push its Used space (#399)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-15T04:33:58Z",
+          "tree_id": "70975ac6573ee5edce1012722ca0e16eb6a5cfe0",
+          "url": "https://github.com/andrewheberle/flarefs/commit/460c13a20e71d4403dceb8d3d2286b30f5972368"
+        },
+        "date": 1797309242000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 496.1,
+            "range": "p90 +24.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 219.5,
+            "range": "p90 +2.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 110.5,
+            "range": "p90 +0.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 54.4,
+            "range": "p90 +0.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 220,
+            "range": "p90 +1.9",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 55.9,
+            "range": "p90 +0.2",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108.2,
+            "range": "p90 +0.7",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1025.7,
+            "range": "p90 +0.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 608.1,
+            "range": "p90 +0.4",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 56.4,
+            "range": "p90 +1.5",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 666.7,
+            "range": "p90 +14.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 55.6,
+            "range": "p90 +0.8",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 609.1,
+            "range": "p90 +12.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 238.7,
+            "range": "p90 +13.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 347.2,
+            "range": "p90 +1.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 613.5,
+            "range": "p90 +0.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1118.7,
+            "range": "p90 +7.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 223.5,
+            "range": "p90 +1.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 226.2,
+            "range": "p90 +0.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 660.4,
+            "range": "p90 +44.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "22bd00f245a2b756fa21ceb746b05a56843d6eb8",
+          "message": "docs: describe FlareFS as a multi-user file system on Workers, Durable Objects and R2 (#401)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-15T07:29:45Z",
+          "tree_id": "0c6323aa6667e351de384a4bbb13fc9a42cb04ed",
+          "url": "https://github.com/andrewheberle/flarefs/commit/22bd00f245a2b756fa21ceb746b05a56843d6eb8"
+        },
+        "date": 1797319788000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 496.9,
+            "range": "p90 +2.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 222.5,
+            "range": "p90 +1.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 111.9,
+            "range": "p90 +78.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 54.8,
+            "range": "p90 +0.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 220.5,
+            "range": "p90 +2.5",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 56.6,
+            "range": "p90 +0.3",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108.4,
+            "range": "p90 +1.3",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1025.3,
+            "range": "p90 +5.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 609.3,
+            "range": "p90 +1.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 239,
+            "range": "p90 +3.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 349.5,
+            "range": "p90 +1.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 613.8,
+            "range": "p90 +1.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1129.4,
+            "range": "p90 +41.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 225.4,
+            "range": "p90 +4.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 226.2,
+            "range": "p90 +1.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 657.4,
+            "range": "p90 +20.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "a6efffd082a061836aa4e95ee6915d5455e349b4",
+          "message": "feat(client): show a Volume's free space and refuse growth past its size (#400)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-15T07:32:07Z",
+          "tree_id": "7bac39b315f60bb1f35a668bd5ada4081a51d203",
+          "url": "https://github.com/andrewheberle/flarefs/commit/a6efffd082a061836aa4e95ee6915d5455e349b4"
+        },
+        "date": 1797319931000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 496.1,
+            "range": "p90 +1.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 223.5,
+            "range": "p90 +0.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 111.6,
+            "range": "p90 +0.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 54.6,
+            "range": "p90 +1.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 220.9,
+            "range": "p90 +1.2",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 56.4,
+            "range": "p90 +0.6",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 109.2,
+            "range": "p90 +0.8",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.3",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1027.3,
+            "range": "p90 +4.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 609.7,
+            "range": "p90 +1.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 56.4,
+            "range": "p90 +1.9",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 668.4,
+            "range": "p90 +0.0",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 56.9,
+            "range": "p90 +0.5",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 610.4,
+            "range": "p90 +5.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 239.4,
+            "range": "p90 +0.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 347.8,
+            "range": "p90 +3.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 613.3,
+            "range": "p90 +1.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1123.1,
+            "range": "p90 +2.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 222.7,
+            "range": "p90 +3.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 224.7,
+            "range": "p90 +2.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 658.5,
+            "range": "p90 +0.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "339930010+shrew-releaser[bot]@users.noreply.github.com",
+            "name": "shrew-releaser[bot]",
+            "username": "shrew-releaser[bot]"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "bc41022d97b3cbcaa454b60b32f2ed7072ee926d",
+          "message": "chore(release): v0.6.0 (#374)\n\nCo-authored-by: shrew-releaser[bot] <339930010+shrew-releaser[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-15T08:14:10Z",
+          "tree_id": "bc8a3196aa51485102b87e22a52bf36892cf2516",
+          "url": "https://github.com/andrewheberle/flarefs/commit/bc41022d97b3cbcaa454b60b32f2ed7072ee926d"
+        },
+        "date": 1797322453000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 498.3,
+            "range": "p90 +0.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 222.7,
+            "range": "p90 +1.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 112.7,
+            "range": "p90 +1.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 55.1,
+            "range": "p90 +0.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 221.3,
+            "range": "p90 +2.3",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 57.4,
+            "range": "p90 +0.3",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 109.6,
+            "range": "p90 +0.8",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.5",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1027.5,
+            "range": "p90 +26.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 610.4,
+            "range": "p90 +8.6",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 58.3,
+            "range": "p90 +0.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 672.4,
+            "range": "p90 +0.3",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 58.6,
+            "range": "p90 +1.4",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 613,
+            "range": "p90 +0.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 240.3,
+            "range": "p90 +18.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 350.1,
+            "range": "p90 +1.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 623.3,
+            "range": "p90 +0.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1128.1,
+            "range": "p90 +13.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 228.2,
+            "range": "p90 +1.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 227.7,
+            "range": "p90 +5.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 660,
+            "range": "p90 +0.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "b6959fcc0b09f85270b6ffb8c724c54a0e03d2b1",
+          "message": "test(client): run stress-ng against a mount in a non-gating posix job (#405)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-15T10:56:44Z",
+          "tree_id": "b6d6875fc5e4dd536a0864e7dc63b5fa0d52b8b9",
+          "url": "https://github.com/andrewheberle/flarefs/commit/b6959fcc0b09f85270b6ffb8c724c54a0e03d2b1"
+        },
+        "date": 1797332208000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 497.3,
+            "range": "p90 +20.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 223.9,
+            "range": "p90 +1.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 113.2,
+            "range": "p90 +2.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 54.9,
+            "range": "p90 +1.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 221.2,
+            "range": "p90 +0.2",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 55.9,
+            "range": "p90 +2.9",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 109,
+            "range": "p90 +0.7",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1036.8,
+            "range": "p90 +0.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 611,
+            "range": "p90 +3.5",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 57.6,
+            "range": "p90 +0.9",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 674.4,
+            "range": "p90 +21.6",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 57.8,
+            "range": "p90 +1.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 612.1,
+            "range": "p90 +19.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 239.3,
+            "range": "p90 +2.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 350.5,
+            "range": "p90 +1.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 624.5,
+            "range": "p90 +0.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1142.7,
+            "range": "p90 +80.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 231.3,
+            "range": "p90 +2.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 230.6,
+            "range": "p90 +0.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 664.5,
+            "range": "p90 +13.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "8770812b7444766152687ecfbc710dff39fffe82",
+          "message": "test(client): run pjdfstest against a mount in the posix job (#408)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-15T12:03:54Z",
+          "tree_id": "08ee0f862d3cf20bd705bd11d76ae165e869c62e",
+          "url": "https://github.com/andrewheberle/flarefs/commit/8770812b7444766152687ecfbc710dff39fffe82"
+        },
+        "date": 1797336238000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 499.1,
+            "range": "p90 +22.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 225.5,
+            "range": "p90 +2.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 113.5,
+            "range": "p90 +0.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 54.8,
+            "range": "p90 +1.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 224.5,
+            "range": "p90 +10.0",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 57.1,
+            "range": "p90 +4.3",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 110.1,
+            "range": "p90 +1.5",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1037,
+            "range": "p90 +1.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 629.3,
+            "range": "p90 +1.3",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 58.3,
+            "range": "p90 +0.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 682.2,
+            "range": "p90 +6.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 58.5,
+            "range": "p90 +2.6",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 616.8,
+            "range": "p90 +19.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 240.2,
+            "range": "p90 +1.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 351.6,
+            "range": "p90 +3.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 623.9,
+            "range": "p90 +8.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1150,
+            "range": "p90 +28.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 232.3,
+            "range": "p90 +2.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 230.6,
+            "range": "p90 +2.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 662.5,
+            "range": "p90 +0.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "45c5eea12dfd4c2d9587504ad4288a348d66ffc5",
+          "message": "test(client): run winfsp-tests against a mount in a posix (windows) job (#409)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-15T13:09:56Z",
+          "tree_id": "67676db112900898b3dc074b1d9b1cd69e73c0f6",
+          "url": "https://github.com/andrewheberle/flarefs/commit/45c5eea12dfd4c2d9587504ad4288a348d66ffc5"
+        },
+        "date": 1797340200000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 496.4,
+            "range": "p90 +17.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 219.4,
+            "range": "p90 +1.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 110.7,
+            "range": "p90 +1.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 54.5,
+            "range": "p90 +0.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 219.7,
+            "range": "p90 +1.0",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 56.1,
+            "range": "p90 +0.1",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108.2,
+            "range": "p90 +0.3",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1029.8,
+            "range": "p90 +4.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 608.4,
+            "range": "p90 +1.9",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 56.4,
+            "range": "p90 +0.5",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 667.7,
+            "range": "p90 +0.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 55.8,
+            "range": "p90 +1.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 608,
+            "range": "p90 +16.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 238.8,
+            "range": "p90 +0.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 347.3,
+            "range": "p90 +10.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 614,
+            "range": "p90 +2.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1127.4,
+            "range": "p90 +46.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 223.8,
+            "range": "p90 +5.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 225.8,
+            "range": "p90 +1.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 661.6,
+            "range": "p90 +0.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.4",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "29139614+renovate[bot]@users.noreply.github.com",
+            "name": "renovate[bot]",
+            "username": "renovate[bot]"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "b48fed8fcb641ad95cf9e754fee65d3e8c184c06",
+          "message": "chore(deps): update dependency vite to v8.4.4 (#410)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-15T13:20:42Z",
+          "tree_id": "6df2db25b478b0d914cd20594bcac4f3b121ce2b",
+          "url": "https://github.com/andrewheberle/flarefs/commit/b48fed8fcb641ad95cf9e754fee65d3e8c184c06"
+        },
+        "date": 1797340845000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 500.3,
+            "range": "p90 +24.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 225.6,
+            "range": "p90 +11.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 114,
+            "range": "p90 +1.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 54.6,
+            "range": "p90 +1.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 223.1,
+            "range": "p90 +2.3",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 57.3,
+            "range": "p90 +0.4",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108.9,
+            "range": "p90 +0.9",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.5",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1038.4,
+            "range": "p90 +0.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 614.8,
+            "range": "p90 +4.5",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 58.4,
+            "range": "p90 +3.0",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 677.9,
+            "range": "p90 +24.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 58.1,
+            "range": "p90 +0.6",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 614.3,
+            "range": "p90 +2.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 239.6,
+            "range": "p90 +0.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 351,
+            "range": "p90 +1.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 624.9,
+            "range": "p90 +3.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1146.6,
+            "range": "p90 +18.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 231.9,
+            "range": "p90 +5.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 229.7,
+            "range": "p90 +2.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 664.6,
+            "range": "p90 +15.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "a21165430d252adce853b53c710b5197043d392d",
+          "message": "fix(client): keep an allocation size asked for on Windows (#412)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-15T14:27:56Z",
+          "tree_id": "358dd9199b4b6753d0f91c1384d7aa6ea89583dd",
+          "url": "https://github.com/andrewheberle/flarefs/commit/a21165430d252adce853b53c710b5197043d392d"
+        },
+        "date": 1797344880000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 505.1,
+            "range": "p90 +19.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 231.4,
+            "range": "p90 +36.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 114.9,
+            "range": "p90 +5.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 55.6,
+            "range": "p90 +0.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 225.1,
+            "range": "p90 +3.8",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 58.3,
+            "range": "p90 +0.6",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 110.8,
+            "range": "p90 +2.3",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.5",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1038,
+            "range": "p90 +6.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 618,
+            "range": "p90 +25.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 59.8,
+            "range": "p90 +1.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 676.6,
+            "range": "p90 +8.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 57.1,
+            "range": "p90 +1.3",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 619.7,
+            "range": "p90 +13.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 241.3,
+            "range": "p90 +0.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 353.2,
+            "range": "p90 +3.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 629.7,
+            "range": "p90 +17.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1163.9,
+            "range": "p90 +15.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 234.3,
+            "range": "p90 +4.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 231.1,
+            "range": "p90 +1.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 670.9,
+            "range": "p90 +11.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.4",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "2c1b23b2d113b5844f8df97f1b63734cd0300739",
+          "message": "docs: a Session renews its sign-in in place (ADR 0041) (#415)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T00:40:21Z",
+          "tree_id": "e4c3a8c1c64f8968fe7e3ea189c007ca8294c130",
+          "url": "https://github.com/andrewheberle/flarefs/commit/2c1b23b2d113b5844f8df97f1b63734cd0300739"
+        },
+        "date": 1797381624000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 496.6,
+            "range": "p90 +28.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 221.5,
+            "range": "p90 +2.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 111.5,
+            "range": "p90 +1.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 54.4,
+            "range": "p90 +0.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 221.8,
+            "range": "p90 +1.2",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 56.2,
+            "range": "p90 +0.6",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 109.3,
+            "range": "p90 +0.7",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.3",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1027.5,
+            "range": "p90 +1.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 609,
+            "range": "p90 +1.8",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 57.1,
+            "range": "p90 +0.0",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 668.5,
+            "range": "p90 +2.9",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 56.1,
+            "range": "p90 +0.9",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 611,
+            "range": "p90 +2.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 238.9,
+            "range": "p90 +0.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 348.8,
+            "range": "p90 +1.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 613.5,
+            "range": "p90 +2.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1125.1,
+            "range": "p90 +63.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 227.2,
+            "range": "p90 +61.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 226.8,
+            "range": "p90 +0.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 657.8,
+            "range": "p90 +3.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "f96115ab0c82c03ff4f37fa8272c3627295a9e5f",
+          "message": "chore(docs): change whats allowed for PR descriptions (#419)",
+          "timestamp": "2026-12-16T01:20:18Z",
+          "tree_id": "4039c1f1d063e3d7a84dd3b518944acc57a59ab5",
+          "url": "https://github.com/andrewheberle/flarefs/commit/f96115ab0c82c03ff4f37fa8272c3627295a9e5f"
+        },
+        "date": 1797384021000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 497.4,
+            "range": "p90 +13.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 221.5,
+            "range": "p90 +20.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 111.8,
+            "range": "p90 +0.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 54.8,
+            "range": "p90 +0.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 221,
+            "range": "p90 +0.5",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 56.5,
+            "range": "p90 +1.0",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108.6,
+            "range": "p90 +0.7",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.4",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1027.9,
+            "range": "p90 +5.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 608.9,
+            "range": "p90 +1.0",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 57.5,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 669.8,
+            "range": "p90 +3.5",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 58,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 611.1,
+            "range": "p90 +20.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 239.7,
+            "range": "p90 +1.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 349.1,
+            "range": "p90 +0.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 618.2,
+            "range": "p90 +2.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1126.6,
+            "range": "p90 +10.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 226.8,
+            "range": "p90 +7.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 227.2,
+            "range": "p90 +0.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 661.7,
+            "range": "p90 +1.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "0649cb7328026a578928d809cba41e1ab08f151c",
+          "message": "docs: a file has one name (ADR 0042) (#422)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T01:58:10Z",
+          "tree_id": "e08b4aaa48d2ea98bb086f848afd8004c4a5e22b",
+          "url": "https://github.com/andrewheberle/flarefs/commit/0649cb7328026a578928d809cba41e1ab08f151c"
+        },
+        "date": 1797386293000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 495.8,
+            "range": "p90 +3.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 219.6,
+            "range": "p90 +9.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 110.1,
+            "range": "p90 +5.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 54.5,
+            "range": "p90 +3.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 221,
+            "range": "p90 +0.3",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 56,
+            "range": "p90 +0.7",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108.6,
+            "range": "p90 +0.4",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.3",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1026.2,
+            "range": "p90 +1.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 608.3,
+            "range": "p90 +0.6",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 56.7,
+            "range": "p90 +0.0",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 664.4,
+            "range": "p90 +0.8",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 57.4,
+            "range": "p90 +8.9",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 609.2,
+            "range": "p90 +6.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 239.5,
+            "range": "p90 +4.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 349,
+            "range": "p90 +0.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 613.7,
+            "range": "p90 +2.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1125,
+            "range": "p90 +27.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 225.9,
+            "range": "p90 +40.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 227.1,
+            "range": "p90 +6.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 658,
+            "range": "p90 +13.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "8e404fff2cfbf6bb964e9956d459e8d0b9e3723e",
+          "message": "chore: add runing file (#418)",
+          "timestamp": "2026-12-16T02:19:28Z",
+          "tree_id": "e3d861dd1026550b2b964f60a1e2680540fd7bc5",
+          "url": "https://github.com/andrewheberle/flarefs/commit/8e404fff2cfbf6bb964e9956d459e8d0b9e3723e"
+        },
+        "date": 1797387574000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 497.8,
+            "range": "p90 +16.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 223.4,
+            "range": "p90 +0.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 112.2,
+            "range": "p90 +1.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 54.9,
+            "range": "p90 +0.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 222.2,
+            "range": "p90 +0.6",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 56.7,
+            "range": "p90 +0.3",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108.7,
+            "range": "p90 +0.7",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.4",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1037.9,
+            "range": "p90 +20.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 612.5,
+            "range": "p90 +2.6",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 58.1,
+            "range": "p90 +0.3",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 669.6,
+            "range": "p90 +3.6",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 57.7,
+            "range": "p90 +0.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 610,
+            "range": "p90 +8.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 239.5,
+            "range": "p90 +1.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 349.1,
+            "range": "p90 +5.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 621.3,
+            "range": "p90 +2.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1131.7,
+            "range": "p90 +8.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 228,
+            "range": "p90 +34.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 227.9,
+            "range": "p90 +0.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 675.9,
+            "range": "p90 +4.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.6",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "466ec088c93793e6c29e35e13b5fa0f350d69aab",
+          "message": "feat(web): leave hidden files and dotfiles out of listings (#423)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T02:27:00Z",
+          "tree_id": "c8e78756345caea618d86ed27f8b77eef04751d0",
+          "url": "https://github.com/andrewheberle/flarefs/commit/466ec088c93793e6c29e35e13b5fa0f350d69aab"
+        },
+        "date": 1797388024000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 497.8,
+            "range": "p90 +19.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 224.2,
+            "range": "p90 +1.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 111.9,
+            "range": "p90 +2.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 54.6,
+            "range": "p90 +0.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 222,
+            "range": "p90 +1.4",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 56.7,
+            "range": "p90 +0.6",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 109,
+            "range": "p90 +0.5",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.4",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1035.7,
+            "range": "p90 +0.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 615.3,
+            "range": "p90 +0.8",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 58.3,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 675.6,
+            "range": "p90 +13.4",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 57.5,
+            "range": "p90 +0.8",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 613.3,
+            "range": "p90 +23.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 239.6,
+            "range": "p90 +13.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 351.2,
+            "range": "p90 +1.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 624.9,
+            "range": "p90 +5.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1145.3,
+            "range": "p90 +20.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 230,
+            "range": "p90 +3.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 228,
+            "range": "p90 +1.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 666.8,
+            "range": "p90 +9.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "2e5d71c4df2f8547b37e602ff5e9bc1d13ee41ab",
+          "message": "feat(client): show dotfiles as hidden on Windows (#424)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T05:55:01Z",
+          "tree_id": "87b593db0ae59cde4ffc7efb043e1e07ccc2c3f6",
+          "url": "https://github.com/andrewheberle/flarefs/commit/2e5d71c4df2f8547b37e602ff5e9bc1d13ee41ab"
+        },
+        "date": 1797400504000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 496.1,
+            "range": "p90 +0.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 222,
+            "range": "p90 +1.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 111.2,
+            "range": "p90 +0.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 54.9,
+            "range": "p90 +0.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 219.3,
+            "range": "p90 +2.2",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 56.1,
+            "range": "p90 +0.2",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 109,
+            "range": "p90 +0.6",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.3",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1030.9,
+            "range": "p90 +3.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 610,
+            "range": "p90 +1.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 56.5,
+            "range": "p90 +0.5",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 667,
+            "range": "p90 +14.7",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 56,
+            "range": "p90 +1.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 609.3,
+            "range": "p90 +12.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 238.5,
+            "range": "p90 +0.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 347.4,
+            "range": "p90 +0.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 612.7,
+            "range": "p90 +3.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1121.7,
+            "range": "p90 +7.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 224.7,
+            "range": "p90 +0.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 225.4,
+            "range": "p90 +0.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 659.6,
+            "range": "p90 +0.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "6f69748054fcdc37a0ac1a3ec43294c533a8427e",
+          "message": "ci: save a core dump when stress-ng crashes (#425)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T06:37:48Z",
+          "tree_id": "f1eef79f829d9af4a08a13c550db81e185a7a3e0",
+          "url": "https://github.com/andrewheberle/flarefs/commit/6f69748054fcdc37a0ac1a3ec43294c533a8427e"
+        },
+        "date": 1797403072000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 495.4,
+            "range": "p90 +1.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 221.8,
+            "range": "p90 +1.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 111.5,
+            "range": "p90 +0.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 54.8,
+            "range": "p90 +0.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 219,
+            "range": "p90 +1.7",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 56,
+            "range": "p90 +0.6",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108.5,
+            "range": "p90 +0.8",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1025.9,
+            "range": "p90 +0.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 607.4,
+            "range": "p90 +2.5",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 56.7,
+            "range": "p90 +0.9",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 668.2,
+            "range": "p90 +0.5",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 57.5,
+            "range": "p90 +0.0",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 608.6,
+            "range": "p90 +3.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 238.8,
+            "range": "p90 +0.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 348.6,
+            "range": "p90 +6.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 610.7,
+            "range": "p90 +2.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1118.6,
+            "range": "p90 +24.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 223.6,
+            "range": "p90 +23.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 222.7,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 659,
+            "range": "p90 +16.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.4",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "1dfd1c22add721526cb1c3c379e376fb6aa8085c",
+          "message": "test(client): run stress-ng's fstat and fpunch against a mount (#426)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T07:11:16Z",
+          "tree_id": "faf0e94c5a5900557795cbcf8a81864ef18ece2f",
+          "url": "https://github.com/andrewheberle/flarefs/commit/1dfd1c22add721526cb1c3c379e376fb6aa8085c"
+        },
+        "date": 1797405080000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 497.6,
+            "range": "p90 +27.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 222.7,
+            "range": "p90 +1.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 112.7,
+            "range": "p90 +0.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 54.9,
+            "range": "p90 +10.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 220.1,
+            "range": "p90 +2.1",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 56.5,
+            "range": "p90 +3.0",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108.7,
+            "range": "p90 +0.5",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1033.7,
+            "range": "p90 +2.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 610.3,
+            "range": "p90 +3.6",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 56.9,
+            "range": "p90 +2.0",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 675.9,
+            "range": "p90 +23.7",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 57,
+            "range": "p90 +1.5",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 611,
+            "range": "p90 +2.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 239.2,
+            "range": "p90 +2.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 350.3,
+            "range": "p90 +1.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 622.2,
+            "range": "p90 +2.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1133.7,
+            "range": "p90 +21.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 226.8,
+            "range": "p90 +6.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 227.4,
+            "range": "p90 +0.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 663.8,
+            "range": "p90 +11.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "59a9473b7d3d066034e30c693d09edcbc453159c",
+          "message": "fix(client): keep a file usable on Linux after it's unlinked while open (#427)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T09:17:21Z",
+          "tree_id": "f0b71ea1de44334ed8f1964a675d670432f4adb7",
+          "url": "https://github.com/andrewheberle/flarefs/commit/59a9473b7d3d066034e30c693d09edcbc453159c"
+        },
+        "date": 1797412645000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 500,
+            "range": "p90 +23.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 226.7,
+            "range": "p90 +0.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 114.1,
+            "range": "p90 +1.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 54.6,
+            "range": "p90 +1.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 223.7,
+            "range": "p90 +3.2",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 57.7,
+            "range": "p90 +1.7",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 110,
+            "range": "p90 +16.6",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.5",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1042.4,
+            "range": "p90 +2.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 614.7,
+            "range": "p90 +1.0",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 59.6,
+            "range": "p90 +0.4",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 683.3,
+            "range": "p90 +8.0",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 58.6,
+            "range": "p90 +0.6",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 616.8,
+            "range": "p90 +6.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 240.8,
+            "range": "p90 +1.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 351.7,
+            "range": "p90 +4.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 626.1,
+            "range": "p90 +0.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1153,
+            "range": "p90 +2.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 232.5,
+            "range": "p90 +2.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 230.3,
+            "range": "p90 +2.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 674.9,
+            "range": "p90 +0.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "982f7e4bf8233549f778f580e3ce5fe4b9a3ad82",
+          "message": "test(server): budget what a large file's Commit costs (#430)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T10:44:34Z",
+          "tree_id": "267801b41ce33f9ecc97712eb3d8799a3504a914",
+          "url": "https://github.com/andrewheberle/flarefs/commit/982f7e4bf8233549f778f580e3ce5fe4b9a3ad82"
+        },
+        "date": 1797417878000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 496.7,
+            "range": "p90 +0.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 222.6,
+            "range": "p90 +14.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 111.9,
+            "range": "p90 +1.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 54.8,
+            "range": "p90 +0.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 221.3,
+            "range": "p90 +1.9",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 56.3,
+            "range": "p90 +0.8",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108.7,
+            "range": "p90 +1.3",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1026.5,
+            "range": "p90 +0.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 610.8,
+            "range": "p90 +1.0",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 57.4,
+            "range": "p90 +0.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 669.8,
+            "range": "p90 +0.8",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 56.3,
+            "range": "p90 +0.8",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 609.3,
+            "range": "p90 +3.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 238.6,
+            "range": "p90 +1.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 349.1,
+            "range": "p90 +8.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 613.5,
+            "range": "p90 +1.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1122.4,
+            "range": "p90 +16.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 224.6,
+            "range": "p90 +1.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 225.6,
+            "range": "p90 +0.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 659.7,
+            "range": "p90 +1.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "28958e0ee19afed1320686ccfed06d9245981026",
+          "message": "ci: stop the chown stressor and the scenario suite failing on timing (#431)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T11:14:23Z",
+          "tree_id": "0806a42dc8c0b685858f9e503884def51f3a6138",
+          "url": "https://github.com/andrewheberle/flarefs/commit/28958e0ee19afed1320686ccfed06d9245981026"
+        },
+        "date": 1797419667000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 496.2,
+            "range": "p90 +22.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 222,
+            "range": "p90 +2.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 112.3,
+            "range": "p90 +44.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 54.9,
+            "range": "p90 +3.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 221.1,
+            "range": "p90 +2.9",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 56.1,
+            "range": "p90 +1.0",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108.8,
+            "range": "p90 +0.4",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1023.3,
+            "range": "p90 +0.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 610.6,
+            "range": "p90 +0.7",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 57.1,
+            "range": "p90 +0.3",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 668.1,
+            "range": "p90 +14.6",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 56.9,
+            "range": "p90 +0.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 610.5,
+            "range": "p90 +20.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 239.3,
+            "range": "p90 +1.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 347.7,
+            "range": "p90 +1.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 612,
+            "range": "p90 +5.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1118.1,
+            "range": "p90 +22.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 222.4,
+            "range": "p90 +7.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 223.9,
+            "range": "p90 +2.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 659.4,
+            "range": "p90 +178.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "29139614+renovate[bot]@users.noreply.github.com",
+            "name": "renovate[bot]",
+            "username": "renovate[bot]"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "773bebd944f8240f45da811316f5b53b0d093ee0",
+          "message": "chore(deps): update dependency @cloudflare/vitest-plugin to v1.12.0 (#428)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-16T11:52:56Z",
+          "tree_id": "26526d613f3e8a1b0814e07e1cdd16eab4f551a2",
+          "url": "https://github.com/andrewheberle/flarefs/commit/773bebd944f8240f45da811316f5b53b0d093ee0"
+        },
+        "date": 1797421980000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 495.9,
+            "range": "p90 +2.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 220.2,
+            "range": "p90 +3.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 110.7,
+            "range": "p90 +2.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 54.3,
+            "range": "p90 +1.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 220.1,
+            "range": "p90 +1.2",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 55.2,
+            "range": "p90 +1.0",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108.5,
+            "range": "p90 +0.3",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.4",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1030.5,
+            "range": "p90 +2.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 606.8,
+            "range": "p90 +1.7",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 57.5,
+            "range": "p90 +0.7",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 666.7,
+            "range": "p90 +1.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 56.6,
+            "range": "p90 +1.3",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 608.9,
+            "range": "p90 +1.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 238.8,
+            "range": "p90 +1.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 349.4,
+            "range": "p90 +1.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 612.9,
+            "range": "p90 +1.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1120.4,
+            "range": "p90 +10.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 223.9,
+            "range": "p90 +5.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 225.6,
+            "range": "p90 +0.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 660.6,
+            "range": "p90 +0.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "7781a2543126c4bfb97645ec26c4bb4660ca6c34",
+          "message": "chore: enhance README with additional badges (#432)",
+          "timestamp": "2026-12-16T12:05:10Z",
+          "tree_id": "1e846233a79c80deee7168e6157d8e3433d6be09",
+          "url": "https://github.com/andrewheberle/flarefs/commit/7781a2543126c4bfb97645ec26c4bb4660ca6c34"
+        },
+        "date": 1797422713000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 495.7,
+            "range": "p90 +13.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 219,
+            "range": "p90 +0.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 109.4,
+            "range": "p90 +1.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 54.3,
+            "range": "p90 +1.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 219,
+            "range": "p90 +0.7",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 55.5,
+            "range": "p90 +0.6",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108.1,
+            "range": "p90 +1.3",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1029.2,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 611,
+            "range": "p90 +23.7",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 55.6,
+            "range": "p90 +1.4",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 667.9,
+            "range": "p90 +0.3",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 55.8,
+            "range": "p90 +0.6",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 608.2,
+            "range": "p90 +15.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 238.7,
+            "range": "p90 +1.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 347.9,
+            "range": "p90 +0.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 613.3,
+            "range": "p90 +4.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1119.6,
+            "range": "p90 +23.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 223.6,
+            "range": "p90 +3.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 224.8,
+            "range": "p90 +1.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 660,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "29139614+renovate[bot]@users.noreply.github.com",
+            "name": "renovate[bot]",
+            "username": "renovate[bot]"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "55f1b0fc75902bb961a03c0f0719af6facc70d69",
+          "message": "chore(deps): update dependency wrangler to v4.174.0 (#429)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-16T12:05:33Z",
+          "tree_id": "e124d8f3c0f125728fb05a89584416e360cd4b15",
+          "url": "https://github.com/andrewheberle/flarefs/commit/55f1b0fc75902bb961a03c0f0719af6facc70d69"
+        },
+        "date": 1797422737000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 495.7,
+            "range": "p90 +25.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 219.9,
+            "range": "p90 +3.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 111.4,
+            "range": "p90 +0.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 54.3,
+            "range": "p90 +1.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 220.3,
+            "range": "p90 +1.5",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 56.3,
+            "range": "p90 +0.0",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108.5,
+            "range": "p90 +0.6",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1025.7,
+            "range": "p90 +1.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 606.7,
+            "range": "p90 +4.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 57.3,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 665,
+            "range": "p90 +2.6",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 57.1,
+            "range": "p90 +0.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 607.9,
+            "range": "p90 +18.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 239.1,
+            "range": "p90 +0.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 347.7,
+            "range": "p90 +1.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 611.6,
+            "range": "p90 +2.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1119.7,
+            "range": "p90 +19.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 224,
+            "range": "p90 +3.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 291.4,
+            "range": "p90 +6.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 657.4,
+            "range": "p90 +1.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.7",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "35becb5fd1540c2afc48724d9e1dc8ed9178a76b",
+          "message": "docs: warn that writing a database from two machines can lose data (#437)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T14:15:48Z",
+          "tree_id": "16d1cc654a6c8be79778d3701a1e94ab8e373503",
+          "url": "https://github.com/andrewheberle/flarefs/commit/35becb5fd1540c2afc48724d9e1dc8ed9178a76b"
+        },
+        "date": 1797430552000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 496.8,
+            "range": "p90 +28.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 223.4,
+            "range": "p90 +4.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 111.7,
+            "range": "p90 +1.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 54.9,
+            "range": "p90 +0.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 220.3,
+            "range": "p90 +1.2",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 56,
+            "range": "p90 +0.7",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108.7,
+            "range": "p90 +0.7",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1022.4,
+            "range": "p90 +10.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 608.8,
+            "range": "p90 +9.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 57.8,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 666.1,
+            "range": "p90 +13.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 57.6,
+            "range": "p90 +0.3",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 610,
+            "range": "p90 +2.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 239,
+            "range": "p90 +1.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 349.6,
+            "range": "p90 +1.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 612.8,
+            "range": "p90 +18.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1124.6,
+            "range": "p90 +99.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 223.2,
+            "range": "p90 +1.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 224.9,
+            "range": "p90 +1.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 658.6,
+            "range": "p90 +1.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "009d5c3f2c644182127f8673b5a2214e51085894",
+          "message": "feat(server): take service keys with the mcp scope at /mcp (#438)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T02:45:33Z",
+          "tree_id": "8af2d7c72ae3949592a538b2e98f18ee5038d7c5",
+          "url": "https://github.com/andrewheberle/flarefs/commit/009d5c3f2c644182127f8673b5a2214e51085894"
+        },
+        "date": 1797475537000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 495.8,
+            "range": "p90 +1.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 221.1,
+            "range": "p90 +1.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 111.1,
+            "range": "p90 +1.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 54.3,
+            "range": "p90 +0.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 218.5,
+            "range": "p90 +1.9",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 56.1,
+            "range": "p90 +1.1",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108.2,
+            "range": "p90 +0.9",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.3",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1022.8,
+            "range": "p90 +0.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 607.1,
+            "range": "p90 +1.8",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 56.4,
+            "range": "p90 +1.9",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 666.2,
+            "range": "p90 +3.3",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 56.2,
+            "range": "p90 +0.9",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 609.4,
+            "range": "p90 +1.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 239,
+            "range": "p90 +1.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 349.1,
+            "range": "p90 +1.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 612.6,
+            "range": "p90 +2.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1123,
+            "range": "p90 +16.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 224.2,
+            "range": "p90 +2.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 224.2,
+            "range": "p90 +0.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 659.9,
+            "range": "p90 +9.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "f55ec31b0279f4874c5c11f710ccac516e05fe09",
+          "message": "fix(client): fail an open file whose content another machine changed (#441)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T04:16:56Z",
+          "tree_id": "d742a7bac397da648ddb3c016c3aeb89fdd63ab6",
+          "url": "https://github.com/andrewheberle/flarefs/commit/f55ec31b0279f4874c5c11f710ccac516e05fe09"
+        },
+        "date": 1797481020000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 496.1,
+            "range": "p90 +25.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 220.5,
+            "range": "p90 +4.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 110.8,
+            "range": "p90 +1.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 54.7,
+            "range": "p90 +1.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 219.6,
+            "range": "p90 +0.8",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 55.8,
+            "range": "p90 +0.5",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108.5,
+            "range": "p90 +0.8",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.5",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1028.9,
+            "range": "p90 +2.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 609.5,
+            "range": "p90 +0.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 56.9,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 668,
+            "range": "p90 +1.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 57.5,
+            "range": "p90 +0.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 608.1,
+            "range": "p90 +6.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 239.2,
+            "range": "p90 +0.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 347.9,
+            "range": "p90 +1.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 614.3,
+            "range": "p90 +5.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1116.1,
+            "range": "p90 +250.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 223.6,
+            "range": "p90 +80.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 223.4,
+            "range": "p90 +2.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 659.3,
+            "range": "p90 +0.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "21ab407d855a3383e4b8dc8658097028033196c5",
+          "message": "fix(server)!: let only one Session at a time have a file open for writing (#442)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T06:01:40Z",
+          "tree_id": "81a1bb1d1a6c5693e2d9a5458d5cab202f955da2",
+          "url": "https://github.com/andrewheberle/flarefs/commit/21ab407d855a3383e4b8dc8658097028033196c5"
+        },
+        "date": 1797487304000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 496.1,
+            "range": "p90 +1.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 223.1,
+            "range": "p90 +0.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 111.8,
+            "range": "p90 +1.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 54.6,
+            "range": "p90 +0.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 221.6,
+            "range": "p90 +0.3",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 56.7,
+            "range": "p90 +1.5",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108.4,
+            "range": "p90 +1.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1025.2,
+            "range": "p90 +0.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 610,
+            "range": "p90 +0.4",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 57.1,
+            "range": "p90 +0.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 669.7,
+            "range": "p90 +27.3",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 56.2,
+            "range": "p90 +1.6",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 607.5,
+            "range": "p90 +18.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 238.7,
+            "range": "p90 +0.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 347.7,
+            "range": "p90 +2.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 610.6,
+            "range": "p90 +5.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1119.7,
+            "range": "p90 +22.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 222.4,
+            "range": "p90 +2.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 226,
+            "range": "p90 +0.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 657.1,
+            "range": "p90 +2.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "3b60b94f622b8e17248d53871a3633e5da1d014e",
+          "message": "docs: record ADR 0044, a tray app that shows each mount and signs the user back in (#452)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T07:28:10Z",
+          "tree_id": "09ac04ee6ed7cbfcd1f9394e21f556c1dd2f36ff",
+          "url": "https://github.com/andrewheberle/flarefs/commit/3b60b94f622b8e17248d53871a3633e5da1d014e"
+        },
+        "date": 1797492493000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 495.5,
+            "range": "p90 +15.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 219.2,
+            "range": "p90 +2.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 109.8,
+            "range": "p90 +1.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 54,
+            "range": "p90 +0.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 219.1,
+            "range": "p90 +1.9",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 55.4,
+            "range": "p90 +0.6",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108.3,
+            "range": "p90 +0.5",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1029.3,
+            "range": "p90 +7.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 608.2,
+            "range": "p90 +0.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 56.5,
+            "range": "p90 +0.4",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 667.3,
+            "range": "p90 +2.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 56.9,
+            "range": "p90 +0.6",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 607.8,
+            "range": "p90 +18.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 239.2,
+            "range": "p90 +1.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 347.3,
+            "range": "p90 +1.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 612.8,
+            "range": "p90 +1.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1118.3,
+            "range": "p90 +13.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 223.2,
+            "range": "p90 +2.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 225.3,
+            "range": "p90 +25.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 660.3,
+            "range": "p90 +1.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.4",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "248c8bb82e52c22e9c880d314ed563509a91278b",
+          "message": "feat(server): renew a Session's sign-in over its WebSocket (#443)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T07:43:51Z",
+          "tree_id": "879d075cb590e54d1bbd27c47ac6deb16bae31ee",
+          "url": "https://github.com/andrewheberle/flarefs/commit/248c8bb82e52c22e9c880d314ed563509a91278b"
+        },
+        "date": 1797493435000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 495.9,
+            "range": "p90 +18.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 220.7,
+            "range": "p90 +2.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 111.3,
+            "range": "p90 +0.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 54.8,
+            "range": "p90 +0.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 219.4,
+            "range": "p90 +1.5",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 55.7,
+            "range": "p90 +0.6",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108.6,
+            "range": "p90 +0.5",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.3",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1032.4,
+            "range": "p90 +5.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 612.8,
+            "range": "p90 +18.3",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 56.3,
+            "range": "p90 +0.9",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 667.8,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 55.6,
+            "range": "p90 +0.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 607.9,
+            "range": "p90 +20.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 239,
+            "range": "p90 +0.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 347.8,
+            "range": "p90 +0.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 612.8,
+            "range": "p90 +4.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1120.6,
+            "range": "p90 +19.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 223.7,
+            "range": "p90 +2.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 226.8,
+            "range": "p90 +4.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 659.2,
+            "range": "p90 +0.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.5",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "86420a7797e89f82bb36073ba5353fcaf597140b",
+          "message": "fix(client): fail a flush waiting on a Commit that went to a Conflicted copy (#455)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T09:10:55Z",
+          "tree_id": "307cb773dc5459fc49bdc50cd8fd86be746393c9",
+          "url": "https://github.com/andrewheberle/flarefs/commit/86420a7797e89f82bb36073ba5353fcaf597140b"
+        },
+        "date": 1797498659000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 499.7,
+            "range": "p90 +12.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 224.6,
+            "range": "p90 +2.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 112.9,
+            "range": "p90 +1.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 54.4,
+            "range": "p90 +1.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 221.1,
+            "range": "p90 +3.4",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 57.6,
+            "range": "p90 +2.4",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 110,
+            "range": "p90 +0.7",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.5",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1031.3,
+            "range": "p90 +190.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 612.7,
+            "range": "p90 +2.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 59,
+            "range": "p90 +0.6",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 674.5,
+            "range": "p90 +2.9",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 58.8,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 614.8,
+            "range": "p90 +14.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 241.3,
+            "range": "p90 +0.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 352.6,
+            "range": "p90 +1.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 625,
+            "range": "p90 +1.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1141.9,
+            "range": "p90 +33.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 231,
+            "range": "p90 +2.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 228.8,
+            "range": "p90 +120.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 663.6,
+            "range": "p90 +126.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "4f6088fc5fc79b74868b01d2f5a86fb54675db46",
+          "message": "feat(client): renew a Session's sign-in in place (#454)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T09:37:59Z",
+          "tree_id": "f3bfac4bf50c57b2f45009d9bdf3b6a196b44d9d",
+          "url": "https://github.com/andrewheberle/flarefs/commit/4f6088fc5fc79b74868b01d2f5a86fb54675db46"
+        },
+        "date": 1797500283000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 498.1,
+            "range": "p90 +13.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 222.9,
+            "range": "p90 +21.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 112.7,
+            "range": "p90 +3.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 54.9,
+            "range": "p90 +0.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 219,
+            "range": "p90 +1.3",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 56.7,
+            "range": "p90 +0.1",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108.8,
+            "range": "p90 +0.7",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1032.9,
+            "range": "p90 +6.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 610.9,
+            "range": "p90 +2.0",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 57.2,
+            "range": "p90 +1.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 673.1,
+            "range": "p90 +0.7",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 57.4,
+            "range": "p90 +0.4",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 611.1,
+            "range": "p90 +1.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 239.5,
+            "range": "p90 +0.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 349.4,
+            "range": "p90 +2.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 617.5,
+            "range": "p90 +3.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1129.1,
+            "range": "p90 +25.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 227.1,
+            "range": "p90 +4.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 225.7,
+            "range": "p90 +0.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 662.1,
+            "range": "p90 +1.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "ebd447310dd7aa6853877afd9a02921f1c1a8e69",
+          "message": "feat(web): renew a Session's sign-in through a Worker route (#456)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T10:42:01Z",
+          "tree_id": "4a7a775b2523bbd41c70f169418afb6a4963b5b5",
+          "url": "https://github.com/andrewheberle/flarefs/commit/ebd447310dd7aa6853877afd9a02921f1c1a8e69"
+        },
+        "date": 1797504126000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 496.4,
+            "range": "p90 +12.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 222.5,
+            "range": "p90 +1.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 111.2,
+            "range": "p90 +1.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 55,
+            "range": "p90 +0.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 220.5,
+            "range": "p90 +0.4",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 55.9,
+            "range": "p90 +0.9",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108.9,
+            "range": "p90 +1.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.4",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1028.4,
+            "range": "p90 +0.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 609.8,
+            "range": "p90 +1.0",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 56.5,
+            "range": "p90 +1.3",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 667.2,
+            "range": "p90 +2.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 57.3,
+            "range": "p90 +0.6",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 611.3,
+            "range": "p90 +0.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 239.2,
+            "range": "p90 +1.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 350,
+            "range": "p90 +2.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 612.8,
+            "range": "p90 +4.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1117.3,
+            "range": "p90 +13.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 222.9,
+            "range": "p90 +6.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 229.3,
+            "range": "p90 +50.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 661.6,
+            "range": "p90 +1.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "737b08b4782226a47a5efa73e137eac94684666c",
+          "message": "feat(server): keep a dropped Session's Handles for 90 s, and resume it on reconnect (#458)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T14:15:16Z",
+          "tree_id": "667af49ba410c89f118347016579d19885d5b6d4",
+          "url": "https://github.com/andrewheberle/flarefs/commit/737b08b4782226a47a5efa73e137eac94684666c"
+        },
+        "date": 1797516921000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 499.7,
+            "range": "p90 +15.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 225.4,
+            "range": "p90 +2.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 113.4,
+            "range": "p90 +0.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 55.4,
+            "range": "p90 +0.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 221.8,
+            "range": "p90 +1.3",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 56.9,
+            "range": "p90 +0.9",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 109.3,
+            "range": "p90 +1.3",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.4",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1038.7,
+            "range": "p90 +2.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 615.5,
+            "range": "p90 +0.9",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 58.3,
+            "range": "p90 +2.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 675.2,
+            "range": "p90 +0.4",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 58,
+            "range": "p90 +1.0",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 613.1,
+            "range": "p90 +2.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 240.1,
+            "range": "p90 +1.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 351.2,
+            "range": "p90 +2.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 623.8,
+            "range": "p90 +15.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1139.1,
+            "range": "p90 +17.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 228.4,
+            "range": "p90 +3.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 228.9,
+            "range": "p90 +2.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 664.5,
+            "range": "p90 +0.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "f92286b67a9912504e0e50a83d70f7c00c88b868",
+          "message": "fix(client): rewinddir, long names and truncation times on Linux (#460)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-18T00:12:49Z",
+          "tree_id": "dcca053e714b363d33d08bc3858ab874074120d1",
+          "url": "https://github.com/andrewheberle/flarefs/commit/f92286b67a9912504e0e50a83d70f7c00c88b868"
+        },
+        "date": 1797552773000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 498.4,
+            "range": "p90 +13.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 221.7,
+            "range": "p90 +1.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 112,
+            "range": "p90 +1.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 54.7,
+            "range": "p90 +0.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 221,
+            "range": "p90 +0.6",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 56.3,
+            "range": "p90 +1.4",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 108.8,
+            "range": "p90 +0.9",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1035.8,
+            "range": "p90 +0.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 610,
+            "range": "p90 +0.5",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 57.9,
+            "range": "p90 +0.7",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 671,
+            "range": "p90 +1.2",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 57.9,
+            "range": "p90 +0.4",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 611.9,
+            "range": "p90 +16.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 239.5,
+            "range": "p90 +0.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 348.9,
+            "range": "p90 +0.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 620.8,
+            "range": "p90 +3.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1135.5,
+            "range": "p90 +9.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 227.6,
+            "range": "p90 +0.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 228.7,
+            "range": "p90 +0.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 663.2,
+            "range": "p90 +12.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.4",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "b907bc4ba3e94486efbe3825dabf42d3049de73d",
+          "message": "fix: show a folder's new times after a name in it changes (#464)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-18T02:49:55Z",
+          "tree_id": "0c71147a849fdf77544669d118d0970c8e0d634c",
+          "url": "https://github.com/andrewheberle/flarefs/commit/b907bc4ba3e94486efbe3825dabf42d3049de73d"
+        },
+        "date": 1797562198000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 499.9,
+            "range": "p90 +20.0",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 225.2,
+            "range": "p90 +1.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 114,
+            "range": "p90 +1.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 55,
+            "range": "p90 +0.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 224.3,
+            "range": "p90 +2.2",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 57.5,
+            "range": "p90 +0.4",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 110.3,
+            "range": "p90 +1.7",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1027,
+            "range": "p90 +5.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 617.1,
+            "range": "p90 +24.4",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 58,
+            "range": "p90 +0.9",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 675.8,
+            "range": "p90 +1.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 57.7,
+            "range": "p90 +1.7",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 614.4,
+            "range": "p90 +8.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 241.2,
+            "range": "p90 +0.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 352.4,
+            "range": "p90 +1.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 624.9,
+            "range": "p90 +1.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1145.4,
+            "range": "p90 +15.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 230.4,
+            "range": "p90 +4.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 227.5,
+            "range": "p90 +2.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 660.8,
+            "range": "p90 +17.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "d03d48454dc4411cfce0847aa444dcaad7d701fe",
+          "message": "test(client): record Renews in the order they were written (#467)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-18T03:49:14Z",
+          "tree_id": "61510fc1e3bf131d3d00d59a85d71b013cd4e6ca",
+          "url": "https://github.com/andrewheberle/flarefs/commit/d03d48454dc4411cfce0847aa444dcaad7d701fe"
+        },
+        "date": 1797565757000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 499.2,
+            "range": "p90 +11.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 224.2,
+            "range": "p90 +3.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 113,
+            "range": "p90 +1.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 55.3,
+            "range": "p90 +1.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 224.2,
+            "range": "p90 +4.1",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 55.9,
+            "range": "p90 +1.8",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 109,
+            "range": "p90 +0.7",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1037.9,
+            "range": "p90 +0.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 610.5,
+            "range": "p90 +0.8",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 58.2,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 672.5,
+            "range": "p90 +17.9",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 57.2,
+            "range": "p90 +1.3",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 611.9,
+            "range": "p90 +1.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 240.3,
+            "range": "p90 +0.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 349.5,
+            "range": "p90 +4.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 622.7,
+            "range": "p90 +4.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1140.6,
+            "range": "p90 +22.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 227.3,
+            "range": "p90 +5.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 229,
+            "range": "p90 +5.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 663.8,
+            "range": "p90 +11.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.1",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "339930010+shrew-releaser[bot]@users.noreply.github.com",
+            "name": "shrew-releaser[bot]",
+            "username": "shrew-releaser[bot]"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "52873fb61f24bf6b08b557089e801ae141768cb9",
+          "message": "chore(release): v0.7.0 (#413)\n\nCo-authored-by: shrew-releaser[bot] <339930010+shrew-releaser[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-18T04:15:40Z",
+          "tree_id": "f7c75f4adbcb2638734c96e7257619a6ed7eb078",
+          "url": "https://github.com/andrewheberle/flarefs/commit/52873fb61f24bf6b08b557089e801ae141768cb9"
+        },
+        "date": 1797567343000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "unit": "ms",
+            "value": 499.4,
+            "range": "p90 +14.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "unit": "ms",
+            "value": 224.6,
+            "range": "p90 +1.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "unit": "ms",
+            "value": 113.5,
+            "range": "p90 +24.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "unit": "ms",
+            "value": 55,
+            "range": "p90 +1.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "unit": "ms",
+            "value": 222.7,
+            "range": "p90 +2.6",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "unit": "ms",
+            "value": 56.7,
+            "range": "p90 +0.7",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "unit": "ms",
+            "value": 109.3,
+            "range": "p90 +0.4",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.5",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "unit": "ms",
+            "value": 1040.8,
+            "range": "p90 +0.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "unit": "ms",
+            "value": 612.5,
+            "range": "p90 +1.5",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "unit": "ms",
+            "value": 58.7,
+            "range": "p90 +0.1",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "unit": "ms",
+            "value": 674.1,
+            "range": "p90 +14.4",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "unit": "ms",
+            "value": 58.5,
+            "range": "p90 +0.5",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "unit": "ms",
+            "value": 613.8,
+            "range": "p90 +4.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "unit": "ms",
+            "value": 240.5,
+            "range": "p90 +1.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "unit": "ms",
+            "value": 350.3,
+            "range": "p90 +1.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "unit": "ms",
+            "value": 625.7,
+            "range": "p90 +4.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "unit": "ms",
+            "value": 1146.3,
+            "range": "p90 +14.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "unit": "ms",
+            "value": 231.4,
+            "range": "p90 +2.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "unit": "ms",
+            "value": 231.3,
+            "range": "p90 +0.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "unit": "ms",
+            "value": 663.5,
+            "range": "p90 +15.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "unit": "ms",
+            "value": 5,
+            "range": "p90 +0.0",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
       {
         "commit": {
           "author": {
@@ -389,6 +15157,2366 @@ window.BENCHMARK_DATA = {
       }
     ],
     "scenarios-windows-noisy": [
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "b237787cde0f79b195a373f50bd388bf0139725b",
+          "message": "test(client): draw the integration proxy's delays with jitter (#397)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-15T03:04:14Z",
+          "tree_id": "d3feadd641fe2d5ab251e51be90f4cb9ea43c911",
+          "url": "https://github.com/andrewheberle/flarefs/commit/b237787cde0f79b195a373f50bd388bf0139725b"
+        },
+        "date": 1797303859000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5121.2,
+            "range": "p90 +120.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 54.5,
+            "range": "p90 +2.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1216.3,
+            "range": "p90 +59.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 338.1,
+            "range": "p90 +52.1",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 138.9,
+            "range": "p90 +31.0",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "72304b12a9139e49e1c210574929d7c0e1711bf1",
+          "message": "docs: describe FlareFS as a beta in the README's status (#398)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-15T03:09:19Z",
+          "tree_id": "501138a303d4a4f471859238f61c69145ff5e25c",
+          "url": "https://github.com/andrewheberle/flarefs/commit/72304b12a9139e49e1c210574929d7c0e1711bf1"
+        },
+        "date": 1797304162000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5040.7,
+            "range": "p90 +41.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 56,
+            "range": "p90 +0.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1207.9,
+            "range": "p90 +23.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 225.4,
+            "range": "p90 +1.2",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 92.9,
+            "range": "p90 +0.1",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "29139614+renovate[bot]@users.noreply.github.com",
+            "name": "renovate[bot]",
+            "username": "renovate[bot]"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "753265d9557dab7104c9a2ced686fef24ad81eee",
+          "message": "chore(deps): update dependency typescript-eslint to v8.76.0 (#392)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-15T04:00:13Z",
+          "tree_id": "b8bdfcb3737d9c637715182d87024c3b2e5ae5e4",
+          "url": "https://github.com/andrewheberle/flarefs/commit/753265d9557dab7104c9a2ced686fef24ad81eee"
+        },
+        "date": 1797307217000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5066,
+            "range": "p90 +18.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 56,
+            "range": "p90 +0.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1221.6,
+            "range": "p90 +0.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 226.5,
+            "range": "p90 +1.4",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 96,
+            "range": "p90 +0.1",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "460c13a20e71d4403dceb8d3d2286b30f5972368",
+          "message": "feat(server): give a Volume a size, and count and push its Used space (#399)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-15T04:33:58Z",
+          "tree_id": "70975ac6573ee5edce1012722ca0e16eb6a5cfe0",
+          "url": "https://github.com/andrewheberle/flarefs/commit/460c13a20e71d4403dceb8d3d2286b30f5972368"
+        },
+        "date": 1797309242000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4956.8,
+            "range": "p90 +223.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 55.5,
+            "range": "p90 +0.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1231.3,
+            "range": "p90 +146.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 296.1,
+            "range": "p90 +60.1",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 91.7,
+            "range": "p90 +48.4",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "22bd00f245a2b756fa21ceb746b05a56843d6eb8",
+          "message": "docs: describe FlareFS as a multi-user file system on Workers, Durable Objects and R2 (#401)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-15T07:29:45Z",
+          "tree_id": "0c6323aa6667e351de384a4bbb13fc9a42cb04ed",
+          "url": "https://github.com/andrewheberle/flarefs/commit/22bd00f245a2b756fa21ceb746b05a56843d6eb8"
+        },
+        "date": 1797319788000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5023.1,
+            "range": "p90 +111.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 56,
+            "range": "p90 +0.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1193.1,
+            "range": "p90 +12.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 275.8,
+            "range": "p90 +164.4",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 228.3,
+            "range": "p90 +61.0",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "a6efffd082a061836aa4e95ee6915d5455e349b4",
+          "message": "feat(client): show a Volume's free space and refuse growth past its size (#400)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-15T07:32:07Z",
+          "tree_id": "7bac39b315f60bb1f35a668bd5ada4081a51d203",
+          "url": "https://github.com/andrewheberle/flarefs/commit/a6efffd082a061836aa4e95ee6915d5455e349b4"
+        },
+        "date": 1797319931000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5045.1,
+            "range": "p90 +43.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 55.3,
+            "range": "p90 +0.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1229.3,
+            "range": "p90 +7.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 338.4,
+            "range": "p90 +7.8",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 115.1,
+            "range": "p90 +44.6",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "339930010+shrew-releaser[bot]@users.noreply.github.com",
+            "name": "shrew-releaser[bot]",
+            "username": "shrew-releaser[bot]"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "bc41022d97b3cbcaa454b60b32f2ed7072ee926d",
+          "message": "chore(release): v0.6.0 (#374)\n\nCo-authored-by: shrew-releaser[bot] <339930010+shrew-releaser[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-15T08:14:10Z",
+          "tree_id": "bc8a3196aa51485102b87e22a52bf36892cf2516",
+          "url": "https://github.com/andrewheberle/flarefs/commit/bc41022d97b3cbcaa454b60b32f2ed7072ee926d"
+        },
+        "date": 1797322453000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5103.3,
+            "range": "p90 +77.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 55.9,
+            "range": "p90 +0.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1206.8,
+            "range": "p90 +48.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 263.3,
+            "range": "p90 +52.9",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 175.3,
+            "range": "p90 +98.4",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "b6959fcc0b09f85270b6ffb8c724c54a0e03d2b1",
+          "message": "test(client): run stress-ng against a mount in a non-gating posix job (#405)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-15T10:56:44Z",
+          "tree_id": "b6d6875fc5e4dd536a0864e7dc63b5fa0d52b8b9",
+          "url": "https://github.com/andrewheberle/flarefs/commit/b6959fcc0b09f85270b6ffb8c724c54a0e03d2b1"
+        },
+        "date": 1797332208000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4993.7,
+            "range": "p90 +7.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 56.3,
+            "range": "p90 +0.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1214.2,
+            "range": "p90 +2.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 230.5,
+            "range": "p90 +2.0",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 92.3,
+            "range": "p90 +2.0",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "8770812b7444766152687ecfbc710dff39fffe82",
+          "message": "test(client): run pjdfstest against a mount in the posix job (#408)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-15T12:03:54Z",
+          "tree_id": "08ee0f862d3cf20bd705bd11d76ae165e869c62e",
+          "url": "https://github.com/andrewheberle/flarefs/commit/8770812b7444766152687ecfbc710dff39fffe82"
+        },
+        "date": 1797336238000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5073.4,
+            "range": "p90 +29.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 56.6,
+            "range": "p90 +0.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1222.3,
+            "range": "p90 +7.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 227.7,
+            "range": "p90 +2.9",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 101.1,
+            "range": "p90 +0.4",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "45c5eea12dfd4c2d9587504ad4288a348d66ffc5",
+          "message": "test(client): run winfsp-tests against a mount in a posix (windows) job (#409)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-15T13:09:56Z",
+          "tree_id": "67676db112900898b3dc074b1d9b1cd69e73c0f6",
+          "url": "https://github.com/andrewheberle/flarefs/commit/45c5eea12dfd4c2d9587504ad4288a348d66ffc5"
+        },
+        "date": 1797340200000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4992.4,
+            "range": "p90 +7.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 55.2,
+            "range": "p90 +0.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1243.9,
+            "range": "p90 +139.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 334.4,
+            "range": "p90 +177.9",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 88.8,
+            "range": "p90 +35.3",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "29139614+renovate[bot]@users.noreply.github.com",
+            "name": "renovate[bot]",
+            "username": "renovate[bot]"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "b48fed8fcb641ad95cf9e754fee65d3e8c184c06",
+          "message": "chore(deps): update dependency vite to v8.4.4 (#410)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-15T13:20:42Z",
+          "tree_id": "6df2db25b478b0d914cd20594bcac4f3b121ce2b",
+          "url": "https://github.com/andrewheberle/flarefs/commit/b48fed8fcb641ad95cf9e754fee65d3e8c184c06"
+        },
+        "date": 1797340845000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4983,
+            "range": "p90 +80.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 56.5,
+            "range": "p90 +0.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1213.8,
+            "range": "p90 +13.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 229.2,
+            "range": "p90 +2.6",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 96.7,
+            "range": "p90 +0.5",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "a21165430d252adce853b53c710b5197043d392d",
+          "message": "fix(client): keep an allocation size asked for on Windows (#412)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-15T14:27:56Z",
+          "tree_id": "358dd9199b4b6753d0f91c1384d7aa6ea89583dd",
+          "url": "https://github.com/andrewheberle/flarefs/commit/a21165430d252adce853b53c710b5197043d392d"
+        },
+        "date": 1797344880000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5005.6,
+            "range": "p90 +124.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 57.6,
+            "range": "p90 +0.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1230.7,
+            "range": "p90 +80.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 229.2,
+            "range": "p90 +1.1",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 96.2,
+            "range": "p90 +5.6",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "2c1b23b2d113b5844f8df97f1b63734cd0300739",
+          "message": "docs: a Session renews its sign-in in place (ADR 0041) (#415)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T00:40:21Z",
+          "tree_id": "e4c3a8c1c64f8968fe7e3ea189c007ca8294c130",
+          "url": "https://github.com/andrewheberle/flarefs/commit/2c1b23b2d113b5844f8df97f1b63734cd0300739"
+        },
+        "date": 1797381624000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5016.8,
+            "range": "p90 +240.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 55.7,
+            "range": "p90 +3.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1203.3,
+            "range": "p90 +8.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 226,
+            "range": "p90 +151.3",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 84.1,
+            "range": "p90 +3.1",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "f96115ab0c82c03ff4f37fa8272c3627295a9e5f",
+          "message": "chore(docs): change whats allowed for PR descriptions (#419)",
+          "timestamp": "2026-12-16T01:20:18Z",
+          "tree_id": "4039c1f1d063e3d7a84dd3b518944acc57a59ab5",
+          "url": "https://github.com/andrewheberle/flarefs/commit/f96115ab0c82c03ff4f37fa8272c3627295a9e5f"
+        },
+        "date": 1797384021000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5052.8,
+            "range": "p90 +6.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 56.1,
+            "range": "p90 +0.2",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1200.4,
+            "range": "p90 +16.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 352.6,
+            "range": "p90 +43.5",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 91.1,
+            "range": "p90 +49.3",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "0649cb7328026a578928d809cba41e1ab08f151c",
+          "message": "docs: a file has one name (ADR 0042) (#422)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T01:58:10Z",
+          "tree_id": "e08b4aaa48d2ea98bb086f848afd8004c4a5e22b",
+          "url": "https://github.com/andrewheberle/flarefs/commit/0649cb7328026a578928d809cba41e1ab08f151c"
+        },
+        "date": 1797386293000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5077.2,
+            "range": "p90 +15.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 55.5,
+            "range": "p90 +2.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1340.2,
+            "range": "p90 +13.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 226.4,
+            "range": "p90 +71.0",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 83.4,
+            "range": "p90 +1.6",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "8e404fff2cfbf6bb964e9956d459e8d0b9e3723e",
+          "message": "chore: add runing file (#418)",
+          "timestamp": "2026-12-16T02:19:28Z",
+          "tree_id": "e3d861dd1026550b2b964f60a1e2680540fd7bc5",
+          "url": "https://github.com/andrewheberle/flarefs/commit/8e404fff2cfbf6bb964e9956d459e8d0b9e3723e"
+        },
+        "date": 1797387574000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5066.5,
+            "range": "p90 +121.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 55.8,
+            "range": "p90 +0.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1224.2,
+            "range": "p90 +11.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 225.8,
+            "range": "p90 +2.1",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 93.6,
+            "range": "p90 +1.5",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "466ec088c93793e6c29e35e13b5fa0f350d69aab",
+          "message": "feat(web): leave hidden files and dotfiles out of listings (#423)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T02:27:00Z",
+          "tree_id": "c8e78756345caea618d86ed27f8b77eef04751d0",
+          "url": "https://github.com/andrewheberle/flarefs/commit/466ec088c93793e6c29e35e13b5fa0f350d69aab"
+        },
+        "date": 1797388024000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4990.7,
+            "range": "p90 +114.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 56.3,
+            "range": "p90 +1.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1213.8,
+            "range": "p90 +21.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 227.6,
+            "range": "p90 +1.0",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 92.5,
+            "range": "p90 +0.2",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "2e5d71c4df2f8547b37e602ff5e9bc1d13ee41ab",
+          "message": "feat(client): show dotfiles as hidden on Windows (#424)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T05:55:01Z",
+          "tree_id": "87b593db0ae59cde4ffc7efb043e1e07ccc2c3f6",
+          "url": "https://github.com/andrewheberle/flarefs/commit/2e5d71c4df2f8547b37e602ff5e9bc1d13ee41ab"
+        },
+        "date": 1797400504000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5052.4,
+            "range": "p90 +62.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 55.5,
+            "range": "p90 +0.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1222.7,
+            "range": "p90 +136.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 356.9,
+            "range": "p90 +46.3",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 100.8,
+            "range": "p90 +182.5",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "6f69748054fcdc37a0ac1a3ec43294c533a8427e",
+          "message": "ci: save a core dump when stress-ng crashes (#425)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T06:37:48Z",
+          "tree_id": "f1eef79f829d9af4a08a13c550db81e185a7a3e0",
+          "url": "https://github.com/andrewheberle/flarefs/commit/6f69748054fcdc37a0ac1a3ec43294c533a8427e"
+        },
+        "date": 1797403072000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5050.7,
+            "range": "p90 +135.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 55.3,
+            "range": "p90 +0.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1200.3,
+            "range": "p90 +48.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 271,
+            "range": "p90 +279.6",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 82,
+            "range": "p90 +16.7",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "1dfd1c22add721526cb1c3c379e376fb6aa8085c",
+          "message": "test(client): run stress-ng's fstat and fpunch against a mount (#426)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T07:11:16Z",
+          "tree_id": "faf0e94c5a5900557795cbcf8a81864ef18ece2f",
+          "url": "https://github.com/andrewheberle/flarefs/commit/1dfd1c22add721526cb1c3c379e376fb6aa8085c"
+        },
+        "date": 1797405080000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5050.5,
+            "range": "p90 +82.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 56.5,
+            "range": "p90 +1.3",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1199.4,
+            "range": "p90 +13.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 227,
+            "range": "p90 +0.7",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 94.4,
+            "range": "p90 +3.0",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "59a9473b7d3d066034e30c693d09edcbc453159c",
+          "message": "fix(client): keep a file usable on Linux after it's unlinked while open (#427)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T09:17:21Z",
+          "tree_id": "f0b71ea1de44334ed8f1964a675d670432f4adb7",
+          "url": "https://github.com/andrewheberle/flarefs/commit/59a9473b7d3d066034e30c693d09edcbc453159c"
+        },
+        "date": 1797412645000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5053.1,
+            "range": "p90 +43.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 56.8,
+            "range": "p90 +0.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1228,
+            "range": "p90 +15.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 228.2,
+            "range": "p90 +1.9",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 99.9,
+            "range": "p90 +1.7",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "982f7e4bf8233549f778f580e3ce5fe4b9a3ad82",
+          "message": "test(server): budget what a large file's Commit costs (#430)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T10:44:34Z",
+          "tree_id": "267801b41ce33f9ecc97712eb3d8799a3504a914",
+          "url": "https://github.com/andrewheberle/flarefs/commit/982f7e4bf8233549f778f580e3ce5fe4b9a3ad82"
+        },
+        "date": 1797417878000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5215.4,
+            "range": "p90 +98.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 55.5,
+            "range": "p90 +0.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1210.6,
+            "range": "p90 +10.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 362.1,
+            "range": "p90 +168.0",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 98.6,
+            "range": "p90 +33.8",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "28958e0ee19afed1320686ccfed06d9245981026",
+          "message": "ci: stop the chown stressor and the scenario suite failing on timing (#431)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T11:14:23Z",
+          "tree_id": "0806a42dc8c0b685858f9e503884def51f3a6138",
+          "url": "https://github.com/andrewheberle/flarefs/commit/28958e0ee19afed1320686ccfed06d9245981026"
+        },
+        "date": 1797419667000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5061.1,
+            "range": "p90 +4.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 55.8,
+            "range": "p90 +0.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1208.4,
+            "range": "p90 +74.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 280.2,
+            "range": "p90 +128.1",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 84.3,
+            "range": "p90 +0.1",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "29139614+renovate[bot]@users.noreply.github.com",
+            "name": "renovate[bot]",
+            "username": "renovate[bot]"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "773bebd944f8240f45da811316f5b53b0d093ee0",
+          "message": "chore(deps): update dependency @cloudflare/vitest-plugin to v1.12.0 (#428)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-16T11:52:56Z",
+          "tree_id": "26526d613f3e8a1b0814e07e1cdd16eab4f551a2",
+          "url": "https://github.com/andrewheberle/flarefs/commit/773bebd944f8240f45da811316f5b53b0d093ee0"
+        },
+        "date": 1797421980000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5085.3,
+            "range": "p90 +73.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 56,
+            "range": "p90 +1.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1205.5,
+            "range": "p90 +8.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 310,
+            "range": "p90 +99.0",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 99.7,
+            "range": "p90 +46.1",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "7781a2543126c4bfb97645ec26c4bb4660ca6c34",
+          "message": "chore: enhance README with additional badges (#432)",
+          "timestamp": "2026-12-16T12:05:10Z",
+          "tree_id": "1e846233a79c80deee7168e6157d8e3433d6be09",
+          "url": "https://github.com/andrewheberle/flarefs/commit/7781a2543126c4bfb97645ec26c4bb4660ca6c34"
+        },
+        "date": 1797422713000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5071.7,
+            "range": "p90 +99.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 55.4,
+            "range": "p90 +0.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1214.2,
+            "range": "p90 +1.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 296.3,
+            "range": "p90 +39.2",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 156.4,
+            "range": "p90 +0.4",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "29139614+renovate[bot]@users.noreply.github.com",
+            "name": "renovate[bot]",
+            "username": "renovate[bot]"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "55f1b0fc75902bb961a03c0f0719af6facc70d69",
+          "message": "chore(deps): update dependency wrangler to v4.174.0 (#429)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-16T12:05:33Z",
+          "tree_id": "e124d8f3c0f125728fb05a89584416e360cd4b15",
+          "url": "https://github.com/andrewheberle/flarefs/commit/55f1b0fc75902bb961a03c0f0719af6facc70d69"
+        },
+        "date": 1797422737000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4999.8,
+            "range": "p90 +115.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 55.1,
+            "range": "p90 +1.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1192.6,
+            "range": "p90 +16.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 359,
+            "range": "p90 +103.6",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 74.5,
+            "range": "p90 +0.6",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "35becb5fd1540c2afc48724d9e1dc8ed9178a76b",
+          "message": "docs: warn that writing a database from two machines can lose data (#437)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T14:15:48Z",
+          "tree_id": "16d1cc654a6c8be79778d3701a1e94ab8e373503",
+          "url": "https://github.com/andrewheberle/flarefs/commit/35becb5fd1540c2afc48724d9e1dc8ed9178a76b"
+        },
+        "date": 1797430552000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5184.6,
+            "range": "p90 +134.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 55.8,
+            "range": "p90 +0.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1209.5,
+            "range": "p90 +10.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 431.7,
+            "range": "p90 +5.1",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 73.9,
+            "range": "p90 +4.8",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "009d5c3f2c644182127f8673b5a2214e51085894",
+          "message": "feat(server): take service keys with the mcp scope at /mcp (#438)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T02:45:33Z",
+          "tree_id": "8af2d7c72ae3949592a538b2e98f18ee5038d7c5",
+          "url": "https://github.com/andrewheberle/flarefs/commit/009d5c3f2c644182127f8673b5a2214e51085894"
+        },
+        "date": 1797475537000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5111.4,
+            "range": "p90 +127.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 55.7,
+            "range": "p90 +0.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1211.8,
+            "range": "p90 +127.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 328.7,
+            "range": "p90 +32.7",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 147.9,
+            "range": "p90 +30.6",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "f55ec31b0279f4874c5c11f710ccac516e05fe09",
+          "message": "fix(client): fail an open file whose content another machine changed (#441)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T04:16:56Z",
+          "tree_id": "d742a7bac397da648ddb3c016c3aeb89fdd63ab6",
+          "url": "https://github.com/andrewheberle/flarefs/commit/f55ec31b0279f4874c5c11f710ccac516e05fe09"
+        },
+        "date": 1797481020000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5170.8,
+            "range": "p90 +147.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 55.7,
+            "range": "p90 +0.1",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1220,
+            "range": "p90 +23.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 301.4,
+            "range": "p90 +140.4",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 76.6,
+            "range": "p90 +10.0",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "21ab407d855a3383e4b8dc8658097028033196c5",
+          "message": "fix(server)!: let only one Session at a time have a file open for writing (#442)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T06:01:40Z",
+          "tree_id": "81a1bb1d1a6c5693e2d9a5458d5cab202f955da2",
+          "url": "https://github.com/andrewheberle/flarefs/commit/21ab407d855a3383e4b8dc8658097028033196c5"
+        },
+        "date": 1797487304000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5071.5,
+            "range": "p90 +46.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 109.3,
+            "range": "p90 +0.5",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1213.7,
+            "range": "p90 +7.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 316.9,
+            "range": "p90 +205.8",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 73.9,
+            "range": "p90 +10.8",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "3b60b94f622b8e17248d53871a3633e5da1d014e",
+          "message": "docs: record ADR 0044, a tray app that shows each mount and signs the user back in (#452)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T07:28:10Z",
+          "tree_id": "09ac04ee6ed7cbfcd1f9394e21f556c1dd2f36ff",
+          "url": "https://github.com/andrewheberle/flarefs/commit/3b60b94f622b8e17248d53871a3633e5da1d014e"
+        },
+        "date": 1797492493000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5036.1,
+            "range": "p90 +108.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 108.9,
+            "range": "p90 +0.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1207.1,
+            "range": "p90 +1.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 429.7,
+            "range": "p90 +27.8",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 75.9,
+            "range": "p90 +22.2",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "248c8bb82e52c22e9c880d314ed563509a91278b",
+          "message": "feat(server): renew a Session's sign-in over its WebSocket (#443)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T07:43:51Z",
+          "tree_id": "879d075cb590e54d1bbd27c47ac6deb16bae31ee",
+          "url": "https://github.com/andrewheberle/flarefs/commit/248c8bb82e52c22e9c880d314ed563509a91278b"
+        },
+        "date": 1797493435000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5021.5,
+            "range": "p90 +66.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 109.4,
+            "range": "p90 +0.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1203.9,
+            "range": "p90 +16.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 223.7,
+            "range": "p90 +26.6",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 75.6,
+            "range": "p90 +1.2",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "86420a7797e89f82bb36073ba5353fcaf597140b",
+          "message": "fix(client): fail a flush waiting on a Commit that went to a Conflicted copy (#455)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T09:10:55Z",
+          "tree_id": "307cb773dc5459fc49bdc50cd8fd86be746393c9",
+          "url": "https://github.com/andrewheberle/flarefs/commit/86420a7797e89f82bb36073ba5353fcaf597140b"
+        },
+        "date": 1797498659000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5058,
+            "range": "p90 +54.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 111.2,
+            "range": "p90 +1.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1218.6,
+            "range": "p90 +11.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 378.1,
+            "range": "p90 +38.0",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 191.8,
+            "range": "p90 +1.0",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "4f6088fc5fc79b74868b01d2f5a86fb54675db46",
+          "message": "feat(client): renew a Session's sign-in in place (#454)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T09:37:59Z",
+          "tree_id": "f3bfac4bf50c57b2f45009d9bdf3b6a196b44d9d",
+          "url": "https://github.com/andrewheberle/flarefs/commit/4f6088fc5fc79b74868b01d2f5a86fb54675db46"
+        },
+        "date": 1797500283000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5014.6,
+            "range": "p90 +76.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 109.9,
+            "range": "p90 +1.7",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1227.7,
+            "range": "p90 +136.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 224.7,
+            "range": "p90 +0.1",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 81.2,
+            "range": "p90 +0.4",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "ebd447310dd7aa6853877afd9a02921f1c1a8e69",
+          "message": "feat(web): renew a Session's sign-in through a Worker route (#456)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T10:42:01Z",
+          "tree_id": "4a7a775b2523bbd41c70f169418afb6a4963b5b5",
+          "url": "https://github.com/andrewheberle/flarefs/commit/ebd447310dd7aa6853877afd9a02921f1c1a8e69"
+        },
+        "date": 1797504126000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5099.5,
+            "range": "p90 +67.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 109.9,
+            "range": "p90 +1.4",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1213.5,
+            "range": "p90 +67.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 255,
+            "range": "p90 +157.7",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 76.7,
+            "range": "p90 +14.2",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "737b08b4782226a47a5efa73e137eac94684666c",
+          "message": "feat(server): keep a dropped Session's Handles for 90 s, and resume it on reconnect (#458)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T14:15:16Z",
+          "tree_id": "667af49ba410c89f118347016579d19885d5b6d4",
+          "url": "https://github.com/andrewheberle/flarefs/commit/737b08b4782226a47a5efa73e137eac94684666c"
+        },
+        "date": 1797516921000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5064.7,
+            "range": "p90 +12.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 110.7,
+            "range": "p90 +0.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1203.7,
+            "range": "p90 +7.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 228.3,
+            "range": "p90 +2.1",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 81.4,
+            "range": "p90 +14.9",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "f92286b67a9912504e0e50a83d70f7c00c88b868",
+          "message": "fix(client): rewinddir, long names and truncation times on Linux (#460)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-18T00:12:49Z",
+          "tree_id": "dcca053e714b363d33d08bc3858ab874074120d1",
+          "url": "https://github.com/andrewheberle/flarefs/commit/f92286b67a9912504e0e50a83d70f7c00c88b868"
+        },
+        "date": 1797552773000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5054.8,
+            "range": "p90 +34.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 110.4,
+            "range": "p90 +0.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1239.1,
+            "range": "p90 +138.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 225.2,
+            "range": "p90 +1.5",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 80.2,
+            "range": "p90 +0.6",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "b907bc4ba3e94486efbe3825dabf42d3049de73d",
+          "message": "fix: show a folder's new times after a name in it changes (#464)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-18T02:49:55Z",
+          "tree_id": "0c71147a849fdf77544669d118d0970c8e0d634c",
+          "url": "https://github.com/andrewheberle/flarefs/commit/b907bc4ba3e94486efbe3825dabf42d3049de73d"
+        },
+        "date": 1797562198000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5088.5,
+            "range": "p90 +6.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 111,
+            "range": "p90 +0.9",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1244.8,
+            "range": "p90 +130.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 344.8,
+            "range": "p90 +190.0",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 78.6,
+            "range": "p90 +165.5",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "d03d48454dc4411cfce0847aa444dcaad7d701fe",
+          "message": "test(client): record Renews in the order they were written (#467)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-18T03:49:14Z",
+          "tree_id": "61510fc1e3bf131d3d00d59a85d71b013cd4e6ca",
+          "url": "https://github.com/andrewheberle/flarefs/commit/d03d48454dc4411cfce0847aa444dcaad7d701fe"
+        },
+        "date": 1797565757000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5059.4,
+            "range": "p90 +33.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 110.1,
+            "range": "p90 +0.8",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1218.8,
+            "range": "p90 +16.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 227.3,
+            "range": "p90 +0.3",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 80.9,
+            "range": "p90 +3.4",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "339930010+shrew-releaser[bot]@users.noreply.github.com",
+            "name": "shrew-releaser[bot]",
+            "username": "shrew-releaser[bot]"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "52873fb61f24bf6b08b557089e801ae141768cb9",
+          "message": "chore(release): v0.7.0 (#413)\n\nCo-authored-by: shrew-releaser[bot] <339930010+shrew-releaser[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-18T04:15:40Z",
+          "tree_id": "f7c75f4adbcb2638734c96e7257619a6ed7eb078",
+          "url": "https://github.com/andrewheberle/flarefs/commit/52873fb61f24bf6b08b557089e801ae141768cb9"
+        },
+        "date": 1797567343000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4977.3,
+            "range": "p90 +99.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "unit": "ms",
+            "value": 111,
+            "range": "p90 +0.6",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1227.4,
+            "range": "p90 +161.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 228.4,
+            "range": "p90 +2.4",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 83.6,
+            "range": "p90 +10.7",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
       {
         "commit": {
           "author": {
