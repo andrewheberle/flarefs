@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797600292862,
+  "lastUpdate": 1797600293061,
   "repoUrl": "https://github.com/andrewheberle/flarefs",
   "entries": {
     "scenarios-linux-steady": [
@@ -20592,6 +20592,58 @@ window.BENCHMARK_DATA = {
             "name": "write-large-file-warm/close",
             "value": 69.9,
             "range": "p90 +3.2",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "3c1e81a475d4bb93c2979071ff1876b45019494b",
+          "message": "perf(server): move stored extent lists to shared pages (#485)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-18T13:01:25Z",
+          "tree_id": "20c1112d797c81fee273cb969066c8c849915dbf",
+          "url": "https://github.com/andrewheberle/flarefs/commit/3c1e81a475d4bb93c2979071ff1876b45019494b"
+        },
+        "date": 1797600293023,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5097.2,
+            "range": "p90 +98.9",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1304.3,
+            "range": "p90 +66.2",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 267.1,
+            "range": "p90 +50.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 110.2,
+            "range": "p90 +4.7",
             "unit": "ms",
             "extra": "3 runs, kept cache"
           }
