@@ -496,6 +496,56 @@ jobs:
           path: ${{ runner.temp }}/scenarios-windows.json
           if-no-files-found: ignore
 
+  scenarios-compare:
+    name: scenarios (compare)
+    needs: [changes, integration, integration-windows]
+    # Compares a pull request's scenario times with the latest main run's,
+    # in the job summary (#390). It reports and doesn't gate: client-ok
+    # doesn't need it, and the counts' budgets already fail a check. It
+    # builds the pull request's code, so it can only read.
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.code == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/scenario-times
+
+  scenarios-record:
+    name: scenarios (record)
+    needs: [changes, integration, integration-windows]
+    # Records main's scenario times on bench-data, which Workers Builds
+    # deploys as the dashboard at https://flarefs-bench.hebswebdesign.workers.dev/
+    # (#390), and compares them with the run before, in the job summary.
+    # One push per run, so one build. Runs queue rather than reject each
+    # other's push; GitHub keeps one waiting, so a third run that comes
+    # while one runs and one waits replaces the waiting one, leaving a gap.
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: bench-data
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/scenario-times
+        id: times
+        with:
+          record: "true"
+      - name: Push bench-data
+        if: steps.times.outputs.record == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: git push "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" bench-data:bench-data
+
   posix:
     name: posix
     needs: changes

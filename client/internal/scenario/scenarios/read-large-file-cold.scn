@@ -11,6 +11,8 @@ mkdir docs ok
 seed docs/large.bin 33554432 ok
 
 action read
+# Its time varies 5-30% between runs of the same code (#390).
+noisy
 open h docs/large.bin open r rwd file ok
 read h 0 1048576 ok
 read h 1048576 1048576 ok

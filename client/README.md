@@ -88,6 +88,15 @@ Each scenario's counts are checked against the budget committed beside it. On Li
 - `FLAREFS_BENCH_RESULTS` names a file to write the results to as JSON. CI keeps it as an artifact.
 - `-run TestScenarios/NAME` runs one scenario.
 
+#### Times over time
+
+CI compares each pull request's times with those of the latest `main` run, in the job summary of `scenarios (compare)` (#390). `flarefs-bench compare` flags an action whose median grew past 120%, or past 200% for an action marked `noisy` in its scenario, whose time varies widely between runs of the same code. It never fails a check; the budgets do that for the counts. Each run on `main` records its times on the `bench-data` branch, which the dashboard charts: <https://flarefs-bench.hebswebdesign.workers.dev/>.
+
+- An action is compared by its median, named `SCENARIO/ACTION`. Renaming either starts a new line on the chart.
+- A median under 5 ms counts as 5 ms: the cache answered the action, and the difference between 0.3 ms and 0.6 ms is noise.
+- A run on `main` whose commit is older than the last one recorded, as when an older run finishes later, is compared but not recorded. A run with scenarios missing from its results, as when some failed, says which in the job summary.
+- A change to the proxy's delays moves every line, so the comparison on that pull request flags nearly every action, and the chart steps there.
+
 `go test ./internal/scenario/` also runs every scenario against a plain folder, so a scenario that records the wrong status fails there, on ext4 and NTFS.
 
 #### Against a real mount
@@ -103,6 +112,8 @@ go run ./cmd/flarefs-bench -a /mnt/flarefs -a-metrics 127.0.0.1:9464 -results re
 - Cold-cache scenarios run only with `-restart`, a shell command that restarts every mount with an empty cache, such as a `systemctl --user restart` of the mount's unit. It must return once the old mounts have stopped, and each mount must serve metrics at the same address again.
 - Differences from the budgets are reported, but don't fail the run, as a real **Volume** has other users and other latencies.
 - `-run` picks scenarios by a regular expression, and `-repeat` sets the number of runs. The results file has the same format as CI's.
+
+`flarefs-bench series` turns a results file into the JSON the comparison reads, so a run against a real mount can be compared or charted the same way.
 
 `flarefs-bench convert` turns a Process Monitor capture of Office into a scenario, with neutral names. The capture steps are in [`internal/scenario/scenarios`](internal/scenario/scenarios/README.md#capturing-an-office-action).
 

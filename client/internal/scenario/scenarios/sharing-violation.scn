@@ -12,6 +12,9 @@ seed doc.docx 20480 ok
 open w doc.docx open rw r file ok
 
 action refused
+# It takes one round trip in some runs of the same code and two in others
+# (#472).
+noisy
 @b open h doc.docx open rw rwd file sharing
 
 action readonly
