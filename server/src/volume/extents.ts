@@ -12,7 +12,7 @@ import { createHash } from "node:crypto";
  * of one page, as most files have, is stored in the Generation's row itself.
  *
  * Generations stored before ADR 0039 are in `extent_pages`, a copy of
- * the whole list each. They're read from there until they're moved.
+ * the whole list each. They're read from there until they're moved (move.ts).
  */
 
 /** One piece of a file's content: a chunk, by its SHA-256, and its length. */
@@ -225,6 +225,13 @@ export function copyExtents(sql: SqlStorage, from: number, fromGeneration: numbe
   if (copied === 0) {
     writeExtents(sql, ino, generation, readExtents(sql, from, fromGeneration));
   }
+}
+
+/** Moves file `ino`'s `generation` from `extent_pages` to the format of ADR 0039 (move.ts). */
+export function moveExtents(sql: SqlStorage, ino: number, generation: number): void {
+  const extents = readExtents(sql, ino, generation);
+  sql.exec("DELETE FROM extent_pages WHERE ino = ? AND generation = ?", ino, generation);
+  writeExtents(sql, ino, generation, extents);
 }
 
 /**

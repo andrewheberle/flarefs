@@ -382,6 +382,22 @@ export const MIGRATIONS: readonly Migration[] = [
     sql.exec("ALTER TABLE gc DROP COLUMN phase");
     sql.exec("ALTER TABLE gc RENAME COLUMN new_phase TO phase");
   },
+
+  // 21: Moving the Generations in `extent_pages` to step 20's tables (ADR
+  // 0039, move.ts). The one `extent_move` row keeps the pass in progress:
+  // the garbage collection run it follows, or NULL between passes, and its
+  // counts so far. Moving a Generation deletes its `extent_pages` rows, so
+  // those left are what's still to move, and none left means it's done.
+  (sql: SqlStorage): void => {
+    sql.exec(`CREATE TABLE extent_move (
+      only       INTEGER PRIMARY KEY CHECK (only = 1),
+      run        INTEGER,                        -- the run the pass follows; NULL between passes
+      started_ns INTEGER,
+      batches    INTEGER NOT NULL DEFAULT 0,
+      moved      INTEGER NOT NULL DEFAULT 0
+    )`);
+    sql.exec("INSERT INTO extent_move (only) VALUES (1)");
+  },
 ];
 
 /**

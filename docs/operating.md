@@ -130,6 +130,7 @@ The Worker logs to Workers Logs (`"observability"` in the config), and `npx wran
 - `garbage collection`: one per **Volume** a day, with what the run found and deleted (ADR 0022). A delete that failed is logged as a `garbage collection delete` error, and tried again by the next run. A `garbage collection batch` error is tried again a minute later.
 - `garbage collection listing` errors: an object in R2 of the wrong size, found by the listing of the bucket at most once a week. That's a damaged chunk (ADR 0030).
 - `chunk migration`: chunks stored before encryption (v0.2.0) being sealed, with how many remain.
+- `extent list migration`: files' extent lists stored before they were shared (ADR 0039) being moved to the new format, with how many of their pages remain. An `extent list migration batch` error ends the pass, and the next run's goes on from there.
 - `re-wrapped the Volume's key`: a rotation reaching a **Volume**.
 - `mcp tool call`: one per agent's call to the MCP server, with the **Principal**, the OAuth client (none for a **Service account**'s key), the tool, the **Volume**, the file's ID, the result and how long it took, and no file names (ADR 0035). An agent's **Grant** is listed and revoked like any other.
 

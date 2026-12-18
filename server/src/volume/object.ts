@@ -52,6 +52,7 @@ import {
   type KeyStatus,
 } from "./keys";
 import { MIGRATION_LIMITS, endPass, migrateBatch, needsPass, passInProgress, startPass, type MigrationLimits } from "./migrate";
+import { MOVE_LIMITS, endMove, moveBatch, moveInProgress, needsMove, startMove, type MoveLimits } from "./move";
 import { MIGRATIONS, migrate } from "./schema";
 import { holders } from "./handles";
 import {
@@ -306,6 +307,9 @@ export class VolumeObject extends DurableObject<Env> {
   /** How much a migration pass may do: {@link MIGRATION_LIMITS}. Tests lower them. */
   migrationLimits: MigrationLimits = MIGRATION_LIMITS;
 
+  /** How much a pass moving extent lists may do: {@link MOVE_LIMITS}. Tests lower them. */
+  moveLimits: MoveLimits = MOVE_LIMITS;
+
   /** How long a dropped Session keeps its Handles: {@link SESSION_GRACE_MS}, or `FLAREFS_SESSION_GRACE`. Tests shorten it. */
   graceMs = SESSION_GRACE_MS;
 
@@ -345,7 +349,7 @@ export class VolumeObject extends DurableObject<Env> {
       this.graceMs = grace * 1000;
     }
     this.toldUsed = usedSpace(ctx.storage.sql);
-    if (nextRunAt(ctx.storage.sql) === null || passInProgress(ctx.storage.sql)) {
+    if (batchesPending(ctx.storage.sql)) {
       // A run or migration pass in progress has an alarm pending, unless
       // the object stopped between a batch and scheduling the next.
       void ctx.blockConcurrencyWhile(async () => {
@@ -403,7 +407,7 @@ export class VolumeObject extends DurableObject<Env> {
   private settleAlarm(): Promise<void> {
     const next = this.alarms.then(async () => {
       const { sql } = this.ctx.storage;
-      if (nextRunAt(sql) === null || passInProgress(sql)) {
+      if (batchesPending(sql)) {
         return;
       }
       const graceEnd = nextGraceEnd(sql);
@@ -618,8 +622,9 @@ export class VolumeObject extends DurableObject<Env> {
    * has ended (ADR 0040), then runs the next batch of the garbage collection
    * run in progress (ADR 0022), its mark's (gc.ts) or a later phase's
    * (sweep.ts), or logs what the run found and did once it's finished. A
-   * finished run is followed by a pass migrating chunks stored in
-   * plaintext, if the Volume has any (migrate.ts). It then sets the alarm
+   * finished run is followed by a pass moving extent lists stored in the
+   * old format (move.ts), then one migrating chunks stored in plaintext
+   * (migrate.ts), if the Volume has any. It then sets the alarm
    * for the earliest of the next batch and the next grace's end, or leaves
    * none pending. It catches its own errors and tries a failed batch of the
    * run again a minute later, rather than relying on the alarm's limited
@@ -647,8 +652,8 @@ export class VolumeObject extends DurableObject<Env> {
   }
 
   /**
-   * Runs garbage collection's next batch, or a migration pass's, if one is
-   * in progress.
+   * Runs garbage collection's next batch, or that of a pass moving extent
+   * lists or migrating chunks, if one is in progress.
    *
    * @returns When the next batch is due, in milliseconds since the epoch, or `null` if none is.
    */
@@ -657,6 +662,9 @@ export class VolumeObject extends DurableObject<Env> {
     let report: RunReport | undefined;
     try {
       if (nextRunAt(sql) !== null) {
+        if (moveInProgress(sql)) {
+          return this.moveBatch();
+        }
         if (passInProgress(sql)) {
           return await this.migrationBatch();
         }
@@ -680,14 +688,40 @@ export class VolumeObject extends DurableObject<Env> {
     console.log({ message: "garbage collection", volume: this.ctx.id.name ?? this.ctx.id.toString(), ...report });
     this.pushLost(report);
     const { run } = report;
-    const migrating = this.ctx.storage.transactionSync(() => {
-      if (!needsPass(sql)) {
-        return false;
+    this.ctx.storage.transactionSync(() => {
+      if (needsMove(sql)) {
+        startMove(sql, run, nowNs());
       }
-      startPass(sql, run, nowNs());
-      return true;
+      if (needsPass(sql)) {
+        startPass(sql, run, nowNs());
+      }
     });
-    return migrating ? Date.now() + GC_BATCH_GAP_MS : null;
+    return batchesPending(sql) ? Date.now() + GC_BATCH_GAP_MS : null;
+  }
+
+  /**
+   * Runs the next batch of the pass moving extent lists, and logs what the
+   * pass did and what's left once it's finished. A batch that fails ends the
+   * pass, which the next run's pass takes up again.
+   *
+   * @returns When the next batch is due, this pass's or that of one
+   * migrating chunks, in milliseconds since the epoch, or `null` if none is.
+   */
+  private moveBatch(): number | null {
+    const { sql } = this.ctx.storage;
+    const volume = this.ctx.id.name ?? this.ctx.id.toString();
+    try {
+      const report = this.ctx.storage.transactionSync(() => moveBatch(sql, nowNs(), this.moveLimits));
+      if (report !== null) {
+        console.log({ message: "extent list migration", volume, ...report });
+      }
+    } catch (err) {
+      this.ctx.storage.transactionSync(() => {
+        endMove(sql);
+      });
+      console.error({ message: "extent list migration batch", volume, error: err instanceof Error ? err.message : String(err) });
+    }
+    return batchesPending(sql) ? Date.now() + GC_BATCH_GAP_MS : null;
   }
 
   /**
@@ -2019,6 +2053,11 @@ function toCount(value: bigint, what: string): number {
     throw new Refusal(Code.INVALID_ARGUMENT, `the ${what} ${value.toString()} is out of range`);
   }
   return Number(value);
+}
+
+/** Reports whether a garbage collection run, or a pass moving extent lists or migrating chunks, is in progress, which its alarms drive. */
+function batchesPending(sql: SqlStorage): boolean {
+  return nextRunAt(sql) === null || moveInProgress(sql) || passInProgress(sql);
 }
 
 /** The time now, in nanoseconds since the Unix epoch. */
