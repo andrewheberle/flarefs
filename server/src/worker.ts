@@ -479,15 +479,18 @@ async function authenticateNative(request: Request, env: Env, config: Config, fr
 
 /**
  * The Principal a native client's Chunk pass names, if the request carries
- * one valid for Volume `volume` (ADR 0046), or `null`, so its bearer token
- * is checked instead.
+ * one valid for Volume `volume` (ADR 0046) and the Volume still lists its
+ * Principal, or `null`, so its bearer token is checked instead. With
+ * signing in off, no pass is taken, as passes come only from sign-ins.
  */
 async function passPrincipal(request: Request, config: Config, volume: string): Promise<Principal | null> {
   const pass = request.headers.get(CHUNK_PASS_HEADER);
-  if (pass === null || config.chunkPassKey === null) {
+  const listed = config.volumes.find((v) => v.id === volume);
+  if (pass === null || config.chunkPassKey === null || config.oauth === null || listed === undefined) {
     return null;
   }
-  return checkChunkPass(config.chunkPassKey, pass, volume, Date.now());
+  const principal = await checkChunkPass(config.chunkPassKey, pass, volume, Date.now());
+  return principal !== null && allowed(listed, principal.name) ? principal : null;
 }
 
 /**

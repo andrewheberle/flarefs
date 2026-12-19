@@ -190,11 +190,19 @@ describe("chunk requests with a Chunk pass (ADR 0046)", () => {
     expect((await get(hash, { [CHUNK_PASS_HEADER]: pass }, oauthEnv({ FLAREFS_CHUNK_PASS_KEY: undefined }))).status).toBe(401);
   });
 
-  it("refuses a pass whose Principal the Volume no longer lists", async () => {
+  it("checks the bearer token instead of a pass whose Principal the Volume no longer lists", async () => {
     const { pass } = await mount();
-    const { hash } = await chunk();
-    const withoutAlice = OAUTH_VOLUMES.map((v) => (v.id === "dev" ? { ...v, users: ["bob@example.com"] } : v));
-    expect((await get(hash, { [CHUNK_PASS_HEADER]: pass }, oauthEnv({ FLAREFS_VOLUMES: withoutAlice }))).status).toBe(404);
+    const bob = await signInCli(provider, newDevice(), { email: "bob@example.com" });
+    const { bytes, hash } = await chunk();
+    const withoutAlice = oauthEnv({ FLAREFS_VOLUMES: OAUTH_VOLUMES.map((v) => (v.id === "dev" ? { ...v, users: ["bob@example.com"] } : v)) });
+    expect((await put(hash, bytes, { [CHUNK_PASS_HEADER]: pass }, withoutAlice)).status).toBe(401);
+    expect((await put(hash, bytes, { Authorization: `Bearer ${bob.access_token}`, [CHUNK_PASS_HEADER]: pass }, withoutAlice)).status).toBe(201);
+  });
+
+  it("takes no pass with signing in off", async () => {
+    const { pass } = await mount();
+    const { bytes, hash } = await chunk();
+    expect((await put(hash, bytes, { [CHUNK_PASS_HEADER]: pass }, oauthEnv({ FLAREFS_OIDC: undefined }))).status).toBe(401);
   });
 
   it("refuses an upload from a revoked sign-in, though its pass is still valid", async () => {

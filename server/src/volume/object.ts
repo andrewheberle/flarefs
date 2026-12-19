@@ -569,7 +569,9 @@ export class VolumeObject extends DurableObject<Env> {
    */
   async storeChunk(volume: string, hash: string, body: ArrayBuffer, uploader: Uploader): Promise<Stored | "revoked"> {
     // A Chunk pass outlives a revocation, which KV may also be slow to
-    // show; the object's record of revoked keys isn't (ADR 0046).
+    // show; the object's record of revoked keys isn't (ADR 0046), once an
+    // unfinished Rollback has put back the revocations it carried.
+    await this.settle();
     if (revocationKeysOf(uploader.principal, uploader.grant, uploader.device).some((key) => revoked(this.ctx.storage.sql, key))) {
       return "revoked";
     }
