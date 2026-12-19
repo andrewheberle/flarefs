@@ -1,0 +1,773 @@
+package backup
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/session"
+)
+
+// fakeVolume is a Volume in memory, as far as a restore can tell.
+type fakeVolume struct {
+	t *testing.T
+
+	mu     sync.Mutex
+	nextID uint64
+	// files holds each file and folder by its path in lower case.
+	files   map[string]*fakeFile
+	handles map[uint64]*fakeFile
+	chunks  map[[32]byte][]byte
+	uploads int
+	// size is how large a file can be, if it isn't 0.
+	size uint64
+	// calls is the kinds of the calls made.
+	calls []string
+	// before, if set, is called before each call is made, and fails it if it
+	// returns an error.
+	before func(kind string) error
+	// after, if set, replaces the result of a call that was applied.
+	after func(kind string) error
+	// hangs, if set, is whether a call goes on until its context ends, as
+	// one does if the connection drops each time it's sent.
+	hangs func(kind string) bool
+}
+
+type fakeFile struct {
+	path      []string
+	entry     *flarefsv1.Entry
+	extents   []*flarefsv1.Extent
+	content   string
+	history   []string
+	elsewhere bool
+}
+
+func newFakeVolume(t *testing.T) *fakeVolume {
+	return &fakeVolume{t: t, nextID: 100, files: map[string]*fakeFile{}, handles: map[uint64]*fakeFile{}, chunks: map[[32]byte][]byte{}}
+}
+
+// put makes a file, or a folder if its path ends with a /.
+func (v *fakeVolume) put(path, content string) *fakeFile {
+	v.nextID++
+	names := strings.Split(strings.TrimSuffix(path, "/"), "/")
+	f := &fakeFile{path: names, content: content, entry: &flarefsv1.Entry{Id: v.nextID, Name: names[len(names)-1], Kind: flarefsv1.Kind_KIND_FILE, Generation: 1, Size: uint64(len(content))}}
+	if strings.HasSuffix(path, "/") {
+		f.entry.Kind = flarefsv1.Kind_KIND_FOLDER
+	} else if content != "" {
+		sum := sha256.Sum256([]byte(content))
+		v.chunks[sum] = []byte(content)
+		f.extents = []*flarefsv1.Extent{{Sha256: sum[:], Length: uint32(len(content))}} //nolint:gosec // short test content.
+	}
+	v.files[strings.ToLower(strings.Join(names, "/"))] = f
+	return f
+}
+
+// held returns the content of each file by its path, with a folder's ending
+// in a /.
+func (v *fakeVolume) held() map[string]string {
+	got := map[string]string{}
+	for _, f := range v.files {
+		name := strings.Join(f.path, "/")
+		if f.entry.GetKind() == flarefsv1.Kind_KIND_FOLDER {
+			name += "/"
+		}
+		got[name] = f.content
+	}
+	return got
+}
+
+func refusal(code flarefsv1.Code) error { return &session.RefusalError{Code: code} }
+
+func (v *fakeVolume) find(path []string) (*fakeFile, error) {
+	for i := 1; i < len(path); i++ {
+		if f := v.files[strings.ToLower(strings.Join(path[:i], "/"))]; f == nil || f.entry.GetKind() != flarefsv1.Kind_KIND_FOLDER {
+			return nil, refusal(flarefsv1.Code_CODE_PATH_NOT_FOUND)
+		}
+	}
+	return v.files[strings.ToLower(strings.Join(path, "/"))], nil
+}
+
+func (v *fakeVolume) Call(ctx context.Context, msg *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+	kind := session.CallKind(msg)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if v.hangs != nil && v.hangs(kind) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	if v.before != nil {
+		if err := v.before(kind); err != nil {
+			return nil, err
+		}
+	}
+	v.mu.Lock()
+	v.calls = append(v.calls, kind)
+	reply, err := v.call(msg)
+	v.mu.Unlock()
+	if err == nil && v.after != nil {
+		if err := v.after(kind); err != nil {
+			return nil, err
+		}
+	}
+	return reply, err
+}
+
+func (v *fakeVolume) call(msg *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+	switch c := msg.GetCall().(type) {
+	case *flarefsv1.ClientMessage_Lookup:
+		f, err := v.find(c.Lookup.GetPath())
+		if err != nil {
+			return nil, err
+		}
+		if f == nil {
+			return nil, refusal(flarefsv1.Code_CODE_NOT_FOUND)
+		}
+		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Lookup{Lookup: &flarefsv1.LookupResult{Entry: f.copy()}}}, nil
+	case *flarefsv1.ClientMessage_GetExtents:
+		for _, f := range v.files {
+			if f.entry.GetId() == c.GetExtents.GetId() {
+				return &flarefsv1.Reply{Result: &flarefsv1.Reply_GetExtents{GetExtents: &flarefsv1.GetExtentsResult{Generation: f.entry.GetGeneration(), Extents: f.extents}}}, nil
+			}
+		}
+		return nil, refusal(flarefsv1.Code_CODE_NOT_FOUND)
+	case *flarefsv1.ClientMessage_MissingChunks:
+		var missing [][]byte
+		for _, h := range c.MissingChunks.GetHashes() {
+			if _, ok := v.chunks[[32]byte(h)]; !ok {
+				missing = append(missing, h)
+			}
+		}
+		return &flarefsv1.Reply{Result: &flarefsv1.Reply_MissingChunks{MissingChunks: &flarefsv1.MissingChunksResult{Missing: missing}}}, nil
+	case *flarefsv1.ClientMessage_Open:
+		return v.open(c.Open)
+	case *flarefsv1.ClientMessage_Commit:
+		f, err := v.handle(c.Commit.GetHandle())
+		if err != nil {
+			return nil, err
+		}
+		return &flarefsv1.Reply{}, v.commit(f, c.Commit)
+	case *flarefsv1.ClientMessage_SetDelete:
+		f, err := v.handle(c.SetDelete.GetHandle())
+		if err != nil {
+			return nil, err
+		}
+		f.entry.DeletePending = true
+		return &flarefsv1.Reply{}, nil
+	case *flarefsv1.ClientMessage_Release:
+		f, err := v.handle(c.Release.GetHandle())
+		if err != nil {
+			return nil, err
+		}
+		delete(v.handles, c.Release.GetHandle())
+		if f.entry.GetDeletePending() {
+			delete(v.files, strings.ToLower(strings.Join(f.path, "/")))
+		}
+		return &flarefsv1.Reply{}, nil
+	default:
+		v.t.Errorf("the restore made a call of %T", c)
+		return nil, refusal(flarefsv1.Code_CODE_UNIMPLEMENTED)
+	}
+}
+
+func (f *fakeFile) copy() *flarefsv1.Entry {
+	return &flarefsv1.Entry{Id: f.entry.GetId(), Name: f.entry.GetName(), Kind: f.entry.GetKind(), Size: f.entry.GetSize(), Generation: f.entry.GetGeneration()}
+}
+
+func (v *fakeVolume) handle(h uint64) (*fakeFile, error) {
+	if f := v.handles[h]; f != nil {
+		return f, nil
+	}
+	return nil, refusal(flarefsv1.Code_CODE_NO_HANDLE)
+}
+
+func (v *fakeVolume) open(o *flarefsv1.Open) (*flarefsv1.Reply, error) {
+	f, err := v.find(o.GetPath())
+	if err != nil {
+		return nil, err
+	}
+	folder := o.GetWant() == flarefsv1.Want_WANT_FOLDER
+	created := false
+	switch {
+	case f == nil && o.GetDisposition() == flarefsv1.Disposition_DISPOSITION_OPEN:
+		return nil, refusal(flarefsv1.Code_CODE_NOT_FOUND)
+	case f == nil:
+		name := strings.Join(o.GetPath(), "/")
+		if folder {
+			name += "/"
+		}
+		f, created = v.put(name, ""), true
+	case o.GetDisposition() == flarefsv1.Disposition_DISPOSITION_CREATE:
+		return nil, refusal(flarefsv1.Code_CODE_EXISTS)
+	case folder && f.entry.GetKind() != flarefsv1.Kind_KIND_FOLDER:
+		return nil, refusal(flarefsv1.Code_CODE_NOT_A_FOLDER)
+	case !folder && f.entry.GetKind() == flarefsv1.Kind_KIND_FOLDER:
+		return nil, refusal(flarefsv1.Code_CODE_IS_A_FOLDER)
+	case f.elsewhere:
+		return nil, refusal(flarefsv1.Code_CODE_SHARING_VIOLATION)
+	}
+	var h uint64
+	if o.GetAccess().GetWrite() {
+		v.nextID++
+		h = v.nextID
+		v.handles[h] = f
+	}
+	return &flarefsv1.Reply{Result: &flarefsv1.Reply_Open{Open: &flarefsv1.OpenResult{Entry: f.copy(), Created: created, Handle: h}}}, nil
+}
+
+func (v *fakeVolume) commit(f *fakeFile, c *flarefsv1.Commit) error {
+	if c.GetBaseGeneration() != f.entry.GetGeneration() {
+		return refusal(flarefsv1.Code_CODE_STALE_GENERATION)
+	}
+	if v.size > 0 && c.GetSize() > v.size {
+		return refusal(flarefsv1.Code_CODE_NO_SPACE)
+	}
+	var b []byte
+	for _, x := range c.GetExtents() {
+		chunk, ok := v.chunks[[32]byte(x.GetSha256())]
+		if !ok {
+			return refusal(flarefsv1.Code_CODE_MISSING_CHUNK)
+		}
+		b = append(b, chunk...)
+	}
+	if uint64(len(b)) != c.GetSize() {
+		v.t.Errorf("a Commit of %d bytes says it has %d", len(b), c.GetSize())
+	}
+	if f.content != "" {
+		f.history = append(f.history, f.content)
+	}
+	f.content, f.extents = string(b), c.GetExtents()
+	f.entry.Size = c.GetSize()
+	f.entry.Generation++
+	f.entry.CreatedNs, f.entry.WrittenNs = c.GetCreatedNs(), c.GetWrittenNs()
+	return nil
+}
+
+func (v *fakeVolume) Upload(_ context.Context, hash [32]byte, chunk []byte) error {
+	if sha256.Sum256(chunk) != hash {
+		v.t.Error("it uploaded a chunk that isn't what its hash says")
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.uploads++
+	v.chunks[hash] = bytes.Clone(chunk)
+	return nil
+}
+
+// toVolume restores what's at path to v, and returns what it did with each
+// path, or why it skipped it, as well as what RestoreToVolume does.
+func (f *sealedFixture) toVolume(s *Snapshot, v *fakeVolume, cfg VolumeRestoreConfig, path ...string) (Restored, map[string]string, error) {
+	f.t.Helper()
+	at, found := s.Find(path)
+	if !found {
+		f.t.Fatalf("there's no %q", path)
+	}
+	did := map[string]string{}
+	cfg.Calls, cfg.Uploads, cfg.Logger = v, v, f.cfg.Logger
+	cfg.Each = func(path []string, _ Entry, a Action, err error) {
+		did[strings.Join(path, "/")] = [...]string{"created", "replaced", "unchanged"}[a]
+		if err != nil {
+			did[strings.Join(path, "/")] = err.Error()
+		}
+	}
+	done, err := s.RestoreToVolume(f.t.Context(), at, cfg)
+	if len(v.handles) != 0 {
+		f.t.Errorf("it left %d files open", len(v.handles))
+	}
+	return done, did, err
+}
+
+// volumeFixture is a Backup of a changed file, a deleted one and one that's
+// as it was, and the Volume it's of.
+func volumeFixture(t *testing.T) (*sealedFixture, *Snapshot, *fakeVolume) {
+	f := newSealedFixture(t)
+	f.folder(2, rootID, "Docs")
+	f.folder(3, 2, "Gone")
+	f.file(4, 2, 1, "changed.txt", true, "was ", "this")
+	f.file(5, 3, 1, "deleted.txt", false, "back ", "again")
+	f.file(6, 2, 1, "same.txt", false, "the same")
+	f.file(7, 3, 1, "empty", false)
+	f.mustRun()
+	v := newFakeVolume(t)
+	v.put("docs/", "")
+	v.put("docs/changed.txt", "is that")
+	v.put("docs/same.txt", "the same")
+	v.put("docs/new.txt", "made since")
+	return f, f.open(""), v
+}
+
+func TestRestoreToVolume(t *testing.T) {
+	f, s, v := volumeFixture(t)
+	wantDid := map[string]string{
+		"Docs": "unchanged", "Docs/changed.txt": "replaced", "Docs/same.txt": "unchanged",
+		"Docs/Gone": "created", "Docs/Gone/deleted.txt": "created", "Docs/Gone/empty": "created",
+	}
+	want := Restored{Files: 3, Folders: 1, Bytes: 18, Replaced: 1, Unchanged: 1, Uploaded: 4, UploadedBytes: 18}
+	before := v.held()
+	done, did, err := f.toVolume(s, v, VolumeRestoreConfig{DryRun: true}, "Docs")
+	if err != nil || done != want || !maps.Equal(did, wantDid) {
+		t.Errorf("the dry run: %+v, %v, %v", done, did, err)
+	}
+	if !maps.Equal(v.held(), before) || v.uploads != 0 || slices.Contains(v.calls, "commit") {
+		t.Errorf("the dry run changed it to %q, with %d uploads", v.held(), v.uploads)
+	}
+	done, did, err = f.toVolume(s, v, VolumeRestoreConfig{}, "Docs")
+	if err != nil || done != want || !maps.Equal(did, wantDid) || v.uploads != 4 {
+		t.Errorf("the restore: %+v, %v, %v, with %d uploads", done, did, err, v.uploads)
+	}
+	if got, want := v.held(), map[string]string{
+		"docs/": "", "docs/changed.txt": "was this", "docs/same.txt": "the same", "docs/new.txt": "made since",
+		"Docs/Gone/": "", "Docs/Gone/deleted.txt": "back again", "Docs/Gone/empty": "",
+	}; !maps.Equal(got, want) {
+		t.Errorf("there is %q, want %q", got, want)
+	}
+	changed := v.files["docs/changed.txt"]
+	if !slices.Equal(changed.history, []string{"is that"}) || changed.entry.GetWrittenNs() != 2000 || changed.entry.GetCreatedNs() != 1000 {
+		t.Errorf("the changed file has the history %q and the times %d and %d", changed.history, changed.entry.GetCreatedNs(), changed.entry.GetWrittenNs())
+	}
+	// Again, there's nothing to do.
+	if done, _, err := f.toVolume(s, v, VolumeRestoreConfig{}); err != nil || done != (Restored{Unchanged: 4}) || v.uploads != 4 {
+		t.Errorf("a second restore: %+v, %v", done, err)
+	}
+}
+
+func TestRestoreToVolumeMakesTheFoldersAbove(t *testing.T) {
+	f, s, _ := volumeFixture(t)
+	for _, path := range [][]string{{"Docs", "Gone", "deleted.txt"}, {"Docs", "Gone"}} {
+		v := newFakeVolume(t)
+		if _, _, err := f.toVolume(s, v, VolumeRestoreConfig{}, path...); err != nil {
+			t.Error(err)
+		}
+		if got := v.held(); got["Docs/Gone/deleted.txt"] != "back again" {
+			t.Errorf("restoring %q gave %q", path, got)
+		}
+		v = newFakeVolume(t)
+		v.put("docs", "a file")
+		for _, dry := range []bool{true, false} {
+			done, did, err := f.toVolume(s, v, VolumeRestoreConfig{DryRun: dry}, path...)
+			if !errors.Is(err, ErrSkipped) || done.Files != 0 || !strings.Contains(did[strings.Join(path, "/")], errFileAbove.Error()) {
+				t.Errorf("dry %v, under a file: %+v, %q, %v", dry, done, did, err)
+			}
+		}
+	}
+}
+
+func TestRestoreToVolumeBeside(t *testing.T) {
+	f, s, v := volumeFixture(t)
+	file := "Docs/changed (restored " + s.ID + ").txt"
+	for _, dry := range []bool{true, false} {
+		done, did, err := f.toVolume(s, v, VolumeRestoreConfig{Beside: true, DryRun: dry}, "Docs", "changed.txt")
+		if err != nil || done.Files != 1 || done.Replaced != 0 || did[file] != "created" {
+			t.Errorf("dry %v: %+v, %v, %v", dry, done, did, err)
+		}
+	}
+	if got := v.held(); got["docs/changed.txt"] != "is that" || got[file] != "was this" {
+		t.Errorf("there is %q", got)
+	}
+	// Twice would be onto the first one.
+	for _, dry := range []bool{true, false} {
+		if done, did, err := f.toVolume(s, v, VolumeRestoreConfig{Beside: true, DryRun: dry}, "Docs", "changed.txt"); !errors.Is(err, ErrSkipped) || done.Files != 0 || did[file] != errTaken.Error() {
+			t.Errorf("dry %v, again: %+v, %v, %v", dry, done, did, err)
+		}
+	}
+	folder := "Docs (restored " + s.ID + ")"
+	if _, _, err := f.toVolume(s, v, VolumeRestoreConfig{Beside: true}, "Docs"); err != nil {
+		t.Fatal(err)
+	}
+	if got := v.held(); got[folder+"/Gone/deleted.txt"] != "back again" || got[folder+"/same.txt"] != "the same" || got["docs/changed.txt"] != "is that" {
+		t.Errorf("there is %q", got)
+	}
+	for _, dry := range []bool{true, false} {
+		if done, did, err := f.toVolume(s, v, VolumeRestoreConfig{Beside: true, DryRun: dry}, "Docs"); !errors.Is(err, ErrSkipped) || done.Skipped != 6 || did[folder] != errTaken.Error() {
+			t.Errorf("dry %v, the folder again: %+v, %v, %v", dry, done, did, err)
+		}
+	}
+	if _, _, err := f.toVolume(s, v, VolumeRestoreConfig{Beside: true}); err == nil || errors.Is(err, ErrSkipped) {
+		t.Errorf("the whole Volume: %v", err)
+	}
+}
+
+func TestBesideName(t *testing.T) {
+	s := &Snapshot{SnapshotInfo: SnapshotInfo{ID: "20270102T030405Z"}}
+	const tag = " (restored 20270102T030405Z)"
+	for _, tt := range []struct {
+		name   string
+		folder bool
+		want   string
+	}{
+		{"a.tar.gz", false, "a.tar" + tag + ".gz"},
+		{"v1.2", true, "v1.2" + tag},
+		{".profile", false, ".profile" + tag},
+		{strings.Repeat("😀", 127), false, strings.Repeat("😀", 113) + tag},
+		{"a." + strings.Repeat("x", 250), false, "a." + strings.Repeat("x", 225) + tag},
+	} {
+		got := s.BesideName(Entry{Name: tt.name, Folder: tt.folder})
+		if got != tt.want || utf16Len(got) > maxName {
+			t.Errorf("%q gave %q, want %q", tt.name, got, tt.want)
+		}
+	}
+}
+
+func TestRestoreToVolumeSkips(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		make func(f *sealedFixture, v *fakeVolume)
+		path string
+		want string
+		// onlyReal is whether a dry run can't tell.
+		onlyReal bool
+	}{
+		{name: "open elsewhere", path: "Docs/changed.txt", want: "open elsewhere", make: func(_ *sealedFixture, v *fakeVolume) { v.files["docs/changed.txt"].elsewhere = true }},
+		{name: "a folder now", path: "Docs/changed.txt", want: errFolderNow.Error(), make: func(_ *sealedFixture, v *fakeVolume) { v.put("docs/changed.txt/", "") }},
+		{name: "a file now", path: "Docs/Gone", want: errFileNow.Error(), make: func(_ *sealedFixture, v *fakeVolume) { v.put("docs/gone", "a file") }},
+		{name: "a missing chunk", path: "Docs/Gone/deleted.txt", want: "lacks one of its chunks", make: func(f *sealedFixture, _ *fakeVolume) { f.damageChunk("again", nil) }},
+		{name: "a damaged chunk", path: "Docs/Gone/deleted.txt", want: "opening the chunk", onlyReal: true, make: func(f *sealedFixture, _ *fakeVolume) {
+			f.damageChunk("again", make([]byte, len("again")+sealOverhead))
+		}},
+		{name: "changed meanwhile", path: "Docs/changed.txt", want: errChanged.Error(), onlyReal: true, make: func(_ *sealedFixture, v *fakeVolume) {
+			v.before = func(kind string) error {
+				if kind == "missing_chunks" {
+					v.files["docs/changed.txt"].entry.Generation++
+				}
+				return nil
+			}
+		}},
+		{name: "made meanwhile", path: "Docs/Gone/deleted.txt", want: errTaken.Error(), onlyReal: true, make: func(_ *sealedFixture, v *fakeVolume) {
+			v.before = func(kind string) error {
+				if kind == "missing_chunks" && v.files["docs/gone"] != nil {
+					v.put("docs/gone/deleted.txt", "another's")
+				}
+				return nil
+			}
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f, s, v := volumeFixture(t)
+			tt.make(f, v)
+			for _, dry := range []bool{true, false} {
+				if dry && tt.onlyReal {
+					continue
+				}
+				done, did, err := f.toVolume(s, v, VolumeRestoreConfig{DryRun: dry}, "Docs")
+				if !errors.Is(err, ErrSkipped) || !strings.Contains(did[tt.path], tt.want) || done.Unchanged != 1 {
+					t.Errorf("dry %v: %+v, %q, %v", dry, done, did, err)
+				}
+			}
+			if _, there := v.held()["Docs/Gone/deleted.txt"]; there && strings.Contains(tt.name, "chunk") {
+				t.Errorf("it made the file: %q", v.held())
+			}
+		})
+	}
+}
+
+// TestRestoreToVolumeNeedsOnlyWhatTheVolumeLacks checks that a chunk missing
+// from the Backup doesn't matter if the Volume has it.
+func TestRestoreToVolumeNeedsOnlyWhatTheVolumeLacks(t *testing.T) {
+	f, s, v := volumeFixture(t)
+	f.damageChunk("again", nil)
+	v.chunks[sha256.Sum256([]byte("again"))] = []byte("again")
+	if done, did, err := f.toVolume(s, v, VolumeRestoreConfig{}, "Docs", "Gone"); err != nil || done.Uploaded != 1 {
+		t.Errorf("%+v, %v, %v", done, did, err)
+	}
+}
+
+func TestRestoreToVolumeStopsWhenTheVolumeIsFull(t *testing.T) {
+	f, s, v := volumeFixture(t)
+	v.size = 9
+	done, _, err := f.toVolume(s, v, VolumeRestoreConfig{}, "Docs", "Gone")
+	if !errors.Is(err, errVolumeFull) || errors.Is(err, ErrSkipped) || done.Files != 0 {
+		t.Errorf("%+v, %v", done, err)
+	}
+	if got := v.held(); len(got) != 5 {
+		t.Errorf("it left the empty file: %q", got)
+	}
+}
+
+// TestRestoreToVolumeRetriesAfterALostConnection drops the connection, or
+// leaves a call without a reply, before or after the server applied it. The
+// Session is resumed with its Handles, or it isn't and they've gone.
+func TestRestoreToVolumeRetriesAfterALostConnection(t *testing.T) {
+	for _, kind := range []string{"open", "commit"} {
+		for _, applied := range []bool{false, true} {
+			for _, resumed := range []bool{false, true} {
+				for _, lostAs := range []error{session.ErrConnectionLost, session.ErrNoReply} {
+					for _, path := range []string{"Docs/changed.txt", "Docs/Gone/deleted.txt", "Docs/Gone/empty"} {
+						t.Run(fmt.Sprintf("%s, applied %v, resumed %v, %v, %s", kind, applied, resumed, lostAs, path), func(t *testing.T) {
+							f, s, v := volumeFixture(t)
+							v.put("docs/gone/", "")
+							// Without uploads, as a probe's Open isn't what's tested.
+							for _, c := range []string{"was ", "this"} {
+								v.chunks[sha256.Sum256([]byte(c))] = []byte(c)
+							}
+							lost := false
+							drop := func(k string) error {
+								if k != kind || lost {
+									return nil
+								}
+								lost = true
+								// A Handle whose Open got no reply isn't in the resume.
+								if kind == "open" || !resumed {
+									clear(v.handles)
+								}
+								return lostAs
+							}
+							if applied {
+								v.after = drop
+							} else {
+								v.before = drop
+							}
+							done, did, err := f.toVolume(s, v, VolumeRestoreConfig{}, strings.Split(path, "/")...)
+							file := v.files[strings.ToLower(path)]
+							if kind == "open" && applied && path != "Docs/changed.txt" {
+								// Whose file it is can't be known.
+								if !errors.Is(err, ErrSkipped) || did[path] != errMaybeMade.Error() || file.entry.GetGeneration() != 1 {
+									t.Errorf("%+v, %v, %v, at Generation %d", done, did, err, file.entry.GetGeneration())
+								}
+								return
+							}
+							if err != nil || done.Files != 1 || !lost {
+								t.Errorf("%+v, %v, %v", done, did, err)
+							}
+							want := map[string]string{"Docs/changed.txt": "was this", "Docs/Gone/deleted.txt": "back again"}[path]
+							if file.content != want || file.entry.GetGeneration() != 2 {
+								t.Errorf("the file has %q, at Generation %d", file.content, file.entry.GetGeneration())
+							}
+						})
+					}
+				}
+			}
+		}
+	}
+}
+
+// TestRestoreToVolumeLosesEveryReply checks that the last try's outcome is
+// looked at too, and that a file it made and couldn't fill is removed.
+func TestRestoreToVolumeLosesEveryReply(t *testing.T) {
+	f, s, v := volumeFixture(t)
+	v.put("docs/gone/", "")
+	tries := 0
+	v.before = func(kind string) error {
+		if kind != "commit" {
+			return nil
+		}
+		if tries++; tries < publishTries {
+			return session.ErrConnectionLost
+		}
+		return nil
+	}
+	v.after = func(kind string) error {
+		if kind == "commit" {
+			return session.ErrConnectionLost
+		}
+		return nil
+	}
+	if done, _, err := f.toVolume(s, v, VolumeRestoreConfig{}, "Docs", "Gone", "deleted.txt"); err != nil || done.Files != 1 || tries != publishTries {
+		t.Errorf("landing on the last try: %+v, %v, after %d tries", done, err, tries)
+	}
+
+	f, s, v = volumeFixture(t)
+	v.put("docs/gone/", "")
+	v.before = func(kind string) error {
+		if kind == "commit" {
+			return session.ErrConnectionLost
+		}
+		return nil
+	}
+	if done, _, err := f.toVolume(s, v, VolumeRestoreConfig{}, "Docs", "Gone", "deleted.txt"); !errors.Is(err, session.ErrConnectionLost) || done.Files != 0 {
+		t.Errorf("never landing: %+v, %v", done, err)
+	}
+	if v.files["docs/gone/deleted.txt"] != nil {
+		t.Error("it left the empty file")
+	}
+}
+
+// TestRestoreToVolumeUnknownOutcome loses a Commit's reply, and then can't
+// tell whether it landed.
+func TestRestoreToVolumeUnknownOutcome(t *testing.T) {
+	const unknown = "it isn't known whether"
+	for _, tt := range []struct {
+		name string
+		// then is called at each call after the Commit.
+		then func(v *fakeVolume, kind string) error
+		// hangs is the kind of call that never ends.
+		hangs   string
+		skipped bool
+	}{
+		{name: "the lookup fails", then: func(_ *fakeVolume, kind string) error {
+			if kind == "lookup" {
+				return session.ErrDisconnected
+			}
+			return nil
+		}},
+		{name: "reading its extents fails", then: func(_ *fakeVolume, kind string) error {
+			if kind == "get_extents" {
+				return session.ErrDisconnected
+			}
+			return nil
+		}},
+		{name: "the file goes as its extents are read", skipped: true, then: func(_ *fakeVolume, kind string) error {
+			if kind == "get_extents" {
+				return refusal(flarefsv1.Code_CODE_NOT_FOUND)
+			}
+			return nil
+		}},
+		{name: "someone changes it since", skipped: true, then: func(v *fakeVolume, kind string) error {
+			if kind == "lookup" {
+				v.put("docs/changed.txt", "theirs")
+			}
+			return nil
+		}},
+		{name: "the lookup never ends", hangs: "lookup"},
+		{name: "reading its extents never ends", hangs: "get_extents"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f, s, v := volumeFixture(t)
+			committed := false
+			v.after = func(kind string) error {
+				if kind != "commit" {
+					return nil
+				}
+				committed = true
+				return session.ErrConnectionLost
+			}
+			v.before = func(kind string) error {
+				if !committed || tt.then == nil {
+					return nil
+				}
+				return tt.then(v, kind)
+			}
+			v.hangs = func(kind string) bool { return committed && kind == tt.hangs }
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				done, did, err := f.toVolume(s, v, VolumeRestoreConfig{}, "Docs", "changed.txt")
+				said := did["Docs/changed.txt"]
+				if !tt.skipped && err != nil {
+					said = err.Error()
+				}
+				if err == nil || errors.Is(err, ErrSkipped) != tt.skipped || done.Files != 0 || !strings.Contains(said, unknown) {
+					t.Errorf("%+v, %v, %v", done, did, err)
+				}
+				if took := time.Since(start); (tt.hangs != "") != (took >= settleTimeout) || took > 2*settleTimeout {
+					t.Errorf("it took %v", took)
+				}
+				if len(v.handles) != 0 {
+					t.Errorf("it left %d files open", len(v.handles))
+				}
+			})
+		})
+	}
+}
+
+// TestRestoreToVolumeFullAfterALostConnection has the Volume refuse a
+// second try's Commit, for a file the first one made.
+func TestRestoreToVolumeFullAfterALostConnection(t *testing.T) {
+	f, s, v := volumeFixture(t)
+	v.put("docs/gone/", "")
+	lost := false
+	v.before = func(kind string) error {
+		if kind == "commit" && !lost {
+			lost, v.size = true, 1
+			clear(v.handles)
+			return session.ErrConnectionLost
+		}
+		return nil
+	}
+	if _, _, err := f.toVolume(s, v, VolumeRestoreConfig{}, "Docs", "Gone", "deleted.txt"); !errors.Is(err, errVolumeFull) {
+		t.Errorf("err = %v", err)
+	}
+	if v.files["docs/gone/deleted.txt"] != nil {
+		t.Error("it left the empty file")
+	}
+}
+
+// stallingUploads stores the first chunk, then waits to be stopped.
+type stallingUploads struct {
+	*fakeVolume
+
+	stop context.CancelFunc
+}
+
+func (u *stallingUploads) Upload(ctx context.Context, hash [32]byte, chunk []byte) error {
+	if bytes.HasPrefix(chunk, []byte("was")) {
+		return u.fakeVolume.Upload(ctx, hash, chunk)
+	}
+	u.stop()
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// TestRestoreToVolumeStopsDuringARepair stops it as it uploads a chunk again
+// for a Commit, and checks that it counts the one that was stored.
+func TestRestoreToVolumeStopsDuringARepair(t *testing.T) {
+	f, s, v := volumeFixture(t)
+	for _, c := range []string{"was ", "this"} {
+		v.chunks[sha256.Sum256([]byte(c))] = []byte(c)
+	}
+	v.before = func(kind string) error {
+		if kind == "commit" {
+			for _, c := range []string{"was ", "this"} {
+				delete(v.chunks, sha256.Sum256([]byte(c)))
+			}
+		}
+		return nil
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	at, _ := s.Find([]string{"Docs", "changed.txt"})
+	done, err := s.RestoreToVolume(ctx, at, VolumeRestoreConfig{Calls: v, Uploads: &stallingUploads{v, stop}, Logger: f.cfg.Logger})
+	if !errors.Is(err, context.Canceled) || done.Uploaded != 1 || done.UploadedBytes != 4 || len(v.handles) != 0 {
+		t.Errorf("%+v, %v, with %d files open", done, err, len(v.handles))
+	}
+}
+
+func TestRestoreToVolumeRefusesLongNames(t *testing.T) {
+	f, s, v := volumeFixture(t)
+	s.ID = strings.Repeat("x", 250)
+	if _, _, err := f.toVolume(s, v, VolumeRestoreConfig{Beside: true}, "Docs", "changed.txt"); err == nil || !strings.Contains(err.Error(), "too long") {
+		t.Errorf("err = %v", err)
+	}
+	r := &volumeRestore{cfg: VolumeRestoreConfig{DryRun: true}}
+	if _, err := r.one(t.Context(), slices.Repeat([]string{strings.Repeat("x", 255)}, 128), Entry{Folder: true}); !errors.Is(err, errBadPath) {
+		t.Errorf("a path that's too long: %v", err)
+	}
+}
+
+// TestRestoreToVolumeUploadsAChunkLostMeanwhile has garbage collection take
+// a chunk between the question and the Commit.
+func TestRestoreToVolumeUploadsAChunkLostMeanwhile(t *testing.T) {
+	f, s, v := volumeFixture(t)
+	gone := false
+	v.before = func(kind string) error {
+		if kind == "commit" && !gone {
+			gone = true
+			delete(v.chunks, sha256.Sum256([]byte("was ")))
+		}
+		return nil
+	}
+	if done, did, err := f.toVolume(s, v, VolumeRestoreConfig{}, "Docs", "changed.txt"); err != nil || done.Uploaded != 3 || v.files["docs/changed.txt"].content != "was this" {
+		t.Errorf("%+v, %v, %v", done, did, err)
+	}
+}
+
+func TestRestoreToVolumeStopsOnOtherErrors(t *testing.T) {
+	f, s, v := volumeFixture(t)
+	v.before = func(kind string) error {
+		if kind == "missing_chunks" {
+			return session.ErrDisconnected
+		}
+		return nil
+	}
+	if _, _, err := f.toVolume(s, v, VolumeRestoreConfig{}, "Docs"); !errors.Is(err, session.ErrDisconnected) || errors.Is(err, ErrSkipped) {
+		t.Errorf("err = %v", err)
+	}
+}
