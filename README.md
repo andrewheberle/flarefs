@@ -232,7 +232,7 @@ The design review's plan is in phases. Phases 0 and 1 (decisions and spikes) are
   1. a **Volume**'s **Incarnation** in Hello, and clients reacting when it changes ([#220](https://github.com/andrewheberle/flarefs/issues/220)), which is done;
   2. the operator's **Rollback** through point-in-time recovery ([#221](https://github.com/andrewheberle/flarefs/issues/221)), which is done;
   3. an incremental export for **Backups** ([#222](https://github.com/andrewheberle/flarefs/issues/222)), which is done;
-  4. `flarefs backup run` to a local folder ([#223](https://github.com/andrewheberle/flarefs/issues/223)), which works, with units to schedule it still to come; then to S3-compatible stores ([#224](https://github.com/andrewheberle/flarefs/issues/224));
+  4. `flarefs backup run` to a local folder ([#223](https://github.com/andrewheberle/flarefs/issues/223)), which is done; then to S3-compatible stores ([#224](https://github.com/andrewheberle/flarefs/issues/224));
   5. restoring a **Backup** into a new **Volume** ([#225](https://github.com/andrewheberle/flarefs/issues/225)), and pruning its destination ([#226](https://github.com/andrewheberle/flarefs/issues/226)).
 - **Protecting chunks** (ADR 0030): lost chunks repaired from a **Backup** into the same **Volume**, with Backups ([#177](https://github.com/andrewheberle/flarefs/issues/177)). Failing at once on a damaged chunk, and healing lost chunks from clients that still hold them, are done.
 - **Telemetry:**
@@ -259,8 +259,9 @@ The design review's plan is in phases. Phases 0 and 1 (decisions and spikes) are
 
 Releases are on [GitHub Releases](https://github.com/andrewheberle/flarefs/releases), with the client for Linux and Windows on amd64 and arm64. Every 0.x release is a pre-release. The client needs a server to mount: [docs/deploying.md](docs/deploying.md) covers deploying the Worker to your own Cloudflare account, and [docs/operating.md](docs/operating.md) running it.
 
-- **Linux:** install the `.deb` or `.rpm`, which puts `flarefs` in `/usr/bin`, pulls in `fuse3`, and installs systemd units that keep **Volumes** mounted, for a user or with a service key ([docs/using.md](docs/using.md)). Or unpack the `.tar.gz`, which has the units in `contrib/systemd`, and install FUSE 3 yourself.
+- **Linux:** install the `.deb` or `.rpm`, which puts `flarefs` in `/usr/bin`, pulls in `fuse3`, and installs systemd units that keep **Volumes** mounted, for a user or with a service key ([docs/using.md](docs/using.md)), and that take a daily **Backup** ([docs/operating.md](docs/operating.md#scheduling-backups)). None is enabled. Or unpack the `.tar.gz`, which has the units in `contrib/systemd`, and install FUSE 3 yourself.
 - **Windows:** install [WinFsp](https://winfsp.dev) first, such as with `winget install WinFsp.WinFsp`, then the `.msi` (amd64), which refuses to install without WinFsp. It puts `flarefs.exe` in `C:\Program Files\FlareFS`, adds that to the machine's `PATH`, and registers the client with the WinFsp Launcher, so "Map network drive" mounts **Volumes** and "Reconnect at sign-in" mounts them at each sign-in, as [client/contrib/windows](client/contrib/windows/README.md) describes from its step 3. An upgrade while **Volumes** are mounted replaces `flarefs.exe` at the next restart, so disconnect the drives first or restart afterwards. Uninstalling leaves each user's cache, config and stored token. On arm64, or without an installer, unpack the `.zip` instead and register the Launcher with the script in `client/contrib/windows`. `flarefs.exe` and the MSI are Authenticode-signed (ADR 0033).
+- **Container:** `ghcr.io/andrewheberle/flarefs`, in releases after v0.7.0, for unattended work such as **Backups** ([docs/operating.md](docs/operating.md#scheduling-backups)). It can't mount a **Volume** (ADR 0045).
 
 `flarefs version` prints the version, and [docs/using.md](docs/using.md) covers signing in and mounting. To check a download, verify the signature on `checksums.txt`, then the file against it, or verify the file's build provenance with the GitHub CLI:
 
@@ -271,6 +272,15 @@ cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
 sha256sum --ignore-missing -c checksums.txt
 
 gh attestation verify <file> --repo andrewheberle/flarefs
+```
+
+The container image is signed and attested by its digest:
+
+```sh
+cosign verify ghcr.io/andrewheberle/flarefs:v<version> \
+  --certificate-identity "https://github.com/andrewheberle/flarefs/.github/workflows/release.yml@refs/tags/v<version>" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+gh attestation verify oci://ghcr.io/andrewheberle/flarefs:v<version> --repo andrewheberle/flarefs
 ```
 
 Each archive has an SBOM beside it, as `<archive>.sbom.json`. To report a vulnerability, see [SECURITY.md](SECURITY.md).

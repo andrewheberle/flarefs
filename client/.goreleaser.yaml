@@ -71,7 +71,7 @@ archives:
       - src: ../docs/using.md
         strip_parent: true
       # The systemd units, which the .deb and .rpm install, for Linux only.
-      - src: '{{ if eq .Os "linux" }}contrib/systemd/*.service{{ end }}'
+      - src: '{{ if eq .Os "linux" }}contrib/systemd/*{{ end }}'
 
 nfpms:
   - ids:
@@ -103,9 +103,46 @@ nfpms:
         dst: /usr/lib/systemd/system/flarefs-service@.service
         file_info:
           mode: 0644
+      - src: contrib/systemd/flarefs-backup@.service
+        dst: /usr/lib/systemd/system/flarefs-backup@.service
+        file_info:
+          mode: 0644
+      - src: contrib/systemd/flarefs-backup@.timer
+        dst: /usr/lib/systemd/system/flarefs-backup@.timer
+        file_info:
+          mode: 0644
     scripts:
       postinstall: packaging/linux/systemd-reload.sh
       postremove: packaging/linux/systemd-reload.sh
+
+# The container image (ADR 0045, Dockerfile). Only the version's tag is
+# pushed here: release.yml moves "latest" once the release is published. A
+# snapshot builds the image for each platform without pushing it, and its
+# version has a "+", which a tag can't hold.
+dockers_v2:
+  - ids:
+      - flarefs
+    images:
+      - ghcr.io/andrewheberle/flarefs
+    tags:
+      - 'v{{ replace .Version "+" "-" }}'
+    platforms:
+      - linux/amd64
+      - linux/arm64
+    sbom: true
+    labels: &image-labels
+      org.opencontainers.image.title: "{{ .ProjectName }}"
+      org.opencontainers.image.description: The client for FlareFS, a multi-user file system on Cloudflare
+      org.opencontainers.image.licenses: MIT
+      org.opencontainers.image.source: https://github.com/andrewheberle/flarefs
+      org.opencontainers.image.version: "{{ .Version }}"
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.created: "{{ .CommitDate }}"
+    annotations: *image-labels
+
+# The image's digest, which release.yml attests.
+docker_digest:
+  name_template: digests.txt
 
 checksum:
   name_template: checksums.txt
@@ -124,6 +161,15 @@ signs:
       - "${artifact}"
       - "--yes"
     artifacts: checksum
+    output: true
+
+# And the image, by its digest.
+docker_signs:
+  - cmd: cosign
+    args:
+      - sign
+      - "${artifact}@${digest}"
+      - "--yes"
     output: true
 
 # release-please writes CHANGELOG.md and the release notes, and creates the

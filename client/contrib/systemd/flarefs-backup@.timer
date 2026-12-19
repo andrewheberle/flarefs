@@ -1,0 +1,23 @@
+# Starts flarefs-backup@.service daily, one instance per Volume. It isn't
+# enabled by installing it: set the service up first, as it describes, then
+#   systemctl enable --now flarefs-backup@builds.timer
+#
+# To run at another time, clear OnCalendar= before setting it, with
+# "systemctl edit flarefs-backup@builds.timer". Keep it at least daily: the
+# server's bucket lock keeps a new chunk for only 7 days (ADR 0030).
+#   [Timer]
+#   OnCalendar=
+#   OnCalendar=*-*-* 02:00:00
+
+[Unit]
+Description=Daily Backup of the FlareFS Volume %i
+Documentation=https://github.com/andrewheberle/flarefs/blob/main/docs/operating.md
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+# Runs at the next start if the machine was off at the time.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

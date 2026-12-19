@@ -179,7 +179,7 @@ A **Backup** is a copy of a **Volume** outside the account (ADR 0028), for losin
 
 The first run copies every chunk, and can take days. Stop it when you like, as the next run goes on from there. `--limit-rate 5Mi` keeps it to 5 MiB a second, and `--concurrency` sets how many chunks it downloads at once, 8 by default. Later runs copy only new chunks. For 1 TiB of files, allow about 1.4 TB for the chunks, and 1 GB for each snapshot. A run of that size needs about 1.5 GB of memory.
 
-**Run it daily.** The bucket lock (deploying.md step 2) keeps a new chunk for only 7 days, and a run logs a warning if the last complete snapshot is older than that. Alert on its exit status:
+**Run it daily** (below). The bucket lock (deploying.md step 2) keeps a new chunk for only 7 days, and a run logs a warning if the last complete snapshot is older than that. Alert on its exit status:
 
 - 0: the snapshot is complete.
 - 65: the snapshot is finished, but some chunks were missing or damaged. The snapshot's manifest names them all, and the log the first ten. The next run tries again those the **Volume** still needs. The earlier snapshot stays marked incomplete, and may go on lacking a chunk that only it needs. If it keeps happening, look for lost chunks (Logs to watch, above). While chunks from before v0.2.0 are still being sealed, it's expected.
@@ -189,6 +189,129 @@ The first run copies every chunk, and can take days. Stop it when you like, as t
 **Keep the master key.** Nothing in the folder can be read or restored without it, so keep its copy outside Cloudflare, and not in the same folder. Someone with the folder alone can still see some of the **Volume**'s shape, such as how many files there are and their sizes, which ADR 0028 lists.
 
 To check the chunks for damage, run `sha256sum --check --quiet checksums/*.sha256` in the folder. It checks every chunk the files list, and not the snapshots or the wrapped keys, nor whether a checksum file is missing. A run checks only that each chunk it needs is there, and checks the last snapshot's records as it builds on them. If a chunk is damaged, delete it, and the next run downloads it again if the **Volume** still needs it. A full check of a **Backup** is [#313](https://github.com/andrewheberle/flarefs/issues/313).
+
+### Scheduling Backups
+
+Each way below runs one **Backup** and exits, so whatever schedules it sees the exit status. Two runs never use a folder at once: the second exits with an error.
+
+**With systemd.** The `.deb` and `.rpm` install the `flarefs-backup@` service and a daily timer, neither enabled ([client/contrib/systemd](../client/contrib/systemd/flarefs-backup@.service), also in the `.tar.gz`). For the **Volume** `builds`, as root:
+
+```sh
+install -d -m 700 /etc/flarefs
+install -m 600 /dev/stdin /etc/flarefs/backup-key   # paste the key, then Ctrl-D
+mkdir /mnt/backups/builds
+systemctl edit flarefs-backup@builds.service        # the settings below
+systemctl start --no-block flarefs-backup@builds.service
+systemctl enable --now flarefs-backup@builds.timer
+```
+
+```ini
+[Unit]
+OnFailure=backup-failed@%n.service
+
+[Service]
+Environment=FLAREFS_SERVER=https://flarefs.example.com
+Environment=FLAREFS_BACKUP_FOLDER=/mnt/backups/builds
+# Optional flags of "flarefs backup run":
+Environment="FLAREFS_BACKUP_FLAGS=--limit-rate 5Mi"
+```
+
+`OnFailure=` starts a unit of your own when a run exits with anything but 0. This `/etc/systemd/system/backup-failed@.service` posts to a webhook:
+
+```ini
+[Unit]
+Description=Report that %i failed
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/curl -fsS --max-time 30 -d "%i failed on %H" https://alerts.example.com/backups
+```
+
+It says nothing when the machine is off or the timer isn't enabled, so also check now and then that `systemctl list-timers 'flarefs-backup@*'` shows a recent run.
+
+**In a container.** Each release after v0.7.0 is also the image `ghcr.io/andrewheberle/flarefs`, for amd64 and arm64 (ADR 0045), tagged with its version, such as `v0.8.0`, and as `latest`:
+
+```sh
+docker run --rm --read-only --user "$(id -u):$(id -g)" \
+  --mount type=bind,source=/mnt/backups/builds,target=/backup \
+  --mount type=bind,source=/etc/flarefs/backup-key,target=/run/secrets/backup-key,readonly \
+  ghcr.io/andrewheberle/flarefs:v<version> \
+  backup run --service-key-file /run/secrets/backup-key https://flarefs.example.com builds /backup
+```
+
+- **The user** must be able to write to the folder and read the key. Without `--user`, it's 65532, so give both to that ID: `chown 65532 /mnt/backups/builds /etc/flarefs/backup-key`. Keep to one user, as only a file's owner can read it.
+- **Use `--mount`, not `-v`.** `-v` creates a folder that isn't there, so a disk that isn't mounted would go unnoticed. `--mount` fails.
+- `docker run` exits with the run's own status, or 125 to 127 if the container didn't start. To schedule it, put the command in a service and timer of your own, as above, or in the host's scheduler.
+- Mounting a **Volume** from the image isn't supported.
+
+In Kubernetes, with the key in a Secret:
+
+```yaml
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: flarefs-backup-builds
+spec:
+  schedule: "0 2 * * *"
+  concurrencyPolicy: Forbid # a first run can take days
+  jobTemplate:
+    spec:
+      backoffLimit: 0 # the next day's run goes on from there
+      template:
+        spec:
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
+            fsGroupChangePolicy: OnRootMismatch
+          containers:
+            - name: backup
+              image: ghcr.io/andrewheberle/flarefs:v<version>
+              args:
+                - backup
+                - run
+                - --service-key-file=/run/secrets/flarefs/backup-key
+                - https://flarefs.example.com
+                - builds
+                - /backup
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              volumeMounts:
+                - name: backup
+                  mountPath: /backup
+                - name: key
+                  mountPath: /run/secrets/flarefs
+                  readOnly: true
+          volumes:
+            - name: backup
+              persistentVolumeClaim:
+                claimName: flarefs-backup-builds
+            - name: key
+              secret:
+                secretName: flarefs-backup-key
+                defaultMode: 0440
+```
+
+Alert on the Job failing. Use a volume that supports file locks, and that other workloads don't write to.
+
+**On Windows,** with Task Scheduler. As an administrator, in PowerShell:
+
+```powershell
+$exe = 'C:\Program Files\FlareFS\flarefs.exe'
+$key = 'C:\ProgramData\FlareFS\backup-key'   # holds only the key
+icacls $key /inheritance:r /grant 'SYSTEM:R' 'Administrators:F'
+$action = New-ScheduledTaskAction -Execute $exe -Argument "backup run --service-key-file $key https://flarefs.example.com builds D:\Backups\builds"
+$trigger = New-ScheduledTaskTrigger -Daily -At 2am
+$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit 0
+Register-ScheduledTask -TaskName 'FlareFS backup builds' -Action $action -Trigger $trigger -Settings $settings -User SYSTEM
+```
+
+`-ExecutionTimeLimit 0` matters: by default a task is stopped after 3 days. The exit status is the task's `LastTaskResult`, from `Get-ScheduledTaskInfo 'FlareFS backup builds'`. The task keeps no log, so to see why one failed, run the same command by hand, as administrator.
 
 ## Upgrading from older versions
 

@@ -8,6 +8,9 @@ name: Release
 # so every asset is added before publishing; a failed run can be re-run to
 # finish it. The Worker is deployed by hand from the tag (server/README.md).
 #
+# GoReleaser also pushes the container image to ghcr.io, with the version's
+# tag only, and "latest" moves to it after publishing (ADR 0045).
+#
 # Signing uses Azure Artifact Signing through jsign, with an Entra token from
 # the release environment's federated credential. That environment deploys
 # from v* tags only, so only this workflow, on a tag, can sign.
@@ -46,6 +49,7 @@ jobs:
       id-token: write
       attestations: write
       artifact-metadata: write
+      packages: write
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -60,6 +64,13 @@ jobs:
           cache: false
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+      # GoReleaser builds the container image with buildx, and pushes it.
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       # jsign signs on Linux (ADR 0033). It runs on the runner's Java, and
       # its jar is checked against the digest of its GitHub release.
       - name: Download jsign
@@ -96,6 +107,10 @@ jobs:
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-checksums: client/dist/checksums.txt
+      - name: Attest the container image
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: client/dist/digests.txt
       - name: Work out the MSI's version
         id: version
         env:
@@ -268,3 +283,30 @@ jobs:
           else
             gh release edit "$TAG" --draft=false --prerelease=false --latest
           fi
+
+  # Moves the container image's "latest" tag to the published release (ADR
+  # 0045). It's a job of its own so that it can be re-run by itself, as a
+  # published release takes no more assets.
+  latest:
+    name: latest image
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # The same digest, so the signature and the attestation hold for it.
+      - name: Tag the image as latest
+        env:
+          IMAGE: ghcr.io/andrewheberle/flarefs
+          TAG: ${{ github.ref_name }}
+        run: |
+          digest() { docker buildx imagetools inspect "$1" --format '{{.Manifest.Digest}}'; }
+          docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE:$TAG"
+          [ "$(digest "$IMAGE:latest")" = "$(digest "$IMAGE:$TAG")" ]
