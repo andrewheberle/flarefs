@@ -106,7 +106,9 @@ export async function serveExport(request: Request, source: ExportSource, volume
  * left alone, as a Backup reads each chunk once. A chunk stored in plaintext
  * before ADR 0023 shares the sealed ones' prefix, under its own SHA-256, and
  * is kept for a while once migrated. It's answered as missing
- * ({@link storedSealed}), as a Backup's key reads no content.
+ * ({@link sealedDigest}), as a Backup's key reads no content. The answer
+ * carries the SHA-256 that R2 keeps of the stored bytes, as RFC 9530's
+ * `Repr-Digest`, as a Backup can't check a chunk against its keyed name.
  */
 export async function serveSealedChunk(request: Request, bucket: R2Bucket, volume: string, name: string): Promise<Response> {
   if (request.method !== "GET") {
@@ -115,35 +117,43 @@ export async function serveSealedChunk(request: Request, bucket: R2Bucket, volum
   if (!isChunkHash(name)) {
     return text(400, "A chunk's name is 64 lowercase hex characters");
   }
-  let body: Uint8Array<ArrayBuffer> | null;
+  let body: Uint8Array<ArrayBuffer>;
+  let digest: Uint8Array | null;
   try {
     const object = await bucket.get(sealedChunkKey(volume, name));
-    if (object !== null && !storedSealed(name, object)) {
+    if (object === null) {
+      return text(404, "No such chunk");
+    }
+    digest = sealedDigest(name, object);
+    if (digest === null) {
       await object.body.cancel();
       return text(404, "No such chunk");
     }
-    body = object === null ? null : new Uint8Array(await object.arrayBuffer());
+    body = new Uint8Array(await object.arrayBuffer());
   } catch (err) {
     console.error({ message: "reading a chunk for a Backup", volume, error: err instanceof Error ? err.message : String(err) });
     return text(503, "Couldn't read the chunk; try again");
   }
   // The format byte is a second safeguard: no sealed chunk is without it.
-  if (body === null || body.byteLength <= SEAL_OVERHEAD || body[0] !== FORMAT) {
+  if (body.byteLength <= SEAL_OVERHEAD || body[0] !== FORMAT) {
     return text(404, "No such chunk");
   }
-  return new Response(body, { headers: { "Content-Type": "application/octet-stream", ...NO_STORE } });
+  return new Response(body, {
+    headers: { "Content-Type": "application/octet-stream", "Repr-Digest": `sha-256=:${digest.toBase64()}:`, ...NO_STORE },
+  });
 }
 
 /**
- * Whether the object R2 has under `name` was stored as a sealed chunk, rather
- * than in plaintext. It goes by the SHA-256 the put gave, which R2 keeps apart
+ * The SHA-256 of the object R2 has under `name`, or `null` unless it was
+ * stored as a sealed chunk, rather than in plaintext. It's the one the put gave, which R2 keeps apart
  * from the bytes, so damage to them can't make one pass for the other. Every
  * put of a chunk has given one. A plaintext chunk's is its name, which a
  * sealed one's name, an HMAC, can't be. One without it can't be told, so it
  * isn't taken for sealed.
  */
-function storedSealed(name: string, { checksums }: R2Object): boolean {
-  return checksums.sha256 !== undefined && new Uint8Array(checksums.sha256).toHex() !== name;
+function sealedDigest(name: string, { checksums }: R2Object): Uint8Array | null {
+  const digest = checksums.sha256 === undefined ? null : new Uint8Array(checksums.sha256);
+  return digest === null || digest.toHex() === name ? null : digest;
 }
 
 /**

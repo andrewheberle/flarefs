@@ -1,0 +1,1054 @@
+package backup
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"google.golang.org/protobuf/proto"
+)
+
+const testServiceKey = "flarefs_sa_test"
+
+// fakeServer serves the export and the chunks of a Volume as the Worker
+// does. A "file" is a root record, which needs a list record, which names
+// the chunks.
+type fakeServer struct {
+	*httptest.Server
+
+	mu sync.Mutex
+	// log holds every version of every record, in order, as the changes log
+	// does. A finished token is the length it had.
+	log      []*flarefsv1.ExportRecord
+	chunks   map[chunkName][]byte
+	keyID    string
+	masterID string
+	// oldest is the oldest token an export goes on from.
+	oldest int
+	// answer, if set, may answer a request itself.
+	answer func(w http.ResponseWriter, r *http.Request, n int) bool
+	// The requests made: the query of each for a page, and each chunk's name.
+	pages    []string
+	fetched  []chunkName
+	requests int
+}
+
+func newFakeServer(t *testing.T) *fakeServer {
+	t.Helper()
+	s := &fakeServer{chunks: map[chunkName][]byte{}, keyID: "volume-key", masterID: "master1"}
+	s.Server = httptest.NewServer(http.HandlerFunc(s.serve))
+	t.Cleanup(s.Close)
+	return s
+}
+
+func keyOf(label string) []byte {
+	sum := sha256.Sum256([]byte(label))
+	return sum[:16]
+}
+
+// chunkOf returns a chunk's name and what the server stores for it.
+func chunkOf(content string) (chunkName, []byte) {
+	return sha256.Sum256([]byte("name of " + content)), []byte("sealed " + content)
+}
+
+func (s *fakeServer) put(label string, root bool, needs []string, chunks ...string) {
+	r := &flarefsv1.ExportRecord{Key: keyOf(label), Sealed: []byte("sealed " + label), Root: root}
+	for _, n := range needs {
+		r.Records = append(r.Records, keyOf(n)...)
+	}
+	for _, c := range chunks {
+		name, b := chunkOf(c)
+		s.chunks[name] = b
+		r.Chunks = append(r.Chunks, name[:]...)
+	}
+	s.log = append(s.log, r)
+}
+
+// save saves generation gen of the file with these chunks.
+func (s *fakeServer) save(file string, gen int, chunks ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	list := fmt.Sprintf("list %s %d", file, gen)
+	s.put("file "+file, true, []string{list})
+	s.put(list, false, nil, chunks...)
+}
+
+func (s *fakeServer) removeFile(file string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.log = append(s.log, &flarefsv1.ExportRecord{Key: keyOf("file " + file), Root: true})
+}
+
+func (s *fakeServer) serve(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	s.requests++
+	n := s.requests
+	answer := s.answer
+	s.mu.Unlock()
+	if r.Header.Get("Authorization") != "Bearer "+testServiceKey {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	if answer != nil && answer(w, r, n) {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if hexName, ok := strings.CutPrefix(r.URL.Path, "/v1/volumes/dev/backup/chunks/"); ok {
+		var name chunkName
+		_, _ = hex.Decode(name[:], []byte(hexName))
+		s.fetched = append(s.fetched, name)
+		b, ok := s.chunks[name]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		writeChunkAnswer(w, b, b)
+		return
+	}
+	if r.URL.Path != "/v1/volumes/dev/backup/export" {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	s.pages = append(s.pages, r.URL.RawQuery)
+	// Two records a page, from the token or cursor.
+	at, _ := strconv.Atoi(r.URL.Query().Get("from") + r.URL.Query().Get("cursor"))
+	if r.URL.Query().Has("from") && at < s.oldest {
+		w.WriteHeader(http.StatusGone)
+		return
+	}
+	end := min(at+2, len(s.log))
+	page := &flarefsv1.ExportPage{
+		Key:     &flarefsv1.WrappedKey{Id: s.keyID, Wrapped: []byte("wrapped by " + s.masterID), MasterId: s.masterID},
+		Records: s.log[at:end],
+	}
+	if end == len(s.log) {
+		page.Progress = &flarefsv1.ExportPage_Finished{Finished: strconv.Itoa(end)}
+	} else {
+		page.Progress = &flarefsv1.ExportPage_Cursor{Cursor: strconv.Itoa(end)}
+	}
+	b, _ := proto.Marshal(page)
+	_, _ = w.Write(b)
+}
+
+// writeChunkAnswer answers with the chunk b, and the digest of stored.
+func writeChunkAnswer(w http.ResponseWriter, b, stored []byte) {
+	sum := sha256.Sum256(stored)
+	w.Header().Set("Repr-Digest", "sha-256=:"+base64.StdEncoding.EncodeToString(sum[:])+":")
+	_, _ = w.Write(b)
+}
+
+// took returns the requests made since the last call.
+func (s *fakeServer) took() (pages []string, fetched []chunkName) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pages, fetched = s.pages, s.fetched
+	s.pages, s.fetched = nil, nil
+	slices.SortFunc(fetched, compareNames)
+	return pages, fetched
+}
+
+func (s *fakeServer) setAnswer(f func(w http.ResponseWriter, r *http.Request, n int) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.answer = f
+}
+
+func namesOf(chunks ...string) []chunkName {
+	var names []chunkName
+	for _, c := range chunks {
+		name, _ := chunkOf(c)
+		names = append(names, name)
+	}
+	slices.SortFunc(names, compareNames)
+	return names
+}
+
+// fixture is a server, a folder, and a clock.
+type fixture struct {
+	t      *testing.T
+	server *fakeServer
+	dir    string
+	log    bytes.Buffer
+	clock  time.Time
+	cfg    Config
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	f := &fixture{t: t, server: newFakeServer(t), dir: t.TempDir(), clock: time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)}
+	server, err := url.Parse(f.server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.cfg = Config{
+		Server: server, Volume: "dev", ServiceKey: testServiceKey, Folder: f.dir, Concurrency: 1,
+		Logger: slog.New(slog.NewTextHandler(&f.log, nil)),
+		now:    func() time.Time { return f.clock },
+		client: func(c *client) {
+			c.backoff, c.retryFor, c.stall = time.Millisecond, 200*time.Millisecond, 5*time.Second
+		},
+	}
+	return f
+}
+
+// run takes a Backup a day after the last.
+func (f *fixture) run() error {
+	f.clock = f.clock.Add(24 * time.Hour)
+	f.log.Reset()
+	return Run(f.t.Context(), f.cfg)
+}
+
+func (f *fixture) mustRun() manifest {
+	f.t.Helper()
+	if err := f.run(); err != nil {
+		f.t.Fatalf("the run failed: %v\n%s", err, f.log.String())
+	}
+	m := f.newest()
+	if !m.Complete || len(m.Missing) != 0 || m.Finished == nil {
+		f.t.Fatalf("the snapshot isn't complete: %+v", m)
+	}
+	return m
+}
+
+func (f *fixture) manifests() []manifest {
+	f.t.Helper()
+	finished, _, err := (&folder{dir: f.dir, log: slog.New(slog.DiscardHandler)}).snapshots()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return finished
+}
+
+func (f *fixture) newest() manifest {
+	f.t.Helper()
+	all := f.manifests()
+	if len(all) == 0 {
+		f.t.Fatal("there's no snapshot")
+	}
+	return all[len(all)-1]
+}
+
+// files returns the files that match pattern, from the folder.
+func (f *fixture) files(pattern string) []string {
+	f.t.Helper()
+	names, err := filepath.Glob(filepath.Join(f.dir, pattern))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return names
+}
+
+// wantSnapshot checks that the snapshot holds exactly the records with
+// these labels, and that the folder has every chunk they need.
+func (f *fixture) wantSnapshot(m manifest, labels []string, chunks ...string) {
+	f.t.Helper()
+	file, refs, names, err := (&folder{dir: f.dir}).records(m)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	var got, want []string
+	for _, r := range refs {
+		record, _, err := r.read(nil)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		got = append(got, strings.TrimPrefix(string(record.GetSealed()), "sealed "))
+	}
+	want = append(want, labels...)
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		f.t.Errorf("the snapshot holds %q, want %q", got, want)
+	}
+	if !slices.Equal(names, namesOf(chunks...)) {
+		f.t.Errorf("the snapshot needs %d chunks, want those of %q", len(names), chunks)
+	}
+	for _, c := range chunks {
+		f.wantChunk(c)
+	}
+}
+
+func (f *fixture) chunkFile(content string) string {
+	name, _ := chunkOf(content)
+	return filepath.Join(f.dir, "chunks", name.String()[:2], name.String())
+}
+
+func (f *fixture) wantChunk(content string) {
+	f.t.Helper()
+	_, want := chunkOf(content)
+	if got, err := os.ReadFile(f.chunkFile(content)); err != nil || !bytes.Equal(got, want) {
+		f.t.Errorf("the chunk %q is %q, %v", content, got, err)
+	}
+}
+
+func (f *fixture) wantFetched(chunks ...string) {
+	f.t.Helper()
+	if _, got := f.server.took(); !slices.Equal(got, namesOf(chunks...)) {
+		f.t.Errorf("fetched %d chunks, want those of %q", len(got), chunks)
+	}
+}
+
+func TestFirstRun(t *testing.T) {
+	f := newFixture(t)
+	f.server.save("a", 1, "one", "two")
+	f.server.save("b", 1, "two", "three")
+	m := f.mustRun()
+	f.wantSnapshot(m, []string{"file a", "list a 1", "file b", "list b 1"}, "one", "two", "three")
+	f.wantFetched("one", "two", "three")
+	if !m.Full || m.ID != "20270103T030405Z" || m.KeyID != "volume-key" || m.MasterKeyID != "master1" || m.Volume != "dev" {
+		t.Errorf("manifest %+v", m)
+	}
+	if m.Chunks != (chunksInfo{Count: 3, Added: 3, AddedBytes: int64(len("sealed one") + len("sealed two") + len("sealed three"))}) {
+		t.Errorf("chunks %+v", m.Chunks)
+	}
+
+	var key wrappedKey
+	b, err := os.ReadFile(filepath.Join(f.dir, "keys", "master1.json"))
+	if err != nil || json.Unmarshal(b, &key) != nil || string(key.Wrapped) != "wrapped by master1" || key.KeyID != "volume-key" {
+		t.Errorf("wrapped key %s, %v", b, err)
+	}
+	// As sha256sum --check reads them from the folder.
+	var sums []string
+	for _, file := range f.files("checksums/*.sha256") {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sums = append(sums, strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")...)
+	}
+	if len(sums) != 3 {
+		t.Fatalf("checksums %q, want 3", sums)
+	}
+	for _, line := range sums {
+		sum, path, _ := strings.Cut(line, "  ")
+		b, err := os.ReadFile(filepath.Join(f.dir, filepath.FromSlash(path)))
+		if got := sha256.Sum256(b); err != nil || hex.EncodeToString(got[:]) != sum {
+			t.Errorf("%q doesn't match its file: %v", line, err)
+		}
+	}
+	if left := append(f.files("tmp/*"), f.files("snapshots/*.partial.json")...); len(left) != 0 {
+		t.Errorf("left behind %q", left)
+	}
+	if runtime.GOOS != "windows" {
+		_ = filepath.WalkDir(f.dir, func(path string, d fs.DirEntry, err error) error {
+			if info, infoErr := d.Info(); err != nil || infoErr != nil || (path != f.dir && info.Mode().Perm()&0o077 != 0) {
+				t.Errorf("%s can be read by others: %v", path, info.Mode())
+			}
+			return nil
+		})
+	}
+	if strings.Contains(f.log.String(), testServiceKey) {
+		t.Error("the log shows the key")
+	}
+}
+
+func TestIncrementalRuns(t *testing.T) {
+	f := newFixture(t)
+	f.server.save("a", 1, "one", "two")
+	f.server.save("b", 1, "three")
+	f.server.save("gone", 1, "four")
+	first := f.mustRun()
+	f.server.took()
+
+	f.server.save("a", 2, "two", "five")
+	f.server.removeFile("gone")
+	second := f.mustRun()
+	// The list of a's first Generation is no longer needed, nor the removed
+	// file's, though the server says nothing of either.
+	f.wantSnapshot(second, []string{"file a", "list a 2", "file b", "list b 1"}, "two", "three", "five")
+	pages, fetched := f.server.took()
+	if want := []string{"from=6", "cursor=8"}; !slices.Equal(pages, want) {
+		t.Errorf("asked for the pages %q, want %q", pages, want)
+	}
+	if !slices.Equal(fetched, namesOf("five")) {
+		t.Errorf("fetched %d chunks, want only the new one", len(fetched))
+	}
+	if second.Full || second.Chunks.Added != 1 {
+		t.Errorf("manifest %+v", second)
+	}
+	// The first snapshot is as it was.
+	f.wantSnapshot(first, []string{"file a", "list a 1", "file b", "list b 1", "file gone", "list gone 1"}, "one", "two", "three", "four")
+
+	third := f.mustRun()
+	f.wantSnapshot(third, []string{"file a", "list a 2", "file b", "list b 1"}, "two", "three", "five")
+	f.wantFetched()
+
+	f.cfg.Full = true
+	fourth := f.mustRun()
+	if pages, fetched := f.server.took(); pages[0] != "" || len(fetched) != 0 || !fourth.Full {
+		t.Errorf("--full asked for the pages %q and %d chunks, want every page and no chunk", pages, len(fetched))
+	}
+	f.wantSnapshot(fourth, []string{"file a", "list a 2", "file b", "list b 1"}, "two", "three", "five")
+}
+
+func TestExportsInFull(t *testing.T) {
+	records := func(t *testing.T, f *fixture) string {
+		t.Helper()
+		return filepath.Join(f.dir, "snapshots", f.newest().ID+".records")
+	}
+	tests := []struct {
+		name  string
+		spoil func(t *testing.T, f *fixture)
+		log   string
+	}{
+		{"when the server can't go on from the last", func(_ *testing.T, f *fixture) { f.server.oldest = 100 }, "too old"},
+		{"when the last one's records are damaged", func(t *testing.T, f *fixture) {
+			b, err := os.ReadFile(records(t, f))
+			if err != nil {
+				t.Fatal(err)
+			}
+			b[len(b)/2] ^= 1
+			if err := os.WriteFile(records(t, f), b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, "can't be built on"},
+		{"when the last one's records are gone", func(t *testing.T, f *fixture) {
+			if err := os.Remove(records(t, f)); err != nil {
+				t.Fatal(err)
+			}
+		}, "can't be built on"},
+		{"when the changes don't fit", func(_ *testing.T, f *fixture) {
+			// As if a record had gone without the server saying.
+			f.server.put("odd", true, []string{"list b 1"})
+			m := f.newest()
+			m.Next = strconv.Itoa(len(f.server.log) - 1)
+			if err := (&folder{dir: f.dir}).writeJSON(m, "snapshots", m.ID+".json"); err != nil {
+				f.t.Fatal(err)
+			}
+			// The last snapshot, but without b.
+			f.rewriteWithout(m, "list b 1", "file b")
+		}, "don't fit"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.server.save("a", 1, "one")
+			f.server.save("b", 1, "two")
+			f.mustRun()
+			f.server.took()
+			tt.spoil(t, f)
+			m := f.mustRun()
+			if !m.Full || !strings.Contains(f.log.String(), tt.log) {
+				t.Errorf("full = %t, want a full export, with %q in the log:\n%s", m.Full, tt.log, f.log.String())
+			}
+			want := []string{"file a", "list a 1", "file b", "list b 1"}
+			if len(f.server.log) > 4 {
+				want = append(want, "odd")
+			}
+			f.wantSnapshot(m, want, "one", "two")
+			f.wantFetched()
+		})
+	}
+}
+
+// rewriteWithout writes the snapshot m again without the records labelled.
+func (f *fixture) rewriteWithout(m manifest, labels ...string) {
+	f.t.Helper()
+	d := &folder{dir: f.dir}
+	file, refs, _, err := d.records(m)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	refs = slices.DeleteFunc(refs, func(r recordRef) bool {
+		return slices.ContainsFunc(labels, func(l string) bool { return bytes.Equal(r.key[:], keyOf(l)) })
+	})
+	var b bytes.Buffer
+	if m.Records, err = writeRecords(&b, refs); err != nil {
+		f.t.Fatal(err)
+	}
+	_ = file.Close()
+	if err := os.WriteFile(filepath.Join(f.dir, "snapshots", m.ID+".records"), b.Bytes(), 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := d.writeJSON(m, "snapshots", m.ID+".json"); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// interrupt makes a first run stop after one chunk.
+func (f *fixture) interrupt() {
+	f.t.Helper()
+	ctx, cancel := context.WithCancel(f.t.Context())
+	defer cancel()
+	f.server.setAnswer(func(_ http.ResponseWriter, r *http.Request, _ int) bool {
+		if strings.Contains(r.URL.Path, "/chunks/") {
+			f.server.mu.Lock()
+			defer f.server.mu.Unlock()
+			if len(f.server.fetched) == 1 {
+				cancel()
+				<-r.Context().Done()
+				return true
+			}
+		}
+		return false
+	})
+	f.clock = f.clock.Add(24 * time.Hour)
+	err := Run(ctx, f.cfg)
+	f.server.setAnswer(nil)
+	if !errors.Is(err, context.Canceled) {
+		f.t.Fatalf("the interrupted run ended with %v", err)
+	}
+	if got := len(f.files("snapshots/*.partial.json")); got != 1 || len(f.manifests()) != 0 {
+		f.t.Fatalf("%d partial snapshots and %d finished, want 1 and 0", got, len(f.manifests()))
+	}
+}
+
+func TestInterruptedRun(t *testing.T) {
+	tests := []struct {
+		name string
+		// later is how long after the next run starts, besides the day
+		// between runs.
+		later time.Duration
+		full  bool
+		// resumes is whether it goes on with the same snapshot.
+		resumes bool
+	}{
+		{name: "is finished by the next", resumes: true},
+		{name: "is finished 29 days later, less an hour", later: 28*24*time.Hour - time.Hour, resumes: true},
+		{name: "starts over after 29 days", later: 28 * 24 * time.Hour},
+		{name: "starts over with --full", full: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.server.save("a", 1, "one", "two", "three")
+			f.interrupt()
+			started := f.clock
+			_, before := f.server.took()
+			if len(before) != 1 {
+				t.Fatalf("%d chunks copied before the interruption, want 1", len(before))
+			}
+
+			f.server.save("b", 1, "four")
+			f.clock = f.clock.Add(tt.later)
+			f.cfg.Full = tt.full
+			m := f.mustRun()
+			pages, fetched := f.server.took()
+			if slices.Contains(fetched, before[0]) {
+				t.Error("it copied the first chunk again")
+			}
+			if tt.resumes {
+				if len(pages) != 0 || !m.Started.Equal(started) {
+					t.Errorf("it exported again, %q, or the snapshot started at %v, want %v", pages, m.Started, started)
+				}
+				f.wantSnapshot(m, []string{"file a", "list a 1"}, "one", "two", "three")
+			} else {
+				if len(pages) == 0 || !m.Started.Equal(f.clock) {
+					t.Errorf("it didn't start over: pages %q, started %v", pages, m.Started)
+				}
+				f.wantSnapshot(m, []string{"file a", "list a 1", "file b", "list b 1"}, "one", "two", "three", "four")
+			}
+			if left := f.files("snapshots/*"); len(left) != 2 {
+				t.Errorf("the snapshots folder holds %q, want one snapshot", left)
+			}
+		})
+	}
+}
+
+func TestStopsAfter29DaysOfCopying(t *testing.T) {
+	f := newFixture(t)
+	f.server.save("a", 1, "one", "two", "three")
+	var mu sync.Mutex
+	clock := f.clock
+	f.cfg.now = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return clock
+	}
+	f.server.setAnswer(func(_ http.ResponseWriter, r *http.Request, _ int) bool {
+		if strings.Contains(r.URL.Path, "/chunks/") {
+			mu.Lock()
+			defer mu.Unlock()
+			clock = clock.Add(keptFor)
+		}
+		return false
+	})
+	if err := Run(t.Context(), f.cfg); !errors.Is(err, errTooOld) {
+		t.Fatalf("err = %v, want errTooOld", err)
+	}
+	f.server.setAnswer(nil)
+	_, before := f.server.took()
+	if err := Run(t.Context(), f.cfg); err != nil {
+		t.Fatal(err)
+	}
+	pages, after := f.server.took()
+	if len(pages) == 0 {
+		t.Error("the next run didn't start over")
+	}
+	if len(f.newest().Missing) != 0 || len(after) > 3 || len(before) == 0 {
+		t.Errorf("copied %d chunks, then %d", len(before), len(after))
+	}
+}
+
+func TestMissingChunk(t *testing.T) {
+	name, stored := chunkOf("two")
+	damaged := func(w http.ResponseWriter, r *http.Request, _ int) bool {
+		if !strings.HasSuffix(r.URL.Path, name.String()) {
+			return false
+		}
+		writeChunkAnswer(w, []byte("damaged"), stored)
+		return true
+	}
+	tests := []struct {
+		name string
+		lose func(s *fakeServer)
+	}{
+		{"the server doesn't have", func(s *fakeServer) { delete(s.chunks, name) }},
+		{"the server has damaged", func(s *fakeServer) { s.setAnswer(damaged) }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.server.save("a", 1, "one", "two", "three")
+			tt.lose(f.server)
+			if err := f.run(); !errors.Is(err, ErrIncomplete) {
+				t.Fatalf("err = %v, want ErrIncomplete", err)
+			}
+			m := f.newest()
+			if m.Complete || !slices.Equal(m.Missing, []string{name.String()}) || m.Chunks.Added != 2 {
+				t.Errorf("manifest %+v", m)
+			}
+			f.wantChunk("one")
+			f.wantChunk("three")
+			if _, err := os.Stat(f.chunkFile("two")); err == nil {
+				t.Error("it kept a chunk that isn't right")
+			}
+
+			f.server.setAnswer(nil)
+			f.server.chunks[name] = stored
+			f.server.took()
+			m = f.mustRun()
+			f.wantFetched("two")
+			f.wantSnapshot(m, []string{"file a", "list a 1"}, "one", "two", "three")
+			if m.Full {
+				t.Error("it exported in full after an incomplete snapshot")
+			}
+		})
+	}
+}
+
+func TestRetries(t *testing.T) {
+	tests := []struct {
+		name   string
+		answer func(w http.ResponseWriter, r *http.Request, n int) bool
+		want   string
+	}{
+		{"a busy server", func(w http.ResponseWriter, _ *http.Request, n int) bool {
+			if n%2 == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+			}
+			return n%2 == 1
+		}, ""},
+		{"a chunk damaged on the way", func(w http.ResponseWriter, r *http.Request, n int) bool {
+			_, stored := chunkOf("one")
+			if n != 2 {
+				return false
+			}
+			writeChunkAnswer(w, []byte("damaged"), stored)
+			return true
+		}, ""},
+		{"an answer cut short", func(w http.ResponseWriter, _ *http.Request, n int) bool {
+			if n%2 == 1 {
+				w.Header().Set("Content-Length", "1000")
+				_, _ = w.Write([]byte("short"))
+			}
+			return n%2 == 1
+		}, ""},
+		{"an answer that stalls", func(w http.ResponseWriter, r *http.Request, n int) bool {
+			if n == 1 {
+				<-r.Context().Done()
+			}
+			return n == 1
+		}, ""},
+		{"an answer that stalls partway", func(w http.ResponseWriter, r *http.Request, n int) bool {
+			if n == 1 {
+				_, _ = w.Write([]byte("part"))
+				_ = http.NewResponseController(w).Flush()
+				<-r.Context().Done()
+			}
+			return n == 1
+		}, ""},
+		{"a slow answer that keeps arriving", func(w http.ResponseWriter, r *http.Request, _ int) bool {
+			if !strings.Contains(r.URL.Path, "/chunks/") {
+				return false
+			}
+			// Longer in all than a stall, but never without anything for that long.
+			_, stored := chunkOf("one")
+			sum := sha256.Sum256(stored)
+			w.Header().Set("Repr-Digest", "sha-256=:"+base64.StdEncoding.EncodeToString(sum[:])+":")
+			for part := range slices.Chunk(stored, 2) {
+				_, _ = w.Write(part)
+				_ = http.NewResponseController(w).Flush()
+				time.Sleep(40 * time.Millisecond)
+			}
+			return true
+		}, ""},
+		{"a server that stays down", func(w http.ResponseWriter, _ *http.Request, _ int) bool {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return true
+		}, "gave up after"},
+		{"a server that gives no checksum", func(w http.ResponseWriter, r *http.Request, _ int) bool {
+			if strings.Contains(r.URL.Path, "/chunks/") {
+				_, _ = w.Write([]byte("sealed one"))
+				return true
+			}
+			return false
+		}, "may be older than this client"},
+		{"a Volume that isn't there", func(w http.ResponseWriter, _ *http.Request, _ int) bool {
+			w.WriteHeader(http.StatusNotFound)
+			return true
+		}, "users list names the account"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.server.save("a", 1, "one")
+			f.server.setAnswer(tt.answer)
+			f.cfg.client = func(c *client) {
+				c.backoff, c.retryFor, c.stall = time.Millisecond, 400*time.Millisecond, 100*time.Millisecond
+			}
+			err := f.run()
+			if tt.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.wantSnapshot(f.newest(), []string{"file a", "list a 1"}, "one")
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.want) || errors.Is(err, ErrIncomplete) {
+				t.Errorf("err = %v, want one mentioning %q", err, tt.want)
+			}
+			if len(f.manifests()) != 0 {
+				t.Error("it finished a snapshot")
+			}
+		})
+	}
+}
+
+func TestRefusedKey(t *testing.T) {
+	f := newFixture(t)
+	f.cfg.ServiceKey = "flarefs_sa_revoked"
+	if err := f.run(); !errors.Is(err, ErrRefused) {
+		t.Fatalf("err = %v, want ErrRefused", err)
+	}
+	if f.server.requests != 1 {
+		t.Errorf("%d requests, want it not to try again", f.server.requests)
+	}
+	// The folder is still usable with another key.
+	f.cfg.ServiceKey = testServiceKey
+	f.server.save("a", 1, "one")
+	f.mustRun()
+}
+
+func TestFetchesWhatTheFolderLost(t *testing.T) {
+	f := newFixture(t)
+	f.server.save("a", 1, "one", "two", "three")
+	f.mustRun()
+	f.server.took()
+	if err := os.Remove(f.chunkFile("two")); err != nil {
+		t.Fatal(err)
+	}
+	f.mustRun()
+	f.wantFetched("two")
+	f.wantChunk("two")
+
+	// As a run killed before it wrote the checksums leaves them.
+	for _, file := range f.files("checksums/*") {
+		if err := os.Remove(file); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.mustRun()
+	f.wantFetched("one", "two", "three")
+	f.mustRun()
+	f.wantFetched()
+}
+
+func TestMasterKeyChange(t *testing.T) {
+	f := newFixture(t)
+	f.server.save("a", 1, "one")
+	f.mustRun()
+	f.mustRun()
+	if strings.Contains(f.log.String(), "master key has changed") {
+		t.Error("it says the master key changed when it didn't")
+	}
+	f.server.masterID = "master2"
+	if m := f.mustRun(); m.MasterKeyID != "master2" {
+		t.Errorf("the manifest names %q", m.MasterKeyID)
+	}
+	if !strings.Contains(f.log.String(), "master key has changed") || !strings.Contains(f.log.String(), "was=master1") {
+		t.Errorf("the log doesn't say the master key changed:\n%s", f.log.String())
+	}
+	if got := len(f.files("keys/*.json")); got != 2 {
+		t.Errorf("%d wrapped keys, want both", got)
+	}
+}
+
+func TestFolderChecks(t *testing.T) {
+	tests := []struct {
+		name    string
+		prepare func(t *testing.T, f *fixture)
+		want    string
+	}{
+		{"a folder that isn't there", func(_ *testing.T, f *fixture) { f.cfg.Folder = filepath.Join(f.dir, "nope") }, "doesn't exist"},
+		{"a folder with something else in it", func(t *testing.T, f *fixture) {
+			if err := os.WriteFile(filepath.Join(f.dir, "photo.jpg"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, "isn't empty"},
+		{"another Volume's", func(t *testing.T, f *fixture) { f.mustRun(); f.cfg.Volume = "other" }, "is a Backup of the Volume \"dev\""},
+		{"one of a Volume whose ID was used again", func(t *testing.T, f *fixture) { f.mustRun(); f.server.keyID = "another" }, "its key was a different one"},
+		{"a newer format", func(t *testing.T, f *fixture) {
+			f.mustRun()
+			if err := os.WriteFile(filepath.Join(f.dir, "backup.json"), []byte(`{"format":2,"volume":"dev"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, "use a newer client"},
+		{"one in use", func(t *testing.T, f *fixture) {
+			f.mustRun()
+			held, err := openFolder(f.dir, "dev", f.cfg.Logger)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(held.close)
+		}, "another flarefs backup"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.server.save("a", 1, "one")
+			tt.prepare(t, f)
+			snapshots := len(f.files("snapshots/*"))
+			if err := f.run(); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("err = %v, want one mentioning %q", err, tt.want)
+			}
+			if got := len(f.files("snapshots/*")); got != snapshots {
+				t.Errorf("it changed the folder: %d files in snapshots, then %d", snapshots, got)
+			}
+		})
+	}
+
+	t.Run("the same Volume at another address", func(t *testing.T) {
+		f := newFixture(t)
+		f.server.save("a", 1, "one")
+		f.mustRun()
+		other := httptest.NewServer(f.server.Config.Handler)
+		t.Cleanup(other.Close)
+		server, err := url.Parse(other.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.cfg.Server = server
+		f.mustRun()
+		if !strings.Contains(f.log.String(), "another address") {
+			t.Errorf("the log doesn't say so:\n%s", f.log.String())
+		}
+	})
+}
+
+func TestWarnsWhenBehind(t *testing.T) {
+	f := newFixture(t)
+	f.server.save("a", 1, "one", "two")
+	f.mustRun()
+	behind := func() bool { return strings.Contains(f.log.String(), "bucket lock") }
+	f.clock = f.clock.Add(6 * 24 * time.Hour)
+	if f.mustRun(); behind() {
+		t.Errorf("it warns 7 days after the last:\n%s", f.log.String())
+	}
+	f.clock = f.clock.Add(6*24*time.Hour + time.Minute)
+	name, stored := chunkOf("three")
+	f.server.save("b", 1, "three")
+	delete(f.server.chunks, name)
+	if err := f.run(); !errors.Is(err, ErrIncomplete) || !behind() {
+		t.Errorf("err = %v, want it incomplete and late:\n%s", err, f.log.String())
+	}
+	// An incomplete one doesn't count.
+	f.server.chunks[name] = stored
+	if f.mustRun(); !behind() {
+		t.Errorf("it doesn't warn after an incomplete one:\n%s", f.log.String())
+	}
+	if f.mustRun(); behind() {
+		t.Errorf("it still warns after a complete one:\n%s", f.log.String())
+	}
+}
+
+// TestClockGoesBack checks that snapshots stay in the order they were taken.
+func TestClockGoesBack(t *testing.T) {
+	f := newFixture(t)
+	f.server.save("a", 1, "one")
+	first := f.mustRun()
+	f.clock = f.clock.Add(-72 * time.Hour)
+	f.server.save("a", 2, "two")
+	second := f.mustRun()
+	if second.ID <= first.ID {
+		t.Errorf("the second snapshot is %s, after %s", second.ID, first.ID)
+	}
+	f.wantSnapshot(second, []string{"file a", "list a 2"}, "two")
+}
+
+func TestManyChunksAtOnce(t *testing.T) {
+	f := newFixture(t)
+	var chunks []string
+	for i := range 300 {
+		chunks = append(chunks, strconv.Itoa(i))
+	}
+	f.server.save("a", 1, chunks...)
+	f.cfg.Concurrency = 8
+	f.wantSnapshot(f.mustRun(), []string{"file a", "list a 1"}, chunks...)
+	f.wantFetched(chunks...)
+}
+
+func TestMerge(t *testing.T) {
+	refs := func(s string) []recordRef {
+		var out []recordRef
+		for _, part := range strings.Fields(s) {
+			out = append(out, recordRef{key: recordKey{part[0]}, at: int64(len(part)), gone: strings.HasSuffix(part, "-")})
+		}
+		return out
+	}
+	tests := []struct{ name, base, changes, want string }{
+		{"nothing", "", "", ""},
+		{"only a base", "a b", "", "a b"},
+		{"only changes", "", "a b- c", "a c"},
+		{"added before, between and after", "b d", "a c e", "a b c d e"},
+		{"changed", "a b c", "b!", "a b! c"},
+		{"gone", "a b c", "a- c-", "b"},
+		{"gone and never there", "b", "a- c-", "b"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got, want := merge(refs(tt.base), refs(tt.changes)), refs(tt.want); !slices.Equal(got, want) {
+				t.Errorf("merge = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestDamagedRecordsFile(t *testing.T) {
+	good := func() []byte {
+		b := []byte(recordsMagic)
+		for _, key := range []byte{1, 2} {
+			m, err := proto.Marshal(&flarefsv1.ExportRecord{Key: append(make([]byte, 15), key), Sealed: []byte("x"), Root: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			b = append(binary.AppendUvarint(b, uint64(len(m))), m...)
+		}
+		return b
+	}
+	tests := []struct {
+		name  string
+		spoil func(b []byte) []byte
+		ok    bool
+	}{
+		{"whole", func(b []byte) []byte { return b }, true},
+		{"empty", func([]byte) []byte { return nil }, false},
+		{"another format", func(b []byte) []byte { b[len(recordsMagic)-2] = '2'; return b }, false},
+		{"cut short", func(b []byte) []byte { return b[:len(b)-1] }, false},
+		{"a record missing", func(b []byte) []byte { return b[:len(recordsMagic)+(len(b)-len(recordsMagic))/2] }, false},
+		{"a huge length", func(b []byte) []byte { return append(b[:len(recordsMagic)], 0xff, 0xff, 0xff, 0xff, 0x7f) }, false},
+		{"a byte changed", func(b []byte) []byte { b[len(b)-3] ^= 1; return b }, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sum := sha256.Sum256(good())
+			path := filepath.Join(t.TempDir(), "records")
+			if err := os.WriteFile(path, tt.spoil(good()), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			f, err := os.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = f.Close() }()
+			if _, _, err := readRecords(f, recordsInfo{Count: 2, SHA256: hex.EncodeToString(sum[:])}); (err == nil) != tt.ok {
+				t.Errorf("err = %v, want ok = %t", err, tt.ok)
+			}
+		})
+	}
+}
+
+func TestParseDigest(t *testing.T) {
+	sum := sha256.Sum256([]byte("x"))
+	b64 := base64.StdEncoding.EncodeToString(sum[:])
+	tests := map[string]bool{
+		"sha-256=:" + b64 + ":":                 true,
+		"sha-512=:AAAA:, sha-256=:" + b64 + ":": true,
+		"":                                      false,
+		"sha-256=:AAAA:":                        false,
+		"sha-256=:not base64:":                  false,
+		"sha-512=:" + b64 + ":":                 false,
+	}
+	for _, header := range slices.Sorted(maps.Keys(tests)) {
+		if got, ok := parseDigest(header); ok != tests[header] || (ok && got != sum) {
+			t.Errorf("parseDigest(%q) = %x, %t", header, got, ok)
+		}
+	}
+}
+
+// TestRateLimitIsNotAStall reads an answer whose waits for the rate limit
+// are each longer than a stall.
+func TestRateLimitIsNotAStall(t *testing.T) {
+	requests := 0
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests++
+		_, _ = w.Write(make([]byte, 60<<10))
+	}))
+	t.Cleanup(s.Close)
+	server, err := url.Parse(s.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &client{server: server, volume: "dev", http: s.Client(), limit: newLimiter(100 << 10), retryFor: time.Second, backoff: time.Millisecond, stall: 100 * time.Millisecond}
+	a, err := c.get(t.Context(), "export", nil, 1<<20)
+	if err != nil || len(a.body) != 60<<10 || requests != 1 {
+		t.Errorf("read %d bytes in %d requests, %v; want all of them in one", len(a.body), requests, err)
+	}
+}
+
+func TestLimiter(t *testing.T) {
+	var none *limiter
+	if err := none.wait(t.Context(), 1<<30); err != nil || newLimiter(0) != nil {
+		t.Errorf("no limit waits: %v", err)
+	}
+	l := newLimiter(1 << 20)
+	start := time.Now()
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() { _ = l.wait(t.Context(), 50<<10) })
+	}
+	wg.Wait()
+	// 200 KiB at 1 MiB/s, shared by all four.
+	if took := time.Since(start); took < 190*time.Millisecond {
+		t.Errorf("200 KiB at 1 MiB/s took %v", took)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := l.wait(ctx, 1<<30); !errors.Is(err, context.Canceled) {
+		t.Errorf("a cancelled wait returned %v", err)
+	}
+}

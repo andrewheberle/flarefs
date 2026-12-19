@@ -1,0 +1,334 @@
+package backup
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/andrewheberle/flarefs/client/internal/data"
+	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/tracing"
+	"go.opentelemetry.io/otel/attribute"
+	"google.golang.org/protobuf/proto"
+)
+
+// ErrRefused is the server refusing the service key.
+var ErrRefused = errors.New("the server refused the service key: it may be revoked or expired, or lack the backup scope, or have been issued in the last minute or so")
+
+// errStartOver is the server refusing to export from where an earlier
+// export finished: it's too old, or the Volume was rolled back since.
+var errStartOver = errors.New("the server can't export from the last snapshot")
+
+// errNoChunk is returned for a chunk the server doesn't have.
+var errNoChunk = errors.New("the server has no such chunk")
+
+// errDamaged is returned for a chunk whose bytes keep differing from the
+// SHA-256 R2 keeps of them.
+var errDamaged = errors.New("the chunk doesn't match its checksum")
+
+const (
+	// maxSealedChunk is the largest chunk as R2 stores it: a format byte, a
+	// 12-byte nonce, the largest chunk and a 16-byte tag.
+	maxSealedChunk = data.MaxChunkLength + 1 + 12 + 16
+	// maxPage is more than any ExportPage: the server ends one at about
+	// 4 MiB of records.
+	maxPage = 64 << 20
+
+	// retryFor is how long a request the network or the server fails is
+	// tried again, so a run outlasts a short outage.
+	retryFor     = 10 * time.Minute
+	firstBackoff = 500 * time.Millisecond
+	maxBackoff   = 30 * time.Second
+	// stallAfter is how long a request may go without receiving anything
+	// before it's tried again. Without it, one lost connection would hold
+	// the folder's lock for good.
+	stallAfter = time.Minute
+	// damagedTries is how often a chunk that doesn't match its checksum is
+	// downloaded, as the damage may be on the way.
+	damagedTries = 3
+)
+
+// client reads a Volume's export and its sealed chunks.
+type client struct {
+	server *url.URL
+	volume string
+	key    string
+	http   *http.Client
+	limit  *limiter
+	// retryFor, backoff and stall are the constants above, except in tests.
+	retryFor, backoff, stall time.Duration
+}
+
+// answer is a response that was read whole.
+type answer struct {
+	status int
+	header http.Header
+	body   []byte
+}
+
+// export reads an export page by page, passing each to page: a full one
+// with from empty, and otherwise what changed since the export that
+// finished with from. It returns errStartOver if the server can't go on
+// from there, perhaps after some pages.
+func (c *client) export(ctx context.Context, from string, page func(*flarefsv1.ExportPage) error) (finished string, err error) {
+	query := url.Values{}
+	if from != "" {
+		query.Set("from", from)
+	}
+	for {
+		p, err := c.page(ctx, query)
+		if err != nil {
+			return "", err
+		}
+		if err := page(p); err != nil {
+			return "", err
+		}
+		switch at := p.GetProgress().(type) {
+		case *flarefsv1.ExportPage_Finished:
+			if at.Finished == "" {
+				return "", errors.New("reading the export: the last page has no token")
+			}
+			return at.Finished, nil
+		case *flarefsv1.ExportPage_Cursor:
+			if at.Cursor == "" || at.Cursor == query.Get("cursor") {
+				return "", errors.New("reading the export: a page doesn't say where the next one starts")
+			}
+			query = url.Values{"cursor": {at.Cursor}}
+		default:
+			return "", errors.New("reading the export: a page doesn't say whether it's the last")
+		}
+	}
+}
+
+func (c *client) page(ctx context.Context, query url.Values) (_ *flarefsv1.ExportPage, err error) {
+	ctx, span := tracing.Start(ctx, "backup export page")
+	defer tracing.End(span, &err)
+	a, err := c.get(ctx, "export", query, maxPage)
+	if err != nil {
+		return nil, fmt.Errorf("reading the export: %w", err)
+	}
+	switch a.status {
+	case http.StatusOK:
+	case http.StatusGone:
+		return nil, errStartOver
+	case http.StatusNotFound:
+		return nil, fmt.Errorf("reading the export: the server has no Volume %q for this service account: check its ID, and that its users list names the account", c.volume)
+	default:
+		return nil, fmt.Errorf("reading the export: the server answered %d %s", a.status, http.StatusText(a.status))
+	}
+	p := &flarefsv1.ExportPage{}
+	if err := proto.Unmarshal(a.body, p); err != nil {
+		return nil, fmt.Errorf("decoding a page of the export: %w", err)
+	}
+	if err := checkPage(p); err != nil {
+		return nil, fmt.Errorf("reading the export: %w", err)
+	}
+	span.SetAttributes(attribute.Int("flarefs.records", len(p.GetRecords())))
+	return p, nil
+}
+
+// checkPage checks what a page holds before the folder relies on it.
+func checkPage(p *flarefsv1.ExportPage) error {
+	k := p.GetKey()
+	if !plainID.MatchString(k.GetId()) || !plainID.MatchString(k.GetMasterId()) || len(k.GetWrapped()) == 0 {
+		return errors.New("a page has no valid wrapped key")
+	}
+	for _, r := range p.GetRecords() {
+		if err := checkRecord(r); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// chunk downloads the chunk with this keyed name, as R2 stores it, with the
+// SHA-256 it was checked against.
+func (c *client) chunk(ctx context.Context, name chunkName) (b []byte, sum [32]byte, err error) {
+	ctx, span := tracing.Start(ctx, "backup chunk GET")
+	defer tracing.End(span, &err)
+	for range damagedTries {
+		a, err := c.get(ctx, "chunks/"+hex.EncodeToString(name[:]), nil, maxSealedChunk)
+		if err != nil {
+			return nil, sum, fmt.Errorf("downloading a chunk: %w", err)
+		}
+		switch a.status {
+		case http.StatusOK:
+		case http.StatusNotFound:
+			return nil, sum, errNoChunk
+		default:
+			return nil, sum, fmt.Errorf("downloading a chunk: the server answered %d %s", a.status, http.StatusText(a.status))
+		}
+		want, ok := parseDigest(a.header.Get("Repr-Digest"))
+		if !ok {
+			return nil, sum, errors.New("downloading a chunk: the server gave no checksum for it: the server may be older than this client")
+		}
+		if sum = sha256.Sum256(a.body); sum == want {
+			span.SetAttributes(attribute.Int("flarefs.bytes", len(a.body)))
+			return a.body, sum, nil
+		}
+	}
+	return nil, sum, errDamaged
+}
+
+// parseDigest reads the SHA-256 from a Repr-Digest header (RFC 9530).
+func parseDigest(header string) (sum [32]byte, ok bool) {
+	for _, member := range strings.Split(header, ",") {
+		v, found := strings.CutPrefix(strings.TrimSpace(member), "sha-256=:")
+		if !found {
+			continue
+		}
+		b, err := base64.StdEncoding.DecodeString(strings.TrimSuffix(v, ":"))
+		if err != nil || len(b) != len(sum) {
+			return sum, false
+		}
+		return [32]byte(b), true
+	}
+	return sum, false
+}
+
+// get sends a GET for path under the Volume's backup routes, and reads the
+// answer, of at most limit bytes. One that fails from the network, or with
+// a 429 or 5xx, is tried again with backoff for up to retryFor. A 401 is
+// final, as a service key can't be renewed.
+func (c *client) get(ctx context.Context, path string, query url.Values, limit int64) (answer, error) {
+	wait := c.backoff
+	deadline := time.Now().Add(c.retryFor)
+	for attempt := 1; ; attempt++ {
+		a, err := c.try(ctx, path, query, limit)
+		switch {
+		case ctx.Err() != nil:
+			return answer{}, ctx.Err()
+		case err != nil:
+		case a.status == http.StatusUnauthorized:
+			return answer{}, ErrRefused
+		case a.status == http.StatusTooManyRequests || a.status >= 500:
+			err = fmt.Errorf("the server answered %d %s", a.status, http.StatusText(a.status))
+		default:
+			return a, nil
+		}
+		if time.Now().Add(wait).After(deadline) {
+			return answer{}, fmt.Errorf("gave up after %d tries: %w", attempt, err)
+		}
+		// Up to 20% less, so downloads failing together don't retry in step.
+		if err := sleep(ctx, wait-time.Duration(rand.Int64N(int64(wait)/5+1))); err != nil {
+			return answer{}, err
+		}
+		wait = min(wait*2, maxBackoff)
+	}
+}
+
+func (c *client) try(ctx context.Context, path string, query url.Values, limit int64) (answer, error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	stalled := time.AfterFunc(c.stall, func() { cancel(fmt.Errorf("nothing arrived for %s", c.stall)) })
+	defer stalled.Stop()
+
+	u := *c.server
+	u.Path = "/v1/volumes/" + c.volume + "/backup/" + path
+	u.RawQuery = query.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return answer{}, fmt.Errorf("building the request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+c.key)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return answer{}, causeOf(ctx, withoutURL(err))
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var body bytes.Buffer
+	buf := make([]byte, 32<<10)
+	for {
+		stalled.Reset(c.stall)
+		n, err := resp.Body.Read(buf)
+		body.Write(buf[:n])
+		if int64(body.Len()) > limit {
+			return answer{}, fmt.Errorf("the answer is over %d bytes", limit)
+		}
+		if err == io.EOF {
+			return answer{status: resp.StatusCode, header: resp.Header, body: body.Bytes()}, nil
+		}
+		if err != nil {
+			return answer{}, causeOf(ctx, err)
+		}
+		// The wait for the rate limit isn't a stall.
+		stalled.Stop()
+		if err := c.limit.wait(ctx, n); err != nil {
+			return answer{}, err
+		}
+	}
+}
+
+// causeOf returns why ctx was cancelled if it was, and otherwise err.
+func causeOf(ctx context.Context, err error) error {
+	if cause := context.Cause(ctx); cause != nil {
+		return cause
+	}
+	return err
+}
+
+// withoutURL drops the URL from an HTTP client's error, as its query can
+// hold a cursor, which is long.
+func withoutURL(err error) error {
+	if u, ok := errors.AsType[*url.Error](err); ok {
+		return u.Err
+	}
+	return err
+}
+
+// limiter spaces out downloads to keep them under a rate, across every
+// request that shares it. A nil one doesn't limit.
+type limiter struct {
+	// rate is in bytes a second.
+	rate float64
+
+	mu   sync.Mutex
+	next time.Time
+}
+
+// newLimiter returns a limiter to rate bytes a second, or nil for 0.
+func newLimiter(rate uint64) *limiter {
+	if rate == 0 {
+		return nil
+	}
+	return &limiter{rate: float64(rate)}
+}
+
+// wait counts n bytes received, and waits until the rate allows more.
+func (l *limiter) wait(ctx context.Context, n int) error {
+	if l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	now := time.Now()
+	if l.next.Before(now) {
+		l.next = now
+	}
+	l.next = l.next.Add(time.Duration(float64(n) / l.rate * float64(time.Second)))
+	until := l.next.Sub(now)
+	l.mu.Unlock()
+	return sleep(ctx, until)
+}
+
+// sleep waits for d, or until ctx ends.
+func sleep(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	}
+}
