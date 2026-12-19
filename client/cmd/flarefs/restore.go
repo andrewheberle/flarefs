@@ -59,6 +59,7 @@ func newRestoreCommand(env environment) *restoreCommand {
 				"A file that's gone comes back at its path. Files the snapshot hasn't got are left alone. "+
 				"A file that's open elsewhere in a way that conflicts, or is read-only, is skipped. "+
 				"With --beside as well, it restores to a new file or folder beside the old one instead, named \"<name> (restored <snapshot ID>)<extension>\". "+
+				"Restoring / needs an empty Volume, or --into-existing. "+
 				"The server is the one the Backup was first taken from, unless --server gives another. "+
 				credentialHelp+" A service key needs --server and --volume as well, as it would otherwise be used with whichever ones the Backup's folder names.\n\n"+
 				"This needs the master key, from --master-key-file or else the "+masterKeyEnv+" environment variable. "+
@@ -83,6 +84,7 @@ func (c *restoreCommand) Init(cd *simplecobra.Commandeer) error {
 	flags.StringVar(&c.flags.toFolder, "to-folder", "", "restore into this folder, which must exist")
 	flags.BoolVar(&c.flags.toVolume, "to-volume", false, "restore into a Volume: the one that was backed up, unless --server or --volume names another")
 	flags.BoolVar(&c.flags.beside, "beside", false, "with --to-volume, restore to a new file or folder beside the old one, leaving it as it is")
+	flags.BoolVar(&c.flags.intoExisting, "into-existing", false, "with --to-volume, let / be restored into a Volume that has files in it already, such as after a restore that was interrupted")
 	flags.StringVar(&c.flags.server, "server", "", "with --to-volume, the server's URL (default: the one the Backup was first taken from); needed with a service key")
 	flags.StringVar(&c.flags.volume, "volume", "", "with --to-volume, the ID of the Volume to restore to (default: the one the Backup is of); needed with a service key")
 	flags.StringVar(&c.flags.serviceKeyFile, "service-key-file", "", "with --to-volume, read a service account's key from this file instead of "+serviceKeyEnv)
@@ -148,7 +150,7 @@ func newRestoreConfig(args []string, flags restoreFlags, env environment) (resto
 	case flags.toFolder != "" && flags.toVolume:
 		return restoreConfig{}, errors.New("give only one of --to-folder and --to-volume")
 	case !flags.toVolume && flags.volumeRestoreFlags != volumeRestoreFlags{}:
-		return restoreConfig{}, errors.New("--beside, --server, --volume, --service-key-file and --cache-dir are only for --to-volume")
+		return restoreConfig{}, errors.New("--beside, --into-existing, --server, --volume, --service-key-file and --cache-dir are only for --to-volume")
 	}
 	list, err := newBackupListConfig(args, flags.backupListFlags, env)
 	if err != nil {

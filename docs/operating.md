@@ -168,7 +168,7 @@ Each **Rollback** logs `rolling back a Volume` with its undo bookmark before it 
 
 ## Backups
 
-A **Backup** is a copy of a **Volume** outside the account (ADR 0028), for losing the account or the bucket. `flarefs backup run` takes one into a local folder, on Linux or Windows. `flarefs backup list` shows what it holds, and `flarefs restore` gets files back out (both below). Restoring one into a new **Volume** isn't built yet ([#225](https://github.com/andrewheberle/flarefs/issues/225)), nor is pruning old snapshots ([#226](https://github.com/andrewheberle/flarefs/issues/226)), so a folder only grows.
+A **Backup** is a copy of a **Volume** outside the account (ADR 0028), for losing the account or the bucket. `flarefs backup run` takes one into a local folder, on Linux or Windows. `flarefs backup list` shows what it holds, and `flarefs restore` gets files back out (both below). Pruning old snapshots isn't built yet ([#226](https://github.com/andrewheberle/flarefs/issues/226)), so a folder only grows.
 
 1. Issue a **Service account** with the `backup` scope (above), and add `svc:<name>` to the **Volume**'s `users` list.
 2. On a machine outside Cloudflare, make a folder for this **Volume** alone. On a disk of its own, use a folder on the disk rather than where it's mounted: if the disk isn't mounted, the folder isn't there, and the run fails instead of filling the system disk.
@@ -220,12 +220,12 @@ flarefs restore --master-key-file "$SECRETS_DIR/master-key-1" /mnt/backups/<volu
 flarefs restore --master-key-file "$SECRETS_DIR/master-key-1" /mnt/backups/<volume ID> /Projects --to-volume
 ```
 
-- **A file that's there** gets the restored content as its next **Generation**, so `flarefs history` can undo it ([using.md](using.md)). One that already has the same content is left alone.
-- **A file that's gone** comes back at its path, with any folders it needs, but without its old history. Nothing is deleted, so files made since stay.
+- **A file that's there** gets the restored content as its next **Generation**, so `flarefs history` can undo it ([using.md](using.md)), and keeps the attributes it has now. One that already has the same content is left alone.
+- **A file that's gone** comes back at its path, with any folders it needs, but without its old history. It gets the attributes it had, such as read-only and hidden, and the times it was created and written. Nothing is deleted, so files made since stay.
 - `--beside` leaves the old file or folder as it is, and restores to a new one beside it, named like `Plan (restored 20270102T030405Z).docx` after the snapshot. It never adds to one that's there, so after a restore that was stopped or skipped files, delete or rename the new folder before running it again.
 - **It skips** a file that's open elsewhere for writing, or in a way that conflicts, one that's read-only, one that changes while it's being restored, and one with a missing or damaged chunk that the **Volume** lacks too. The exit statuses are as above, with 77 if the server refuses a service key. Run it again to try the skipped files again: those it restored are left alone.
 - **It stops** if the **Volume** reaches its size. A dry run can't tell that it will.
-- **If it's killed, or loses the server for good,** just as it makes a file that was gone, that file can be left empty. Run it again to fill it in.
+- **If it's killed, or loses the server for good,** just as it makes a file that was gone, that file can be left empty. Run it again to fill it in. One killed just after it restores a read-only file can leave that file writable.
 - **Only chunks the Volume lacks are uploaded.** For content the **Volume** still has, such as in its history, that's none.
 
 It signs in as `flarefs history` does, so the person, or the **Service account** with the `client` scope, has to be on the **Volume**'s `users` list, and a `backup` key won't do.
@@ -234,7 +234,41 @@ It restores to the **Volume** the **Backup** is of, on the server it was first t
 
 A service key needs both `--server` and `--volume`. Their names in the **Backup**'s folder aren't protected, so someone who can write to the folder could otherwise have the key and the files sent elsewhere.
 
+To restore a whole **Volume**, see below.
+
 To check the chunks for damage, run `sha256sum --check --quiet checksums/*.sha256` in the folder. It checks every chunk the files list, and not the snapshots or the wrapped keys, nor whether a checksum file is missing. A run checks only that each chunk it needs is there, and checks the last snapshot's records as it builds on them. If a chunk is damaged, delete it, and the next run downloads it again if the **Volume** still needs it. A full check of a **Backup** is [#313](https://github.com/andrewheberle/flarefs/issues/313).
+
+### Bringing a whole Volume back
+
+Do this after losing the account or the **Volume**, and once a quarter as a drill, so that you know the **Backup**, the master key and these steps work. To undo a recent mistake across a **Volume** that's still there, a **Rollback** (above) is quicker.
+
+What comes back is every file and folder in the snapshot. **Generation history** and deleted files don't, so keep the old **Backup** folder for as long as you may want them: `--snapshot <ID>` restores a file as it was in an older snapshot.
+
+1. **Set the Backup's master key aside first,** and note where it is. Nothing else opens the **Backup**, and deploying again writes a new key to `$SECRETS_DIR/master-key-1`, over any that's there. If the master key was rotated, it's the newest one the **Backup** has had a run under:
+   ```sh
+   cp "$SECRETS_DIR/master-key-1" "$SECRETS_DIR/backup-master-key"
+   BACKUP_KEY="$SECRETS_DIR/backup-master-key"
+   ```
+   Then, if the account is gone, deploy FlareFS to another ([deploying.md](deploying.md)).
+2. Add an empty **Volume** (Adding a Volume, above), with you on its `users` list. Give it no size, or one larger than the files.
+3. Sign in, and see what would be restored. The first line it prints is the snapshot's ID. Restore that one by name, so that a **Backup** that finishes meanwhile doesn't change which it is:
+   ```sh
+   flarefs login "https://$API_HOST"
+   flarefs restore --master-key-file "$BACKUP_KEY" /mnt/backups/<old volume ID> / --to-volume --server "https://$API_HOST" --volume <new volume ID> --dry-run
+   flarefs restore --master-key-file "$BACKUP_KEY" /mnt/backups/<old volume ID> / --to-volume --server "https://$API_HOST" --volume <new volume ID> --snapshot <ID>
+   ```
+   It restores one file at a time, so a large **Volume** can take days. Run it on a machine that stays on, near the **Backup**. If it stops, run it again with the same `--snapshot` and `--into-existing`, and it goes on from where it was. Another snapshot would leave a mix of the two, so to change snapshot, start again with an empty **Volume**. It needs `--into-existing` because `/` is otherwise restored only into an empty **Volume**, so that a mistyped command can't put old files over everyone's work.
+
+   If it was killed, or the machine went down, the last file it restored may have lost its read-only attribute, and running it again doesn't put that back. Do a dry run with both flags first: files are restored in the order it lists them, so it's the one just before the first `create`. Delete it, and it's restored again.
+4. Look at what it printed. It exits with 65 if it skipped any files, and names them.
+5. Mount the new **Volume**, and open some files of each kind that matters.
+6. Then, for a real recovery:
+   - Put everyone on the new **Volume**'s `users` list, and have them mount it in place of the old one.
+   - Take **Backups** of it into a new folder, as it has a key of its own and a run refuses the old one. The old schedule doesn't follow it: stop that, and set one up for the new **Volume** (Scheduling Backups, below), with its ID, its server and the new folder. On a new deployment, issue a new **Service account** key too. Check that its first run succeeds.
+
+   For a drill, delete everything in the **Volume** through the mount, hidden files too, and check that it's empty before you unmount it. On Windows, a read-only file can't be deleted, so clear that first, with `attrib -r -h -s Z:\* /s /d` for a mount at `Z:`. Leave the **Volume** in `FLAREFS_VOLUMES`, so that garbage collection deletes its chunks, about 31 days later. It's then ready for the next drill.
+
+**Cost.** Restoring 1 TiB in 2M files is estimated at about $20, once, nearly all of it for writing 5M chunks to R2. A drill's copy is stored too, until its chunks are deleted: about $20 a month for 1 TiB. For a large **Volume**, drill with one folder of it instead of `/`, and give the drill's **Volume** a size.
 
 ### Scheduling Backups
 

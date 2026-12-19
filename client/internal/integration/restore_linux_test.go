@@ -3,9 +3,7 @@
 package integration
 
 import (
-	"bytes"
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -13,29 +11,7 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
-
-	"github.com/andrewheberle/flarefs/client/internal/work"
 )
-
-// manyPages returns a file whose extent list takes several pages, and has
-// only one chunk. A page ends after an extent whose SHA-256 has its low 10
-// bits zero, once it has 64 (MIN_PAGE_EXTENTS in server/src/volume/extents.ts).
-// Random content would take about 256 MiB for each page, so this repeats 8
-// bytes that were found to make a chunk with such a hash.
-func manyPages(t *testing.T) []byte {
-	t.Helper()
-	const seed = 353
-	pattern := binary.BigEndian.AppendUint64(nil, seed*0x9E3779B97F4A7C15&(1<<64-1))
-	b := bytes.Repeat(pattern, 140*1048576/len(pattern))
-	pieces, err := work.Chunk(bytes.NewReader(b))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if h := pieces[0].Hash; len(pieces) < 129 || h[31] != 0 || h[30]&3 != 0 || pieces[0].Hash != pieces[127].Hash {
-		t.Fatalf("it has %d chunks, the first %x, so it doesn't take several pages", len(pieces), h)
-	}
-	return b
-}
 
 // TestRestoreWithoutTheServer takes a Backup from a server of its own, stops
 // the server, and restores every file from the Backup alone.

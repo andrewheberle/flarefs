@@ -99,6 +99,8 @@ func TestRestoreToVolumeFlags(t *testing.T) {
 		{name: "to the Volume", flags: restoreFlags{toVolume: true, volumeRestoreFlags: volumeRestoreFlags{beside: true}}},
 		{name: "both", flags: restoreFlags{toVolume: true, toFolder: "/out"}, wantErr: "only one of"},
 		{name: "beside a folder", flags: restoreFlags{toFolder: "/out", volumeRestoreFlags: volumeRestoreFlags{beside: true}}, wantErr: "only for --to-volume"},
+		{name: "into an existing Volume", flags: restoreFlags{toVolume: true, volumeRestoreFlags: volumeRestoreFlags{intoExisting: true}}},
+		{name: "into an existing folder", flags: restoreFlags{toFolder: "/out", volumeRestoreFlags: volumeRestoreFlags{intoExisting: true}}, wantErr: "only for --to-volume"},
 		{name: "a Volume for a folder", flags: restoreFlags{toFolder: "/out", volumeRestoreFlags: volumeRestoreFlags{volume: "dev"}}, wantErr: "only for --to-volume"},
 		{name: "a server for a folder", flags: restoreFlags{toFolder: "/out", volumeRestoreFlags: volumeRestoreFlags{server: "https://x"}}, wantErr: "only for --to-volume"},
 	} {

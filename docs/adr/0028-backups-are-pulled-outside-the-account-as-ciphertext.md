@@ -37,7 +37,11 @@ A **Backup** is a copy of a **Volume** outside the Cloudflare account, for the t
   - `snapshots/` holds two files for each snapshot: its records, sorted by key, and a manifest. The records are complete in themselves, so no snapshot depends on another, at about 1 GB each for the README's office. The manifest can be read without the master key: the server, the **Volume**, times, key IDs, counts, and the keyed names of missing chunks.
   - `chunks/` holds each chunk once, and `checksums/` a list of SHA-256s for each few thousand copied, as `sha256sum --check` reads them. A chunk counts as copied once its checksum is written. One that's copied again has its old checksum removed first, as the server may have sealed it again, as other bytes.
 - **The destination prunes itself.** `flarefs backup prune` (#226) keeps a schedule of snapshots, by default one a day for 30 days and one a month for 12 months, set by flags. It then deletes the chunks no kept snapshot names. It honours object locks at the destination, which are the defence against ransomware or a stolen credential there. Garbage collection in the account never touches a destination.
-- **A whole Backup is restored only into a new Volume,** with a new object and new IDs, by an operator command. It needs the master key the destination's newest wrapped key names, to unwrap the **Volume**'s key and wrap it again under the master key of the account restored into. An admin then moves clients to the new **Volume**, so a restore can never damage a live one by mistake.
+- **A whole Backup is restored into a new Volume,** with a new object, key and IDs, by `flarefs restore <folder> / --to-volume` (settled December 2026, in #225). An admin then moves clients to the new **Volume**.
+  - It's the same restore as a single file's, below, so there's no route for it, and the **Volume**'s key isn't carried over. This replaces the first plan, an operator route that would have wrapped the old key again.
+  - It brings back every file and folder in the snapshot, but not **Generation history** or deleted files. The old destination still has its snapshots for those.
+  - It's refused if the **Volume** has anything in it, unless `--into-existing` is given, so it can't put old files over a live **Volume** by mistake. Going on after an interrupted restore needs the flag too. To undo everything in a live **Volume**, a **Rollback** (ADR 0027) is the better tool.
+  - For the README's office, it's estimated at about $20 once, nearly all of it R2 writes, which any way of restoring needs.
 - **Single files and folders can go into an existing Volume** (added December 2026, from triaging #310). Otherwise getting one old file back means restoring everything.
   - `flarefs restore` runs on the operator's machine, which opens the snapshot with the master key. It saves each file through an ordinary **Session**, uploading only the chunks the **Volume** lacks. So there's no new route, and the **Volume**'s users list, size and **Share modes** apply.
   - The restored content is the file's next **Generation**, as a restore from its history is, so it can be undone. It can also go into a new file beside it. Files the snapshot doesn't name are left alone.
@@ -60,7 +64,8 @@ A **Backup** is a copy of a **Volume** outside the Cloudflare account, for the t
 - **Plaintext copies,** readable without the master key. Anyone who got the copy could read every file, which ADR 0023 exists to prevent.
 - **Snapshots kept in the account,** referenced by GC. They don't survive losing the account, which is this ADR's whole purpose (#177 keeps them for later).
 - **A full export every run.** Simpler, but it reads the whole **Volume** daily, and makes a large one slower to back up.
-- **Restoring over the existing Volume.** One wrong command could replace live work with old.
+- **Restoring a whole Backup over the existing Volume,** without being told to. One wrong command could replace live work with old.
+- **A server route that imports a whole Backup's records.** It would keep history and the **Volume**'s key, and copy chunks as they are. But it's a second way to write everything a **Volume** holds, past the rules a **Session** keeps, for something rarely used.
 - **An admin route that restores single files,** given the sealed records. The operator's machine wouldn't need the master key, but the Worker would need a second way to save a file, past the rules a **Session** keeps.
 
 ## Consequences
