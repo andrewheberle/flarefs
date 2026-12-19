@@ -147,7 +147,7 @@ func New(c Caller, opts Options) *FS {
 	f := &FS{
 		Cache:   meta.New(c),
 		call:    c,
-		extents: data.NewExtentCache(c),
+		extents: data.NewExtentCache(c, opts.Logger),
 		chunks:  opts.Chunks,
 		upload:  opts.Uploader,
 		work:    opts.Work,

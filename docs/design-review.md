@@ -282,7 +282,7 @@ The calls over the **Session**'s WebSocket, as decided in the Phase 2 grilling (
 | `SetDelete` (a **Handle** with delete access) | 1 | Mark or unmark the file **Delete pending** (a classic delete) |
 | `Rename` (classic: a **Handle**; POSIX: parent and name) | 1 | One transaction, under ADR 0007's rules |
 | `Unlink` (POSIX: parent and name) | 1 | Remove the name, unless a **Handle** on the file denies delete |
-| `GetExtents` (by ID, no **Handle**) | 1 (0 if cached for the **Generation**) | Read the current **Generation**'s extent pages: its **Generation**, size and extent list |
+| `GetExtents` (by ID, no **Handle**) | 1 (0 if cached for the **Generation**) | Read the current **Generation**'s extent pages: its **Generation**, size and extent list, or only what changed since a **Generation** the client holds (ADR 0039) |
 | `read` | 0 (cache) or chunk GETs | Not involved |
 | `MissingChunks`, then `Commit` (a **Handle** with write access, base **Generation**, extents, size, explicit times) | 1 + chunk PUTs + 1 | "Which hashes are missing?", the uploads, then one transaction: generation check, new extent pages, next **Generation**, `changes` row |
 

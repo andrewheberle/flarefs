@@ -180,14 +180,28 @@ func TestNewContent(t *testing.T) {
 type fakeCaller struct {
 	mu      sync.Mutex
 	results map[uint64]*flarefsv1.GetExtentsResult
-	calls   int
+	// deltas answer a call since a Generation, in place of results.
+	deltas map[uint64]*flarefsv1.GetExtentsResult
+	calls  int
+	// since lists the Generation each call asked for changes since.
+	since []uint64
+	// during, if set, runs while a call since a Generation waits.
+	during func()
 }
 
 func (f *fakeCaller) Call(_ context.Context, msg *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
+	since := msg.GetGetExtents().GetSinceGeneration()
+	f.since = append(f.since, since)
+	if since != 0 && f.during != nil {
+		f.during()
+	}
 	r, ok := f.results[msg.GetGetExtents().GetId()]
+	if d := f.deltas[msg.GetGetExtents().GetId()]; since != 0 && d != nil {
+		r, ok = d, true
+	}
 	if !ok {
 		return nil, errors.New("no such file")
 	}
@@ -218,7 +232,7 @@ func TestExtentCache(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f := &fakeCaller{results: map[uint64]*flarefsv1.GetExtentsResult{7: result(1)}}
-			x := NewExtentCache(f)
+			x := NewExtentCache(f, nil)
 			if _, ok := x.Peek(7); ok {
 				t.Error("Peek found extents before any Get")
 			}
@@ -241,6 +255,168 @@ func TestExtentCache(t *testing.T) {
 			}
 			if want := uint64(tt.wantCalls); c.Generation != want {
 				t.Errorf("generation %d, want %d", c.Generation, want)
+			}
+		})
+	}
+}
+
+// TestExtentCacheAsksForWhatChanged checks that, once a push says a file
+// changed, the cache asks only for what did, and makes the content of that
+// and what it holds.
+func TestExtentCacheAsksForWhatChanged(t *testing.T) {
+	ext := func(name byte, length uint32) *flarefsv1.Extent {
+		return &flarefsv1.Extent{Sha256: bytes.Repeat([]byte{name}, 32), Length: length}
+	}
+	const id = 7
+	first := &flarefsv1.GetExtentsResult{Generation: 1, Size: 10, Extents: []*flarefsv1.Extent{ext('a', 1), ext('b', 2), ext('c', 3), ext('d', 4)}}
+	// What the server holds whole, which differs from what the deltas make,
+	// to tell which was used.
+	whole := &flarefsv1.GetExtentsResult{Generation: 2, Size: 9, Extents: []*flarefsv1.Extent{ext('w', 9)}}
+	delta := func(size uint64, extents uint32, splices ...*flarefsv1.Splice) *flarefsv1.GetExtentsResult {
+		return &flarefsv1.GetExtentsResult{Generation: 2, Size: size, Delta: &flarefsv1.Delta{Splices: splices, Extents: extents}}
+	}
+	splice := func(at, remove uint32, insert ...*flarefsv1.Extent) *flarefsv1.Splice {
+		return &flarefsv1.Splice{At: at, Remove: remove, Insert: insert}
+	}
+	tests := []struct {
+		name  string
+		delta *flarefsv1.GetExtentsResult
+		// want names the extents, and calls says since what each call asked.
+		want  string
+		calls []uint64
+	}{
+		{"one replaced", delta(13, 4, splice(1, 1, ext('x', 5))), "axcd", []uint64{0, 1}},
+		{"two changes", delta(14, 5, splice(0, 1), splice(2, 1, ext('x', 3), ext('y', 4)), splice(4, 0, ext('z', 1))), "bxydz", []uint64{0, 1}},
+		{"nothing changed", delta(10, 4), "abcd", []uint64{0, 1}},
+		{"an older server's whole list", nil, "w", []uint64{0, 1}},
+		{"a splice past the end", delta(10, 4, splice(4, 1, ext('x', 1))), "w", []uint64{0, 1, 0}},
+		{"a splice whose end overflows", delta(10, 4, splice(1, 0xffffffff)), "w", []uint64{0, 1, 0}},
+		{"splices that overlap", delta(9, 3, splice(1, 2, ext('x', 4)), splice(2, 1, ext('y', 1))), "w", []uint64{0, 1, 0}},
+		{"another extent count", delta(13, 5, splice(1, 1, ext('x', 5))), "w", []uint64{0, 1, 0}},
+		{"another size", delta(12, 4, splice(1, 1, ext('x', 5))), "w", []uint64{0, 1, 0}},
+		{"a bad extent", delta(8, 4, splice(1, 1, ext('x', 0))), "w", []uint64{0, 1, 0}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &fakeCaller{results: map[uint64]*flarefsv1.GetExtentsResult{id: first}, deltas: map[uint64]*flarefsv1.GetExtentsResult{id: tt.delta}}
+			x := NewExtentCache(f, nil)
+			held, err := x.Get(t.Context(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := slices.Clone(held.Extents)
+			x.Apply([]*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
+			f.results[id] = whole
+			c, err := x.Get(t.Context(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got string
+			var off int64
+			for _, e := range c.Extents {
+				got += string(e.Hash[:1])
+				if e.Offset != off {
+					t.Errorf("extent %q starts at %d, want %d", e.Hash[:1], e.Offset, off)
+				}
+				off += int64(e.Length)
+			}
+			if got != tt.want || c.Generation != 2 || c.Size != off {
+				t.Errorf("extents %q at Generation %d, %d bytes, want %q at 2, %d bytes", got, c.Generation, c.Size, tt.want, off)
+			}
+			if !slices.Equal(f.since, tt.calls) {
+				t.Errorf("calls since %v, want %v", f.since, tt.calls)
+			}
+			if !slices.Equal(held.Extents, before) {
+				t.Error("the content held before, which an open file reads, was changed")
+			}
+			// It's cached now, as current.
+			if p, ok := x.Peek(id); !ok || p.Generation != 2 {
+				t.Errorf("Peek found Generation %d (%v), want 2", p.Generation, ok)
+			}
+		})
+	}
+}
+
+// TestExtentCacheChangesDuringCall checks what becomes of changes the server
+// gives when something happens while they're asked for. After a reconnect they
+// may be to other content that has the same Generation, so they aren't used
+// even though they fit.
+func TestExtentCacheChangesDuringCall(t *testing.T) {
+	const id = 7
+	result := func(gen uint64, name byte) *flarefsv1.GetExtentsResult {
+		return &flarefsv1.GetExtentsResult{Generation: gen, Size: 3, Extents: []*flarefsv1.Extent{{Sha256: bytes.Repeat([]byte{name}, 32), Length: 3}}}
+	}
+	content := []*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}}
+	tests := []struct {
+		name   string
+		during func(x *ExtentCache)
+		want   byte
+		calls  []uint64
+	}{
+		{"a reconnect", func(x *ExtentCache) { x.Reset() }, 'r', []uint64{0, 2, 0}},
+		{"another push", func(x *ExtentCache) { x.Apply(content) }, 'h', []uint64{0, 2}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &fakeCaller{
+				results: map[uint64]*flarefsv1.GetExtentsResult{id: result(2, 'h')},
+				deltas:  map[uint64]*flarefsv1.GetExtentsResult{id: {Generation: 2, Size: 3, Delta: &flarefsv1.Delta{Extents: 1}}},
+			}
+			x := NewExtentCache(f, nil)
+			if _, err := x.Get(t.Context(), id); err != nil {
+				t.Fatal(err)
+			}
+			x.Apply(content)
+			f.results[id] = result(2, 'r')
+			f.during = func() { tt.during(x) }
+			c, err := x.Get(t.Context(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := c.Extents[0].Hash[0]; got != tt.want {
+				t.Errorf("got extent %q, want %q", got, tt.want)
+			}
+			if !slices.Equal(f.since, tt.calls) {
+				t.Errorf("calls since %v, want %v", f.since, tt.calls)
+			}
+			if _, ok := x.Peek(id); ok {
+				t.Error("the content was cached as current, though something happened during the call")
+			}
+		})
+	}
+}
+
+// TestExtentCacheForgets checks when the cache asks for the whole list: a
+// reconnect or a delete leaves nothing to ask for changes since, and nor
+// does an empty file.
+func TestExtentCacheForgets(t *testing.T) {
+	const id = 7
+	one := &flarefsv1.GetExtentsResult{Generation: 1, Size: 3, Extents: []*flarefsv1.Extent{{Sha256: make([]byte, 32), Length: 3}}}
+	content := []*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}}
+	tests := []struct {
+		name   string
+		result *flarefsv1.GetExtentsResult
+		forget func(x *ExtentCache)
+	}{
+		{"a reconnect", one, func(x *ExtentCache) { x.Reset() }},
+		{"a push, then a reconnect", one, func(x *ExtentCache) { x.Apply(content); x.Reset() }},
+		{"a delete", one, func(x *ExtentCache) {
+			x.Apply([]*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_UNLINKED}})
+		}},
+		{"an empty file changed", &flarefsv1.GetExtentsResult{Generation: 1}, func(x *ExtentCache) { x.Apply(content) }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &fakeCaller{results: map[uint64]*flarefsv1.GetExtentsResult{id: tt.result}}
+			x := NewExtentCache(f, nil)
+			for range 2 {
+				if _, err := x.Get(t.Context(), id); err != nil {
+					t.Fatal(err)
+				}
+				tt.forget(x)
+			}
+			if !slices.Equal(f.since, []uint64{0, 0}) {
+				t.Errorf("calls since %v, want the whole list each time", f.since)
 			}
 		})
 	}

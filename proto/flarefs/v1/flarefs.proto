@@ -526,13 +526,22 @@ message GetExtents {
   // the history doesn't keep it.
   uint64 from_id = 2;
   uint64 from_generation = 3;
+  // A Generation of the file whose extents the client holds, or 0. The result
+  // can then be a delta from it (ADR 0039). Ignored when reading an earlier
+  // Generation.
+  uint64 since_generation = 4;
 }
 
 message GetExtentsResult {
   uint64 generation = 1;
   // In bytes: the sum of the extents' lengths.
   uint64 size = 2;
+  // The whole content, in order. Empty with a delta.
   repeated Extent extents = 3;
+  // In place of extents: what changed since since_generation. Not given when
+  // the server no longer keeps that Generation, or when the delta would be no
+  // smaller than the whole list.
+  Delta delta = 4;
 }
 
 // Asks which chunks the Volume doesn't have, so a client uploads only those
@@ -589,13 +598,14 @@ message Commit {
   Delta delta = 11;
 }
 
-// New content as changes to the base Generation's extent list. With no
-// splices, the content is the base Generation's.
+// New content as changes to the extent list of a base Generation: a Commit's
+// base_generation, or a GetExtents's since_generation. With no splices, the
+// content is the base Generation's.
 message Delta {
   // In ascending order, and not overlapping. They insert at most 400,000
   // extents between them.
   repeated Splice splices = 1;
-  // How many extents the new content has, at most 400,000. The Commit is
+  // How many extents the new content has, at most 400,000. A Commit is
   // refused unless the splices give that many.
   uint32 extents = 2;
 }

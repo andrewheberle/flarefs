@@ -3,9 +3,11 @@ import { MAX_CHUNK_LENGTH, chunkLength } from "./chunks";
 import {
   copyExtents,
   openBase,
+  pageReader,
   readExtents,
   readHeldChunks,
   spliceExtents,
+  splicesBetween,
   splicedChunks,
   splicedExtents,
   writeExtents,
@@ -82,6 +84,32 @@ export function getExtents(sql: SqlStorage, id: number): Content {
     size: entry.size,
     extents: readExtents(sql, entry.id, entry.generation),
   };
+}
+
+/** A file's content, whole, or as what changed since a Generation the client holds. */
+export type ContentSince =
+  | ({ readonly kind: "whole" } & Content)
+  | { readonly kind: "delta"; readonly generation: number; readonly size: number; readonly delta: Delta };
+
+/**
+ * Returns file `id`'s content, as {@link getExtents} does, or what changed in
+ * it since Generation `since`, if that Generation's extents are still stored
+ * and the changes are smaller than the whole list.
+ *
+ * @throws {@link Refusal} as {@link getExtents} does.
+ */
+export function getExtentsSince(sql: SqlStorage, id: number, since: number): ContentSince {
+  const { generation, size } = fileById(sql, id);
+  const read = pageReader(sql);
+  const before = openBase(sql, id, since, read);
+  if (before.length > 0) {
+    const after = openBase(sql, id, generation, read);
+    const splices = splicesBetween(before, after);
+    if (splices !== null) {
+      return { kind: "delta", generation, size, delta: { splices, extents: after.length } };
+    }
+  }
+  return { kind: "whole", ...getExtents(sql, id) };
 }
 
 /**

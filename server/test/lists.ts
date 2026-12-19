@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { Extent } from "../src/volume/extents";
+import type { Extent, Splice } from "../src/volume/extents";
 
 /** Extent lists for tests whose hashes are as random as real ones, as where a page ends depends on them (ADR 0039). */
 
@@ -44,4 +44,28 @@ export function randomFrom(seed: number): (n: number) => number {
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return Math.floor((((t ^ (t >>> 14)) >>> 0) / 2 ** 32) * n);
   };
+}
+
+/** `list` with `splices` applied, worked out the plain way. */
+export function applied(list: readonly Extent[], splices: readonly Splice[]): Extent[] {
+  return splices.reduceRight<Extent[]>((result, { at, remove, insert }) => result.toSpliced(at, remove, ...insert), [...list]);
+}
+
+/** Splices at random places in a list of `length` extents, at its start, its end and page boundaries included. */
+export function randomSplices(random: (n: number) => number, length: number, ends: readonly number[], fresh: number): Splice[] {
+  const splices: Splice[] = [];
+  let at = 0;
+  let n = fresh;
+  for (let i = random(6); i >= 0 && at <= length; i--) {
+    const boundary = ends.filter((end) => end >= at);
+    at = random(3) === 0 && boundary.length > 0 ? (boundary[random(boundary.length)] ?? at) : at + random(length - at + 1);
+    const remove = Math.min(random(4) === 0 ? random(6000) : random(3), length - at);
+    const added = random(5) === 0 ? random(3000) : random(3);
+    if (remove + added > 0) {
+      splices.push({ at, remove, insert: listOf(n, n + added) });
+      n += added;
+    }
+    at += remove;
+  }
+  return splices;
 }

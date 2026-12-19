@@ -34,12 +34,13 @@ import {
   deletedFiles,
   download,
   generations,
-  getExtents,
+  getExtentsSince,
   getKeptExtents,
   missingChunks,
   restore,
   givenBy,
   type CommitRequest,
+  type ContentSince,
   type Download,
 } from "./content";
 import { deviceKey, isDeviceId } from "./devices";
@@ -1359,10 +1360,13 @@ export class VolumeObject extends DurableObject<Env> {
             return create(ReplySchema, { id, result: { case: "unlink", value: {} }, removed: BigInt(removed) });
           }
           case "getExtents": {
-            const content =
+            const content: ContentSince =
               c.value.fromGeneration === 0n && c.value.fromId === 0n
-                ? getExtents(sql, toId(c.value.id))
-                : getKeptExtents(sql, toId(c.value.id), toId(c.value.fromId), toCount(c.value.fromGeneration, "Generation"));
+                ? getExtentsSince(sql, toId(c.value.id), toCount(c.value.sinceGeneration, "Generation"))
+                : {
+                    kind: "whole",
+                    ...getKeptExtents(sql, toId(c.value.id), toId(c.value.fromId), toCount(c.value.fromGeneration, "Generation")),
+                  };
             return create(ReplySchema, {
               id,
               result: {
@@ -1370,7 +1374,14 @@ export class VolumeObject extends DurableObject<Env> {
                 value: {
                   generation: BigInt(content.generation),
                   size: BigInt(content.size),
-                  extents: content.extents,
+                  ...(content.kind === "whole"
+                    ? { extents: content.extents }
+                    : {
+                        delta: {
+                          splices: content.delta.splices.map((splice) => ({ ...splice, insert: [...splice.insert] })),
+                          extents: content.delta.extents,
+                        },
+                      }),
                 },
               },
             });

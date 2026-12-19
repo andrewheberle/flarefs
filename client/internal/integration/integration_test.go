@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -355,15 +356,22 @@ func TestSaveIsTraced(t *testing.T) {
 
 // TestLargeFileSavesSendWhatChanged checks that a save of a small change to
 // a large file sends the server only that (ADR 0039), and that another
-// mount reads the file with the change.
+// mount reads the file with the change, having asked only for that.
 func TestLargeFileSavesSendWhatChanged(t *testing.T) {
 	const size = 32 << 20
 	traceFile := filepath.Join(t.TempDir(), "trace.json")
-	a, b := startMount(t, "", "--trace-file", traceFile), startMount(t, "")
+	readTrace := filepath.Join(t.TempDir(), "read-trace.json")
+	a, b := startMount(t, "", "--trace-file", traceFile), startMount(t, "", "--trace-file", readTrace)
 	want := randomBytes(size)
 	if err := writeFile(a.path("large.pst"), want); err != nil {
 		t.Fatal(err)
 	}
+	// Read first, so the other mount holds the extents of a Generation to
+	// ask for changes since.
+	eventually(t, 10*time.Second, "the other mount reads the new file", func() bool {
+		got, err := os.ReadFile(b.path("large.pst"))
+		return err == nil && bytes.Equal(got, want)
+	})
 	// At the middle, then past the end.
 	for _, off := range []int64{size / 2, size} {
 		change := randomBytes(4096)
@@ -382,13 +390,35 @@ func TestLargeFileSavesSendWhatChanged(t *testing.T) {
 		return err == nil && bytes.Equal(got, want)
 	})
 	a.stop() // flushes the spans not yet written
-	trace, err := os.ReadFile(traceFile)
+	b.stop()
+	deltas := spanAttribute[bool](t, traceFile, "commit", "flarefs.delta")
+	// Windows can commit the new file more than once, as it's written.
+	if n := len(deltas); n < 3 || !deltas[n-2] || !deltas[n-1] {
+		t.Fatalf("the Commits carried deltas: %v, want the last two", deltas)
+	}
+	// 32 MiB is about 120 extents, each about 40 bytes of a whole list.
+	const small = 1000
+	sent := spanAttribute[float64](t, traceFile, "call commit", "flarefs.message_bytes")
+	if n := len(sent); n < 3 || sent[n-2] > small || sent[n-1] > small {
+		t.Errorf("the Commits' messages were %.0f bytes, want the last two to carry only what changed", sent)
+	}
+	got := spanAttribute[float64](t, readTrace, "call get_extents", "flarefs.reply_bytes")
+	if n := len(got); n < 2 || slices.Max(got) <= small || got[n-1] > small {
+		t.Errorf("the other mount's extents came in %.0f bytes, want the whole list, then only what changed", got)
+	}
+	t.Logf("the Commits' messages were %.0f bytes, and the extents read %.0f", sent, got)
+}
+
+// spanAttribute returns the values of an attribute in the spans of a trace
+// file with the given name, in the order they ended.
+func spanAttribute[T any](t *testing.T, path, span, attribute string) []T {
+	t.Helper()
+	b, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var deltas []bool
-	var sizes []float64
-	for line := range strings.Lines(string(trace)) {
+	var values []T
+	for line := range strings.Lines(string(b)) {
 		var s struct {
 			Name       string
 			Attributes []map[string]any
@@ -397,25 +427,12 @@ func TestLargeFileSavesSendWhatChanged(t *testing.T) {
 			t.Fatalf("decoding %q: %v", line, err)
 		}
 		for _, attr := range s.Attributes {
-			if v, ok := attr["flarefs.delta"].(bool); ok && s.Name == "commit" {
-				deltas = append(deltas, v)
-			}
-			if v, ok := attr["flarefs.message_bytes"].(float64); ok && s.Name == "call commit" {
-				sizes = append(sizes, v)
+			if v, ok := attr[attribute].(T); ok && s.Name == span {
+				values = append(values, v)
 			}
 		}
 	}
-	// Windows can commit the new file more than once, as it's written.
-	if n := len(deltas); n < 3 || !deltas[n-2] || !deltas[n-1] {
-		t.Fatalf("the Commits carried deltas: %v, want the last two", deltas)
-	}
-	// 32 MiB is about 120 extents, each about 40 bytes of a whole list.
-	for _, n := range sizes[len(sizes)-2:] {
-		if n > 1000 {
-			t.Errorf("a Commit's message was %.0f bytes, want only what changed", n)
-		}
-	}
-	t.Logf("the Commits' messages were %.0f bytes", sizes)
+	return values
 }
 
 // metricsAddr matches the log line that says where metrics are served.

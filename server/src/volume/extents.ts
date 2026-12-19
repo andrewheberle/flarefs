@@ -304,6 +304,26 @@ function readPage(sql: SqlStorage, hash: Uint8Array<ArrayBuffer>): Page {
   return pageOf(stored.extents);
 }
 
+/** Reads a page by its SHA-256. */
+export type PageReader = (hash: Uint8Array<ArrayBuffer>) => Page;
+
+/**
+ * A {@link PageReader} that reads each page once. A list can name a page many
+ * times, as a disk image's zeros do.
+ */
+export function pageReader(sql: SqlStorage): PageReader {
+  const read = new Map<string, Page>();
+  return (hash) => {
+    const hex = hash.toHex();
+    let page = read.get(hex);
+    if (page === undefined) {
+      page = readPage(sql, hash);
+      read.set(hex, page);
+    }
+    return page;
+  };
+}
+
 /** Reads file `ino`'s pages for `generation`, in order. */
 function readPages(sql: SqlStorage, ino: number, generation: number): Page[] {
   const row = sql
@@ -318,17 +338,7 @@ function readPages(sql: SqlStorage, ino: number, generation: number): Page[] {
   if (row.paged === 0) {
     return [pageOf(row.extents)];
   }
-  // A list can name a page many times, as a disk image's zeros do: it's read once.
-  const read = new Map<string, Page>();
-  return pagesNamed(row.extents).map((hash) => {
-    const hex = hash.toHex();
-    let page = read.get(hex);
-    if (page === undefined) {
-      page = readPage(sql, hash);
-      read.set(hex, page);
-    }
-    return page;
-  });
+  return pagesNamed(row.extents).map(pageReader(sql));
 }
 
 /** Reads file `ino`'s extents for `generation`, in order. */
@@ -378,7 +388,7 @@ export interface SplicedList {
   readonly stored: ReadonlySet<string>;
 }
 
-/** A Generation's extents, for {@link spliceExtents} to change. */
+/** A Generation's extents, for {@link spliceExtents} to change or {@link splicesBetween} to compare. */
 export interface SpliceBase {
   /** How many it has. */
   readonly length: number;
@@ -394,11 +404,13 @@ export interface SpliceBase {
 }
 
 /**
- * Opens file `ino`'s `generation` to be spliced. It reads its index alone,
- * and each page once, when it's needed. A Generation of one page, or one
- * stored before ADR 0039, is read whole.
+ * Opens file `ino`'s `generation` to be spliced or compared. It has no
+ * extents if it's empty, or isn't kept. It reads its index alone,
+ * and each page through `read` when it's needed: two Generations compared
+ * share one, as they share pages. A Generation of one page, or one stored
+ * before ADR 0039, is read whole.
  */
-export function openBase(sql: SqlStorage, ino: number, generation: number): SpliceBase {
+export function openBase(sql: SqlStorage, ino: number, generation: number, read: PageReader = pageReader(sql)): SpliceBase {
   const index = indexOf(sql, ino, generation);
   const sources: SpliceBase["sources"][number][] = [];
   let length = 0;
@@ -407,8 +419,7 @@ export function openBase(sql: SqlStorage, ino: number, generation: number): Spli
     length += count;
   };
   for (const entry of index) {
-    let page: Page | null = null;
-    source(entry.count, entry, () => (page ??= readPage(sql, entry.hash)));
+    source(entry.count, entry, () => read(entry.hash));
   }
   if (index.length === 0) {
     for (const page of readPages(sql, ino, generation)) {
@@ -416,6 +427,135 @@ export function openBase(sql: SqlStorage, ino: number, generation: number): Spli
     }
   }
   return { length, sources, stored: namedBy(index) };
+}
+
+/** Something at a place in a file's content, in bytes: a page or an extent. */
+interface Placed {
+  readonly offset: number;
+}
+
+/** A place where two lists differ: `remove` items from index `at` of one, in the place of which the other has `insert`. */
+interface Run<T> {
+  readonly at: number;
+  remove: number;
+  readonly insert: T[];
+}
+
+/**
+ * Finds where `after` differs from `before`, both in order of offset. Two
+ * items match if `same` says so and they're at the same offset, as what a
+ * write in place leaves alone is. It holds no items but those it inserts.
+ */
+function* runsBetween<T extends Placed>(before: Iterable<T>, after: Iterable<T>, same: (a: T, b: T) => boolean): Generator<Run<T>> {
+  const olds = before[Symbol.iterator]();
+  const news = after[Symbol.iterator]();
+  let a = nextOf(olds);
+  let b = nextOf(news);
+  let at = 0;
+  let open: Run<T> | null = null;
+  while (a !== undefined || b !== undefined) {
+    if (a !== undefined && a.offset === b?.offset && same(a, b)) {
+      if (open !== null) {
+        yield open;
+        open = null;
+      }
+      a = nextOf(olds);
+      b = nextOf(news);
+      at++;
+      continue;
+    }
+    open ??= { at, remove: 0, insert: [] };
+    // The one that starts first has no match, and with a tie neither has.
+    const first = Math.min(a?.offset ?? Infinity, b?.offset ?? Infinity);
+    if (a?.offset === first) {
+      open.remove++;
+      a = nextOf(olds);
+      at++;
+    }
+    if (b?.offset === first) {
+      open.insert.push(b);
+      b = nextOf(news);
+    }
+  }
+  if (open !== null) {
+    yield open;
+  }
+}
+
+/** The next item, or `undefined` after the last. */
+function nextOf<T>(items: Iterator<T, unknown>): T | undefined {
+  const next = items.next();
+  return next.done === true ? undefined : next.value;
+}
+
+/**
+ * Returns the splices that turn the extents of `before` into those of
+ * `after`, or `null` if they'd be no smaller than the whole list, which is
+ * so of an empty one. It reads only the pages that aren't in both, and makes
+ * their extents one at a time: each list can have 400,000, and the Volume
+ * object has 128 MB.
+ */
+export function splicesBetween(before: SpliceBase, after: SpliceBase): Splice[] | null {
+  const oldPages = placedPages(before);
+  const splices: Splice[] = [];
+  // At least the splices' size, counted in extents, as one costs less than an extent.
+  let cost = 0;
+  for (const pages of runsBetween(oldPages, placedPages(after), (a, b) => a.hash !== null && a.hash === b.hash)) {
+    const olds = placedExtents(oldPages.slice(pages.at, pages.at + pages.remove));
+    const start = oldPages[pages.at]?.source.start ?? before.length;
+    for (const { at, remove, insert } of runsBetween(olds, placedExtents(pages.insert), sameExtent)) {
+      splices.push({ at: start + at, remove, insert });
+      cost += 1 + insert.length;
+      if (cost >= after.length) {
+        return null;
+      }
+    }
+  }
+  return after.length === 0 ? null : splices;
+}
+
+/** A page, where its content starts, and its SHA-256 in hex, if an index names it. */
+interface PlacedPage extends Placed {
+  readonly source: SpliceBase["sources"][number];
+  readonly hash: string | null;
+}
+
+function placedPages({ sources }: SpliceBase): PlacedPage[] {
+  let offset = 0;
+  return sources.map((source) => {
+    const placed = { offset, source, hash: source.entry?.hash.toHex() ?? null };
+    offset += source.entry === null ? bytesOf(source.read()) : source.entry.bytes;
+    return placed;
+  });
+}
+
+/** How many bytes of content `page`'s extents cover. */
+function bytesOf(page: Page): number {
+  let bytes = 0;
+  for (let i = 0; i < countOf(page); i++) {
+    bytes += extentAt(page, i).length;
+  }
+  return bytes;
+}
+
+/** An extent, and where it starts. */
+interface PlacedExtent extends Placed, Extent {}
+
+/** The extents of `pages`, which follow one another. */
+function* placedExtents(pages: readonly PlacedPage[]): Generator<PlacedExtent> {
+  let offset = pages[0]?.offset ?? 0;
+  for (const { source } of pages) {
+    const page = source.read();
+    for (let i = 0; i < countOf(page); i++) {
+      const { length, sha256 } = extentAt(page, i);
+      yield { offset, length, sha256 };
+      offset += length;
+    }
+  }
+}
+
+function sameExtent(a: PlacedExtent, b: PlacedExtent): boolean {
+  return a.length === b.length && a.sha256.every((byte, i) => byte === b.sha256[i]);
 }
 
 /**
