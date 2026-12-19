@@ -3,17 +3,18 @@ package backup
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"slices"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -138,7 +139,9 @@ func merge(base, changes []recordRef) []recordRef {
 // the roots, and every record reached from them. The export doesn't say
 // when the others stop being needed, and the chunks they name would look
 // needed for as long as they stayed.
-func inUse(records []recordRef) ([]recordRef, error) {
+func inUse(ctx context.Context, records []recordRef) (_ []recordRef, err error) {
+	ctx, span := tracing.Start(ctx, "backup find records in use")
+	defer tracing.End(span, &err)
 	used := make([]bool, len(records))
 	var pending []int
 	for i, r := range records {
@@ -149,6 +152,9 @@ func inUse(records []recordRef) ([]recordRef, error) {
 	}
 	var buf []byte
 	for len(pending) > 0 {
+		if err := ctx.Err(); err != nil {
+			return nil, err //nolint:wrapcheck // the caller says what was interrupted.
+		}
 		i := pending[len(pending)-1]
 		pending = pending[:len(pending)-1]
 		r, b, err := records[i].read(buf)
@@ -198,7 +204,9 @@ type recordsInfo struct {
 }
 
 // writeRecords writes a records file.
-func writeRecords(w io.Writer, records []recordRef) (recordsInfo, error) {
+func writeRecords(ctx context.Context, w io.Writer, records []recordRef) (_ recordsInfo, err error) {
+	ctx, span := tracing.Start(ctx, "backup write records")
+	defer tracing.End(span, &err)
 	sum := sha256.New()
 	out := bufio.NewWriterSize(io.MultiWriter(w, sum), 1<<20)
 	size := int64(len(recordsMagic))
@@ -207,6 +215,9 @@ func writeRecords(w io.Writer, records []recordRef) (recordsInfo, error) {
 	}
 	var buf []byte
 	for _, r := range records {
+		if err := ctx.Err(); err != nil {
+			return recordsInfo{}, err //nolint:wrapcheck // the caller says what was interrupted.
+		}
 		buf = binary.AppendUvarint(buf[:0], uint64(r.length)) //nolint:gosec // a length isn't negative.
 		n := len(buf)
 		buf = slices.Grow(buf, int(r.length))[:n+int(r.length)]
@@ -227,17 +238,22 @@ func writeRecords(w io.Writer, records []recordRef) (recordsInfo, error) {
 // readRecords reads the records file f, checking it against its manifest's
 // info, and returns where each record is, and the chunks they need, each
 // once and in order.
-func readRecords(f *os.File, info recordsInfo) ([]recordRef, []chunkName, error) {
+func readRecords(ctx context.Context, f *os.File, info recordsInfo) (_ []recordRef, _ []chunkName, err error) {
+	ctx, span := tracing.Start(ctx, "backup read records")
+	defer tracing.End(span, &err)
 	sum := sha256.New()
 	in := &countingReader{r: bufio.NewReaderSize(io.TeeReader(f, sum), 1<<20)}
 	magic := make([]byte, len(recordsMagic))
 	if _, err := io.ReadFull(in, magic); err != nil || string(magic) != recordsMagic {
 		return nil, nil, errors.New("it isn't a file of records this client can read")
 	}
-	records := make([]recordRef, 0, max(0, min(info.Count, math.MaxInt32)))
+	var records []recordRef
 	var chunks []chunkName
 	var buf []byte
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err //nolint:wrapcheck // the caller says what was interrupted.
+		}
 		length, err := binary.ReadUvarint(in)
 		if err == io.EOF {
 			break

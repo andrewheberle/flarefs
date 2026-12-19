@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net"
 
 	"github.com/andrewheberle/flarefs/client/internal/backup"
 	"github.com/andrewheberle/flarefs/client/internal/data"
@@ -112,6 +113,9 @@ func newBackupConfig(args []string, flags backupFlags, env environment) (backup.
 	if err != nil {
 		return backup.Config{}, err
 	}
+	if server.Scheme != "https" && !isLoopback(server.Hostname()) {
+		return backup.Config{}, fmt.Errorf("the server URL %s must start with https://, or the service key could be read on the way", server)
+	}
 	if !volumeID.MatchString(args[1]) {
 		return backup.Config{}, fmt.Errorf("volume ID %q must be 1-63 lower-case letters, digits or dashes, starting with a letter or digit", args[1])
 	}
@@ -136,4 +140,10 @@ func newBackupConfig(args []string, flags backupFlags, env environment) (backup.
 		Concurrency: flags.concurrency, Rate: flags.limitRate.Get(), Full: flags.full,
 		Logger: slog.New(slog.NewTextHandler(env.stderr, nil)),
 	}, nil
+}
+
+// isLoopback reports whether host is this machine, such as a local
+// `wrangler dev`.
+func isLoopback(host string) bool {
+	return host == "localhost" || net.ParseIP(host).IsLoopback()
 }

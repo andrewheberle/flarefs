@@ -26,6 +26,8 @@ func TestNewBackupConfig(t *testing.T) {
 		{name: "a limit", args: args, vars: withKey, flags: backupFlags{concurrency: 8, limitRate: iecbyte.NewFlag(5 << 20)}},
 		{name: "no key, though there's a sign-in", args: args, flags: backupFlags{concurrency: 8}, wantErr: "needs a service account's key"},
 		{name: "no server", args: []string{"nope", "dev", "/backups/dev"}, vars: withKey, flags: backupFlags{concurrency: 8}, wantErr: "server"},
+		{name: "a server without HTTPS", args: []string{"http://flarefs.example.com", "dev", "/backups/dev"}, vars: withKey, flags: backupFlags{concurrency: 8}, wantErr: "must start with https://"},
+		{name: "a local server without HTTPS", args: []string{"http://127.0.0.1:8787", "dev", "/backups/dev"}, vars: withKey, flags: backupFlags{concurrency: 8}},
 		{name: "a bad Volume ID", args: []string{args[0], "Dev", "/backups/dev"}, vars: withKey, flags: backupFlags{concurrency: 8}, wantErr: "volume ID"},
 		{name: "no folder", args: []string{args[0], "dev", ""}, vars: withKey, flags: backupFlags{concurrency: 8}, wantErr: "folder"},
 		{name: "no downloads at once", args: args, vars: withKey, wantErr: "--concurrency"},
@@ -43,7 +45,7 @@ func TestNewBackupConfig(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if cfg.ServiceKey != testKey || cfg.Server.String() != args[0] || cfg.Volume != "dev" || cfg.Folder != "/backups/dev" ||
+			if cfg.ServiceKey != testKey || cfg.Server.String() != tt.args[0] || cfg.Volume != "dev" || cfg.Folder != "/backups/dev" ||
 				cfg.Concurrency != tt.flags.concurrency || cfg.Rate != tt.flags.limitRate.Get() || cfg.Full != tt.flags.full {
 				t.Errorf("config %+v", cfg)
 			}

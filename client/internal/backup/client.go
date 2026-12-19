@@ -77,6 +77,19 @@ type answer struct {
 	body   []byte
 }
 
+// currentKey returns the Volume's key as it's wrapped now, from the first
+// page of an export.
+func (c *client) currentKey(ctx context.Context, from string) (*flarefsv1.WrappedKey, error) {
+	p, err := c.page(ctx, url.Values{"from": {from}})
+	if errors.Is(err, errStartOver) {
+		p, err = c.page(ctx, nil)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return p.GetKey(), nil
+}
+
 // export reads an export page by page, passing each to page: a full one
 // with from empty, and otherwise what changed since the export that
 // finished with from. It returns errStartOver if the server can't go on
@@ -256,16 +269,17 @@ func (c *client) try(ctx context.Context, path string, query url.Values, limit i
 		if int64(body.Len()) > limit {
 			return answer{}, fmt.Errorf("the answer is over %d bytes", limit)
 		}
-		if err == io.EOF {
-			return answer{status: resp.StatusCode, header: resp.Header, body: body.Bytes()}, nil
-		}
-		if err != nil {
+		if err != nil && err != io.EOF {
 			return answer{}, causeOf(ctx, err)
 		}
-		// The wait for the rate limit isn't a stall.
+		// The wait for the rate limit isn't a stall. The last read counts
+		// too: it can be the only one.
 		stalled.Stop()
 		if err := c.limit.wait(ctx, n); err != nil {
 			return answer{}, err
+		}
+		if err == io.EOF {
+			return answer{status: resp.StatusCode, header: resp.Header, body: body.Bytes()}, nil
 		}
 	}
 }

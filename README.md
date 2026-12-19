@@ -205,7 +205,7 @@ Prices are Cloudflare's published rates in USD, as of December 2026: [Workers](h
 |---|---|---|---|
 | Workers Paid plan | The account | — | $5.00 |
 | Worker requests | Chunk uploads (0.38M) and downloads from R2 (1.9M), WebSocket upgrades, web API calls, the web app's renewals of its **Sessions** (1.1k), MCP tool calls (22k), and a daily **Backup**'s chunks (0.38M). Downloads the edge cache serves are requests too, and aren't counted here. | 10M, then $0.30/M | 2.7M (27%), $0 |
-| Worker CPU time | Mostly hashing uploaded chunks, and opening every chunk downloaded, edge cache hits included | 30M ms, then $0.02/M ms | ~5.7M ms (19%), $0 |
+| Worker CPU time | Mostly hashing uploaded chunks, and opening every chunk downloaded, edge cache hits included, and serving a daily **Backup**'s chunks (0.8M ms) | 30M ms, then $0.02/M ms | ~6.5M ms (22%), $0 |
 | Static assets | The web app's files | Unlimited | $0 |
 | DO requests | Incoming WebSocket messages at 20:1 (8M is 0.4M), a chunk upload's call to the object (0.38M), garbage collection's alarms (~70k), the Worker asking for a **Volume**'s key once an isolate (a few thousand), a download's report of a lost chunk (none in normal running), the web app's renewals of its **Sessions** (1.1k), graces of dropped **Sessions** that run out (1.1k), and MCP tool calls' **Sessions** (25k) | 1M, then $0.15/M | 0.88M (88%), $0 |
 | DO duration | The object awake, billed at 128 MB | 400k GB-s, then $12.50/M GB-s | 329k GB-s (82%), $0 |

@@ -265,7 +265,7 @@ func (f *fixture) files(pattern string) []string {
 // these labels, and that the folder has every chunk they need.
 func (f *fixture) wantSnapshot(m manifest, labels []string, chunks ...string) {
 	f.t.Helper()
-	file, refs, names, err := (&folder{dir: f.dir}).records(m)
+	file, refs, names, err := (&folder{dir: f.dir}).records(f.t.Context(), m)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -332,14 +332,7 @@ func TestFirstRun(t *testing.T) {
 		t.Errorf("wrapped key %s, %v", b, err)
 	}
 	// As sha256sum --check reads them from the folder.
-	var sums []string
-	for _, file := range f.files("checksums/*.sha256") {
-		b, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		sums = append(sums, strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")...)
-	}
+	sums := f.checksumLines()
 	if len(sums) != 3 {
 		t.Fatalf("checksums %q, want 3", sums)
 	}
@@ -355,7 +348,14 @@ func TestFirstRun(t *testing.T) {
 	}
 	if runtime.GOOS != "windows" {
 		_ = filepath.WalkDir(f.dir, func(path string, d fs.DirEntry, err error) error {
-			if info, infoErr := d.Info(); err != nil || infoErr != nil || (path != f.dir && info.Mode().Perm()&0o077 != 0) {
+			if err != nil {
+				t.Errorf("%s: %v", path, err)
+				return nil
+			}
+			info, err := d.Info()
+			if err != nil {
+				t.Errorf("%s: %v", path, err)
+			} else if path != f.dir && info.Mode().Perm()&0o077 != 0 {
 				t.Errorf("%s can be read by others: %v", path, info.Mode())
 			}
 			return nil
@@ -469,7 +469,7 @@ func TestExportsInFull(t *testing.T) {
 func (f *fixture) rewriteWithout(m manifest, labels ...string) {
 	f.t.Helper()
 	d := &folder{dir: f.dir}
-	file, refs, _, err := d.records(m)
+	file, refs, _, err := d.records(f.t.Context(), m)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -477,7 +477,7 @@ func (f *fixture) rewriteWithout(m manifest, labels ...string) {
 		return slices.ContainsFunc(labels, func(l string) bool { return bytes.Equal(r.key[:], keyOf(l)) })
 	})
 	var b bytes.Buffer
-	if m.Records, err = writeRecords(&b, refs); err != nil {
+	if m.Records, err = writeRecords(f.t.Context(), &b, refs); err != nil {
 		f.t.Fatal(err)
 	}
 	_ = file.Close()
@@ -543,16 +543,25 @@ func TestInterruptedRun(t *testing.T) {
 				t.Fatalf("%d chunks copied before the interruption, want 1", len(before))
 			}
 
+			// As if it was killed while writing.
+			half := filepath.Join(f.dir, "tmp", "half")
+			if err := os.WriteFile(half, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
 			f.server.save("b", 1, "four")
 			f.clock = f.clock.Add(tt.later)
 			f.cfg.Full = tt.full
 			m := f.mustRun()
 			pages, fetched := f.server.took()
+			if _, err := os.Stat(half); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("the unfinished file is still there: %v", err)
+			}
 			if slices.Contains(fetched, before[0]) {
 				t.Error("it copied the first chunk again")
 			}
 			if tt.resumes {
-				if len(pages) != 0 || !m.Started.Equal(started) {
+				// One page, for the key.
+				if len(pages) != 1 || !m.Started.Equal(started) {
 					t.Errorf("it exported again, %q, or the snapshot started at %v, want %v", pages, m.Started, started)
 				}
 				f.wantSnapshot(m, []string{"file a", "list a 1"}, "one", "two", "three")
@@ -718,6 +727,13 @@ func TestRetries(t *testing.T) {
 			}
 			return false
 		}, "may be older than this client"},
+		{"a redirect", func(w http.ResponseWriter, r *http.Request, _ int) bool {
+			if r.URL.Path == "/elsewhere" {
+				panic("the client followed it")
+			}
+			http.Redirect(w, r, "/elsewhere", http.StatusFound)
+			return true
+		}, "answered 302"},
 		{"a Volume that isn't there", func(w http.ResponseWriter, _ *http.Request, _ int) bool {
 			w.WriteHeader(http.StatusNotFound)
 			return true
@@ -805,6 +821,339 @@ func TestMasterKeyChange(t *testing.T) {
 	}
 	if got := len(f.files("keys/*.json")); got != 2 {
 		t.Errorf("%d wrapped keys, want both", got)
+	}
+}
+
+// TestMasterKeyChangeWhileInterrupted checks that a run that finishes an
+// interrupted snapshot has the key as it's wrapped now: the operator may
+// throw the old master key away once it succeeds.
+func TestMasterKeyChangeWhileInterrupted(t *testing.T) {
+	for _, tooOld := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the export can't go on = %t", tooOld), func(t *testing.T) {
+			f := newFixture(t)
+			f.server.save("a", 1, "one", "two", "three")
+			f.interrupt()
+			started := f.clock
+			f.server.masterID = "master2"
+			if tooOld {
+				f.server.oldest = 100
+			}
+			m := f.mustRun()
+			if !m.Started.Equal(started) || m.MasterKeyID != "master2" {
+				t.Errorf("the snapshot started at %v under %q, want the interrupted one under master2", m.Started, m.MasterKeyID)
+			}
+			if got := len(f.files("keys/master2.json")); got != 1 {
+				t.Errorf("the folder has %d wrappings by the new master key, want 1", got)
+			}
+			f.wantSnapshot(m, []string{"file a", "list a 1"}, "one", "two", "three")
+		})
+	}
+}
+
+// TestChunkSealedAgain checks the checksums after the folder lost a chunk
+// that the server has sealed again meanwhile, as other bytes.
+func TestChunkSealedAgain(t *testing.T) {
+	f := newFixture(t)
+	f.server.save("a", 1, "one", "two")
+	f.server.save("b", 1, "three")
+	f.mustRun()
+	for _, content := range []string{"one", "two"} {
+		if err := os.Remove(f.chunkFile(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	name, _ := chunkOf("two")
+	resealed := []byte("sealed two again")
+	f.server.chunks[name] = resealed
+	f.mustRun()
+	if got, err := os.ReadFile(f.chunkFile("two")); err != nil || !bytes.Equal(got, resealed) {
+		t.Errorf("the chunk is %q, %v", got, err)
+	}
+	seen := map[string]int{}
+	for _, line := range f.checksumLines() {
+		sum, path, _ := strings.Cut(line, "  ")
+		b, err := os.ReadFile(filepath.Join(f.dir, filepath.FromSlash(path)))
+		if got := sha256.Sum256(b); err != nil || hex.EncodeToString(got[:]) != sum {
+			t.Errorf("%q doesn't match its file: %v", line, err)
+		}
+		seen[path]++
+	}
+	if len(seen) != 3 || slices.Max(slices.Collect(maps.Values(seen))) != 1 {
+		t.Errorf("checksums for %v, want one for each of 3 chunks", seen)
+	}
+}
+
+// checksumLines returns every line of the checksum files.
+func (f *fixture) checksumLines() []string {
+	f.t.Helper()
+	var lines []string
+	for _, file := range f.files("checksums/*.sha256") {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		lines = append(lines, strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")...)
+	}
+	return lines
+}
+
+func TestDamagedChecksums(t *testing.T) {
+	sum := strings.Repeat("a", 64)
+	name, _ := chunkOf("one")
+	path := "chunks/" + name.String()[:2] + "/" + name.String()
+	tests := []struct {
+		name, line string
+		ok         bool
+	}{
+		{"whole", sum + "  " + path, true},
+		{"a digest that isn't hex", "g" + sum[1:] + "  " + path, false},
+		{"a digest in upper case", strings.ToUpper(sum) + "  " + path, false},
+		{"one space", sum + " " + path, false},
+		{"another folder", sum + "  " + strings.Replace(path, "chunks/", "chunkz/", 1), false},
+		{"the wrong folder for its name", sum + "  chunks/zz/" + name.String(), false},
+		{"cut short", sum + "  " + path[:70], false},
+		{"very long", strings.Repeat("a", 100_000) + "  " + path, false},
+		{"empty", "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.server.save("a", 1, "one")
+			f.mustRun()
+			f.server.took()
+			if err := os.WriteFile(f.files("checksums/*")[0], []byte(tt.line+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			f.mustRun()
+			if tt.ok {
+				f.wantFetched()
+			} else {
+				f.wantFetched("one")
+			}
+		})
+	}
+}
+
+// TestRunsInTheSameSecond checks that a run doesn't replace the checksums
+// of one that was stopped within the same second.
+func TestRunsInTheSameSecond(t *testing.T) {
+	f := newFixture(t)
+	d, err := openFolder(f.dir, "dev", f.cfg.Logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.close()
+	if err := d.bind("https://flarefs.example.com", "dev", "volume-key"); err != nil {
+		t.Fatal(err)
+	}
+	for _, content := range []string{"one", "two"} {
+		name, b := chunkOf(content)
+		if err := d.writeSums("20270101T000000Z", []checksum{{sum: sha256.Sum256(b), name: name}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if names, err := d.summed(t.Context()); err != nil || !slices.Equal(names, namesOf("one", "two")) {
+		t.Errorf("checksums for %d chunks, %v; want both", len(names), err)
+	}
+}
+
+// TestFirstRunStopped checks that a run goes on from wherever a first one
+// was stopped.
+func TestFirstRunStopped(t *testing.T) {
+	for _, left := range [][]string{{"lock"}, {"lock", "backup.json.new"}, {"lock", "backup.json"}, {"lock", "backup.json", "tmp", "keys"}} {
+		t.Run(strings.Join(left, " "), func(t *testing.T) {
+			whole := newFixture(t)
+			whole.server.save("a", 1, "one")
+			whole.mustRun()
+			f := newFixture(t)
+			f.server.save("a", 1, "one")
+			for _, name := range left {
+				b, err := os.ReadFile(filepath.Join(whole.dir, name))
+				switch name {
+				case "backup.json.new":
+					b, err = []byte("half"), nil
+				case "tmp", "keys":
+					if err := os.Mkdir(filepath.Join(f.dir, name), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					continue
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(f.dir, name), b, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.wantSnapshot(f.mustRun(), []string{"file a", "list a 1"}, "one")
+		})
+	}
+}
+
+// TestLeavesOtherFoldersAlone checks that a folder that isn't a Backup's
+// keeps all it had, and gets nothing.
+func TestLeavesOtherFoldersAlone(t *testing.T) {
+	f := newFixture(t)
+	photo := filepath.Join(f.dir, "tmp", "photo.jpg")
+	if err := os.Mkdir(filepath.Dir(photo), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(photo, []byte("mine"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.run(); err == nil || !strings.Contains(err.Error(), "isn't a Backup") {
+		t.Errorf("err = %v, want it refused", err)
+	}
+	if b, err := os.ReadFile(photo); err != nil || string(b) != "mine" {
+		t.Errorf("the photo is %q, %v", b, err)
+	}
+	if left := f.files("*"); len(left) != 1 {
+		t.Errorf("the folder holds %q, want only tmp", left)
+	}
+}
+
+func TestInterruptedOnDisk(t *testing.T) {
+	f := newFixture(t)
+	f.server.save("a", 1, "one")
+	m := f.mustRun()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	d := &folder{dir: f.dir}
+	file, refs, names, err := d.records(t.Context(), m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	steps := map[string]func() error{
+		"reading the records":    func() error { _, _, _, err := d.records(ctx, m); return err },
+		"finding those in use":   func() error { _, err := inUse(ctx, refs); return err },
+		"writing the records":    func() error { _, err := writeRecords(ctx, &bytes.Buffer{}, refs); return err },
+		"finding what's lacking": func() error { _, err := d.lacking(ctx, names); return err },
+	}
+	for name, step := range steps {
+		if err := step(); !errors.Is(err, context.Canceled) {
+			t.Errorf("%s after the run was stopped: %v", name, err)
+		}
+	}
+}
+
+// TestRefusesBadPages checks that nothing from a page that isn't right
+// reaches the folder.
+func TestRefusesBadPages(t *testing.T) {
+	record := func() *flarefsv1.ExportRecord {
+		return &flarefsv1.ExportRecord{Key: keyOf("x"), Sealed: []byte("x"), Root: true}
+	}
+	tests := []struct {
+		name  string
+		spoil func(p *flarefsv1.ExportPage)
+		want  string
+	}{
+		{"no key", func(p *flarefsv1.ExportPage) { p.Key = nil }, "no valid wrapped key"},
+		{"a master key ID that's a path", func(p *flarefsv1.ExportPage) { p.Key.MasterId = "../../x" }, "no valid wrapped key"},
+		{"a record with a short key", func(p *flarefsv1.ExportPage) { p.Records[0].Key = []byte("x") }, "wrong length"},
+		{"a record with half a chunk's name", func(p *flarefsv1.ExportPage) { p.Records[0].Chunks = make([]byte, 48) }, "wrong length"},
+		{"a record that needs one never given", func(p *flarefsv1.ExportPage) { p.Records[0].Records = keyOf("y") }, "never gave"},
+		{"no word of the next page", func(p *flarefsv1.ExportPage) { p.Progress = nil }, "whether it's the last"},
+		{"an empty token", func(p *flarefsv1.ExportPage) { p.Progress = &flarefsv1.ExportPage_Finished{} }, "no token"},
+		{"a cursor that goes nowhere", func(p *flarefsv1.ExportPage) { p.Progress = &flarefsv1.ExportPage_Cursor{Cursor: "same"} }, "where the next one starts"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.server.setAnswer(func(w http.ResponseWriter, _ *http.Request, _ int) bool {
+				p := &flarefsv1.ExportPage{
+					Key:      &flarefsv1.WrappedKey{Id: "volume-key", Wrapped: []byte("x"), MasterId: "master1"},
+					Records:  []*flarefsv1.ExportRecord{record()},
+					Progress: &flarefsv1.ExportPage_Finished{Finished: "1"},
+				}
+				tt.spoil(p)
+				b, _ := proto.Marshal(p)
+				_, _ = w.Write(b)
+				return true
+			})
+			if err := f.run(); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("err = %v, want one mentioning %q", err, tt.want)
+			}
+			if left := append(f.files("snapshots/*"), f.files("keys/*")...); len(left) != 0 {
+				t.Errorf("it wrote %q", left)
+			}
+		})
+	}
+}
+
+func TestDamagedSnapshots(t *testing.T) {
+	t.Run("the newest manifest", func(t *testing.T) {
+		f := newFixture(t)
+		f.server.save("a", 1, "one")
+		f.mustRun()
+		f.server.save("a", 2, "two")
+		second := f.mustRun()
+		if err := os.WriteFile(filepath.Join(f.dir, "snapshots", second.ID+".json"), []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f.server.took()
+		// It builds on the one before.
+		third := f.mustRun()
+		if pages, _ := f.server.took(); !slices.Equal(pages, []string{"from=2"}) {
+			t.Errorf("asked for the pages %q, want what changed since the first snapshot", pages)
+		}
+		f.wantSnapshot(third, []string{"file a", "list a 2"}, "two")
+		if !strings.Contains(f.log.String(), "can't be read") {
+			t.Errorf("the log doesn't say so:\n%s", f.log.String())
+		}
+	})
+	t.Run("an interrupted one's records", func(t *testing.T) {
+		f := newFixture(t)
+		f.server.save("a", 1, "one", "two", "three")
+		f.interrupt()
+		if err := os.Truncate(f.files("snapshots/*.records")[0], 30); err != nil {
+			t.Fatal(err)
+		}
+		if m := f.mustRun(); !m.Started.Equal(f.clock) {
+			t.Errorf("the snapshot started at %v, want a new one", m.Started)
+		}
+	})
+	t.Run("one whose run stopped before it tidied up", func(t *testing.T) {
+		f := newFixture(t)
+		f.server.save("a", 1, "one")
+		m := f.mustRun()
+		if err := (&folder{dir: f.dir}).writeJSON(m, "snapshots", m.ID+".partial.json"); err != nil {
+			t.Fatal(err)
+		}
+		if next := f.mustRun(); next.ID == m.ID {
+			t.Error("it finished the same snapshot again")
+		}
+		if left := f.files("snapshots/*.partial.json"); len(left) != 0 {
+			t.Errorf("it left %q", left)
+		}
+	})
+}
+
+// TestChunkThatCantBeWritten checks that trouble with the disk fails the
+// run, rather than count the chunk as missing.
+func TestChunkThatCantBeWritten(t *testing.T) {
+	f := newFixture(t)
+	f.server.save("a", 1, "one")
+	f.mustRun()
+	f.server.save("a", 2, "two")
+	inTheWay := filepath.Dir(f.chunkFile("two"))
+	if err := os.WriteFile(inTheWay, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.run(); err == nil || errors.Is(err, ErrIncomplete) {
+		t.Fatalf("err = %v, want the run to fail", err)
+	}
+	if err := os.Remove(inTheWay); err != nil {
+		t.Fatal(err)
+	}
+	f.wantSnapshot(f.mustRun(), []string{"file a", "list a 2"}, "two")
+}
+
+func TestServerThatIsntThere(t *testing.T) {
+	f := newFixture(t)
+	f.server.Close()
+	if err := f.run(); err == nil || !strings.Contains(err.Error(), "gave up after") || strings.Contains(err.Error(), "/backup/export") {
+		t.Errorf("err = %v, want it to give up, without the URL", err)
 	}
 }
 
@@ -963,15 +1312,17 @@ func TestDamagedRecordsFile(t *testing.T) {
 	tests := []struct {
 		name  string
 		spoil func(b []byte) []byte
+		count int
 		ok    bool
 	}{
-		{"whole", func(b []byte) []byte { return b }, true},
-		{"empty", func([]byte) []byte { return nil }, false},
-		{"another format", func(b []byte) []byte { b[len(recordsMagic)-2] = '2'; return b }, false},
-		{"cut short", func(b []byte) []byte { return b[:len(b)-1] }, false},
-		{"a record missing", func(b []byte) []byte { return b[:len(recordsMagic)+(len(b)-len(recordsMagic))/2] }, false},
-		{"a huge length", func(b []byte) []byte { return append(b[:len(recordsMagic)], 0xff, 0xff, 0xff, 0xff, 0x7f) }, false},
-		{"a byte changed", func(b []byte) []byte { b[len(b)-3] ^= 1; return b }, false},
+		{"whole", func(b []byte) []byte { return b }, 2, true},
+		{"a huge count in the manifest", func(b []byte) []byte { return b }, 1 << 60, false},
+		{"empty", func([]byte) []byte { return nil }, 2, false},
+		{"another format", func(b []byte) []byte { b[len(recordsMagic)-2] = '2'; return b }, 2, false},
+		{"cut short", func(b []byte) []byte { return b[:len(b)-1] }, 2, false},
+		{"a record missing", func(b []byte) []byte { return b[:len(recordsMagic)+(len(b)-len(recordsMagic))/2] }, 2, false},
+		{"a huge length", func(b []byte) []byte { return append(b[:len(recordsMagic)], 0xff, 0xff, 0xff, 0xff, 0x7f) }, 2, false},
+		{"a byte changed", func(b []byte) []byte { b[len(b)-3] ^= 1; return b }, 2, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -985,7 +1336,7 @@ func TestDamagedRecordsFile(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = f.Close() }()
-			if _, _, err := readRecords(f, recordsInfo{Count: 2, SHA256: hex.EncodeToString(sum[:])}); (err == nil) != tt.ok {
+			if _, _, err := readRecords(t.Context(), f, recordsInfo{Count: tt.count, SHA256: hex.EncodeToString(sum[:])}); (err == nil) != tt.ok {
 				t.Errorf("err = %v, want ok = %t", err, tt.ok)
 			}
 		})
@@ -1024,9 +1375,36 @@ func TestRateLimitIsNotAStall(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := &client{server: server, volume: "dev", http: s.Client(), limit: newLimiter(100 << 10), retryFor: time.Second, backoff: time.Millisecond, stall: 100 * time.Millisecond}
+	start := time.Now()
 	a, err := c.get(t.Context(), "export", nil, 1<<20)
 	if err != nil || len(a.body) != 60<<10 || requests != 1 {
 		t.Errorf("read %d bytes in %d requests, %v; want all of them in one", len(a.body), requests, err)
+	}
+	// The last read counts too.
+	if took := time.Since(start); took < 580*time.Millisecond {
+		t.Errorf("60 KiB at 100 KiB/s took %v", took)
+	}
+}
+
+// TestRateLimitCountsASmallAnswer reads one that arrives whole in a single
+// read, as many chunks do.
+func TestRateLimitCountsASmallAnswer(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "1024")
+		_, _ = w.Write(make([]byte, 1024))
+	}))
+	t.Cleanup(s.Close)
+	server, err := url.Parse(s.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &client{server: server, volume: "dev", http: s.Client(), limit: newLimiter(4 << 10), retryFor: time.Second, backoff: time.Millisecond, stall: time.Second}
+	start := time.Now()
+	if _, err := c.get(t.Context(), "export", nil, 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took < 240*time.Millisecond {
+		t.Errorf("1 KiB at 4 KiB/s took %v", took)
 	}
 }
 

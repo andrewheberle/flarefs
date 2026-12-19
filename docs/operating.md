@@ -120,7 +120,7 @@ Rotating the master key re-wraps each **Volume**'s key with a new master key. It
    npx wrangler secrets-store secret list <store ID> --remote      # for the old secret's ID
    npx wrangler secrets-store secret delete <store ID> --secret-id <secret ID> --remote
    ```
-   Keep the old key's copy outside Cloudflare until each folder you keep **Backups** in has had a run that exited with 0 since step 4 finished. Until then, restoring from that folder needs the old key. After it, the new key opens every snapshot there, old ones included (ADR 0028).
+   Keep the old key's copy outside Cloudflare until each folder you keep **Backups** in has had a run that started after step 4 finished and exited with 0. Until then, restoring from that folder needs the old key. After it, the new key opens every snapshot there, old ones included (ADR 0028).
 
 ## Logs to watch
 
@@ -182,13 +182,13 @@ The first run copies every chunk, and can take days. Stop it when you like, as t
 **Run it daily.** The bucket lock (deploying.md step 2) keeps a new chunk for only 7 days, and a run logs a warning if the last complete snapshot is older than that. Alert on its exit status:
 
 - 0: the snapshot is complete.
-- 65: the snapshot is finished, but some chunks were missing or damaged. The log and the snapshot's manifest name them, and the next run tries them again. If it keeps happening, look for lost chunks (Logs to watch, above). While chunks from before v0.2.0 are still being sealed, it's expected.
+- 65: the snapshot is finished, but some chunks were missing or damaged. The snapshot's manifest names them all, and the log the first ten. The next run tries again those the **Volume** still needs. The earlier snapshot stays marked incomplete, and may go on lacking a chunk that only it needs. If it keeps happening, look for lost chunks (Logs to watch, above). While chunks from before v0.2.0 are still being sealed, it's expected.
 - 77: the server refused the key. A key lasts a year at most, so renew it before then.
 - 1: anything else, such as no connection, a full disk, or another run using the folder.
 
 **Keep the master key.** Nothing in the folder can be read or restored without it, so keep its copy outside Cloudflare, and not in the same folder. Someone with the folder alone can still see some of the **Volume**'s shape, such as how many files there are and their sizes, which ADR 0028 lists.
 
-To check the folder for damage, run `sha256sum --check --quiet checksums/*.sha256` in it.
+To check the chunks for damage, run `sha256sum --check --quiet checksums/*.sha256` in the folder. It checks every chunk the files list, and not the snapshots or the wrapped keys, nor whether a checksum file is missing. A run checks only that each chunk it needs is there, and checks the last snapshot's records as it builds on them. If a chunk is damaged, delete it, and the next run downloads it again if the **Volume** still needs it. A full check of a **Backup** is [#313](https://github.com/andrewheberle/flarefs/issues/313).
 
 ## Upgrading from older versions
 

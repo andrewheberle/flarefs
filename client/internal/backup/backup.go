@@ -103,7 +103,12 @@ func Run(ctx context.Context, cfg Config) error {
 	defer transport.CloseIdleConnections()
 	r.client = &client{
 		server: cfg.Server, volume: cfg.Volume, key: cfg.ServiceKey,
-		http:     &http.Client{Transport: transport},
+		http: &http.Client{
+			Transport: transport,
+			// The server never redirects these routes, and following one
+			// could take the key elsewhere, or off HTTPS.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
 		limit:    newLimiter(cfg.Rate),
 		retryFor: retryFor, backoff: firstBackoff, stall: stallAfter,
 	}
@@ -136,7 +141,10 @@ func (r *run) run(ctx context.Context) error {
 		last = &finished[len(finished)-1]
 	}
 	if partial != nil {
-		chunks, ok := r.resume(*partial)
+		chunks, ok, err := r.resume(ctx, partial)
+		if err != nil {
+			return err
+		}
 		if ok {
 			return r.finish(ctx, *partial, last, chunks)
 		}
@@ -191,25 +199,47 @@ func (r *run) newID(finished []manifest, partial *manifest) string {
 }
 
 // resume returns the chunks the interrupted snapshot m needs, and whether
-// it can still be finished.
-func (r *run) resume(m manifest) ([]chunkName, bool) {
+// it can still be finished. It also keeps the Volume's key as it's wrapped
+// now: the master key may have changed since the export, and once a run
+// succeeds, the operator may throw the old one away.
+func (r *run) resume(ctx context.Context, m *manifest) ([]chunkName, bool, error) {
 	log := r.log.With(slog.String("snapshot", m.ID))
 	if r.cfg.Full {
 		log.Info("leaving an interrupted snapshot for a full export")
-		return nil, false
+		return nil, false, nil
 	}
 	if r.now().Sub(m.Started) >= keptFor {
 		log.Warn("an interrupted snapshot is over 29 days old: starting a new one")
-		return nil, false
+		return nil, false, nil
 	}
-	file, _, chunks, err := r.folder.records(m)
+	file, _, chunks, err := r.folder.records(ctx, *m)
+	if ctx.Err() != nil {
+		return nil, false, ctx.Err()
+	}
 	if err != nil {
 		log.Error("an interrupted snapshot can't be finished: starting a new one", slog.Any("err", err))
-		return nil, false
+		return nil, false, nil
 	}
 	_ = file.Close()
 	log.Info("going on with an interrupted snapshot")
-	return chunks, true
+	k, err := r.client.currentKey(ctx, m.Next)
+	if err != nil {
+		return nil, false, fmt.Errorf("reading the Volume's key: %w", err)
+	}
+	if err := r.keepKey(m, k); err != nil {
+		return nil, false, err
+	}
+	return chunks, true, nil
+}
+
+// keepKey keeps the Volume's key as the server gave it, and names it in the
+// snapshot's manifest.
+func (r *run) keepKey(m *manifest, k *flarefsv1.WrappedKey) error {
+	if err := r.folder.bind(m.Server, m.Volume, k.GetId()); err != nil {
+		return err
+	}
+	m.KeyID, m.MasterKeyID = k.GetId(), k.GetMasterId()
+	return r.folder.keepKey(wrappedKey{KeyID: k.GetId(), MasterKeyID: k.GetMasterId(), Wrapped: k.GetWrapped()})
 }
 
 // snapshot exports the Volume's metadata into a new snapshot, whose
@@ -217,7 +247,10 @@ func (r *run) resume(m manifest) ([]chunkName, bool) {
 // what changed since the snapshot last where it can.
 func (r *run) snapshot(ctx context.Context, last *manifest) (manifest, []chunkName, error) {
 	if last != nil && !r.cfg.Full {
-		file, base, _, err := r.folder.records(*last)
+		file, base, _, err := r.folder.records(ctx, *last)
+		if ctx.Err() != nil {
+			return manifest{}, nil, ctx.Err()
+		}
 		if err != nil {
 			r.log.Error("the last snapshot can't be built on: exporting in full", slog.Any("err", err))
 		} else {
@@ -243,21 +276,25 @@ func (r *run) export(ctx context.Context, base []recordRef, from string) (_ mani
 		Format: format, Server: r.cfg.Server.String(), Volume: r.cfg.Volume,
 		ID: r.id, Started: r.now().UTC(), Full: from == "", Missing: []string{},
 	}
-	tmp, err := os.CreateTemp(r.folder.path(tmpDir), "")
-	if err != nil {
-		return m, nil, fmt.Errorf("keeping the export: %w", err)
-	}
+	var changes *spool
 	defer func() {
-		_ = tmp.Close()
-		_ = os.Remove(tmp.Name())
+		if changes != nil {
+			_ = changes.f.Close()
+			_ = os.Remove(changes.f.Name())
+		}
 	}()
-	changes := newSpool(tmp)
-	var key wrappedKey
+	var key *flarefsv1.WrappedKey
 	m.Next, err = r.client.export(ctx, from, func(p *flarefsv1.ExportPage) error {
-		k := p.GetKey()
-		key = wrappedKey{KeyID: k.GetId(), MasterKeyID: k.GetMasterId(), Wrapped: k.GetWrapped()}
-		if err := r.folder.bind(m.Server, m.Volume, key.KeyID); err != nil {
+		key = p.GetKey()
+		if err := r.folder.bind(m.Server, m.Volume, key.GetId()); err != nil {
 			return err
+		}
+		if changes == nil {
+			tmp, err := os.CreateTemp(r.folder.path(tmpDir), "")
+			if err != nil {
+				return fmt.Errorf("keeping the export: %w", err)
+			}
+			changes = newSpool(tmp)
 		}
 		for _, record := range p.GetRecords() {
 			if err := changes.add(record); err != nil {
@@ -273,24 +310,23 @@ func (r *run) export(ctx context.Context, base []recordRef, from string) (_ mani
 	if err != nil {
 		return m, nil, err
 	}
-	records, err := inUse(merge(base, newest))
+	records, err := inUse(ctx, merge(base, newest))
 	if err != nil {
 		return m, nil, err
 	}
 
 	// The key comes first, as no snapshot can be restored without it.
-	if err := r.folder.keepKey(key); err != nil {
+	if err := r.keepKey(&m, key); err != nil {
 		return m, nil, err
 	}
-	m.KeyID, m.MasterKeyID = key.KeyID, key.MasterKeyID
 	if err := r.folder.write(func(w io.Writer) error {
-		m.Records, err = writeRecords(w, records)
+		m.Records, err = writeRecords(ctx, w, records)
 		return err
 	}, snapshotsDir, m.ID+recordsSuffix); err != nil {
 		return m, nil, err
 	}
 	// Read back, which also checks what was written.
-	file, _, chunks, err := r.folder.records(m)
+	file, _, chunks, err := r.folder.records(ctx, m)
 	if err != nil {
 		return m, nil, err
 	}
@@ -307,7 +343,7 @@ func (r *run) export(ctx context.Context, base []recordRef, from string) (_ mani
 // finish copies the chunks the folder lacks for the snapshot m, and then
 // writes its manifest. last is the snapshot before it, if there's one.
 func (r *run) finish(ctx context.Context, m manifest, last *manifest, chunks []chunkName) error {
-	lacking, err := r.folder.lacking(chunks)
+	lacking, err := r.folder.lacking(ctx, chunks)
 	if err != nil {
 		return err
 	}
@@ -400,13 +436,11 @@ func (r *run) copyChunks(ctx context.Context, until time.Time, names []chunkName
 
 	var done copied
 	var sums []checksum
-	files := 0
 	flush := func() {
 		if len(sums) == 0 {
 			return
 		}
-		files++
-		if err := r.folder.writeSums(r.id, files, sums); err != nil {
+		if err := r.folder.writeSums(r.id, sums); err != nil {
 			cancel(err)
 		}
 		sums = sums[:0]

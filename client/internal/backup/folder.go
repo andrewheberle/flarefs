@@ -1,7 +1,7 @@
 package backup
 
 import (
-	"bufio"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -15,6 +15,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/andrewheberle/flarefs/client/internal/tracing"
 )
 
 // format is the version of the folder's layout that this client reads and
@@ -22,11 +24,14 @@ import (
 const format = 1
 
 // What a Backup's folder holds. Nothing in it is changed once it's
-// written, except identityFile and the keys, so that a store that has no
-// rename or append, or that locks its objects, can hold the same (#224).
+// written, except the keys, and the checksums of a chunk that's copied
+// again, so that a store that has no rename or append, or that locks its
+// objects, can hold the same (#224).
 const (
 	// identityFile says which Volume the folder is for.
 	identityFile = "backup.json"
+	// newIdentityFile is identityFile while it's being written.
+	newIdentityFile = "backup.json.new"
 	// lockFile is locked by a run. It stays, as removing it would let two
 	// runs lock different files.
 	lockFile = "lock"
@@ -128,37 +133,12 @@ type chunksInfo struct {
 // exist: making it would quietly put a whole Backup on the system disk when
 // the one meant for it isn't mounted.
 func openFolder(dir, volume string, log *slog.Logger) (_ *folder, err error) {
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("the folder %s doesn't exist: make it first, or mount the disk it's on", dir)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("opening the folder: %w", err)
-	}
 	f := &folder{dir: dir, log: log}
-	b, err := os.ReadFile(f.path(identityFile))
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		// An interrupted first run leaves these before there's an identity.
-		ours := func(e fs.DirEntry) bool { return e.Name() != lockFile && e.Name() != tmpDir }
-		if slices.ContainsFunc(entries, ours) {
-			return nil, fmt.Errorf("the folder %s isn't empty, and isn't a Backup: use a new one", dir)
-		}
-	case err != nil:
-		return nil, fmt.Errorf("opening the folder: %w", err)
-	default:
-		f.id = &identity{}
-		if err := json.Unmarshal(b, f.id); err != nil {
-			return nil, fmt.Errorf("reading %s: %w", f.path(identityFile), err)
-		}
-		if f.id.Format != format {
-			return nil, fmt.Errorf("the folder %s has format %d, and this client knows only format %d: use a newer client", dir, f.id.Format, format)
-		}
-		if f.id.Volume != volume {
-			return nil, fmt.Errorf("the folder %s is a Backup of the Volume %q: use a folder for each Volume", dir, f.id.Volume)
-		}
+	// Once before the lock, so it puts nothing in a folder that isn't a
+	// Backup's, and again under it, as another run may have made it one.
+	if err := f.identify(volume); err != nil {
+		return nil, err
 	}
-
 	if f.lock, err = os.OpenFile(f.path(lockFile), os.O_RDWR|os.O_CREATE, 0o600); err != nil {
 		return nil, fmt.Errorf("opening the folder's lock: %w", err)
 	}
@@ -170,19 +150,64 @@ func openFolder(dir, volume string, log *slog.Logger) (_ *folder, err error) {
 	if err := tryLock(f.lock); err != nil {
 		return nil, err
 	}
+	if err := f.identify(volume); err != nil {
+		return nil, err
+	}
+	if f.id == nil {
+		return f, nil // bind lays it out, once the server has answered.
+	}
 	// What a run that was stopped was writing is of no use.
 	if err := os.RemoveAll(f.path(tmpDir)); err != nil {
 		return nil, fmt.Errorf("clearing unfinished files: %w", err)
 	}
-	for _, d := range []string{tmpDir, keysDir, snapshotsDir, chunksDir, checksumsDir} {
-		if f.id == nil && d != tmpDir {
-			continue // Until the server has answered, so a refused first run leaves none.
+	return f, f.layOut()
+}
+
+// identify reads which Volume the folder is for, and checks that it's this
+// one, or that the folder is new.
+func (f *folder) identify(volume string) error {
+	b, err := os.ReadFile(f.path(identityFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		entries, err := os.ReadDir(f.dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("the folder %s doesn't exist: make it first, or mount the disk it's on", f.dir)
 		}
+		if err != nil {
+			return fmt.Errorf("opening the folder: %w", err)
+		}
+		// A first run that was stopped leaves these before there's an identity.
+		ours := []string{lockFile, newIdentityFile}
+		if slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return !slices.Contains(ours, e.Name()) }) {
+			return fmt.Errorf("the folder %s isn't empty, and isn't a Backup: use a new one", f.dir)
+		}
+		f.id = nil
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("opening the folder: %w", err)
+	}
+	id := &identity{}
+	if err := json.Unmarshal(b, id); err != nil {
+		return fmt.Errorf("reading %s: %w", f.path(identityFile), err)
+	}
+	if id.Format != format {
+		return fmt.Errorf("the folder %s has format %d, and this client knows only format %d: use a newer client", f.dir, id.Format, format)
+	}
+	if id.Volume != volume {
+		return fmt.Errorf("the folder %s is a Backup of the Volume %q: use a folder for each Volume", f.dir, id.Volume)
+	}
+	f.id = id
+	return nil
+}
+
+// layOut makes the folders that aren't there.
+func (f *folder) layOut() error {
+	for _, d := range []string{tmpDir, keysDir, snapshotsDir, chunksDir, checksumsDir} {
 		if err := f.mkdir(d); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return f, nil
+	return nil
 }
 
 // close releases the lock.
@@ -208,17 +233,62 @@ func (f *folder) bind(server, volume, keyID string) error {
 		}
 		return nil
 	}
-	for _, d := range []string{keysDir, snapshotsDir, chunksDir, checksumsDir} {
-		if err := f.mkdir(d); err != nil {
-			return err
-		}
-	}
+	// The identity comes first, so that whatever else is in the folder is
+	// known to be a Backup's.
 	id := &identity{Format: format, Server: server, Volume: volume, KeyID: keyID}
-	if err := f.writeJSON(id, identityFile); err != nil {
+	b, err := encode(id)
+	if err != nil {
+		return err
+	}
+	file, err := os.OpenFile(f.path(newIdentityFile), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return fmt.Errorf("writing a file: %w", err)
+	}
+	if err := putInPlace(file, b, f.path(identityFile)); err != nil {
 		return err
 	}
 	f.id = id
-	return nil
+	return f.layOut()
+}
+
+// encode encodes v as an indented JSON file.
+func encode(v any) ([]byte, error) {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("encoding %T: %w", v, err)
+	}
+	return append(b, '\n'), nil
+}
+
+// putInPlace writes b to the file, and renames it to the path to once it's
+// durable. It closes the file, and removes it if it fails.
+func putInPlace(file *os.File, b []byte, to string) error {
+	_, err := file.Write(b)
+	return errors.Join(err, finishFile(file, to, err == nil))
+}
+
+// finishFile makes what was written to the file durable, and renames it to
+// the path to, or removes it if it isn't ok.
+func finishFile(file *os.File, to string, ok bool) (err error) {
+	defer func() {
+		if !ok || err != nil {
+			_ = file.Close()
+			_ = os.Remove(file.Name())
+		}
+	}()
+	if !ok {
+		return nil
+	}
+	if err := file.Sync(); err != nil {
+		return fmt.Errorf("writing a file: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("writing a file: %w", err)
+	}
+	if err := os.Rename(file.Name(), to); err != nil {
+		return fmt.Errorf("writing a file: %w", err)
+	}
+	return syncDir(filepath.Dir(to))
 }
 
 // keepKey keeps the wrapped key, unless the folder has it.
@@ -233,44 +303,29 @@ func (f *folder) keepKey(k wrappedKey) error {
 }
 
 // write writes a file through fill, and puts it at elem once it's durable.
-func (f *folder) write(fill func(io.Writer) error, elem ...string) (err error) {
+func (f *folder) write(fill func(io.Writer) error, elem ...string) error {
 	tmp, err := os.CreateTemp(f.path(tmpDir), "")
 	if err != nil {
 		return fmt.Errorf("writing a file: %w", err)
 	}
-	defer func() {
-		if err != nil {
-			_ = tmp.Close()
-			_ = os.Remove(tmp.Name())
-		}
-	}()
-	if err := fill(tmp); err != nil {
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		return fmt.Errorf("writing a file: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("writing a file: %w", err)
-	}
-	to := f.path(elem...)
-	if err := os.Rename(tmp.Name(), to); err != nil {
-		return fmt.Errorf("writing a file: %w", err)
-	}
-	return syncDir(filepath.Dir(to))
+	err = fill(tmp)
+	return errors.Join(err, finishFile(tmp, f.path(elem...), err == nil))
 }
 
 func (f *folder) writeJSON(v any, elem ...string) error {
-	b, err := json.MarshalIndent(v, "", "  ")
+	b, err := encode(v)
 	if err != nil {
-		return fmt.Errorf("encoding %s: %w", elem[len(elem)-1], err)
+		return err
 	}
-	return f.write(func(w io.Writer) error {
-		if _, err := w.Write(append(b, '\n')); err != nil {
-			return fmt.Errorf("writing a file: %w", err)
-		}
-		return nil
-	}, elem...)
+	return f.writeBytes(b, elem...)
+}
+
+func (f *folder) writeBytes(b []byte, elem ...string) error {
+	tmp, err := os.CreateTemp(f.path(tmpDir), "")
+	if err != nil {
+		return fmt.Errorf("writing a file: %w", err)
+	}
+	return putInPlace(tmp, b, f.path(elem...))
 }
 
 // snapshots returns the manifests of the finished snapshots, oldest first,
@@ -339,12 +394,12 @@ func (f *folder) remove(elem ...string) error {
 
 // records opens the records file of the snapshot m, and reads it. The
 // caller closes the file.
-func (f *folder) records(m manifest) (*os.File, []recordRef, []chunkName, error) {
+func (f *folder) records(ctx context.Context, m manifest) (*os.File, []recordRef, []chunkName, error) {
 	file, err := os.Open(f.path(snapshotsDir, m.ID+recordsSuffix))
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("opening the records of the snapshot %s: %w", m.ID, err)
 	}
-	refs, chunks, err := readRecords(file, m.Records)
+	refs, chunks, err := readRecords(ctx, file, m.Records)
 	if err != nil {
 		_ = file.Close()
 		return nil, nil, nil, fmt.Errorf("reading the records of the snapshot %s: %w", m.ID, err)
@@ -398,14 +453,24 @@ func (f *folder) writeChunk(name chunkName, b []byte) (err error) {
 // folder doesn't have. It lists the folder rather than trust an earlier
 // snapshot, so one removed by mistake is fetched again. So is one without a
 // checksum, which a run that was killed may leave, as it may not all have
-// reached the disk.
-func (f *folder) lacking(names []chunkName) ([]chunkName, error) {
-	summed, err := f.summed()
+// reached the disk. It doesn't read the chunks, so it doesn't notice one
+// that was damaged since (#313).
+//
+// It drops the checksum of a chunk that's gone. The server may have sealed
+// it again since, as other bytes, which the old checksum would call
+// damaged, or vouch for before they were all on the disk.
+func (f *folder) lacking(ctx context.Context, names []chunkName) (_ []chunkName, err error) {
+	ctx, span := tracing.Start(ctx, "backup find lacking chunks")
+	defer tracing.End(span, &err)
+	summed, err := f.summed(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var lacking []chunkName
+	var lacking, stale []chunkName
 	for len(names) > 0 {
+		if err := ctx.Err(); err != nil {
+			return nil, err //nolint:wrapcheck // the caller says what was interrupted.
+		}
 		first := names[0][0]
 		n, _ := slices.BinarySearchFunc(names, int(first)+1, func(name chunkName, b int) int { return int(name[0]) - b })
 		have := make(map[string]struct{})
@@ -419,16 +484,17 @@ func (f *folder) lacking(names []chunkName) ([]chunkName, error) {
 		}
 		for _, name := range names[:n] {
 			_, listed := have[name.String()]
-			if listed {
-				_, listed = slices.BinarySearchFunc(summed, name, compareNames)
-			}
-			if !listed {
+			_, hasSum := slices.BinarySearchFunc(summed, name, compareNames)
+			if !listed || !hasSum {
 				lacking = append(lacking, name)
+			}
+			if !listed && hasSum {
+				stale = append(stale, name)
 			}
 		}
 		names = names[n:]
 	}
-	return lacking, nil
+	return lacking, f.dropSums(ctx, stale)
 }
 
 // readNames lists the names in a folder, which may not be there.
@@ -460,71 +526,107 @@ func (c checksum) line() string {
 	return hex.EncodeToString(c.sum[:]) + "  " + chunksDir + "/" + dir + "/" + file + "\n"
 }
 
-// nameIn returns the name of the chunk a checksum line is for.
-func nameIn(line string) (name chunkName, ok bool) {
-	i := strings.LastIndexByte(line, '/')
-	if i < 0 || len(line) != len(checksum{}.line())-1 {
-		return name, false
+// parseChecksum reads a line that checksum.line wrote.
+func parseChecksum(line string) (c checksum, ok bool) {
+	sum, path, _ := strings.Cut(strings.TrimSuffix(line, "\n"), "  ")
+	name := path[strings.LastIndexByte(path, '/')+1:]
+	if len(sum) != hex.EncodedLen(len(c.sum)) || len(name) != hex.EncodedLen(len(c.name)) {
+		return c, false
 	}
-	_, err := hex.Decode(name[:], []byte(line[i+1:]))
-	return name, err == nil
+	_, sumErr := hex.Decode(c.sum[:], []byte(sum))
+	_, nameErr := hex.Decode(c.name[:], []byte(name))
+	return c, sumErr == nil && nameErr == nil && c.line() == line
 }
 
-// summed returns the names of the chunks the folder has checksums for, in
-// order.
-func (f *folder) summed() ([]chunkName, error) {
+// checksumFiles calls each with the checksums of each file of them. It
+// leaves out damaged lines, whose chunks are then fetched again.
+func (f *folder) checksumFiles(ctx context.Context, each func(file string, sums []checksum) error) error {
 	files, err := readNames(f.path(checksumsDir))
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var names []chunkName
 	for _, file := range files {
 		if !strings.HasSuffix(file, checksumSuffix) {
 			continue
 		}
-		if names, err = f.readSums(names, file); err != nil {
-			return nil, err
+		if err := ctx.Err(); err != nil {
+			return err //nolint:wrapcheck // the caller says what was interrupted.
+		}
+		b, err := os.ReadFile(f.path(checksumsDir, file))
+		if err != nil {
+			return fmt.Errorf("reading the checksums: %w", err)
+		}
+		var sums []checksum
+		for line := range strings.Lines(string(b)) {
+			if c, ok := parseChecksum(line); ok {
+				sums = append(sums, c)
+			}
+		}
+		if err := each(file, sums); err != nil {
+			return err
 		}
 	}
+	return nil
+}
+
+// summed returns the names of the chunks the folder has checksums for, in
+// order.
+func (f *folder) summed(ctx context.Context) ([]chunkName, error) {
+	var names []chunkName
+	err := f.checksumFiles(ctx, func(_ string, sums []checksum) error {
+		for _, c := range sums {
+			names = append(names, c.name)
+		}
+		return nil
+	})
 	slices.SortFunc(names, compareNames)
-	return slices.Compact(names), nil
+	return slices.Compact(names), err
 }
 
-func (f *folder) readSums(names []chunkName, file string) ([]chunkName, error) {
-	in, err := os.Open(f.path(checksumsDir, file))
-	if err != nil {
-		return nil, fmt.Errorf("reading the checksums: %w", err)
+// dropSums removes the checksums of the chunks in names, which are in order.
+func (f *folder) dropSums(ctx context.Context, names []chunkName) error {
+	if len(names) == 0 {
+		return nil
 	}
-	defer func() { _ = in.Close() }()
-	lines := bufio.NewScanner(in)
-	for lines.Scan() {
-		// A damaged line only has its chunk fetched again.
-		if name, ok := nameIn(lines.Text()); ok {
-			names = append(names, name)
+	return f.checksumFiles(ctx, func(file string, sums []checksum) error {
+		kept := slices.DeleteFunc(slices.Clone(sums), func(c checksum) bool {
+			_, drop := slices.BinarySearchFunc(names, c.name, compareNames)
+			return drop
+		})
+		switch len(kept) {
+		case len(sums):
+			return nil
+		case 0:
+			return f.remove(checksumsDir, file)
+		default:
+			return f.writeBytes(linesOf(kept), checksumsDir, file)
 		}
-	}
-	if err := lines.Err(); err != nil {
-		return nil, fmt.Errorf("reading the checksums: %w", err)
-	}
-	return names, nil
+	})
 }
 
-// writeSums makes the chunks durable, and then their checksums, in a file
-// named by the run and n.
-func (f *folder) writeSums(run string, n int, sums []checksum) error {
+func linesOf(sums []checksum) []byte {
+	var b []byte
+	for _, c := range sums {
+		b = append(b, c.line()...)
+	}
+	return b
+}
+
+// writeSums makes the chunks durable, and then their checksums, in a new
+// file named by the run.
+func (f *folder) writeSums(run string, sums []checksum) error {
 	if err := syncAll(f.dir); err != nil {
 		return err
 	}
-	return f.write(func(w io.Writer) error {
-		out := bufio.NewWriter(w)
-		for _, c := range sums {
-			if _, err := out.WriteString(c.line()); err != nil {
-				return fmt.Errorf("writing the checksums: %w", err)
-			}
+	// A run started in the same second as one that was stopped has its name.
+	for n := 1; ; n++ {
+		file := fmt.Sprintf("%s-%06d%s", run, n, checksumSuffix)
+		_, err := os.Lstat(f.path(checksumsDir, file))
+		if errors.Is(err, fs.ErrNotExist) {
+			return f.writeBytes(linesOf(sums), checksumsDir, file)
 		}
-		if err := out.Flush(); err != nil {
+		if err != nil {
 			return fmt.Errorf("writing the checksums: %w", err)
 		}
-		return nil
-	}, checksumsDir, fmt.Sprintf("%s-%06d%s", run, n, checksumSuffix))
+	}
 }
