@@ -60,7 +60,7 @@ An account holds one or more scopes:
 
 - `client`: mounts the **Volumes** that list it, as a native client.
 - `mcp`: reads them through the MCP server, with the key as a bearer header (using.md, "Agents: the MCP server"). It works whether or not signing in is on.
-- `backup`: reads a **Backup**'s export (#222). It's always an account's only scope.
+- `backup`: reads a **Volume**'s export and its chunks, both encrypted, for a **Backup** (ADR 0028), and nothing else. It's always an account's only scope.
 
 Names are 1-32 lower-case letters, digits or dashes. Each account gets a **Device** ID when it's issued, and its keys name it, as `flarefs_sa_<device ID>_<secret>`, so a client takes its **Device** from the key and the key works only as that **Device**. A client gives the key in `FLAREFS_SERVICE_KEY` or a file named by `--service-key-file` (using.md, "Scripts, CI and servers: a service key"). A new key can be refused for a minute or so in other locations, until KV shows it there, and a client exits at once when its key is refused, so wait a minute before relying on it. A key expires after `days`, a year at most and by default, and is shown only once, in the answer that issues it:
 
@@ -168,7 +168,7 @@ Each **Rollback** logs `rolling back a Volume` with its undo bookmark before it 
 
 ## Backups
 
-**Backups** outside the account (ADR 0028) are designed but not built yet (#177). Until then, the bucket lock (deploying.md step 2) keeps each chunk for 7 days after it's written, and each file's **Generation history** keeps earlier versions that users restore themselves with `flarefs history`.
+**Backups** outside the account (ADR 0028) are partly built (#177): the server exports a **Volume** to a **Service account** with the `backup` scope, but `flarefs backup`, which will take and keep the **Backups**, comes with #223. Until then, the bucket lock (deploying.md step 2) keeps each chunk for 7 days after it's written, and each file's **Generation history** keeps earlier versions that users restore themselves with `flarefs history`.
 
 ## Upgrading from older versions
 

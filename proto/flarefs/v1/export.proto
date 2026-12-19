@@ -1,0 +1,158 @@
+syntax = "proto3";
+
+// What a Backup reads (ADR 0028): a Volume's metadata, as records sealed
+// with the Volume's key, so that nothing in them leaves in the clear. The
+// Worker answers GET /v1/volumes/<volume ID>/backup/export with one
+// ExportPage, to a Service account's key with the backup scope.
+//
+// A Backup keeps the newest of each record by its key. It can't open them,
+// so each also lists, as opaque names, the records and the chunks it needs.
+// A snapshot is the records marked root, with every record and chunk
+// reached from them, as they are once an export has finished. Until then
+// they may not agree with one another.
+package flarefs.v1;
+
+import "flarefs/v1/flarefs.proto";
+
+// One page of an export.
+message ExportPage {
+  // The Volume's key, as it was at this page. The last page's is the one to keep.
+  WrappedKey key = 1;
+  repeated ExportRecord records = 2;
+  // Where the export goes on, or how it ended. Both are sealed with the
+  // Volume's key.
+  oneof progress {
+    // More follows: pass it as the cursor parameter of the next request.
+    string cursor = 3;
+    // This was the last page. Pass it as the from parameter of a later
+    // export, which then gives only what changed since. It's good for 29
+    // days, and until the Volume is rolled back; after either, an export
+    // from it is refused with 410, and the next has to be a full one.
+    string finished = 4;
+  }
+}
+
+// A Volume's key, wrapped by the master key (ADR 0023), as it's stored: the
+// 12-byte nonce, then the AES-256-GCM ciphertext and tag.
+message WrappedKey {
+  // Tells the key from any other the Volume has had.
+  string id = 1;
+  bytes wrapped = 2;
+  // Tells which master key wraps it.
+  string master_id = 3;
+}
+
+// One record, sealed.
+message ExportRecord {
+  // 16 bytes, the same for the same record in every export of the Volume.
+  bytes key = 1;
+  // An ExportedRecord, sealed: a format byte (1), a 12-byte nonce, then the
+  // AES-256-GCM ciphertext and tag, with key as the additional data. Empty
+  // if the record is gone, and the Backup should drop it.
+  bytes sealed = 2;
+  // Whether a snapshot holds the record itself, rather than only for as
+  // long as another needs it.
+  bool root = 3;
+  // The keys of the records this one needs, 16 bytes each, end to end.
+  bytes records = 4;
+  // The names of the chunks this one needs, 32 bytes each, end to end. In
+  // lowercase hex, each is what GET /v1/volumes/<volume ID>/backup/chunks/<name>
+  // takes, which answers with the chunk as R2 stores it: sealed.
+  bytes chunks = 5;
+}
+
+// What a record holds, once opened.
+message ExportedRecord {
+  oneof kind {
+    ExportedEntry entry = 1;
+    ExportedHistory history = 2;
+    ExportedExtents extents = 3;
+    ExportedPage page = 4;
+  }
+}
+
+// A file or folder.
+message ExportedEntry {
+  uint64 id = 1;
+  // The folder holding it. 0 for the root, and for a file that has lost its
+  // name but is still open somewhere, which a restore leaves out.
+  uint64 parent = 2;
+  string name = 3;
+  Kind kind = 4;
+  uint64 size = 5;
+  // A file's content is the ExportedExtents of its ID and this Generation,
+  // unless its size is 0.
+  uint64 generation = 6;
+  uint32 attributes = 7;
+  // Nanoseconds since the Unix epoch.
+  int64 created_ns = 8;
+  int64 written_ns = 9;
+  int64 changed_ns = 10;
+  // Which ExportedHistory is the file's. 0 for a folder.
+  uint64 lineage = 11;
+  // The machine that committed its content, where that's known.
+  optional string machine = 12;
+}
+
+// A file's Generation history (ADR 0022), or a deleted file's.
+message ExportedHistory {
+  // The ID of the file that started it.
+  uint64 lineage = 1;
+  repeated ExportedGeneration generations = 2;
+  // Set if the file is deleted.
+  ExportedDeletion deleted = 3;
+  // A long history takes several records, each with some of its Generations:
+  // which this is, from 0, and how many there are. The first is the root, and
+  // needs the others.
+  uint32 part = 4;
+  uint32 parts = 5;
+}
+
+// An earlier Generation. Its content is the ExportedExtents of its file ID
+// and Generation.
+message ExportedGeneration {
+  uint64 file_id = 1;
+  uint64 generation = 2;
+  uint64 size = 3;
+  // Nanoseconds since the Unix epoch.
+  int64 created_ns = 4;
+  int64 written_ns = 5;
+  int64 changed_ns = 6;
+  // On the server's clock.
+  int64 superseded_ns = 7;
+  optional string machine = 8;
+  // Where the file was when it was superseded, if it had a name.
+  uint64 parent = 9;
+  string name = 10;
+}
+
+// The delete of a file whose history is kept.
+message ExportedDeletion {
+  // The file's last ID.
+  uint64 id = 1;
+  // The path it had from the root, as names joined by "/".
+  string path = 2;
+  // On the server's clock.
+  int64 deleted_ns = 3;
+}
+
+// A Generation's extent list (ADR 0039). It never changes.
+message ExportedExtents {
+  uint64 file_id = 1;
+  uint64 generation = 2;
+  oneof list {
+    // The extents, in order, 36 bytes each: the length (4 bytes,
+    // little-endian), then the chunk's SHA-256.
+    bytes extents = 3;
+    // The ExportedPages holding them, in order, 44 bytes each: the page's
+    // SHA-256, how many extents it holds (4 bytes, little-endian), and how
+    // many bytes of content they cover (8 bytes, little-endian).
+    bytes index = 4;
+  }
+}
+
+// A page of an extent list, which lists can share.
+message ExportedPage {
+  // Packed as in ExportedExtents. Their SHA-256 is the page's name.
+  bytes extents = 1;
+}

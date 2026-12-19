@@ -471,7 +471,7 @@ describe("the alarm, shared with garbage collection", () => {
     vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
     const v = volume();
     await runInDurableObject(v.stub, (instance) => {
-      instance.graceMs = 100;
+      instance.graceMs = 900; // Before the run's first batch, a second away.
     });
     const a = await start(v);
     await openDoc(a.client, "doc.docx");
@@ -481,11 +481,13 @@ describe("the alarm, shared with garbage collection", () => {
     expect(await running(v)).toBe(true);
     expect(await alarm(v)).toBe(grace.graceUntil);
     vi.setSystemTime((grace.graceUntil ?? 0) + 1);
-    while (await runDurableObjectAlarm(v.stub)) {
-      // The grace, then the run's batches.
-    }
+    // The grace, then the run's batches. The alarm can also go off by itself,
+    // as it's on the real clock, and then there's none to run for a moment.
+    await vi.waitFor(async () => {
+      await runDurableObjectAlarm(v.stub);
+      expect(await running(v)).toBe(false);
+    });
     expect(await row(v, a.session)).toBeNull();
-    expect(await running(v)).toBe(false);
   });
 
   it("keeps an alarm that's due but hasn't gone off, rather than move it to a later grace's end", async () => {

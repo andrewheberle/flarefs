@@ -11,18 +11,30 @@ A **Backup** is a copy of a **Volume** outside the Cloudflare account, for the t
   - a metadata snapshot encrypted with the **Volume**'s key: the namespace, the extent pages and **Generation history**.
 
   Nothing in a **Backup** is readable without the master key, which ADR 0023 already has the admin keep outside Cloudflare. That keeps file names and content out of the clear in a copy that leaves the account.
+- **The metadata is records the destination can manage without reading them** (`proto/flarefs/v1/export.proto`).
+  - A record is a file or folder, a file's **Generation history**, a **Generation**'s extent list, or an extent page (ADR 0039). A long history takes several records, so that each is bounded. Each is sealed on its own with a key derived from the **Volume**'s, so a page that many lists share is stored once, and a run that follows another sends only what's new.
+  - Beside its sealed content, each record has an opaque key (an HMAC), the keys of the records it needs, and the keyed names of the chunks it needs. Files, folders and histories are the roots of a snapshot; the rest is there for as long as a root needs it. So `flarefs backup` can merge runs, find the chunks to copy, prune, and check a destination, all without the master key.
+  - It never gives names, paths, file times or content without the master key. But someone who holds a **Backup** can see more than a copy of the bucket shows (ADR 0023):
+    - about how many files, folders and earlier **Generations** there are, and each file's size, from the sizes of its chunks;
+    - roughly how long names are, from the sizes of records;
+    - which files and **Generations** share chunks, so which are copies or successive saves;
+    - whether it holds a large file they already have. Chunk boundaries follow content, so a file's chunks have a recognisable pattern of sizes, and a **Backup** lists each file's together.
+  - Comparing runs also shows which records came, changed and went. A folder's record changes with the names in it, which hints at which files are together.
+  - The export's cursors are sealed too, as they hold times, file IDs and the hashes of extent pages.
+  - This is the price of a destination managed without the master key. It matters most where a third party stores the **Backup**.
 - **A consistent snapshot, taken while calls go on, and incremental.** A **Volume** can be too large to export in one transaction.
+  - The Worker serves it at `GET /v1/volumes/<volume ID>/backup/export`, a page at a time, and each chunk as R2 stores it at `/backup/chunks/<keyed name>`. Only a key with the `backup` scope is taken there, and it's refused everywhere else. A chunk still in plaintext from before ADR 0023, or kept after its migration, is answered as missing, so a backup key never reads content. It's told by the SHA-256 R2 keeps from its upload, which is its name, and which damage to its bytes doesn't change. So a bucket must be copied with its objects' checksums.
   - The export notes the `changes` sequence number, pages through the tables, then fetches again what the `changes` log says changed since, until a pass finds nothing new. The snapshot is consistent as of the last sequence number.
-  - The next run starts from that number, so a daily run reads what changed rather than the whole **Volume**. If the log has been trimmed past it (ADR 0022 keeps 30 days), the run exports in full.
+  - The next run starts from that number, so a daily run reads what changed rather than the whole **Volume**. If the log may have been trimmed past it (ADR 0022 keeps 30 days, and an export is refused from 29), or the **Volume** has been rolled back since, as its **Incarnation** tells, the run exports in full.
   - **Generation history** records its changes in the `changes` log, so its entries are caught up too.
 - **Garbage collection is unchanged.** A snapshot taken at time T names chunks that are referenced at T. ADR 0022 keeps each of them for 30 days after its last reference, which ends at T or later. So a run that copies its snapshot's chunks within 30 days of starting finds every one.
-  - A run older than 30 days starts over.
+  - A run older than 29 days starts over.
   - A chunk missing during a run is a bug, reported loudly.
 - **The destination prunes itself.** `flarefs backup` keeps a schedule of snapshots, by default one a day for 30 days and one a month for 12 months, set by flags. It then deletes the chunks no kept snapshot names. It honours object locks at the destination, which are the defence against ransomware or a stolen credential there. Garbage collection in the account never touches a destination.
 - **A Backup is restored only into a new Volume,** with a new object and new IDs, by an operator command. It needs the old master key, to unwrap the **Volume**'s key and wrap it again under the master key of the account restored into. An admin then moves clients to the new **Volume**, so a restore can never damage a live one by mistake.
 - **Cost,** for the README's office of 1 TiB with a daily run, against the included amounts:
   - Worker requests rise from 23% to about 27%, and R2 Class B reads from 19% to about 23%: about 0.38M chunk reads a month, plus a few thousand export pages.
-  - DO requests barely move. DO rows read add about 10M a month, plus about 6M for a full export, of 25 billion. There are no rows written.
+  - DO requests barely move. DO rows read add about 10M a month, plus about 6M for a full export, of 25 billion. An export writes no rows. Logging the changes to **Generation history** that no other change covers adds about 0.1M rows a month, each removed 30 days later, whether or not anyone takes **Backups**.
   - The destination's storage, about 1.4 TB, is outside Cloudflare: free on a local disk, roughly $8-32 a month on B2 or S3.
 
 ## Considered options

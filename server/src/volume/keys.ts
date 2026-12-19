@@ -193,6 +193,22 @@ export function wrappingMasterId(sql: SqlStorage): string | null {
   return readRow(sql)?.master_id ?? null;
 }
 
+/** The Volume's key as it's stored, wrapped, for a Backup. */
+export interface WrappedVolumeKey {
+  /** See {@link VolumeKey.id}. */
+  readonly id: string;
+  /** The nonce, then the ciphertext. */
+  readonly wrapped: ArrayBuffer;
+  /** The ID of the master key that wraps it: see {@link MasterKey.id}. */
+  readonly masterId: string;
+}
+
+/** Reads the Volume's key as it's stored, or returns `null` if it has none yet. */
+export function wrappedVolumeKey(sql: SqlStorage): WrappedVolumeKey | null {
+  const row = readRow(sql);
+  return row === null ? null : { id: row.key_id, wrapped: row.wrapped, masterId: row.master_id };
+}
+
 /** Wraps the Volume key `key`, whose ID is `id`, with `master`: the nonce, then the ciphertext. */
 async function wrap(id: string, key: Uint8Array<ArrayBuffer>, master: MasterKey): Promise<ArrayBuffer> {
   const nonce = crypto.getRandomValues(new Uint8Array(WRAP_NONCE_LENGTH));

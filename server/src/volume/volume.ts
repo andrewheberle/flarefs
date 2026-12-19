@@ -1,4 +1,5 @@
 import { ChangeKind, Code, Disposition, Kind, Want } from "../gen/flarefs/v1/flarefs_pb";
+import { recordHistoryChange } from "./changes";
 import {
   arrive,
   capture,
@@ -709,6 +710,7 @@ function collect(sql: SqlStorage, ino: number, now: bigint): void {
     capture(sql, entry.id, now);
     removeInode(sql, entry.id);
     settle(sql, lineage);
+    recordHistoryChange(sql, entry.id, lineage, now);
   } else if (entry.deletePending) {
     depart(sql, removeName(sql, entry, now), now);
   }
@@ -805,7 +807,7 @@ function overwrite(sql: SqlStorage, entry: Entry, attributes: number, now: bigin
   return entryById(sql, entry.id);
 }
 
-/** Appends a change to the `changes` log, to be pushed to the other Sessions. */
+/** Appends a change to the `changes` log, to be pushed to the other Sessions, with a file's lineage for a Backup's export (export.ts). */
 export function recordChange(
   sql: SqlStorage,
   ino: number,
@@ -814,11 +816,14 @@ export function recordChange(
   now: bigint,
 ): void {
   sql.exec(
-    "INSERT INTO changes (ino, parent, kind, at_ns) VALUES (?, ?, ?, CAST(? AS INTEGER))",
+    `INSERT INTO changes (ino, parent, kind, at_ns, lineage)
+     VALUES (?, ?, ?, CAST(? AS INTEGER), (SELECT COALESCE(lineage, ino) FROM inodes WHERE ino = ? AND type = ?))`,
     ino,
     parent === 0 ? null : parent,
     kind,
     now.toString(),
+    ino,
+    FILE,
   );
 }
 

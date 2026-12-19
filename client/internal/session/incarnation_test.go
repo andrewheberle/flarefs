@@ -105,18 +105,24 @@ func TestPushesFollowHello(t *testing.T) {
 		add("hello")
 	}
 	cfg.OnUsage = func(Usage) { add("usage") }
-	s := open(t, cfg)
-	dropAndWait(t, s, nextConn(t, f), 1)
-	want := []string{"hello", "usage", "usage", "hello", "usage", "usage"} // Hello's own figures, then the push
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
-		mu.Lock()
-		got := slices.Clone(events)
-		mu.Unlock()
-		if slices.Equal(got, want) {
-			return
-		}
-		if len(got) >= len(want) || time.Now().After(deadline) {
-			t.Fatalf("handled %q, want %q", got, want)
+	waitFor := func(want []string) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+			mu.Lock()
+			got := slices.Clone(events)
+			mu.Unlock()
+			if slices.Equal(got, want) {
+				return
+			}
+			if len(got) >= len(want) || time.Now().After(deadline) {
+				t.Fatalf("handled %q, want %q", got, want)
+			}
 		}
 	}
+	s := open(t, cfg)
+	want := []string{"hello", "usage", "usage", "hello", "usage", "usage"} // Hello's own figures, then the push
+	// A push not read before its connection drops is lost with it.
+	waitFor(want[:3])
+	dropAndWait(t, s, nextConn(t, f), 1)
+	waitFor(want)
 }

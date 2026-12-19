@@ -22,7 +22,7 @@ import type { MessageInitShape } from "@bufbuild/protobuf";
 import type { Principal } from "../auth";
 import { oauthSettings, parseSessionGrace } from "../config";
 import { GRANT_IDLE_TTL_S, authenticateToken } from "../oauth";
-import { changesSince, lastSeq, type Change } from "./changes";
+import { changesSince, lastSeq, latestSeq, reachesBack, type Change } from "./changes";
 import { chunkCipher, type ChunkCipher, type VolumeKey } from "./cipher";
 import { isChunkHash, markLost, storeChunk, type Stored } from "./chunks";
 import {
@@ -44,6 +44,7 @@ import {
   type Download,
 } from "./content";
 import { deviceKey, isDeviceId } from "./devices";
+import { EXPORT_LIMITS, exportPage, type ExportFrom, type ExportLimits, type Exported } from "./export";
 import type { HistoricGeneration } from "./history";
 import { incarnation, sameIncarnation } from "./incarnation";
 import { LIMITS, marking, nextRunAt, runBatch, startRun, type Limits, type Mark } from "./gc";
@@ -52,8 +53,10 @@ import {
   readMasterKey,
   readPreviousMasterKey,
   volumeKey,
+  wrappedVolumeKey,
   wrappingMasterId,
   type KeyStatus,
+  type WrappedVolumeKey,
 } from "./keys";
 import { MIGRATION_LIMITS, endPass, migrateBatch, needsPass, passInProgress, startPass, type MigrationLimits } from "./migrate";
 import { MOVE_LIMITS, endMove, moveBatch, moveInProgress, needsMove, startMove, type MoveLimits } from "./move";
@@ -273,6 +276,12 @@ interface HeldCommit {
   readonly settle: () => void;
 }
 
+/** A page of a Volume's export, and the key its records are to be sealed with. */
+export interface VolumeExport {
+  readonly key: WrappedVolumeKey;
+  readonly exported: Exported;
+}
+
 /** The Volume's key as the object holds it once it has read it (ADR 0023). */
 interface VolumeKeys {
   readonly key: VolumeKey;
@@ -326,6 +335,9 @@ export class VolumeObject extends DurableObject<Env> {
 
   /** How much a batch after a run's mark may do: {@link SWEEP_LIMITS}. Tests lower them. */
   sweepLimits: SweepLimits = SWEEP_LIMITS;
+
+  /** How much a page of an export holds: {@link EXPORT_LIMITS}. Tests lower them. */
+  exportLimits: ExportLimits = EXPORT_LIMITS;
 
   /** How much a migration pass may do: {@link MIGRATION_LIMITS}. Tests lower them. */
   migrationLimits: MigrationLimits = MIGRATION_LIMITS;
@@ -666,6 +678,27 @@ export class VolumeObject extends DurableObject<Env> {
   download(id: number): Download | null {
     this.collect();
     return Number.isSafeInteger(id) && id > 0 ? download(this.ctx.storage.sql, id) : null;
+  }
+
+  /**
+   * Returns a page of the export a Backup reads (ADR 0028, export.ts), with
+   * the Volume's key as it's stored. Called over RPC by the Worker's backup
+   * route, which seals the records.
+   */
+  async exportPage(from: ExportFrom): Promise<VolumeExport> {
+    this.collect();
+    // The storage may have gone back, and have yet to take its new Incarnation.
+    await this.settle();
+    await this.volumeKeys(); // Makes the key, if the Volume has none.
+    if (this.rollingBack !== null) {
+      throw new Error("the Volume is being rolled back: try again");
+    }
+    const { sql } = this.ctx.storage;
+    const key = wrappedVolumeKey(sql);
+    if (key === null) {
+      throw new Error("the Volume has no key");
+    }
+    return { key, exported: exportPage(sql, from, nowNs(), this.exportLimits) };
   }
 
   /**
@@ -1846,7 +1879,7 @@ export class VolumeObject extends DurableObject<Env> {
   private catchUp(ws: WebSocket, since: number): boolean {
     const { sql } = this.ctx.storage;
     // The log's sequence numbers count up by one, so the gap gives how many
-    // there are without reading them, and whether trimming took the first.
+    // there are without reading them.
     const last = latestSeq(sql);
     if (last <= since) {
       return true;
@@ -1854,9 +1887,12 @@ export class VolumeObject extends DurableObject<Env> {
     if (last - since > MAX_CATCH_UP) {
       return false;
     }
-    const changes = changesSince(sql, since);
-    if (changes[0]?.seq !== since + 1) {
+    if (!reachesBack(sql, since)) {
       return false;
+    }
+    const changes = changesSince(sql, since);
+    if (changes.length === 0) {
+      return true;
     }
     try {
       ws.send(changesMessage(sql, changes));
@@ -2102,17 +2138,6 @@ function changesMessage(sql: SqlStorage, changes: readonly Change[]): Uint8Array
       },
     }),
   );
-}
-
-/**
- * The latest change's sequence number, from SQLite's own counter for the
- * `changes` log, so it's right once trimming has emptied the log, unlike
- * {@link lastSeq}, which every call reads more cheaply. Sequence numbers
- * count up by one, as a rolled-back transaction rolls the counter back too.
- */
-function latestSeq(sql: SqlStorage): number {
-  const row = sql.exec("SELECT seq FROM sqlite_sequence WHERE name = 'changes'").toArray()[0];
-  return typeof row?.seq === "number" ? row.seq : 0;
 }
 
 /** Reads a WebSocket's {@link Attachment}, or `null` if it has none or it's malformed. */

@@ -522,7 +522,7 @@ export function restore(sql: SqlStorage, request: RestoreRequest, now: bigint): 
   const entry = writableFile(sql, request, "restore");
   requireKept(sql, request.fromId, request.fromGeneration);
   if (history.deletedPathKey !== null && entry.name !== "" && pathKey(pathOf(sql, entry.id)) === history.deletedPathKey) {
-    inherit(sql, entry.id, history.lineage);
+    inherit(sql, entry.id, history.lineage, now);
   }
   return supersede(sql, entry, { session: request.session, size: kept.size }, now, (generation) => {
     copyExtents(sql, request.fromId, request.fromGeneration, entry.id, generation);

@@ -1,5 +1,6 @@
 import { ADMIN_PREFIX, serveAdmin } from "./admin";
 import { bearerToken, type Principal } from "./auth";
+import { serveExport, serveSealedChunk } from "./backup";
 import { authenticateBrowser, serveSignIn, signInHref, withCookies } from "./browser";
 import { CorruptChunkError, readChunk, reportLost, serveChunk } from "./chunks";
 import {
@@ -43,6 +44,12 @@ const MAX_RENEW_BODY = 256;
 /** A chunk: `/v1/volumes/<volume ID>/chunks/<sha256>` (design review §3.2.6). */
 const CHUNK_PATH = /^\/v1\/volumes\/([^/]+)\/chunks\/([^/]+)$/;
 
+/** The export a Backup reads: `/v1/volumes/<volume ID>/backup/export` (ADR 0028). */
+const EXPORT_PATH = /^\/v1\/volumes\/([^/]+)\/backup\/export$/;
+
+/** A chunk as R2 stores it, for a Backup, by its keyed name: `/v1/volumes/<volume ID>/backup/chunks/<name>`. */
+const SEALED_CHUNK_PATH = /^\/v1\/volumes\/([^/]+)\/backup\/chunks\/([^/]+)$/;
+
 /** A file's download, on the web hostname: `/v1/volumes/<volume ID>/files/<file ID>` (ADR 0025). */
 const FILE_PATH = /^\/v1\/volumes\/([^/]+)\/files\/([^/]+)$/;
 
@@ -54,6 +61,8 @@ type Route =
   | { readonly kind: "session"; readonly volume: string }
   | { readonly kind: "renew"; readonly volume: string }
   | { readonly kind: "chunk"; readonly volume: string; readonly hash: string }
+  | { readonly kind: "export"; readonly volume: string }
+  | { readonly kind: "sealed chunk"; readonly volume: string; readonly name: string }
   | { readonly kind: "file"; readonly volume: string; readonly file: string };
 
 /** The Worker's settings, from its environment. */
@@ -136,7 +145,10 @@ async function serveNative(request: Request, env: Env, ctx: ExecutionContext, co
   // about which Volumes exist. Opening a Session checks the token afresh,
   // as a Session outlives the minute a checked token is trusted.
   const route = routeOf(new URL(request.url).pathname);
-  const principal = await authenticateNative(request, env, config, route?.kind === "session");
+  const principal =
+    route?.kind === "export" || route?.kind === "sealed chunk"
+      ? await authenticateBackup(request, env)
+      : await authenticateNative(request, env, config, route?.kind === "session");
   if (principal === null) {
     return new Response("Unauthorized", {
       status: 401,
@@ -169,6 +181,15 @@ async function serveNative(request: Request, env: Env, ctx: ExecutionContext, co
         volume.id,
         route.hash,
       );
+    case "export":
+      return serveExport(
+        request,
+        { page: (from) => volumeObject(env, volume).exportPage(from), keys: volumeKeys(env, volume) },
+        volume.id,
+        principal.name,
+      );
+    case "sealed chunk":
+      return serveSealedChunk(request, env.CHUNKS, volume.id, route.name);
     case "file":
     case "renew":
       // Downloads by file ID, and renewing through a route, are for
@@ -283,6 +304,9 @@ async function serveSignedIn(
         volume.id,
         route.file,
       );
+    case "export":
+    case "sealed chunk":
+      // A Backup reads these from the API's hostname, with a key.
     case "chunk":
       // Uploads from the web come with a later slice (#212).
       return new Response("Not found", { status: 404 });
@@ -443,6 +467,16 @@ async function authenticateNative(request: Request, env: Env, config: Config, fr
   return config.oauth === null ? null : authenticateToken(token, env, config.oauth, fresh);
 }
 
+/**
+ * Authenticates a Backup's request: a service account's key with the
+ * `backup` scope (ADR 0036), and nothing else. A key can have no other scope
+ * beside it, so it reads exports and chunks, and is refused every other call.
+ */
+async function authenticateBackup(request: Request, env: Env): Promise<Principal | null> {
+  const token = bearerToken(request);
+  return token !== null && isServiceKey(token) ? authenticateServiceKey(token, env.OAUTH_KV, "backup") : null;
+}
+
 /** Works out what `pathname` asks for, or `null` if it's nothing the Worker serves. */
 function routeOf(pathname: string): Route | null {
   const renew = RENEW_PATH.exec(pathname);
@@ -456,6 +490,14 @@ function routeOf(pathname: string): Route | null {
   const chunk = CHUNK_PATH.exec(pathname);
   if (chunk?.[1] !== undefined && chunk[2] !== undefined) {
     return { kind: "chunk", volume: chunk[1], hash: chunk[2] };
+  }
+  const exported = EXPORT_PATH.exec(pathname);
+  if (exported?.[1] !== undefined) {
+    return { kind: "export", volume: exported[1] };
+  }
+  const sealed = SEALED_CHUNK_PATH.exec(pathname);
+  if (sealed?.[1] !== undefined && sealed[2] !== undefined) {
+    return { kind: "sealed chunk", volume: sealed[1], name: sealed[2] };
   }
   const file = FILE_PATH.exec(pathname);
   if (file?.[1] !== undefined && file[2] !== undefined) {

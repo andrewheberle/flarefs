@@ -6,7 +6,7 @@
  */
 
 /** The first byte of every sealed chunk: the format below. */
-const FORMAT = 1;
+export const FORMAT = 1;
 
 /** AES-GCM's nonce, in bytes: random for each seal. */
 const NONCE_LENGTH = 12;
@@ -25,6 +25,15 @@ const NAME_INFO = new TextEncoder().encode("flarefs chunk name v1");
 
 /** HKDF's info for a chunk's key, before the chunk's SHA-256. */
 const CHUNK_INFO = new TextEncoder().encode("flarefs chunk key v1");
+
+/** HKDF's info for the key that names the records of a Backup's export (ADR 0028). */
+const RECORD_NAME_INFO = new TextEncoder().encode("flarefs export name v1");
+
+/** HKDF's info for the key that seals them. */
+const RECORD_INFO = new TextEncoder().encode("flarefs export key v1");
+
+/** The name of an export's record, in bytes. */
+const RECORD_NAME_LENGTH = 16;
 
 /**
  * A Volume's key, as the object hands it to the Worker: random bytes, and
@@ -53,6 +62,12 @@ export interface ChunkCipher {
    * sealed for `hash`: altered, truncated, or sealed for another chunk.
    */
   open(hash: string, sealed: ArrayBuffer): Promise<Uint8Array<ArrayBuffer> | null>;
+  /** The name a Backup knows an export's record by: HMAC-SHA-256 of its label, cut to 16 bytes. */
+  recordName(label: string): Promise<Uint8Array<ArrayBuffer>>;
+  /** Encrypts an export's record under the name {@link recordName} gave it, in the format of a sealed chunk. */
+  sealRecord(name: Uint8Array<ArrayBuffer>, plaintext: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>>;
+  /** Decrypts an export's record, or returns `null` if it isn't one this key sealed under `name`. */
+  openRecord(name: Uint8Array<ArrayBuffer>, sealed: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer> | null>;
 }
 
 /**
@@ -84,47 +99,69 @@ export async function chunkCipher(volumeKey: VolumeKey): Promise<ChunkCipher> {
       "decrypt",
     ]);
 
+  // Only exports need these, so an isolate that serves none never derives them.
+  let records: Promise<{ name: CryptoKey; seal: CryptoKey }> | undefined;
+  const recordKeys = (): Promise<{ name: CryptoKey; seal: CryptoKey }> =>
+    (records ??= (async () => ({
+      name: await crypto.subtle.deriveKey(hkdf(RECORD_NAME_INFO), base, { name: "HMAC", hash: "SHA-256", length: 256 }, false, ["sign"]),
+      seal: await crypto.subtle.deriveKey(hkdf(RECORD_INFO), base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]),
+    }))());
+
   return {
     id: volumeKey.id,
     async name(hash: string): Promise<string> {
       return toHex(await crypto.subtle.sign("HMAC", nameKey, hexToBytes(hash)));
     },
     async seal(hash: string, plaintext: ArrayBuffer): Promise<Uint8Array<ArrayBuffer>> {
-      const nonce = crypto.getRandomValues(new Uint8Array(NONCE_LENGTH));
-      const ciphertext = await crypto.subtle.encrypt(
-        { name: "AES-GCM", iv: nonce, additionalData: hexToBytes(hash), tagLength: TAG_LENGTH * 8 },
-        await chunkKey(hash),
-        plaintext,
-      );
-      const sealed = new Uint8Array(1 + NONCE_LENGTH + ciphertext.byteLength);
-      sealed[0] = FORMAT;
-      sealed.set(nonce, 1);
-      sealed.set(new Uint8Array(ciphertext), 1 + NONCE_LENGTH);
-      return sealed;
+      return sealWith(await chunkKey(hash), hexToBytes(hash), plaintext);
     },
     async open(hash: string, sealed: ArrayBuffer): Promise<Uint8Array<ArrayBuffer> | null> {
-      const bytes = new Uint8Array(sealed);
-      if (bytes.byteLength < SEAL_OVERHEAD || bytes[0] !== FORMAT) {
-        return null;
-      }
-      try {
-        const plaintext = await crypto.subtle.decrypt(
-          {
-            name: "AES-GCM",
-            iv: bytes.subarray(1, 1 + NONCE_LENGTH),
-            additionalData: hexToBytes(hash),
-            tagLength: TAG_LENGTH * 8,
-          },
-          await chunkKey(hash),
-          bytes.subarray(1 + NONCE_LENGTH),
-        );
-        return new Uint8Array(plaintext);
-      } catch {
-        // Web Crypto reports a failed tag check as an OperationError.
-        return null;
-      }
+      return openWith(await chunkKey(hash), hexToBytes(hash), new Uint8Array(sealed));
+    },
+    async recordName(label: string): Promise<Uint8Array<ArrayBuffer>> {
+      const mac = await crypto.subtle.sign("HMAC", (await recordKeys()).name, new TextEncoder().encode(label));
+      return new Uint8Array(mac).slice(0, RECORD_NAME_LENGTH);
+    },
+    async sealRecord(name: Uint8Array<ArrayBuffer>, plaintext: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
+      return sealWith((await recordKeys()).seal, name, plaintext);
+    },
+    async openRecord(name: Uint8Array<ArrayBuffer>, sealed: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer> | null> {
+      return openWith((await recordKeys()).seal, name, sealed);
     },
   };
+}
+
+/** Encrypts `plaintext` with `key` and a random nonce, bound to `aad`: the format byte, the nonce, then the ciphertext and tag. */
+async function sealWith(
+  key: CryptoKey,
+  aad: Uint8Array<ArrayBuffer>,
+  plaintext: ArrayBuffer | Uint8Array<ArrayBuffer>,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const nonce = crypto.getRandomValues(new Uint8Array(NONCE_LENGTH));
+  const ciphertext = await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce, additionalData: aad, tagLength: TAG_LENGTH * 8 }, key, plaintext);
+  const sealed = new Uint8Array(1 + NONCE_LENGTH + ciphertext.byteLength);
+  sealed[0] = FORMAT;
+  sealed.set(nonce, 1);
+  sealed.set(new Uint8Array(ciphertext), 1 + NONCE_LENGTH);
+  return sealed;
+}
+
+/** Decrypts what {@link sealWith} made, or returns `null` if it didn't make it with `key` and `aad`. */
+async function openWith(key: CryptoKey, aad: Uint8Array<ArrayBuffer>, sealed: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer> | null> {
+  if (sealed.byteLength < SEAL_OVERHEAD || sealed[0] !== FORMAT) {
+    return null;
+  }
+  try {
+    const plaintext = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: sealed.subarray(1, 1 + NONCE_LENGTH), additionalData: aad, tagLength: TAG_LENGTH * 8 },
+      key,
+      sealed.subarray(1 + NONCE_LENGTH),
+    );
+    return new Uint8Array(plaintext);
+  } catch {
+    // Web Crypto reports a failed tag check as an OperationError.
+    return null;
+  }
 }
 
 /** HKDF-SHA-256 with no salt, as the Volume's key is already uniformly random. */
