@@ -55,6 +55,13 @@ type Options struct {
 	// carries only what changed (ADR 0039), as its Hello reply says, for
 	// each connection.
 	AcceptsDeltas func() bool
+	// IncarnationFile is where a Volume remembers its Incarnation across
+	// restarts (ADR 0027), or empty to remember it only while it runs.
+	IncarnationFile string
+
+	// counts, if set, are the counts to add to: those of the FS this one
+	// takes over from.
+	counts *counts
 }
 
 // Observer is told how long each Commit took, and its error: one wrapping
@@ -76,12 +83,19 @@ type CommitStats struct {
 	Recovered uint64
 }
 
-// CommitStats returns the file system's Commit counts.
-func (f *FS) CommitStats() CommitStats {
-	return CommitStats{Uploaded: f.uploaded.Load(), Reused: f.reused.Load(), Recovered: f.recovered.Load()}
+// counts are what CommitStats reports.
+type counts struct {
+	uploaded, reused, recovered atomic.Uint64
 }
 
-// FS is a mounted Volume's file system.
+// CommitStats returns the file system's Commit counts.
+func (c *counts) CommitStats() CommitStats {
+	return CommitStats{Uploaded: c.uploaded.Load(), Reused: c.reused.Load(), Recovered: c.recovered.Load()}
+}
+
+// FS is the file system of one Incarnation of a Volume: everything in it is
+// known by IDs that only that Incarnation gave. Volume serves the current
+// one.
 type FS struct {
 	*meta.Cache
 	call    Caller
@@ -98,7 +112,11 @@ type FS struct {
 	// acceptsDeltas is Options.AcceptsDeltas.
 	acceptsDeltas func() bool
 
-	uploaded, reused, recovered atomic.Uint64
+	*counts
+
+	// unsure is the Recovered copies that may have been saved, by what
+	// they're of. Only recovery uses it, which runs one at a time.
+	unsure map[leftover]besideFile
 
 	// space is the Volume's size and Used space, and this machine's
 	// unsaved growth (ADR 0037).
@@ -144,7 +162,13 @@ func New(c Caller, opts Options) *FS {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
+	if opts.counts == nil {
+		opts.counts = &counts{}
+	}
 	f := &FS{
+		counts: opts.counts,
+		unsure: map[leftover]besideFile{},
+
 		Cache:   meta.New(c),
 		call:    c,
 		extents: data.NewExtentCache(c, opts.Logger),

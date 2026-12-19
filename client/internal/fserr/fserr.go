@@ -38,6 +38,7 @@ const (
 	StatusCannotDelete           = 0xC0000121
 	StatusIOTimeout              = 0xC00000B5
 	StatusDiskFull               = 0xC000007F
+	StatusFileInvalid            = 0xC0000098
 )
 
 // Status is what an adapter returns for an error.
@@ -90,10 +91,16 @@ var codes = map[flarefsv1.Code]Status{
 // the server would make. Writing a file open only for reading gives EBADF;
 // a file another machine changed while it was open for writing, a lost or
 // ended connection, or a chunk transfer that kept failing, EIO and
-// STATUS_UNEXPECTED_NETWORK_ERROR; and anything else EIO.
+// STATUS_UNEXPECTED_NETWORK_ERROR; a file from before the Volume was rolled
+// back, ESTALE and STATUS_FILE_INVALID; and anything else EIO.
 func Of(err error) Status {
 	if err == nil {
 		return Status{0, StatusSuccess}
+	}
+	if errors.Is(err, vfs.ErrRolledBack) {
+		// On ESTALE, Linux looks a path up again from the root, and tries
+		// once more, so only what was already open fails (ADR 0027).
+		return Status{syscall.ESTALE, StatusFileInvalid}
 	}
 	var r *session.RefusalError
 	if errors.As(err, &r) {

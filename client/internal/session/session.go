@@ -150,6 +150,16 @@ type Config struct {
 	// each reconnect, before its Hello, and must not block for long or make
 	// calls. Without it, a reconnect starts a new Session.
 	Handles func() []uint64
+	// OnHello receives what each connection's Hello was answered with: the
+	// first before Open returns, and each reconnect's before OnReconnect.
+	// It's called before anything else the connection brings is handled,
+	// its pushes included, and after everything the one before it did.
+	// If the Volume's Incarnation has changed (ADR 0027), calls made before
+	// must not go out on the new connection, as their IDs may now be other
+	// files': one whose context ends before OnHello returns doesn't, as no
+	// call is sent once its context has ended. It must not block for long
+	// or make calls.
+	OnHello func(Info)
 	// OnReconnect is called after the Session has connected again, before
 	// any call is sent on the new connection. Everything cached from the
 	// old connection may be stale, as pushes were missed. resumed says the
@@ -188,6 +198,9 @@ type Info struct {
 	// Resumed says the connection's Hello resumed the Session the last one
 	// had (ADR 0040).
 	Resumed bool
+	// Incarnation is the Volume's, which only a Rollback changes (ADR
+	// 0027), or empty from a server that has none.
+	Incarnation []byte
 	// resumeSecret resumes the Session after a drop, held only in memory.
 	resumeSecret []byte
 }
@@ -555,7 +568,7 @@ func (s *Session) connect(ctx context.Context, prev *Info) (*connection, Info, e
 	if err != nil {
 		return nil, Info{}, fmt.Errorf("connecting: %w", err)
 	}
-	conn := newConnection(t, pushes{changes: s.cfg.OnChanges, lost: s.cfg.OnLostChunks, usage: s.cfg.OnUsage, folders: s.cfg.OnFolders, stale: s.cfg.OnCachesStale},
+	conn := newConnection(t, pushes{hello: s.hello, changes: s.cfg.OnChanges, lost: s.cfg.OnLostChunks, usage: s.cfg.OnUsage, folders: s.cfg.OnFolders, stale: s.cfg.OnCachesStale},
 		s.markDown, s.cfg.ReplyTimeout, s.cfg.SlowReply, s.log)
 	if c, ok := t.(credentialed); ok {
 		conn.sent = c.Credential()
@@ -578,20 +591,10 @@ func (s *Session) connect(ctx context.Context, prev *Info) (*connection, Info, e
 		conn.fail(err)
 		return nil, Info{}, err
 	}
-	info := Info{
-		SessionID:     h.GetSession(),
-		VolumeLabel:   h.GetVolumeLabel(),
-		HoldsCommits:  h.GetHoldsCommits(),
-		AcceptsDeltas: h.GetAcceptsDeltas(),
-		Resumed:       h.GetResumed(),
-		resumeSecret:  h.GetResumeSecret(),
-	}
-	if s.cfg.DeviceID != "" {
-		if len(h.GetCacheKey()) != CacheKeyLength {
-			conn.fail(ErrNoCacheKey)
-			return nil, Info{}, ErrNoCacheKey
-		}
-		info.CacheKey = h.GetCacheKey()
+	info, err := s.infoOf(h)
+	if err != nil {
+		conn.fail(err)
+		return nil, Info{}, err
 	}
 	if info.Resumed {
 		s.log.Info("session resumed", slog.String("session", info.SessionID))
@@ -601,6 +604,38 @@ func (s *Session) connect(ctx context.Context, prev *Info) (*connection, Info, e
 	}
 	go s.ping(conn)
 	return conn, info, nil
+}
+
+// infoOf returns what a Hello was answered with, or ErrNoCacheKey if it
+// gave a device ID and got no key.
+func (s *Session) infoOf(h *flarefsv1.HelloResult) (Info, error) {
+	info := Info{
+		SessionID:     h.GetSession(),
+		VolumeLabel:   h.GetVolumeLabel(),
+		HoldsCommits:  h.GetHoldsCommits(),
+		AcceptsDeltas: h.GetAcceptsDeltas(),
+		Resumed:       h.GetResumed(),
+		Incarnation:   h.GetIncarnation(),
+		resumeSecret:  h.GetResumeSecret(),
+	}
+	if s.cfg.DeviceID != "" {
+		if len(h.GetCacheKey()) != CacheKeyLength {
+			return Info{}, ErrNoCacheKey
+		}
+		info.CacheKey = h.GetCacheKey()
+	}
+	return info, nil
+}
+
+// hello hands a Hello's answer to Config.OnHello, unless the answer ends
+// the Session.
+func (s *Session) hello(h *flarefsv1.HelloResult) {
+	if s.cfg.OnHello == nil {
+		return
+	}
+	if info, err := s.infoOf(h); err == nil {
+		s.cfg.OnHello(info)
+	}
 }
 
 // resumeOf returns the resume for a reconnect's Hello: the Session `prev`
@@ -618,7 +653,7 @@ func (s *Session) resumeOf(prev *Info) *flarefsv1.Resume {
 			slog.Int("handles", len(handles)), slog.Int("max", maxResumeHandles))
 		return nil
 	}
-	return &flarefsv1.Resume{Session: prev.SessionID, Secret: prev.resumeSecret, Handles: handles}
+	return &flarefsv1.Resume{Session: prev.SessionID, Secret: prev.resumeSecret, Handles: handles, Incarnation: prev.Incarnation}
 }
 
 // maxResumeHandles is the most Handles a resume may list: the server
@@ -706,6 +741,9 @@ func (s *Session) supervise(conn *connection) {
 		err := ended
 		if err == nil {
 			s.log.Warn("connection lost", slog.Any("err", conn.err()))
+			// So no push of the old connection's is handled after the new
+			// one's Hello.
+			<-conn.readDone
 			next, info, err = s.reconnect()
 		}
 		if err != nil {

@@ -53,6 +53,8 @@ type fakeServer struct {
 	used uint64
 	// usageAfterHello, if set, is pushed right after each Hello's reply.
 	usageAfterHello *flarefsv1.Usage
+	// incarnation is what each Hello is answered with.
+	incarnation []byte
 	// tokens, if set, gives each connection the token it was dialled with.
 	tokens *settableTokens
 	// kinds holds the kind of each call other than Hello that was written,
@@ -63,6 +65,18 @@ type fakeServer struct {
 	resumes bool
 	// secrets holds the resume secret last given for each Session.
 	secrets map[string][]byte
+}
+
+func (f *fakeServer) incarnationNow() []byte {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.incarnation
+}
+
+func (f *fakeServer) setIncarnation(inc string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.incarnation = []byte(inc)
 }
 
 // writtenKinds returns the kind of each call other than Hello written so
@@ -238,7 +252,7 @@ func (c *fakeConn) handle(m *flarefsv1.ClientMessage) {
 			c.reply(&flarefsv1.Reply{Id: m.GetId(), Result: &flarefsv1.Reply_Error{Error: &flarefsv1.Error{Code: code, Detail: "no"}}})
 			return
 		}
-		result := &flarefsv1.HelloResult{Session: fmt.Sprintf("s%d", c.n), VolumeLabel: "Test", HoldsCommits: true, AcceptsDeltas: true, Size: size, Used: used,
+		result := &flarefsv1.HelloResult{Session: fmt.Sprintf("s%d", c.n), VolumeLabel: "Test", HoldsCommits: true, AcceptsDeltas: true, Size: size, Used: used, Incarnation: f.incarnationNow(),
 			ResumeSecret: []byte(fmt.Sprintf("secret-%d", c.n))}
 		f.mu.Lock()
 		if r := h.GetResume(); f.resumes && r != nil && bytes.Equal(f.secrets[r.GetSession()], r.GetSecret()) {

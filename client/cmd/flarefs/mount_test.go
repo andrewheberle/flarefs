@@ -78,7 +78,7 @@ func fakeEnv(signIn bool, stderr *bytes.Buffer) environment {
 		hostname:      func() (string, error) { return "test-host", nil },
 		newDialer:     func(mountConfig) session.Dialer { return &helloDialer{} },
 		newFetcher:    func(mountConfig, func(bool)) chunkClient { return noFetcher{} },
-		serve: func(context.Context, mountConfig, *volume.FS, *slog.Logger, opObserver) error {
+		serve: func(context.Context, mountConfig, *volume.Volume, *slog.Logger, opObserver) error {
 			return errNotImplemented
 		},
 		stderr: stderr,
@@ -567,7 +567,7 @@ func TestRunMountFileInfoTimeout(t *testing.T) {
 	env := fakeEnv(true, &stderr)
 	env.userCacheDir = func() (string, error) { return t.TempDir(), nil }
 	var got time.Duration
-	env.serve = func(_ context.Context, cfg mountConfig, _ *volume.FS, _ *slog.Logger, _ opObserver) error {
+	env.serve = func(_ context.Context, cfg mountConfig, _ *volume.Volume, _ *slog.Logger, _ opObserver) error {
 		got = cfg.fileInfoTimeout
 		return errNotImplemented
 	}
@@ -689,7 +689,7 @@ func TestRunMountWritesTraces(t *testing.T) {
 	env := fakeEnv(true, &stderr)
 	env.stdout = &stdout
 	env.userCacheDir = func() (string, error) { return t.TempDir(), nil }
-	env.serve = func(ctx context.Context, _ mountConfig, _ *volume.FS, logger *slog.Logger, _ opObserver) error {
+	env.serve = func(ctx context.Context, _ mountConfig, _ *volume.Volume, logger *slog.Logger, _ opObserver) error {
 		ctx, span := tracing.Start(ctx, "a file system call")
 		logger.InfoContext(ctx, "inside the call")
 		span.End()
@@ -718,7 +718,7 @@ func TestRunMountServesMetrics(t *testing.T) {
 	var scraped string
 	env := fakeEnv(true, &stderr)
 	env.userCacheDir = func() (string, error) { return t.TempDir(), nil }
-	env.serve = func(ctx context.Context, _ mountConfig, _ *volume.FS, _ *slog.Logger, obs opObserver) error {
+	env.serve = func(ctx context.Context, _ mountConfig, _ *volume.Volume, _ *slog.Logger, obs opObserver) error {
 		obs.ObserveOp(ctx, "GetSecurityByName", time.Millisecond, nil)
 		m := servingAddr.FindStringSubmatch(stderr.String())
 		if m == nil {
@@ -796,7 +796,7 @@ func TestRunMountLogFile(t *testing.T) {
 			env := fakeEnv(true, &stderr)
 			env.userCacheDir = func() (string, error) { return t.TempDir(), nil }
 			served := false
-			env.serve = func(context.Context, mountConfig, *volume.FS, *slog.Logger, opObserver) error {
+			env.serve = func(context.Context, mountConfig, *volume.Volume, *slog.Logger, opObserver) error {
 				served = true
 				return errNotImplemented
 			}

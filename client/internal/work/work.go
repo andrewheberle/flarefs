@@ -6,6 +6,8 @@ package work
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -76,6 +78,10 @@ type Dir struct {
 
 	mu     sync.Mutex
 	copies map[uint64]*Copy
+	// subs are the names of the folders NewSub has made.
+	subs map[string]bool
+	// closed is set by Close: no Copy is filled after it.
+	closed atomic.Bool
 	// sourcing, if set, makes Working copies sparse: see SetSources. It's
 	// atomic, not under mu, as a Copy reads it holding its own lock, which
 	// Peek and Release must be free to take after mu.
@@ -84,6 +90,9 @@ type Dir struct {
 
 // ErrNoKey is a Working copy filled, or leftovers listed, before SetKey.
 var ErrNoKey = errors.New("the Working copies have no key yet")
+
+// ErrClosed is a Working copy filled after its Dir was closed.
+var ErrClosed = errors.New("the Working copies are closed")
 
 // SetKey gives the Dir the Device's cache key for the Volume, which the
 // Volume releases at each Hello (ADR 0024). The key is held only in memory.
@@ -417,18 +426,98 @@ func (d *Dir) RemoveLeftover(id uint64) error {
 	return nil
 }
 
-// Close closes every Copy's file, for when the client stops. It deletes
-// nothing: a dirty Copy stays on disk, for Recover at the next start.
+// Close closes every Copy's file, for when the client stops, or the Volume
+// was rolled back, and lets no other be filled. It deletes nothing: a dirty
+// Copy stays on disk, and is a leftover from then on, to be recovered.
 // Windows can't delete a file that's open, so the files must be closed
-// before then.
+// before then. It waits for what's using each Copy.
 func (d *Dir) Close() {
 	d.mu.Lock()
-	defer d.mu.Unlock()
-	for id, c := range d.copies {
+	d.closed.Store(true)
+	copies := d.copies
+	d.copies = map[uint64]*Copy{}
+	d.mu.Unlock()
+	// Without d.mu, which is taken after a Copy's own lock. A Copy being
+	// filled meanwhile finds the Dir closed, or is closed here after.
+	for _, c := range copies {
 		c.mu.Lock()
 		c.closeLocked()
 		c.mu.Unlock()
-		delete(d.copies, id)
+	}
+}
+
+// subPrefix starts the name of a Dir's folder inside another: see NewSub.
+const subPrefix = "incarnation-"
+
+// NewSub returns a new Dir in a folder of its own inside d's, with d's key,
+// for the files of the Volume's next Incarnation, whose IDs may be those of
+// other files (ADR 0027). If its folder can't be made, it returns the
+// error with the Dir, whose Copies then can't be filled.
+func (d *Dir) NewSub() (*Dir, error) {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b) // never fails
+	name := subPrefix + hex.EncodeToString(b)
+	d.mu.Lock()
+	if d.subs == nil {
+		d.subs = map[string]bool{}
+	}
+	d.subs[name] = true
+	d.mu.Unlock()
+	sub := &Dir{root: filepath.Join(d.root, name), copies: map[uint64]*Copy{}}
+	sub.keys.Store(d.keys.Load())
+	if err := os.MkdirAll(sub.root, 0o700); err != nil {
+		return sub, fmt.Errorf("creating the Working copies' folder: %w", err)
+	}
+	return sub, nil
+}
+
+// Subs opens the folders earlier runs' NewSub made inside d's, with d's
+// key, for their leftovers to be recovered. It leaves out those this run
+// made, which may be in use.
+func (d *Dir) Subs() ([]*Dir, error) {
+	entries, err := os.ReadDir(d.root)
+	if err != nil {
+		return nil, fmt.Errorf("listing the Working copies' folders: %w", err)
+	}
+	var subs []*Dir
+	var errs []error
+	for _, e := range entries {
+		d.mu.Lock()
+		mine := d.subs[e.Name()]
+		d.mu.Unlock()
+		if mine || !e.IsDir() || !strings.HasPrefix(e.Name(), subPrefix) {
+			continue
+		}
+		sub, err := OpenDir(filepath.Join(d.root, e.Name()))
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		sub.keys.Store(d.keys.Load())
+		subs = append(subs, sub)
+	}
+	return subs, errors.Join(errs...)
+}
+
+// RemoveIfEmpty deletes the Dir's folder, if nothing is left in it.
+func (d *Dir) RemoveIfEmpty() { _ = os.Remove(d.root) }
+
+// SetPaths records where each file with unsaved changes is, as path gives
+// it, for recovery. A file path doesn't know keeps the path it has.
+func (d *Dir) SetPaths(path func(id uint64) ([]string, error)) {
+	d.mu.Lock()
+	copies := make([]*Copy, 0, len(d.copies))
+	for _, c := range d.copies {
+		copies = append(copies, c)
+	}
+	d.mu.Unlock()
+	for _, c := range copies {
+		if v, ok := c.View(); !ok || !v.Dirty {
+			continue
+		}
+		if p, err := path(c.id); err == nil {
+			_ = c.SetPath(p) // else it's recovered by the path it has
+		}
 	}
 }
 
@@ -469,14 +558,17 @@ func (d *Dir) Len() int {
 }
 
 // Acquire returns the file's Copy, holding a reference to it until Release.
-// The Copy may not have content yet: see Fill.
+// The Copy may not have content yet: see Fill. A closed Dir's is never
+// filled, nor kept in d, where it would hide a leftover.
 func (d *Dir) Acquire(id uint64) *Copy {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	c := d.copies[id]
 	if c == nil {
 		c = &Copy{dir: d, id: id}
-		d.copies[id] = c
+		if !d.closed.Load() {
+			d.copies[id] = c
+		}
 	}
 	c.refs++
 	return c
@@ -678,6 +770,9 @@ func (c *Copy) FillSparse(ctx context.Context, st State, pieces []Piece, size in
 	if c.content != nil {
 		return nil
 	}
+	if c.dir.closed.Load() {
+		return ErrClosed
+	}
 	k, err := c.dir.key()
 	if err != nil {
 		return err
@@ -742,6 +837,9 @@ func (c *Copy) FillFrom(st State, pieces []Piece, fill func(w io.Writer) error) 
 	defer c.publishLocked()
 	if c.content != nil {
 		return nil
+	}
+	if c.dir.closed.Load() {
+		return ErrClosed
 	}
 	k, err := c.dir.key()
 	if err != nil {
@@ -1412,10 +1510,14 @@ func (c *Copy) copyPart(f *os.File, s *snapshot, regions spans) error {
 }
 
 // Discard drops the content, as after an overwrite: the next write fills
-// the Copy again from the current Generation.
+// the Copy again from the current Generation. Once the Dir is closed, what
+// it has on disk is a leftover, and is kept.
 func (c *Copy) Discard() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.dir.closed.Load() {
+		return
+	}
 	defer c.publishLocked()
 	c.discardLocked()
 }

@@ -1246,3 +1246,43 @@ type staticTokens string
 func (s staticTokens) Token(context.Context) (string, error) { return string(s), nil }
 
 func (s staticTokens) Refresh(context.Context, string) (string, error) { return string(s), nil }
+
+// TestForgetSeen checks that after a Rollback a cached chunk still reads
+// without a fetch, but isn't taken to be in the Volume until it's uploaded,
+// or the server says the Volume has it (ADR 0027).
+func TestForgetSeen(t *testing.T) {
+	again := map[string]func(*Store, [32]byte, []byte) error{
+		"uploaded again":         func(s *Store, h [32]byte, b []byte) error { return s.Put(h, b) },
+		"the server says it has": func(s *Store, h [32]byte, _ []byte) error { s.Seen(h); return nil },
+	}
+	for name, see := range again {
+		t.Run(name, func(t *testing.T) {
+			s := openStore(t, t.TempDir(), 1<<20, nil) // nothing to fetch from
+			b := []byte("a chunk")
+			h := sha256.Sum256(b)
+			if err := s.Put(h, b); err != nil {
+				t.Fatal(err)
+			}
+			if !s.Has(h) {
+				t.Fatal("a chunk just uploaded isn't seen")
+			}
+			s.ForgetSeen()
+			if s.Has(h) {
+				t.Error("the chunk is still taken to be in the Volume")
+			}
+			got := make([]byte, len(b))
+			if n, err := s.ReadAt(t.Context(), Extent{Hash: h, Length: uint32(len(b))}, got, 0); err != nil || string(got[:n]) != string(b) {
+				t.Errorf("reading it = %q, %v; want its content, from the cache", got[:n], err)
+			}
+			if s.Has(h) {
+				t.Error("reading it from the cache says the Volume has it")
+			}
+			if err := see(s, h, b); err != nil {
+				t.Fatal(err)
+			}
+			if !s.Has(h) {
+				t.Error("the chunk still isn't seen")
+			}
+		})
+	}
+}

@@ -136,7 +136,7 @@ The Worker logs to Workers Logs (`"observability"` in the config), and `npx wran
 
 ## Backups and rollback
 
-The operator's **Rollback** of a **Volume** (ADR 0027) and **Backups** outside the account (ADR 0028) are designed but not built yet (#177). Until then, the bucket lock (deploying.md step 2) keeps each chunk for 7 days after it's written, and each file's **Generation history** keeps earlier versions that users restore themselves with `flarefs history`.
+The operator's **Rollback** of a **Volume** (ADR 0027) and **Backups** outside the account (ADR 0028) are designed but not built yet (#177), apart from how clients react to a **Rollback** ([using.md](using.md#saving-conflicts-and-recovered-copies)). Until then, the bucket lock (deploying.md step 2) keeps each chunk for 7 days after it's written, and each file's **Generation history** keeps earlier versions that users restore themselves with `flarefs history`.
 
 ## Upgrading from older versions
 

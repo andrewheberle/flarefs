@@ -48,6 +48,11 @@ var ErrNameTooLong = errors.New("the name is longer than 255 UTF-16 code units")
 // Conflicted copy. The application must open the file again (#434).
 var ErrChangedElsewhere = errors.New("another machine changed the file while it was open for writing: open it again")
 
+// ErrRolledBack is returned for a file or folder known, or opened, before
+// the Volume was rolled back (ADR 0027), whose ID may now be another's. The
+// application must find and open it again, by its path.
+var ErrRolledBack = errors.New("the Volume was rolled back: open the file again")
+
 // Space is a mounted Volume's size and free space, in bytes, as the
 // adapters report them.
 type Space struct {
