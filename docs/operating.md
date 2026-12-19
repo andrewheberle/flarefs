@@ -205,12 +205,12 @@ mkdir restored
 flarefs restore --master-key-file "$SECRETS_DIR/master-key-1" /mnt/backups/<volume ID> /Projects/Plan.docx --to-folder restored
 ```
 
-`/` restores the whole **Volume**. The files come from the newest complete snapshot unless `--snapshot <ID>` names another. Add `--dry-run` first to see what it would write, and which files lack chunks.
+`/` restores the whole **Volume**. The files come from the newest complete snapshot unless `--snapshot <ID>` names another. Add `--dry-run` first to see what it would write, and which files lack chunks. It checks that each chunk is there at the right size, but doesn't read it, so a damaged one can still turn up in the restore.
 
 - It never overwrites: if anything it would write in that folder is there already, it writes nothing. After a restore that was stopped, use a new folder.
 - It checks each file as it goes, and skips one it can't restore, such as one whose chunk is missing or damaged, with a `Skipped` line saying why. An earlier snapshot may still have that file whole.
-- Files keep the times they were written, but not their attributes or the times they were created. They're readable only by the user who restores them, so on Linux, change their owner or permissions before handing them on.
-- It exits with 0 once everything is restored, 65 if it skipped any files, and 1 for anything else. A full disk stops it.
+- Files keep the times they were written, but not their attributes or the times they were created. On Linux they're readable only by the user who restores them, so change their owner or permissions before handing them on. On Windows they get the permissions of the folder they're restored into, so make sure first that only the right people can read it.
+- It exits with 0 once everything is restored, 65 if it skipped any files, and 1 for anything else. A problem with the folder it restores to, such as a full disk, stops it.
 
 To check the chunks for damage, run `sha256sum --check --quiet checksums/*.sha256` in the folder. It checks every chunk the files list, and not the snapshots or the wrapped keys, nor whether a checksum file is missing. A run checks only that each chunk it needs is there, and checks the last snapshot's records as it builds on them. If a chunk is damaged, delete it, and the next run downloads it again if the **Volume** still needs it. A full check of a **Backup** is [#313](https://github.com/andrewheberle/flarefs/issues/313).
 

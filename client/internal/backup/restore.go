@@ -35,6 +35,9 @@ type RestoreConfig struct {
 	// was skipped.
 	Each   func(path []string, e Entry, err error)
 	Logger *slog.Logger
+
+	// link replaces os.Root.Link in tests.
+	link func(root *os.Root, from, to string) error
 }
 
 // Restored counts what a restore did, or a dry run would do.
@@ -80,10 +83,13 @@ func (s *Snapshot) Restore(ctx context.Context, at Found, cfg RestoreConfig) (_ 
 		return Restored{}, fmt.Errorf("opening the folder to restore to: %w", err)
 	}
 	defer func() { _ = root.Close() }()
-	if inside, err := isInside(cfg.To, s.dir); err != nil {
+	if inside, err := isInside(root, s.dir); err != nil {
 		return Restored{}, err
 	} else if inside {
 		return Restored{}, fmt.Errorf("the folder %s is in the Backup itself: restore to another", cfg.To)
+	}
+	if cfg.link == nil {
+		cfg.link = (*os.Root).Link
 	}
 	var suffix [8]byte
 	_, _ = rand.Read(suffix[:])
@@ -100,17 +106,27 @@ func (s *Snapshot) Restore(ctx context.Context, at Found, cfg RestoreConfig) (_ 
 	return r.done, nil
 }
 
-// isInside reports whether dir is the folder parent, or anywhere in it.
-func isInside(dir, parent string) (bool, error) {
+// isInside reports whether root is the folder parent, or anywhere in it.
+func isInside(root *os.Root, parent string) (bool, error) {
 	want, err := os.Stat(parent)
 	if err != nil {
 		return false, fmt.Errorf("checking the Backup's folder: %w", err)
 	}
-	if dir, err = filepath.Abs(dir); err == nil {
+	dir, err := filepath.Abs(root.Name())
+	if err == nil {
 		dir, err = filepath.EvalSymlinks(dir)
 	}
 	if err != nil {
 		return false, fmt.Errorf("checking the folder to restore to: %w", err)
+	}
+	// The path has to lead to the folder that's open, as that's what's
+	// written to, and it may have changed since.
+	opened, err := root.Stat(".")
+	if err != nil {
+		return false, fmt.Errorf("checking the folder to restore to: %w", err)
+	}
+	if found, err := os.Stat(dir); err != nil || !os.SameFile(found, opened) {
+		return false, fmt.Errorf("the folder %s was replaced as the restore started", root.Name())
 	}
 	for {
 		if info, err := os.Stat(dir); err == nil && os.SameFile(info, want) {
@@ -222,10 +238,7 @@ func (r *restore) one(ctx context.Context, to []string, e Entry) error {
 	if r.cfg.DryRun {
 		return nil
 	}
-	if err := r.root.Mkdir(name, 0o700); err != nil {
-		return skipError{fmt.Errorf("making the folder: %w", err)}
-	}
-	return nil
+	return nameError(r.root.Mkdir(name, 0o700))
 }
 
 // free checks that nothing has the name yet, and that something could.
@@ -234,10 +247,26 @@ func (r *restore) free(name string) error {
 	if err == nil {
 		return skipError{errTaken}
 	}
-	if !errors.Is(err, fs.ErrNotExist) {
-		return skipError{fmt.Errorf("checking its name: %w", err)}
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
 	}
-	return nil
+	return nameError(err)
+}
+
+// nameError returns the error for a name that couldn't be made, or nil if
+// err is. If the name is why, only what has it is skipped. Anything else,
+// such as a full disk, is the folder's fault, so it stops the restore.
+func nameError(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, fs.ErrExist):
+		return skipError{errTaken}
+	case isBadName(err):
+		return skipError{fmt.Errorf("this machine can't have a file with its name: %w", err)}
+	default:
+		return fmt.Errorf("making a file or folder: %w", err)
+	}
 }
 
 func (r *restore) file(ctx context.Context, name string, e Entry) (err error) {
@@ -253,8 +282,8 @@ func (r *restore) file(ctx context.Context, name string, e Entry) (err error) {
 		}
 		return nil
 	}
-	// An error in writing is the folder's, such as a full disk, rather than
-	// the file's, so it stops the restore.
+	// An error in writing is the folder's rather than the file's, so it stops
+	// the restore.
 	tmp := filepath.Join(filepath.Dir(name), r.tmp)
 	f, err := r.root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
@@ -285,12 +314,34 @@ func (r *restore) file(ctx context.Context, name string, e Entry) (err error) {
 	if err := r.root.Chtimes(tmp, time.Time{}, time.Unix(0, e.WrittenNs)); err != nil {
 		return fmt.Errorf("setting a file's written time: %w", err)
 	}
-	// A rename can replace a file, so look again now that it's whole.
-	if err := r.free(name); err != nil {
-		return err
+	return r.publish(tmp, name)
+}
+
+// publish gives the whole file tmp its name. Unlike a rename alone, it never
+// replaces a file that something else made there meanwhile.
+func (r *restore) publish(tmp, name string) error {
+	err := r.cfg.link(r.root, tmp, name)
+	if err == nil {
+		if err := r.root.Remove(tmp); err != nil {
+			return fmt.Errorf("removing a file's temporary name: %w", err)
+		}
+		return nil
 	}
-	if err := r.root.Rename(tmp, name); err != nil {
-		return skipError{fmt.Errorf("naming it: %w", err)}
+	if errors.Is(err, fs.ErrExist) {
+		return skipError{errTaken}
+	}
+	// Some file systems, such as FAT, have no links. There, take the name
+	// with an empty file, which fails if it's taken, and replace that.
+	f, err := r.root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return nameError(err)
+	}
+	if err = f.Close(); err == nil {
+		err = r.root.Rename(tmp, name)
+	}
+	if err != nil {
+		_ = r.root.Remove(name)
+		return fmt.Errorf("naming a file: %w", err)
 	}
 	return nil
 }

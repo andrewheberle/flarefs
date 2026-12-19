@@ -98,7 +98,7 @@ func (c *restoreCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, arg
 	out := newRestoreOutput(cfg, c.env.stdout, c.env.stderr)
 	done, err := s.Restore(ctx, at, backup.RestoreConfig{To: cfg.toFolder, DryRun: cfg.dryRun, Each: out.each, Logger: log})
 	if err != nil && !errors.Is(err, backup.ErrSkipped) {
-		return errors.Join(fmt.Errorf("restoring from the snapshot %s: %w", s.ID, err), out.w.Flush())
+		return errors.Join(fmt.Errorf("restoring from the snapshot %s: %w", s.ID, err), out.flush())
 	}
 	if printErr := out.finish(done); printErr != nil {
 		return printErr
@@ -131,6 +131,8 @@ type restoreOutput struct {
 	cfg   restoreConfig
 	w     *bufio.Writer
 	notes io.Writer
+	// notesErr is the first error writing to notes.
+	notesErr error
 }
 
 func newRestoreOutput(cfg restoreConfig, out, notes io.Writer) *restoreOutput {
@@ -141,12 +143,14 @@ func newRestoreOutput(cfg restoreConfig, out, notes io.Writer) *restoreOutput {
 	return o
 }
 
-// each is told of each file and folder. An error writing to w comes back
-// from finish.
+// each is told of each file and folder. An error writing comes back from
+// flush.
 func (o *restoreOutput) each(path []string, e backup.Entry, err error) {
 	switch {
 	case err != nil:
-		_, _ = fmt.Fprintf(o.notes, "Skipped %s: %v\n", volumePath(path), err)
+		if _, err := fmt.Fprintf(o.notes, "Skipped %s: %v\n", volumePath(path), err); err != nil && o.notesErr == nil {
+			o.notesErr = err
+		}
 	case o.cfg.dryRun:
 		printFile(o.w, path, e)
 	}
@@ -158,8 +162,13 @@ func (o *restoreOutput) finish(done backup.Restored) error {
 		did = "Would restore"
 	}
 	_, _ = fmt.Fprintf(o.w, "%s to %s: files %d, folders %d, bytes %d, skipped %d\n", did, o.cfg.toFolder, done.Files, done.Folders, done.Bytes, done.Skipped)
-	if err := o.w.Flush(); err != nil {
-		return fmt.Errorf("printing what was restored: %w", err)
+	return o.flush()
+}
+
+// flush returns the first error printing any of it.
+func (o *restoreOutput) flush() error {
+	if err := errors.Join(o.w.Flush(), o.notesErr); err != nil {
+		return fmt.Errorf("printing what was restored or skipped: %w", err)
 	}
 	return nil
 }

@@ -72,6 +72,12 @@ func TestRestoreOutput(t *testing.T) {
 	if err := o.finish(backup.Restored{}); !errors.Is(err, io.ErrShortWrite) {
 		t.Errorf("a failed write: %v", err)
 	}
+	o = newRestoreOutput(restoreConfig{}, io.Discard, &failsOnce{})
+	o.each([]string{"a"}, backup.Entry{}, errors.New("it's damaged"))
+	o.each([]string{"b"}, backup.Entry{}, errors.New("it's damaged"))
+	if err := o.finish(backup.Restored{Skipped: 2}); !errors.Is(err, io.ErrShortWrite) {
+		t.Errorf("a failed write of a skipped file: %v", err)
+	}
 }
 
 func TestRestoreExitStatus(t *testing.T) {

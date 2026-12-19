@@ -8,8 +8,10 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -293,5 +295,120 @@ func TestRestoreStopsWhenCancelled(t *testing.T) {
 	}
 	if got := held(t, to); !maps.Equal(got, map[string]string{"a": "one"}) {
 		t.Errorf("it left %q", got)
+	}
+}
+
+// TestRestoreLosesNoRace makes a file with the name just before a restored
+// one would get it.
+func TestRestoreLosesNoRace(t *testing.T) {
+	f := newSealedFixture(t)
+	f.file(2, rootID, 1, "a", false, "restored")
+	f.file(3, rootID, 1, "b", false, "restored")
+	f.mustRun()
+	s := f.open("")
+	at, _ := s.Find(nil)
+	noLinks := func(*os.Root, string, string) error { return &os.LinkError{Op: "link", Err: syscall.EPERM} }
+	for name, link := range map[string]func(*os.Root, string, string) error{"with links": (*os.Root).Link, "without links": noLinks} {
+		t.Run(name, func(t *testing.T) {
+			to := t.TempDir()
+			done, err := s.Restore(t.Context(), at, RestoreConfig{To: to, Logger: f.cfg.Logger, link: func(root *os.Root, from, name string) error {
+				if name == "a" {
+					if err := root.WriteFile(name, []byte("another's"), 0o600); err != nil {
+						t.Error(err)
+					}
+				}
+				return link(root, from, name)
+			}})
+			if !errors.Is(err, ErrSkipped) || done.Files != 1 || done.Skipped != 1 {
+				t.Errorf("it did %+v, %v", done, err)
+			}
+			if got, want := held(t, to), map[string]string{"a": "another's", "b": "restored"}; !maps.Equal(got, want) {
+				t.Errorf("there is %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestRestoreStopsWhenItCantWrite(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a folder that can't be written to")
+	}
+	f := newSealedFixture(t)
+	f.folder(2, rootID, "a")
+	f.folder(3, 2, "inside")
+	f.file(4, rootID, 1, "b", false, "b")
+	f.mustRun()
+	s := f.open("")
+	at, _ := s.Find(nil)
+	to := t.TempDir()
+	locked := filepath.Join(to, "a")
+	defer func() { _ = os.Chmod(locked, 0o700) }() //nolint:gosec // a folder has to be searchable.
+	done, err := s.Restore(t.Context(), at, RestoreConfig{To: to, Logger: f.cfg.Logger, Each: func(path []string, _ Entry, _ error) {
+		if len(path) == 1 && path[0] == "a" {
+			if err := os.Chmod(locked, 0o500); err != nil { //nolint:gosec // a folder has to be searchable.
+				t.Error(err)
+			}
+		}
+	}})
+	if !errors.Is(err, fs.ErrPermission) || errors.Is(err, ErrSkipped) || done != (Restored{Folders: 1}) {
+		t.Errorf("it did %+v, %v", done, err)
+	}
+}
+
+func TestRestoreSkipsANameTheSystemCantHold(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows can hold every name the server allows")
+	}
+	// 255 UTF-16 units, which the server allows, but 765 bytes.
+	long := strings.Repeat("あ", 255)
+	f := newSealedFixture(t)
+	f.file(2, rootID, 1, long, false, "a")
+	f.folder(3, rootID, long+"b")
+	f.file(4, 3, 1, "inside", false, "b")
+	f.file(5, rootID, 1, "good", false, "good")
+	f.mustRun()
+	to := t.TempDir()
+	done, skipped, err := f.restoreTo(f.open(""), to, false)
+	if !errors.Is(err, ErrSkipped) || done.Files != 1 || done.Skipped != 3 || !strings.Contains(skipped[long], "can't have a file with its name") {
+		t.Errorf("it did %+v, %q, %v", done, skipped, err)
+	}
+}
+
+func TestNameError(t *testing.T) {
+	var skipped skipError
+	if err := nameError(&fs.PathError{Err: syscall.ENOSPC}); err == nil || errors.As(err, &skipped) {
+		t.Errorf("a full disk: %v, want an error that stops the restore", err)
+	}
+	if err := nameError(&fs.PathError{Err: fs.ErrExist}); !errors.Is(err, errTaken) || !errors.As(err, &skipped) {
+		t.Errorf("a name that's taken: %v", err)
+	}
+	if err := nameError(nil); err != nil {
+		t.Errorf("no error: %v", err)
+	}
+}
+
+// TestIsInsideChecksTheOpenFolder replaces the folder after it's opened.
+func TestIsInsideChecksTheOpenFolder(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows doesn't let an open folder be renamed")
+	}
+	parent := t.TempDir()
+	to := filepath.Join(parent, "to")
+	if err := os.Mkdir(to, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	if inside, err := isInside(root, t.TempDir()); err != nil || inside {
+		t.Errorf("before: %v, %v", inside, err)
+	}
+	if err := errors.Join(os.Rename(to, to+"-moved"), os.Mkdir(to, 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := isInside(root, t.TempDir()); err == nil || !strings.Contains(err.Error(), "was replaced") {
+		t.Errorf("after: %v", err)
 	}
 }
