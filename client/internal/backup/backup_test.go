@@ -891,6 +891,72 @@ func TestChunkSealedAgain(t *testing.T) {
 	}
 }
 
+// TestOldChecksumsComeBack checks the run after a power cut that brought
+// back the checksum files an earlier one had removed, with a chunk copied
+// again but its new checksum not written. Windows can't sync a folder, so a
+// removed file's name may return there, but only with what was last synced.
+func TestOldChecksumsComeBack(t *testing.T) {
+	f := newFixture(t)
+	f.server.save("a", 1, "one", "two")
+	f.mustRun()
+	f.server.save("b", 1, "three")
+	f.mustRun()
+	// A second name for each file keeps what's on the disk after the first
+	// is removed.
+	kept := t.TempDir()
+	old := f.files("checksums/*.sha256")
+	if len(old) != 2 {
+		t.Fatalf("%d checksum files, want 2", len(old))
+	}
+	for _, file := range old {
+		if err := os.Link(file, filepath.Join(kept, filepath.Base(file))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, content := range []string{"two", "three"} {
+		if err := os.Remove(f.chunkFile(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d, err := openFolder(f.dir, "dev", f.cfg.Logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lacking, err := d.lacking(t.Context(), namesOf("one", "two", "three"))
+	if err != nil || !slices.Equal(lacking, namesOf("two", "three")) {
+		t.Errorf("%d chunks lacking, %v; want two and three", len(lacking), err)
+	}
+	for _, content := range []string{"two", "three"} {
+		name, _ := chunkOf(content)
+		f.server.chunks[name] = []byte("sealed again: " + content)
+		if err := d.writeChunk(name, f.server.chunks[name]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.close()
+	for _, file := range old {
+		if err := os.Rename(filepath.Join(kept, filepath.Base(file)), file); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	f.server.took()
+	f.mustRun()
+	f.wantFetched("two", "three")
+	seen := map[string]int{}
+	for _, line := range f.checksumLines() {
+		sum, path, _ := strings.Cut(line, "  ")
+		b, err := os.ReadFile(filepath.Join(f.dir, filepath.FromSlash(path)))
+		if got := sha256.Sum256(b); err != nil || hex.EncodeToString(got[:]) != sum {
+			t.Errorf("%q doesn't match its file: %v", line, err)
+		}
+		seen[path]++
+	}
+	if len(seen) != 3 || slices.Max(slices.Collect(maps.Values(seen))) != 1 {
+		t.Errorf("checksums for %v, want one for each of 3 chunks", seen)
+	}
+}
+
 // checksumLines returns every line of the checksum files.
 func (f *fixture) checksumLines() []string {
 	f.t.Helper()

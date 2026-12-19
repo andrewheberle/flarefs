@@ -24,9 +24,9 @@ import (
 const format = 1
 
 // What a Backup's folder holds. Nothing in it is changed once it's
-// written, except the keys, and the checksums of a chunk that's copied
-// again, so that a store that has no rename or append, or that locks its
-// objects, can hold the same (#224).
+// written, except the keys. A file of checksums is replaced by a new one
+// when one of its chunks is copied again. So a store that has no rename or
+// append can hold the same (#224).
 const (
 	// identityFile says which Volume the folder is for.
 	identityFile = "backup.json"
@@ -384,9 +384,8 @@ func (f *folder) readManifest(name string) (manifest, error) {
 	return m, nil
 }
 
-// remove removes a file, if it's there. It syncs the folder the file was in,
-// so that a power cut doesn't bring it back: old checksums would then vouch
-// for a chunk that was copied again since.
+// remove removes a file, if it's there. Where a folder can't be synced, as
+// on Windows, a power cut may bring it back.
 func (f *folder) remove(elem ...string) error {
 	path := f.path(elem...)
 	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -576,7 +575,11 @@ func (f *folder) checksumFiles(ctx context.Context, each func(file string, sums 
 // order.
 func (f *folder) summed(ctx context.Context) ([]chunkName, error) {
 	var names []chunkName
-	err := f.checksumFiles(ctx, func(_ string, sums []checksum) error {
+	err := f.checksumFiles(ctx, func(file string, sums []checksum) error {
+		if len(sums) == 0 {
+			// One that retire emptied, or that's all damage.
+			return f.remove(checksumsDir, file)
+		}
 		for _, c := range sums {
 			names = append(names, c.name)
 		}
@@ -596,15 +599,40 @@ func (f *folder) dropSums(ctx context.Context, names []chunkName) error {
 			_, drop := slices.BinarySearchFunc(names, c.name, compareNames)
 			return drop
 		})
-		switch len(kept) {
-		case len(sums):
+		if len(kept) == len(sums) {
 			return nil
-		case 0:
-			return f.remove(checksumsDir, file)
-		default:
-			return f.writeBytes(linesOf(kept), checksumsDir, file)
 		}
+		if len(kept) > 0 {
+			if err := f.addSums(runOf(file), kept); err != nil {
+				return err
+			}
+		}
+		return f.retire(checksumsDir, file)
 	})
+}
+
+// retire removes a file so that a power cut can't bring back what it held,
+// even where a folder can't be synced: it empties the file first, and makes
+// that durable. An old checksum that came back would call a chunk that was
+// copied again since damaged.
+func (f *folder) retire(elem ...string) error {
+	file, err := os.OpenFile(f.path(elem...), os.O_WRONLY|os.O_TRUNC, 0)
+	if err != nil {
+		return fmt.Errorf("emptying a file: %w", err)
+	}
+	if err := errors.Join(file.Sync(), file.Close()); err != nil {
+		return fmt.Errorf("emptying a file: %w", err)
+	}
+	return f.remove(elem...)
+}
+
+// runOf returns the run that a file of checksums is named by.
+func runOf(file string) string {
+	name := strings.TrimSuffix(file, checksumSuffix)
+	if i := strings.LastIndexByte(name, '-'); i > 0 {
+		return name[:i]
+	}
+	return name
 }
 
 func linesOf(sums []checksum) []byte {
@@ -621,6 +649,11 @@ func (f *folder) writeSums(run string, sums []checksum) error {
 	if err := syncAll(f.dir); err != nil {
 		return err
 	}
+	return f.addSums(run, sums)
+}
+
+// addSums writes checksums to a new file named by the run.
+func (f *folder) addSums(run string, sums []checksum) error {
 	// A run started in the same second as one that was stopped has its name.
 	for n := 1; ; n++ {
 		file := fmt.Sprintf("%s-%06d%s", run, n, checksumSuffix)
