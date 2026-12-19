@@ -47,19 +47,20 @@ type restoreConfig struct {
 func newRestoreCommand(env environment) *restoreCommand {
 	return &restoreCommand{
 		Command: simplecommand.New("restore", "Restores files from a Backup",
-			simplecommand.WithLong("Restores the file or folder at <path> from the Backup in <folder>, with everything under it, into a local folder with --to-folder, or back into the Volume with --to-volume. "+
+			simplecommand.WithLong("Restores the file or folder at <path> from the Backup in <folder>, with everything under it, into a local folder with --to-folder, or into a Volume with --to-volume. "+
 				"<path> is from the Volume's root, with / or \\ between names, and / is the whole Volume. "+
 				"It's as it was in the newest complete snapshot unless --snapshot names another, and the command says which it used.\n\n"+
 				"Each file is checked as it's restored. "+
 				"One that can't be restored, such as one whose chunk is missing or damaged, is skipped and named, and the rest are restored.\n\n"+
 				"With --to-folder, it needs no server. The folder must exist, and nothing in it is overwritten: if anything it would write there is there already, it writes nothing.\n\n"+
 				"With --to-volume, it saves the files to the Volume the Backup is of, as a mount would, uploading only the chunks the Volume lacks. "+
+				"--server and --volume name another Volume to restore to instead, which must exist already. It says which Volume it's restoring to before it starts. "+
 				"A file that's there gets the restored content as its next Generation, so flarefs history can undo it, and one with the same content is left alone. "+
 				"A file that's gone comes back at its path. Files the snapshot hasn't got are left alone. "+
 				"A file that's open elsewhere in a way that conflicts, or is read-only, is skipped. "+
 				"With --beside as well, it restores to a new file or folder beside the old one instead, named \"<name> (restored <snapshot ID>)<extension>\". "+
 				"The server is the one the Backup was first taken from, unless --server gives another. "+
-				credentialHelp+" A service key needs --server as well, as it would otherwise go to whichever server the Backup's folder names.\n\n"+
+				credentialHelp+" A service key needs --server and --volume as well, as it would otherwise be used with whichever ones the Backup's folder names.\n\n"+
 				"This needs the master key, from --master-key-file or else the "+masterKeyEnv+" environment variable. "+
 				"Use it where you work as the operator, and never on the machine that takes the daily Backup.\n\n"+
 				"It changes nothing in the Backup, and can run during one. "+
@@ -80,9 +81,10 @@ func (c *restoreCommand) Init(cd *simplecobra.Commandeer) error {
 	cd.CobraCommand.Use = "restore <folder> <path> (--to-folder <dir> | --to-volume) [flags]"
 	flags := cd.CobraCommand.Flags()
 	flags.StringVar(&c.flags.toFolder, "to-folder", "", "restore into this folder, which must exist")
-	flags.BoolVar(&c.flags.toVolume, "to-volume", false, "restore into the Volume that was backed up")
+	flags.BoolVar(&c.flags.toVolume, "to-volume", false, "restore into a Volume: the one that was backed up, unless --server or --volume names another")
 	flags.BoolVar(&c.flags.beside, "beside", false, "with --to-volume, restore to a new file or folder beside the old one, leaving it as it is")
 	flags.StringVar(&c.flags.server, "server", "", "with --to-volume, the server's URL (default: the one the Backup was first taken from); needed with a service key")
+	flags.StringVar(&c.flags.volume, "volume", "", "with --to-volume, the ID of the Volume to restore to (default: the one the Backup is of); needed with a service key")
 	flags.StringVar(&c.flags.serviceKeyFile, "service-key-file", "", "with --to-volume, read a service account's key from this file instead of "+serviceKeyEnv)
 	flags.StringVar(&c.flags.cacheDir, "cache-dir", "", "with --to-volume, the cache folder of the mounts the sign-in was made for, which holds the Device's ID (default: the user cache directory); unused with a service key, which names its Device")
 	flags.BoolVar(&c.flags.dryRun, "dry-run", false, "list what would be restored, and the files that lack chunks, and write nothing; it doesn't read the chunks, so it can't find every damaged one")
@@ -146,7 +148,7 @@ func newRestoreConfig(args []string, flags restoreFlags, env environment) (resto
 	case flags.toFolder != "" && flags.toVolume:
 		return restoreConfig{}, errors.New("give only one of --to-folder and --to-volume")
 	case !flags.toVolume && flags.volumeRestoreFlags != volumeRestoreFlags{}:
-		return restoreConfig{}, errors.New("--beside, --server, --service-key-file and --cache-dir are only for --to-volume")
+		return restoreConfig{}, errors.New("--beside, --server, --volume, --service-key-file and --cache-dir are only for --to-volume")
 	}
 	list, err := newBackupListConfig(args, flags.backupListFlags, env)
 	if err != nil {
@@ -159,7 +161,7 @@ func newRestoreConfig(args []string, flags restoreFlags, env environment) (resto
 // each file it skipped, as it goes.
 type restoreOutput struct {
 	cfg restoreConfig
-	// to says where a restore to the Volume went.
+	// to says which Volume a restore to one is to.
 	to    string
 	w     *bufio.Writer
 	notes io.Writer
@@ -176,6 +178,18 @@ func newRestoreOutput(cfg restoreConfig, out, notes io.Writer) *restoreOutput {
 		printFileHeader(o.w)
 	}
 	return o
+}
+
+// announce says which Volume it's about to restore to.
+func (o *restoreOutput) announce() error {
+	doing := "Restoring to"
+	if o.cfg.dryRun {
+		doing = "Dry run of restoring to"
+	}
+	if _, err := fmt.Fprintf(o.notes, "%s %s\n", doing, o.to); err != nil {
+		return fmt.Errorf("printing where it restores to: %w", err)
+	}
+	return nil
 }
 
 // each is told of each file and folder. An error writing comes back from

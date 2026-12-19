@@ -22,53 +22,84 @@ import (
 type volumeRestoreFlags struct {
 	beside         bool
 	server         string
+	volume         string
 	serviceKeyFile string
 	cacheDir       string
 }
 
-// restoreServer returns the server to restore to and the credentials to call
-// it with. It's the one given, or else recorded, the one the Backup's folder
-// names. Nothing proves who wrote that, so only a sign-in is used with it: one
-// is stored for a server, and goes to no other, but a service key would be
-// sent to any, and the files after it.
-func restoreServer(flags volumeRestoreFlags, recorded string, env environment) (*url.URL, credentials, error) {
+// volumeTarget is the Volume to restore to, and the credentials to open it
+// with.
+type volumeTarget struct {
+	server *url.URL
+	volume string
+	creds  credentials
+}
+
+func (t volumeTarget) String() string {
+	return fmt.Sprintf("the Volume %s at %s", t.volume, t.server)
+}
+
+// newVolumeTarget returns the Volume to restore to: the server and Volume
+// given, or else those the Backup's folder names. It can be another Volume
+// than the Backup is of. Nothing proves who wrote the folder's, so only a
+// sign-in is used with them. One is stored for a server, and goes to no
+// other, and someone is there to see which Volume it is. But a service key
+// would be sent to any server, and the files to any Volume it can write to.
+func newVolumeTarget(flags volumeRestoreFlags, recordedServer, recordedVolume string, env environment) (volumeTarget, error) {
+	volume := flags.volume
+	if volume == "" {
+		volume = recordedVolume
+		if !volumeID.MatchString(volume) {
+			return volumeTarget{}, fmt.Errorf("the Backup's folder names the Volume %q, which isn't a Volume's ID", volume)
+		}
+	}
+	if !volumeID.MatchString(volume) {
+		return volumeTarget{}, fmt.Errorf("volume ID %q must be 1-63 lower-case letters, digits or dashes, starting with a letter or digit", volume)
+	}
 	raw := flags.server
 	if raw == "" {
-		raw = recorded
+		raw = recordedServer
 	}
 	server, err := parseServerURL(raw)
 	if err != nil {
-		return nil, credentials{}, err
+		return volumeTarget{}, err
 	}
 	if server.Scheme != "https" && !isLoopback(server.Hostname()) {
-		return nil, credentials{}, fmt.Errorf("the server URL %s must start with https://, or the credentials and the files could be read on the way", server)
+		return volumeTarget{}, fmt.Errorf("the server URL %s must start with https://, or the credentials and the files could be read on the way", server)
 	}
 	creds, err := readCredentials(flags.serviceKeyFile, server, env)
 	if err != nil {
-		return nil, credentials{}, err
+		return volumeTarget{}, err
 	}
-	if flags.server == "" && creds.service != nil {
-		return nil, credentials{}, fmt.Errorf("a service key needs --server as well: the Backup's folder names %s, so give that if it's the right server", server)
+	t := volumeTarget{server: server, volume: volume, creds: creds}
+	if creds.service != nil && (flags.server == "" || flags.volume == "") {
+		return volumeTarget{}, fmt.Errorf("a service key needs --server and --volume as well, as the Backup's folder could have been changed: without them, this would restore to %s", t)
 	}
-	return server, creds, nil
+	return t, nil
 }
 
-// toVolume restores what's at to the Volume the Backup is of.
+// toVolume restores what's at to a Volume.
 func (c *restoreCommand) toVolume(ctx context.Context, cfg restoreConfig, r *backup.Reader, s *backup.Snapshot, at backup.Found, log *slog.Logger) error {
-	volume, recorded := r.Volume()
-	if !volumeID.MatchString(volume) {
-		return fmt.Errorf("the Backup's folder names the Volume %q, which isn't a Volume's ID", volume)
-	}
-	server, creds, err := restoreServer(cfg.volume, recorded, c.env)
+	recordedVolume, recordedServer := r.Volume()
+	target, err := newVolumeTarget(cfg.volume, recordedServer, recordedVolume, c.env)
 	if err != nil {
+		return err
+	}
+	out := newRestoreOutput(cfg, c.env.stdout, c.env.stderr)
+	out.to = target.String()
+	if cfg.volume.beside && len(at.Path) > 0 {
+		out.to += ", as " + volumePath(slices.Concat(at.Path[:len(at.Path)-1], []string{s.BesideName(at.Entry)}))
+	}
+	// Before it signs in, so that a wrong one can be stopped.
+	if err := out.announce(); err != nil {
 		return err
 	}
 	// The person asking can read the files' names, so refusals may quote them.
 	tracing.SetNames(true)
-	dialCfg := mountConfig{server: server, volume: volume, reconnectTimeout: defaultReconnectTimeout}
+	dialCfg := mountConfig{server: target.server, volume: target.volume, reconnectTimeout: defaultReconnectTimeout}
 	ctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
-	deviceID, err := dialCfg.signInWith(ctx, creds, cfg.volume.cacheDir, stop, c.env)
+	deviceID, err := dialCfg.signInWith(ctx, target.creds, cfg.volume.cacheDir, stop, c.env)
 	if err != nil {
 		return err
 	}
@@ -84,21 +115,16 @@ func (c *restoreCommand) toVolume(ctx context.Context, cfg restoreConfig, r *bac
 		Handles: held.list,
 	})
 	if err != nil {
-		return restoreRefused(ctx, server, fmt.Errorf("opening a session: %w", err))
+		return restoreRefused(ctx, target.server, fmt.Errorf("opening a session: %w", err))
 	}
 	defer func() { _ = calls.Close() }()
 	held.calls = calls
 
-	out := newRestoreOutput(cfg, c.env.stdout, c.env.stderr)
-	out.to = fmt.Sprintf("the Volume %s at %s", volume, server)
-	if cfg.volume.beside && len(at.Path) > 0 {
-		out.to += ", as " + volumePath(slices.Concat(at.Path[:len(at.Path)-1], []string{s.BesideName(at.Entry)}))
-	}
 	done, err := s.RestoreToVolume(ctx, at, backup.VolumeRestoreConfig{
 		Calls: held, Uploads: c.env.newFetcher(dialCfg, nil),
 		DryRun: cfg.dryRun, Beside: cfg.volume.beside, Each: out.each, Logger: log,
 	})
-	return out.result(s.ID, done, restoreRefused(ctx, server, err))
+	return out.result(s.ID, done, restoreRefused(ctx, target.server, err))
 }
 
 // heldHandles makes calls on a Session, and keeps which Handles they opened

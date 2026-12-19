@@ -100,7 +100,8 @@ func TestRestoreToVolume(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := toVolume(0, signIn, "/Docs", "--dry-run")
-	if !regexp.MustCompile(`(?m)^replace .* /Docs/changed.bin$`).MatchString(out) || !strings.Contains(out, "files created 2, replaced 1, unchanged 0, folders created 1,") {
+	if !regexp.MustCompile(`(?m)^replace .* /Docs/changed.bin$`).MatchString(out) || !strings.Contains(out, "files created 2, replaced 1, unchanged 0, folders created 1,") ||
+		!strings.Contains(out, "Dry run of restoring to the Volume "+restoredVolume+" at http://"+server+"\n") {
 		t.Errorf("the dry run printed\n%s", out)
 	}
 	holds("Docs/changed.bin", since)
@@ -150,13 +151,13 @@ func TestRestoreToVolume(t *testing.T) {
 	// Only those who could mount the Volume can restore to it: not a backup
 	// key, nor an account that isn't on the Volume's users list, which is told
 	// there's no such Volume.
-	to := []string{"/Docs", "--server", "http://" + server}
+	to := []string{"/Docs", "--server", "http://" + server, "--volume", restoredVolume}
 	toVolume(77, []string{"FLAREFS_SERVICE_KEY=" + backupKey}, to...)
 	if out := toVolume(1, []string{"FLAREFS_SERVICE_KEY=" + issue(serviceAccount, "client")}, to...); !strings.Contains(out, "404") {
 		t.Errorf("an account that isn't on the users list got\n%s", out)
 	}
-	if out := toVolume(1, []string{"FLAREFS_SERVICE_KEY=" + backupKey}, "/Docs"); !strings.Contains(out, "needs --server") {
-		t.Errorf("a service key without --server got\n%s", out)
+	if out := toVolume(1, []string{"FLAREFS_SERVICE_KEY=" + backupKey}, "/Docs", "--server", "http://"+server); !strings.Contains(out, "needs --server and --volume") {
+		t.Errorf("a service key without --volume got\n%s", out)
 	}
 
 	// Growth past the Volume's size stops it, and leaves no empty file.

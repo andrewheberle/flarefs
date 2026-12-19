@@ -99,6 +99,7 @@ func TestRestoreToVolumeFlags(t *testing.T) {
 		{name: "to the Volume", flags: restoreFlags{toVolume: true, volumeRestoreFlags: volumeRestoreFlags{beside: true}}},
 		{name: "both", flags: restoreFlags{toVolume: true, toFolder: "/out"}, wantErr: "only one of"},
 		{name: "beside a folder", flags: restoreFlags{toFolder: "/out", volumeRestoreFlags: volumeRestoreFlags{beside: true}}, wantErr: "only for --to-volume"},
+		{name: "a Volume for a folder", flags: restoreFlags{toFolder: "/out", volumeRestoreFlags: volumeRestoreFlags{volume: "dev"}}, wantErr: "only for --to-volume"},
 		{name: "a server for a folder", flags: restoreFlags{toFolder: "/out", volumeRestoreFlags: volumeRestoreFlags{server: "https://x"}}, wantErr: "only for --to-volume"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -110,40 +111,66 @@ func TestRestoreToVolumeFlags(t *testing.T) {
 	}
 }
 
-// TestRestoreServer checks that a service key never goes to a server that
-// only the Backup's folder names.
-func TestRestoreServer(t *testing.T) {
+// TestVolumeTarget checks that it can be another Volume than the Backup's,
+// and that a service key is never used with what only the folder names.
+func TestVolumeTarget(t *testing.T) {
+	const recorded, other = "https://recorded.example.com", "https://new.example.com"
 	serviceKeys := map[string]string{serviceKeyEnv: "flarefs_sa_" + strings.Repeat("a", 32) + "_" + strings.Repeat("b", 43)}
 	for _, tt := range []struct {
 		name    string
 		flags   volumeRestoreFlags
 		vars    map[string]string
 		signIn  bool
+		folder  string
 		want    string
 		wantErr string
 	}{
-		{name: "a sign-in, to the Backup's server", signIn: true, want: "https://recorded.example.com"},
-		{name: "a sign-in, to another", flags: volumeRestoreFlags{server: "https://new.example.com"}, signIn: true, want: "https://new.example.com"},
-		{name: "a service key, to the one given", flags: volumeRestoreFlags{server: "https://new.example.com"}, vars: serviceKeys, want: "https://new.example.com"},
-		{name: "a service key, to the Backup's server", vars: serviceKeys, wantErr: "needs --server"},
+		{name: "a sign-in, to the Backup's Volume", signIn: true, want: "the Volume dev at " + recorded},
+		{name: "a sign-in, to another server", flags: volumeRestoreFlags{server: other}, signIn: true, want: "the Volume dev at " + other},
+		{name: "a sign-in, to another Volume", flags: volumeRestoreFlags{volume: "dev-test"}, signIn: true, want: "the Volume dev-test at " + recorded},
+		{name: "a service key, to those given", flags: volumeRestoreFlags{server: other, volume: "dev-test"}, vars: serviceKeys, want: "the Volume dev-test at " + other},
+		{name: "a service key alone", vars: serviceKeys, wantErr: "needs --server and --volume"},
+		{name: "a service key without a server", flags: volumeRestoreFlags{volume: "dev"}, vars: serviceKeys, wantErr: "needs --server and --volume"},
+		{name: "a service key without a Volume", flags: volumeRestoreFlags{server: recorded}, vars: serviceKeys, wantErr: "would restore to the Volume dev at " + recorded},
 		{name: "no credentials", wantErr: "no sign-in"},
-		{name: "a server without HTTPS", flags: volumeRestoreFlags{server: "http://new.example.com"}, vars: serviceKeys, wantErr: "must start with https://"},
-		{name: "a local server without HTTPS", flags: volumeRestoreFlags{server: "http://127.0.0.1:8787"}, vars: serviceKeys, want: "http://127.0.0.1:8787"},
+		{name: "a server without HTTPS", flags: volumeRestoreFlags{server: "http://new.example.com", volume: "dev"}, vars: serviceKeys, wantErr: "must start with https://"},
+		{name: "a local server without HTTPS", flags: volumeRestoreFlags{server: "http://127.0.0.1:8787", volume: "dev"}, vars: serviceKeys, want: "the Volume dev at http://127.0.0.1:8787"},
+		{name: "a wrong Volume ID", flags: volumeRestoreFlags{volume: "Dev/../x"}, signIn: true, wantErr: "volume ID"},
+		{name: "a wrong Volume ID in the folder", folder: "Dev/../x", signIn: true, wantErr: "folder names the Volume"},
+		{name: "a wrong one in the folder, and another given", folder: "Dev/../x", flags: volumeRestoreFlags{volume: "dev-test"}, signIn: true, want: "the Volume dev-test at " + recorded},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			env := fakeEnv(tt.signIn, &bytes.Buffer{})
 			env.getenv = func(name string) string { return tt.vars[name] }
-			server, _, err := restoreServer(tt.flags, "https://recorded.example.com", env)
+			folder := tt.folder
+			if folder == "" {
+				folder = "dev"
+			}
+			target, err := newVolumeTarget(tt.flags, recorded, folder, env)
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Errorf("err = %v, want one mentioning %q", err, tt.wantErr)
 				}
 				return
 			}
-			if err != nil || server.String() != tt.want {
-				t.Errorf("it's %v, %v, want %s", server, err, tt.want)
+			if err != nil || target.String() != tt.want {
+				t.Errorf("it's %v, %v, want %s", target, err, tt.want)
 			}
 		})
+	}
+}
+
+func TestRestoreAnnounce(t *testing.T) {
+	for dry, want := range map[bool]string{false: "Restoring to the Volume dev at https://x\n", true: "Dry run of restoring to the Volume dev at https://x\n"} {
+		var notes bytes.Buffer
+		o := newRestoreOutput(restoreConfig{dryRun: dry}, io.Discard, &notes)
+		o.to = "the Volume dev at https://x"
+		if err := o.announce(); err != nil || notes.String() != want {
+			t.Errorf("dry %v: it printed %q, %v", dry, notes.String(), err)
+		}
+	}
+	if err := newRestoreOutput(restoreConfig{}, io.Discard, &failsOnce{}).announce(); !errors.Is(err, io.ErrShortWrite) {
+		t.Errorf("a failed write: %v", err)
 	}
 }
 
