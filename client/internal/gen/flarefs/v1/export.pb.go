@@ -38,7 +38,8 @@ type ExportPage struct {
 	// The Volume's key, as it was at this page. The last page's is the one to keep.
 	Key     *WrappedKey     `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
 	Records []*ExportRecord `protobuf:"bytes,2,rep,name=records,proto3" json:"records,omitempty"`
-	// Where the export goes on, or how it ended.
+	// Where the export goes on, or how it ended. Both are sealed with the
+	// Volume's key.
 	//
 	// Types that are valid to be assigned to Progress:
 	//

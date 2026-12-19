@@ -14,7 +14,14 @@ A **Backup** is a copy of a **Volume** outside the Cloudflare account, for the t
 - **The metadata is records the destination can manage without reading them** (`proto/flarefs/v1/export.proto`).
   - A record is a file or folder, a file's **Generation history**, a **Generation**'s extent list, or an extent page (ADR 0039). Each is sealed on its own with a key derived from the **Volume**'s, so a page that many lists share is stored once, and a run that follows another sends only what's new.
   - Beside its sealed content, each record has an opaque key (an HMAC), the keys of the records it needs, and the keyed names of the chunks it needs. Files, folders and histories are the roots of a snapshot; the rest is there for as long as a root needs it. So `flarefs backup` can merge runs, find the chunks to copy, prune, and check a destination, all without the master key.
-  - What that gives away to someone who holds a **Backup**: how many records there are and how large, which refer to which, which chunks each needs, and which records changed between runs. It never gives names, paths, times or content.
+  - It never gives names, paths, file times or content without the master key. But someone who holds a **Backup** can see more than a copy of the bucket shows (ADR 0023):
+    - about how many files, folders and earlier **Generations** there are, and each file's size, from the sizes of its chunks;
+    - roughly how long names are, from the sizes of records;
+    - which files and **Generations** share chunks, so which are copies or successive saves;
+    - whether it holds a large file they already have. Chunk boundaries follow content, so a file's chunks have a recognisable pattern of sizes, and a **Backup** lists each file's together.
+  - Comparing runs also shows which records came, changed and went. A folder's record changes with the names in it, which hints at which files are together.
+  - The export's cursors are sealed too, as they hold times, file IDs and the hashes of extent pages.
+  - This is the price of a destination managed without the master key. It matters most where a third party stores the **Backup**.
 - **A consistent snapshot, taken while calls go on, and incremental.** A **Volume** can be too large to export in one transaction.
   - The Worker serves it at `GET /v1/volumes/<volume ID>/backup/export`, a page at a time, and each chunk as R2 stores it at `/backup/chunks/<keyed name>`. Only a key with the `backup` scope is taken there, and it's refused everywhere else.
   - The export notes the `changes` sequence number, pages through the tables, then fetches again what the `changes` log says changed since, until a pass finds nothing new. The snapshot is consistent as of the last sequence number.

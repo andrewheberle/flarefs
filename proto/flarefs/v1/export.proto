@@ -19,7 +19,8 @@ message ExportPage {
   // The Volume's key, as it was at this page. The last page's is the one to keep.
   WrappedKey key = 1;
   repeated ExportRecord records = 2;
-  // Where the export goes on, or how it ended.
+  // Where the export goes on, or how it ended. Both are sealed with the
+  // Volume's key.
   oneof progress {
     // More follows: pass it as the cursor parameter of the next request.
     string cursor = 3;

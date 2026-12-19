@@ -568,6 +568,14 @@ describe("the backup routes", () => {
       expect(holds(body, sha256)).toBe(false);
     }
     const cipher = await cipherOf(VOLUME);
+    // Nor does a cursor, which says where the export is in the tables.
+    const cursorName = await cipher.recordName("cursor");
+    for (const { progress } of pages) {
+      const token = Uint8Array.fromBase64(progress.value ?? "", { alphabet: "base64url" });
+      expect(holds(token, new TextEncoder().encode("incarnation"))).toBe(false);
+      const position = await cipher.openRecord(cursorName, token);
+      expect(new TextDecoder().decode(position ?? new Uint8Array(0))).not.toBe("");
+    }
     const opened: ExportedRecord["kind"][] = [];
     const names = new Set<string>();
     for (const record of pages.flatMap((p) => p.records)) {
@@ -639,6 +647,11 @@ describe("the backup routes", () => {
     expect(await status("backup/chunks/nope")).toBe(400);
     expect(await status(`backup/chunks/${"0".repeat(64)}`)).toBe(404);
     const { finished } = await readExport(key);
+    // One sealed with another key, as if from before the Volume had this one.
+    const forged = (finished.startsWith("B") ? "C" : "B") + finished.slice(1, -8) + "AAAAAAAA";
+    expect(await status(`backup/export?from=${forged}`)).toBe(410);
+    expect(await status(`backup/export?from=${btoa(JSON.stringify({ start: {}, since: {}, seq: 0, table: null, set: null }))}`)).not.toBe(200);
+    expect(await status(`backup/export?from=${finished}`)).toBe(200);
     await runInDurableObject(object(), (_, { storage }) => storage.sql.exec("UPDATE incarnation SET value = randomblob(16)"));
     expect(await status(`backup/export?from=${finished}`)).toBe(410);
   });

@@ -44,7 +44,8 @@ export type ExportPage = Message<"flarefs.v1.ExportPage"> & {
   records: ExportRecord[];
 
   /**
-   * Where the export goes on, or how it ended.
+   * Where the export goes on, or how it ended. Both are sealed with the
+   * Volume's key.
    *
    * @generated from oneof flarefs.v1.ExportPage.progress
    */

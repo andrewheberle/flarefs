@@ -21,7 +21,8 @@ import { CHANGES_KEPT_NS } from "./sweep";
  * an earlier one only reads the log.
  *
  * Nothing is kept between pages: each page's cursor says where the next goes
- * on. So an export costs rows read, and writes none.
+ * on. So an export costs rows read, and writes none. The Worker seals the
+ * cursors too, as they say things a Backup's holder shouldn't learn.
  */
 
 /** A record, before it's sealed. */
