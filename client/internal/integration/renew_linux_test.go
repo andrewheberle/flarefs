@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -37,7 +38,7 @@ const shortTokenTTL = 60
 // Its tokens last less than oauth.RefreshMargin, so the mount renews before
 // every call it makes, rather than once an hour.
 func TestSessionRenewsItsSignIn(t *testing.T) {
-	addr := startShortTokenServer(t)
+	addr, _, _ := startOwnServer(t, "short-tokens", fmt.Sprintf("FLAREFS_ACCESS_TOKEN_TTL:%d", shortTokenTTL))
 	a := mountSignedInAt(t, addr, "--metrics-addr", "127.0.0.1:0")
 	b := mountSignedInAt(t, addr)
 	found := metricsAddr.FindStringSubmatch(a.logText())
@@ -125,27 +126,29 @@ func TestSessionRenewsItsSignIn(t *testing.T) {
 	}
 }
 
-// startShortTokenServer starts a wrangler dev of the test's own, whose
-// access tokens last shortTokenTTL seconds, and returns its address. It's
-// stopped when the test ends, after its mounts.
-func startShortTokenServer(t *testing.T) string {
+// startOwnServer starts a wrangler dev of the test's own, with vars set, and
+// returns its address, the file with its master key, and a function that
+// stops it. It's stopped when the test ends, after its mounts, if it hasn't
+// been.
+func startOwnServer(t *testing.T, name string, vars ...string) (addr, key string, stop func()) {
 	t.Helper()
 	// A directory of its own each time, as each start makes a new master
 	// key, which can't open the Volume key an earlier run's state holds.
 	dir := t.TempDir()
-	addr, pid, err := startWrangler(dir, "short-tokens", fmt.Sprintf("FLAREFS_ACCESS_TOKEN_TTL:%d", shortTokenTTL))
+	addr, pid, err := startWrangler(dir, name, vars...)
 	if err != nil {
 		t.Fatal(err)
 	}
+	stop = sync.OnceFunc(func() { killTree(pid) })
 	t.Cleanup(func() {
-		killTree(pid)
+		stop()
 		if t.Failed() {
-			if b, err := os.ReadFile(filepath.Join(dir, "wrangler-short-tokens.log")); err == nil {
+			if b, err := os.ReadFile(filepath.Join(dir, "wrangler-"+name+".log")); err == nil {
 				t.Logf("its wrangler dev's log:\n%s", b)
 			}
 		}
 	})
-	return addr
+	return addr, masterKeyFile(dir, name), stop
 }
 
 // mountSignedInAt mounts the dev Volume from the server at addr, with a

@@ -61,8 +61,6 @@ var env struct {
 	seed    uint64
 	// wrangler is wrangler dev's process, with its children.
 	wrangler int
-	// masterKey is the main server's, in base64.
-	masterKey string
 }
 
 func TestMain(m *testing.M) {
@@ -188,8 +186,8 @@ func startWrangler(tmp, name string, vars ...string) (string, int, error) {
 	if out, err := seed.CombinedOutput(); err != nil {
 		return "", 0, fmt.Errorf("creating the master key: %w\n%s", err, out)
 	}
-	if name == "" {
-		env.masterKey = base64.StdEncoding.EncodeToString(key)
+	if err := os.WriteFile(masterKeyFile(tmp, name), []byte(base64.StdEncoding.EncodeToString(key)), 0o600); err != nil {
+		return "", 0, err
 	}
 	// The OAuth server, for Volumes that let testUser in.
 	oidc := fmt.Sprintf(`{"origin":"http://127.0.0.1:%d","provider":{"issuer":%q,"clientId":%q}}`, port, env.provider.issuer, providerClientID)
@@ -221,6 +219,10 @@ func startWrangler(tmp, name string, vars ...string) (string, int, error) {
 	}
 	return addr, w.Process.Pid, nil
 }
+
+// masterKeyFile is where startWrangler, given the same tmp and name, puts
+// the server's master key.
+func masterKeyFile(tmp, name string) string { return filepath.Join(tmp, "master-key"+name) }
 
 // proxySeed is the seed FLAREFS_PROXY_SEED gives, or a random one.
 func proxySeed() (uint64, error) {

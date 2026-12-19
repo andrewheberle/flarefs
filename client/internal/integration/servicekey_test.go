@@ -26,6 +26,12 @@ const adminTimeout = 30 * time.Second
 // returns the answer's body, failing the test unless its status is want.
 func admin(ctx context.Context, t *testing.T, method, path string, body any, want int) []byte {
 	t.Helper()
+	return adminAt(ctx, t, env.server, method, path, body, want)
+}
+
+// adminAt is admin on the server at addr.
+func adminAt(ctx context.Context, t *testing.T, addr, method, path string, body any, want int) []byte {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, adminTimeout)
 	defer cancel()
 	var r io.Reader
@@ -36,7 +42,7 @@ func admin(ctx context.Context, t *testing.T, method, path string, body any, wan
 		}
 		r = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, "http://"+env.server+"/v1/admin/"+path, r)
+	req, err := http.NewRequestWithContext(ctx, method, "http://"+addr+"/v1/admin/"+path, r)
 	if err != nil {
 		t.Fatal(err)
 	}

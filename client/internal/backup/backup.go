@@ -6,7 +6,8 @@
 // that the folder lacks. It never has the master key, so it can't read what
 // it copies.
 //
-// A Reader reads a Backup, and with the master key opens its snapshots.
+// A Reader reads a Backup, and with the master key opens its snapshots,
+// whose files can be restored to a folder.
 package backup
 
 import (

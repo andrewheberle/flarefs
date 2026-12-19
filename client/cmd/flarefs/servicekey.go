@@ -152,12 +152,13 @@ func (s *serviceKeySource) Refresh(context.Context, string) (string, error) {
 
 // exitStatus is the status the process exits with after err:
 // exitKeyRefused once the server has refused a service key, exitIncomplete
-// for a Backup that lacks chunks, and 1 otherwise.
+// for a Backup that lacks chunks or a restore that skipped files, and 1
+// otherwise.
 func exitStatus(err error) int {
 	switch {
 	case errors.Is(err, errServiceKeyRefused), errors.Is(err, backup.ErrRefused):
 		return exitKeyRefused
-	case errors.Is(err, backup.ErrIncomplete):
+	case errors.Is(err, backup.ErrIncomplete), errors.Is(err, backup.ErrSkipped):
 		return exitIncomplete
 	default:
 		return 1

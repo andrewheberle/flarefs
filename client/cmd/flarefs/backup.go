@@ -17,7 +17,8 @@ import (
 )
 
 // exitIncomplete is the status `flarefs backup run` exits with when its
-// snapshot lacks chunks: EX_DATAERR from sysexits.h.
+// snapshot lacks chunks, and `flarefs restore` when it skipped
+// files: EX_DATAERR from sysexits.h.
 const exitIncomplete = 65
 
 // maxBackupConcurrency bounds --concurrency. Each download holds a chunk of
@@ -33,7 +34,7 @@ type backupCommand struct {
 func newBackupCommand(env environment) *backupCommand {
 	return &backupCommand{
 		Command: simplecommand.New("backup", "Takes Backups of a Volume, and lists what they hold",
-			simplecommand.WithLong("Takes Backups of a Volume, which are encrypted copies kept outside Cloudflare, and lists what they hold."),
+			simplecommand.WithLong("Takes Backups of a Volume, which are encrypted copies kept outside Cloudflare, and lists what they hold. To restore from one, see flarefs restore."),
 			simplecommand.WithSubCommands(newBackupRunCommand(env), newBackupListCommand(env)),
 		),
 	}
@@ -42,7 +43,7 @@ func newBackupCommand(env environment) *backupCommand {
 // Run refuses to do nothing: a scheduled job that left out "run" would
 // otherwise look as if it took Backups.
 func (c *backupCommand) Run(context.Context, *simplecobra.Commandeer, []string) error {
-	return errors.New("want a command: flarefs backup run <server-url> <volume-id> <folder>, or flarefs backup list <folder> [<path>]")
+	return errors.New("want a command: flarefs backup run <server-url> <volume-id> <folder>, or flarefs backup list <folder> [<path>]; to restore from a Backup, flarefs restore")
 }
 
 // backupRunCommand is `flarefs backup run <server-url> <volume-id>
