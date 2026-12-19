@@ -29,7 +29,7 @@ Use the server's address, not the web app's hostname, which only browsers sign i
 
 Mounts renew the sign-in by themselves while you have access. If the server stops renewing it, because the operator revoked it or your account was disabled, the mount unmounts and exits with an error saying to run `flarefs login` again.
 
-`flarefs logout <server-url>` revokes the sign-in at the server and removes it. Mounts on this machine that use it stop within the hour. If the server can't be reached, the sign-in is still removed, with an error saying it wasn't revoked.
+`flarefs logout <server-url>` revokes the sign-in at the server and removes it. Mounts on this machine that use it stop at once. If the server can't be reached, the sign-in is still removed, with an error saying it wasn't revoked.
 
 ## Mounting
 
