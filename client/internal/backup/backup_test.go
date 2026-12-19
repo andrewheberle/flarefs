@@ -857,17 +857,25 @@ func TestChunkSealedAgain(t *testing.T) {
 	f.server.save("a", 1, "one", "two")
 	f.server.save("b", 1, "three")
 	f.mustRun()
-	for _, content := range []string{"one", "two"} {
+	// Each in a checksum file of its own, one of which loses its only chunk.
+	f.server.save("c", 1, "four")
+	f.mustRun()
+	f.server.save("d", 1, "five")
+	f.mustRun()
+	for _, content := range []string{"one", "two", "four"} {
 		if err := os.Remove(f.chunkFile(content)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	name, _ := chunkOf("two")
-	resealed := []byte("sealed two again")
-	f.server.chunks[name] = resealed
+	for _, content := range []string{"two", "four"} {
+		name, _ := chunkOf(content)
+		f.server.chunks[name] = []byte("sealed again: " + content)
+	}
 	f.mustRun()
-	if got, err := os.ReadFile(f.chunkFile("two")); err != nil || !bytes.Equal(got, resealed) {
-		t.Errorf("the chunk is %q, %v", got, err)
+	for _, content := range []string{"two", "four"} {
+		if got, err := os.ReadFile(f.chunkFile(content)); err != nil || string(got) != "sealed again: "+content {
+			t.Errorf("the chunk is %q, %v", got, err)
+		}
 	}
 	seen := map[string]int{}
 	for _, line := range f.checksumLines() {
@@ -878,8 +886,8 @@ func TestChunkSealedAgain(t *testing.T) {
 		}
 		seen[path]++
 	}
-	if len(seen) != 3 || slices.Max(slices.Collect(maps.Values(seen))) != 1 {
-		t.Errorf("checksums for %v, want one for each of 3 chunks", seen)
+	if len(seen) != 5 || slices.Max(slices.Collect(maps.Values(seen))) != 1 {
+		t.Errorf("checksums for %v, want one for each of 5 chunks", seen)
 	}
 }
 
@@ -1177,6 +1185,18 @@ func TestFolderChecks(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, "use a newer client"},
+		{"a damaged identity", func(t *testing.T, f *fixture) {
+			f.mustRun()
+			if err := os.WriteFile(filepath.Join(f.dir, "backup.json"), []byte("{"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, "backup.json"},
+		{"an answer that isn't an export", func(_ *testing.T, f *fixture) {
+			f.server.setAnswer(func(w http.ResponseWriter, _ *http.Request, _ int) bool {
+				_, _ = w.Write([]byte("<html>"))
+				return true
+			})
+		}, "decoding a page"},
 		{"one in use", func(t *testing.T, f *fixture) {
 			f.mustRun()
 			held, err := openFolder(f.dir, "dev", f.cfg.Logger)

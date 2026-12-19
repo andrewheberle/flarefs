@@ -384,12 +384,15 @@ func (f *folder) readManifest(name string) (manifest, error) {
 	return m, nil
 }
 
-// remove removes a file, if it's there.
+// remove removes a file, if it's there. It syncs the folder the file was in,
+// so that a power cut doesn't bring it back: old checksums would then vouch
+// for a chunk that was copied again since.
 func (f *folder) remove(elem ...string) error {
-	if err := os.Remove(f.path(elem...)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	path := f.path(elem...)
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("removing a file: %w", err)
 	}
-	return nil
+	return syncDir(filepath.Dir(path))
 }
 
 // records opens the records file of the snapshot m, and reads it. The

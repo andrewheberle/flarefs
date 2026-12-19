@@ -28,6 +28,7 @@ func TestNewBackupConfig(t *testing.T) {
 		{name: "no server", args: []string{"nope", "dev", "/backups/dev"}, vars: withKey, flags: backupFlags{concurrency: 8}, wantErr: "server"},
 		{name: "a server without HTTPS", args: []string{"http://flarefs.example.com", "dev", "/backups/dev"}, vars: withKey, flags: backupFlags{concurrency: 8}, wantErr: "must start with https://"},
 		{name: "a local server without HTTPS", args: []string{"http://127.0.0.1:8787", "dev", "/backups/dev"}, vars: withKey, flags: backupFlags{concurrency: 8}},
+		{name: "no folder", args: []string{"https://flarefs.example.com", "dev"}, vars: withKey, flags: backupFlags{concurrency: 8}, wantErr: "got 2 arguments"},
 		{name: "a bad Volume ID", args: []string{args[0], "Dev", "/backups/dev"}, vars: withKey, flags: backupFlags{concurrency: 8}, wantErr: "volume ID"},
 		{name: "no folder", args: []string{args[0], "dev", ""}, vars: withKey, flags: backupFlags{concurrency: 8}, wantErr: "folder"},
 		{name: "no downloads at once", args: args, vars: withKey, wantErr: "--concurrency"},
