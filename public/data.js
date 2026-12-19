@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797654371180,
+  "lastUpdate": 1797654371477,
   "repoUrl": "https://github.com/andrewheberle/flarefs",
   "entries": {
     "scenarios-linux-steady": [
@@ -11058,6 +11058,58 @@ window.BENCHMARK_DATA = {
             "name": "write-large-file-warm/close",
             "value": 63.6,
             "range": "p90 +0.0",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "392b27a7c94155a03922f6ce4b1cea12cf704ec0",
+          "message": "feat: give a Volume an Incarnation, and react in the client when a Rollback changes it (#493)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-19T04:01:46Z",
+          "tree_id": "8c928901849de66cef2ede02c3544c3304cb1768",
+          "url": "https://github.com/andrewheberle/flarefs/commit/392b27a7c94155a03922f6ce4b1cea12cf704ec0"
+        },
+        "date": 1797654371421,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4338.1,
+            "range": "p90 +5.3",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1212.6,
+            "range": "p90 +157.0",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 226.4,
+            "range": "p90 +0.3",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 62.1,
+            "range": "p90 +0.1",
             "unit": "ms",
             "extra": "3 runs, kept cache"
           }
