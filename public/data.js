@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797684408389,
+  "lastUpdate": 1797684408684,
   "repoUrl": "https://github.com/andrewheberle/flarefs",
   "entries": {
     "scenarios-linux-steady": [
@@ -13280,6 +13280,58 @@ window.BENCHMARK_DATA = {
             "name": "write-large-file-warm/close",
             "value": 60.4,
             "range": "p90 +0.9",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "bef7f8505286fd835e99fcbf704d3100cfe2ae84",
+          "message": "feat(client): restore files from a Backup to a local folder (#517)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-19T12:20:36Z",
+          "tree_id": "ee723e5ee04326cd09dd767719162dc27f68bac6",
+          "url": "https://github.com/andrewheberle/flarefs/commit/bef7f8505286fd835e99fcbf704d3100cfe2ae84"
+        },
+        "date": 1797684408625,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4335,
+            "range": "p90 +238.1",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1212.8,
+            "range": "p90 +5.4",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 225.9,
+            "range": "p90 +0.2",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 61.4,
+            "range": "p90 +3.5",
             "unit": "ms",
             "extra": "3 runs, kept cache"
           }
