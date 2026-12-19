@@ -55,6 +55,9 @@ type fakeServer struct {
 	usageAfterHello *flarefsv1.Usage
 	// incarnation is what each Hello is answered with.
 	incarnation []byte
+	// chunkPasses has each Hello answered with a Chunk pass naming its
+	// connection, as a server with FLAREFS_CHUNK_PASS_KEY does.
+	chunkPasses bool
 	// tokens, if set, gives each connection the token it was dialled with.
 	tokens *settableTokens
 	// kinds holds the kind of each call other than Hello that was written,
@@ -246,7 +249,7 @@ func (c *fakeConn) handle(m *flarefsv1.ClientMessage) {
 	if h := m.GetHello(); h != nil {
 		f.mu.Lock()
 		f.hellos = append(f.hellos, h)
-		code, sendsKey, size, used, after := f.helloCode, f.sendsCacheKey, f.size, f.used, f.usageAfterHello
+		code, sendsKey, size, used, after, passes := f.helloCode, f.sendsCacheKey, f.size, f.used, f.usageAfterHello, f.chunkPasses
 		f.mu.Unlock()
 		if code != flarefsv1.Code_CODE_UNSPECIFIED {
 			c.reply(&flarefsv1.Reply{Id: m.GetId(), Result: &flarefsv1.Reply_Error{Error: &flarefsv1.Error{Code: code, Detail: "no"}}})
@@ -265,6 +268,9 @@ func (c *fakeConn) handle(m *flarefsv1.ClientMessage) {
 		f.mu.Unlock()
 		if sendsKey && h.GetDeviceId() != "" {
 			result.CacheKey = cacheKeyFor(h.GetDeviceId())
+		}
+		if passes {
+			result.ChunkPass = fmt.Sprintf("pass-%d", c.n)
 		}
 		c.reply(&flarefsv1.Reply{Id: m.GetId(), Result: &flarefsv1.Reply_Hello{Hello: result}})
 		if after != nil {

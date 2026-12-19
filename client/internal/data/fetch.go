@@ -64,14 +64,25 @@ type TokenSource interface {
 	Refresh(ctx context.Context, refused string) (string, error)
 }
 
+// PassSource hands out the Session's Chunk pass (ADR 0046), or "" for none.
+type PassSource interface {
+	ChunkPass() string
+}
+
+// chunkPassHeader carries the Chunk pass beside the bearer token.
+const chunkPassHeader = "X-FlareFS-Chunk-Pass"
+
 // HTTPFetcher downloads and uploads chunks at the Worker's chunk endpoint,
-// `/v1/volumes/<volume>/chunks/<sha256>`, with the bearer token.
+// `/v1/volumes/<volume>/chunks/<sha256>`, with the bearer token, and the
+// Session's Chunk pass, which lets the Worker skip checking the token.
 type HTTPFetcher struct {
 	// Server is the Worker's root URL.
 	Server *url.URL
 	Volume string
 	// Tokens hands out the token.
 	Tokens TokenSource
+	// Passes, if set, hands out the Chunk pass each request carries.
+	Passes PassSource
 	// Client makes the requests; nil means http.DefaultClient.
 	Client *http.Client
 	// RetryFor is how long a request that fails from the network, or with
@@ -242,6 +253,11 @@ func (f HTTPFetcher) try(ctx context.Context, method string, hash [32]byte, body
 		return nil, fmt.Errorf("building the request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
+	if f.Passes != nil {
+		if pass := f.Passes.ChunkPass(); pass != "" {
+			req.Header.Set(chunkPassHeader, pass)
+		}
+	}
 	client := f.Client
 	if client == nil {
 		client = http.DefaultClient

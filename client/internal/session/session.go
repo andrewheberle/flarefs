@@ -236,6 +236,9 @@ type Session struct {
 
 	reconnects, changes atomic.Uint64
 	renewals            renewals
+	// chunkPass is the Chunk pass the last Hello or Renew answered with
+	// (ADR 0046), held only in memory.
+	chunkPass atomic.Pointer[string]
 
 	mu sync.Mutex
 	// conn is the live connection, or nil while reconnecting.
@@ -313,6 +316,23 @@ func (s *Session) Info() Info {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.info
+}
+
+// ChunkPass returns the Session's Chunk pass (ADR 0046), which its chunk
+// requests send beside their bearer token so the Worker checks them
+// without KV, or "" if the server gave none. It's the one the last Hello
+// or Renew answered with, so it expires with the sign-in that Renew
+// carried. An expired one costs nothing: the Worker falls back to the
+// bearer token.
+func (s *Session) ChunkPass() string {
+	if p := s.chunkPass.Load(); p != nil {
+		return *p
+	}
+	return ""
+}
+
+func (s *Session) setChunkPass(pass string) {
+	s.chunkPass.Store(&pass)
 }
 
 // Stats describes a Session's connection since it was opened.
@@ -568,7 +588,7 @@ func (s *Session) connect(ctx context.Context, prev *Info) (*connection, Info, e
 	if err != nil {
 		return nil, Info{}, fmt.Errorf("connecting: %w", err)
 	}
-	conn := newConnection(t, pushes{hello: s.hello, changes: s.cfg.OnChanges, lost: s.cfg.OnLostChunks, usage: s.cfg.OnUsage, folders: s.cfg.OnFolders, stale: s.cfg.OnCachesStale},
+	conn := newConnection(t, pushes{hello: s.hello, changes: s.cfg.OnChanges, lost: s.cfg.OnLostChunks, usage: s.cfg.OnUsage, folders: s.cfg.OnFolders, stale: s.cfg.OnCachesStale, pass: s.setChunkPass},
 		s.markDown, s.cfg.ReplyTimeout, s.cfg.SlowReply, s.log)
 	if c, ok := t.(credentialed); ok {
 		conn.sent = c.Credential()

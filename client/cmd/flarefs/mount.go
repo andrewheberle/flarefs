@@ -287,7 +287,11 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 		}
 		defer stop()
 	}
-	transfer := m.Transfers(c.env.newFetcher(cfg, m.RetryHook()))
+	// The file system and the Session need each other: the file system makes
+	// calls on the Session, and the Session hands it pushes and reconnects.
+	// The chunk client takes its Chunk pass from it too.
+	caller := &lazyCaller{}
+	transfer := m.Transfers(c.env.newFetcher(cfg, m.RetryHook(), caller))
 	if n, err := removeSharedChunks(cfg.cacheDir); err != nil {
 		logger.Warn("removing the chunk cache shared by every Volume", slog.Any("err", err))
 	} else if n >= 0 {
@@ -305,9 +309,6 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 		return err
 	}
 	machine := machineName(c.env.hostname)
-	// The file system and the Session need each other: the file system makes
-	// calls on the Session, and the Session hands it pushes and reconnects.
-	caller := &lazyCaller{}
 	fsys := volume.NewVolume(m.Calls(caller), volume.Options{
 		Chunks:   chunks,
 		Uploader: transfer,
@@ -450,6 +451,14 @@ func (l *lazyCaller) Call(ctx context.Context, msg *flarefsv1.ClientMessage) (*f
 	return s.Call(ctx, msg)
 }
 
+// ChunkPass returns the Session's Chunk pass: none before it's open.
+func (l *lazyCaller) ChunkPass() string {
+	if s := l.s.Load(); s != nil {
+		return s.ChunkPass()
+	}
+	return ""
+}
+
 // holdsCommits reports whether the Session's server holds Commits for
 // their chunks: not before the Session is open.
 func (l *lazyCaller) holdsCommits() bool {
@@ -506,10 +515,10 @@ func sessionTokenSource(cfg mountConfig) session.TokenSource {
 
 // httpFetcher downloads and uploads chunks at the server the configuration
 // names.
-func httpFetcher(cfg mountConfig, onRetry func(upload bool)) chunkClient {
+func httpFetcher(cfg mountConfig, onRetry func(upload bool), passes data.PassSource) chunkClient {
 	// A transfer is retried for as long as a call waits for the Session to
 	// reconnect.
-	f := data.HTTPFetcher{Server: cfg.server, Volume: cfg.volume, RetryFor: cfg.reconnectTimeout, OnRetry: onRetry}
+	f := data.HTTPFetcher{Server: cfg.server, Volume: cfg.volume, RetryFor: cfg.reconnectTimeout, OnRetry: onRetry, Passes: passes}
 	switch {
 	case cfg.keys != nil:
 		f.Tokens = cfg.keys

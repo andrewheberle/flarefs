@@ -156,7 +156,7 @@ The first `secret put` finds no Worker yet, and asks to create one: answer yes. 
 
 The admin token opens the operator's routes (ADR 0027), which answer 404 without it. Clients' tokens and keys can't reach them.
 
-`FLAREFS_CHUNK_PASS_KEY` is optional, and must be at least 32 characters if set. It signs the **Chunk passes** that let a mount's chunk requests skip checking its sign-in in KV, which from far off can add about 300 ms to the first save or read after a pause (ADR 0046). Only a client that sends passes gains from it, which the client doesn't do yet ([#519](https://github.com/andrewheberle/flarefs/issues/519)). Without it, chunk requests are checked as before. A new value, put the same way, can replace it at any time: a client sending passes has its chunk requests checked the old way until its sign-in next renews, within the hour.
+`FLAREFS_CHUNK_PASS_KEY` is optional, and must be at least 32 characters if set. It signs the **Chunk passes** that let a mount's chunk requests skip checking its sign-in in KV, which from far off can add about 300 ms to the first save or read after a pause (ADR 0046). Only clients that send passes gain from it: those released with it, or since. Without it, chunk requests are checked as before. A new value, put the same way, can replace it at any time: a client sending passes has its chunk requests checked the old way until its sign-in next renews, within the hour.
 
 ## 8. Deploy
 

@@ -948,6 +948,57 @@ func TestHTTPFetcher(t *testing.T) {
 	}
 }
 
+// passes is a PassSource that hands out one pass.
+type passes string
+
+func (p passes) ChunkPass() string { return string(p) }
+
+func TestChunkRequestsCarryTheChunkPass(t *testing.T) {
+	chunk := []byte("passed")
+	hash := sha256.Sum256(chunk)
+	var got atomic.Pointer[[]string]
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		v := r.Header.Values(chunkPassHeader)
+		got.Store(&v)
+		if r.Method == http.MethodPut {
+			w.WriteHeader(http.StatusCreated)
+			return
+		}
+		_, _ = w.Write(chunk)
+	}))
+	t.Cleanup(srv.Close)
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name   string
+		passes PassSource
+		want   []string
+	}{
+		{"a pass", passes("the-pass"), []string{"the-pass"}},
+		{"none yet", passes(""), nil},
+		{"no source", nil, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := HTTPFetcher{Server: u, Volume: "vol", Tokens: staticTokens("secret"), Passes: tt.passes}
+			if _, err := f.Fetch(t.Context(), hash); err != nil {
+				t.Fatal(err)
+			}
+			if v := *got.Load(); !slices.Equal(v, tt.want) {
+				t.Errorf("GET sent %q, want %q", v, tt.want)
+			}
+			if err := f.Upload(t.Context(), hash, chunk); err != nil {
+				t.Fatal(err)
+			}
+			if v := *got.Load(); !slices.Equal(v, tt.want) {
+				t.Errorf("PUT sent %q, want %q", v, tt.want)
+			}
+		})
+	}
+}
+
 // fakeTokens hands out token, and renewed once it's refused, or fails to
 // renew with err.
 type fakeTokens struct {
