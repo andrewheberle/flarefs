@@ -207,7 +207,7 @@ flarefs restore --master-key-file "$SECRETS_DIR/master-key-1" /mnt/backups/<volu
 
 `/` restores the whole **Volume**. The files come from the newest complete snapshot unless `--snapshot <ID>` names another. Add `--dry-run` first to see what it would write, and which files lack chunks. It checks that each chunk is there at the right size, but doesn't read it, so a damaged one can still turn up in the restore.
 
-- It never overwrites: if anything it would write in that folder is there already, it writes nothing. After a restore that was stopped, use a new folder.
+- It never overwrites: if anything it would write in that folder is there already, it writes nothing. After a restore that was stopped, use a new folder. On a disk without hard links, such as FAT, or a mounted **Volume**, let nothing else write to that folder during the restore: a file made under the same name at the very moment a restored one gets it could be replaced.
 - It checks each file as it goes, and skips one it can't restore, such as one whose chunk is missing or damaged, with a `Skipped` line saying why. An earlier snapshot may still have that file whole.
 - Files keep the times they were written, but not their attributes or the times they were created. On Linux they're readable only by the user who restores them, so change their owner or permissions before handing them on. On Windows they get the permissions of the folder they're restored into, so make sure first that only the right people can read it.
 - It exits with 0 once everything is restored, 65 if it skipped any files, and 1 for anything else. A problem with the folder it restores to, such as a full disk, stops it.
