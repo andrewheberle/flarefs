@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797687866941,
+  "lastUpdate": 1797687867131,
   "repoUrl": "https://github.com/andrewheberle/flarefs",
   "entries": {
     "scenarios-linux-steady": [
@@ -13886,6 +13886,58 @@ window.BENCHMARK_DATA = {
             "name": "write-large-file-warm/close",
             "value": 62.6,
             "range": "p90 +1.4",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "29139614+renovate[bot]@users.noreply.github.com",
+            "name": "renovate[bot]",
+            "username": "renovate[bot]"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "3e2140b51baa6c456d50359a94ff7b4dcd592768",
+          "message": "chore(deps): update golangci/golangci-lint-action action to v10 (#520)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-19T21:20:01+08:00",
+          "tree_id": "af31372cb09d639e8575e1d2b2d90723a1fd9695",
+          "url": "https://github.com/andrewheberle/flarefs/commit/3e2140b51baa6c456d50359a94ff7b4dcd592768"
+        },
+        "date": 1797687867106,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4337.6,
+            "range": "p90 +13.0",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 996,
+            "range": "p90 +20.3",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 226.5,
+            "range": "p90 +1.7",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 63.1,
+            "range": "p90 +1.0",
             "unit": "ms",
             "extra": "3 runs, kept cache"
           }
