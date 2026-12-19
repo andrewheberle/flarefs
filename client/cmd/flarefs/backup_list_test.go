@@ -1,0 +1,105 @@
+package main
+
+import (
+	"bytes"
+	"encoding/base64"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestNewBackupListConfig(t *testing.T) {
+	key := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	withKey := map[string]string{masterKeyEnv: key}
+	tests := []struct {
+		name     string
+		args     []string
+		vars     map[string]string
+		flags    backupListFlags
+		wantPath []string
+		wantErr  string
+	}{
+		{name: "the snapshots, with no key", args: []string{"/backups/dev"}},
+		{name: "the whole Volume", args: []string{"/backups/dev", "/"}, vars: withKey, wantPath: []string{}},
+		{name: "a path, and a key from a file", args: []string{"/backups/dev", `Docs\a/b`}, flags: backupListFlags{masterKeyFile: "/key", snapshot: "20270102T030405Z"}, wantPath: []string{"Docs", "a", "b"}},
+		{name: "a file from Notepad", args: []string{"/backups/dev", "/"}, flags: backupListFlags{masterKeyFile: "/bom"}, wantPath: []string{}},
+		{name: "no arguments", wantErr: "got 0 arguments"},
+		{name: "no folder", args: []string{""}, wantErr: "folder is empty"},
+		{name: "an empty path", args: []string{"/backups/dev", ""}, vars: withKey, wantErr: "use /"},
+		{name: "a path without a key", args: []string{"/backups/dev", "/"}, wantErr: "needs the master key"},
+		{name: "a key that isn't one", args: []string{"/backups/dev", "/"}, vars: map[string]string{masterKeyEnv: "secret-value"}, wantErr: masterKeyEnv + " doesn't hold a master key"},
+		{name: "a file that isn't there", args: []string{"/backups/dev", "/"}, vars: withKey, flags: backupListFlags{masterKeyFile: "/nope"}, wantErr: "reading the master key file"},
+		{name: "an empty file", args: []string{"/backups/dev", "/"}, vars: withKey, flags: backupListFlags{masterKeyFile: "/empty"}, wantErr: "/empty doesn't hold"},
+		{name: "a snapshot without a path", args: []string{"/backups/dev"}, flags: backupListFlags{snapshot: "20270102T030405Z"}, wantErr: "--snapshot needs"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			files := map[string]string{"/key": key + "\n", "/bom": "\xEF\xBB\xBF" + key + "\r\n", "/empty": ""}
+			cfg, err := newBackupListConfig(tt.args, tt.flags, keyEnv(tt.vars, files, &bytes.Buffer{}))
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want one mentioning %q", err, tt.wantErr)
+				}
+				if strings.Contains(err.Error(), "secret-value") {
+					t.Errorf("the error quotes the key: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.folder != "/backups/dev" || (cfg.files == nil) != (tt.wantPath == nil) {
+				t.Fatalf("config %+v", cfg)
+			}
+			if cfg.files != nil && (!slices.Equal(cfg.files.path, tt.wantPath) || cfg.files.snapshot != tt.flags.snapshot || cfg.files.master.ID() == "") {
+				t.Errorf("files %+v", cfg.files)
+			}
+		})
+	}
+}
+
+// TestBackupListSnapshots lists a folder whose manifests were written by
+// hand. The integration suite lists a real one, with its files.
+func TestBackupListSnapshots(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "snapshots"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{
+		"backup.json":                             `{"format": 1, "server": "https://flarefs.example.com", "volume": "dev"}`,
+		"snapshots/20270102T030405Z.json":         `{"format": 1, "id": "20270102T030405Z", "started": "2027-01-02T03:04:05Z", "finished": "2027-01-02T03:05:05Z", "complete": true, "chunks": {"count": 12, "added_bytes": 345}, "records": {"bytes": 678}}`,
+		"snapshots/20270103T030405Z.json":         `{"format": 1, "id": "20270103T030405Z", "started": "2027-01-03T03:04:05Z", "finished": "2027-01-03T03:05:05Z", "missing": ["aa", "bb"]}`,
+		"snapshots/20270104T030405Z.partial.json": `{"format": 1, "id": "20270104T030405Z", "started": "2027-01-04T03:04:05Z"}`,
+		"snapshots/20270105T030405Z.json":         "damaged",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(name)), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env := keyEnv(nil, nil, &bytes.Buffer{})
+	var out, notes bytes.Buffer
+	env.stdout, env.stderr = &out, &notes
+	if err := run(t.Context(), []string{"backup", "list", dir}, env); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 5 || !strings.Contains(lines[0], "dev from https://flarefs.example.com") {
+		t.Fatalf("it printed\n%s", out.String())
+	}
+	// Without the local time taken, which is two fields.
+	for i, want := range [][]string{
+		{"20270104T030405Z", "unfinished", "0", "-", "0", "0"},
+		{"20270103T030405Z", "incomplete", "0", "2", "0", "0"},
+		{"20270102T030405Z", "complete", "12", "0", "345", "678"},
+	} {
+		fields := strings.Fields(lines[i+2])
+		if len(fields) != 8 || !slices.Equal(slices.Delete(fields, 1, 3), want) {
+			t.Errorf("line %q, want %q", lines[i+2], want)
+		}
+	}
+	if !strings.Contains(notes.String(), "20270105T030405Z.json") {
+		t.Errorf("it didn't log the damaged manifest: %s", notes.String())
+	}
+}

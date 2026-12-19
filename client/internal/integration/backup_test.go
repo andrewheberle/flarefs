@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -35,8 +36,9 @@ type snapshotManifest struct {
 }
 
 // TestBackup backs a Volume up, changes it and backs it up again, and
-// checks that the second run copied only the new chunks. A run with a key
-// the server refuses exits with the status for it.
+// checks that the second run copied only the new chunks. It then lists what
+// each snapshot holds. A run with a key the server refuses exits with the
+// status for it.
 func TestBackup(t *testing.T) {
 	var issued struct {
 		Key struct {
@@ -81,7 +83,10 @@ func TestBackup(t *testing.T) {
 		t.Errorf("the first snapshot is %+v, with %d chunks in the folder", one, len(before))
 	}
 
-	if err := writeFile(m.path("second.bin"), second); err != nil {
+	if err := os.Mkdir(m.path("folder"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFile(m.path(filepath.Join("folder", "second.bin")), second); err != nil {
 		t.Fatal(err)
 	}
 	backUp(0)
@@ -96,6 +101,46 @@ func TestBackup(t *testing.T) {
 	for name, at := range before {
 		if !after[name].Equal(at) {
 			t.Errorf("the chunk %s was written again", name)
+		}
+	}
+
+	// The master key opens it, and lists what each snapshot holds.
+	list := func(args ...string) string {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, env.bin, append([]string{"backup", "list", folder}, args...)...)
+		cmd.Env = append(os.Environ(), "FLAREFS_MASTER_KEY="+env.masterKey)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("flarefs backup list %q: %v\n%s", args, err, stderr.String())
+		}
+		return string(out)
+	}
+	if out := list(); !strings.Contains(out, one.ID) || !strings.Contains(out, two.ID) {
+		t.Errorf("the snapshots are\n%s", out)
+	}
+	for _, tt := range []struct {
+		args []string
+		want []string
+	}{
+		{args: []string{"/"}, want: []string{"- /", "3145728 /first-secret-name.bin", "- /folder/", "2097152 /folder/second.bin"}},
+		{args: []string{"/", "--snapshot", one.ID}, want: []string{"- /", "3145728 /first-secret-name.bin"}},
+		{args: []string{"FOLDER/Second.bin"}, want: []string{"2097152 /folder/second.bin"}},
+	} {
+		var got []string
+		for _, line := range strings.Split(strings.TrimSpace(list(tt.args...)), "\n")[1:] {
+			// The size, the date and time written, and the path.
+			if f := strings.Fields(line); len(f) == 4 {
+				got = append(got, f[0]+" "+f[3])
+			} else {
+				t.Errorf("flarefs backup list %q printed %q", tt.args, line)
+			}
+		}
+		if !slices.Equal(got, tt.want) {
+			t.Errorf("flarefs backup list %q lists %q, want %q", tt.args, got, tt.want)
 		}
 	}
 

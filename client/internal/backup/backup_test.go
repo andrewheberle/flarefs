@@ -45,6 +45,8 @@ type fakeServer struct {
 	chunks   map[chunkName][]byte
 	keyID    string
 	masterID string
+	// wrapped is the Volume's key, wrapped. nil stands for one by masterID.
+	wrapped []byte
 	// oldest is the oldest token an export goes on from.
 	oldest int
 	// answer, if set, may answer a request itself.
@@ -140,8 +142,12 @@ func (s *fakeServer) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	end := min(at+2, len(s.log))
+	wrapped := s.wrapped
+	if wrapped == nil {
+		wrapped = []byte("wrapped by " + s.masterID)
+	}
 	page := &flarefsv1.ExportPage{
-		Key:     &flarefsv1.WrappedKey{Id: s.keyID, Wrapped: []byte("wrapped by " + s.masterID), MasterId: s.masterID},
+		Key:     &flarefsv1.WrappedKey{Id: s.keyID, Wrapped: wrapped, MasterId: s.masterID},
 		Records: s.log[at:end],
 	}
 	if end == len(s.log) {

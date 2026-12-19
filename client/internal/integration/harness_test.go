@@ -61,6 +61,8 @@ var env struct {
 	seed    uint64
 	// wrangler is wrangler dev's process, with its children.
 	wrangler int
+	// masterKey is the main server's, in base64.
+	masterKey string
 }
 
 func TestMain(m *testing.M) {
@@ -185,6 +187,9 @@ func startWrangler(tmp, name string, vars ...string) (string, int, error) {
 	seed.Dir = server
 	if out, err := seed.CombinedOutput(); err != nil {
 		return "", 0, fmt.Errorf("creating the master key: %w\n%s", err, out)
+	}
+	if name == "" {
+		env.masterKey = base64.StdEncoding.EncodeToString(key)
 	}
 	// The OAuth server, for Volumes that let testUser in.
 	oidc := fmt.Sprintf(`{"origin":"http://127.0.0.1:%d","provider":{"issuer":%q,"clientId":%q}}`, port, env.provider.issuer, providerClientID)
