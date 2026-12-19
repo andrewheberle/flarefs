@@ -262,11 +262,35 @@ func (f HTTPFetcher) try(ctx context.Context, method string, hash [32]byte, body
 	if client == nil {
 		client = http.DefaultClient
 	}
+	if req.Header.Get(chunkPassHeader) != "" {
+		client = keepPassOn(client, u.Host)
+	}
 	resp, err := client.Do(req)
 	if err == nil && span.IsRecording() {
 		setRay(span, resp.Header.Get("CF-Ray"))
 	}
 	return resp, err
+}
+
+// keepPassOn returns a copy of client that drops the Chunk pass from a
+// redirect to any host but host. net/http drops the bearer token from such
+// a redirect itself, but copies custom headers like the pass.
+func keepPassOn(client *http.Client, host string) *http.Client {
+	c := *client
+	check := client.CheckRedirect
+	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if req.URL.Host != host {
+			req.Header.Del(chunkPassHeader)
+		}
+		if check != nil {
+			return check(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+	return &c
 }
 
 // setRay records a reply's Cloudflare Ray ID on span, and the colo that

@@ -999,6 +999,56 @@ func TestChunkRequestsCarryTheChunkPass(t *testing.T) {
 	}
 }
 
+// TestChunkPassStaysOnTheServer checks that a redirect to another host
+// doesn't carry the Chunk pass, as net/http copies custom headers, while one
+// back to the server does.
+func TestChunkPassStaysOnTheServer(t *testing.T) {
+	chunk := []byte("redirected")
+	hash := sha256.Sum256(chunk)
+	var got atomic.Pointer[[]string]
+	serve := func(w http.ResponseWriter, r *http.Request) {
+		v := r.Header.Values(chunkPassHeader)
+		got.Store(&v)
+		_, _ = w.Write(chunk)
+	}
+	elsewhere := httptest.NewServer(http.HandlerFunc(serve))
+	t.Cleanup(elsewhere.Close)
+	var to string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has("here") {
+			serve(w, r)
+			return
+		}
+		http.Redirect(w, r, to, http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name string
+		to   string
+		want []string
+	}{
+		{"to another host", elsewhere.URL + "/chunk", nil},
+		{"back to the server", srv.URL + "/chunk?here", []string{"the-pass"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			to = tt.to
+			got.Store(nil)
+			f := HTTPFetcher{Server: u, Volume: "vol", Tokens: staticTokens("secret"), Passes: passes("the-pass")}
+			if _, err := f.Fetch(t.Context(), hash); err != nil {
+				t.Fatal(err)
+			}
+			if v := got.Load(); v == nil || !slices.Equal(*v, tt.want) {
+				t.Errorf("the redirect's target got %v, want %q", v, tt.want)
+			}
+		})
+	}
+}
+
 // fakeTokens hands out token, and renewed once it's refused, or fails to
 // renew with err.
 type fakeTokens struct {
