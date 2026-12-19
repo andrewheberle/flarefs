@@ -73,6 +73,28 @@ describe("splicesBetween", () => {
     });
   });
 
+  it("reads a page that's in the lists many times once", async () => {
+    await inVolume((sql) => {
+      // One chunk repeated, as a disk image's zeros are, whose hash ends a page. Then an insert at the start moves it.
+      const repeated = (n: number, length: number): Extent[] => new Array<Extent>(length).fill(extentOf(n));
+      let n = 1;
+      while (cutPages(repeated(n, 65)).length < 2) {
+        n++;
+      }
+      const before = repeated(n, 6400);
+      const after = [extentOf(0), ...before];
+      writeVersions(sql, [before, after]);
+      const exec = vi.spyOn(sql, "exec");
+      expect(getExtentsSince(sql, 10, 1)).toMatchObject({ kind: "whole" });
+      const read = exec.mock.calls.filter(([query]) => query.includes("FROM pages")).map(([, hash]) => new Uint8Array(hash as ArrayBuffer).toHex()); // The query's one binding is the page's hash.
+      exec.mockRestore();
+      // Once to compare, and again for the whole list.
+      const distinct = new Set(read).size;
+      expect(distinct).toBe(3);
+      expect(read.length).toBeLessThanOrEqual(2 * distinct);
+    });
+  });
+
   it("reads only the pages that differ", async () => {
     await inVolume((sql) => {
       const before = listOf(0, 12_000);

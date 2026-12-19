@@ -3,6 +3,7 @@ import { MAX_CHUNK_LENGTH, chunkLength } from "./chunks";
 import {
   copyExtents,
   openBase,
+  pageReader,
   readExtents,
   readHeldChunks,
   spliceExtents,
@@ -99,9 +100,10 @@ export type ContentSince =
  */
 export function getExtentsSince(sql: SqlStorage, id: number, since: number): ContentSince {
   const { generation, size } = fileById(sql, id);
-  const before = openBase(sql, id, since);
+  const read = pageReader(sql);
+  const before = openBase(sql, id, since, read);
   if (before.length > 0) {
-    const after = openBase(sql, id, generation);
+    const after = openBase(sql, id, generation, read);
     const splices = splicesBetween(before, after);
     if (splices !== null) {
       return { kind: "delta", generation, size, delta: { splices, extents: after.length } };

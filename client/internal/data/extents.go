@@ -120,7 +120,10 @@ type ExtentCache struct {
 
 	mu    sync.Mutex
 	epoch uint64
-	byID  map[uint64]cachedContent
+	// resets counts the calls to Reset, after which no extents held before
+	// may be used to ask from.
+	resets uint64
+	byID   map[uint64]cachedContent
 }
 
 // cachedContent is a file's content in the cache: stale if a push has said
@@ -142,12 +145,12 @@ func NewExtentCache(c Caller, log *slog.Logger) *ExtentCache {
 func (x *ExtentCache) Get(ctx context.Context, id uint64) (Content, error) {
 	x.mu.Lock()
 	held, ok := x.byID[id]
-	epoch := x.epoch
+	epoch, resets := x.epoch, x.resets
 	x.mu.Unlock()
 	if ok && !held.stale {
 		return held.Content, nil
 	}
-	c, err := x.fetch(ctx, id, held.Content)
+	c, err := x.fetch(ctx, id, held.Content, resets)
 	if err != nil {
 		return Content{}, err
 	}
@@ -160,8 +163,11 @@ func (x *ExtentCache) Get(ctx context.Context, id uint64) (Content, error) {
 }
 
 // fetch asks the server for the file's current content: only for what
-// changed since held, if held has any extents.
-func (x *ExtentCache) fetch(ctx context.Context, id uint64, held Content) (Content, error) {
+// changed since held, if held has any extents. resets is what x.resets was
+// when held was read. If a Reset comes during the call, the Session may have
+// sent it again after the reconnect, so changes it gives may be to other
+// content than held, and the whole list is asked for.
+func (x *ExtentCache) fetch(ctx context.Context, id uint64, held Content, resets uint64) (Content, error) {
 	var since uint64
 	if len(held.Extents) > 0 {
 		since = held.Generation
@@ -171,12 +177,14 @@ func (x *ExtentCache) fetch(ctx context.Context, id uint64, held Content) (Conte
 		return Content{}, err
 	}
 	if since != 0 && r.GetDelta() != nil {
-		c, err := held.changed(r)
-		if err == nil {
-			return c, nil
+		if !x.resetSince(resets) {
+			c, err := held.changed(r)
+			if err == nil {
+				return c, nil
+			}
+			x.log.WarnContext(ctx, "the server's changes to a file's extents don't fit the ones held: asking for the whole list",
+				slog.Uint64("id", id), slog.Uint64("since", since), slog.Any("err", err))
 		}
-		x.log.WarnContext(ctx, "the server's changes to a file's extents don't fit the ones held: asking for the whole list",
-			slog.Uint64("id", id), slog.Uint64("since", since), slog.Any("err", err))
 		if r, err = x.ask(ctx, id, 0); err != nil {
 			return Content{}, err
 		}
@@ -186,6 +194,13 @@ func (x *ExtentCache) fetch(ctx context.Context, id uint64, held Content) (Conte
 		return Content{}, fmt.Errorf("the extents of %d: %w", id, err)
 	}
 	return c, nil
+}
+
+// resetSince reports whether Reset was called since x.resets was resets.
+func (x *ExtentCache) resetSince(resets uint64) bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.resets != resets
 }
 
 // ask makes the GetExtents call, for what changed since a Generation if
@@ -250,5 +265,6 @@ func (x *ExtentCache) Reset() {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	x.epoch++
+	x.resets++
 	x.byID = map[uint64]cachedContent{}
 }

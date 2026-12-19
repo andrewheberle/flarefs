@@ -185,6 +185,8 @@ type fakeCaller struct {
 	calls  int
 	// since lists the Generation each call asked for changes since.
 	since []uint64
+	// during, if set, runs while a call since a Generation waits.
+	during func()
 }
 
 func (f *fakeCaller) Call(_ context.Context, msg *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
@@ -193,6 +195,9 @@ func (f *fakeCaller) Call(_ context.Context, msg *flarefsv1.ClientMessage) (*fla
 	f.calls++
 	since := msg.GetGetExtents().GetSinceGeneration()
 	f.since = append(f.since, since)
+	if since != 0 && f.during != nil {
+		f.during()
+	}
 	r, ok := f.results[msg.GetGetExtents().GetId()]
 	if d := f.deltas[msg.GetGetExtents().GetId()]; since != 0 && d != nil {
 		r, ok = d, true
@@ -327,6 +332,55 @@ func TestExtentCacheAsksForWhatChanged(t *testing.T) {
 			// It's cached now, as current.
 			if p, ok := x.Peek(id); !ok || p.Generation != 2 {
 				t.Errorf("Peek found Generation %d (%v), want 2", p.Generation, ok)
+			}
+		})
+	}
+}
+
+// TestExtentCacheChangesDuringCall checks what becomes of changes the server
+// gives when something happens while they're asked for. After a reconnect they
+// may be to other content that has the same Generation, so they aren't used
+// even though they fit.
+func TestExtentCacheChangesDuringCall(t *testing.T) {
+	const id = 7
+	result := func(gen uint64, name byte) *flarefsv1.GetExtentsResult {
+		return &flarefsv1.GetExtentsResult{Generation: gen, Size: 3, Extents: []*flarefsv1.Extent{{Sha256: bytes.Repeat([]byte{name}, 32), Length: 3}}}
+	}
+	content := []*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}}
+	tests := []struct {
+		name   string
+		during func(x *ExtentCache)
+		want   byte
+		calls  []uint64
+	}{
+		{"a reconnect", func(x *ExtentCache) { x.Reset() }, 'r', []uint64{0, 2, 0}},
+		{"another push", func(x *ExtentCache) { x.Apply(content) }, 'h', []uint64{0, 2}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &fakeCaller{
+				results: map[uint64]*flarefsv1.GetExtentsResult{id: result(2, 'h')},
+				deltas:  map[uint64]*flarefsv1.GetExtentsResult{id: {Generation: 2, Size: 3, Delta: &flarefsv1.Delta{Extents: 1}}},
+			}
+			x := NewExtentCache(f, nil)
+			if _, err := x.Get(t.Context(), id); err != nil {
+				t.Fatal(err)
+			}
+			x.Apply(content)
+			f.results[id] = result(2, 'r')
+			f.during = func() { tt.during(x) }
+			c, err := x.Get(t.Context(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := c.Extents[0].Hash[0]; got != tt.want {
+				t.Errorf("got extent %q, want %q", got, tt.want)
+			}
+			if !slices.Equal(f.since, tt.calls) {
+				t.Errorf("calls since %v, want %v", f.since, tt.calls)
+			}
+			if _, ok := x.Peek(id); ok {
+				t.Error("the content was cached as current, though something happened during the call")
 			}
 		})
 	}
