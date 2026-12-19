@@ -15,6 +15,7 @@ import (
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
+	"github.com/andrewheberle/flarefs/client/internal/vfs"
 )
 
 const (
@@ -52,9 +53,16 @@ type VolumeRestoreConfig struct {
 	// that was backed up, with the name BesideName gives, and leave that one
 	// as it is.
 	Beside bool
-	Each   EachFunc
-	Logger *slog.Logger
+	// IntoExisting is whether the whole Volume can be restored into one that
+	// has files in it already. A single file or folder always can.
+	IntoExisting bool
+	Each         EachFunc
+	Logger       *slog.Logger
 }
+
+// ErrNotEmpty is returned for a restore of the whole Volume into one that has
+// files in it, unless VolumeRestoreConfig.IntoExisting is set.
+var ErrNotEmpty = errors.New("the Volume has files in it already")
 
 // Reasons to skip a file that's in the Volume.
 var (
@@ -101,6 +109,11 @@ func (s *Snapshot) RestoreToVolume(ctx context.Context, at Found, cfg VolumeRest
 			return Restored{}, fmt.Errorf("the snapshot's ID %q is too long to name a file after", s.ID)
 		}
 	}
+	if at.ID == s.root.ID && !cfg.IntoExisting {
+		if err := checkEmpty(ctx, cfg.Calls); err != nil {
+			return Restored{}, err
+		}
+	}
 	r := &volumeRestore{
 		walk:  walk{s: s, each: cfg.Each, log: cfg.Logger, logged: time.Now()},
 		cfg:   cfg,
@@ -108,6 +121,21 @@ func (s *Snapshot) RestoreToVolume(ctx context.Context, at Found, cfg VolumeRest
 		fresh: map[string]bool{}, counted: map[[32]byte]bool{},
 	}
 	return r.all(ctx, at, name, r.one)
+}
+
+// checkEmpty returns ErrNotEmpty if there's anything in the Volume.
+func checkEmpty(ctx context.Context, calls Caller) error {
+	reply, err := calls.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_ReadDir{ReadDir: &flarefsv1.ReadDir{Folder: vfs.RootID}}})
+	if err != nil {
+		return fmt.Errorf("checking that the Volume is empty: %w", err)
+	}
+	if reply.GetReadDir() == nil {
+		return errors.New("the server answered ReadDir with something else")
+	}
+	if len(reply.GetReadDir().GetEntries()) > 0 {
+		return ErrNotEmpty
+	}
+	return nil
 }
 
 // BesideName is the name e gets when it's restored beside the one that was
@@ -145,13 +173,13 @@ func (r *volumeRestore) one(ctx context.Context, to []string, e Entry) (Action, 
 		return 0, skipError{errBadPath}
 	}
 	if e.Folder {
-		return r.folder(ctx, target)
+		return r.folder(ctx, target, e)
 	}
 	return r.file(ctx, target, e)
 }
 
-// folder makes the folder at target, if it isn't there.
-func (r *volumeRestore) folder(ctx context.Context, target []string) (Action, error) {
+// folder makes the folder at target as e was, if it isn't there.
+func (r *volumeRestore) folder(ctx context.Context, target []string, e Entry) (Action, error) {
 	created := r.fresh[pathKey(folderOf(target))]
 	if r.cfg.DryRun {
 		if !created {
@@ -166,7 +194,7 @@ func (r *volumeRestore) folder(ctx context.Context, target []string) (Action, er
 		}
 	} else {
 		var err error
-		if created, err = r.makeFolder(ctx, target); err != nil {
+		if created, err = r.makeFolder(ctx, target, e.Attributes); err != nil {
 			return 0, err
 		}
 	}
@@ -180,13 +208,14 @@ func (r *volumeRestore) folder(ctx context.Context, target []string) (Action, er
 	return Created, nil
 }
 
-// makeFolder makes the folder at path, and any above it, unless it's there,
-// and reports whether it did.
-func (r *volumeRestore) makeFolder(ctx context.Context, path []string) (bool, error) {
+// makeFolder makes the folder at path with these attributes, and any above it
+// with none, unless it's there, and reports whether it did.
+func (r *volumeRestore) makeFolder(ctx context.Context, path []string, attributes uint32) (bool, error) {
 	reply, err := r.cfg.Calls.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Open{Open: &flarefsv1.Open{
 		Path:        path,
 		Disposition: flarefsv1.Disposition_DISPOSITION_OPEN_IF,
 		Want:        flarefsv1.Want_WANT_FOLDER,
+		Attributes:  attributes,
 		// Asking for no access, it registers no Handle to release.
 		Access: &flarefsv1.Access{},
 		Share:  &flarefsv1.Access{Read: true, Write: true, Delete: true},
@@ -196,13 +225,13 @@ func (r *volumeRestore) makeFolder(ctx context.Context, path []string) (bool, er
 		if len(path) < 2 {
 			return false, fmt.Errorf("making a folder: %w", err)
 		}
-		if _, err := r.makeFolder(ctx, folderOf(path)); err != nil {
+		if _, err := r.makeFolder(ctx, folderOf(path), 0); err != nil {
 			if errors.Is(err, errFileNow) {
 				return false, skipError{errFileAbove}
 			}
 			return false, err
 		}
-		return r.makeFolder(ctx, path)
+		return r.makeFolder(ctx, path, attributes)
 	case flarefsv1.Code_CODE_NOT_A_FOLDER:
 		return false, skipError{errFileNow}
 	}
@@ -434,8 +463,9 @@ type writing struct {
 }
 
 // openToWrite opens the file at target to write to it: as a new file, as one
-// the restore made, or as one that was there.
-func (r *volumeRestore) openToWrite(ctx context.Context, target []string, create, made bool) (*flarefsv1.OpenResult, error) {
+// the restore made, or as one that was there. Only a new one gets the
+// attributes.
+func (r *volumeRestore) openToWrite(ctx context.Context, target []string, create, made bool, attributes uint32) (*flarefsv1.OpenResult, error) {
 	open := &flarefsv1.Open{
 		Path:        target,
 		Disposition: flarefsv1.Disposition_DISPOSITION_OPEN,
@@ -445,6 +475,7 @@ func (r *volumeRestore) openToWrite(ctx context.Context, target []string, create
 	}
 	if create {
 		open.Disposition = flarefsv1.Disposition_DISPOSITION_CREATE
+		open.Attributes = attributes
 	}
 	if create || made {
 		// Deleting it is for a Commit that's refused. Nobody else can write
@@ -463,10 +494,10 @@ func (r *volumeRestore) openToWrite(ctx context.Context, target []string, create
 }
 
 // open opens the file at target, which was the Generation was when it was
-// looked up, or makes it if that's nil.
-func (r *volumeRestore) open(ctx context.Context, target []string, was *flarefsv1.Entry) (*writing, error) {
+// looked up, or makes it with these attributes if that's nil.
+func (r *volumeRestore) open(ctx context.Context, target []string, was *flarefsv1.Entry, attributes uint32) (*writing, error) {
 	for try := 1; ; try++ {
-		w, again, err := r.tryOpen(ctx, target, was)
+		w, again, err := r.tryOpen(ctx, target, was, attributes)
 		if err == nil || !again || try == publishTries {
 			return w, err
 		}
@@ -478,19 +509,19 @@ func (r *volumeRestore) open(ctx context.Context, target []string, was *flarefsv
 
 // tryOpen opens the file once. again is whether the connection dropped, and
 // left no file it may have made, so it can be opened again.
-func (r *volumeRestore) tryOpen(ctx context.Context, target []string, was *flarefsv1.Entry) (w *writing, again bool, err error) {
+func (r *volumeRestore) tryOpen(ctx context.Context, target []string, was *flarefsv1.Entry, attributes uint32) (w *writing, again bool, err error) {
 	ctx, cancel := settling(ctx)
 	defer cancel()
 	create := was == nil
-	opened, err := r.openToWrite(ctx, target, create, false)
+	opened, err := r.openToWrite(ctx, target, create, false, attributes)
 	if create && codeOf(err) == flarefsv1.Code_CODE_PATH_NOT_FOUND && len(target) > 1 {
-		if _, err := r.makeFolder(ctx, folderOf(target)); err != nil {
+		if _, err := r.makeFolder(ctx, folderOf(target), 0); err != nil {
 			if errors.Is(err, errFileNow) {
 				return nil, false, skipError{errFileAbove}
 			}
 			return nil, false, err
 		}
-		opened, err = r.openToWrite(ctx, target, create, false)
+		opened, err = r.openToWrite(ctx, target, create, false, attributes)
 	}
 	if err == nil {
 		w := &writing{target: target, handle: opened.GetHandle(), based: opened.GetEntry(), made: create}
@@ -527,7 +558,7 @@ func (r *volumeRestore) release(ctx context.Context, handle uint64) {
 
 // probe checks that the file at target can be opened to write to.
 func (r *volumeRestore) probe(ctx context.Context, target []string) error {
-	opened, err := r.openToWrite(ctx, target, false, false)
+	opened, err := r.openToWrite(ctx, target, false, false, 0)
 	if err != nil {
 		return err
 	}
@@ -543,7 +574,9 @@ func (r *volumeRestore) publish(ctx context.Context, target []string, was *flare
 	if err := ctx.Err(); err != nil {
 		return err //nolint:wrapcheck // the caller says what was interrupted.
 	}
-	w, err := r.open(ctx, target, was)
+	// A read-only file can't be opened again to write to, nor deleted, so it's
+	// made read-only only once it has its content.
+	w, err := r.open(ctx, target, was, e.Attributes&^vfs.AttributeReadOnly)
 	if err != nil {
 		return err
 	}
@@ -553,6 +586,9 @@ func (r *volumeRestore) publish(ctx context.Context, target []string, was *flare
 		r.release(calls, w.handle)
 	}()
 	err = r.settle(ctx, w, e, extents)
+	if err == nil && w.made && e.Attributes&vfs.AttributeReadOnly != 0 {
+		return r.setAttributes(ctx, w, e)
+	}
 	if err != nil && w.made && !w.committed {
 		calls, cancel := settling(ctx)
 		defer cancel()
@@ -563,6 +599,25 @@ func (r *volumeRestore) publish(ctx context.Context, target []string, was *flare
 		}
 	}
 	return err
+}
+
+// setAttributes gives the file w, which has its content, the attributes of e.
+// Making the call again does no harm, so it's made again if the connection
+// drops.
+func (r *volumeRestore) setAttributes(ctx context.Context, w *writing, e Entry) error {
+	for try := 1; ; try++ {
+		calls, cancel := settling(ctx)
+		_, err := r.cfg.Calls.Call(calls, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_SetInfo{SetInfo: &flarefsv1.SetInfo{
+			Id: w.based.GetId(), Attributes: &e.Attributes,
+		}}})
+		cancel()
+		if err == nil {
+			return nil
+		}
+		if !unsure(err) || try == publishTries {
+			return refused("making a file read-only, after restoring its content", err)
+		}
+	}
 }
 
 // settling returns the context for calls that would leave an empty file, or
@@ -642,7 +697,7 @@ func (r *volumeRestore) tryCommit(ctx context.Context, w *writing, e Entry, exte
 	w.committed = false
 	if codeOf(err) == flarefsv1.Code_CODE_NO_HANDLE {
 		// The Session couldn't be resumed.
-		opened, openErr := r.openToWrite(ctx, w.target, false, w.made)
+		opened, openErr := r.openToWrite(ctx, w.target, false, w.made, 0)
 		if openErr != nil {
 			return false, openErr
 		}

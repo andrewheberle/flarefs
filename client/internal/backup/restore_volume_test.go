@@ -16,6 +16,7 @@ import (
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/session"
+	"github.com/andrewheberle/flarefs/client/internal/vfs"
 )
 
 // fakeVolume is a Volume in memory, as far as a restore can tell.
@@ -162,8 +163,30 @@ func (v *fakeVolume) call(msg *flarefsv1.ClientMessage) (*flarefsv1.Reply, error
 		if err != nil {
 			return nil, err
 		}
+		if f.entry.GetAttributes()&vfs.AttributeReadOnly != 0 {
+			return nil, refusal(flarefsv1.Code_CODE_CANNOT_DELETE)
+		}
 		f.entry.DeletePending = true
 		return &flarefsv1.Reply{}, nil
+	case *flarefsv1.ClientMessage_SetInfo:
+		for _, f := range v.files {
+			if f.entry.GetId() == c.SetInfo.GetId() {
+				f.entry.Attributes = c.SetInfo.GetAttributes()
+				return &flarefsv1.Reply{}, nil
+			}
+		}
+		return nil, refusal(flarefsv1.Code_CODE_NOT_FOUND)
+	case *flarefsv1.ClientMessage_ReadDir:
+		if c.ReadDir.GetFolder() != rootID {
+			v.t.Errorf("the restore listed the folder %d", c.ReadDir.GetFolder())
+		}
+		var entries []*flarefsv1.Entry
+		for _, f := range v.files {
+			if len(f.path) == 1 {
+				entries = append(entries, f.copy())
+			}
+		}
+		return &flarefsv1.Reply{Result: &flarefsv1.Reply_ReadDir{ReadDir: &flarefsv1.ReadDirResult{Entries: entries}}}, nil
 	case *flarefsv1.ClientMessage_Release:
 		f, err := v.handle(c.Release.GetHandle())
 		if err != nil {
@@ -207,12 +230,15 @@ func (v *fakeVolume) open(o *flarefsv1.Open) (*flarefsv1.Reply, error) {
 			name += "/"
 		}
 		f, created = v.put(name, ""), true
+		f.entry.Attributes = o.GetAttributes()
 	case o.GetDisposition() == flarefsv1.Disposition_DISPOSITION_CREATE:
 		return nil, refusal(flarefsv1.Code_CODE_EXISTS)
 	case folder && f.entry.GetKind() != flarefsv1.Kind_KIND_FOLDER:
 		return nil, refusal(flarefsv1.Code_CODE_NOT_A_FOLDER)
 	case !folder && f.entry.GetKind() == flarefsv1.Kind_KIND_FOLDER:
 		return nil, refusal(flarefsv1.Code_CODE_IS_A_FOLDER)
+	case !folder && o.GetAccess().GetWrite() && f.entry.GetAttributes()&vfs.AttributeReadOnly != 0:
+		return nil, refusal(flarefsv1.Code_CODE_ACCESS_DENIED)
 	case f.elsewhere:
 		return nil, refusal(flarefsv1.Code_CODE_SHARING_VIOLATION)
 	}
@@ -336,9 +362,133 @@ func TestRestoreToVolume(t *testing.T) {
 		t.Errorf("the changed file has the history %q and the times %d and %d", changed.history, changed.entry.GetCreatedNs(), changed.entry.GetWrittenNs())
 	}
 	// Again, there's nothing to do.
-	if done, _, err := f.toVolume(s, v, VolumeRestoreConfig{}); err != nil || done != (Restored{Unchanged: 4}) || v.uploads != 4 {
+	if done, _, err := f.toVolume(s, v, VolumeRestoreConfig{IntoExisting: true}); err != nil || done != (Restored{Unchanged: 4}) || v.uploads != 4 {
 		t.Errorf("a second restore: %+v, %v", done, err)
 	}
+}
+
+// TestRestoreWholeVolume checks that / is restored only into an empty Volume,
+// unless it's told otherwise.
+func TestRestoreWholeVolume(t *testing.T) {
+	f, s, v := volumeFixture(t)
+	before := v.held()
+	for _, dry := range []bool{true, false} {
+		if done, did, err := f.toVolume(s, v, VolumeRestoreConfig{DryRun: dry}); !errors.Is(err, ErrNotEmpty) || done != (Restored{}) || len(did) != 0 {
+			t.Errorf("dry %v, into a Volume with files: %+v, %v, %v", dry, done, did, err)
+		}
+	}
+	if !maps.Equal(v.held(), before) || v.uploads != 0 {
+		t.Errorf("being refused changed it to %q, with %d uploads", v.held(), v.uploads)
+	}
+	if done, _, err := f.toVolume(s, v, VolumeRestoreConfig{IntoExisting: true}); err != nil || done.Replaced != 1 || done.Files != 3 {
+		t.Errorf("into an existing Volume: %+v, %v", done, err)
+	}
+
+	empty := newFakeVolume(t)
+	if done, _, err := f.toVolume(s, empty, VolumeRestoreConfig{}); err != nil || done.Files != 4 || done.Folders != 2 {
+		t.Errorf("into an empty Volume: %+v, %v", done, err)
+	}
+	if got, want := empty.held(), map[string]string{
+		"Docs/": "", "Docs/changed.txt": "was this", "Docs/same.txt": "the same",
+		"Docs/Gone/": "", "Docs/Gone/deleted.txt": "back again", "Docs/Gone/empty": "",
+	}; !maps.Equal(got, want) {
+		t.Errorf("there is %q, want %q", got, want)
+	}
+
+	refused := newFakeVolume(t)
+	refused.before = func(string) error { return session.ErrConnectionLost }
+	if _, _, err := f.toVolume(s, refused, VolumeRestoreConfig{}); !errors.Is(err, session.ErrConnectionLost) {
+		t.Errorf("without knowing whether it's empty: %v", err)
+	}
+}
+
+// TestRestoreToVolumeAttributes checks that what the restore makes gets the
+// attributes it had, and what was there keeps those it has.
+func TestRestoreToVolumeAttributes(t *testing.T) {
+	const readOnly, hidden = vfs.AttributeReadOnly, 0x2
+	fixture := func(t *testing.T) (*sealedFixture, *Snapshot, *fakeVolume) {
+		f := newSealedFixture(t)
+		for _, e := range []*flarefsv1.ExportedEntry{
+			{Id: 2, Name: "Folder", Kind: flarefsv1.Kind_KIND_FOLDER, Attributes: hidden | readOnly},
+			{Id: 3, Name: "both", Kind: flarefsv1.Kind_KIND_FILE, Attributes: hidden | readOnly},
+			{Id: 4, Name: "hidden", Kind: flarefsv1.Kind_KIND_FILE, Attributes: hidden},
+			{Id: 6, Name: "there", Kind: flarefsv1.Kind_KIND_FILE, Attributes: readOnly},
+		} {
+			e.Parent = rootID
+			f.entry(e)
+		}
+		f.file(5, rootID, 1, "plain", false, "plain")
+		f.mustRun()
+		return f, f.open(""), newFakeVolume(t)
+	}
+	got := func(v *fakeVolume) map[string]uint32 {
+		m := map[string]uint32{}
+		for name, f := range v.files {
+			m[name] = f.entry.GetAttributes()
+		}
+		return m
+	}
+	all := map[string]uint32{"folder": hidden | readOnly, "both": hidden | readOnly, "hidden": hidden, "plain": 0, "there": readOnly}
+
+	t.Run("made and replaced", func(t *testing.T) {
+		f, s, v := fixture(t)
+		v.put("there", "since").entry.Attributes = hidden
+		if _, did, err := f.toVolume(s, v, VolumeRestoreConfig{IntoExisting: true}); err != nil || did["there"] != "replaced" {
+			t.Fatalf("%v, %v", did, err)
+		}
+		want := maps.Clone(all)
+		want["there"] = hidden
+		if got := got(v); !maps.Equal(got, want) {
+			t.Errorf("the attributes are %v, want %v", got, want)
+		}
+	})
+	// A read-only file can't be deleted or opened again, so these show that
+	// it isn't made one too soon.
+	t.Run("the Commit is refused", func(t *testing.T) {
+		f, s, v := fixture(t)
+		v.before = func(kind string) error {
+			if kind == "commit" {
+				return refusal(flarefsv1.Code_CODE_NO_SPACE)
+			}
+			return nil
+		}
+		if _, _, err := f.toVolume(s, v, VolumeRestoreConfig{}, "both"); !errors.Is(err, errVolumeFull) || len(v.files) != 0 {
+			t.Errorf("it left %q, %v", v.held(), err)
+		}
+	})
+	t.Run("the connection drops", func(t *testing.T) {
+		f, s, v := fixture(t)
+		dropped := map[string]bool{}
+		v.before = func(kind string) error {
+			if (kind == "commit" || kind == "set_info") && !dropped[kind] {
+				dropped[kind] = true
+				if kind == "commit" {
+					clear(v.handles)
+					return refusal(flarefsv1.Code_CODE_NO_HANDLE)
+				}
+				return session.ErrConnectionLost
+			}
+			return nil
+		}
+		if _, _, err := f.toVolume(s, v, VolumeRestoreConfig{}); err != nil || len(dropped) != 2 {
+			t.Fatalf("%v, after dropping %v", err, dropped)
+		}
+		if got := got(v); !maps.Equal(got, all) {
+			t.Errorf("the attributes are %v, want %v", got, all)
+		}
+	})
+	t.Run("it can't be made read-only", func(t *testing.T) {
+		f, s, v := fixture(t)
+		v.before = func(kind string) error {
+			if kind == "set_info" {
+				return refusal(flarefsv1.Code_CODE_NOT_FOUND)
+			}
+			return nil
+		}
+		if done, did, err := f.toVolume(s, v, VolumeRestoreConfig{}); !errors.Is(err, ErrSkipped) || done.Skipped != 2 || !strings.Contains(did["both"], "read-only") {
+			t.Errorf("%+v, %q, %v", done, did, err)
+		}
+	})
 }
 
 func TestRestoreToVolumeMakesTheFoldersAbove(t *testing.T) {
