@@ -15,7 +15,7 @@ ADR 0034 signs every person in through the Worker's OAuth server, and the client
   - `mcp`: `/mcp` (ADR 0035), read-only, as an MCP client;
   - `backup`: the export and chunks a **Backup** reads (ADR 0028), and nothing else. It's always an account's only scope, so a backup key stays read-only.
 
-  General roles, such as read-only users or a scope for restoring, wait for Phase 3. A restore stays an operator command behind the admin token (ADR 0028).
+  General roles, such as read-only users or a scope for restoring, wait for Phase 3. A restore into a new **Volume** stays an operator command behind the admin token (ADR 0028). Restoring single files into an existing one saves them through an ordinary **Session**, so it takes a person's sign-in or a key with the `client` scope.
 - **One Device for each account.** An account gets a **Device** ID when it's issued, and its `Hello` must name it, as `flarefs login`'s tokens do. A CI runner that starts afresh each run then reuses the account's cache key (ADR 0024) instead of writing a new one in each **Volume** on every run, so rows written grow with accounts, not runs.
 - **Every key expires,** at a time set when it's issued, at most a year away and a year by default. An account holds at most two live keys. Renewing it issues a new key with the same name and **Device**, so the operator swaps the secret where it's used, then revokes the old key, with no gap.
 - **Revoked as a Grant is.** Revoking a key or an account has each **Volume**'s object record it and close the **Sessions** it opened, then deletes it from KV, as ADR 0034 does for **Grants**.

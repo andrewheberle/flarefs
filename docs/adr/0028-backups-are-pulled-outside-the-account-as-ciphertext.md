@@ -37,7 +37,14 @@ A **Backup** is a copy of a **Volume** outside the Cloudflare account, for the t
   - `snapshots/` holds two files for each snapshot: its records, sorted by key, and a manifest. The records are complete in themselves, so no snapshot depends on another, at about 1 GB each for the README's office. The manifest can be read without the master key: the server, the **Volume**, times, key IDs, counts, and the keyed names of missing chunks.
   - `chunks/` holds each chunk once, and `checksums/` a list of SHA-256s for each few thousand copied, as `sha256sum --check` reads them. A chunk counts as copied once its checksum is written. One that's copied again has its old checksum removed first, as the server may have sealed it again, as other bytes.
 - **The destination prunes itself.** `flarefs backup prune` (#226) keeps a schedule of snapshots, by default one a day for 30 days and one a month for 12 months, set by flags. It then deletes the chunks no kept snapshot names. It honours object locks at the destination, which are the defence against ransomware or a stolen credential there. Garbage collection in the account never touches a destination.
-- **A Backup is restored only into a new Volume,** with a new object and new IDs, by an operator command. It needs the master key the destination's newest wrapped key names, to unwrap the **Volume**'s key and wrap it again under the master key of the account restored into. An admin then moves clients to the new **Volume**, so a restore can never damage a live one by mistake.
+- **A whole Backup is restored only into a new Volume,** with a new object and new IDs, by an operator command. It needs the master key the destination's newest wrapped key names, to unwrap the **Volume**'s key and wrap it again under the master key of the account restored into. An admin then moves clients to the new **Volume**, so a restore can never damage a live one by mistake.
+- **Single files and folders can go back into the existing Volume** (added December 2026, from triaging #310). Otherwise getting one old file back means restoring everything.
+  - `flarefs backup restore` runs on the operator's machine, which opens the snapshot with the master key. It saves each file through an ordinary **Session**, uploading only the chunks the **Volume** lacks. So there's no new route, and the **Volume**'s users list, size and **Share modes** apply.
+  - The restored content is the file's next **Generation**, as a restore from its history is, so it can be undone. It can also go into a new file beside it. Files the snapshot doesn't name are left alone.
+  - The same command restores to a local folder without a server, which works when the account is gone. It never overwrites a file there.
+  - Where it restores to has no default, so a mistyped command can't change a live **Volume**.
+- **The master key is used only where the operator works.** The commands that need it read it from a file or the environment, and never store it. The machine that takes the daily **Backup** never has it.
+- **Reading a destination takes no lock.** Listing, checking and restoring from one work on a read-only copy, and never make a **Backup** fail. A prune can remove something they're reading, which they report.
 - **A retired master key is kept until every destination has the new one's wrapping.** Rotating the master key re-wraps the **Volume**'s key, which itself never changes (ADR 0023). So the newest wrapped key opens every snapshot in a destination, however old. A retired master key can go once the rotation has reached the **Volume**, and every destination has had a successful run that started since. A run that finishes an interrupted snapshot fetches the wrapped key again, so that holds for it too. A run logs when the master key has changed.
 - **Cost,** for the README's office of 1 TiB with a daily run, against the included amounts:
   - Worker requests rise from 23% to about 27%, and R2 Class B reads from 19% to about 23%: about 0.38M chunk reads a month, plus a few thousand export pages.
@@ -52,6 +59,7 @@ A **Backup** is a copy of a **Volume** outside the Cloudflare account, for the t
 - **Snapshots kept in the account,** referenced by GC. They don't survive losing the account, which is this ADR's whole purpose (#177 keeps them for later).
 - **A full export every run.** Simpler, but it reads the whole **Volume** daily, and makes a large one slower to back up.
 - **Restoring over the existing Volume.** One wrong command could replace live work with old.
+- **An admin route that restores single files,** given the sealed records. The operator's machine wouldn't need the master key, but the Worker would need a second way to save a file, past the rules a **Session** keeps.
 
 ## Consequences
 
