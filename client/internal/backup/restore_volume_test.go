@@ -204,7 +204,7 @@ func (v *fakeVolume) call(msg *flarefsv1.ClientMessage) (*flarefsv1.Reply, error
 }
 
 func (f *fakeFile) copy() *flarefsv1.Entry {
-	return &flarefsv1.Entry{Id: f.entry.GetId(), Name: f.entry.GetName(), Kind: f.entry.GetKind(), Size: f.entry.GetSize(), Generation: f.entry.GetGeneration()}
+	return &flarefsv1.Entry{Id: f.entry.GetId(), Name: f.entry.GetName(), Kind: f.entry.GetKind(), Size: f.entry.GetSize(), Generation: f.entry.GetGeneration(), Attributes: f.entry.GetAttributes()}
 }
 
 func (v *fakeVolume) handle(h uint64) (*fakeFile, error) {
@@ -231,6 +231,9 @@ func (v *fakeVolume) open(o *flarefsv1.Open) (*flarefsv1.Reply, error) {
 		}
 		f, created = v.put(name, ""), true
 		f.entry.Attributes = o.GetAttributes()
+		if !folder {
+			f.entry.Attributes |= attributeArchive
+		}
 	case o.GetDisposition() == flarefsv1.Disposition_DISPOSITION_CREATE:
 		return nil, refusal(flarefsv1.Code_CODE_EXISTS)
 	case folder && f.entry.GetKind() != flarefsv1.Kind_KIND_FOLDER:
@@ -274,6 +277,7 @@ func (v *fakeVolume) commit(f *fakeFile, c *flarefsv1.Commit) error {
 	}
 	f.content, f.extents = string(b), c.GetExtents()
 	f.entry.Size = c.GetSize()
+	f.entry.Attributes |= attributeArchive
 	f.entry.Generation++
 	f.entry.CreatedNs, f.entry.WrittenNs = c.GetCreatedNs(), c.GetWrittenNs()
 	return nil
@@ -405,18 +409,19 @@ func TestRestoreWholeVolume(t *testing.T) {
 // TestRestoreToVolumeAttributes checks that what the restore makes gets the
 // attributes it had, and what was there keeps those it has.
 func TestRestoreToVolumeAttributes(t *testing.T) {
-	const readOnly, hidden = vfs.AttributeReadOnly, 0x2
+	const readOnly, hidden, archive = vfs.AttributeReadOnly, 0x2, attributeArchive
 	fixture := func(t *testing.T) (*sealedFixture, *Snapshot, *fakeVolume) {
 		f := newSealedFixture(t)
 		for _, e := range []*flarefsv1.ExportedEntry{
 			{Id: 2, Name: "Folder", Kind: flarefsv1.Kind_KIND_FOLDER, Attributes: hidden | readOnly},
-			{Id: 3, Name: "both", Kind: flarefsv1.Kind_KIND_FILE, Attributes: hidden | readOnly},
+			{Id: 3, Name: "both", Kind: flarefsv1.Kind_KIND_FILE, Attributes: hidden | readOnly | archive},
 			{Id: 4, Name: "hidden", Kind: flarefsv1.Kind_KIND_FILE, Attributes: hidden},
 			{Id: 6, Name: "there", Kind: flarefsv1.Kind_KIND_FILE, Attributes: readOnly},
 		} {
 			e.Parent = rootID
 			f.entry(e)
 		}
+		// As the fixture makes it, with archive.
 		f.file(5, rootID, 1, "plain", false, "plain")
 		f.mustRun()
 		return f, f.open(""), newFakeVolume(t)
@@ -428,7 +433,7 @@ func TestRestoreToVolumeAttributes(t *testing.T) {
 		}
 		return m
 	}
-	all := map[string]uint32{"folder": hidden | readOnly, "both": hidden | readOnly, "hidden": hidden, "plain": 0, "there": readOnly}
+	all := map[string]uint32{"folder": hidden | readOnly, "both": hidden | readOnly | archive, "hidden": hidden, "plain": archive, "there": readOnly}
 
 	t.Run("made and replaced", func(t *testing.T) {
 		f, s, v := fixture(t)
@@ -437,7 +442,7 @@ func TestRestoreToVolumeAttributes(t *testing.T) {
 			t.Fatalf("%v, %v", did, err)
 		}
 		want := maps.Clone(all)
-		want["there"] = hidden
+		want["there"] = hidden | archive
 		if got := got(v); !maps.Equal(got, want) {
 			t.Errorf("the attributes are %v, want %v", got, want)
 		}
@@ -477,6 +482,42 @@ func TestRestoreToVolumeAttributes(t *testing.T) {
 			t.Errorf("the attributes are %v, want %v", got, all)
 		}
 	})
+	t.Run("the reply is lost", func(t *testing.T) {
+		// What's made of the file before the restore can look at it again.
+		for name, since := range map[string]uint32{"nothing": hidden | readOnly | archive, "another change": archive} {
+			f, s, v := fixture(t)
+			calls := 0
+			v.after = func(kind string) error {
+				if kind != "set_info" {
+					return nil
+				}
+				calls++
+				v.files["both"].entry.Attributes = since
+				return session.ErrConnectionLost
+			}
+			if _, _, err := f.toVolume(s, v, VolumeRestoreConfig{}, "both"); err != nil || calls != 1 || got(v)["both"] != since {
+				t.Errorf("%s: %v, after %d calls it has %#x, want %#x", name, err, calls, got(v)["both"], since)
+			}
+		}
+	})
+	t.Run("stopped", func(t *testing.T) {
+		f, s, v := fixture(t)
+		at, _ := s.Find([]string{"both"})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		calls := 0
+		v.before = func(kind string) error {
+			if kind != "set_info" {
+				return nil
+			}
+			calls++
+			cancel()
+			return session.ErrConnectionLost
+		}
+		if _, err := s.RestoreToVolume(ctx, at, VolumeRestoreConfig{Calls: v, Uploads: v, Logger: f.cfg.Logger}); !errors.Is(err, context.Canceled) || calls != 1 {
+			t.Errorf("%v, after %d calls", err, calls)
+		}
+	})
 	t.Run("it can't be made read-only", func(t *testing.T) {
 		f, s, v := fixture(t)
 		v.before = func(kind string) error {
@@ -485,7 +526,7 @@ func TestRestoreToVolumeAttributes(t *testing.T) {
 			}
 			return nil
 		}
-		if done, did, err := f.toVolume(s, v, VolumeRestoreConfig{}); !errors.Is(err, ErrSkipped) || done.Skipped != 2 || !strings.Contains(did["both"], "read-only") {
+		if done, did, err := f.toVolume(s, v, VolumeRestoreConfig{}); !errors.Is(err, ErrSkipped) || done.Skipped != 3 || !strings.Contains(did["both"], "attributes") {
 			t.Errorf("%+v, %q, %v", done, did, err)
 		}
 	})

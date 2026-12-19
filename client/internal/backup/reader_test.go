@@ -145,6 +145,7 @@ func (f *sealedFixture) file(id, parent, generation uint64, name string, paged b
 	}
 	e := &flarefsv1.ExportedEntry{
 		Id: id, Parent: parent, Name: name, Kind: flarefsv1.Kind_KIND_FILE, Size: size, Generation: generation, CreatedNs: 1000, WrittenNs: 2000,
+		Attributes: attributeArchive,
 	}
 	if len(contents) == 0 {
 		f.entry(e)

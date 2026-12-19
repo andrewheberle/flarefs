@@ -244,22 +244,29 @@ Do this after losing the account or the **Volume**, and once a quarter as a dril
 
 What comes back is every file and folder in the snapshot. **Generation history** and deleted files don't, so keep the old **Backup** folder for as long as you may want them: `--snapshot <ID>` restores a file as it was in an older snapshot.
 
-1. If the account is gone, deploy FlareFS to another ([deploying.md](deploying.md)). It gets a new master key. Keep the old one, as it's the one that opens the **Backup**.
+1. **Set the Backup's master key aside first,** and note where it is. Nothing else opens the **Backup**, and deploying again writes a new key to `$SECRETS_DIR/master-key-1`, over any that's there. If the master key was rotated, it's the newest one the **Backup** has had a run under:
+   ```sh
+   cp "$SECRETS_DIR/master-key-1" "$SECRETS_DIR/backup-master-key"
+   BACKUP_KEY="$SECRETS_DIR/backup-master-key"
+   ```
+   Then, if the account is gone, deploy FlareFS to another ([deploying.md](deploying.md)).
 2. Add an empty **Volume** (Adding a Volume, above), with you on its `users` list. Give it no size, or one larger than the files.
-3. Sign in, see what would be restored, and restore it. The master key is the one the **Backup** was taken under:
+3. Sign in, and see what would be restored. The first line it prints is the snapshot's ID. Restore that one by name, so that a **Backup** that finishes meanwhile doesn't change which it is:
    ```sh
    flarefs login "https://$API_HOST"
-   flarefs restore --master-key-file "$SECRETS_DIR/master-key-1" /mnt/backups/<old volume ID> / --to-volume --server "https://$API_HOST" --volume <new volume ID> --dry-run
-   flarefs restore --master-key-file "$SECRETS_DIR/master-key-1" /mnt/backups/<old volume ID> / --to-volume --server "https://$API_HOST" --volume <new volume ID>
+   flarefs restore --master-key-file "$BACKUP_KEY" /mnt/backups/<old volume ID> / --to-volume --server "https://$API_HOST" --volume <new volume ID> --dry-run
+   flarefs restore --master-key-file "$BACKUP_KEY" /mnt/backups/<old volume ID> / --to-volume --server "https://$API_HOST" --volume <new volume ID> --snapshot <ID>
    ```
-   It restores one file at a time, so a large **Volume** can take days. Run it on a machine that stays on, near the **Backup**. If it stops, run it again with `--into-existing`, and it goes on from where it was. It needs that flag because `/` is otherwise restored only into an empty **Volume**, so that a mistyped command can't put old files over everyone's work.
+   It restores one file at a time, so a large **Volume** can take days. Run it on a machine that stays on, near the **Backup**. If it stops, run it again with the same `--snapshot` and `--into-existing`, and it goes on from where it was. Another snapshot would leave a mix of the two, so to change snapshot, start again with an empty **Volume**. It needs `--into-existing` because `/` is otherwise restored only into an empty **Volume**, so that a mistyped command can't put old files over everyone's work.
+
+   If it was killed, or the machine went down, the last file it restored may have lost its read-only attribute, and running it again doesn't put that back. Do a dry run with both flags first: files are restored in the order it lists them, so it's the one just before the first `create`. Delete it, and it's restored again.
 4. Look at what it printed. It exits with 65 if it skipped any files, and names them.
 5. Mount the new **Volume**, and open some files of each kind that matters.
 6. Then, for a real recovery:
    - Put everyone on the new **Volume**'s `users` list, and have them mount it in place of the old one.
-   - Start a new **Backup** folder for it. It has a key of its own, so a run refuses the old folder.
+   - Take **Backups** of it into a new folder, as it has a key of its own and a run refuses the old one. The old schedule doesn't follow it: stop that, and set one up for the new **Volume** (Scheduling Backups, below), with its ID, its server and the new folder. On a new deployment, issue a new **Service account** key too. Check that its first run succeeds.
 
-   For a drill, delete everything in the **Volume** through the mount, and unmount it. Leave it in `FLAREFS_VOLUMES`, so that garbage collection deletes its chunks, about 31 days later. It's then ready for the next drill.
+   For a drill, delete everything in the **Volume** through the mount, hidden files too, and check that it's empty before you unmount it. On Windows, a read-only file can't be deleted, so clear that first, with `attrib -r -h -s Z:\* /s /d` for a mount at `Z:`. Leave the **Volume** in `FLAREFS_VOLUMES`, so that garbage collection deletes its chunks, about 31 days later. It's then ready for the next drill.
 
 **Cost.** Restoring 1 TiB in 2M files is estimated at about $20, once, nearly all of it for writing 5M chunks to R2. A drill's copy is stored too, until its chunks are deleted: about $20 a month for 1 TiB. For a large **Volume**, drill with one folder of it instead of `/`, and give the drill's **Volume** a size.
 

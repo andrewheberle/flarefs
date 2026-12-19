@@ -34,6 +34,8 @@ const (
 	// that's sent again after each drop could otherwise never end. It leaves
 	// time for a reconnect and a slow reply or two.
 	settleTimeout = 5 * time.Minute
+	// attributeArchive is FILE_ATTRIBUTE_ARCHIVE.
+	attributeArchive = 0x20
 )
 
 // Caller makes calls on a Session with the Volume. If its connection drops,
@@ -576,7 +578,8 @@ func (r *volumeRestore) publish(ctx context.Context, target []string, was *flare
 	}
 	// A read-only file can't be opened again to write to, nor deleted, so it's
 	// made read-only only once it has its content.
-	w, err := r.open(ctx, target, was, e.Attributes&^vfs.AttributeReadOnly)
+	first := e.Attributes &^ vfs.AttributeReadOnly
+	w, err := r.open(ctx, target, was, first)
 	if err != nil {
 		return err
 	}
@@ -586,8 +589,9 @@ func (r *volumeRestore) publish(ctx context.Context, target []string, was *flare
 		r.release(calls, w.handle)
 	}()
 	err = r.settle(ctx, w, e, extents)
-	if err == nil && w.made && e.Attributes&vfs.AttributeReadOnly != 0 {
-		return r.setAttributes(ctx, w, e)
+	// The server marks a file it makes or commits to with archive.
+	if has := first | attributeArchive; err == nil && w.made && has != e.Attributes {
+		return r.setAttributes(ctx, w, has, e.Attributes)
 	}
 	if err != nil && w.made && !w.committed {
 		calls, cancel := settling(ctx)
@@ -601,21 +605,33 @@ func (r *volumeRestore) publish(ctx context.Context, target []string, was *flare
 	return err
 }
 
-// setAttributes gives the file w, which has its content, the attributes of e.
-// Making the call again does no harm, so it's made again if the connection
-// drops.
-func (r *volumeRestore) setAttributes(ctx context.Context, w *writing, e Entry) error {
+// setAttributes changes the attributes of the file w, which has its content,
+// from has to want. If the connection drops, it tries again only if the file
+// still has the old ones, so it doesn't undo a change made since.
+func (r *volumeRestore) setAttributes(ctx context.Context, w *writing, has, want uint32) error {
 	for try := 1; ; try++ {
 		calls, cancel := settling(ctx)
 		_, err := r.cfg.Calls.Call(calls, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_SetInfo{SetInfo: &flarefsv1.SetInfo{
-			Id: w.based.GetId(), Attributes: &e.Attributes,
+			Id: w.based.GetId(), Attributes: &want,
 		}}})
-		cancel()
-		if err == nil {
-			return nil
+		var now *flarefsv1.Entry
+		var lookErr error
+		if unsure(err) {
+			now, lookErr = r.lookup(calls, w.target)
 		}
-		if !unsure(err) || try == publishTries {
-			return refused("making a file read-only, after restoring its content", err)
+		cancel()
+		switch {
+		case err == nil:
+			return nil
+		case !unsure(err) || lookErr != nil:
+			return refused("setting a file's attributes, after restoring its content", err)
+		case now.GetId() != w.based.GetId() || now.GetAttributes() != has:
+			return nil
+		case try == publishTries:
+			return refused("setting a file's attributes, after restoring its content", err)
+		}
+		if err := ctx.Err(); err != nil {
+			return err //nolint:wrapcheck // the caller says what was interrupted.
 		}
 	}
 }
