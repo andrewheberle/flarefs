@@ -106,7 +106,7 @@ export async function serveExport(request: Request, source: ExportSource, volume
  * left alone, as a Backup reads each chunk once. A chunk stored in plaintext
  * before ADR 0023 shares the sealed ones' prefix, under its own SHA-256, and
  * is kept for a while once migrated. It's answered as missing
- * ({@link isSealed}), as a Backup's key reads no content.
+ * ({@link storedSealed}), as a Backup's key reads no content.
  */
 export async function serveSealedChunk(request: Request, bucket: R2Bucket, volume: string, name: string): Promise<Response> {
   if (request.method !== "GET") {
@@ -118,28 +118,32 @@ export async function serveSealedChunk(request: Request, bucket: R2Bucket, volum
   let body: Uint8Array<ArrayBuffer> | null;
   try {
     const object = await bucket.get(sealedChunkKey(volume, name));
+    if (object !== null && !storedSealed(name, object)) {
+      await object.body.cancel();
+      return text(404, "No such chunk");
+    }
     body = object === null ? null : new Uint8Array(await object.arrayBuffer());
   } catch (err) {
     console.error({ message: "reading a chunk for a Backup", volume, error: err instanceof Error ? err.message : String(err) });
     return text(503, "Couldn't read the chunk; try again");
   }
-  if (body === null || !(await isSealed(name, body))) {
+  // The format byte is a second safeguard: no sealed chunk is without it.
+  if (body === null || body.byteLength <= SEAL_OVERHEAD || body[0] !== FORMAT) {
     return text(404, "No such chunk");
   }
   return new Response(body, { headers: { "Content-Type": "application/octet-stream", ...NO_STORE } });
 }
 
 /**
- * Whether the object R2 has under `name` is a sealed chunk, rather than one
- * in plaintext. A plaintext one is named by the SHA-256 of its bytes, which a
- * sealed one's name, an HMAC, can't be. The format byte also refuses nearly
- * every plaintext one that was damaged, and so no longer has its hash.
+ * Whether the object R2 has under `name` was stored as a sealed chunk, rather
+ * than in plaintext. It goes by the SHA-256 the put gave, which R2 keeps apart
+ * from the bytes, so damage to them can't make one pass for the other. Every
+ * put of a chunk has given one. A plaintext chunk's is its name, which a
+ * sealed one's name, an HMAC, can't be. One without it can't be told, so it
+ * isn't taken for sealed.
  */
-async function isSealed(name: string, body: Uint8Array<ArrayBuffer>): Promise<boolean> {
-  if (body.byteLength <= SEAL_OVERHEAD || body[0] !== FORMAT) {
-    return false;
-  }
-  return new Uint8Array(await crypto.subtle.digest("SHA-256", body)).toHex() !== name;
+function storedSealed(name: string, { checksums }: R2Object): boolean {
+  return checksums.sha256 !== undefined && new Uint8Array(checksums.sha256).toHex() !== name;
 }
 
 /**

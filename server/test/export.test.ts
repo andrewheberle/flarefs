@@ -17,6 +17,7 @@ import { Refusal } from "../src/volume/refusal";
 import { ALL, DELETE, READ, WRITE } from "../src/volume/share";
 import { sweepBatch, type SweepStore } from "../src/volume/sweep";
 import { ROOT, open, posixRename, release, setDelete, setInfo, unlink, type OpenResult } from "../src/volume/volume";
+import { serveSealedChunk } from "../src/backup";
 import { issueKey } from "./key";
 import { listOf, plain, randomFrom, writeOldExtents } from "./lists";
 import { cipherOf } from "./sealed";
@@ -634,6 +635,17 @@ function request(
   return send(new Request(`${ORIGIN}/v1/volumes/${volume}/${path}`, { ...init, headers: { ...init.headers, Authorization: `Bearer ${key}` } }), backupEnv());
 }
 
+/** The tests' bucket, except that every object read from it has `bytes`. */
+function bucketReading(bytes: Uint8Array<ArrayBuffer>): R2Bucket {
+  const get = async (name: string): Promise<unknown> => {
+    const stored = await env.CHUNKS.get(name);
+    await stored?.body.cancel();
+    return stored === null ? null : { checksums: stored.checksums, size: bytes.byteLength, body: new Response(bytes).body, arrayBuffer: () => Promise.resolve(bytes.slice().buffer) };
+  };
+  // The route only calls `get`, and only uses what's above of what it returns.
+  return { get } as unknown as R2Bucket;
+}
+
 const object = (): DurableObjectStub<VolumeObject> => env.VOLUMES.get(env.VOLUMES.idFromName(VOLUME));
 
 /** Reads a whole export through the Worker. */
@@ -767,18 +779,36 @@ describe("the backup routes", () => {
     expect(await status(`backup/export?from=${finished}`)).toBe(410);
   });
 
-  it.each([
-    { what: "one that can't be taken for a sealed one", first: 0x50 },
-    { what: "one that starts as a sealed one does", first: 1 },
-  ])("never give a chunk stored in plaintext: $what", async ({ first }) => {
+  // The first byte is a sealed chunk's, or not.
+  it.each([0x50, 1])("never give a chunk stored in plaintext, even if it's damaged (first byte %i)", async (first) => {
     const { key } = await issueKey("export-backup", ["backup"]);
     const content = new TextEncoder().encode("a chunk from before chunks were sealed, kept after its migration");
     content[0] = first;
-    const name = new Uint8Array(await crypto.subtle.digest("SHA-256", content)).toHex();
-    await env.CHUNKS.put(chunkKey(VOLUME, name), content);
-    const response = await request(key, `backup/chunks/${name}`);
-    expect(response.status).toBe(404);
-    expect(await response.text()).toBe("No such chunk");
+    const sha256 = await crypto.subtle.digest("SHA-256", content);
+    const name = new Uint8Array(sha256).toHex();
+    await env.CHUNKS.put(chunkKey(VOLUME, name), content, { sha256 });
+    expect((await request(key, `backup/chunks/${name}`)).status).toBe(404);
+
+    // Damage changes the bytes, and not the checksum R2 keeps from the put.
+    const damaged = content.with(-1, 0);
+    const answer = await serveSealedChunk(new Request(ORIGIN), bucketReading(damaged), VOLUME, name);
+    expect(answer.status).toBe(404);
+    expect(await answer.text()).toBe("No such chunk");
+  });
+
+  it("never give an object that R2 has no checksum for, or that isn't sealed", async () => {
+    const { key } = await issueKey("export-backup", ["backup"]);
+    const name = "ab".repeat(32);
+    const sealed = new Uint8Array(64).fill(1);
+    await env.CHUNKS.put(chunkKey(VOLUME, name), sealed);
+    expect((await request(key, `backup/chunks/${name}`)).status).toBe(404);
+    const put = async (bytes: Uint8Array<ArrayBuffer>): Promise<number> => {
+      await env.CHUNKS.put(chunkKey(VOLUME, name), bytes, { sha256: await crypto.subtle.digest("SHA-256", bytes) });
+      return (await request(key, `backup/chunks/${name}`)).status;
+    };
+    expect(await put(sealed)).toBe(200);
+    expect(await put(sealed.with(0, 2))).toBe(404);
+    expect(await put(sealed.slice(0, 29))).toBe(404);
   });
 
   it("answer 503 when the Volume can't be read", async () => {
