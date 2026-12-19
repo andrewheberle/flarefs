@@ -144,10 +144,12 @@ ADMIN="Authorization: Bearer $(cat "$SECRETS_DIR/admin-token")"
 curl -X POST -H "$ADMIN" "https://$API_HOST/v1/admin/volumes/<volume ID>/rollback" -d '{"time": "2026-12-19T09:00:00Z"}'
 ```
 
-**Choosing the time.** Cloudflare keeps a continuous log of each **Volume**'s changes, and a bookmark is a place in that log, so there are no fixed points to choose between. Your time is turned into a bookmark, but Cloudflare says only that it's "approximately" that time: not how close, nor whether it falls before or after.
+**Choosing the time.** Your time is turned into a bookmark, a place in the log Cloudflare keeps of the **Volume**'s changes. Cloudflare's docs say only that it's "approximately" your time. When checked on a real **Volume** in December 2026, there was a place to go back to about once a minute, and each **Rollback** went to the last one at or before its time: up to a minute early, and never late.
 
-- Pick a time a minute or so before the damage began, not the moment itself.
-- Check the files afterwards. If it landed wrong, roll back to the `undo` bookmark, then try an earlier or later time.
+- Pick the last moment before the damage began. You lose up to a minute of changes before it, and a later time risks keeping some of the damage.
+- Times less than a minute apart can give the same bookmark. Compare the `bookmark` in each answer.
+- A new **Volume** can't go back to its first minute or so: the answer is a 502 saying the time "is before this database existed".
+- Check the files afterwards, as Cloudflare doesn't promise any of this. If it landed wrong, roll back to the `undo` bookmark, then try another time. One file can also be caught part way through a save.
 - An undo doesn't depend on a time: its bookmark is exactly the state just before the **Rollback**.
 
 The answer gives the bookmark the **Volume** went back to, the `undo` bookmark and the **Volume**'s new **Incarnation**. Keep `undo`: for 30 days, it takes the **Volume** back to just before the **Rollback**, and gives an undo bookmark of its own.
