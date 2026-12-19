@@ -287,6 +287,66 @@ export function removeExtents(sql: SqlStorage, ino: number, generation: number):
   sql.exec("DELETE FROM extent_pages WHERE ino = ? AND generation = ?", ino, generation);
 }
 
+/** A Generation's extent list as `generations` stores it, or would. */
+export interface StoredList {
+  /** Whether `packed` is an index of pages, rather than the extents themselves. */
+  readonly paged: boolean;
+  readonly packed: Uint8Array<ArrayBuffer>;
+  /** The pages it names, each once. Each is read when it's needed. */
+  readonly pages: readonly { readonly hash: Uint8Array<ArrayBuffer>; readonly read: () => Uint8Array<ArrayBuffer> }[];
+}
+
+/**
+ * Reads file `ino`'s list for `generation` as it's stored, or `null` if it
+ * has none. One still in `extent_pages` is cut as {@link moveExtents} will
+ * store it, so it's the same before and after it moves.
+ */
+export function storedList(sql: SqlStorage, ino: number, generation: number): StoredList | null {
+  const row = sql
+    .exec<{ paged: number; extents: ArrayBuffer }>("SELECT paged, extents FROM generations WHERE ino = ? AND generation = ?", ino, generation)
+    .toArray()[0];
+  if (row !== undefined) {
+    const packed = new Uint8Array(row.extents);
+    if (row.paged === 0) {
+      return { paged: false, packed, pages: [] };
+    }
+    const named = new Map(pagesNamed(row.extents).map((hash) => [hash.toHex(), hash]));
+    const pages = [...named.values()].map((hash) => ({ hash, read: () => new Uint8Array(readPage(sql, hash).view.buffer) }));
+    return { paged: true, packed, pages };
+  }
+  const extents = readExtents(sql, ino, generation);
+  const ends = cutPages(extents);
+  if (ends.length <= 1) {
+    return ends.length === 0 ? null : { paged: false, packed: pack(extents).packed, pages: [] };
+  }
+  const entries: IndexEntry[] = [];
+  const pages = new Map<string, StoredList["pages"][number]>();
+  let start = 0;
+  for (const end of ends) {
+    const { packed, bytes } = pack(extents.slice(start, end));
+    const hash = new Uint8Array(createHash("sha256").update(packed).digest());
+    entries.push({ hash, count: end - start, bytes });
+    pages.set(hash.toHex(), { hash, read: () => packed });
+    start = end;
+  }
+  return { paged: true, packed: packIndex(entries), pages: [...pages.values()] };
+}
+
+/** The SHA-256s of the chunks packed extents name, each once, end to end. */
+export function chunksNamed(packed: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
+  const page = pageOf(packed.slice().buffer);
+  const named = new Map<string, Uint8Array>();
+  for (let i = 0; i < countOf(page); i++) {
+    const { sha256 } = extentAt(page, i);
+    named.set(sha256.toHex(), sha256);
+  }
+  const joined = new Uint8Array(named.size * HASH_LENGTH);
+  [...named.values()].forEach((hash, i) => {
+    joined.set(hash, i * HASH_LENGTH);
+  });
+  return joined;
+}
+
 /** The pages file `ino`'s `generation` names: none if its list is in its own row, or isn't kept. */
 function indexOf(sql: SqlStorage, ino: number, generation: number): IndexEntry[] {
   const row = sql

@@ -421,6 +421,13 @@ export const MIGRATIONS: readonly Migration[] = [
     )`);
     sql.exec("INSERT INTO rollback (only) VALUES (1)");
   },
+
+  // 24: Exports for Backups (ADR 0028, export.ts). `lineage` is whose
+  // Generation history a change may have touched: the file's, or NULL for a
+  // folder, and for a row from before this step, which no export starts from.
+  (sql: SqlStorage): void => {
+    sql.exec("ALTER TABLE changes ADD COLUMN lineage INTEGER");
+  },
 ];
 
 /**

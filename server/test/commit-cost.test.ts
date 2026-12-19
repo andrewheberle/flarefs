@@ -150,24 +150,24 @@ describe("a Commit of a 5 GiB file", () => {
     {
       name: "one extent changed mid-file",
       change: (extents, added) => extents.with(EXTENTS / 2, added),
-      budget: { rowsRead: 67, rowsWritten: 7, pageBytes: 787_428, messageBytes: 800_074 },
+      budget: { rowsRead: 68, rowsWritten: 7, pageBytes: 787_428, messageBytes: 800_074 },
     },
     {
       name: "one extent appended",
       change: (extents, added) => [...extents, added],
-      budget: { rowsRead: 68, rowsWritten: 8, pageBytes: 739_116, messageBytes: 800_114 },
+      budget: { rowsRead: 69, rowsWritten: 8, pageBytes: 739_116, messageBytes: 800_114 },
     },
     {
       name: "one extent changed mid-file, sent as a delta",
       change: (extents, added) => extents.with(EXTENTS / 2, added),
       delta: (added) => [{ at: EXTENTS / 2, remove: 1, insert: [added] }],
-      budget: { rowsRead: 30, rowsWritten: 7, pageBytes: 787_428, messageBytes: 125 },
+      budget: { rowsRead: 31, rowsWritten: 7, pageBytes: 787_428, messageBytes: 125 },
     },
     {
       name: "one extent appended, sent as a delta",
       change: (extents, added) => [...extents, added],
       delta: (added) => [{ at: EXTENTS, remove: 0, insert: [added] }],
-      budget: { rowsRead: 31, rowsWritten: 8, pageBytes: 739_116, messageBytes: 124 },
+      budget: { rowsRead: 32, rowsWritten: 8, pageBytes: 739_116, messageBytes: 124 },
     },
   ])("costs its budget with $name", async ({ change, delta, budget }) => {
     expect(await costOf(change, delta)).toEqual(budget);

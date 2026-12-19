@@ -1,3 +1,4 @@
+import { recordHistoryChange } from "./changes";
 import { removeExtents } from "./extents";
 import { nameKey } from "./names";
 
@@ -103,7 +104,7 @@ export function tunneled(sql: SqlStorage, parent: number, name: string, now: big
 export function arrive(sql: SqlStorage, ino: number, parent: number, name: string, now: bigint): void {
   const inherited = tunneled(sql, parent, name, now);
   if (inherited !== null) {
-    inherit(sql, ino, inherited);
+    inherit(sql, ino, inherited, now);
   }
 }
 
@@ -111,15 +112,20 @@ export function arrive(sql: SqlStorage, ino: number, parent: number, name: strin
  * Gives file `ino` the history of lineage `inherited`, as a file taking a
  * name another left moments ago gets it (see {@link arrive}), or a restore
  * of a deleted file to the path it had. A record of that history's file
- * being deleted goes, since a file with a name has it again.
+ * being deleted goes, since a file with a name has it again. The caller
+ * records the change to the file, and so to the history it now has, and this
+ * records the one to the history it leaves.
  */
-export function inherit(sql: SqlStorage, ino: number, inherited: number): void {
+export function inherit(sql: SqlStorage, ino: number, inherited: number, now: bigint): void {
   const own = lineageOf(sql, ino);
   if (own === inherited) {
     return;
   }
   returned(sql, inherited);
   sql.exec("UPDATE inodes SET lineage = ? WHERE ino = ?", inherited, ino);
+  if (sql.exec("SELECT 1 FROM history WHERE lineage = ? LIMIT 1", own).toArray().length > 0) {
+    recordHistoryChange(sql, ino, own, now);
+  }
   const shared = sql
     .exec("SELECT 1 FROM inodes WHERE (ino = ? OR lineage = ?) AND ino <> ? LIMIT 1", own, own, ino)
     .toArray().length > 0;
@@ -347,6 +353,9 @@ export function expireBatch(
         removeExtents(sql, h.ino, h.generation);
       }
       count++;
+    }
+    if (gone.includes(true)) {
+      recordHistoryChange(sql, lineage, lineage, now);
     }
   }
   return { expired: count, after: lineages.length < limits.expiryLineages ? null : last };
