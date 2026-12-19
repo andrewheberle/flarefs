@@ -188,8 +188,8 @@ func startWrangler(tmp, name string, vars ...string) (string, int, error) {
 	}
 	// The OAuth server, for Volumes that let testUser in.
 	oidc := fmt.Sprintf(`{"origin":"http://127.0.0.1:%d","provider":{"issuer":%q,"clientId":%q}}`, port, env.provider.issuer, providerClientID)
-	volumes := fmt.Sprintf(`[{"id":%q,"label":"FlareFS dev","users":[%q,%q]},{"id":%q,"label":"Small","users":[%q],"size":%d}]`,
-		volume, testUser, "svc:"+serviceAccount, smallVolume, testUser, smallVolumeSize)
+	volumes := fmt.Sprintf(`[{"id":%q,"label":"FlareFS dev","users":[%q,%q]},{"id":%q,"label":"Small","users":[%q],"size":%d},{"id":%q,"label":"Backed up","users":[%q,%q]}]`,
+		volume, testUser, "svc:"+serviceAccount, smallVolume, testUser, smallVolumeSize, backedUpVolume, testUser, "svc:"+backupAccount)
 	args := []string{"dev",
 		"--ip", "127.0.0.1", "--port", fmt.Sprint(port),
 		"--persist-to", state,

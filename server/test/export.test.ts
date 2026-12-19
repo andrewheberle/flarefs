@@ -728,6 +728,8 @@ describe("the backup routes", () => {
     expect(chunk.headers.get("Cache-Control")).toBe("no-store");
     const sealed = await chunk.arrayBuffer();
     expect(holds(new Uint8Array(sealed), content)).toBe(false);
+    const stored = new Uint8Array(await crypto.subtle.digest("SHA-256", sealed));
+    expect(chunk.headers.get("Repr-Digest")).toBe(`sha-256=:${stored.toBase64()}:`);
     expect(await cipher.open(sha256.toHex(), sealed)).toEqual(content);
 
     const since = await readExport(key, `?from=${finished}`);

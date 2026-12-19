@@ -1,0 +1,149 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"net"
+
+	"github.com/andrewheberle/flarefs/client/internal/backup"
+	"github.com/andrewheberle/flarefs/client/internal/data"
+	"github.com/andrewheberle/iecbyte"
+	"github.com/andrewheberle/simplecommand"
+	"github.com/bep/simplecobra"
+	"github.com/spf13/cobra"
+)
+
+// exitIncomplete is the status `flarefs backup run` exits with when its
+// snapshot lacks chunks: EX_DATAERR from sysexits.h.
+const exitIncomplete = 65
+
+// maxBackupConcurrency bounds --concurrency. Each download holds a chunk of
+// up to 4 MiB in memory.
+const maxBackupConcurrency = 64
+
+// backupCommand is `flarefs backup`, which groups the commands for Backups
+// (ADR 0028).
+type backupCommand struct {
+	*simplecommand.Command
+}
+
+func newBackupCommand(env environment) *backupCommand {
+	return &backupCommand{
+		Command: simplecommand.New("backup", "Takes Backups of a Volume",
+			simplecommand.WithLong("Takes Backups of a Volume: encrypted copies kept outside Cloudflare, from which it can be restored."),
+			simplecommand.WithSubCommands(newBackupRunCommand(env)),
+		),
+	}
+}
+
+// Run refuses to do nothing: a scheduled job that left out "run" would
+// otherwise look as if it took Backups.
+func (c *backupCommand) Run(context.Context, *simplecobra.Commandeer, []string) error {
+	return errors.New("want a command: flarefs backup run <server-url> <volume-id> <folder>")
+}
+
+// backupRunCommand is `flarefs backup run <server-url> <volume-id>
+// <folder>`.
+type backupRunCommand struct {
+	*simplecommand.Command
+
+	env   environment
+	flags backupFlags
+}
+
+// backupFlags holds the command's flags as given.
+type backupFlags struct {
+	serviceKeyFile string
+	concurrency    int
+	limitRate      iecbyte.Flag
+	full           bool
+}
+
+func newBackupRunCommand(env environment) *backupRunCommand {
+	return &backupRunCommand{
+		Command: simplecommand.New("run", "Takes a Backup into a local folder",
+			simplecommand.WithLong("Takes a Backup of the Volume <volume-id> served at <server-url> into <folder>, which must exist, and holds the Backups of one Volume. "+
+				"Each run adds a snapshot, and copies only the chunks the folder lacks. A run that was interrupted is finished by the next.\n\n"+
+				"Everything is copied as Cloudflare stores it, encrypted: restoring it needs the master key, which this command never sees.\n\n"+
+				"Needs a service account's key with the backup scope, from --service-key-file or else the "+serviceKeyEnv+" environment variable.\n\n"+
+				"Exits with 0 once the snapshot is complete, 65 if some of its chunks couldn't be had, which the next run tries again, "+
+				"77 if the server refused the key, and 1 for anything else."),
+			simplecommand.WithArgs(cobra.ExactArgs(3)),
+		),
+		env: env,
+	}
+}
+
+// Init adds the command's flags.
+func (c *backupRunCommand) Init(cd *simplecobra.Commandeer) error {
+	if err := c.Command.Init(cd); err != nil {
+		return fmt.Errorf("initialising the backup run command: %w", err)
+	}
+	cd.CobraCommand.Use = "run <server-url> <volume-id> <folder> [flags]"
+	flags := cd.CobraCommand.Flags()
+	flags.StringVar(&c.flags.serviceKeyFile, "service-key-file", "", "read the service account's key from this file instead of "+serviceKeyEnv)
+	flags.IntVar(&c.flags.concurrency, "concurrency", data.MaxTransfers, "how many chunks to download at once")
+	flags.Var(&c.flags.limitRate, "limit-rate", "the most to download a second, such as 5Mi (default: no limit)")
+	flags.BoolVar(&c.flags.full, "full", false, "read all of the Volume's metadata again, rather than what changed since the last snapshot; chunks the folder has aren't downloaded again")
+	return nil
+}
+
+// Run takes the Backup.
+func (c *backupRunCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args []string) error {
+	cfg, err := newBackupConfig(args, c.flags, c.env)
+	if err != nil {
+		return err
+	}
+	if err := backup.Run(ctx, cfg); err != nil {
+		return fmt.Errorf("taking a Backup: %w", err)
+	}
+	return nil
+}
+
+// newBackupConfig validates the command's arguments and flags, and reads
+// the service key.
+func newBackupConfig(args []string, flags backupFlags, env environment) (backup.Config, error) {
+	if len(args) != 3 {
+		return backup.Config{}, fmt.Errorf("want <server-url> <volume-id> <folder>, got %d arguments", len(args))
+	}
+	server, err := parseServerURL(args[0])
+	if err != nil {
+		return backup.Config{}, err
+	}
+	if server.Scheme != "https" && !isLoopback(server.Hostname()) {
+		return backup.Config{}, fmt.Errorf("the server URL %s must start with https://, or the service key could be read on the way", server)
+	}
+	if !volumeID.MatchString(args[1]) {
+		return backup.Config{}, fmt.Errorf("volume ID %q must be 1-63 lower-case letters, digits or dashes, starting with a letter or digit", args[1])
+	}
+	if args[2] == "" {
+		return backup.Config{}, errors.New("the folder is empty")
+	}
+	if flags.concurrency < 1 || flags.concurrency > maxBackupConcurrency {
+		return backup.Config{}, fmt.Errorf("--concurrency must be 1 to %d, not %d", maxBackupConcurrency, flags.concurrency)
+	}
+	if flags.limitRate.Get() > math.MaxInt64 {
+		return backup.Config{}, fmt.Errorf("--limit-rate %s is too large", flags.limitRate)
+	}
+	key, err := readServiceKey(flags.serviceKeyFile, env)
+	if err != nil {
+		return backup.Config{}, err
+	}
+	if key == nil {
+		return backup.Config{}, fmt.Errorf("a Backup needs a service account's key with the backup scope: give it in %s or a file named by --service-key-file", serviceKeyEnv)
+	}
+	return backup.Config{
+		Server: server, Volume: args[1], ServiceKey: key.key, Folder: args[2],
+		Concurrency: flags.concurrency, Rate: flags.limitRate.Get(), Full: flags.full,
+		Logger: slog.New(slog.NewTextHandler(env.stderr, nil)),
+	}, nil
+}
+
+// isLoopback reports whether host is this machine, such as a local
+// `wrangler dev`.
+func isLoopback(host string) bool {
+	return host == "localhost" || net.ParseIP(host).IsLoopback()
+}

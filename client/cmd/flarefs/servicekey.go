@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/andrewheberle/flarefs/client/internal/backup"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 )
 
@@ -150,11 +151,15 @@ func (s *serviceKeySource) Refresh(context.Context, string) (string, error) {
 }
 
 // exitStatus is the status the process exits with after err:
-// exitKeyRefused once the server has refused a service key, and 1
-// otherwise.
+// exitKeyRefused once the server has refused a service key, exitIncomplete
+// for a Backup that lacks chunks, and 1 otherwise.
 func exitStatus(err error) int {
-	if errors.Is(err, errServiceKeyRefused) {
+	switch {
+	case errors.Is(err, errServiceKeyRefused), errors.Is(err, backup.ErrRefused):
 		return exitKeyRefused
+	case errors.Is(err, backup.ErrIncomplete):
+		return exitIncomplete
+	default:
+		return 1
 	}
-	return 1
 }

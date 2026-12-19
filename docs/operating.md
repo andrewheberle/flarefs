@@ -60,7 +60,7 @@ An account holds one or more scopes:
 
 - `client`: mounts the **Volumes** that list it, as a native client.
 - `mcp`: reads them through the MCP server, with the key as a bearer header (using.md, "Agents: the MCP server"). It works whether or not signing in is on.
-- `backup`: reads a **Volume**'s export and its chunks, both encrypted, for a **Backup** (ADR 0028), and nothing else. It's always an account's only scope.
+- `backup`: reads a **Volume**'s export and its chunks, both encrypted, for `flarefs backup` (Backups, below), and nothing else. It's always an account's only scope.
 
 Names are 1-32 lower-case letters, digits or dashes. Each account gets a **Device** ID when it's issued, and its keys name it, as `flarefs_sa_<device ID>_<secret>`, so a client takes its **Device** from the key and the key works only as that **Device**. A client gives the key in `FLAREFS_SERVICE_KEY` or a file named by `--service-key-file` (using.md, "Scripts, CI and servers: a service key"). A new key can be refused for a minute or so in other locations, until KV shows it there, and a client exits at once when its key is refused, so wait a minute before relying on it. A key expires after `days`, a year at most and by default, and is shown only once, in the answer that issues it:
 
@@ -120,7 +120,7 @@ Rotating the master key re-wraps each **Volume**'s key with a new master key. It
    npx wrangler secrets-store secret list <store ID> --remote      # for the old secret's ID
    npx wrangler secrets-store secret delete <store ID> --secret-id <secret ID> --remote
    ```
-   Keep the old key's copy outside Cloudflare as long as any **Backup** taken before the rotation (ADR 0028) is kept, as those need it.
+   Keep the old key's copy outside Cloudflare until each folder you keep **Backups** in has had a run that started after step 4 finished and exited with 0. Until then, restoring from that folder needs the old key. After it, the new key opens every snapshot there, old ones included (ADR 0028).
 
 ## Logs to watch
 
@@ -168,7 +168,27 @@ Each **Rollback** logs `rolling back a Volume` with its undo bookmark before it 
 
 ## Backups
 
-**Backups** outside the account (ADR 0028) are partly built (#177): the server exports a **Volume** to a **Service account** with the `backup` scope, but `flarefs backup`, which will take and keep the **Backups**, comes with #223. Until then, the bucket lock (deploying.md step 2) keeps each chunk for 7 days after it's written, and each file's **Generation history** keeps earlier versions that users restore themselves with `flarefs history`.
+A **Backup** is a copy of a **Volume** outside the account (ADR 0028), for losing the account or the bucket. `flarefs backup run` takes one into a local folder, on Linux or Windows. Restoring one isn't built yet ([#225](https://github.com/andrewheberle/flarefs/issues/225)), nor is pruning old snapshots ([#226](https://github.com/andrewheberle/flarefs/issues/226)), so a folder only grows.
+
+1. Issue a **Service account** with the `backup` scope (above), and add `svc:<name>` to the **Volume**'s `users` list.
+2. On a machine outside Cloudflare, make a folder for this **Volume** alone. On a disk of its own, use a folder on the disk rather than where it's mounted: if the disk isn't mounted, the folder isn't there, and the run fails instead of filling the system disk.
+3. Run it, with the key in a file:
+   ```sh
+   flarefs backup run --service-key-file /etc/flarefs/backup-key "https://$API_HOST" <volume ID> /mnt/backups/<volume ID>
+   ```
+
+The first run copies every chunk, and can take days. Stop it when you like, as the next run goes on from there. `--limit-rate 5Mi` keeps it to 5 MiB a second, and `--concurrency` sets how many chunks it downloads at once, 8 by default. Later runs copy only new chunks. For 1 TiB of files, allow about 1.4 TB for the chunks, and 1 GB for each snapshot. A run of that size needs about 1.5 GB of memory.
+
+**Run it daily.** The bucket lock (deploying.md step 2) keeps a new chunk for only 7 days, and a run logs a warning if the last complete snapshot is older than that. Alert on its exit status:
+
+- 0: the snapshot is complete.
+- 65: the snapshot is finished, but some chunks were missing or damaged. The snapshot's manifest names them all, and the log the first ten. The next run tries again those the **Volume** still needs. The earlier snapshot stays marked incomplete, and may go on lacking a chunk that only it needs. If it keeps happening, look for lost chunks (Logs to watch, above). While chunks from before v0.2.0 are still being sealed, it's expected.
+- 77: the server refused the key. A key lasts a year at most, so renew it before then.
+- 1: anything else, such as no connection, a full disk, or another run using the folder.
+
+**Keep the master key.** Nothing in the folder can be read or restored without it, so keep its copy outside Cloudflare, and not in the same folder. Someone with the folder alone can still see some of the **Volume**'s shape, such as how many files there are and their sizes, which ADR 0028 lists.
+
+To check the chunks for damage, run `sha256sum --check --quiet checksums/*.sha256` in the folder. It checks every chunk the files list, and not the snapshots or the wrapped keys, nor whether a checksum file is missing. A run checks only that each chunk it needs is there, and checks the last snapshot's records as it builds on them. If a chunk is damaged, delete it, and the next run downloads it again if the **Volume** still needs it. A full check of a **Backup** is [#313](https://github.com/andrewheberle/flarefs/issues/313).
 
 ## Upgrading from older versions
 
