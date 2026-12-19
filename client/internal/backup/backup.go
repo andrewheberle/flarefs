@@ -5,6 +5,8 @@
 // into the last snapshot's. It then downloads the chunks the records name
 // that the folder lacks. It never has the master key, so it can't read what
 // it copies.
+//
+// A Reader reads a Backup, and with the master key opens its snapshots.
 package backup
 
 import (

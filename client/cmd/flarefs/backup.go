@@ -32,9 +32,9 @@ type backupCommand struct {
 
 func newBackupCommand(env environment) *backupCommand {
 	return &backupCommand{
-		Command: simplecommand.New("backup", "Takes Backups of a Volume",
-			simplecommand.WithLong("Takes Backups of a Volume: encrypted copies kept outside Cloudflare, from which it can be restored."),
-			simplecommand.WithSubCommands(newBackupRunCommand(env)),
+		Command: simplecommand.New("backup", "Takes Backups of a Volume, and lists what they hold",
+			simplecommand.WithLong("Takes Backups of a Volume, which are encrypted copies kept outside Cloudflare, and lists what they hold."),
+			simplecommand.WithSubCommands(newBackupRunCommand(env), newBackupListCommand(env)),
 		),
 	}
 }
@@ -42,7 +42,7 @@ func newBackupCommand(env environment) *backupCommand {
 // Run refuses to do nothing: a scheduled job that left out "run" would
 // otherwise look as if it took Backups.
 func (c *backupCommand) Run(context.Context, *simplecobra.Commandeer, []string) error {
-	return errors.New("want a command: flarefs backup run <server-url> <volume-id> <folder>")
+	return errors.New("want a command: flarefs backup run <server-url> <volume-id> <folder>, or flarefs backup list <folder> [<path>]")
 }
 
 // backupRunCommand is `flarefs backup run <server-url> <volume-id>

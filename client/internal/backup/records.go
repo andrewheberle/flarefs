@@ -235,58 +235,80 @@ func writeRecords(ctx context.Context, w io.Writer, records []recordRef) (_ reco
 	return recordsInfo{Count: len(records), Bytes: size, SHA256: hex.EncodeToString(sum.Sum(nil))}, nil
 }
 
+// recordsFile is an open file of records.
+type recordsFile interface {
+	io.Reader
+	io.ReaderAt
+}
+
 // readRecords reads the records file f, checking it against its manifest's
 // info, and returns where each record is, and the chunks they need, each
 // once and in order.
-func readRecords(ctx context.Context, f *os.File, info recordsInfo) (_ []recordRef, _ []chunkName, err error) {
+func readRecords(ctx context.Context, f recordsFile, info recordsInfo) ([]recordRef, []chunkName, error) {
+	var chunks []chunkName
+	records, err := scanRecords(ctx, f, info, func(_ recordRef, m *flarefsv1.ExportRecord) error {
+		for name := range slices.Chunk(m.GetChunks(), len(chunkName{})) {
+			chunks = append(chunks, chunkName(name))
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	slices.SortFunc(chunks, compareNames)
+	return records, slices.Compact(chunks), nil
+}
+
+// scanRecords reads the records file f, passing each record to each, and
+// returns where they are. Only once it returns has the file been checked
+// against its manifest's info, so each's work is good only if it succeeds.
+func scanRecords(ctx context.Context, f recordsFile, info recordsInfo, each func(recordRef, *flarefsv1.ExportRecord) error) (_ []recordRef, err error) {
 	ctx, span := tracing.Start(ctx, "backup read records")
 	defer tracing.End(span, &err)
 	sum := sha256.New()
 	in := &countingReader{r: bufio.NewReaderSize(io.TeeReader(f, sum), 1<<20)}
 	magic := make([]byte, len(recordsMagic))
 	if _, err := io.ReadFull(in, magic); err != nil || string(magic) != recordsMagic {
-		return nil, nil, errors.New("it isn't a file of records this client can read")
+		return nil, errors.New("it isn't a file of records this client can read")
 	}
 	var records []recordRef
-	var chunks []chunkName
 	var buf []byte
 	for {
 		if err := ctx.Err(); err != nil {
-			return nil, nil, err //nolint:wrapcheck // the caller says what was interrupted.
+			return nil, err //nolint:wrapcheck // the caller says what was interrupted.
 		}
 		length, err := binary.ReadUvarint(in)
 		if err == io.EOF {
 			break
 		}
 		if err != nil || length > maxRecord {
-			return nil, nil, errors.New("it's damaged: a record's length can't be read")
+			return nil, errors.New("it's damaged: a record's length can't be read")
 		}
 		ref := recordRef{at: in.n, length: int32(length), file: f} //nolint:gosec // at most maxRecord.
 		buf = slices.Grow(buf[:0], int(ref.length))[:ref.length]
 		if _, err := io.ReadFull(in, buf); err != nil {
-			return nil, nil, fmt.Errorf("it's damaged: %w", err)
+			return nil, fmt.Errorf("it's damaged: %w", err)
 		}
 		m := &flarefsv1.ExportRecord{}
 		if err := proto.Unmarshal(buf, m); err != nil {
-			return nil, nil, fmt.Errorf("it's damaged: %w", err)
+			return nil, fmt.Errorf("it's damaged: %w", err)
 		}
 		if err := checkRecord(m); err != nil {
-			return nil, nil, fmt.Errorf("it's damaged: %w", err)
+			return nil, fmt.Errorf("it's damaged: %w", err)
 		}
 		ref.key, ref.root = recordKey(m.GetKey()), m.GetRoot()
 		if n := len(records); n > 0 && compareKeys(records[n-1].key, ref.key) >= 0 {
-			return nil, nil, errors.New("it's damaged: its records are out of order")
+			return nil, errors.New("it's damaged: its records are out of order")
 		}
 		records = append(records, ref)
-		for name := range slices.Chunk(m.GetChunks(), len(chunkName{})) {
-			chunks = append(chunks, chunkName(name))
+		if err := each(ref, m); err != nil {
+			return nil, err
 		}
 	}
 	if got := hex.EncodeToString(sum.Sum(nil)); got != info.SHA256 || len(records) != info.Count {
-		return nil, nil, errors.New("it's damaged: it doesn't match the checksum in its manifest")
+		return nil, errors.New("it's damaged: it doesn't match the checksum in its manifest")
 	}
-	slices.SortFunc(chunks, compareNames)
-	return records, slices.Compact(chunks), nil
+	return records, nil
 }
 
 // countingReader counts what's read through it.

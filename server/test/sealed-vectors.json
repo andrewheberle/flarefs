@@ -1,0 +1,35 @@
+{
+  "about": "Sealed by the server's code. server/test/sealed-vectors.test.ts and client/internal/backup/cipher_test.go both open these, which keeps the two ciphers in step (ADR 0028). The master key is the tests' own.",
+  "masterKey": "pChDkC25sNb4QVHId2GVcMLO47Kn9OQI5Hl/ag8bz9g=",
+  "masterKeyID": "6701420b41887f39",
+  "volumeKey": {
+    "id": "6b2c1818b67806cd72d21393c4ab67c6",
+    "wrapped": "yOAGMv+8oojr+g8YZVpMx1KFTEE51kHwiWDe4jWVUYct7PRMH+UM5N1h1lZmFw0miVk/IA8vEdpYIINR"
+  },
+  "records": [
+    {
+      "label": "entry 2",
+      "key": "3ceb246b8b39f716d4ab0711f44f999a",
+      "value": "Ch8IAhABGgtTdHJhw59lLnR4dCABKBYwA0ABSAJQA1gC",
+      "sealed": "AaQwmkBp8glYG+yaR5uujPgF/WGceyUWPrLBVrr6Qr0cekdl3RYfG2c5hvn1YetWAi58RCSQy2v2jIfUPFY="
+    },
+    {
+      "label": "extents 2 3",
+      "key": "8deca03d2b348590ebc6ffdb2ebfcc58",
+      "value": "GjIIAhADIiznCl3YkGBIbkTdOF+8bLJ3nAO/devtFzPZ5Eh69v2jhAEAAAAWAAAAAAAAAA==",
+      "sealed": "ASa2bN7rzbFJXkQ6WgE7S1P9xOJScGNqamy2e/cpZROIx1gEB7ZPe7puqa1nPWVcal5YTBB6dW+hQuf5AkGwMwxnarKrq1VfeeMDsst1lFOQ"
+    },
+    {
+      "label": "page e70a5dd89060486e44dd385fbc6cb2779c03bf75ebed1733d9e4487af6fda384",
+      "key": "1277b3b54ec9938953e526f0e21e4cff",
+      "value": "IiYKJBYAAAAwocro9ko3I/pNvvVrzZgnqllwpK6ggFBFHW7Sfw7X4g==",
+      "sealed": "Ae1WIKaikoX1XO1ycKQeiyQIJVKsGyyI/aHy+PPsuJw2AflRLYrtFSlK1EgG/ON52jDONaih3mgn4H1HWXCim7DTXRWq"
+    }
+  ],
+  "chunk": {
+    "sha256": "30a1cae8f64a3723fa4dbef56bcd9827aa5970a4aea08050451d6ed27f0ed7e2",
+    "name": "127842e3ea9f253c8470d05a4f93b48e09e4c4500512d0aa80a8e7ff6a9f19fa",
+    "content": "dGhlIGNvbnRlbnQgb2YgYSBjaHVuaw==",
+    "sealed": "AYWzgL7+H98E+NaIrfR8xC8A4YvwGRHpQKtruTc2pV0GKfLnazcI2bCasInItMJA+J4o"
+  }
+}

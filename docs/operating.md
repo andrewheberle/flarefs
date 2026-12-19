@@ -168,7 +168,7 @@ Each **Rollback** logs `rolling back a Volume` with its undo bookmark before it 
 
 ## Backups
 
-A **Backup** is a copy of a **Volume** outside the account (ADR 0028), for losing the account or the bucket. `flarefs backup run` takes one into a local folder, on Linux or Windows. Restoring one isn't built yet ([#225](https://github.com/andrewheberle/flarefs/issues/225)), nor is pruning old snapshots ([#226](https://github.com/andrewheberle/flarefs/issues/226)), so a folder only grows.
+A **Backup** is a copy of a **Volume** outside the account (ADR 0028), for losing the account or the bucket. `flarefs backup run` takes one into a local folder, on Linux or Windows. `flarefs backup list` shows what it holds (below). Restoring one isn't built yet ([#225](https://github.com/andrewheberle/flarefs/issues/225)), nor is pruning old snapshots ([#226](https://github.com/andrewheberle/flarefs/issues/226)), so a folder only grows.
 
 1. Issue a **Service account** with the `backup` scope (above), and add `svc:<name>` to the **Volume**'s `users` list.
 2. On a machine outside Cloudflare, make a folder for this **Volume** alone. On a disk of its own, use a folder on the disk rather than where it's mounted: if the disk isn't mounted, the folder isn't there, and the run fails instead of filling the system disk.
@@ -187,6 +187,16 @@ The first run copies every chunk, and can take days. Stop it when you like, as t
 - 1: anything else, such as no connection, a full disk, or another run using the folder.
 
 **Keep the master key.** Nothing in the folder can be read or restored without it, so keep its copy outside Cloudflare, and not in the same folder. Someone with the folder alone can still see some of the **Volume**'s shape, such as how many files there are and their sizes, which ADR 0028 lists.
+
+**See what's in it** with `flarefs backup list <folder>`, which lists the snapshots, newest first, and needs no key. An incomplete one lacks some chunks, an unfinished one is still being copied, or was interrupted, and an unreadable one has a damaged manifest.
+
+With a path as well, it lists the files there in the newest complete snapshot, with their sizes and times. `/` is the whole **Volume**, and `--snapshot <ID>` picks another finished snapshot, which can be an incomplete one:
+
+```sh
+flarefs backup list --master-key-file "$SECRETS_DIR/master-key-1" /mnt/backups/<volume ID> /Projects
+```
+
+Names are encrypted, so this needs the master key, from a file or `FLAREFS_MASTER_KEY`. The wrong one gives an error with the ID of the one it needs, as the master key report shows them. **Use the master key only where you work as the operator, never on the machine that takes the daily Backup:** copy or mount the folder there instead. Listing takes no lock and changes nothing, so a read-only copy will do, and it can run during a **Backup**. It can't tell if someone who can write to the folder swapped in an older snapshot's records, so limit who can.
 
 To check the chunks for damage, run `sha256sum --check --quiet checksums/*.sha256` in the folder. It checks every chunk the files list, and not the snapshots or the wrapped keys, nor whether a checksum file is missing. A run checks only that each chunk it needs is there, and checks the last snapshot's records as it builds on them. If a chunk is damaged, delete it, and the next run downloads it again if the **Volume** still needs it. A full check of a **Backup** is [#313](https://github.com/andrewheberle/flarefs/issues/313).
 
