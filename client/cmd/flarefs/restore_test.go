@@ -13,23 +13,23 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/backup"
 )
 
-func TestNewBackupRestoreConfig(t *testing.T) {
+func TestNewRestoreConfig(t *testing.T) {
 	withKey := map[string]string{masterKeyEnv: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))}
 	list := backupListFlags{snapshot: "20270102T030405Z"}
 	for _, tt := range []struct {
 		name    string
 		args    []string
 		vars    map[string]string
-		flags   backupRestoreFlags
+		flags   restoreFlags
 		wantErr string
 	}{
-		{name: "a path", args: []string{"/backups/dev", "/Docs/a"}, vars: withKey, flags: backupRestoreFlags{backupListFlags: list, toFolder: "/out", dryRun: true}},
+		{name: "a path", args: []string{"/backups/dev", "/Docs/a"}, vars: withKey, flags: restoreFlags{backupListFlags: list, toFolder: "/out", dryRun: true}},
 		{name: "no destination", args: []string{"/backups/dev", "/"}, vars: withKey, wantErr: "--to-folder"},
-		{name: "no path", args: []string{"/backups/dev"}, vars: withKey, flags: backupRestoreFlags{toFolder: "/out"}, wantErr: "got 1 arguments"},
-		{name: "no key", args: []string{"/backups/dev", "/"}, flags: backupRestoreFlags{toFolder: "/out"}, wantErr: "needs the master key"},
+		{name: "no path", args: []string{"/backups/dev"}, vars: withKey, flags: restoreFlags{toFolder: "/out"}, wantErr: "got 1 arguments"},
+		{name: "no key", args: []string{"/backups/dev", "/"}, flags: restoreFlags{toFolder: "/out"}, wantErr: "needs the master key"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			cfg, err := newBackupRestoreConfig(tt.args, tt.flags, keyEnv(tt.vars, nil, &bytes.Buffer{}))
+			cfg, err := newRestoreConfig(tt.args, tt.flags, keyEnv(tt.vars, nil, &bytes.Buffer{}))
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("err = %v, want one mentioning %q", err, tt.wantErr)
@@ -49,7 +49,7 @@ func TestNewBackupRestoreConfig(t *testing.T) {
 func TestRestoreOutput(t *testing.T) {
 	for _, dry := range []bool{false, true} {
 		var out, notes bytes.Buffer
-		o := newRestoreOutput(backupRestoreConfig{toFolder: "/out", dryRun: dry}, &out, &notes)
+		o := newRestoreOutput(restoreConfig{toFolder: "/out", dryRun: dry}, &out, &notes)
 		o.each([]string{"Docs"}, backup.Entry{Folder: true}, nil)
 		o.each([]string{"Docs", "a"}, backup.Entry{Size: 5}, nil)
 		o.each([]string{"Docs", "b"}, backup.Entry{Size: 6}, errors.New("it's damaged"))
@@ -68,7 +68,7 @@ func TestRestoreOutput(t *testing.T) {
 			t.Errorf("dry %v: it printed\n%s", dry, got)
 		}
 	}
-	o := newRestoreOutput(backupRestoreConfig{}, &failsOnce{}, io.Discard)
+	o := newRestoreOutput(restoreConfig{}, &failsOnce{}, io.Discard)
 	if err := o.finish(backup.Restored{}); !errors.Is(err, io.ErrShortWrite) {
 		t.Errorf("a failed write: %v", err)
 	}

@@ -168,7 +168,7 @@ Each **Rollback** logs `rolling back a Volume` with its undo bookmark before it 
 
 ## Backups
 
-A **Backup** is a copy of a **Volume** outside the account (ADR 0028), for losing the account or the bucket. `flarefs backup run` takes one into a local folder, on Linux or Windows. `flarefs backup list` shows what it holds, and `flarefs backup restore` gets files back out (both below). Restoring one into a new **Volume** isn't built yet ([#225](https://github.com/andrewheberle/flarefs/issues/225)), nor is pruning old snapshots ([#226](https://github.com/andrewheberle/flarefs/issues/226)), so a folder only grows.
+A **Backup** is a copy of a **Volume** outside the account (ADR 0028), for losing the account or the bucket. `flarefs backup run` takes one into a local folder, on Linux or Windows. `flarefs backup list` shows what it holds, and `flarefs restore` gets files back out (both below). Restoring one into a new **Volume** isn't built yet ([#225](https://github.com/andrewheberle/flarefs/issues/225)), nor is pruning old snapshots ([#226](https://github.com/andrewheberle/flarefs/issues/226)), so a folder only grows.
 
 1. Issue a **Service account** with the `backup` scope (above), and add `svc:<name>` to the **Volume**'s `users` list.
 2. On a machine outside Cloudflare, make a folder for this **Volume** alone. On a disk of its own, use a folder on the disk rather than where it's mounted: if the disk isn't mounted, the folder isn't there, and the run fails instead of filling the system disk.
@@ -198,11 +198,11 @@ flarefs backup list --master-key-file "$SECRETS_DIR/master-key-1" /mnt/backups/<
 
 Names are encrypted, so this needs the master key, from a file or `FLAREFS_MASTER_KEY`. The wrong one gives an error with the ID of the one it needs, as the master key report shows them. **Use the master key only where you work as the operator, never on the machine that takes the daily Backup:** copy or mount the folder there instead. Listing takes no lock and changes nothing, so a read-only copy will do, and it can run during a **Backup**. It can't tell if someone who can write to the folder swapped in an older snapshot's records, so limit who can.
 
-**Get files back** with `flarefs backup restore`, which writes a file, or a folder and everything in it, into a local folder that exists. It needs only the **Backup** and the master key, so it works when the Cloudflare account is gone. Use the key where you would to list files (above):
+**Get files back** with `flarefs restore`, which writes a file, or a folder and everything in it, into a local folder that exists. It needs only the **Backup** and the master key, so it works when the Cloudflare account is gone. Use the key where you would to list files (above):
 
 ```sh
 mkdir restored
-flarefs backup restore --master-key-file "$SECRETS_DIR/master-key-1" /mnt/backups/<volume ID> /Projects/Plan.docx --to-folder restored
+flarefs restore --master-key-file "$SECRETS_DIR/master-key-1" /mnt/backups/<volume ID> /Projects/Plan.docx --to-folder restored
 ```
 
 `/` restores the whole **Volume**. The files come from the newest complete snapshot unless `--snapshot <ID>` names another. Add `--dry-run` first to see what it would write, and which files lack chunks.

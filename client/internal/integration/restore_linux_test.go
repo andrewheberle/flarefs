@@ -91,7 +91,7 @@ func TestRestoreWithoutTheServer(t *testing.T) {
 	if _, err := http.Get("http://" + addr); err == nil { //nolint:bodyclose // it's meant to fail.
 		t.Fatal("the server is still there")
 	}
-	flarefs("", "backup", "restore", "--master-key-file", key, folder, "/", "--to-folder", to)
+	flarefs("", "restore", "--master-key-file", key, folder, "/", "--to-folder", to)
 
 	for name, want := range files {
 		path := filepath.Join(to, name)

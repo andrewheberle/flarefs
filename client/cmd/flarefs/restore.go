@@ -14,34 +14,35 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// backupRestoreCommand is `flarefs backup restore <folder> <path>
-// --to-folder <dir>`: it gets files back out of a Backup.
-type backupRestoreCommand struct {
+// restoreCommand is `flarefs restore <folder> <path> --to-folder <dir>`: it
+// gets files back out of a Backup. The `flarefs backup` commands are for
+// the Backup itself (ADR 0028).
+type restoreCommand struct {
 	*simplecommand.Command
 
 	env   environment
-	flags backupRestoreFlags
+	flags restoreFlags
 }
 
-// backupRestoreFlags holds the command's flags as given.
-type backupRestoreFlags struct {
+// restoreFlags holds the command's flags as given.
+type restoreFlags struct {
 	backupListFlags
 
 	toFolder string
 	dryRun   bool
 }
 
-// backupRestoreConfig is a validated request.
-type backupRestoreConfig struct {
+// restoreConfig is a validated request.
+type restoreConfig struct {
 	folder   string
 	files    backupFilesConfig
 	toFolder string
 	dryRun   bool
 }
 
-func newBackupRestoreCommand(env environment) *backupRestoreCommand {
-	return &backupRestoreCommand{
-		Command: simplecommand.New("restore", "Restores files from a Backup to a local folder",
+func newRestoreCommand(env environment) *restoreCommand {
+	return &restoreCommand{
+		Command: simplecommand.New("restore", "Restores files from a Backup",
 			simplecommand.WithLong("Restores the file or folder at <path> from the Backup in <folder>, with everything under it, into the folder --to-folder names, which must exist. "+
 				"<path> is from the Volume's root, with / or \\ between names, and / is the whole Volume. "+
 				"It's as it was in the newest complete snapshot unless --snapshot names another, and the command says which it used.\n\n"+
@@ -50,7 +51,9 @@ func newBackupRestoreCommand(env environment) *backupRestoreCommand {
 				"One that can't be restored, such as one whose chunk is missing or damaged, is skipped and named, and the rest are restored.\n\n"+
 				"This needs the master key, from --master-key-file or else the "+masterKeyEnv+" environment variable. "+
 				"Use it where you work as the operator, and never on the machine that takes the daily Backup.\n\n"+
-				"It needs no server, changes nothing in the Backup, and can run during one.\n\n"+
+				"It needs no server, changes nothing in the Backup, and can run during one. "+
+				"flarefs backup list shows which snapshots and files there are to restore. "+
+				"To get back an earlier Generation of a file from the Volume itself, see flarefs history.\n\n"+
 				"Exits with 0 once everything is restored, 65 if some files were skipped, and 1 for anything else. A dry run exits as the restore would, as far as it can tell."),
 			simplecommand.WithArgs(cobra.ExactArgs(2)),
 		),
@@ -59,9 +62,9 @@ func newBackupRestoreCommand(env environment) *backupRestoreCommand {
 }
 
 // Init adds the command's flags.
-func (c *backupRestoreCommand) Init(cd *simplecobra.Commandeer) error {
+func (c *restoreCommand) Init(cd *simplecobra.Commandeer) error {
 	if err := c.Command.Init(cd); err != nil {
-		return fmt.Errorf("initialising the backup restore command: %w", err)
+		return fmt.Errorf("initialising the restore command: %w", err)
 	}
 	cd.CobraCommand.Use = "restore <folder> <path> --to-folder <dir> [flags]"
 	flags := cd.CobraCommand.Flags()
@@ -73,8 +76,8 @@ func (c *backupRestoreCommand) Init(cd *simplecobra.Commandeer) error {
 }
 
 // Run restores the files.
-func (c *backupRestoreCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args []string) error {
-	cfg, err := newBackupRestoreConfig(args, c.flags, c.env)
+func (c *restoreCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args []string) error {
+	cfg, err := newRestoreConfig(args, c.flags, c.env)
 	if err != nil {
 		return err
 	}
@@ -106,31 +109,31 @@ func (c *backupRestoreCommand) Run(ctx context.Context, _ *simplecobra.Commandee
 	return nil
 }
 
-// newBackupRestoreConfig validates the command's arguments and flags, and
+// newRestoreConfig validates the command's arguments and flags, and
 // reads the master key.
-func newBackupRestoreConfig(args []string, flags backupRestoreFlags, env environment) (backupRestoreConfig, error) {
+func newRestoreConfig(args []string, flags restoreFlags, env environment) (restoreConfig, error) {
 	if len(args) != 2 {
-		return backupRestoreConfig{}, fmt.Errorf("want <folder> <path>, got %d arguments", len(args))
+		return restoreConfig{}, fmt.Errorf("want <folder> <path>, got %d arguments", len(args))
 	}
 	if flags.toFolder == "" {
-		return backupRestoreConfig{}, errors.New("say where to restore to, with --to-folder <dir>")
+		return restoreConfig{}, errors.New("say where to restore to, with --to-folder <dir>")
 	}
 	list, err := newBackupListConfig(args, flags.backupListFlags, env)
 	if err != nil {
-		return backupRestoreConfig{}, err
+		return restoreConfig{}, err
 	}
-	return backupRestoreConfig{folder: list.folder, files: *list.files, toFolder: flags.toFolder, dryRun: flags.dryRun}, nil
+	return restoreConfig{folder: list.folder, files: *list.files, toFolder: flags.toFolder, dryRun: flags.dryRun}, nil
 }
 
 // restoreOutput prints what a restore does: to w what it did, and to notes
 // each file it skipped, as it goes.
 type restoreOutput struct {
-	cfg   backupRestoreConfig
+	cfg   restoreConfig
 	w     *bufio.Writer
 	notes io.Writer
 }
 
-func newRestoreOutput(cfg backupRestoreConfig, out, notes io.Writer) *restoreOutput {
+func newRestoreOutput(cfg restoreConfig, out, notes io.Writer) *restoreOutput {
 	o := &restoreOutput{cfg: cfg, w: bufio.NewWriter(out), notes: notes}
 	if cfg.dryRun {
 		printFileHeader(o.w)
