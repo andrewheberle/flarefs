@@ -49,6 +49,36 @@ describe("a Chunk pass (ADR 0046)", () => {
     }
   });
 
+  it("isn't valid if what it signs isn't a pass's claims", async () => {
+    const b64url = (bytes: Uint8Array): string => btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+    const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    /** A pass signed with the right secret, around `payload`. */
+    const signed = async (payload: string): Promise<string> => {
+      const body = `v1.${b64url(new TextEncoder().encode(payload))}`;
+      return `${body}.${b64url(new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(body))))}`;
+    };
+    const claims = { v: "dev", p: "alice@example.com", g: "a-grant", d: "d".repeat(32), e: HOLDER.expires };
+    // The helper signs as the Worker does.
+    expect(await checkChunkPass(SECRET, await signed(JSON.stringify(claims)), "dev", Date.now())).not.toBeNull();
+    for (const [name, payload] of [
+      ["not JSON", "{not json"],
+      ["null", "null"],
+      ["a number", "42"],
+      ["no Principal", JSON.stringify({ ...claims, p: undefined })],
+      ["an empty Principal", JSON.stringify({ ...claims, p: "" })],
+      ["an empty Grant", JSON.stringify({ ...claims, g: "" })],
+      ["an empty Device", JSON.stringify({ ...claims, d: "" })],
+      ["a Volume that isn't a string", JSON.stringify({ ...claims, v: 1 })],
+      ["an expiry as text", JSON.stringify({ ...claims, e: String(HOLDER.expires) })],
+      ["a fractional expiry", JSON.stringify({ ...claims, e: HOLDER.expires + 0.5 })],
+    ] as const) {
+      expect(await checkChunkPass(SECRET, await signed(payload), "dev", Date.now()), name).toBeNull();
+    }
+    // Base64url's alphabet, but not a length base64 can have.
+    const [version, , mac] = (await signed(JSON.stringify(claims))).split(".");
+    expect(await checkChunkPass(SECRET, `${String(version)}.A.${String(mac)}`, "dev", Date.now())).toBeNull();
+  });
+
   it("is given only to a native client's sign-in that expires", () => {
     const signIn = { principal: "alice@example.com", grant: "a-grant", device: "d".repeat(32), expires: HOLDER.expires, tool: false };
     expect(holderOf("dev", signIn)).toEqual(HOLDER);
