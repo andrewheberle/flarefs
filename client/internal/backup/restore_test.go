@@ -387,6 +387,26 @@ func TestNameError(t *testing.T) {
 	}
 }
 
+// TestRestoreStopsWhenTheDiskIsFullAtTheLink checks that it doesn't go on
+// as it does where there are no links.
+func TestRestoreStopsWhenTheDiskIsFullAtTheLink(t *testing.T) {
+	f := newSealedFixture(t)
+	f.file(2, rootID, 1, "a", false, "one")
+	f.mustRun()
+	s := f.open("")
+	at, _ := s.Find(nil)
+	to := t.TempDir()
+	done, err := s.Restore(t.Context(), at, RestoreConfig{To: to, Logger: f.cfg.Logger, link: func(*os.Root, string, string) error {
+		return &os.LinkError{Op: "link", Err: diskFull}
+	}})
+	if !errors.Is(err, diskFull) || errors.Is(err, ErrSkipped) || done != (Restored{}) {
+		t.Errorf("it did %+v, %v", done, err)
+	}
+	if got := held(t, to); len(got) != 0 {
+		t.Errorf("it left %q", got)
+	}
+}
+
 // TestIsInsideChecksTheOpenFolder replaces the folder after it's opened.
 func TestIsInsideChecksTheOpenFolder(t *testing.T) {
 	if runtime.GOOS == "windows" {

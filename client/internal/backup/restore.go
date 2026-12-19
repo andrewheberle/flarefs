@@ -330,8 +330,13 @@ func (r *restore) publish(tmp, name string) error {
 	if errors.Is(err, fs.ErrExist) {
 		return skipError{errTaken}
 	}
-	// Some file systems, such as FAT, have no links. There, take the name
-	// with an empty file, which fails if it's taken, and replace that.
+	if isDiskFault(err) {
+		return fmt.Errorf("naming a file: %w", err)
+	}
+	// Some file systems, such as FAT or a mounted Volume, have no links.
+	// There, take the name with an empty file, which fails if it's taken, and
+	// replace that. Only something that replaces or writes to the empty file
+	// in between could still lose by it.
 	f, err := r.root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return nameError(err)
