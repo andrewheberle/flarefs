@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797667946270,
+  "lastUpdate": 1797667946546,
   "repoUrl": "https://github.com/andrewheberle/flarefs",
   "entries": {
     "scenarios-linux-steady": [
@@ -25421,6 +25421,58 @@ window.BENCHMARK_DATA = {
             "name": "write-large-file-warm/close",
             "value": 61.2,
             "range": "p90 +0.5",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "0ade5c4ba7383e89fbcd123affaf44ec18f8bdba",
+          "message": "feat(server): export a Volume, sealed, for Backups (#497)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-19T07:48:07Z",
+          "tree_id": "42ec23ffadc46e09ae131b32292801083e582121",
+          "url": "https://github.com/andrewheberle/flarefs/commit/0ade5c4ba7383e89fbcd123affaf44ec18f8bdba"
+        },
+        "date": 1797667946501,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5128.1,
+            "range": "p90 +45.4",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1224.5,
+            "range": "p90 +129.4",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 328.4,
+            "range": "p90 +108.4",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 63.6,
+            "range": "p90 +8.3",
             "unit": "ms",
             "extra": "3 runs, kept cache"
           }
