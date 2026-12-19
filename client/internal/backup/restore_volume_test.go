@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/session"
@@ -36,6 +38,9 @@ type fakeVolume struct {
 	before func(kind string) error
 	// after, if set, replaces the result of a call that was applied.
 	after func(kind string) error
+	// hangs, if set, is whether a call goes on until its context ends, as
+	// one does if the connection drops each time it's sent.
+	hangs func(kind string) bool
 }
 
 type fakeFile struct {
@@ -96,6 +101,10 @@ func (v *fakeVolume) Call(ctx context.Context, msg *flarefsv1.ClientMessage) (*f
 	kind := session.CallKind(msg)
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if v.hangs != nil && v.hangs(kind) {
+		<-ctx.Done()
+		return nil, ctx.Err()
 	}
 	if v.before != nil {
 		if err := v.before(kind); err != nil {
@@ -579,6 +588,83 @@ func TestRestoreToVolumeLosesEveryReply(t *testing.T) {
 	}
 	if v.files["docs/gone/deleted.txt"] != nil {
 		t.Error("it left the empty file")
+	}
+}
+
+// TestRestoreToVolumeUnknownOutcome loses a Commit's reply, and then can't
+// tell whether it landed.
+func TestRestoreToVolumeUnknownOutcome(t *testing.T) {
+	const unknown = "it isn't known whether"
+	for _, tt := range []struct {
+		name string
+		// then is called at each call after the Commit.
+		then func(v *fakeVolume, kind string) error
+		// hangs is the kind of call that never ends.
+		hangs   string
+		skipped bool
+	}{
+		{name: "the lookup fails", then: func(_ *fakeVolume, kind string) error {
+			if kind == "lookup" {
+				return session.ErrDisconnected
+			}
+			return nil
+		}},
+		{name: "reading its extents fails", then: func(_ *fakeVolume, kind string) error {
+			if kind == "get_extents" {
+				return session.ErrDisconnected
+			}
+			return nil
+		}},
+		{name: "the file goes as its extents are read", skipped: true, then: func(_ *fakeVolume, kind string) error {
+			if kind == "get_extents" {
+				return refusal(flarefsv1.Code_CODE_NOT_FOUND)
+			}
+			return nil
+		}},
+		{name: "someone changes it since", skipped: true, then: func(v *fakeVolume, kind string) error {
+			if kind == "lookup" {
+				v.put("docs/changed.txt", "theirs")
+			}
+			return nil
+		}},
+		{name: "the lookup never ends", hangs: "lookup"},
+		{name: "reading its extents never ends", hangs: "get_extents"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f, s, v := volumeFixture(t)
+			committed := false
+			v.after = func(kind string) error {
+				if kind != "commit" {
+					return nil
+				}
+				committed = true
+				return session.ErrConnectionLost
+			}
+			v.before = func(kind string) error {
+				if !committed || tt.then == nil {
+					return nil
+				}
+				return tt.then(v, kind)
+			}
+			v.hangs = func(kind string) bool { return committed && kind == tt.hangs }
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				done, did, err := f.toVolume(s, v, VolumeRestoreConfig{}, "Docs", "changed.txt")
+				said := did["Docs/changed.txt"]
+				if !tt.skipped && err != nil {
+					said = err.Error()
+				}
+				if err == nil || errors.Is(err, ErrSkipped) != tt.skipped || done.Files != 0 || !strings.Contains(said, unknown) {
+					t.Errorf("%+v, %v, %v", done, did, err)
+				}
+				if took := time.Since(start); (tt.hangs != "") != (took >= settleTimeout) || took > 2*settleTimeout {
+					t.Errorf("it took %v", took)
+				}
+				if len(v.handles) != 0 {
+					t.Errorf("it left %d files open", len(v.handles))
+				}
+			})
+		})
 	}
 }
 

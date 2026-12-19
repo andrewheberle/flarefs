@@ -40,6 +40,9 @@ func restoreServer(flags volumeRestoreFlags, recorded string, env environment) (
 	if err != nil {
 		return nil, credentials{}, err
 	}
+	if server.Scheme != "https" && !isLoopback(server.Hostname()) {
+		return nil, credentials{}, fmt.Errorf("the server URL %s must start with https://, or the credentials and the files could be read on the way", server)
+	}
 	creds, err := readCredentials(flags.serviceKeyFile, server, env)
 	if err != nil {
 		return nil, credentials{}, err

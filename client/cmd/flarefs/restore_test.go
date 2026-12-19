@@ -127,6 +127,8 @@ func TestRestoreServer(t *testing.T) {
 		{name: "a service key, to the one given", flags: volumeRestoreFlags{server: "https://new.example.com"}, vars: serviceKeys, want: "https://new.example.com"},
 		{name: "a service key, to the Backup's server", vars: serviceKeys, wantErr: "needs --server"},
 		{name: "no credentials", wantErr: "no sign-in"},
+		{name: "a server without HTTPS", flags: volumeRestoreFlags{server: "http://new.example.com"}, vars: serviceKeys, wantErr: "must start with https://"},
+		{name: "a local server without HTTPS", flags: volumeRestoreFlags{server: "http://127.0.0.1:8787"}, vars: serviceKeys, want: "http://127.0.0.1:8787"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			env := fakeEnv(tt.signIn, &bytes.Buffer{})

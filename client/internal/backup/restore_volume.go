@@ -29,6 +29,10 @@ const (
 	// publishTries is how many times a file is opened, and then given its
 	// content, if the connection drops as it is.
 	publishTries = 3
+	// settleTimeout is how long each of those tries can go on for, as a call
+	// that's sent again after each drop could otherwise never end. It leaves
+	// time for a reconnect and a slow reply or two.
+	settleTimeout = 5 * time.Minute
 )
 
 // Caller makes calls on a Session with the Volume. If its connection drops,
@@ -60,6 +64,7 @@ var (
 	errFileNow    = errors.New("a file has its name now")
 	errTooLarge   = fmt.Errorf("the Volume lacks one of its chunks, which is from an old client and larger than the server now takes: restore the file to a local folder, and copy it from there")
 	errLost       = errors.New("the Volume lost one of its chunks while it was being restored")
+	errMaybeOver  = errors.New("it was changed after the connection dropped, so it isn't known whether it was restored before that")
 	errMaybeMade  = errors.New("something with its name is there now: an empty file if the restore made it as the connection dropped, which it can't tell, so it left it alone")
 	errBadPath    = errors.New("the Volume can't have a file at its path")
 	errVolumeFull = errors.New("the Volume has reached its size")
@@ -460,41 +465,56 @@ func (r *volumeRestore) openToWrite(ctx context.Context, target []string, create
 // open opens the file at target, which was the Generation was when it was
 // looked up, or makes it if that's nil.
 func (r *volumeRestore) open(ctx context.Context, target []string, was *flarefsv1.Entry) (*writing, error) {
-	create := was == nil
 	for try := 1; ; try++ {
-		opened, err := r.openToWrite(ctx, target, create, false)
-		if create && codeOf(err) == flarefsv1.Code_CODE_PATH_NOT_FOUND && len(target) > 1 {
-			if _, err := r.makeFolder(ctx, folderOf(target)); err != nil {
-				if errors.Is(err, errFileNow) {
-					return nil, skipError{errFileAbove}
-				}
-				return nil, err
-			}
-			opened, err = r.openToWrite(ctx, target, create, false)
+		w, again, err := r.tryOpen(ctx, target, was)
+		if err == nil || !again || try == publishTries {
+			return w, err
 		}
-		if err == nil {
-			w := &writing{target: target, handle: opened.GetHandle(), based: opened.GetEntry(), made: create}
-			if !create && !sameGeneration(w.based, was) {
-				r.release(ctx, w.handle)
-				return nil, skipError{errChanged}
-			}
-			return w, nil
-		}
-		if !unsure(err) || try == publishTries {
-			return nil, err
-		}
-		// Resuming the Session released the Handle, if there was one. But a
-		// file that's there now may be this restore's, or someone else's.
-		if create {
-			now, err := r.lookup(ctx, target)
-			if err != nil {
-				return nil, err
-			}
-			if now != nil {
-				return nil, skipError{errMaybeMade}
-			}
+		if err := ctx.Err(); err != nil {
+			return nil, err //nolint:wrapcheck // the caller says what was interrupted.
 		}
 	}
+}
+
+// tryOpen opens the file once. again is whether the connection dropped, and
+// left no file it may have made, so it can be opened again.
+func (r *volumeRestore) tryOpen(ctx context.Context, target []string, was *flarefsv1.Entry) (w *writing, again bool, err error) {
+	ctx, cancel := settling(ctx)
+	defer cancel()
+	create := was == nil
+	opened, err := r.openToWrite(ctx, target, create, false)
+	if create && codeOf(err) == flarefsv1.Code_CODE_PATH_NOT_FOUND && len(target) > 1 {
+		if _, err := r.makeFolder(ctx, folderOf(target)); err != nil {
+			if errors.Is(err, errFileNow) {
+				return nil, false, skipError{errFileAbove}
+			}
+			return nil, false, err
+		}
+		opened, err = r.openToWrite(ctx, target, create, false)
+	}
+	if err == nil {
+		w := &writing{target: target, handle: opened.GetHandle(), based: opened.GetEntry(), made: create}
+		if !create && !sameGeneration(w.based, was) {
+			r.release(ctx, w.handle)
+			return nil, false, skipError{errChanged}
+		}
+		return w, false, nil
+	}
+	if !unsure(err) {
+		return nil, false, err
+	}
+	// Resuming the Session released the Handle, if there was one. But a file
+	// that's there now may be this restore's, or someone else's.
+	if create {
+		now, lookErr := r.lookup(ctx, target)
+		if lookErr != nil {
+			return nil, false, fmt.Errorf("it isn't known whether an empty file was made: %w, and then %w", err, lookErr)
+		}
+		if now != nil {
+			return nil, false, skipError{errMaybeMade}
+		}
+	}
+	return nil, true, err
 }
 
 // release releases the Handle. If that fails, the server releases it when
@@ -511,7 +531,9 @@ func (r *volumeRestore) probe(ctx context.Context, target []string) error {
 	if err != nil {
 		return err
 	}
-	r.release(context.WithoutCancel(ctx), opened.GetHandle())
+	ctx, cancel := settling(ctx)
+	defer cancel()
+	r.release(ctx, opened.GetHandle())
 	return nil
 }
 
@@ -521,16 +543,19 @@ func (r *volumeRestore) publish(ctx context.Context, target []string, was *flare
 	if err := ctx.Err(); err != nil {
 		return err //nolint:wrapcheck // the caller says what was interrupted.
 	}
-	// Stopping in the middle could leave an empty file, so these calls go on
-	// after ctx ends. The Session bounds how long each takes.
-	calls := context.WithoutCancel(ctx)
-	w, err := r.open(calls, target, was)
+	w, err := r.open(ctx, target, was)
 	if err != nil {
 		return err
 	}
-	defer func() { r.release(calls, w.handle) }()
-	err = r.settle(ctx, calls, w, e, extents)
+	defer func() {
+		calls, cancel := settling(ctx)
+		defer cancel()
+		r.release(calls, w.handle)
+	}()
+	err = r.settle(ctx, w, e, extents)
 	if err != nil && w.made && !w.committed {
+		calls, cancel := settling(ctx)
+		defer cancel()
 		if _, delErr := r.cfg.Calls.Call(calls, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_SetDelete{SetDelete: &flarefsv1.SetDelete{
 			Id: w.based.GetId(), Handle: w.handle, DeletePending: true,
 		}}}); delErr != nil {
@@ -540,16 +565,21 @@ func (r *volumeRestore) publish(ctx context.Context, target []string, was *flare
 	return err
 }
 
-// settle commits e's content to the file w, with calls as the context, and
-// if the connection drops, finds out whether the Commit landed, and makes it
-// again if it didn't.
-func (r *volumeRestore) settle(ctx, calls context.Context, w *writing, e Entry, extents []Extent) error {
+// settling returns the context for calls that would leave an empty file, or
+// its Handle, if they stopped in the middle. They go on after ctx ends, for up
+// to settleTimeout.
+func settling(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), settleTimeout)
+}
+
+// settle commits e's content to the file w. If the connection drops, it finds
+// out whether the Commit landed, and makes it again if it didn't.
+func (r *volumeRestore) settle(ctx context.Context, w *writing, e Entry, extents []Extent) error {
 	repaired := false
 	for try := 1; ; {
-		err := r.commit(calls, w, e, extents)
+		again, err := r.tryCommit(ctx, w, e, extents, try > 1)
 		switch code := codeOf(err); {
 		case err == nil:
-			w.committed = true
 			return nil
 		case code == flarefsv1.Code_CODE_MISSING_CHUNK && repaired:
 			return skipError{errLost}
@@ -564,36 +594,8 @@ func (r *volumeRestore) settle(ctx, calls context.Context, w *writing, e Entry, 
 				return err
 			}
 			continue
-		case !unsure(err) && (try == 1 || code != flarefsv1.Code_CODE_STALE_GENERATION):
+		case !again:
 			return err
-		}
-		// It may have landed, until the file says it hasn't.
-		w.committed = true
-		now, lookErr := r.lookup(calls, w.target)
-		if lookErr != nil {
-			return errors.Join(fmt.Errorf("it isn't known whether the file was restored: %w", err), lookErr)
-		}
-		if now.GetId() != w.based.GetId() {
-			return skipError{errChanged}
-		}
-		if !sameGeneration(now, w.based) {
-			if landed, err := r.holds(calls, now, e, extents); err != nil || landed {
-				return err
-			}
-			return skipError{errChanged}
-		}
-		w.committed = false
-		if codeOf(err) == flarefsv1.Code_CODE_NO_HANDLE {
-			// The Session couldn't be resumed.
-			opened, openErr := r.openToWrite(calls, w.target, false, w.made)
-			if openErr != nil {
-				return openErr
-			}
-			w.handle = opened.GetHandle()
-			if !sameGeneration(opened.GetEntry(), w.based) {
-				w.committed = true
-				return skipError{errChanged}
-			}
 		}
 		if try++; try > publishTries {
 			return err
@@ -602,6 +604,61 @@ func (r *volumeRestore) settle(ctx, calls context.Context, w *writing, e Entry, 
 			return err //nolint:wrapcheck // the caller says what was interrupted.
 		}
 	}
+}
+
+// tryCommit makes the Commit once, and returns nil if it landed. again is
+// whether the connection dropped and the Commit didn't land, so it can be made
+// again. retry is whether that has happened already, so that a Commit made
+// before can have landed since.
+func (r *volumeRestore) tryCommit(ctx context.Context, w *writing, e Entry, extents []Extent, retry bool) (again bool, err error) {
+	ctx, cancel := settling(ctx)
+	defer cancel()
+	err = r.commit(ctx, w, e, extents)
+	if err == nil {
+		w.committed = true
+		return false, nil
+	}
+	if !unsure(err) && (!retry || codeOf(err) != flarefsv1.Code_CODE_STALE_GENERATION) {
+		return false, err
+	}
+	// It may have landed, until the file says it hasn't.
+	w.committed = true
+	now, lookErr := r.lookup(ctx, w.target)
+	if lookErr != nil {
+		return false, unknown(err, lookErr)
+	}
+	if now.GetId() != w.based.GetId() {
+		return false, skipError{errMaybeOver}
+	}
+	if !sameGeneration(now, w.based) {
+		switch landed, holdsErr := r.holds(ctx, now, e, extents); {
+		case errors.Is(holdsErr, errChanged) || holdsErr == nil && !landed:
+			return false, skipError{errMaybeOver}
+		case holdsErr != nil:
+			return false, unknown(err, holdsErr)
+		}
+		return false, nil
+	}
+	w.committed = false
+	if codeOf(err) == flarefsv1.Code_CODE_NO_HANDLE {
+		// The Session couldn't be resumed.
+		opened, openErr := r.openToWrite(ctx, w.target, false, w.made)
+		if openErr != nil {
+			return false, openErr
+		}
+		w.handle = opened.GetHandle()
+		if !sameGeneration(opened.GetEntry(), w.based) {
+			w.committed = true
+			return false, skipError{errChanged}
+		}
+	}
+	return true, err
+}
+
+// unknown is the error for a Commit that failed with err, where looking for
+// whether it landed failed with lookErr.
+func unknown(err, lookErr error) error {
+	return fmt.Errorf("it isn't known whether the file was restored: %w, and then %w", err, lookErr)
 }
 
 func (r *volumeRestore) commit(ctx context.Context, w *writing, e Entry, extents []Extent) error {
