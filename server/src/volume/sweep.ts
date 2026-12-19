@@ -3,7 +3,6 @@ import { ChunkState, LOCKED, chunkKey, markLost, sealedChunkKey } from "./chunks
 import { SLICE_PREFIXES, GRACE_NS, MARGIN_NS, Phase, type Report } from "./gc";
 import { expireBatch, type ExpiryLimits } from "./history";
 import { PageSweep, type PageLimits } from "./pages";
-
 /**
  * Garbage collection's phases after the mark (ADR 0022): condemning and
  * deleting chunks, listing R2, and trimming the `changes` log and
@@ -36,6 +35,9 @@ import { PageSweep, type PageLimits } from "./pages";
  *   longer keeps (history.ts's expireBatch).
  * - **Collecting pages.** The extent pages no Generation names any more go
  *   (pages.ts). The next run's mark finds their chunks unreferenced.
+ *
+ * For 31 days after a Rollback, nothing is deleted from R2, so that it can
+ * be undone (rollback.ts's `holds`): the store is {@link SweepStore.held}.
  *
  * An object without a row has no hash to give a row to, only its keyed
  * name, so it's fenced by name instead: a `sweeping` row, written before
@@ -114,6 +116,8 @@ export interface SweepStore {
   /** Asked only when a batch needs a keyed name. */
   readonly cipher: () => Promise<ChunkCipher>;
   readonly volume: string;
+  /** Whether nothing may be deleted, as a Rollback can still be undone (ADR 0027). */
+  readonly held: boolean;
 }
 
 /** What a finished run found and did, which the object logs. */
@@ -133,7 +137,7 @@ export interface RunReport extends Report {
   readonly listed: number;
   /** Objects without a row it deleted. */
   readonly orphansDeleted: number;
-  /** Objects without a row it kept: too new, or still locked. */
+  /** Objects without a row it kept: too new, still locked, or held for a Rollback's undo. */
   readonly orphansKept: number;
   /** Chunk rows whose object is missing. */
   readonly missing: number;
@@ -288,7 +292,7 @@ async function deleteBatch(
   limits: SweepLimits,
 ): Promise<void> {
   const { sql } = storage;
-  if (state.after === null) {
+  if (state.after === null && !store.held) {
     await clearFences(store, storage, limits);
   }
   const due = (state.started - GRACE_NS - MARGIN_NS).toString();
@@ -328,10 +332,10 @@ async function deleteBatch(
       } else if (row.state === ChunkState.CONDEMNED && row.due === null) {
         // Condemned with no time, as nothing here leaves one: counted from now.
         sql.exec("UPDATE chunks SET condemned_ns = CAST(? AS INTEGER) WHERE hash = ?", condemnedAt, row.hash);
-      } else if (row.state === ChunkState.CONDEMNED && row.due === 1) {
+      } else if (row.state === ChunkState.CONDEMNED && row.due === 1 && !store.held) {
         sql.exec("UPDATE chunks SET state = ? WHERE hash = ?", ChunkState.DELETING, row.hash);
         doomed.push({ hash: row.hash, len: row.len });
-      } else if (row.state === ChunkState.DELETING) {
+      } else if (row.state === ChunkState.DELETING && !store.held) {
         // A delete an earlier batch failed, or one cut short.
         doomed.push({ hash: row.hash, len: row.len });
       }
@@ -891,8 +895,7 @@ export class Listing {
         options.startAfter = prefix + hex8(this.names.start);
       }
       const listed = await store.bucket.list(options);
-      const oldest = now() - ORPHAN_AGE_NS;
-      // From here to the fences being written, nothing else runs, so no
+      const oldest = now() - ORPHAN_AGE_NS;      // From here to the fences being written, nothing else runs, so no
       // upload can record a name between its check and its fence.
       const orphans: string[] = [];
       for (const object of listed.objects) {
@@ -910,7 +913,7 @@ export class Listing {
           this.mismatched++;
           console.error({ message: "garbage collection listing", volume: store.volume, object: name, size: object.size, problem: "wrong size" });
         } else if (matched === null) {
-          if (BigInt(object.uploaded.getTime()) * NS_PER_MS < oldest) {
+          if (!store.held && BigInt(object.uploaded.getTime()) * NS_PER_MS < oldest) {
             orphans.push(name);
           } else {
             this.orphansKept++;

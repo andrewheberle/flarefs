@@ -38,7 +38,50 @@ The tests seed their own master key (`test/secrets.ts`), as do the client's inte
 - **Signing in.** The Worker is its own OAuth server, which takes who users are from the identity provider in `FLAREFS_OIDC`, and keeps clients, **Grants** and hashed tokens in Workers KV (ADRs 0034 and 0035). Native clients send a token from it or a **Service account**'s key: the shared token they once sent is refused (#338).
 - **The web app.** The Worker serves `../web/dist` through Workers Static Assets, only on the hostname in `FLAREFS_WEB`, and signs browsers in as a first-party client of its own OAuth server, with the tokens in `HttpOnly` cookies (ADRs 0025 and 0026).
 - **The operator's routes.** `/v1/admin/...` takes `FLAREFS_ADMIN_TOKEN`, and answers 404 without it (ADR 0027).
+- **Rollbacks.** `POST /v1/admin/volumes/<volume ID>/rollback` has the **Volume**'s object go back to a time or a bookmark with its point-in-time recovery, restart, and take a new **Incarnation** (ADR 0027). `wrangler dev` has no point-in-time recovery, so the route works only on a deployed Worker. Using it is in [docs/operating.md](../docs/operating.md#rolling-a-volume-back).
 - **Service accounts.** For callers with no person to sign in, such as CI jobs and scheduled **Backups**, the operator issues **Service accounts** through `/v1/admin/service-accounts` (ADR 0036). Each is the **Principal** `svc:<name>`, holds one or more scopes (`client`, `mcp`, `backup`) and a **Device**, and up to two live keys, which start `flarefs_sa_`, expire within a year, and are kept in Workers KV only as hashes. A key with the `client` scope opens **Sessions** and moves chunks on `/v1`, on the **Volumes** whose `users` list names its account; the `"*"` entry doesn't include it. Issuing, renewing and revoking are in [docs/operating.md](../docs/operating.md#service-accounts).
+
+## Checking a Rollback by hand
+
+Point-in-time recovery exists only on a deployed Worker, so the tests fake it (`test/rollback.test.ts`). After changing how a **Rollback** works (ADR 0027, `src/volume/rollback.ts`), check a real one and its undo on a deployed test **Volume**, from a Linux machine. Never use a **Volume** with real files. Use a separate Worker with its own bucket, KV namespace and master key, as deploying unreleased code to one that serves real **Volumes** can change their storage so that the last release refuses them.
+
+1. Deploy the test Worker as in [docs/deploying.md](../docs/deploying.md), with its config and secrets kept out of git, and one **Volume**, `rollback-test`, with your email in its `users`. Without an identity provider, issue two **Service accounts** instead ([docs/operating.md](../docs/operating.md#service-accounts)), and give each mount below one's key with `--service-key-file` in place of signing in. Set `API_HOST` and `SECRETS_DIR` for the test Worker, then, from `client/`:
+   ```sh
+   CGO_ENABLED=0 go build -o flarefs ./cmd/flarefs
+   ./flarefs login "https://$API_HOST"
+   ADMIN="Authorization: Bearer $(cat "$SECRETS_DIR/admin-token")"
+   ROLLBACK="https://$API_HOST/v1/admin/volumes/rollback-test/rollback"
+   A=$(mktemp -d) B=$(mktemp -d) CACHE_B=$(mktemp -d) CONFIG_B=$(mktemp -d)
+   ./flarefs mount "https://$API_HOST" rollback-test "$A" 2> a.log &
+   ```
+2. Once it's mounted, save two files, then write the time to a third every second for four minutes, and choose a time in the middle. A new **Volume** can't go back to its first minute or so:
+   ```sh
+   echo one > "$A/kept.txt"; head -c 5M /dev/urandom > "$A/big.bin"; sha256sum "$A/big.bin"
+   sleep 5; while :; do date -u +%Y-%m-%dT%H:%M:%SZ > "$A/clock.txt"; sleep 1; done & CLOCK=$!
+   sleep 150; THEN=$(date -u +%Y-%m-%dT%H:%M:%SZ); sleep 90; kill "$CLOCK"
+   echo two > "$A/kept.txt"; rm "$A/big.bin"; echo new > "$A/later.txt"
+   ```
+3. Mount as a **Device** first seen after that time, by giving it cache and config folders of its own, and kill it with a change unsaved. It signs in separately, as a sign-in belongs to one **Device**:
+   ```sh
+   XDG_CONFIG_HOME="$CONFIG_B" ./flarefs login --cache-dir "$CACHE_B" "https://$API_HOST"
+   XDG_CONFIG_HOME="$CONFIG_B" ./flarefs mount "https://$API_HOST" rollback-test "$B" --cache-dir "$CACHE_B" 2> b.log & PID_B=$!
+   # Once it's mounted. The writer never closes the file, as a close would save it:
+   (echo "only on this machine"; exec sleep 60) > "$B/unsaved.txt" & WRITER=$!
+   sleep 2; kill -9 "$PID_B"; kill "$WRITER"; fusermount3 -u "$B"
+   cat "$A/unsaved.txt"   # prints nothing, as the change wasn't saved
+   ```
+4. Roll back, and keep the answer's `undo`:
+   ```sh
+   curl -X POST -H "$ADMIN" "$ROLLBACK" -d "{\"time\": \"$THEN\"}"
+   ```
+   Within a few seconds `$A` shows `kept.txt` holding `one` and `big.bin` with the hash from step 2, and no `later.txt`. `a.log` says the **Volume** was rolled back. Compare `cat "$A/clock.txt"` with `echo "$THEN"`: the clock should be up to a minute earlier, and never later. Note the difference on the PR or issue you're checking for, and if it's anything else, correct "Choosing the time" in [docs/operating.md](../docs/operating.md#rolling-a-volume-back).
+5. Mount the second **Device** again, with step 3's `mount` command. A **Recovered copy** of `unsaved.txt` appears, with "unsaved changes" in its name, holding `only on this machine`. The client could open it only because the **Device**'s cache key is the same as before.
+6. Undo it:
+   ```sh
+   curl -X POST -H "$ADMIN" "$ROLLBACK" -d '{"bookmark": "<undo>"}'
+   ```
+   `kept.txt` holds `two` again, `later.txt` is back, and `big.bin` is gone. The answer has another **Incarnation**.
+7. Check that the Worker's logs have one `rolled back a Volume` line for each **Rollback**. `npx wrangler tail` can miss some. Then unmount both with `fusermount3 -u`, and delete the test Worker, its bucket, its KV namespace and its master key.
 
 ## Scripts
 

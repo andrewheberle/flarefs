@@ -50,7 +50,8 @@ A multi-user file system on Cloudflare Workers, Durable Objects and R2, which Wi
 | Space reclaimed from deleted files | ✅ | Chunks are deleted at least 31 days after their last reference, and history keeps earlier **Generations** on a schedule |
 | Earlier versions of files, listed and restored | ✅ | `flarefs history`, in place or beside the file, and deleted files for 30 days; not Explorer's Previous Versions tab |
 | Lost chunks healed | ✅ | From clients whose chunk cache still holds them (ADR 0030); from Backups in [#311](https://github.com/andrewheberle/flarefs/issues/311) |
-| Backups outside Cloudflare, and rollback | 🚧 | [#177](https://github.com/andrewheberle/flarefs/issues/177) |
+| A whole **Volume** rolled back to any moment in the last 30 days | ✅ | By the operator, and it can be undone (ADR 0027) |
+| Backups outside Cloudflare | 🚧 | [#177](https://github.com/andrewheberle/flarefs/issues/177) |
 | **Access** | | |
 | Per-user sign-in through one identity provider | ✅ | The Worker's own OAuth server (ADR 0034), for `flarefs login`, the web app and agents |
 | Per-**Volume** lists of who may use it | ✅ | Each **Volume**'s `users` list, for every client that signs in |
@@ -212,7 +213,7 @@ Prices are Cloudflare's published rates in USD, as of December 2026: [Workers](h
 | DO stored data | The namespace, extent lists and chunk rows, history's rows and the extent lists of the **Generations** it keeps (about 40 MB of them for large, busy files), and a row for each file deleted in the last 30 days | 5 GB-month, then $0.20/GB-month | ~1.1 GB (22%), $0 |
 | R2 storage | Chunks, each 29 bytes longer sealed (0.15 GB for 5M) | 10 GB-month, then $0.0185/GB-month [^r2price] | 1,420 GB, $26.08 |
 | R2 Class A | Chunk uploads (PutObject), and the weekly listing of the chunk prefix (about 28k) | 1M, then $4.50/M | 0.41M (41%), $0 |
-| R2 Class B | Chunk downloads not served from the edge cache (GetObject), and an upload of a chunk R2 already has (HeadObject). Until migration seals it (#190), a download of a plaintext chunk also looks for its sealed name. | 10M, then $0.36/M | 1.9M (19%), up to 3.8M while that lasts, $0 |
+| R2 Class B | Chunk downloads not served from the edge cache (GetObject), and an upload of a chunk R2 already has (HeadObject). Until migration seals it (#190), a download of a plaintext chunk also looks for its sealed name. A `Hello` also looks for the marker a **Rollback** leaves (up to 30k, ADR 0027). | 10M, then $0.36/M | 1.9M (19%), up to 3.8M while that lasts, $0 |
 | R2 egress and deletes | Downloads, and deleting chunks | Free | $0 |
 | Workers KV | The OAuth server (ADR 0034): three reads and two writes for each token refresh, native clients' and the web app's, about 111k reads and 74k writes, a read for each token check the Worker hasn't cached, about 0.3M, one for each **Session**'s `Renew`, about 2.2k, and one for each of the web app's renewals, about 1.1k; a few more for each sign-in | 10M reads, 1M writes and 1 GB, then $0.50/M reads and $5.00/M writes | 0.4M reads (4%), 80k writes (8%), under 1 MB, $0 |
 | **Total** | | | **≈ $31** |
@@ -228,7 +229,7 @@ The design review's plan is in phases. Phases 0 and 1 (decisions and spikes) are
 - **Garbage collection and version history** ([#178](https://github.com/andrewheberle/flarefs/issues/178), Phase 4, ADR 0022). Fencing uploads and **Commits** against collection ([#179](https://github.com/andrewheberle/flarefs/issues/179)), marking unreferenced chunks ([#180](https://github.com/andrewheberle/flarefs/issues/180)), capturing **Generation** history ([#181](https://github.com/andrewheberle/flarefs/issues/181)), deleting chunks at least 31 days after their last reference ([#182](https://github.com/andrewheberle/flarefs/issues/182)), expiring, listing and restoring earlier **Generations** ([#183](https://github.com/andrewheberle/flarefs/issues/183)), and listing deleted files and restoring them from their history ([#287](https://github.com/andrewheberle/flarefs/issues/287)) are done.
 - **Rollback and Backups** ([#177](https://github.com/andrewheberle/flarefs/issues/177), ADRs 0027 and 0028), in order:
   1. a **Volume**'s **Incarnation** in Hello, and clients reacting when it changes ([#220](https://github.com/andrewheberle/flarefs/issues/220)), which is done;
-  2. the operator's **Rollback** through point-in-time recovery ([#221](https://github.com/andrewheberle/flarefs/issues/221));
+  2. the operator's **Rollback** through point-in-time recovery ([#221](https://github.com/andrewheberle/flarefs/issues/221)), which is done;
   3. an incremental export for **Backups** ([#222](https://github.com/andrewheberle/flarefs/issues/222));
   4. `flarefs backup` to a local folder ([#223](https://github.com/andrewheberle/flarefs/issues/223)), then to S3-compatible stores ([#224](https://github.com/andrewheberle/flarefs/issues/224));
   5. restoring a **Backup** into a new **Volume** ([#225](https://github.com/andrewheberle/flarefs/issues/225)), and pruning its destination ([#226](https://github.com/andrewheberle/flarefs/issues/226)).

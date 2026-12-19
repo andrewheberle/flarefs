@@ -95,7 +95,7 @@ function inVolume<T>(stub: DurableObjectStub<VolumeObject>, volume: string, body
       sql,
       cipher,
       volume,
-      store: (bucket = env.CHUNKS) => ({ bucket, cipher: () => Promise.resolve(cipher), volume }),
+      store: (bucket = env.CHUNKS) => ({ bucket, cipher: () => Promise.resolve(cipher), volume, held: false }),
       async put(chunk) {
         await env.CHUNKS.put(await key(chunk), await cipher.seal(chunk.hash, chunk.bytes.buffer));
         recordChunk(sql, chunk.hash, chunk.bytes.byteLength, 1n, true);
@@ -995,6 +995,30 @@ describe("listing R2", () => {
   });
 });
 
+describe("after a Rollback", () => {
+  it("deletes neither a condemned chunk nor an object without a row until the undo's time is up", async () => {
+    const { volume, stub } = fresh();
+    await inVolume(stub, volume, async (v) => {
+      const condemned = await newChunk();
+      const stray = await newChunk();
+      await v.put(condemned);
+      await env.CHUNKS.put(await v.key(stray), await v.cipher.seal(stray.hash, stray.bytes.buffer));
+      const t0 = nowNs();
+      await wholeRun(v, t0);
+      expect(v.row(condemned)?.state).toBe(ChunkState.CONDEMNED);
+
+      // Both are old enough by now, but for the Rollback.
+      const held = await wholeRun(v, t0 + days(40), { ...v.store(), held: true });
+      expect(held).toMatchObject({ deleted: 0, orphansDeleted: 0, orphansKept: 1 });
+      expect([await v.inR2(condemned), await v.inR2(stray)]).toEqual([true, true]);
+
+      const after = await wholeRun(v, t0 + days(52));
+      expect(after).toMatchObject({ deleted: 1, orphansDeleted: 1 });
+      expect([await v.inR2(condemned), await v.inR2(stray)]).toEqual([false, false]);
+    });
+  });
+});
+
 describe("trimming the changes log", () => {
   it("removes rows more than 30 days old, and keeps newer ones", async () => {
     const { volume, stub } = fresh();
@@ -1080,7 +1104,7 @@ describe("trimming a long changes log", () => {
       });
       startRun(state.storage.sql, now);
       state.storage.sql.exec("UPDATE gc SET phase = 3");
-      const store: SweepStore = { bucket: env.CHUNKS, cipher: () => Promise.resolve(cipher), volume };
+      const store: SweepStore = { bucket: env.CHUNKS, cipher: () => Promise.resolve(cipher), volume, held: false };
       const result = await sweepBatch(store, storage, null, () => now, { ...SWEEP_LIMITS, trimRows: 10 });
       expect(result.report).toMatchObject({ trimmed: 0 });
       // A few reads for each row of the batch, finding and removing it, and none of the other 190.

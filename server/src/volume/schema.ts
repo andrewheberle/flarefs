@@ -408,6 +408,19 @@ export const MIGRATIONS: readonly Migration[] = [
     )`);
     sql.exec("INSERT INTO incarnation (only, value) VALUES (1, randomblob(16))");
   },
+
+  // 23: Rollbacks (ADR 0027, rollback.ts). The one `rollback` row holds the
+  // attempt about to restore this storage, `begun`, which a restore takes
+  // back with the rest, and the last that finished, each NULL before the
+  // first.
+  (sql: SqlStorage): void => {
+    sql.exec(`CREATE TABLE rollback (
+      only     INTEGER PRIMARY KEY CHECK (only = 1),
+      begun    TEXT,
+      finished TEXT
+    )`);
+    sql.exec("INSERT INTO rollback (only) VALUES (1)");
+  },
 ];
 
 /**

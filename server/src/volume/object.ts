@@ -72,6 +72,20 @@ import {
   storedSession,
 } from "./sessions";
 import { Refusal } from "./refusal";
+import {
+  finishRollback,
+  finishedAs,
+  holds,
+  newMarker,
+  noteAttempt,
+  pointInTime,
+  readMarker,
+  writeMarker,
+  type Begun,
+  type Marker,
+  type Recovery,
+  type RollbackTarget,
+} from "./rollback";
 import { usedSpace, withinSize } from "./usage";
 import type { PageSweep } from "./pages";
 import { SERVICE_PREFIX, authenticateServiceKey, isServiceKey, revocationKeysOf } from "../service";
@@ -140,6 +154,9 @@ export const SESSION_GRACE_MS = 90_000;
 
 /** The close code a client sends when it's done with its Session, at unmount: it ends the Session at once. */
 export const NORMAL_CLOSE = 1000;
+
+/** How long after a Rollback has set the object to go back it restarts itself, if the Worker hasn't restarted it. */
+export const ROLLBACK_RESTART_MS = 10_000;
 
 /** How many bytes a resume secret has (ADR 0040). */
 export const RESUME_SECRET_BYTES = 32;
@@ -319,6 +336,22 @@ export class VolumeObject extends DurableObject<Env> {
   /** How long a dropped Session keeps its Handles: {@link SESSION_GRACE_MS}, or `FLAREFS_SESSION_GRACE`. Tests shorten it. */
   graceMs = SESSION_GRACE_MS;
 
+  /** The object's point-in-time recovery, for a Rollback (ADR 0027). Tests fake it, as workerd has none locally. */
+  recovery: Recovery;
+
+  /** The Rollback that has begun, whose restart takes this instance's storage back, or `null`. */
+  private rollingBack: string | null = null;
+
+  /** How soon the object restarts itself for a Rollback: {@link ROLLBACK_RESTART_MS}. Tests shorten it. */
+  rollbackRestartMs = ROLLBACK_RESTART_MS;
+
+  /**
+   * The last Rollback's marker, read once since the object woke, with the
+   * Rollback finished if it hadn't been ({@link settle}). `null` until it's
+   * needed, and again after a failure.
+   */
+  private settled: Promise<Marker | null> | null = null;
+
   /** The alarm changes in progress, one after another, so each reads what the last set. */
   private alarms: Promise<void> = Promise.resolve();
 
@@ -349,6 +382,7 @@ export class VolumeObject extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    this.recovery = pointInTime(ctx);
     migrate(ctx.storage, MIGRATIONS);
     const grace = parseSessionGrace(Reflect.get(env, "FLAREFS_SESSION_GRACE"));
     if (grace !== undefined) {
@@ -425,6 +459,9 @@ export class VolumeObject extends DurableObject<Env> {
 
   /** Accepts a Session's WebSocket, which the Worker has already authenticated. */
   override fetch(request: Request): Response {
+    if (this.rollingBack !== null) {
+      return new Response("The Volume is being rolled back: try again", { status: 503 });
+    }
     this.collect();
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return new Response("Expected a WebSocket upgrade", { status: 426 });
@@ -569,7 +606,11 @@ export class VolumeObject extends DurableObject<Env> {
    * yet is left without one. Called over RPC by the Worker's admin route.
    */
   async keyStatus(): Promise<KeyStatus> {
+    if (this.rollingBack !== null) {
+      throw new Error("the Volume is being rolled back: try again");
+    }
     this.collect();
+    await this.settle();
     const wrapping = wrappingMasterId(this.ctx.storage.sql);
     if (wrapping === null) {
       return { state: "none" };
@@ -593,6 +634,10 @@ export class VolumeObject extends DurableObject<Env> {
    */
   private volumeKeys(): Promise<VolumeKeys> {
     this.keys ??= (async () => {
+      if (wrappingMasterId(this.ctx.storage.sql) === null) {
+        // A Rollback to before the Volume had a key brings its key with it.
+        await this.settle();
+      }
       const current = await readMasterKey(this.env.FLAREFS_MASTER_KEY);
       const { key, rewrappedFrom } = await volumeKey(
         this.ctx.storage.sql,
@@ -740,9 +785,10 @@ export class VolumeObject extends DurableObject<Env> {
     if (volume === undefined) {
       throw new Error("the object wasn't given its Volume's ID as its name");
     }
+    const held = holds(await this.settle(), nowNs());
     this.gcListing = listingFor(this.ctx.storage.sql, this.gcListing);
     const { report, listing, pages } = await sweepBatch(
-      { bucket: this.env.CHUNKS, cipher: async () => (await this.volumeKeys()).cipher, volume },
+      { bucket: this.env.CHUNKS, cipher: async () => (await this.volumeKeys()).cipher, volume, held },
       this.ctx.storage,
       this.gcListing,
       nowNs,
@@ -811,8 +857,12 @@ export class VolumeObject extends DurableObject<Env> {
    * afterwards, whatever KV still shows. Called over RPC by the Worker.
    *
    * @returns How many WebSockets it closed.
+   * @throws Error if a Rollback has begun, as the keys would be lost with the storage.
    */
   closeSessions(keys: readonly string[]): number {
+    if (this.rollingBack !== null) {
+      throw new Error("the Volume is being rolled back: try again");
+    }
     const { sql } = this.ctx.storage;
     const now = Date.now();
     this.ctx.storage.transactionSync(() => {
@@ -832,6 +882,100 @@ export class VolumeObject extends DurableObject<Env> {
       closed++;
     }
     return closed;
+  }
+
+  /**
+   * Reads the last Rollback's marker from R2, once since the object woke,
+   * and finishes that Rollback if this storage went back for it and nothing
+   * has (ADR 0027). Whatever the restored storage would get wrong waits for
+   * this: opening a Session, making the Volume's key and deleting chunks.
+   *
+   * @returns The marker, or `null` if the Volume was never rolled back.
+   * @throws Error if R2 fails, so the caller can't go on.
+   */
+  private settle(): Promise<Marker | null> {
+    this.settled ??= (async () => {
+      const volume = this.ctx.id.name;
+      if (volume === undefined) {
+        return null; // The Worker names every Volume's object.
+      }
+      const marker = await readMarker(this.env.CHUNKS, volume);
+      if (marker !== null && finishRollback(this.ctx.storage, marker, nowNs())) {
+        this.keys = null;
+        this.toldUsed = usedSpace(this.ctx.storage.sql);
+        console.log({ message: "gave a rolled back Volume its new Incarnation", volume, incarnation: finishedAs(this.ctx.storage.sql, marker.attempt) });
+      }
+      return marker;
+    })();
+    const settled = this.settled;
+    settled.catch(() => {
+      if (this.settled === settled) {
+        this.settled = null;
+      }
+    });
+    return settled;
+  }
+
+  /**
+   * A Rollback's first step (ADR 0027): leaves its marker in R2, and has the
+   * object's next restart bring its storage back to `target`. The caller then
+   * calls {@link restartForRollback}; if it never does, the object restarts
+   * itself after {@link rollbackRestartMs}. It logs the undo bookmark, in
+   * case the route never answers. Called over RPC by the Worker's admin route.
+   *
+   * @throws Error if the target is out of the recovery's reach, R2 fails, or another Rollback has begun.
+   */
+  async beginRollback(target: RollbackTarget): Promise<Begun> {
+    if (this.rollingBack !== null) {
+      throw new Error("another Rollback of the Volume has begun");
+    }
+    const volume = this.ctx.id.name;
+    if (volume === undefined) {
+      throw new Error("the object wasn't given its Volume's ID as its name");
+    }
+    const attempt = crypto.randomUUID();
+    this.rollingBack = attempt;
+    try {
+      const { sql } = this.ctx.storage;
+      // The last Rollback's marker is about to be replaced, so it has to have finished.
+      await this.settle();
+      const bookmark = target.kind === "time" ? await this.recovery.bookmarkAt(target.ms) : target.bookmark;
+      // Noted for certain before the marker's there, which would otherwise
+      // take this storage for storage that had gone back.
+      noteAttempt(sql, attempt);
+      await this.ctx.storage.sync();
+      await writeMarker(this.env.CHUNKS, volume, newMarker(sql, attempt, nowNs()));
+      const undo = await this.recovery.restoreOnRestart(bookmark);
+      console.log({ message: "rolling back a Volume", volume, bookmark, undo });
+      setTimeout(() => void this.recovery.restart(), this.rollbackRestartMs);
+      return { attempt, bookmark, undo };
+    } catch (err) {
+      this.rollingBack = null;
+      throw err;
+    }
+  }
+
+  /**
+   * Restarts the object, if {@link beginRollback} has set it to go back for
+   * `attempt`, which fails the call. An object that has restarted since is
+   * left alone. Called over RPC by the Worker's admin route.
+   */
+  async restartForRollback(attempt: string): Promise<void> {
+    if (this.rollingBack === attempt) {
+      await this.recovery.restart();
+    }
+  }
+
+  /**
+   * Finishes the Rollback `attempt` on the restarted object, unless it has
+   * already finished itself ({@link settle}). Called over RPC by the
+   * Worker's admin route, again if a call fails.
+   *
+   * @returns The new Incarnation in hex, or `null` if the storage hasn't gone back for it.
+   */
+  async completeRollback(attempt: string): Promise<string | null> {
+    await this.settle();
+    return finishedAs(this.ctx.storage.sql, attempt);
   }
 
   /** Ends a WebSocket's Session, if it has one, and closes it with `code`. */
@@ -1526,6 +1670,19 @@ export class VolumeObject extends DurableObject<Env> {
       return refusal(id, Code.INVALID_ARGUMENT, `a resume lists at most ${String(MAX_RESUME_HANDLES)} Handles`);
     }
     return (async (): Promise<void> => {
+      // Storage that has just gone back has an old Incarnation, and lacks
+      // the sign-ins revoked since.
+      try {
+        await this.settle();
+      } catch (err) {
+        console.error({ message: "checking for a Rollback", error: err instanceof Error ? err.message : String(err) });
+        ws.close(1011, "the server couldn't check whether the Volume was rolled back; try again");
+        return;
+      }
+      if (revocationKeysOf(attachment.principal, attachment.grant, attachment.device).some((key) => revoked(this.ctx.storage.sql, key))) {
+        this.shut(ws, attachment, 1008, "the sign-in was revoked");
+        return;
+      }
       let cacheKey = new Uint8Array(0);
       if (deviceId !== "") {
         try {

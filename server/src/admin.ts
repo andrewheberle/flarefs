@@ -2,6 +2,7 @@ import { authenticateAdmin } from "./auth";
 import type { GrantStore, GrantView } from "./oauth";
 import { ACCOUNT_NAME, MAX_KEY_DAYS, MAX_LIVE_KEYS, parseScopes, type Refused, type Revocation, type ServiceAccountStore } from "./service";
 import type { KeyStatus } from "./volume/keys";
+import type { Begun, RollbackTarget } from "./volume/rollback";
 
 /** The operator's routes: `/v1/admin/...`, on the native hostname (ADR 0027). */
 export const ADMIN_PREFIX = "/v1/admin/";
@@ -18,6 +19,24 @@ const SERVICE_ACCOUNTS_PATH = `${ADMIN_PREFIX}service-accounts`;
 /** One service account, `/<name>`, or its keys, `/<name>/keys`, or one key, `/<name>/keys/<key ID>`. */
 const SERVICE_ACCOUNT_PATH = /^\/v1\/admin\/service-accounts\/([^/]+)(?:\/(keys)(?:\/([^/]+))?)?$/;
 
+/** Rolling a Volume back (ADR 0027), by its ID. */
+const ROLLBACK_PATH = /^\/v1\/admin\/volumes\/([^/]+)\/rollback$/;
+
+/** A bookmark, as the object's point-in-time recovery writes them. */
+const BOOKMARK = /^[0-9A-Za-z-]{1,200}$/;
+
+/** A time with its zone, such as `2026-12-19T09:00:00Z` or `2026-12-19T20:00+11:00`. */
+const ZONED_TIME = /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2})$/;
+
+/** How far back a Rollback can go: the 30 days of point-in-time recovery. */
+const MAX_ROLLBACK_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** How many times a Rollback's second step is tried. */
+const FINISH_TRIES = 6;
+
+/** The pause after the first failed try, which doubles each time: about 3 s in all. */
+const FINISH_PAUSE_MS = 100;
+
 /** A Device ID: 32 lowercase hex characters (ADR 0024). */
 const DEVICE_ID = /^[0-9a-f]{32}$/;
 
@@ -28,6 +47,30 @@ export interface AdminVolume {
   readonly keyStatus: () => Promise<KeyStatus>;
   /** Records these Grants' keys as revoked, refusing Sessions with them, and closes those open, returning how many. */
   readonly closeSessions: (keys: readonly string[]) => Promise<number>;
+  readonly rollback: RollbackSteps;
+}
+
+/** A Rollback's calls to the Volume's object, each on a new stub, as a restart breaks the last one's. */
+export interface RollbackSteps {
+  /** Has the object's next restart bring its storage back to `target`. */
+  readonly begin: (target: RollbackTarget) => Promise<Begun>;
+  /** Restarts the object, if it's still to go back for `attempt`, which fails the call. */
+  readonly restart: (attempt: string) => Promise<void>;
+  /** Finishes `attempt` on the restarted object, returning the Volume's new Incarnation, or `null` if the storage hasn't gone back for it. */
+  readonly finish: (attempt: string) => Promise<string | null>;
+}
+
+/** What a Rollback did, as the route answers and logs it. */
+export interface RollbackReport {
+  readonly volume: string;
+  /** The time asked for, or `null` if a bookmark was. */
+  readonly time: string | null;
+  /** The bookmark the Volume went back to. */
+  readonly bookmark: string;
+  /** The bookmark that undoes the Rollback, for 30 days. */
+  readonly undo: string;
+  /** The Volume's new Incarnation, in hex. */
+  readonly incarnation: string;
 }
 
 /** One Volume's line in the master key report. */
@@ -80,6 +123,9 @@ export interface RevocationReport {
  * 0036), `/v1/admin/service-accounts/<name>/keys` issues another key on
  * one, and `DELETE` on an account or one of its keys revokes it. See
  * {@link serveServiceAccounts}.
+ *
+ * `POST /v1/admin/volumes/<volume ID>/rollback` rolls a Volume back (ADR
+ * 0027). See {@link serveRollback}.
  */
 export async function serveAdmin(
   request: Request,
@@ -101,6 +147,10 @@ export async function serveAdmin(
   if ((pathname === SERVICE_ACCOUNTS_PATH || pathname.startsWith(`${SERVICE_ACCOUNTS_PATH}/`)) && accounts !== null) {
     return serveServiceAccounts(request, pathname, volumes, accounts);
   }
+  const rollback = ROLLBACK_PATH.exec(pathname);
+  if (rollback !== null) {
+    return serveRollback(request, volumes.find((v) => v.id === rollback[1]));
+  }
   if (pathname !== MASTER_KEYS_PATH) {
     return new Response("Not found", { status: 404 });
   }
@@ -115,6 +165,101 @@ export async function serveAdmin(
     remaining: report.remaining,
   });
   return Response.json(report, { headers: { "Cache-Control": "no-store" } });
+}
+
+/**
+ * Rolls `volume` back to the body's `{"time"}`, with its zone, within the
+ * last 30 days, or to its `{"bookmark"}`, as an undo is. It has the
+ * Volume's object restore its storage and restart, then give the Volume its
+ * new Incarnation, and answers with a {@link RollbackReport}, which it logs.
+ * If the second step keeps failing, the answer and the log hold the undo
+ * bookmark, and the object finishes the Rollback itself before it next opens
+ * a Session.
+ */
+async function serveRollback(request: Request, volume: AdminVolume | undefined): Promise<Response> {
+  if (volume === undefined) {
+    return new Response("Not found", { status: 404 });
+  }
+  if (request.method !== "POST") {
+    return new Response("Method not allowed", { status: 405, headers: { Allow: "POST" } });
+  }
+  const target = parseTarget(await readBody(request), Date.now());
+  if (typeof target === "string") {
+    return new Response(target, { status: 400 });
+  }
+  const noStore = { "Cache-Control": "no-store" };
+  const time = target.kind === "time" ? new Date(target.ms).toISOString() : null;
+  let begun: Begun;
+  try {
+    begun = await volume.rollback.begin(target);
+  } catch (err) {
+    const error = messageOf(err);
+    console.error({ message: "a Rollback didn't begin", volume: volume.id, time, error });
+    return Response.json({ volume: volume.id, error: `the Rollback didn't begin: ${error}` }, { status: 502, headers: noStore });
+  }
+  const { bookmark, undo } = begun;
+  const outcome = await finish(volume.rollback, begun);
+  if ("error" in outcome) {
+    const { error } = outcome;
+    console.error({ message: "a Rollback isn't confirmed", volume: volume.id, time, bookmark, undo, error });
+    return Response.json(
+      { volume: volume.id, time, bookmark, undo, error: `couldn't confirm the Rollback, which the Volume finishes by itself when it's next used: ${error}` },
+      { status: 500, headers: noStore },
+    );
+  }
+  const report: RollbackReport = { volume: volume.id, time, bookmark, undo, incarnation: outcome.incarnation };
+  console.log({ message: "rolled back a Volume", ...report });
+  return Response.json(report, { headers: noStore });
+}
+
+/** Restarts the Volume's object and runs a Rollback's second step, trying each again until the step succeeds. */
+async function finish(steps: RollbackSteps, { attempt }: Begun): Promise<{ incarnation: string } | { error: string }> {
+  let error = "";
+  let restored = false;
+  for (let i = 0; i < FINISH_TRIES; i++) {
+    if (i > 0) {
+      await new Promise((resolve) => setTimeout(resolve, FINISH_PAUSE_MS * 2 ** (i - 1)));
+    }
+    if (!restored) {
+      // The restart ends this call, so it says nothing: the step tells.
+      await steps.restart(attempt).catch(() => undefined);
+      restored = true;
+    }
+    try {
+      const incarnation = await steps.finish(attempt);
+      if (incarnation !== null) {
+        return { incarnation };
+      }
+      error = "the Volume hasn't gone back, or another Rollback followed";
+      restored = false;
+    } catch (err) {
+      error = messageOf(err);
+    }
+  }
+  return { error };
+}
+
+/** Where a Rollback's body asks to go back to at `now`, or what's wrong with it. */
+function parseTarget(body: object | null, now: number): RollbackTarget | string {
+  const time: unknown = body === null ? undefined : Reflect.get(body, "time");
+  const bookmark: unknown = body === null ? undefined : Reflect.get(body, "bookmark");
+  if ((time === undefined) === (bookmark === undefined)) {
+    return "Give time, such as 2026-12-19T09:00:00Z, or bookmark, such as the one that undoes a Rollback";
+  }
+  if (bookmark !== undefined) {
+    return typeof bookmark === "string" && BOOKMARK.test(bookmark) ? { kind: "bookmark", bookmark } : "bookmark isn't a bookmark";
+  }
+  const match = typeof time === "string" ? ZONED_TIME.exec(time) : null;
+  const ms = match === null ? Number.NaN : Date.parse(match[0]);
+  // Date.parse takes a day past its month's end, as 30 February, for one in the next.
+  if (Number.isNaN(ms) || new Date(Date.UTC(Number(match?.[1]), Number(match?.[2]) - 1, Number(match?.[3]))).getUTCDate() !== Number(match?.[3])) {
+    return "time must be a date and time with its zone, such as 2026-12-19T09:00:00Z";
+  }
+  return ms <= now && ms >= now - MAX_ROLLBACK_MS ? { kind: "time", ms } : "time must be within the last 30 days";
+}
+
+function messageOf(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }
 
 /** Lists or revokes Grants, chosen by the request's query. */
