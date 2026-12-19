@@ -255,6 +255,7 @@ type Snapshot struct {
 	SnapshotInfo
 
 	files   fs.FS
+	dir     string
 	file    fs.File
 	cipher  *volumeCipher
 	records []recordRef
@@ -297,7 +298,7 @@ func (r *Reader) Snapshot(ctx context.Context, id string, master MasterKey) (_ *
 	if !ok {
 		return nil, errors.New("the Backup's files can't be read at an offset")
 	}
-	s := &Snapshot{SnapshotInfo: m.describe(), files: r.files, file: file, cipher: c}
+	s := &Snapshot{SnapshotInfo: m.describe(), files: r.files, dir: r.dir, file: file, cipher: c}
 	if s.records, err = scanRecords(ctx, records, m.Records, s.addEntry); err != nil {
 		return nil, fmt.Errorf("reading the records of the snapshot %s: %w", m.ID, err)
 	}
@@ -505,4 +506,21 @@ func (s *Snapshot) Chunk(ctx context.Context, x Extent) (_ []byte, err error) {
 		return nil, fmt.Errorf("the chunk %s has %d bytes, not %d", name, len(content), x.Length)
 	}
 	return content, nil
+}
+
+// hasChunk checks that the Backup has the chunk for x, at its full size,
+// without reading it.
+func (s *Snapshot) hasChunk(ctx context.Context, x Extent) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("looking for a chunk: %w", err)
+	}
+	dir, name := chunkPath(s.cipher.chunkName(x.SHA256))
+	info, err := fs.Stat(s.files, path.Join(chunksDir, dir, name))
+	if err != nil {
+		return fmt.Errorf("looking for a chunk: %w", err)
+	}
+	if info.Size() != int64(x.Length)+sealOverhead {
+		return fmt.Errorf("the chunk %s is damaged: it has the wrong size", name)
+	}
+	return nil
 }

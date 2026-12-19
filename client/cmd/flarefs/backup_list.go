@@ -8,6 +8,7 @@ import (
 	"io"
 	"iter"
 	"log/slog"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
@@ -156,22 +157,33 @@ func listSnapshots(ctx context.Context, r *backup.Reader, out io.Writer) error {
 // listBackedUpFiles prints the files that cfg asks for to out, and which
 // snapshot they're from to notes, so that out holds only files.
 func listBackedUpFiles(ctx context.Context, r *backup.Reader, cfg backupFilesConfig, out, notes io.Writer) error {
-	s, err := r.Snapshot(ctx, cfg.snapshot, cfg.master)
+	s, err := openSnapshot(ctx, r, cfg, notes)
 	if err != nil {
-		return fmt.Errorf("opening the snapshot: %w", err)
+		return err
 	}
 	defer func() { _ = s.Close() }()
+	if err := printFiles(ctx, s, cfg.path, out); err != nil {
+		return fmt.Errorf("listing the files of the snapshot %s: %w", s.ID, err)
+	}
+	return nil
+}
+
+// openSnapshot opens the snapshot that cfg asks for, and prints which it is
+// to notes. The caller closes it.
+func openSnapshot(ctx context.Context, r *backup.Reader, cfg backupFilesConfig, notes io.Writer) (*backup.Snapshot, error) {
+	s, err := r.Snapshot(ctx, cfg.snapshot, cfg.master)
+	if err != nil {
+		return nil, fmt.Errorf("opening the snapshot: %w", err)
+	}
 	lacks := ""
 	if !s.Complete {
 		lacks = fmt.Sprintf(", which is incomplete: %d of its chunks are missing", s.Missing)
 	}
 	if _, err := fmt.Fprintf(notes, "Snapshot %s, taken %s%s\n", s.ID, localTime(s.Taken.UnixNano()), lacks); err != nil {
-		return fmt.Errorf("printing the snapshot: %w", err)
+		_ = s.Close()
+		return nil, fmt.Errorf("printing the snapshot: %w", err)
 	}
-	if err := printFiles(ctx, s, cfg.path, out); err != nil {
-		return fmt.Errorf("listing the files of the snapshot %s: %w", s.ID, err)
-	}
-	return nil
+	return s, nil
 }
 
 // snapshotFiles is what's in a snapshot, as backup.Snapshot has it.
@@ -189,24 +201,33 @@ func printFiles(ctx context.Context, s snapshotFiles, path []string, out io.Writ
 	// Columns of a fixed width, and the path last, so that a whole Volume
 	// needn't be held to line them up. An error comes back from Flush.
 	w := bufio.NewWriter(out)
-	_, _ = fmt.Fprintf(w, "%15s  %-19s  %s\n", "SIZE", "WRITTEN", "PATH")
-	line := func(path []string, e backup.Entry) {
-		size, name := fmt.Sprint(e.Size), "/"+strings.Join(path, "/")
-		if e.Folder {
-			size = "-"
-			name = strings.TrimSuffix(name, "/") + "/"
-		}
-		_, _ = fmt.Fprintf(w, "%15s  %-19s  %s\n", size, localTime(e.WrittenNs), name)
-	}
-	line(at.Path, at.Entry)
+	printFileHeader(w)
+	printFile(w, at.Path, at.Entry)
 	for under, e := range s.Walk(at.Entry) {
 		if err := ctx.Err(); err != nil {
 			return err //nolint:wrapcheck // the caller says what was interrupted.
 		}
-		line(append(at.Path[:len(at.Path):len(at.Path)], under...), e)
+		printFile(w, slices.Concat(at.Path, under), e)
 	}
 	if err := w.Flush(); err != nil {
 		return fmt.Errorf("printing them: %w", err)
 	}
 	return nil
 }
+
+func printFileHeader(w *bufio.Writer) {
+	_, _ = fmt.Fprintf(w, "%15s  %-19s  %s\n", "SIZE", "WRITTEN", "PATH")
+}
+
+// printFile prints a file or folder on a line of its own.
+func printFile(w *bufio.Writer, path []string, e backup.Entry) {
+	size, name := fmt.Sprint(e.Size), volumePath(path)
+	if e.Folder {
+		size = "-"
+		name = strings.TrimSuffix(name, "/") + "/"
+	}
+	_, _ = fmt.Fprintf(w, "%15s  %-19s  %s\n", size, localTime(e.WrittenNs), name)
+}
+
+// volumePath is path as the commands print it, from the Volume's root.
+func volumePath(path []string) string { return "/" + strings.Join(path, "/") }

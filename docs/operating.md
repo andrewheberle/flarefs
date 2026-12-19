@@ -168,7 +168,7 @@ Each **Rollback** logs `rolling back a Volume` with its undo bookmark before it 
 
 ## Backups
 
-A **Backup** is a copy of a **Volume** outside the account (ADR 0028), for losing the account or the bucket. `flarefs backup run` takes one into a local folder, on Linux or Windows. `flarefs backup list` shows what it holds (below). Restoring one isn't built yet ([#225](https://github.com/andrewheberle/flarefs/issues/225)), nor is pruning old snapshots ([#226](https://github.com/andrewheberle/flarefs/issues/226)), so a folder only grows.
+A **Backup** is a copy of a **Volume** outside the account (ADR 0028), for losing the account or the bucket. `flarefs backup run` takes one into a local folder, on Linux or Windows. `flarefs backup list` shows what it holds, and `flarefs backup restore` gets files back out (both below). Restoring one into a new **Volume** isn't built yet ([#225](https://github.com/andrewheberle/flarefs/issues/225)), nor is pruning old snapshots ([#226](https://github.com/andrewheberle/flarefs/issues/226)), so a folder only grows.
 
 1. Issue a **Service account** with the `backup` scope (above), and add `svc:<name>` to the **Volume**'s `users` list.
 2. On a machine outside Cloudflare, make a folder for this **Volume** alone. On a disk of its own, use a folder on the disk rather than where it's mounted: if the disk isn't mounted, the folder isn't there, and the run fails instead of filling the system disk.
@@ -197,6 +197,20 @@ flarefs backup list --master-key-file "$SECRETS_DIR/master-key-1" /mnt/backups/<
 ```
 
 Names are encrypted, so this needs the master key, from a file or `FLAREFS_MASTER_KEY`. The wrong one gives an error with the ID of the one it needs, as the master key report shows them. **Use the master key only where you work as the operator, never on the machine that takes the daily Backup:** copy or mount the folder there instead. Listing takes no lock and changes nothing, so a read-only copy will do, and it can run during a **Backup**. It can't tell if someone who can write to the folder swapped in an older snapshot's records, so limit who can.
+
+**Get files back** with `flarefs backup restore`, which writes a file, or a folder and everything in it, into a local folder that exists. It needs only the **Backup** and the master key, so it works when the Cloudflare account is gone. Use the key where you would to list files (above):
+
+```sh
+mkdir restored
+flarefs backup restore --master-key-file "$SECRETS_DIR/master-key-1" /mnt/backups/<volume ID> /Projects/Plan.docx --to-folder restored
+```
+
+`/` restores the whole **Volume**. The files come from the newest complete snapshot unless `--snapshot <ID>` names another. Add `--dry-run` first to see what it would write, and which files lack chunks.
+
+- It never overwrites: if anything it would write in that folder is there already, it writes nothing. After a restore that was stopped, use a new folder.
+- It checks each file as it goes, and skips one it can't restore, such as one whose chunk is missing or damaged, with a `Skipped` line saying why. An earlier snapshot may still have that file whole.
+- Files keep the times they were written, but not their attributes or the times they were created. They're readable only by the user who restores them, so on Linux, change their owner or permissions before handing them on.
+- It exits with 0 once everything is restored, 65 if it skipped any files, and 1 for anything else. A full disk stops it.
 
 To check the chunks for damage, run `sha256sum --check --quiet checksums/*.sha256` in the folder. It checks every chunk the files list, and not the snapshots or the wrapped keys, nor whether a checksum file is missing. A run checks only that each chunk it needs is there, and checks the last snapshot's records as it builds on them. If a chunk is damaged, delete it, and the next run downloads it again if the **Volume** still needs it. A full check of a **Backup** is [#313](https://github.com/andrewheberle/flarefs/issues/313).
 

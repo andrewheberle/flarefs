@@ -109,8 +109,7 @@ func TestBackup(t *testing.T) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, env.bin, append([]string{"backup", "list", folder}, args...)...)
-		cmd.Env = append(os.Environ(), "FLAREFS_MASTER_KEY="+env.masterKey)
+		cmd := exec.CommandContext(ctx, env.bin, append([]string{"backup", "list", folder, "--master-key-file", masterKeyFile(env.tmp, "")}, args...)...)
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
 		out, err := cmd.Output()
