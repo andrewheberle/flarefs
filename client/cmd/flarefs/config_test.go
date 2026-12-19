@@ -35,7 +35,7 @@ func mountWithConfig(t *testing.T, content string, vars map[string]string, store
 	env.userConfigDir = func() (string, error) { return dir, nil }
 	env.credentials = func(string) credentialStore { return store }
 	var got mountConfig
-	env.serve = func(_ context.Context, cfg mountConfig, _ *volume.FS, _ *slog.Logger, _ opObserver) error {
+	env.serve = func(_ context.Context, cfg mountConfig, _ *volume.Volume, _ *slog.Logger, _ opObserver) error {
 		got = cfg
 		return errNotImplemented
 	}

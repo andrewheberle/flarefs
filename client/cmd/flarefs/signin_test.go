@@ -293,7 +293,7 @@ func TestRunMountStopsWhenTheSignInIsRefused(t *testing.T) {
 				return tokenDialer{tokens: sessionTokens{cfg.tokens}, d: &helloDialer{}}
 			}
 			served := false
-			env.serve = func(ctx context.Context, cfg mountConfig, _ *volume.FS, _ *slog.Logger, _ opObserver) error {
+			env.serve = func(ctx context.Context, cfg mountConfig, _ *volume.Volume, _ *slog.Logger, _ opObserver) error {
 				served = true
 				// A chunk request refused with a 401.
 				if _, err := cfg.tokens.Refresh(ctx, "access-stored-0123456789abcdef0123456789"); !errors.Is(err, oauth.ErrRefused) {

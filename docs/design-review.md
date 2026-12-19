@@ -273,7 +273,7 @@ The calls over the **Session**'s WebSocket, as decided in the Phase 2 grilling (
 
 | Call | Round trips (uncached) | What happens in the DO |
 |---|---|---|
-| `Hello` | 1 per **Session** | Checks the protocol version, creates the **Session** and returns its ID, with the **Device**'s cache key (ADR 0024) |
+| `Hello` | 1 per **Session** | Checks the protocol version, creates the **Session** and returns its ID, with the **Device**'s cache key (ADR 0024) and the **Volume**'s **Incarnation** (ADR 0027) |
 | `Lookup` (by path) | 1 (0 if cached) | Indexed reads along the path. Fills the client's cache, which answers `GetSecurityByName` |
 | `ReadDir` (by folder ID, with attributes) | 1 | One range scan on `dirents` joined to `inodes` |
 | `Open` (by path: file or folder, disposition, access, **Share mode**, classic or POSIX) | 1, or 0 for an open that only reads and shares everything (ADR 0006) | One transaction: resolve the path, create the file or folder or apply an overwrite (which truncates the file to its next **Generation**), check the **Share mode** against other **Sessions**' **Handles**, insert a `handles` row; or refuse with a **Sharing violation** (§4.4) |

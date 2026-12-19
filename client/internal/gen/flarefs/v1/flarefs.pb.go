@@ -1684,7 +1684,12 @@ type Resume struct {
 	// The server Handles the client still holds. The server releases the
 	// Session's others: those closed while it was disconnected, and any whose
 	// Open reply was lost.
-	Handles       []uint64 `protobuf:"varint,3,rep,packed,name=handles,proto3" json:"handles,omitempty"`
+	Handles []uint64 `protobuf:"varint,3,rep,packed,name=handles,proto3" json:"handles,omitempty"`
+	// The Volume's Incarnation, as the Session's HelloResult gave it, empty if
+	// it gave none. If the Volume now has another, the server starts a new
+	// Session: a Rollback's storage can hold this Session as it once was, with
+	// Handles whose numbers now name other opens (ADR 0027).
+	Incarnation   []byte `protobuf:"bytes,4,opt,name=incarnation,proto3" json:"incarnation,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1740,6 +1745,13 @@ func (x *Resume) GetHandles() []uint64 {
 	return nil
 }
 
+func (x *Resume) GetIncarnation() []byte {
+	if x != nil {
+		return x.Incarnation
+	}
+	return nil
+}
+
 // The answer to Hello.
 type HelloResult struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -1775,6 +1787,10 @@ type HelloResult struct {
 	// The server takes a Commit that carries a delta in place of its extents
 	// (ADR 0039). A client sends one only when this is set.
 	AcceptsDeltas bool `protobuf:"varint,10,opt,name=accepts_deltas,json=acceptsDeltas,proto3" json:"accepts_deltas,omitempty"`
+	// The Volume's Incarnation (ADR 0027): 16 random bytes that only a Rollback
+	// changes. A client that last saw another value drops everything it knows
+	// of the Volume by ID, as IDs given out since may now name other files.
+	Incarnation   []byte `protobuf:"bytes,11,opt,name=incarnation,proto3" json:"incarnation,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1877,6 +1893,13 @@ func (x *HelloResult) GetAcceptsDeltas() bool {
 		return x.AcceptsDeltas
 	}
 	return false
+}
+
+func (x *HelloResult) GetIncarnation() []byte {
+	if x != nil {
+		return x.Incarnation
+	}
+	return nil
 }
 
 // A file or folder, as Lookup, ReadDir and Open return it.
@@ -4390,11 +4413,12 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\amachine\x18\x02 \x01(\tR\amachine\x12\x1b\n" +
 	"\tdevice_id\x18\x03 \x01(\tR\bdeviceId\x12$\n" +
 	"\x0erenews_sign_in\x18\x04 \x01(\bR\frenewsSignIn\x12*\n" +
-	"\x06resume\x18\x05 \x01(\v2\x12.flarefs.v1.ResumeR\x06resume\"T\n" +
+	"\x06resume\x18\x05 \x01(\v2\x12.flarefs.v1.ResumeR\x06resume\"v\n" +
 	"\x06Resume\x12\x18\n" +
 	"\asession\x18\x01 \x01(\tR\asession\x12\x16\n" +
 	"\x06secret\x18\x02 \x01(\fR\x06secret\x12\x18\n" +
-	"\ahandles\x18\x03 \x03(\x04R\ahandles\"\xdb\x02\n" +
+	"\ahandles\x18\x03 \x03(\x04R\ahandles\x12 \n" +
+	"\vincarnation\x18\x04 \x01(\fR\vincarnation\"\xfd\x02\n" +
 	"\vHelloResult\x12\x18\n" +
 	"\asession\x18\x01 \x01(\tR\asession\x12!\n" +
 	"\fvolume_label\x18\x02 \x01(\tR\vvolumeLabel\x12#\n" +
@@ -4407,7 +4431,8 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\rresume_secret\x18\b \x01(\fR\fresumeSecret\x12\x18\n" +
 	"\aresumed\x18\t \x01(\bR\aresumed\x12%\n" +
 	"\x0eaccepts_deltas\x18\n" +
-	" \x01(\bR\racceptsDeltasB\a\n" +
+	" \x01(\bR\racceptsDeltas\x12 \n" +
+	"\vincarnation\x18\v \x01(\fR\vincarnationB\a\n" +
 	"\x05_sizeB\r\n" +
 	"\v_expires_ms\"\xc1\x02\n" +
 	"\x05Entry\x12\x0e\n" +

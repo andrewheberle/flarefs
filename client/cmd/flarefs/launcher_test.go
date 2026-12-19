@@ -187,7 +187,7 @@ func TestRunMountFromLauncher(t *testing.T) {
 			env.userConfigDir = func() (string, error) { return configDir, nil }
 			var got mountConfig
 			served := false
-			env.serve = func(_ context.Context, cfg mountConfig, _ *volume.FS, _ *slog.Logger, _ opObserver) error {
+			env.serve = func(_ context.Context, cfg mountConfig, _ *volume.Volume, _ *slog.Logger, _ opObserver) error {
 				got, served = cfg, true
 				return errNotImplemented
 			}

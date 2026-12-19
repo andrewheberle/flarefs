@@ -398,6 +398,16 @@ export const MIGRATIONS: readonly Migration[] = [
     )`);
     sql.exec("INSERT INTO extent_move (only) VALUES (1)");
   },
+
+  // 22: The Volume's Incarnation (ADR 0027, incarnation.ts), in the one
+  // `incarnation` row: random, and changed only by a Rollback.
+  (sql: SqlStorage): void => {
+    sql.exec(`CREATE TABLE incarnation (
+      only  INTEGER PRIMARY KEY CHECK (only = 1),
+      value BLOB    NOT NULL CHECK (length(value) = 16)
+    )`);
+    sql.exec("INSERT INTO incarnation (only, value) VALUES (1, randomblob(16))");
+  },
 ];
 
 /**

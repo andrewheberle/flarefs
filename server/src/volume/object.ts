@@ -45,6 +45,7 @@ import {
 } from "./content";
 import { deviceKey, isDeviceId } from "./devices";
 import type { HistoricGeneration } from "./history";
+import { incarnation, sameIncarnation } from "./incarnation";
 import { LIMITS, marking, nextRunAt, runBatch, startRun, type Limits, type Mark } from "./gc";
 import {
   PREVIOUS_MASTER_KEY_BINDING,
@@ -1544,6 +1545,7 @@ export class VolumeObject extends DurableObject<Env> {
           ? null
           : {
               session: resume.session,
+              incarnation: resume.incarnation,
               secretHash: await crypto.subtle.digest("SHA-256", resume.secret),
               // A Handle beyond a safe integer isn't one the server gave.
               keep: new Set(resume.handles.filter((h) => h <= BigInt(Number.MAX_SAFE_INTEGER)).map(Number)),
@@ -1741,6 +1743,7 @@ export class VolumeObject extends DurableObject<Env> {
           ...(attachment.expires === null ? {} : { expiresMs: BigInt(attachment.expires) }),
           resumeSecret: resume.secret ?? new Uint8Array(0),
           resumed: resumed !== null,
+          incarnation: incarnation(this.ctx.storage.sql),
         },
       },
     });
@@ -1754,12 +1757,17 @@ export class VolumeObject extends DurableObject<Env> {
    * WebSocket of the Session's that the object still thinks open, as after a
    * half-open drop it hasn't noticed, is detached and closed. The Session's
    * Handles not in `offered.keep` are released, which can remove files
-   * waiting for them, and that's pushed.
+   * waiting for them, and that's pushed. A Session from before a Rollback
+   * isn't resumed, though the storage may hold it as it once was: the Handles
+   * its client holds aren't the ones stored (ADR 0027).
    *
    * @returns The Session's ID, or `null` if it can't be resumed, when it keeps any grace it has.
    */
   private resume(offered: OfferedResume, principal: string, device: string | null, secretHash: ArrayBuffer | null): string | null {
     const { sql } = this.ctx.storage;
+    if (offered.incarnation.length > 0 && !sameIncarnation(offered.incarnation, incarnation(sql))) {
+      return null;
+    }
     const stored = storedSession(sql, offered.session);
     // The secret the last HelloResult gave, or, if that HelloResult was
     // lost, the one its client used to resume and still holds.
@@ -1801,6 +1809,8 @@ export class VolumeObject extends DurableObject<Env> {
 /** A Session a Hello offered to resume (ADR 0040). */
 interface OfferedResume {
   readonly session: string;
+  /** The Incarnation the client knows the Volume by, or empty if it knows none. */
+  readonly incarnation: Uint8Array;
   /** The SHA-256 of the secret the Hello gave. */
   readonly secretHash: ArrayBuffer;
   /** The Handles the client still holds. */

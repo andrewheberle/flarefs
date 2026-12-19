@@ -246,9 +246,9 @@ func TestWatch(t *testing.T) {
 	t.Cleanup(wd.Close)
 	c := wd.Acquire(1)
 	defer wd.Release(c)
-	m.WatchWork(wd)
-	m.WatchMetadata(meta.New(fakeCaller{}))
-	m.WatchVolume(volume.New(fakeCaller{}, volume.Options{}))
+	m.WatchWork(wd.Len)
+	m.WatchMetadata(meta.New(fakeCaller{}).Stats)
+	m.WatchVolume(volume.NewVolume(fakeCaller{}, volume.Options{}))
 
 	wantValue(t, m, "flarefs_mount_info", map[string]string{"volume": "home"}, 1)
 	wantValue(t, m, "flarefs_chunk_cache_limit_bytes", nil, 1<<20)

@@ -227,7 +227,7 @@ The design review's plan is in phases. Phases 0 and 1 (decisions and spikes) are
 
 - **Garbage collection and version history** ([#178](https://github.com/andrewheberle/flarefs/issues/178), Phase 4, ADR 0022). Fencing uploads and **Commits** against collection ([#179](https://github.com/andrewheberle/flarefs/issues/179)), marking unreferenced chunks ([#180](https://github.com/andrewheberle/flarefs/issues/180)), capturing **Generation** history ([#181](https://github.com/andrewheberle/flarefs/issues/181)), deleting chunks at least 31 days after their last reference ([#182](https://github.com/andrewheberle/flarefs/issues/182)), expiring, listing and restoring earlier **Generations** ([#183](https://github.com/andrewheberle/flarefs/issues/183)), and listing deleted files and restoring them from their history ([#287](https://github.com/andrewheberle/flarefs/issues/287)) are done.
 - **Rollback and Backups** ([#177](https://github.com/andrewheberle/flarefs/issues/177), ADRs 0027 and 0028), in order:
-  1. a **Volume**'s **Incarnation** in Hello, and clients reacting when it changes ([#220](https://github.com/andrewheberle/flarefs/issues/220));
+  1. a **Volume**'s **Incarnation** in Hello, and clients reacting when it changes ([#220](https://github.com/andrewheberle/flarefs/issues/220)), which is done;
   2. the operator's **Rollback** through point-in-time recovery ([#221](https://github.com/andrewheberle/flarefs/issues/221));
   3. an incremental export for **Backups** ([#222](https://github.com/andrewheberle/flarefs/issues/222));
   4. `flarefs backup` to a local folder ([#223](https://github.com/andrewheberle/flarefs/issues/223)), then to S3-compatible stores ([#224](https://github.com/andrewheberle/flarefs/issues/224));

@@ -304,13 +304,11 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 	if err != nil {
 		return err
 	}
-	defer wd.Close()
-	m.WatchWork(wd)
 	machine := machineName(c.env.hostname)
 	// The file system and the Session need each other: the file system makes
 	// calls on the Session, and the Session hands it pushes and reconnects.
 	caller := &lazyCaller{}
-	fsys := volume.New(m.Calls(caller), volume.Options{
+	fsys := volume.NewVolume(m.Calls(caller), volume.Options{
 		Chunks:   chunks,
 		Uploader: transfer,
 		Work:     wd,
@@ -320,8 +318,12 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 		// Asked at each Commit, as each connection's Hello says.
 		HoldsCommits:  caller.holdsCommits,
 		AcceptsDeltas: caller.acceptsDeltas,
+		// Beside the chunk cache, as what both say is about this Volume.
+		IncarnationFile: filepath.Join(cfg.cacheDir, "volumes", cfg.volume, "incarnation"),
 	})
-	m.WatchMetadata(fsys.Cache)
+	defer fsys.Close()
+	m.WatchWork(fsys.WorkingCopies)
+	m.WatchMetadata(fsys.MetadataStats)
 	m.WatchVolume(fsys)
 	// The Device's ID, for the cache key each Hello is answered with (ADR
 	// 0024): a service account's, which its key names (ADR 0036), or else
@@ -346,6 +348,7 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 		OnLostChunks:     func(hashes [][]byte) { healer.Heal(healCtx, hashes) },
 		OnUsage:          fsys.SetUsage,
 		Handles:          fsys.ResumeHandles,
+		OnHello:          fsys.Hello,
 		OnReconnect:      fsys.Reconnected,
 		Tokens:           sessionTokenSource(cfg),
 		OnCachesStale:    fsys.Reset,

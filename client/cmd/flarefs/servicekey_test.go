@@ -199,7 +199,7 @@ func TestRunMountServiceKeyRefused(t *testing.T) {
 		{
 			name: "while serving",
 			setup: func(env *environment) {
-				env.serve = func(ctx context.Context, cfg mountConfig, _ *volume.FS, _ *slog.Logger, _ opObserver) error {
+				env.serve = func(ctx context.Context, cfg mountConfig, _ *volume.Volume, _ *slog.Logger, _ opObserver) error {
 					// As the dialer does when the server answers a reconnect with 401.
 					if _, err := cfg.keys.Refresh(ctx, testKey); !errors.Is(err, session.ErrRejected) {
 						t.Errorf("Refresh = %v, want ErrRejected", err)

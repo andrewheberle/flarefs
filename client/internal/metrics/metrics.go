@@ -204,13 +204,14 @@ func (m *Metrics) WatchChunks(s *data.Store) {
 	)
 }
 
-// WatchMetadata reads the metadata cache's counts at each scrape.
-func (m *Metrics) WatchMetadata(c *meta.Cache) {
+// WatchMetadata reads the metadata cache's counts, which stats returns, at
+// each scrape.
+func (m *Metrics) WatchMetadata(stats func() meta.Stats) {
 	const help = "Lookups, listings and attribute reads, by whether the cache answered them, found or not found, or the server was asked."
 	m.reg.MustRegister(
-		counterFunc("metadata_cache_requests_total", help, prometheus.Labels{"result": "hit"}, func() uint64 { return c.Stats().Hits }),
-		counterFunc("metadata_cache_requests_total", help, prometheus.Labels{"result": "not_found"}, func() uint64 { return c.Stats().NotFound }),
-		counterFunc("metadata_cache_requests_total", help, prometheus.Labels{"result": "miss"}, func() uint64 { return c.Stats().Misses }),
+		counterFunc("metadata_cache_requests_total", help, prometheus.Labels{"result": "hit"}, func() uint64 { return stats().Hits }),
+		counterFunc("metadata_cache_requests_total", help, prometheus.Labels{"result": "not_found"}, func() uint64 { return stats().NotFound }),
+		counterFunc("metadata_cache_requests_total", help, prometheus.Labels{"result": "miss"}, func() uint64 { return stats().Misses }),
 	)
 }
 
@@ -234,13 +235,14 @@ func (m *Metrics) WatchSession(s *session.Session) {
 	)
 }
 
-// WatchWork reads the Working copies' count at each scrape.
-func (m *Metrics) WatchWork(d *work.Dir) {
-	m.reg.MustRegister(gaugeFunc("working_copies_open", "Working copies held: open, or waiting to be committed.", func() float64 { return float64(d.Len()) }))
+// WatchWork reads the Working copies' count, which open returns, at each
+// scrape.
+func (m *Metrics) WatchWork(open func() int) {
+	m.reg.MustRegister(gaugeFunc("working_copies_open", "Working copies held: open, or waiting to be committed.", func() float64 { return float64(open()) }))
 }
 
 // WatchVolume reads the volume's Commit counts at each scrape.
-func (m *Metrics) WatchVolume(f *volume.FS) {
+func (m *Metrics) WatchVolume(f *volume.Volume) {
 	const help = "Chunks of committed content, by whether they were uploaded or the server already had them."
 	m.reg.MustRegister(
 		counterFunc("commit_chunks_total", help, prometheus.Labels{"result": "uploaded"}, func() uint64 { return f.CommitStats().Uploaded }),

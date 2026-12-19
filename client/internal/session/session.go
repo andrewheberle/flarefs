@@ -150,6 +150,14 @@ type Config struct {
 	// each reconnect, before its Hello, and must not block for long or make
 	// calls. Without it, a reconnect starts a new Session.
 	Handles func() []uint64
+	// OnHello receives what each connection's Hello was answered with: the
+	// first before Open returns, and each reconnect's before OnReconnect.
+	// If the Volume's Incarnation has changed (ADR 0027), calls made before
+	// must not go out on the new connection, as their IDs may now be other
+	// files': one whose context ends before OnHello returns doesn't, as no
+	// call is sent once its context has ended. It must not block for long
+	// or make calls.
+	OnHello func(Info)
 	// OnReconnect is called after the Session has connected again, before
 	// any call is sent on the new connection. Everything cached from the
 	// old connection may be stale, as pushes were missed. resumed says the
@@ -188,6 +196,9 @@ type Info struct {
 	// Resumed says the connection's Hello resumed the Session the last one
 	// had (ADR 0040).
 	Resumed bool
+	// Incarnation is the Volume's, which only a Rollback changes (ADR
+	// 0027), or empty from a server that has none.
+	Incarnation []byte
 	// resumeSecret resumes the Session after a drop, held only in memory.
 	resumeSecret []byte
 }
@@ -288,6 +299,9 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 	conn, info, err := s.open(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.OnHello != nil {
+		cfg.OnHello(info)
 	}
 	s.conn, s.info = conn, info
 	close(s.up)
@@ -584,6 +598,7 @@ func (s *Session) connect(ctx context.Context, prev *Info) (*connection, Info, e
 		HoldsCommits:  h.GetHoldsCommits(),
 		AcceptsDeltas: h.GetAcceptsDeltas(),
 		Resumed:       h.GetResumed(),
+		Incarnation:   h.GetIncarnation(),
 		resumeSecret:  h.GetResumeSecret(),
 	}
 	if s.cfg.DeviceID != "" {
@@ -618,7 +633,7 @@ func (s *Session) resumeOf(prev *Info) *flarefsv1.Resume {
 			slog.Int("handles", len(handles)), slog.Int("max", maxResumeHandles))
 		return nil
 	}
-	return &flarefsv1.Resume{Session: prev.SessionID, Secret: prev.resumeSecret, Handles: handles}
+	return &flarefsv1.Resume{Session: prev.SessionID, Secret: prev.resumeSecret, Handles: handles, Incarnation: prev.Incarnation}
 }
 
 // maxResumeHandles is the most Handles a resume may list: the server
@@ -721,6 +736,9 @@ func (s *Session) supervise(conn *connection) {
 			return
 		}
 		s.reconnects.Add(1)
+		if s.cfg.OnHello != nil {
+			s.cfg.OnHello(info)
+		}
 		if s.cfg.OnReconnect != nil {
 			s.cfg.OnReconnect(info.Resumed)
 		}

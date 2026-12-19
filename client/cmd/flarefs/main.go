@@ -66,7 +66,7 @@ type environment struct {
 	newFetcher func(cfg mountConfig, onRetry func(upload bool)) chunkClient
 	// serve mounts the Volume and returns once it's unmounted, telling obs
 	// how long each file system callback took.
-	serve  func(ctx context.Context, cfg mountConfig, fsys *volume.FS, logger *slog.Logger, obs opObserver) error
+	serve  func(ctx context.Context, cfg mountConfig, fsys *volume.Volume, logger *slog.Logger, obs opObserver) error
 	stdin  io.Reader
 	stdout io.Writer
 	stderr io.Writer

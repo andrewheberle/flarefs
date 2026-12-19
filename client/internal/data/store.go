@@ -94,6 +94,9 @@ type chunk struct {
 	touched time.Time
 	// verified is set once the file has been hashed since startup.
 	verified bool
+	// unseen is set by ForgetSeen: the chunk is cached, but the Volume may
+	// no longer have it.
+	unseen bool
 }
 
 // openedChunk is a chunk opened from its file and kept in memory.
@@ -457,9 +460,10 @@ func (s *Store) drop(el *list.Element) {
 	}
 }
 
-// Has reports whether the chunk is cached. A Store holds the chunks of one
-// Volume, downloaded from it or uploaded to it, so a cached chunk has been
-// seen in the Volume (#136). It doesn't count as a read.
+// Has reports whether the chunk is cached, and has been seen in the Volume.
+// A Store holds the chunks of one Volume, downloaded from it or uploaded to
+// it, so every cached chunk has been (#136), until ForgetSeen. It doesn't
+// count as a read.
 func (s *Store) Has(hash [32]byte) bool {
 	k, err := s.key()
 	if err != nil {
@@ -468,8 +472,35 @@ func (s *Store) Has(hash [32]byte) bool {
 	name := k.name(hash)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, ok := s.byName[name]
-	return ok
+	el, ok := s.byName[name]
+	return ok && !el.Value.(*chunk).unseen
+}
+
+// ForgetSeen forgets that the chunks cached so far have been seen in the
+// Volume, for a Volume that was rolled back (ADR 0027): its record of the
+// chunks uploaded since has gone. Their content stays cached, to be read.
+// It's for this run only, as a Commit that wrongly skips a chunk is refused
+// and finds out which the Volume lacks (ADR 0022).
+func (s *Store) ForgetSeen() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for el := s.lru.Front(); el != nil; el = el.Next() {
+		el.Value.(*chunk).unseen = true
+	}
+}
+
+// Seen notes that the Volume has the chunk, if it's cached.
+func (s *Store) Seen(hash [32]byte) {
+	k, err := s.key()
+	if err != nil {
+		return
+	}
+	name := k.name(hash)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if el, ok := s.byName[name]; ok {
+		el.Value.(*chunk).unseen = false
+	}
 }
 
 // ErrNotCached says the chunk cache doesn't hold a chunk.
@@ -518,7 +549,10 @@ func (s *Store) Put(hash [32]byte, b []byte) error {
 	}
 	name := k.name(hash)
 	s.mu.Lock()
-	_, ok := s.byName[name]
+	el, ok := s.byName[name]
+	if ok {
+		el.Value.(*chunk).unseen = false
+	}
 	s.mu.Unlock()
 	if ok {
 		return nil

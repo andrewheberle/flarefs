@@ -55,6 +55,7 @@ func TestOf(t *testing.T) {
 		{"opening a folder", fmt.Errorf("x: %w", vfs.ErrIsFolder), Status{syscall.EISDIR, StatusFileIsADirectory}},
 		{"writing a file open for reading", fmt.Errorf("x: %w", vfs.ErrNotWritable), Status{syscall.EBADF, StatusAccessDenied}},
 		{"a file another machine changed while open for writing", fmt.Errorf("x: %w", vfs.ErrChangedElsewhere), Status{syscall.EIO, StatusUnexpectedNetworkError}},
+		{"a file from before the Volume was rolled back", fmt.Errorf("x: %w", vfs.ErrRolledBack), Status{syscall.ESTALE, StatusFileInvalid}},
 		{"opening a file as a folder", fmt.Errorf("x: %w", vfs.ErrNotFolder), Status{syscall.ENOTDIR, StatusNotADirectory}},
 		{"a folder on the path not in the cache", fmt.Errorf("x: %w: %w", vfs.ErrPathNotFound, fs.ErrNotExist),
 			Status{syscall.ENOENT, StatusObjectPathNotFound}},

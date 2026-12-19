@@ -270,6 +270,11 @@ message Resume {
   // Session's others: those closed while it was disconnected, and any whose
   // Open reply was lost.
   repeated uint64 handles = 3;
+  // The Volume's Incarnation, as the Session's HelloResult gave it, empty if
+  // it gave none. If the Volume now has another, the server starts a new
+  // Session: a Rollback's storage can hold this Session as it once was, with
+  // Handles whose numbers now name other opens (ADR 0027).
+  bytes incarnation = 4;
 }
 
 // The answer to Hello.
@@ -306,6 +311,10 @@ message HelloResult {
   // The server takes a Commit that carries a delta in place of its extents
   // (ADR 0039). A client sends one only when this is set.
   bool accepts_deltas = 10;
+  // The Volume's Incarnation (ADR 0027): 16 random bytes that only a Rollback
+  // changes. A client that last saw another value drops everything it knows
+  // of the Volume by ID, as IDs given out since may now name other files.
+  bytes incarnation = 11;
 }
 
 // A file or folder, as Lookup, ReadDir and Open return it.

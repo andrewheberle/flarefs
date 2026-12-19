@@ -929,9 +929,27 @@ func (f *FS) planUploads(ctx context.Context, id uint64, pieces []work.Piece, as
 		if plan.upload, err = f.missingOf(ctx, unseen); err != nil {
 			return uploadPlan{}, err
 		}
+		f.noteSeen(unseen, plan.upload)
 	}
 	plan.reused = max(len(distinct)-len(plan.upload), 0)
 	return plan, nil
+}
+
+// noteSeen notes that the Volume has those of the chunks asked about that
+// aren't missing, so a Commit needn't ask again about one that's cached.
+func (f *FS) noteSeen(asked, missing []work.Piece) {
+	if f.chunks == nil {
+		return
+	}
+	lacks := make(map[[32]byte]bool, len(missing))
+	for _, p := range missing {
+		lacks[p.Hash] = true
+	}
+	for _, p := range asked {
+		if !lacks[p.Hash] {
+			f.chunks.Seen(p.Hash)
+		}
+	}
 }
 
 // uploadChunks uploads plan's chunks, up to data.MaxTransfers at once.
@@ -1077,7 +1095,14 @@ func (f *FS) saveBeside(ctx context.Context, st work.State, naming func(name, ma
 // Device's are kept as they are, unread (ADR 0024). Call it once the
 // Working copies have the key.
 func (f *FS) Recover(ctx context.Context) error {
-	leftovers, unreadable, err := f.work.Leftovers(ctx)
+	return f.recoverCrashed(ctx, f.work)
+}
+
+// recoverCrashed is Recover for the leftovers in d.
+func (f *FS) recoverCrashed(ctx context.Context, d *work.Dir) error {
+	// A sparse one reads what wasn't written from the Volume's chunks.
+	d.SetSources(f.source, f.log)
+	leftovers, unreadable, err := d.Leftovers(ctx)
 	if err != nil {
 		return err
 	}
@@ -1085,28 +1110,30 @@ func (f *FS) Recover(ctx context.Context) error {
 		f.log.Warn("kept Working copies left by a crash that can't be read: sealed with another key than this Device's, or damaged", slog.Int("count", unreadable))
 	}
 	for _, st := range leftovers {
-		if !st.Dirty {
-			f.removeLeftover(st)
-			continue
-		}
-		if err := f.recover(ctx, st); err != nil {
+		if err := f.recoverOne(ctx, d, st, "the client stopped before these changes were saved: kept them as a Recovered copy beside the file"); err != nil {
 			f.log.Error("can't recover changes left by a crash; will try again at the next start",
 				tracing.LogPath("file", st.Path), slog.Any("err", err))
-			continue
 		}
-		f.removeLeftover(st)
 	}
 	return nil
 }
 
-func (f *FS) removeLeftover(st work.State) {
-	if err := f.work.RemoveLeftover(st.ID); err != nil {
+// recoverOne saves one leftover of d as a Recovered copy, if it has
+// anything to commit, logging why, and removes it.
+func (f *FS) recoverOne(ctx context.Context, d *work.Dir, st work.State, why string) error {
+	if st.Dirty {
+		if err := f.recover(ctx, d, st, why); err != nil {
+			return err
+		}
+	}
+	if err := d.RemoveLeftover(st.ID); err != nil {
 		f.log.Warn("can't remove a leftover Working copy", tracing.LogPath("file", st.Path), slog.Any("err", err))
 	}
+	return nil
 }
 
-func (f *FS) recover(ctx context.Context, st work.State) error {
-	content, err := f.work.OpenLeftover(ctx, st.ID)
+func (f *FS) recover(ctx context.Context, d *work.Dir, st work.State, why string) error {
+	content, err := d.OpenLeftover(ctx, st.ID)
 	if err != nil {
 		return err
 	}
@@ -1120,7 +1147,7 @@ func (f *FS) recover(ctx context.Context, st work.State) error {
 		return err
 	}
 	f.recovered.Add(1)
-	f.log.Warn("the client stopped before these changes were saved: kept them as a Recovered copy beside the file",
+	f.log.Warn(why,
 		tracing.LogPath("file", st.Path), tracing.LogPath("recovered_copy", where))
 	if lost := content.Lost(); lost > 0 {
 		f.log.Warn("part of these changes couldn't be read, torn by the crash or with chunks gone from the Volume: the Recovered copy has zeros in their place, or ends early where the last was torn",
