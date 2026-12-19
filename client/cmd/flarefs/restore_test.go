@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -11,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/andrewheberle/flarefs/client/internal/backup"
+	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/oauth"
 )
 
 func TestNewRestoreConfig(t *testing.T) {
@@ -159,5 +162,57 @@ func TestRestoreToVolumeOutput(t *testing.T) {
 		if got := out.String(); !strings.HasSuffix(got, want) || strings.Contains(got, "\nreplace ") != dry {
 			t.Errorf("dry %v: it printed\n%s\nwant\n%s", dry, got, want)
 		}
+	}
+}
+
+// callFunc is a Session's Call.
+type callFunc func(*flarefsv1.ClientMessage) (*flarefsv1.Reply, error)
+
+func (f callFunc) Call(_ context.Context, msg *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+	return f(msg)
+}
+
+func TestHeldHandles(t *testing.T) {
+	var next uint64
+	h := &heldHandles{handles: map[uint64]bool{}}
+	h.calls = callFunc(func(msg *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+		if msg.GetRelease() != nil {
+			if got := h.list(); !slices.Equal(got, []uint64{2}) {
+				t.Errorf("as it's released, it holds %v", got)
+			}
+			return nil, errors.New("the connection dropped")
+		}
+		next++
+		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Open{Open: &flarefsv1.OpenResult{Handle: next}}}, nil
+	})
+	for range 2 {
+		if _, err := h.Call(t.Context(), &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Open{}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := h.Call(t.Context(), &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Release{Release: &flarefsv1.Release{Handle: 1}}}); err == nil {
+		t.Error("it hid the error")
+	}
+	if got := h.list(); !slices.Equal(got, []uint64{2}) {
+		t.Errorf("it holds %v, want only 2", got)
+	}
+}
+
+// TestRestoreRefused checks that a refusal found by an upload, whose own
+// error only quotes it, still says what to do.
+func TestRestoreRefused(t *testing.T) {
+	server, err := parseServerURL("https://x.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancelCause(t.Context())
+	stop(fmt.Errorf("renewing: %w", oauth.ErrRefused))
+	if err := restoreRefused(ctx, server, errors.New("uploading a chunk")); !strings.Contains(err.Error(), "flarefs login https://x.example.com") {
+		t.Errorf("a sign-in: %v", err)
+	}
+	ctx, stop = context.WithCancelCause(t.Context())
+	stop(errServiceKeyRefused)
+	if err := restoreRefused(ctx, server, errors.New("uploading a chunk")); exitStatus(err) != exitKeyRefused {
+		t.Errorf("a service key: %v", err)
 	}
 }

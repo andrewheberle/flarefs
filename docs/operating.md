@@ -222,9 +222,10 @@ flarefs restore --master-key-file "$SECRETS_DIR/master-key-1" /mnt/backups/<volu
 
 - **A file that's there** gets the restored content as its next **Generation**, so `flarefs history` can undo it ([using.md](using.md)). One that already has the same content is left alone.
 - **A file that's gone** comes back at its path, with any folders it needs, but without its old history. Nothing is deleted, so files made since stay.
-- `--beside` leaves the old file or folder as it is, and restores to a new one beside it, named like `Plan (restored 20270102T030405Z).docx` after the snapshot.
+- `--beside` leaves the old file or folder as it is, and restores to a new one beside it, named like `Plan (restored 20270102T030405Z).docx` after the snapshot. It never adds to one that's there, so after a restore that was stopped or skipped files, delete or rename the new folder before running it again.
 - **It skips** a file that's open elsewhere for writing, or in a way that conflicts, one that's read-only, one that changes while it's being restored, and one with a missing or damaged chunk that the **Volume** lacks too. The exit statuses are as above, with 77 if the server refuses a service key. Run it again to try the skipped files again: those it restored are left alone.
 - **It stops** if the **Volume** reaches its size. A dry run can't tell that it will.
+- **If it's killed, or loses the server for good,** just as it makes a file that was gone, that file can be left empty. Run it again to fill it in.
 - **Only chunks the Volume lacks are uploaded.** For content the **Volume** still has, such as in its history, that's none.
 
 It signs in as `flarefs history` does, so the person, or the **Service account** with the `client` scope, has to be on the **Volume**'s `users` list, and a `backup` key won't do. It uses the server the **Backup** was first taken from, unless `--server` gives another. A service key needs `--server` as well: the server's name in the **Backup**'s folder isn't protected, so someone who can write to the folder could otherwise have the key and the files sent elsewhere.

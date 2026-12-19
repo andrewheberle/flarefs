@@ -484,45 +484,175 @@ func TestRestoreToVolumeStopsWhenTheVolumeIsFull(t *testing.T) {
 	}
 }
 
-// TestRestoreToVolumeRetriesAfterALostConnection loses the connection before
-// and after each kind of call that changes a file.
+// TestRestoreToVolumeRetriesAfterALostConnection drops the connection, or
+// leaves a call without a reply, before or after the server applied it. The
+// Session is resumed with its Handles, or it isn't and they've gone.
 func TestRestoreToVolumeRetriesAfterALostConnection(t *testing.T) {
 	for _, kind := range []string{"open", "commit"} {
 		for _, applied := range []bool{false, true} {
-			for _, path := range []string{"changed.txt", "Gone/deleted.txt"} {
-				t.Run(fmt.Sprintf("%s, applied %v, %s", kind, applied, path), func(t *testing.T) {
-					f, s, v := volumeFixture(t)
-					v.put("docs/gone/", "")
-					// The probe has an open of its own, which isn't what's tested.
-					for _, c := range []string{"was ", "this"} {
-						v.chunks[sha256.Sum256([]byte(c))] = []byte(c)
+			for _, resumed := range []bool{false, true} {
+				for _, lostAs := range []error{session.ErrConnectionLost, session.ErrNoReply} {
+					for _, path := range []string{"Docs/changed.txt", "Docs/Gone/deleted.txt", "Docs/Gone/empty"} {
+						t.Run(fmt.Sprintf("%s, applied %v, resumed %v, %v, %s", kind, applied, resumed, lostAs, path), func(t *testing.T) {
+							f, s, v := volumeFixture(t)
+							v.put("docs/gone/", "")
+							// Without uploads, as a probe's Open isn't what's tested.
+							for _, c := range []string{"was ", "this"} {
+								v.chunks[sha256.Sum256([]byte(c))] = []byte(c)
+							}
+							lost := false
+							drop := func(k string) error {
+								if k != kind || lost {
+									return nil
+								}
+								lost = true
+								// A Handle whose Open got no reply isn't in the resume.
+								if kind == "open" || !resumed {
+									clear(v.handles)
+								}
+								return lostAs
+							}
+							if applied {
+								v.after = drop
+							} else {
+								v.before = drop
+							}
+							done, did, err := f.toVolume(s, v, VolumeRestoreConfig{}, strings.Split(path, "/")...)
+							file := v.files[strings.ToLower(path)]
+							if kind == "open" && applied && path != "Docs/changed.txt" {
+								// Whose file it is can't be known.
+								if !errors.Is(err, ErrSkipped) || did[path] != errMaybeMade.Error() || file.entry.GetGeneration() != 1 {
+									t.Errorf("%+v, %v, %v, at Generation %d", done, did, err, file.entry.GetGeneration())
+								}
+								return
+							}
+							if err != nil || done.Files != 1 || !lost {
+								t.Errorf("%+v, %v, %v", done, did, err)
+							}
+							want := map[string]string{"Docs/changed.txt": "was this", "Docs/Gone/deleted.txt": "back again"}[path]
+							if file.content != want || file.entry.GetGeneration() != 2 {
+								t.Errorf("the file has %q, at Generation %d", file.content, file.entry.GetGeneration())
+							}
+						})
 					}
-					lost := false
-					drop := func(k string) error {
-						if k != kind || lost {
-							return nil
-						}
-						lost = true
-						clear(v.handles)
-						return session.ErrConnectionLost
-					}
-					if applied {
-						v.after = drop
-					} else {
-						v.before = drop
-					}
-					done, did, err := f.toVolume(s, v, VolumeRestoreConfig{}, append([]string{"Docs"}, strings.Split(path, "/")...)...)
-					if err != nil || done.Files != 1 || !lost {
-						t.Errorf("%+v, %v, %v", done, did, err)
-					}
-					want := map[string]string{"changed.txt": "was this", "Gone/deleted.txt": "back again"}[path]
-					file := v.files["docs/"+strings.ToLower(path)]
-					if file.content != want || len(file.history) > 1 {
-						t.Errorf("the file has %q, and the history %q", file.content, file.history)
-					}
-				})
+				}
 			}
 		}
+	}
+}
+
+// TestRestoreToVolumeLosesEveryReply checks that the last try's outcome is
+// looked at too, and that a file it made and couldn't fill is removed.
+func TestRestoreToVolumeLosesEveryReply(t *testing.T) {
+	f, s, v := volumeFixture(t)
+	v.put("docs/gone/", "")
+	tries := 0
+	v.before = func(kind string) error {
+		if kind != "commit" {
+			return nil
+		}
+		if tries++; tries < publishTries {
+			return session.ErrConnectionLost
+		}
+		return nil
+	}
+	v.after = func(kind string) error {
+		if kind == "commit" {
+			return session.ErrConnectionLost
+		}
+		return nil
+	}
+	if done, _, err := f.toVolume(s, v, VolumeRestoreConfig{}, "Docs", "Gone", "deleted.txt"); err != nil || done.Files != 1 || tries != publishTries {
+		t.Errorf("landing on the last try: %+v, %v, after %d tries", done, err, tries)
+	}
+
+	f, s, v = volumeFixture(t)
+	v.put("docs/gone/", "")
+	v.before = func(kind string) error {
+		if kind == "commit" {
+			return session.ErrConnectionLost
+		}
+		return nil
+	}
+	if done, _, err := f.toVolume(s, v, VolumeRestoreConfig{}, "Docs", "Gone", "deleted.txt"); !errors.Is(err, session.ErrConnectionLost) || done.Files != 0 {
+		t.Errorf("never landing: %+v, %v", done, err)
+	}
+	if v.files["docs/gone/deleted.txt"] != nil {
+		t.Error("it left the empty file")
+	}
+}
+
+// TestRestoreToVolumeFullAfterALostConnection has the Volume refuse a
+// second try's Commit, for a file the first one made.
+func TestRestoreToVolumeFullAfterALostConnection(t *testing.T) {
+	f, s, v := volumeFixture(t)
+	v.put("docs/gone/", "")
+	lost := false
+	v.before = func(kind string) error {
+		if kind == "commit" && !lost {
+			lost, v.size = true, 1
+			clear(v.handles)
+			return session.ErrConnectionLost
+		}
+		return nil
+	}
+	if _, _, err := f.toVolume(s, v, VolumeRestoreConfig{}, "Docs", "Gone", "deleted.txt"); !errors.Is(err, errVolumeFull) {
+		t.Errorf("err = %v", err)
+	}
+	if v.files["docs/gone/deleted.txt"] != nil {
+		t.Error("it left the empty file")
+	}
+}
+
+// stallingUploads stores the first chunk, then waits to be stopped.
+type stallingUploads struct {
+	*fakeVolume
+
+	stop context.CancelFunc
+}
+
+func (u *stallingUploads) Upload(ctx context.Context, hash [32]byte, chunk []byte) error {
+	if bytes.HasPrefix(chunk, []byte("was")) {
+		return u.fakeVolume.Upload(ctx, hash, chunk)
+	}
+	u.stop()
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// TestRestoreToVolumeStopsDuringARepair stops it as it uploads a chunk again
+// for a Commit, and checks that it counts the one that was stored.
+func TestRestoreToVolumeStopsDuringARepair(t *testing.T) {
+	f, s, v := volumeFixture(t)
+	for _, c := range []string{"was ", "this"} {
+		v.chunks[sha256.Sum256([]byte(c))] = []byte(c)
+	}
+	v.before = func(kind string) error {
+		if kind == "commit" {
+			for _, c := range []string{"was ", "this"} {
+				delete(v.chunks, sha256.Sum256([]byte(c)))
+			}
+		}
+		return nil
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	at, _ := s.Find([]string{"Docs", "changed.txt"})
+	done, err := s.RestoreToVolume(ctx, at, VolumeRestoreConfig{Calls: v, Uploads: &stallingUploads{v, stop}, Logger: f.cfg.Logger})
+	if !errors.Is(err, context.Canceled) || done.Uploaded != 1 || done.UploadedBytes != 4 || len(v.handles) != 0 {
+		t.Errorf("%+v, %v, with %d files open", done, err, len(v.handles))
+	}
+}
+
+func TestRestoreToVolumeRefusesLongNames(t *testing.T) {
+	f, s, v := volumeFixture(t)
+	s.ID = strings.Repeat("x", 250)
+	if _, _, err := f.toVolume(s, v, VolumeRestoreConfig{Beside: true}, "Docs", "changed.txt"); err == nil || !strings.Contains(err.Error(), "too long") {
+		t.Errorf("err = %v", err)
+	}
+	r := &volumeRestore{cfg: VolumeRestoreConfig{DryRun: true}}
+	if _, err := r.one(t.Context(), slices.Repeat([]string{strings.Repeat("x", 255)}, 128), Entry{Folder: true}); !errors.Is(err, errBadPath) {
+		t.Errorf("a path that's too long: %v", err)
 	}
 }
 

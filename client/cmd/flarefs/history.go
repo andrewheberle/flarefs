@@ -131,7 +131,7 @@ func (c *historyCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, ar
 	// The person asking knows the file's name, so refusals may quote it.
 	tracing.SetNames(true)
 	dialCfg := mountConfig{server: cfg.server, volume: cfg.volume}
-	deviceID, err := dialCfg.signInWith(ctx, cfg.creds, cfg.cacheDir, c.env)
+	deviceID, err := dialCfg.signInWith(ctx, cfg.creds, cfg.cacheDir, nil, c.env)
 	if err != nil {
 		return err
 	}
@@ -154,16 +154,17 @@ func (c *historyCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, ar
 // signInWith has the configuration call the server with creds, and returns
 // the ID of the Device to say Hello as. A sign-in works only on its Device,
 // whose ID is kept in cacheDir (ADR 0034), and a service key only on the
-// Device it names (ADR 0036).
-func (c *mountConfig) signInWith(ctx context.Context, creds credentials, cacheDir string, env environment) (string, error) {
+// Device it names (ADR 0036). onRefused, if it's set, is called once the
+// server refuses the credentials for good.
+func (c *mountConfig) signInWith(ctx context.Context, creds credentials, cacheDir string, onRefused func(error), env environment) (string, error) {
 	if creds.service != nil {
-		c.keys = &serviceKeySource{key: creds.service.key}
+		c.keys = &serviceKeySource{key: creds.service.key, onRefused: onRefused}
 		return creds.service.device, nil
 	}
 	if creds.signIn == nil {
 		return "", nil
 	}
-	c.tokens = creds.signIn.source(nil, nil)
+	c.tokens = creds.signIn.source(nil, onRefused)
 	dir, err := resolveCacheDir(cacheDir, env)
 	if err != nil {
 		return "", err

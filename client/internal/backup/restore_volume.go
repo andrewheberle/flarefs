@@ -22,14 +22,18 @@ const (
 	// cuts (ADR 0016). Older ones can be larger.
 	maxUpload = 1 << 20
 	// maxName is the longest name the server allows, in UTF-16 code units
-	// (ADR 0011).
+	// (ADR 0011), and maxPath the longest path, with one for each name's
+	// separator.
 	maxName = 255
-	// publishTries is how many times a file is given its content, if the
-	// connection goes as it is.
+	maxPath = 32_767
+	// publishTries is how many times a file is opened, and then given its
+	// content, if the connection drops as it is.
 	publishTries = 3
 )
 
-// Caller makes calls on a Session with the Volume.
+// Caller makes calls on a Session with the Volume. If its connection drops,
+// the Session has to be resumed with the Handles opened and not released
+// since (ADR 0040), or the server holds them against this restore too.
 type Caller interface {
 	Call(ctx context.Context, msg *flarefsv1.ClientMessage) (*flarefsv1.Reply, error)
 }
@@ -56,6 +60,8 @@ var (
 	errFileNow    = errors.New("a file has its name now")
 	errTooLarge   = fmt.Errorf("the Volume lacks one of its chunks, which is from an old client and larger than the server now takes: restore the file to a local folder, and copy it from there")
 	errLost       = errors.New("the Volume lost one of its chunks while it was being restored")
+	errMaybeMade  = errors.New("something with its name is there now: an empty file if the restore made it as the connection dropped, which it can't tell, so it left it alone")
+	errBadPath    = errors.New("the Volume can't have a file at its path")
 	errVolumeFull = errors.New("the Volume has reached its size")
 )
 
@@ -86,7 +92,9 @@ func (s *Snapshot) RestoreToVolume(ctx context.Context, at Found, cfg VolumeRest
 		if at.ID == s.root.ID {
 			return Restored{}, errors.New("the whole Volume has nothing to be beside: name a file or folder in it")
 		}
-		name = s.BesideName(at.Entry)
+		if name = s.BesideName(at.Entry); utf16Len(name) > maxName {
+			return Restored{}, fmt.Errorf("the snapshot's ID %q is too long to name a file after", s.ID)
+		}
 	}
 	r := &volumeRestore{
 		walk:  walk{s: s, each: cfg.Each, log: cfg.Logger, logged: time.Now()},
@@ -111,7 +119,7 @@ func (s *Snapshot) BesideName(e Entry) string {
 		stem, ext = e.Name, ""
 	}
 	runes := []rune(stem)
-	for utf16Len(string(runes)) > maxName-utf16Len(tag)-utf16Len(ext) {
+	for len(runes) > 0 && utf16Len(string(runes)) > maxName-utf16Len(tag)-utf16Len(ext) {
 		runes = runes[:len(runes)-1]
 	}
 	return string(runes) + tag + ext
@@ -124,6 +132,13 @@ func pathKey(path []string) string { return strings.Join(path, "/") }
 
 func (r *volumeRestore) one(ctx context.Context, to []string, e Entry) (Action, error) {
 	target := slices.Concat(r.above, to)
+	length := 0
+	for _, name := range target {
+		length += utf16Len(name) + 1
+	}
+	if length > maxPath {
+		return 0, skipError{errBadPath}
+	}
 	if e.Folder {
 		return r.folder(ctx, target)
 	}
@@ -266,54 +281,22 @@ func (r *volumeRestore) file(ctx context.Context, target []string, e Entry) (Act
 	if r.cfg.DryRun {
 		return did, nil
 	}
-	return did, r.settle(ctx, target, now, e, extents)
+	return did, r.publish(ctx, target, now, e, extents)
 }
 
-// settle publishes the file, and does so again if the connection goes before
-// it's known whether it was.
-func (r *volumeRestore) settle(ctx context.Context, target []string, was *flarefsv1.Entry, e Entry, extents []Extent) error {
-	based := was
-	for try := 1; ; try++ {
-		err := r.publish(ctx, target, based, e, extents)
-		if err == nil || try == publishTries || !unsure(err) {
-			return err
-		}
-		now, err := r.lookup(ctx, target)
-		if err != nil {
-			return err
-		}
-		if now != nil && now.GetKind() == flarefsv1.Kind_KIND_FILE {
-			// An empty file where there was none is the one it made, whose
-			// Commit didn't land.
-			if was == nil && now.GetSize() == 0 {
-				based = now
-				continue
-			}
-			if was == nil || now.GetGeneration() != was.GetGeneration() || now.GetId() != was.GetId() {
-				if landed, err := r.holds(ctx, now, e, extents); err != nil || landed {
-					return err
-				}
-			}
-		}
-		if !sameGeneration(now, was) {
-			return skipError{errChanged}
-		}
-	}
-}
-
-// sameGeneration reports whether a and b are one Generation of one file, or
-// both nil.
+// sameGeneration reports whether a and b are one Generation of one file.
 func sameGeneration(a, b *flarefsv1.Entry) bool {
-	return (a == nil) == (b == nil) && a.GetId() == b.GetId() && a.GetGeneration() == b.GetGeneration()
+	return a.GetId() == b.GetId() && a.GetGeneration() == b.GetGeneration()
 }
 
 // unsure reports whether err leaves unknown whether a call was applied, or
-// says that its Handle went with the connection.
+// says that its Handle has gone.
 func unsure(err error) bool {
-	return errors.Is(err, session.ErrConnectionLost) || codeOf(err) == flarefsv1.Code_CODE_NO_HANDLE
+	return errors.Is(err, session.ErrConnectionLost) || errors.Is(err, session.ErrNoReply) || codeOf(err) == flarefsv1.Code_CODE_NO_HANDLE
 }
 
-// holds reports whether the file now has the content of e.
+// holds reports whether the file now has the content of e. It skips the file
+// if that has changed since now was read.
 func (r *volumeRestore) holds(ctx context.Context, now *flarefsv1.Entry, e Entry, extents []Extent) (bool, error) {
 	if now.GetSize() != e.Size {
 		return false, nil
@@ -324,6 +307,9 @@ func (r *volumeRestore) holds(ctx context.Context, now *flarefsv1.Entry, e Entry
 	reply, err := r.cfg.Calls.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_GetExtents{GetExtents: &flarefsv1.GetExtents{Id: now.GetId()}}})
 	if err != nil {
 		return false, refused("reading a file's extents", err)
+	}
+	if reply.GetGetExtents().GetGeneration() != now.GetGeneration() {
+		return false, skipError{errChanged}
 	}
 	return slices.EqualFunc(reply.GetGetExtents().GetExtents(), extents, func(a *flarefsv1.Extent, b Extent) bool {
 		return a.GetLength() == b.Length && slices.Equal(a.GetSha256(), b.SHA256[:])
@@ -386,8 +372,9 @@ func (r *volumeRestore) upload(ctx context.Context, lacks []Extent) error {
 	slots := make(chan struct{}, data.MaxTransfers)
 	var wg sync.WaitGroup
 	var readErr error
-	sent := 0
-	for _, x := range lacks {
+	// Each is set by its own upload, and read once they're all done.
+	stored := make([]bool, len(lacks))
+	for i, x := range lacks {
 		select {
 		case slots <- struct{}{}:
 		case <-upCtx.Done():
@@ -401,21 +388,24 @@ func (r *volumeRestore) upload(ctx context.Context, lacks []Extent) error {
 			readErr = r.unread(ctx, err)
 			break
 		}
-		sent++
 		wg.Go(func() {
 			defer func() { <-slots }()
 			if err := r.cfg.Uploads.Upload(upCtx, x.SHA256, b); err != nil {
 				cancel(err)
+				return
 			}
+			stored[i] = true
 		})
 		r.progress()
 	}
 	wg.Wait()
+	for i, x := range lacks {
+		if stored[i] {
+			r.uploaded(x)
+		}
+	}
 	if err := context.Cause(upCtx); err != nil {
 		return fmt.Errorf("uploading a file's chunks: %w", err)
-	}
-	for _, x := range lacks[:sent] {
-		r.uploaded(x)
 	}
 	return readErr
 }
@@ -425,9 +415,22 @@ func (r *volumeRestore) uploaded(x Extent) {
 	r.done.UploadedBytes += uint64(x.Length)
 }
 
-// openToWrite opens the file at target to write to it. With create it makes
-// the file, which then can't be there.
-func (r *volumeRestore) openToWrite(ctx context.Context, target []string, create bool) (*flarefsv1.OpenResult, error) {
+// writing is a file that's open to be given its content.
+type writing struct {
+	target []string
+	handle uint64
+	// based is the Generation the content goes on top of.
+	based *flarefsv1.Entry
+	// made is whether the restore made the file, which is then empty until
+	// its Commit.
+	made bool
+	// committed is whether the Commit landed, or may have.
+	committed bool
+}
+
+// openToWrite opens the file at target to write to it: as a new file, as one
+// the restore made, or as one that was there.
+func (r *volumeRestore) openToWrite(ctx context.Context, target []string, create, made bool) (*flarefsv1.OpenResult, error) {
 	open := &flarefsv1.Open{
 		Path:        target,
 		Disposition: flarefsv1.Disposition_DISPOSITION_OPEN,
@@ -436,9 +439,11 @@ func (r *volumeRestore) openToWrite(ctx context.Context, target []string, create
 		Share:       &flarefsv1.Access{Read: true, Write: true, Delete: true},
 	}
 	if create {
+		open.Disposition = flarefsv1.Disposition_DISPOSITION_CREATE
+	}
+	if create || made {
 		// Deleting it is for a Commit that's refused. Nobody else can write
 		// to it or take it meanwhile.
-		open.Disposition = flarefsv1.Disposition_DISPOSITION_CREATE
 		open.Access.Delete = true
 		open.Share = &flarefsv1.Access{Read: true}
 	}
@@ -452,6 +457,46 @@ func (r *volumeRestore) openToWrite(ctx context.Context, target []string, create
 	return reply.GetOpen(), nil
 }
 
+// open opens the file at target, which was the Generation was when it was
+// looked up, or makes it if that's nil.
+func (r *volumeRestore) open(ctx context.Context, target []string, was *flarefsv1.Entry) (*writing, error) {
+	create := was == nil
+	for try := 1; ; try++ {
+		opened, err := r.openToWrite(ctx, target, create, false)
+		if create && codeOf(err) == flarefsv1.Code_CODE_PATH_NOT_FOUND && len(target) > 1 {
+			if _, err := r.makeFolder(ctx, folderOf(target)); err != nil {
+				if errors.Is(err, errFileNow) {
+					return nil, skipError{errFileAbove}
+				}
+				return nil, err
+			}
+			opened, err = r.openToWrite(ctx, target, create, false)
+		}
+		if err == nil {
+			w := &writing{target: target, handle: opened.GetHandle(), based: opened.GetEntry(), made: create}
+			if !create && !sameGeneration(w.based, was) {
+				r.release(ctx, w.handle)
+				return nil, skipError{errChanged}
+			}
+			return w, nil
+		}
+		if !unsure(err) || try == publishTries {
+			return nil, err
+		}
+		// Resuming the Session released the Handle, if there was one. But a
+		// file that's there now may be this restore's, or someone else's.
+		if create {
+			now, err := r.lookup(ctx, target)
+			if err != nil {
+				return nil, err
+			}
+			if now != nil {
+				return nil, skipError{errMaybeMade}
+			}
+		}
+	}
+}
+
 // release releases the Handle. If that fails, the server releases it when
 // the Session ends.
 func (r *volumeRestore) release(ctx context.Context, handle uint64) {
@@ -462,7 +507,7 @@ func (r *volumeRestore) release(ctx context.Context, handle uint64) {
 
 // probe checks that the file at target can be opened to write to.
 func (r *volumeRestore) probe(ctx context.Context, target []string) error {
-	opened, err := r.openToWrite(ctx, target, false)
+	opened, err := r.openToWrite(ctx, target, false, false)
 	if err != nil {
 		return err
 	}
@@ -470,49 +515,24 @@ func (r *volumeRestore) probe(ctx context.Context, target []string) error {
 	return nil
 }
 
-// publish makes e's content the next Generation of the file based, at
-// target, or of a new one if it's nil.
-func (r *volumeRestore) publish(ctx context.Context, target []string, based *flarefsv1.Entry, e Entry, extents []Extent) error {
+// publish makes e's content the next Generation of the file was, at target,
+// or of a new one if it's nil.
+func (r *volumeRestore) publish(ctx context.Context, target []string, was *flarefsv1.Entry, e Entry, extents []Extent) error {
 	if err := ctx.Err(); err != nil {
 		return err //nolint:wrapcheck // the caller says what was interrupted.
 	}
-	// Stopping in the middle could leave an empty file.
-	ctx = context.WithoutCancel(ctx)
-	create := based == nil
-	opened, err := r.openToWrite(ctx, target, create)
-	if create && codeOf(err) == flarefsv1.Code_CODE_PATH_NOT_FOUND && len(target) > 1 {
-		if _, err := r.makeFolder(ctx, folderOf(target)); err != nil {
-			if errors.Is(err, errFileNow) {
-				return skipError{errFileAbove}
-			}
-			return err
-		}
-		opened, err = r.openToWrite(ctx, target, create)
-	}
+	// Stopping in the middle could leave an empty file, so these calls go on
+	// after ctx ends. The Session bounds how long each takes.
+	calls := context.WithoutCancel(ctx)
+	w, err := r.open(calls, target, was)
 	if err != nil {
 		return err
 	}
-	defer r.release(ctx, opened.GetHandle())
-	if !create && !sameGeneration(opened.GetEntry(), based) {
-		return skipError{errChanged}
-	}
-	err = r.commit(ctx, opened, e, extents)
-	if codeOf(err) == flarefsv1.Code_CODE_MISSING_CHUNK {
-		// One has gone since, such as by garbage collection.
-		var lacks []Extent
-		if lacks, err = r.missing(ctx, extents); err == nil {
-			if err = r.upload(ctx, lacks); err == nil {
-				err = r.commit(ctx, opened, e, extents)
-			}
-		}
-		if codeOf(err) == flarefsv1.Code_CODE_MISSING_CHUNK {
-			err = skipError{errLost}
-		}
-	}
-	if err != nil && create && !unsure(err) && !errors.Is(err, session.ErrDisconnected) {
-		// Nothing was committed, so the file is still empty.
-		if _, delErr := r.cfg.Calls.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_SetDelete{SetDelete: &flarefsv1.SetDelete{
-			Id: opened.GetEntry().GetId(), Handle: opened.GetHandle(), DeletePending: true,
+	defer func() { r.release(calls, w.handle) }()
+	err = r.settle(ctx, calls, w, e, extents)
+	if err != nil && w.made && !w.committed {
+		if _, delErr := r.cfg.Calls.Call(calls, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_SetDelete{SetDelete: &flarefsv1.SetDelete{
+			Id: w.based.GetId(), Handle: w.handle, DeletePending: true,
 		}}}); delErr != nil {
 			return errors.Join(err, fmt.Errorf("removing the empty file it made: %w", delErr))
 		}
@@ -520,13 +540,77 @@ func (r *volumeRestore) publish(ctx context.Context, target []string, based *fla
 	return err
 }
 
-func (r *volumeRestore) commit(ctx context.Context, opened *flarefsv1.OpenResult, e Entry, extents []Extent) error {
+// settle commits e's content to the file w, with calls as the context, and
+// if the connection drops, finds out whether the Commit landed, and makes it
+// again if it didn't.
+func (r *volumeRestore) settle(ctx, calls context.Context, w *writing, e Entry, extents []Extent) error {
+	repaired := false
+	for try := 1; ; {
+		err := r.commit(calls, w, e, extents)
+		switch code := codeOf(err); {
+		case err == nil:
+			w.committed = true
+			return nil
+		case code == flarefsv1.Code_CODE_MISSING_CHUNK && repaired:
+			return skipError{errLost}
+		case code == flarefsv1.Code_CODE_MISSING_CHUNK:
+			// One has gone since, such as by garbage collection.
+			repaired = true
+			lacks, err := r.missing(ctx, extents)
+			if err != nil {
+				return err
+			}
+			if err := r.upload(ctx, lacks); err != nil {
+				return err
+			}
+			continue
+		case !unsure(err) && (try == 1 || code != flarefsv1.Code_CODE_STALE_GENERATION):
+			return err
+		}
+		// It may have landed, until the file says it hasn't.
+		w.committed = true
+		now, lookErr := r.lookup(calls, w.target)
+		if lookErr != nil {
+			return errors.Join(fmt.Errorf("it isn't known whether the file was restored: %w", err), lookErr)
+		}
+		if now.GetId() != w.based.GetId() {
+			return skipError{errChanged}
+		}
+		if !sameGeneration(now, w.based) {
+			if landed, err := r.holds(calls, now, e, extents); err != nil || landed {
+				return err
+			}
+			return skipError{errChanged}
+		}
+		w.committed = false
+		if codeOf(err) == flarefsv1.Code_CODE_NO_HANDLE {
+			// The Session couldn't be resumed.
+			opened, openErr := r.openToWrite(calls, w.target, false, w.made)
+			if openErr != nil {
+				return openErr
+			}
+			w.handle = opened.GetHandle()
+			if !sameGeneration(opened.GetEntry(), w.based) {
+				w.committed = true
+				return skipError{errChanged}
+			}
+		}
+		if try++; try > publishTries {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err //nolint:wrapcheck // the caller says what was interrupted.
+		}
+	}
+}
+
+func (r *volumeRestore) commit(ctx context.Context, w *writing, e Entry, extents []Extent) error {
 	list := make([]*flarefsv1.Extent, len(extents))
 	for i, x := range extents {
 		list[i] = &flarefsv1.Extent{Sha256: x.SHA256[:], Length: x.Length}
 	}
 	_, err := r.cfg.Calls.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Commit{Commit: &flarefsv1.Commit{
-		Id: opened.GetEntry().GetId(), Handle: opened.GetHandle(), BaseGeneration: opened.GetEntry().GetGeneration(),
+		Id: w.based.GetId(), Handle: w.handle, BaseGeneration: w.based.GetGeneration(),
 		Size: e.Size, Extents: list, WrittenNs: &e.WrittenNs, CreatedNs: &e.CreatedNs,
 	}}})
 	return refused("committing a file", err)
@@ -565,7 +649,7 @@ func refused(doing string, err error) error {
 	case flarefsv1.Code_CODE_IS_A_FOLDER:
 		why = errFolderNow
 	case flarefsv1.Code_CODE_INVALID_NAME:
-		why = errors.New("the Volume can't have a file at its path")
+		why = errBadPath
 	case flarefsv1.Code_CODE_NO_SPACE:
 		return fmt.Errorf("%w: %w", errVolumeFull, err)
 	default:

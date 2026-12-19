@@ -44,7 +44,10 @@ func TestRestoreToVolume(t *testing.T) {
 	}
 	backupKey := issue(backupAccount, "backup")
 
-	m := startMountOf(t, restoredVolume, "")
+	// Straight to the server: it moves a lot of data, and how it fares on a
+	// slow link isn't what's tested.
+	dir, point, extra := newMountpoint(t)
+	m := mountVolumeOn(t, restoredVolume, env.server, "", dir, point, extra, nil, nil)
 	server := mountServer(t, m.addr, m.cache)
 	folder := t.TempDir()
 	run := func(want int, environ []string, args ...string) string {
