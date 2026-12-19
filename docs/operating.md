@@ -212,6 +212,23 @@ flarefs restore --master-key-file "$SECRETS_DIR/master-key-1" /mnt/backups/<volu
 - Files keep the times they were written, but not their attributes or the times they were created. On Linux they're readable only by the user who restores them, so change their owner or permissions before handing them on. On Windows they get the permissions of the folder they're restored into, so make sure first that only the right people can read it.
 - It exits with 0 once everything is restored, 65 if it skipped any files, and 1 for anything else. A problem with the folder it restores to, such as a full disk, stops it.
 
+**Put files back into the Volume** with `--to-volume` in place of `--to-folder`. It saves them to the **Volume** the **Backup** is of, as a mount would:
+
+```sh
+flarefs login "https://$API_HOST"
+flarefs restore --master-key-file "$SECRETS_DIR/master-key-1" /mnt/backups/<volume ID> /Projects --to-volume --dry-run
+flarefs restore --master-key-file "$SECRETS_DIR/master-key-1" /mnt/backups/<volume ID> /Projects --to-volume
+```
+
+- **A file that's there** gets the restored content as its next **Generation**, so `flarefs history` can undo it ([using.md](using.md)). One that already has the same content is left alone.
+- **A file that's gone** comes back at its path, with any folders it needs, but without its old history. Nothing is deleted, so files made since stay.
+- `--beside` leaves the old file or folder as it is, and restores to a new one beside it, named like `Plan (restored 20270102T030405Z).docx` after the snapshot.
+- **It skips** a file that's open elsewhere for writing, or in a way that conflicts, one that's read-only, one that changes while it's being restored, and one with a missing or damaged chunk that the **Volume** lacks too. The exit statuses are as above, with 77 if the server refuses a service key. Run it again to try the skipped files again: those it restored are left alone.
+- **It stops** if the **Volume** reaches its size. A dry run can't tell that it will.
+- **Only chunks the Volume lacks are uploaded.** For content the **Volume** still has, such as in its history, that's none.
+
+It signs in as `flarefs history` does, so the person, or the **Service account** with the `client` scope, has to be on the **Volume**'s `users` list, and a `backup` key won't do. It uses the server the **Backup** was first taken from, unless `--server` gives another. A service key needs `--server` as well: the server's name in the **Backup**'s folder isn't protected, so someone who can write to the folder could otherwise have the key and the files sent elsewhere.
+
 To check the chunks for damage, run `sha256sum --check --quiet checksums/*.sha256` in the folder. It checks every chunk the files list, and not the snapshots or the wrapped keys, nor whether a checksum file is missing. A run checks only that each chunk it needs is there, and checks the last snapshot's records as it builds on them. If a chunk is damaged, delete it, and the next run downloads it again if the **Volume** still needs it. A full check of a **Backup** is [#313](https://github.com/andrewheberle/flarefs/issues/313).
 
 ### Scheduling Backups

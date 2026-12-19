@@ -50,9 +50,9 @@ func TestRestoreOutput(t *testing.T) {
 	for _, dry := range []bool{false, true} {
 		var out, notes bytes.Buffer
 		o := newRestoreOutput(restoreConfig{toFolder: "/out", dryRun: dry}, &out, &notes)
-		o.each([]string{"Docs"}, backup.Entry{Folder: true}, nil)
-		o.each([]string{"Docs", "a"}, backup.Entry{Size: 5}, nil)
-		o.each([]string{"Docs", "b"}, backup.Entry{Size: 6}, errors.New("it's damaged"))
+		o.each([]string{"Docs"}, backup.Entry{Folder: true}, backup.Created, nil)
+		o.each([]string{"Docs", "a"}, backup.Entry{Size: 5}, backup.Created, nil)
+		o.each([]string{"Docs", "b"}, backup.Entry{Size: 6}, 0, errors.New("it's damaged"))
 		if err := o.finish(backup.Restored{Files: 1, Folders: 1, Skipped: 1, Bytes: 5}); err != nil {
 			t.Fatal(err)
 		}
@@ -73,8 +73,8 @@ func TestRestoreOutput(t *testing.T) {
 		t.Errorf("a failed write: %v", err)
 	}
 	o = newRestoreOutput(restoreConfig{}, io.Discard, &failsOnce{})
-	o.each([]string{"a"}, backup.Entry{}, errors.New("it's damaged"))
-	o.each([]string{"b"}, backup.Entry{}, errors.New("it's damaged"))
+	o.each([]string{"a"}, backup.Entry{}, 0, errors.New("it's damaged"))
+	o.each([]string{"b"}, backup.Entry{}, 0, errors.New("it's damaged"))
 	if err := o.finish(backup.Restored{Skipped: 2}); !errors.Is(err, io.ErrShortWrite) {
 		t.Errorf("a failed write of a skipped file: %v", err)
 	}
@@ -83,5 +83,81 @@ func TestRestoreOutput(t *testing.T) {
 func TestRestoreExitStatus(t *testing.T) {
 	if got := exitStatus(fmt.Errorf("restoring: %w", backup.ErrSkipped)); got != 65 {
 		t.Errorf("status %d, want 65", got)
+	}
+}
+
+func TestRestoreToVolumeFlags(t *testing.T) {
+	withKey := map[string]string{masterKeyEnv: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))}
+	for _, tt := range []struct {
+		name    string
+		flags   restoreFlags
+		wantErr string
+	}{
+		{name: "to the Volume", flags: restoreFlags{toVolume: true, volumeRestoreFlags: volumeRestoreFlags{beside: true}}},
+		{name: "both", flags: restoreFlags{toVolume: true, toFolder: "/out"}, wantErr: "only one of"},
+		{name: "beside a folder", flags: restoreFlags{toFolder: "/out", volumeRestoreFlags: volumeRestoreFlags{beside: true}}, wantErr: "only for --to-volume"},
+		{name: "a server for a folder", flags: restoreFlags{toFolder: "/out", volumeRestoreFlags: volumeRestoreFlags{server: "https://x"}}, wantErr: "only for --to-volume"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := newRestoreConfig([]string{"/backups/dev", "/a"}, tt.flags, keyEnv(withKey, nil, &bytes.Buffer{}))
+			if tt.wantErr == "" && err != nil || tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)) {
+				t.Errorf("err = %v, want %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// TestRestoreServer checks that a service key never goes to a server that
+// only the Backup's folder names.
+func TestRestoreServer(t *testing.T) {
+	serviceKeys := map[string]string{serviceKeyEnv: "flarefs_sa_" + strings.Repeat("a", 32) + "_" + strings.Repeat("b", 43)}
+	for _, tt := range []struct {
+		name    string
+		flags   volumeRestoreFlags
+		vars    map[string]string
+		signIn  bool
+		want    string
+		wantErr string
+	}{
+		{name: "a sign-in, to the Backup's server", signIn: true, want: "https://recorded.example.com"},
+		{name: "a sign-in, to another", flags: volumeRestoreFlags{server: "https://new.example.com"}, signIn: true, want: "https://new.example.com"},
+		{name: "a service key, to the one given", flags: volumeRestoreFlags{server: "https://new.example.com"}, vars: serviceKeys, want: "https://new.example.com"},
+		{name: "a service key, to the Backup's server", vars: serviceKeys, wantErr: "needs --server"},
+		{name: "no credentials", wantErr: "no sign-in"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			env := fakeEnv(tt.signIn, &bytes.Buffer{})
+			env.getenv = func(name string) string { return tt.vars[name] }
+			server, _, err := restoreServer(tt.flags, "https://recorded.example.com", env)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Errorf("err = %v, want one mentioning %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil || server.String() != tt.want {
+				t.Errorf("it's %v, %v, want %s", server, err, tt.want)
+			}
+		})
+	}
+}
+
+func TestRestoreToVolumeOutput(t *testing.T) {
+	for _, dry := range []bool{false, true} {
+		var out, notes bytes.Buffer
+		o := newRestoreOutput(restoreConfig{dryRun: dry}, &out, &notes)
+		o.to = "the Volume dev at https://x"
+		o.each([]string{"a"}, backup.Entry{Size: 5}, backup.Replaced, nil)
+		if err := o.finish(backup.Restored{Files: 3, Replaced: 1, Unchanged: 2, Folders: 4, Bytes: 50, Skipped: 5, Uploaded: 6, UploadedBytes: 40}); err != nil {
+			t.Fatal(err)
+		}
+		did, uploaded := "Restored", "uploaded"
+		if dry {
+			did, uploaded = "Would restore", "to upload"
+		}
+		want := did + " to the Volume dev at https://x: files created 2, replaced 1, unchanged 2, folders created 4, bytes 50, skipped 5; chunks " + uploaded + " 6, bytes 40\n"
+		if got := out.String(); !strings.HasSuffix(got, want) || strings.Contains(got, "\nreplace ") != dry {
+			t.Errorf("dry %v: it printed\n%s\nwant\n%s", dry, got, want)
+		}
 	}
 }

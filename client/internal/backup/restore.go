@@ -30,20 +30,45 @@ type RestoreConfig struct {
 	// DryRun is whether to write nothing, and only check that each file's
 	// chunks are there, without reading them.
 	DryRun bool
-	// Each is told of every file and folder, with its path from the Volume's
-	// root: with a nil error once it's restored, and otherwise with why it
-	// was skipped.
-	Each   func(path []string, e Entry, err error)
+	Each   EachFunc
 	Logger *slog.Logger
 
 	// link replaces os.Root.Link in tests.
 	link func(root *os.Root, from, to string) error
 }
 
+// EachFunc is told of every file and folder, with its path from the Volume's
+// root: with a nil error and what was done once it's restored, and otherwise
+// with why it was skipped.
+type EachFunc func(path []string, e Entry, did Action, err error)
+
+// Action is what a restore did with a file or folder, or a dry run would do.
+type Action int
+
+// What a restore can do. One to a local folder only creates.
+const (
+	// Created is one that wasn't there.
+	Created Action = iota
+	// Replaced is a file that was there, whose content is now the Backup's.
+	Replaced
+	// Unchanged is a folder that was there, or a file that already had the
+	// same content.
+	Unchanged
+)
+
 // Restored counts what a restore did, or a dry run would do.
 type Restored struct {
+	// Files counts the files created and replaced, whose content is Bytes
+	// long, and Folders the folders created.
 	Files, Folders, Skipped int
 	Bytes                   uint64
+	// Replaced is how many of Files were there already, and Unchanged how
+	// many more files were, with the same content.
+	Replaced, Unchanged int
+	// Uploaded is how many chunks the Volume lacked, and UploadedBytes their
+	// size.
+	Uploaded      int
+	UploadedBytes uint64
 }
 
 // skipError is why one file or folder can't be restored. Any other error
@@ -55,17 +80,25 @@ func (e skipError) Unwrap() error { return e.err }
 
 var errTaken = errors.New("something with its name is there already")
 
-// restore is a restore in progress.
+// walk goes through what a restore is of, wherever it restores to.
+type walk struct {
+	s      *Snapshot
+	each   EachFunc
+	log    *slog.Logger
+	done   Restored
+	logged time.Time
+}
+
+// restore is a restore to a local folder in progress.
 type restore struct {
-	s   *Snapshot
+	walk
+
 	cfg RestoreConfig
 	// root is the folder to write into. Nothing outside it can be reached
 	// through it, whatever a name says.
 	root *os.Root
 	// tmp is the name a file has until it's whole, in the folder it's for.
-	tmp    string
-	done   Restored
-	logged time.Time
+	tmp string
 }
 
 // Restore writes the file or folder at into cfg.To under its own name, with
@@ -93,17 +126,11 @@ func (s *Snapshot) Restore(ctx context.Context, at Found, cfg RestoreConfig) (_ 
 	}
 	var suffix [8]byte
 	_, _ = rand.Read(suffix[:])
-	r := &restore{s: s, cfg: cfg, root: root, tmp: ".flarefs-restore-" + hex.EncodeToString(suffix[:]), logged: time.Now()}
+	r := &restore{walk: walk{s: s, each: cfg.Each, log: cfg.Logger, logged: time.Now()}, cfg: cfg, root: root, tmp: ".flarefs-restore-" + hex.EncodeToString(suffix[:])}
 	if err := r.checkFree(at); err != nil {
 		return Restored{}, err
 	}
-	if err := r.all(ctx, at); err != nil {
-		return r.done, err
-	}
-	if r.done.Skipped > 0 {
-		return r.done, fmt.Errorf("%w: %d skipped", ErrSkipped, r.done.Skipped)
-	}
-	return r.done, nil
+	return r.all(ctx, at, at.Name, r.one)
 }
 
 // isInside reports whether root is the folder parent, or anywhere in it.
@@ -169,76 +196,106 @@ func checkName(name string) error {
 }
 
 // tree yields what to restore for at, each with its path from the folder
-// it's restored to.
-func (r *restore) tree(at Found) iter.Seq2[[]string, Entry] {
-	if at.ID == r.s.root.ID {
-		return r.s.Walk(at.Entry)
+// it's restored to, where at itself is called name.
+func (w *walk) tree(at Found, name string) iter.Seq2[[]string, Entry] {
+	if at.ID == w.s.root.ID {
+		return w.s.Walk(at.Entry)
 	}
 	return func(yield func([]string, Entry) bool) {
-		if !yield([]string{at.Name}, at.Entry) {
+		if !yield([]string{name}, at.Entry) {
 			return
 		}
-		for under, e := range r.s.Walk(at.Entry) {
-			if !yield(slices.Concat([]string{at.Name}, under), e) {
+		for under, e := range w.s.Walk(at.Entry) {
+			if !yield(slices.Concat([]string{name}, under), e) {
 				return
 			}
 		}
 	}
 }
 
-func (r *restore) all(ctx context.Context, at Found) error {
-	// above is the path to at's folder.
-	above := at.Path[:max(len(at.Path)-1, 0)]
+// all calls one to restore each file and folder of at, but nothing in it, to
+// the path given. It returns ErrSkipped if any was skipped.
+func (w *walk) all(ctx context.Context, at Found, name string, one func(ctx context.Context, to []string, e Entry) (Action, error)) (Restored, error) {
+	above := folderOf(at.Path)
 	// lost is the last folder that was skipped. What's in it comes next.
 	var lost []string
-	for to, e := range r.tree(at) {
+	for to, e := range w.tree(at, name) {
+		var did Action
 		err := ctx.Err()
 		switch {
 		case err != nil:
 		case lost != nil && len(to) > len(lost) && slices.Equal(to[:len(lost)], lost):
 			err = skipError{errors.New("its folder was skipped")}
 		default:
-			err = r.one(ctx, to, e)
+			did, err = one(ctx, to, e)
 		}
 		var skipped skipError
 		switch {
 		case errors.As(err, &skipped):
-			r.done.Skipped++
+			w.done.Skipped++
 			if e.Folder {
 				lost = to
 			}
 		case err != nil:
-			return fmt.Errorf("restoring, after %d files: %w", r.done.Files, err)
-		case e.Folder:
-			r.done.Folders++
+			return w.done, fmt.Errorf("restoring, after %d files: %w", w.done.Files, err)
 		default:
-			r.done.Files++
-			r.done.Bytes += e.Size
+			w.count(e, did)
 		}
-		if r.cfg.Each != nil {
-			r.cfg.Each(slices.Concat(above, to), e, err)
+		if w.each != nil {
+			w.each(slices.Concat(above, to), e, did, err)
 		}
 	}
-	return nil
+	if w.done.Skipped > 0 {
+		return w.done, fmt.Errorf("%w: %d skipped", ErrSkipped, w.done.Skipped)
+	}
+	return w.done, nil
 }
 
+// count adds what was done with e.
+func (w *walk) count(e Entry, did Action) {
+	switch {
+	case e.Folder && did == Created:
+		w.done.Folders++
+	case e.Folder:
+	case did == Unchanged:
+		w.done.Unchanged++
+	default:
+		w.done.Files++
+		w.done.Bytes += e.Size
+		if did == Replaced {
+			w.done.Replaced++
+		}
+	}
+}
+
+// progress logs how far the restore has come, now and then.
+func (w *walk) progress() {
+	if time.Since(w.logged) >= progressEvery {
+		w.logged = time.Now()
+		w.log.Info("restoring files", slog.Int("files", w.done.Files), slog.Uint64("bytes", w.done.Bytes), slog.Int("skipped", w.done.Skipped))
+	}
+}
+
+// folderOf is the path to the folder holding what's at path.
+func folderOf(path []string) []string { return path[:max(len(path)-1, 0)] }
+
 // one restores the file or folder e, but nothing in it, to the path to.
-func (r *restore) one(ctx context.Context, to []string, e Entry) error {
+func (r *restore) one(ctx context.Context, to []string, e Entry) (Action, error) {
 	if err := checkName(e.Name); err != nil {
-		return skipError{err}
+		return 0, skipError{err}
 	}
 	name := filepath.Join(to...)
 	// This also finds a name that's too long, say, before any work on it.
 	if err := r.free(name); err != nil {
-		return err
+		return 0, err
 	}
 	if !e.Folder {
-		return r.file(ctx, name, e)
+		return Created, r.file(ctx, name, e)
 	}
 	if r.cfg.DryRun {
-		return nil
+		return Created, nil
 	}
-	return nameError(r.root.Mkdir(name, 0o700))
+	return Created, nameError(r.root.Mkdir(name, 0o700))
 }
 
 // free checks that nothing has the name yet, and that something could.
@@ -303,10 +360,7 @@ func (r *restore) file(ctx context.Context, name string, e Entry) (err error) {
 		if _, err := f.Write(b); err != nil {
 			return fmt.Errorf("writing a file: %w", err)
 		}
-		if time.Since(r.logged) >= progressEvery {
-			r.logged = time.Now()
-			r.cfg.Logger.Info("restoring files", slog.Int("files", r.done.Files), slog.Uint64("bytes", r.done.Bytes), slog.Int("skipped", r.done.Skipped))
-		}
+		r.progress()
 	}
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("writing a file: %w", err)
@@ -354,15 +408,15 @@ func (r *restore) publish(tmp, name string) error {
 // unread returns the error for a file that the Backup can't give, which is
 // a reason to skip it, unless the restore is being stopped or the whole
 // snapshot has gone.
-func (r *restore) unread(ctx context.Context, err error) error {
+func (w *walk) unread(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return err
 	}
 	if !errors.Is(err, fs.ErrNotExist) {
 		return skipError{err}
 	}
-	if _, statErr := fs.Stat(r.s.files, path.Join(snapshotsDir, r.s.ID+manifestSuffix)); errors.Is(statErr, fs.ErrNotExist) {
-		return fmt.Errorf("the snapshot %s was removed from the Backup during the restore: %w", r.s.ID, err)
+	if _, statErr := fs.Stat(w.s.files, path.Join(snapshotsDir, w.s.ID+manifestSuffix)); errors.Is(statErr, fs.ErrNotExist) {
+		return fmt.Errorf("the snapshot %s was removed from the Backup during the restore: %w", w.s.ID, err)
 	}
 	return skipError{fmt.Errorf("the Backup lacks one of its chunks: %w", err)}
 }

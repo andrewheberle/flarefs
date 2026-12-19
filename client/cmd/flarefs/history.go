@@ -131,22 +131,9 @@ func (c *historyCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, ar
 	// The person asking knows the file's name, so refusals may quote it.
 	tracing.SetNames(true)
 	dialCfg := mountConfig{server: cfg.server, volume: cfg.volume}
-	// A sign-in works only on its Device, which the Hello names (ADR 0034),
-	// and a service key only on the Device it names (ADR 0036).
-	var deviceID string
-	switch {
-	case cfg.creds.service != nil:
-		dialCfg.keys = &serviceKeySource{key: cfg.creds.service.key}
-		deviceID = cfg.creds.service.device
-	case cfg.creds.signIn != nil:
-		dialCfg.tokens = cfg.creds.signIn.source(nil, nil)
-		dir, err := resolveCacheDir(cfg.cacheDir, c.env)
-		if err != nil {
-			return err
-		}
-		if deviceID, err = device.ID(ctx, dir); err != nil {
-			return err
-		}
+	deviceID, err := dialCfg.signInWith(ctx, cfg.creds, cfg.cacheDir, c.env)
+	if err != nil {
+		return err
 	}
 	s, err := session.Open(ctx, session.Config{
 		Dialer:           c.env.newDialer(dialCfg),
@@ -162,6 +149,26 @@ func (c *historyCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, ar
 	}
 	defer func() { _ = s.Close() }()
 	return runHistory(ctx, s, cfg, c.env.stdout)
+}
+
+// signInWith has the configuration call the server with creds, and returns
+// the ID of the Device to say Hello as. A sign-in works only on its Device,
+// whose ID is kept in cacheDir (ADR 0034), and a service key only on the
+// Device it names (ADR 0036).
+func (c *mountConfig) signInWith(ctx context.Context, creds credentials, cacheDir string, env environment) (string, error) {
+	if creds.service != nil {
+		c.keys = &serviceKeySource{key: creds.service.key}
+		return creds.service.device, nil
+	}
+	if creds.signIn == nil {
+		return "", nil
+	}
+	c.tokens = creds.signIn.source(nil, nil)
+	dir, err := resolveCacheDir(cacheDir, env)
+	if err != nil {
+		return "", err
+	}
+	return device.ID(ctx, dir)
 }
 
 // newHistoryConfig validates the history command's arguments and flags,

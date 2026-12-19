@@ -27,7 +27,7 @@ func (f *sealedFixture) restoreTo(s *Snapshot, to string, dry bool, path ...stri
 		f.t.Fatalf("there's no %q", path)
 	}
 	skipped := map[string]string{}
-	done, err := s.Restore(f.t.Context(), at, RestoreConfig{To: to, DryRun: dry, Logger: f.cfg.Logger, Each: func(path []string, _ Entry, err error) {
+	done, err := s.Restore(f.t.Context(), at, RestoreConfig{To: to, DryRun: dry, Logger: f.cfg.Logger, Each: func(path []string, _ Entry, _ Action, err error) {
 		if err != nil {
 			skipped[strings.Join(path, "/")] = err.Error()
 		}
@@ -289,7 +289,7 @@ func TestRestoreStopsWhenCancelled(t *testing.T) {
 	to := t.TempDir()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	done, err := s.Restore(ctx, at, RestoreConfig{To: to, Logger: f.cfg.Logger, Each: func([]string, Entry, error) { cancel() }})
+	done, err := s.Restore(ctx, at, RestoreConfig{To: to, Logger: f.cfg.Logger, Each: func([]string, Entry, Action, error) { cancel() }})
 	if !errors.Is(err, context.Canceled) || done.Files != 1 {
 		t.Errorf("it did %+v, %v", done, err)
 	}
@@ -343,7 +343,7 @@ func TestRestoreStopsWhenItCantWrite(t *testing.T) {
 	to := t.TempDir()
 	locked := filepath.Join(to, "a")
 	defer func() { _ = os.Chmod(locked, 0o700) }() //nolint:gosec // a folder has to be searchable.
-	done, err := s.Restore(t.Context(), at, RestoreConfig{To: to, Logger: f.cfg.Logger, Each: func(path []string, _ Entry, _ error) {
+	done, err := s.Restore(t.Context(), at, RestoreConfig{To: to, Logger: f.cfg.Logger, Each: func(path []string, _ Entry, _ Action, _ error) {
 		if len(path) == 1 && path[0] == "a" {
 			if err := os.Chmod(locked, 0o500); err != nil { //nolint:gosec // a folder has to be searchable.
 				t.Error(err)
