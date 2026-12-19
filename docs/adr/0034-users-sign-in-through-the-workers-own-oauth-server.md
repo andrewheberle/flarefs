@@ -7,7 +7,7 @@ Native clients share one bearer token, browsers sign in through Cloudflare Acces
   - The Worker's `/authorize` signs the user in there, with PKCE and a nonce, and checks the ID token with `jose`.
 - **The Worker is the OAuth server.**
   - It's built on `@cloudflare/workers-oauth-provider`, which supplies what MCP clients need: OAuth 2.1 with PKCE, discovery (RFC 8414 and RFC 9728), audience checks (RFC 8707), refresh tokens, revocation, dynamic client registration and client ID metadata documents.
-  - Its tokens are opaque, stored as hashes in Workers KV, so checking one is a KV read. The Worker caches a checked token in the isolate for up to 60 seconds, except when it opens a **Session**, which outlives that minute and so always reads KV.
+  - Its tokens are opaque, stored as hashes in Workers KV, so checking one is a KV read. The Worker caches a checked token in the isolate for up to 60 seconds, except when it opens a **Session**, which outlives that minute and so always reads KV. *Amended by ADR 0046:* a native client's chunk requests carry a **Chunk pass** from their **Session** instead, checked without KV, and downloads may outlast a revocation by up to the token's hour.
   - A **Session** lasts no longer than its sign-in would. *Superseded by ADR 0041:* rather than ending when the token that opened it expires, at its first call or change after that, a **Session** renews its sign-in over its own WebSocket, and is answered only for that once its token has expired.
   - Access tokens last 1 hour and refresh tokens 30 days, rotated and renewed while in use. A revocation takes effect within the cache's 60 seconds whatever a token's lifetime, so a shorter one would only add KV writes.
 - **Each refresh asks the provider again.**

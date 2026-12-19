@@ -40,6 +40,10 @@ _Avoid_: Bot, robot user, API user
 A **Principal**'s permission for one client (a **Device**, the web app or an MCP client) to act for them, which outlives that client's **Sessions** until it expires or is revoked.
 _Avoid_: Login, token, Session
 
+**Chunk pass**:
+A **Session**'s proof, handed to its client, that the client may upload and download its **Volume**'s chunks until the **Session**'s sign-in next expires.
+_Avoid_: Chunk token, capability, ticket
+
 **Signed out**:
 The state of a mount whose sign-in has ended: it stays mounted, refuses every call, and keeps its saves on the **Device** until its user signs in again (ADR 0044).
 _Avoid_: Logged out, expired, disconnected (Offline is a dropped connection that's reconnecting)
