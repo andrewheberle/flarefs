@@ -1,0 +1,64 @@
+# A system unit that takes one Backup of a FlareFS Volume (ADR 0028) and
+# exits, one instance per Volume: flarefs-backup@builds.service backs up the
+# Volume "builds". flarefs-backup@builds.timer starts it daily. Your operator
+# issues the key, for a service account with the backup scope (docs/
+# operating.md, "Backups").
+#
+# The .deb and .rpm install both under /usr/lib/systemd/system/. From the
+# .tar.gz, which has them in contrib/systemd, copy them to
+# /etc/systemd/system/ and run "systemctl daemon-reload"; with flarefs
+# anywhere but /usr/bin, change the path in ExecStart=.
+#
+# Set it up, as root:
+#   install -d -m 700 /etc/flarefs
+#   install -m 600 /dev/stdin /etc/flarefs/backup-key   # paste the key, then Ctrl-D
+#   mkdir /mnt/backups/builds   # a folder for this Volume alone
+#   systemctl edit flarefs-backup@builds.service   # as below
+#   systemctl start --no-block flarefs-backup@builds.service   # the first, which can take days
+#   systemctl enable --now flarefs-backup@builds.timer
+#
+# The override, with "systemctl edit". Neither setting has a default:
+# without both, the unit fails at once with exit status 78.
+#   [Service]
+#   Environment=FLAREFS_SERVER=https://flarefs.example.com
+#   Environment=FLAREFS_BACKUP_FOLDER=/mnt/backups/builds
+#   # Any other flags of "flarefs backup run":
+#   Environment="FLAREFS_BACKUP_FLAGS=--limit-rate 5Mi"
+#
+# systemd reads the key with LoadCredential=, and hands the run a copy only
+# it can read, so the key is never in the unit or its environment.
+#
+# The unit fails on any exit status but 0, and 65 is a Backup that lacks
+# some chunks. Have OnFailure= in the override tell you (docs/operating.md).
+#
+# Logs: journalctl -u flarefs-backup@builds
+
+[Unit]
+Description=Backup of the FlareFS Volume %i
+Documentation=https://github.com/andrewheberle/flarefs/blob/main/docs/operating.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+# The unit is "activating" while the run lasts, so the timer never starts a
+# second, and there's no limit on how long it takes.
+Type=oneshot
+TimeoutStartSec=infinity
+LoadCredential=flarefs-backup-key:/etc/flarefs/backup-key
+# "$$" is a "$" that systemd passes on to the shell. FLAREFS_BACKUP_FLAGS
+# has no quotes, so that the shell splits it into flags.
+ExecStart=/bin/sh -c 'if [ -z "$$FLAREFS_SERVER" ] || [ -z "$$FLAREFS_BACKUP_FOLDER" ]; then echo "FLAREFS_SERVER and FLAREFS_BACKUP_FOLDER are not both set: set them with systemctl edit %n" >&2; exit 78; fi; exec /usr/bin/flarefs backup run --service-key-file "$$CREDENTIALS_DIRECTORY/flarefs-backup-key" $$FLAREFS_BACKUP_FLAGS "$$FLAREFS_SERVER" "$$1" "$$FLAREFS_BACKUP_FOLDER"' sh %i
+# A run that's stopped goes on from there the next time.
+#
+# It needs only the network and its folder, which can be anywhere but under
+# /usr, /boot, /etc or /tmp.
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes

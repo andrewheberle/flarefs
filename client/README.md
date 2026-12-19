@@ -8,7 +8,7 @@ To install it, sign in and mount a **Volume**, follow [docs/using.md](../docs/us
 
 ## Build and run
 
-Releases carry built binaries and Linux packages (the repo's `README.md`, "Installing"); GoReleaser builds them from `.goreleaser.yaml`, and `goreleaser release --snapshot --clean --skip=sign` builds the same locally into `dist/`. `packaging/linux/check-packages.sh dist` checks that its `.deb` and `.rpm` carry the systemd units from `contrib/systemd`, installing and removing the `.deb`, so run it in a container; CI runs it on the snapshot. The `toolchain` line in `go.mod` names the Go that CI and releases use (ADR 0008); with `GOTOOLCHAIN=auto`, the default, `go` fetches it. The client is built without cgo.
+Releases carry built binaries and Linux packages (the repo's `README.md`, "Installing"); GoReleaser builds them from `.goreleaser.yaml`, and `goreleaser release --snapshot --clean --skip=sign` builds the same locally into `dist/`. That also builds the container image (`Dockerfile`, ADR 0045), which needs Docker with buildx, and `packaging/linux/check-image.sh ghcr.io/andrewheberle/flarefs <version>` checks that it runs. `packaging/linux/check-packages.sh dist` checks that its `.deb` and `.rpm` carry the systemd units from `contrib/systemd`, installing and removing the `.deb`, so run it in a container. CI runs it on the snapshot, where it also runs the backup units, which needs systemd running. Don't start systemd in a `--privileged` container for that: it takes over the host's consoles and ends its desktop session. The `toolchain` line in `go.mod` names the Go that CI and releases use (ADR 0008); with `GOTOOLCHAIN=auto`, the default, `go` fetches it. The client is built without cgo.
 
 ```sh
 CGO_ENABLED=0 go build -o flarefs ./cmd/flarefs
