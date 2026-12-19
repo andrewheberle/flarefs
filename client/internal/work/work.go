@@ -558,14 +558,17 @@ func (d *Dir) Len() int {
 }
 
 // Acquire returns the file's Copy, holding a reference to it until Release.
-// The Copy may not have content yet: see Fill.
+// The Copy may not have content yet: see Fill. A closed Dir's is never
+// filled, nor kept in d, where it would hide a leftover.
 func (d *Dir) Acquire(id uint64) *Copy {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	c := d.copies[id]
 	if c == nil {
 		c = &Copy{dir: d, id: id}
-		d.copies[id] = c
+		if !d.closed.Load() {
+			d.copies[id] = c
+		}
 	}
 	c.refs++
 	return c
@@ -1507,10 +1510,14 @@ func (c *Copy) copyPart(f *os.File, s *snapshot, regions spans) error {
 }
 
 // Discard drops the content, as after an overwrite: the next write fills
-// the Copy again from the current Generation.
+// the Copy again from the current Generation. Once the Dir is closed, what
+// it has on disk is a leftover, and is kept.
 func (c *Copy) Discard() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.dir.closed.Load() {
+		return
+	}
 	defer c.publishLocked()
 	c.discardLocked()
 }

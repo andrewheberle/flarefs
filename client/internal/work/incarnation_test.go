@@ -34,6 +34,25 @@ func TestClosedDirFillsNoCopy(t *testing.T) {
 	}
 }
 
+// TestLateOpenHidesNoLeftover checks that an open that reaches a Dir only
+// after it's closed, and a discard that does, leave its leftover listed.
+func TestLateOpenHidesNoLeftover(t *testing.T) {
+	d, c := filledCopy(t, "unsaved")
+	d.Close()
+	late := d.Acquire(c.id)
+	if err := late.Fill(State{}, nil); !errors.Is(err, ErrClosed) {
+		t.Errorf("filling it = %v, want ErrClosed", err)
+	}
+	c.Discard()
+	if left, _, err := d.Leftovers(t.Context()); err != nil || len(left) != 1 {
+		t.Errorf("leftovers %+v, %v; want the one", left, err)
+	}
+	d.Release(late)
+	if got := readLeftover(t, d, c.id); got != "unsaved" {
+		t.Errorf("the leftover holds %q, want unsaved", got)
+	}
+}
+
 // TestSubs checks the folders of a Volume's later Incarnations: they share
 // the Dir's key, the same ID is another file in each, and the next run
 // finds them, but not the one that made them.

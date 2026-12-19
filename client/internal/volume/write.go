@@ -1079,7 +1079,13 @@ func (f *FS) saveBeside(ctx context.Context, st work.State, naming func(name, ma
 	e := meta.EntryOf(r.GetEntry())
 	f.Created(e)
 	_, err = f.commitPieces(ctx, e.ID, r.GetHandle(), e.Generation, st.Times, content, size, pieces, &plan)
-	err = errors.Join(err, f.release(ctx, r.GetHandle()))
+	if errors.Is(err, session.ErrConnectionLost) {
+		// It may have landed, and saving it again would make a second file.
+		_, err = f.afterLostReply(ctx, e.ID, r.GetHandle(), e.Generation, st.Times, size, pieces, nil)
+	}
+	// Whatever comes of this, the changes are saved or not by now. If the
+	// connection went, the server releases the Handle itself.
+	f.releaseQuietly(ctx, r.GetHandle())
 	if err != nil {
 		return nil, fmt.Errorf("committing %s: %w", tracing.Quote(cname), err)
 	}

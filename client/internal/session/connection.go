@@ -24,6 +24,9 @@ type pushes struct {
 	changes func([]*flarefsv1.Change)
 	lost    func([][]byte)
 	usage   func(Usage)
+	// hello receives a Hello's answer, before anything read after it is
+	// handled, and before the answer is delivered.
+	hello func(*flarefsv1.HelloResult)
 	// folders receives the folders a reply says its call changed the
 	// names of, before the reply is delivered.
 	folders func([]*flarefsv1.Entry)
@@ -215,6 +218,9 @@ func (c *connection) read() {
 		}
 		switch kind := msg.GetKind().(type) {
 		case *flarefsv1.ServerMessage_Reply:
+			if h := kind.Reply.GetHello(); h != nil && c.pushes.hello != nil {
+				c.pushes.hello(h)
+			}
 			// A Hello's figures are taken here, in the order the server
 			// sent them, so a Usage push after it can't be overtaken.
 			if h := kind.Reply.GetHello(); h != nil && c.pushes.usage != nil {

@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,6 +29,12 @@ func hello(inc string) session.Info { return session.Info{Incarnation: []byte(in
 // first Hello, to the Incarnation "one".
 func testVolume(t *testing.T, s *server, root string) *Volume {
 	t.Helper()
+	return testVolumeOn(t, s, s, root)
+}
+
+// testVolumeOn is testVolume making its calls on c.
+func testVolumeOn(t *testing.T, c Caller, s *server, root string) *Volume {
+	t.Helper()
 	store, err := data.OpenStore(t.Context(), filepath.Join(root, "chunks"), 64<<20, s, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -38,7 +46,7 @@ func testVolume(t *testing.T, s *server, root string) *Volume {
 	if err := errors.Join(store.SetKey(make([]byte, data.KeyLength)), wd.SetKey(make([]byte, work.KeyLength))); err != nil {
 		t.Fatal(err)
 	}
-	v := NewVolume(s, Options{Chunks: store, Uploader: s, Work: wd, Machine: "test-host", Now: func() time.Time { return testTime },
+	v := NewVolume(c, Options{Chunks: store, Uploader: s, Work: wd, Machine: "test-host", Now: func() time.Time { return testTime },
 		IncarnationFile: filepath.Join(root, "incarnation")})
 	t.Cleanup(v.Close)
 	v.Hello(hello("one"))
@@ -438,5 +446,224 @@ func TestAdaptersAreToldTheIDsGivenOut(t *testing.T) {
 				t.Errorf("the %s was told of ID %x, want only %x and %x", name, id, e.ID, e.Parent)
 			}
 		}
+	}
+}
+
+// interceptor is the server, with each call offered to on first, which
+// returns false to let it through.
+type interceptor struct {
+	*server
+	on func(context.Context, *flarefsv1.ClientMessage) (bool, error)
+}
+
+func (i *interceptor) Call(ctx context.Context, m *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+	if taken, err := i.on(ctx, m); taken {
+		return nil, err
+	}
+	return i.server.Call(ctx, m)
+}
+
+// TestDeleteCutShortByARollback rolls the Volume back while a delete at
+// Cleanup is waiting: the file wasn't deleted, so its changes are recovered.
+func TestDeleteCutShortByARollback(t *testing.T) {
+	s := newServer()
+	waiting := make(chan struct{})
+	v := testVolumeOn(t, &interceptor{s, func(ctx context.Context, m *flarefsv1.ClientMessage) (bool, error) {
+		if m.GetSetDelete() == nil {
+			return false, nil
+		}
+		close(waiting)
+		<-ctx.Done()
+		return true, ctx.Err()
+	}}, s, t.TempDir())
+	find(t, v, "Docs", "a.txt") // as WinFsp does before each open
+	_, h, err := v.Open(t.Context(), vfs.OpenRequest{Path: []string{"Docs", "a.txt"}, Disposition: vfs.DispositionOpen,
+		Access: vfs.Access{Read: true, Write: true, Delete: true}, Share: vfs.ShareAll})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, h, "mine", 0)
+	cleaned := make(chan error, 1)
+	go func() { cleaned <- h.Cleanup(t.Context(), true) }()
+	<-waiting
+	rollBack(s, v, "two")
+	if err := <-cleaned; !errors.Is(err, vfs.ErrRolledBack) {
+		t.Errorf("Cleanup = %v, want vfs.ErrRolledBack", err)
+	}
+	v.wg.Wait()
+	if got, ok := s.named(2, recoveredA); !ok || got != "mineinal" {
+		t.Errorf("the Recovered copy holds %q, %v", got, ok)
+	}
+}
+
+// TestRecoveredOnceThoughRepliesAreLost checks that a connection lost around
+// the end of a recovery leaves one Recovered copy, though each has another
+// name.
+func TestRecoveredOnceThoughRepliesAreLost(t *testing.T) {
+	tests := []struct {
+		name string
+		// lost says whether to lose the reply to m, and whether the server
+		// acts on it first.
+		lost func(m *flarefsv1.ClientMessage) (lose, landed bool)
+	}{
+		{"the Commit's, which landed", func(m *flarefsv1.ClientMessage) (bool, bool) { return m.GetCommit() != nil, true }},
+		{"the Commit's, which didn't", func(m *flarefsv1.ClientMessage) (bool, bool) { return m.GetCommit() != nil, false }},
+		{"the Release's", func(m *flarefsv1.ClientMessage) (bool, bool) { return m.GetRelease() != nil, false }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newServer()
+			var once sync.Once
+			root := t.TempDir()
+			v := testVolumeOn(t, &interceptor{s, func(ctx context.Context, m *flarefsv1.ClientMessage) (taken bool, err error) {
+				if lose, landed := tt.lost(m); lose {
+					once.Do(func() {
+						taken, err = true, session.ErrConnectionLost
+						if landed {
+							if _, e := s.Call(ctx, m); e != nil {
+								err = e
+							}
+						}
+					})
+				}
+				return taken, err
+			}}, s, root)
+			w, err := v.OpenWrite(t.Context(), find(t, v, "Docs", "a.txt").ID, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustWrite(t, w, "mine", 0)
+			var seconds atomic.Int64
+			v.opts.Now = func() time.Time { return testTime.Add(time.Duration(seconds.Add(1)) * time.Second) }
+			rollBack(s, v, "two")
+			v.wg.Wait()
+			s.mu.Lock()
+			var copies []string
+			for _, f := range s.files {
+				if strings.Contains(f.name, "unsaved changes") {
+					copies = append(copies, f.name)
+				}
+			}
+			s.mu.Unlock()
+			if len(copies) != 1 {
+				t.Fatalf("Recovered copies %q, want one", copies)
+			}
+			if got, _ := s.named(2, copies[0]); got != "mineinal" {
+				t.Errorf("it holds %q", got)
+			}
+			if left, err := filepath.Glob(filepath.Join(root, "work", "[0-9]*")); err != nil || len(left) != 0 {
+				t.Errorf("left after the recovery: %v, %v", left, err)
+			}
+		})
+	}
+}
+
+// TestIncarnationIsWrittenOnceItCanBe fails to write the remembered
+// Incarnation, and checks that a later Hello with the same one writes it,
+// without taking it for another Rollback.
+func TestIncarnationIsWrittenOnceItCanBe(t *testing.T) {
+	folder := filepath.Join(t.TempDir(), "volume")
+	if err := os.WriteFile(folder, nil, 0o600); err != nil { // in the folder's place
+		t.Fatal(err)
+	}
+	path := filepath.Join(folder, "incarnation")
+	v := NewVolume(newServer(), Options{})
+	defer v.Close()
+	v.opts.IncarnationFile = path
+	v.Hello(hello("one"))
+	v.Hello(hello("two"))
+	era := v.cur.Load()
+	if err := os.Remove(folder); err != nil {
+		t.Fatal(err)
+	}
+	v.Hello(hello("two"))
+	if got, err := readIncarnation(path); err != nil || string(got) != "two" {
+		t.Errorf("the file holds %q, %v; want two", got, err)
+	}
+	if v.cur.Load() != era {
+		t.Error("the same Incarnation was taken for another Rollback")
+	}
+}
+
+// TestVolumeWorksAfterARollback makes each kind of change by the IDs given
+// out after a Rollback.
+func TestVolumeWorksAfterARollback(t *testing.T) {
+	ctx := t.Context()
+	s := newServer()
+	v := testVolume(t, s, t.TempDir())
+	rollBack(s, v, "two")
+	a := find(t, v, "Docs", "a.txt")
+
+	folder, err := v.Mkdir(ctx, a.Parent, "Sub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	made, f, err := v.Create(ctx, folder.ID, "new.txt", vfs.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, f, "content", 0)
+	if err := f.Truncate(ctx, 4); err != nil {
+		t.Error(err)
+	}
+	if err := errors.Join(f.Flush(ctx), f.Close()); err != nil {
+		t.Error(err)
+	}
+	if got, _ := s.named(folder.ID&(1<<idBits-1), "new.txt"); got != "cont" {
+		t.Errorf("the new file holds %q", got)
+	}
+	if path, err := v.Path(ctx, made.ID); err != nil || strings.Join(path, "/") != "Docs/Sub/new.txt" {
+		t.Errorf("Path = %q, %v", path, err)
+	}
+	moved, err := v.Rename(ctx, folder.ID, "new.txt", a.Parent, "moved.txt")
+	if err != nil || moved.ID != made.ID || moved.Parent != a.Parent {
+		t.Errorf("Rename = %+v, %v", moved, err)
+	}
+	if err := v.Truncate(ctx, made.ID, 2); err != nil {
+		t.Error(err)
+	}
+	if e, err := v.Touch(ctx, made.ID); err != nil || e.ID != made.ID {
+		t.Errorf("Touch = %+v, %v", e, err)
+	}
+	written := testTime
+	if e, err := v.SetInfo(ctx, made.ID, vfs.Info{Written: &written}); err != nil || e.ID != made.ID {
+		t.Errorf("SetInfo = %+v, %v", e, err)
+	}
+	if err := v.Allocate(ctx, made.ID, 10); err != nil {
+		t.Error(err)
+	}
+	v.Deallocate(made.ID)
+	entries, err := v.ReadDir(ctx, a.Parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if got, err := v.Lookup(ctx, a.Parent, e.Name); err != nil || got.ID != e.ID || got.Parent != a.Parent {
+			t.Errorf("Lookup(%s) = %+v, %v; ReadDir gave ID %x", e.Name, got, err, e.ID)
+		}
+	}
+	if err := errors.Join(v.Unlink(ctx, a.Parent, "moved.txt", false), v.Unlink(ctx, a.Parent, "Sub", true)); err != nil {
+		t.Error(err)
+	}
+
+	_, h, err := v.Open(ctx, vfs.OpenRequest{Path: []string{"Docs", "other.txt"}, Disposition: vfs.DispositionOpen,
+		Access: vfs.Access{Read: true, Write: true, Delete: true}, Share: vfs.ShareAll})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e, err := h.Rename(ctx, []string{"Docs", "renamed.txt"}, false); err != nil || e.Parent != a.Parent {
+		t.Errorf("renaming through an open = %+v, %v", e, err)
+	}
+	if e, err := h.SetDelete(ctx, true); err != nil || e.Parent != a.Parent && e.Parent != 0 {
+		t.Errorf("SetDelete = %+v, %v", e, err)
+	}
+	if err := errors.Join(h.Cleanup(ctx, true), h.Close()); err != nil {
+		t.Error(err)
+	}
+	if v.WorkingCopies() != 0 {
+		t.Errorf("%d Working copies left", v.WorkingCopies())
+	}
+	if st := v.MetadataStats(); st.Hits+st.Misses+st.NotFound == 0 {
+		t.Error("no metadata cache counts")
 	}
 }

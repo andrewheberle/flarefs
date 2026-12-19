@@ -51,6 +51,9 @@ type Volume struct {
 	// this remembered; nil if none has. greeted is set by the first Hello.
 	incarnation []byte
 	greeted     bool
+	// unwritten says incarnation is still to be written to
+	// Options.IncarnationFile.
+	unwritten bool
 	// usage, inval and observer are for the next FS.
 	usage    *session.Usage
 	inval    vfs.Invalidator
@@ -236,10 +239,11 @@ func (v *Volume) Hello(info session.Info) {
 	defer v.mu.Unlock()
 	first := !v.greeted
 	v.greeted = true
-	if len(info.Incarnation) == 0 || string(info.Incarnation) == string(v.incarnation) {
+	if len(info.Incarnation) == 0 {
 		return
 	}
-	if v.incarnation != nil {
+	changed := string(info.Incarnation) != string(v.incarnation)
+	if changed && v.incarnation != nil {
 		v.log.Warn("the Volume was rolled back to an earlier time: files open on this machine must be opened again, and changes not yet saved are kept as Recovered copies",
 			slog.Bool("since_last_run", first))
 		if v.opts.Chunks != nil {
@@ -251,13 +255,18 @@ func (v *Volume) Hello(info session.Info) {
 		// Otherwise nothing has been read or opened yet, and the Working
 		// copies an earlier run left are recovered by path in any case.
 	}
-	v.incarnation = append([]byte(nil), info.Incarnation...)
-	if v.opts.IncarnationFile == "" {
+	if changed {
+		v.incarnation = append([]byte(nil), info.Incarnation...)
+		v.unwritten = v.opts.IncarnationFile != ""
+	}
+	if !v.unwritten {
 		return
 	}
 	if err := writeIncarnation(v.opts.IncarnationFile, v.incarnation); err != nil {
-		v.log.Warn("can't remember the Volume's Incarnation for the next start", slog.Any("err", err))
+		v.log.Warn("can't remember the Volume's Incarnation for the next start; will try again at the next reconnect", slog.Any("err", err))
+		return
 	}
+	v.unwritten = false
 }
 
 // nextEra replaces the current FS with an empty one, whose Working copies
@@ -348,7 +357,8 @@ func (v *Volume) recoverOnce(d *work.Dir) (again bool) {
 		case err == nil:
 		case v.ctx.Err() != nil:
 			return false
-		case disconnected(err) || errors.Is(err, vfs.ErrRolledBack):
+		case disconnected(err) || errors.Is(err, vfs.ErrRolledBack) || code(err) == flarefsv1.Code_CODE_NO_HANDLE:
+			// The last is the new file's Handle, lost in a reconnect.
 			v.log.Info("can't recover changes made before the Volume was rolled back yet; will try again",
 				tracing.LogPath("file", st.Path), slog.Any("err", err))
 			again = true

@@ -298,7 +298,8 @@ func (h *handle) savedElsewhere(err error) bool {
 
 // cleanupDelete deletes the file or folder: it's marked Delete pending, if
 // it isn't already, and the server removes it once no Session has a Handle
-// on it. What this machine wrote to it is dropped.
+// on it. What this machine wrote to it is dropped, unless it wasn't deleted
+// because the Volume was rolled back: then it's still to be recovered.
 func (h *handle) cleanupDelete(ctx context.Context) error {
 	var markErr error
 	e, err := h.fs.Cache.GetInfo(ctx, h.id)
@@ -308,7 +309,7 @@ func (h *handle) cleanupDelete(ctx context.Context) error {
 	case err != nil && !errors.Is(err, fs.ErrNotExist):
 		markErr = err
 	}
-	if h.copy != nil && h.copy.HasContent() {
+	if h.copy != nil && h.copy.HasContent() && !errors.Is(markErr, vfs.ErrRolledBack) {
 		h.copy.Discard()
 	}
 	h.fs.dropped(h.id)

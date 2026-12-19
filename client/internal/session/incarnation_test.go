@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
 	"testing"
 	"time"
+
+	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 )
 
 // TestHelloGivesTheIncarnation checks that each Hello's answer is handed
@@ -14,7 +17,8 @@ import (
 func TestHelloGivesTheIncarnation(t *testing.T) {
 	f := newFakeServer()
 	f.setIncarnation("one")
-	var events []string // only on Open's goroutine, then the Session's, one after the other
+	// One after the other, though on different goroutines.
+	var events []string
 	cfg := testConfig(f)
 	cfg.Handles = func() []uint64 { return nil }
 	cfg.OnHello = func(i Info) { events = append(events, "hello "+string(i.Incarnation)) }
@@ -78,5 +82,41 @@ func TestCallEndedByHelloIsNotSent(t *testing.T) {
 			t.Fatalf("the server was sent %q, want only the fresh call", got)
 		}
 		_ = s.Close()
+	}
+}
+
+// TestPushesFollowHello checks that a push sent right behind a Hello's
+// answer is handled after OnHello, though nothing waits for the answer to be
+// used: it's of the Incarnation the Hello gave.
+func TestPushesFollowHello(t *testing.T) {
+	f := newFakeServer()
+	size := uint64(100)
+	f.usageAfterHello = &flarefsv1.Usage{Size: &size, Used: 1}
+	var mu sync.Mutex
+	var events []string
+	add := func(e string) {
+		mu.Lock()
+		defer mu.Unlock()
+		events = append(events, e)
+	}
+	cfg := testConfig(f)
+	cfg.OnHello = func(Info) {
+		time.Sleep(10 * time.Millisecond) // for the push to overtake, if it can
+		add("hello")
+	}
+	cfg.OnUsage = func(Usage) { add("usage") }
+	s := open(t, cfg)
+	dropAndWait(t, s, nextConn(t, f), 1)
+	want := []string{"hello", "usage", "usage", "hello", "usage", "usage"} // Hello's own figures, then the push
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		mu.Lock()
+		got := slices.Clone(events)
+		mu.Unlock()
+		if slices.Equal(got, want) {
+			return
+		}
+		if len(got) >= len(want) || time.Now().After(deadline) {
+			t.Fatalf("handled %q, want %q", got, want)
+		}
 	}
 }

@@ -152,6 +152,8 @@ type Config struct {
 	Handles func() []uint64
 	// OnHello receives what each connection's Hello was answered with: the
 	// first before Open returns, and each reconnect's before OnReconnect.
+	// It's called before anything else the connection brings is handled,
+	// its pushes included, and after everything the one before it did.
 	// If the Volume's Incarnation has changed (ADR 0027), calls made before
 	// must not go out on the new connection, as their IDs may now be other
 	// files': one whose context ends before OnHello returns doesn't, as no
@@ -299,9 +301,6 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 	conn, info, err := s.open(ctx)
 	if err != nil {
 		return nil, err
-	}
-	if cfg.OnHello != nil {
-		cfg.OnHello(info)
 	}
 	s.conn, s.info = conn, info
 	close(s.up)
@@ -569,7 +568,7 @@ func (s *Session) connect(ctx context.Context, prev *Info) (*connection, Info, e
 	if err != nil {
 		return nil, Info{}, fmt.Errorf("connecting: %w", err)
 	}
-	conn := newConnection(t, pushes{changes: s.cfg.OnChanges, lost: s.cfg.OnLostChunks, usage: s.cfg.OnUsage, folders: s.cfg.OnFolders, stale: s.cfg.OnCachesStale},
+	conn := newConnection(t, pushes{hello: s.hello, changes: s.cfg.OnChanges, lost: s.cfg.OnLostChunks, usage: s.cfg.OnUsage, folders: s.cfg.OnFolders, stale: s.cfg.OnCachesStale},
 		s.markDown, s.cfg.ReplyTimeout, s.cfg.SlowReply, s.log)
 	if c, ok := t.(credentialed); ok {
 		conn.sent = c.Credential()
@@ -592,6 +591,24 @@ func (s *Session) connect(ctx context.Context, prev *Info) (*connection, Info, e
 		conn.fail(err)
 		return nil, Info{}, err
 	}
+	info, err := s.infoOf(h)
+	if err != nil {
+		conn.fail(err)
+		return nil, Info{}, err
+	}
+	if info.Resumed {
+		s.log.Info("session resumed", slog.String("session", info.SessionID))
+	} else {
+		s.log.Info("session started", slog.String("session", info.SessionID), slog.String("volume_label", info.VolumeLabel),
+			slog.Bool("holds_commits", info.HoldsCommits), slog.Bool("accepts_deltas", info.AcceptsDeltas))
+	}
+	go s.ping(conn)
+	return conn, info, nil
+}
+
+// infoOf returns what a Hello was answered with, or ErrNoCacheKey if it
+// gave a device ID and got no key.
+func (s *Session) infoOf(h *flarefsv1.HelloResult) (Info, error) {
 	info := Info{
 		SessionID:     h.GetSession(),
 		VolumeLabel:   h.GetVolumeLabel(),
@@ -603,19 +620,22 @@ func (s *Session) connect(ctx context.Context, prev *Info) (*connection, Info, e
 	}
 	if s.cfg.DeviceID != "" {
 		if len(h.GetCacheKey()) != CacheKeyLength {
-			conn.fail(ErrNoCacheKey)
-			return nil, Info{}, ErrNoCacheKey
+			return Info{}, ErrNoCacheKey
 		}
 		info.CacheKey = h.GetCacheKey()
 	}
-	if info.Resumed {
-		s.log.Info("session resumed", slog.String("session", info.SessionID))
-	} else {
-		s.log.Info("session started", slog.String("session", info.SessionID), slog.String("volume_label", info.VolumeLabel),
-			slog.Bool("holds_commits", info.HoldsCommits), slog.Bool("accepts_deltas", info.AcceptsDeltas))
+	return info, nil
+}
+
+// hello hands a Hello's answer to Config.OnHello, unless the answer ends
+// the Session.
+func (s *Session) hello(h *flarefsv1.HelloResult) {
+	if s.cfg.OnHello == nil {
+		return
 	}
-	go s.ping(conn)
-	return conn, info, nil
+	if info, err := s.infoOf(h); err == nil {
+		s.cfg.OnHello(info)
+	}
 }
 
 // resumeOf returns the resume for a reconnect's Hello: the Session `prev`
@@ -721,6 +741,9 @@ func (s *Session) supervise(conn *connection) {
 		err := ended
 		if err == nil {
 			s.log.Warn("connection lost", slog.Any("err", conn.err()))
+			// So no push of the old connection's is handled after the new
+			// one's Hello.
+			<-conn.readDone
 			next, info, err = s.reconnect()
 		}
 		if err != nil {
@@ -736,9 +759,6 @@ func (s *Session) supervise(conn *connection) {
 			return
 		}
 		s.reconnects.Add(1)
-		if s.cfg.OnHello != nil {
-			s.cfg.OnHello(info)
-		}
 		if s.cfg.OnReconnect != nil {
 			s.cfg.OnReconnect(info.Resumed)
 		}
