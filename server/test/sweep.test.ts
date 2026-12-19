@@ -7,6 +7,7 @@ import { missingChunks } from "../src/volume/content";
 import { writeExtents } from "../src/volume/extents";
 import { GRACE_NS, LIMITS, MARGIN_NS, RUN_INTERVAL_NS, marking, runBatch, startRun, type Mark } from "../src/volume/gc";
 import type { VolumeObject } from "../src/volume/object";
+import { finishRollback } from "../src/volume/rollback";
 import {
   CHANGES_KEPT_NS,
   LIST_INTERVAL_NS,
@@ -991,6 +992,31 @@ describe("listing R2", () => {
         failed: 1,
         missing: 0,
       });
+    });
+  });
+});
+
+describe("after a Rollback", () => {
+  it("deletes neither a condemned chunk nor an object without a row until the undo's time is up", async () => {
+    const { volume, stub } = fresh();
+    await inVolume(stub, volume, async (v) => {
+      const condemned = await newChunk();
+      const stray = await newChunk();
+      await v.put(condemned);
+      await env.CHUNKS.put(await v.key(stray), await v.cipher.seal(stray.hash, stray.bytes.buffer));
+      const t0 = nowNs();
+      await wholeRun(v, t0);
+      expect(v.row(condemned)?.state).toBe(ChunkState.CONDEMNED);
+      finishRollback(v.storage, "a", { volumeKey: null, deviceKeys: [], revokedGrants: [] }, null, t0 + days(20));
+
+      // Both are old enough by now, but for the Rollback.
+      const held = await wholeRun(v, t0 + days(40));
+      expect(held).toMatchObject({ deleted: 0, orphansDeleted: 0, orphansKept: 1 });
+      expect([await v.inR2(condemned), await v.inR2(stray)]).toEqual([true, true]);
+
+      const after = await wholeRun(v, t0 + days(52));
+      expect(after).toMatchObject({ deleted: 1, orphansDeleted: 1 });
+      expect([await v.inR2(condemned), await v.inR2(stray)]).toEqual([false, false]);
     });
   });
 });

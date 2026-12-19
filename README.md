@@ -50,7 +50,8 @@ A multi-user file system on Cloudflare Workers, Durable Objects and R2, which Wi
 | Space reclaimed from deleted files | ✅ | Chunks are deleted at least 31 days after their last reference, and history keeps earlier **Generations** on a schedule |
 | Earlier versions of files, listed and restored | ✅ | `flarefs history`, in place or beside the file, and deleted files for 30 days; not Explorer's Previous Versions tab |
 | Lost chunks healed | ✅ | From clients whose chunk cache still holds them (ADR 0030); from Backups in [#311](https://github.com/andrewheberle/flarefs/issues/311) |
-| Backups outside Cloudflare, and rollback | 🚧 | [#177](https://github.com/andrewheberle/flarefs/issues/177) |
+| A whole **Volume** rolled back to any moment in the last 30 days | ✅ | By the operator, and it can be undone (ADR 0027) |
+| Backups outside Cloudflare | 🚧 | [#177](https://github.com/andrewheberle/flarefs/issues/177) |
 | **Access** | | |
 | Per-user sign-in through one identity provider | ✅ | The Worker's own OAuth server (ADR 0034), for `flarefs login`, the web app and agents |
 | Per-**Volume** lists of who may use it | ✅ | Each **Volume**'s `users` list, for every client that signs in |
@@ -228,7 +229,7 @@ The design review's plan is in phases. Phases 0 and 1 (decisions and spikes) are
 - **Garbage collection and version history** ([#178](https://github.com/andrewheberle/flarefs/issues/178), Phase 4, ADR 0022). Fencing uploads and **Commits** against collection ([#179](https://github.com/andrewheberle/flarefs/issues/179)), marking unreferenced chunks ([#180](https://github.com/andrewheberle/flarefs/issues/180)), capturing **Generation** history ([#181](https://github.com/andrewheberle/flarefs/issues/181)), deleting chunks at least 31 days after their last reference ([#182](https://github.com/andrewheberle/flarefs/issues/182)), expiring, listing and restoring earlier **Generations** ([#183](https://github.com/andrewheberle/flarefs/issues/183)), and listing deleted files and restoring them from their history ([#287](https://github.com/andrewheberle/flarefs/issues/287)) are done.
 - **Rollback and Backups** ([#177](https://github.com/andrewheberle/flarefs/issues/177), ADRs 0027 and 0028), in order:
   1. a **Volume**'s **Incarnation** in Hello, and clients reacting when it changes ([#220](https://github.com/andrewheberle/flarefs/issues/220)), which is done;
-  2. the operator's **Rollback** through point-in-time recovery ([#221](https://github.com/andrewheberle/flarefs/issues/221));
+  2. the operator's **Rollback** through point-in-time recovery ([#221](https://github.com/andrewheberle/flarefs/issues/221)), which is done;
   3. an incremental export for **Backups** ([#222](https://github.com/andrewheberle/flarefs/issues/222));
   4. `flarefs backup` to a local folder ([#223](https://github.com/andrewheberle/flarefs/issues/223)), then to S3-compatible stores ([#224](https://github.com/andrewheberle/flarefs/issues/224));
   5. restoring a **Backup** into a new **Volume** ([#225](https://github.com/andrewheberle/flarefs/issues/225)), and pruning its destination ([#226](https://github.com/andrewheberle/flarefs/issues/226)).

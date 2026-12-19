@@ -54,6 +54,13 @@ async function setPrevious(value: string): Promise<void> {
   await admin.update(value, entry.metadata.uuid);
 }
 
+/** For a Volume no test rolls back. */
+const noRollback: AdminVolume["rollback"] = {
+  begin: () => Promise.reject(new Error("unused")),
+  restart: () => Promise.reject(new Error("unused")),
+  finish: () => Promise.reject(new Error("unused")),
+};
+
 describe("the admin routes", () => {
   it.each<{ name: string; headers: Record<string, string> }>([
     { name: "no token", headers: {} },
@@ -89,8 +96,8 @@ describe("the master key report (#189)", () => {
       new Request(REPORT_URL, { method: "POST", headers: { Authorization: `Bearer ${TEST_ADMIN_TOKEN}` } }),
       TEST_ADMIN_TOKEN,
       [
-        { id: "empty", keyStatus: () => Promise.resolve({ state: "none" }), closeSessions: () => Promise.resolve(0) },
-        { id: "gone", keyStatus: () => Promise.reject(new Error("object reset")), closeSessions: () => Promise.resolve(0) },
+        { id: "empty", keyStatus: () => Promise.resolve({ state: "none" }), closeSessions: () => Promise.resolve(0), rollback: noRollback },
+        { id: "gone", keyStatus: () => Promise.reject(new Error("object reset")), closeSessions: () => Promise.resolve(0), rollback: noRollback },
       ],
     );
     expect(await response.json()).toEqual({
@@ -177,6 +184,7 @@ describe("revoking Grants", () => {
       id: "dev",
       keyStatus: () => Promise.reject(new Error("unused")),
       closeSessions: () => (++calls === 1 ? Promise.reject(new Error("the Volume couldn't be reached")) : Promise.resolve(1)),
+      rollback: noRollback,
     };
     const request = (): Request =>
       new Request("https://flarefs.test/v1/admin/grants?principal=pat@example.com", { method: "DELETE", headers: { Authorization: `Bearer ${TEST_ADMIN_TOKEN}` } });
@@ -212,6 +220,7 @@ describe("revoking Grants", () => {
         refused.push([...keys]);
         return Promise.resolve(0);
       },
+      rollback: noRollback,
     };
     const request = (): Request =>
       new Request("https://flarefs.test/v1/admin/grants?principal=pat@example.com", { method: "DELETE", headers: { Authorization: `Bearer ${TEST_ADMIN_TOKEN}` } });

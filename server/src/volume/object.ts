@@ -72,6 +72,7 @@ import {
   storedSession,
 } from "./sessions";
 import { Refusal } from "./refusal";
+import { carriedRows, finishRollback, noteAttempt, pointInTime, type Begun, type CarriedRows, type Recovery, type RollbackTarget } from "./rollback";
 import { usedSpace, withinSize } from "./usage";
 import type { PageSweep } from "./pages";
 import { SERVICE_PREFIX, authenticateServiceKey, isServiceKey, revocationKeysOf } from "../service";
@@ -140,6 +141,9 @@ export const SESSION_GRACE_MS = 90_000;
 
 /** The close code a client sends when it's done with its Session, at unmount: it ends the Session at once. */
 export const NORMAL_CLOSE = 1000;
+
+/** The close code for Sessions opened while a Rollback was finishing: RFC 6455's "service restart", after which clients reconnect. */
+export const RESTART_CLOSE = 1012;
 
 /** How many bytes a resume secret has (ADR 0040). */
 export const RESUME_SECRET_BYTES = 32;
@@ -319,6 +323,12 @@ export class VolumeObject extends DurableObject<Env> {
   /** How long a dropped Session keeps its Handles: {@link SESSION_GRACE_MS}, or `FLAREFS_SESSION_GRACE`. Tests shorten it. */
   graceMs = SESSION_GRACE_MS;
 
+  /** The object's point-in-time recovery, for a Rollback (ADR 0027). Tests fake it, as workerd has none locally. */
+  recovery: Recovery;
+
+  /** Whether a Rollback has begun, so this instance's storage is about to go back. */
+  private rollingBack = false;
+
   /** The alarm changes in progress, one after another, so each reads what the last set. */
   private alarms: Promise<void> = Promise.resolve();
 
@@ -349,6 +359,7 @@ export class VolumeObject extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    this.recovery = pointInTime(ctx);
     migrate(ctx.storage, MIGRATIONS);
     const grace = parseSessionGrace(Reflect.get(env, "FLAREFS_SESSION_GRACE"));
     if (grace !== undefined) {
@@ -425,6 +436,9 @@ export class VolumeObject extends DurableObject<Env> {
 
   /** Accepts a Session's WebSocket, which the Worker has already authenticated. */
   override fetch(request: Request): Response {
+    if (this.rollingBack) {
+      return new Response("The Volume is being rolled back: try again", { status: 503 });
+    }
     this.collect();
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return new Response("Expected a WebSocket upgrade", { status: 426 });
@@ -811,8 +825,12 @@ export class VolumeObject extends DurableObject<Env> {
    * afterwards, whatever KV still shows. Called over RPC by the Worker.
    *
    * @returns How many WebSockets it closed.
+   * @throws Error if a Rollback has begun, as the keys would be lost with the storage.
    */
   closeSessions(keys: readonly string[]): number {
+    if (this.rollingBack) {
+      throw new Error("the Volume is being rolled back: try again");
+    }
     const { sql } = this.ctx.storage;
     const now = Date.now();
     this.ctx.storage.transactionSync(() => {
@@ -832,6 +850,77 @@ export class VolumeObject extends DurableObject<Env> {
       closed++;
     }
     return closed;
+  }
+
+  /**
+   * A Rollback's first step (ADR 0027): has the object's next restart bring
+   * its storage back to `target`, and returns what the second step needs.
+   * The caller then calls {@link restartForRollback}. It logs the undo
+   * bookmark before anything goes back, in case the route never finishes.
+   * Called over RPC by the Worker's admin route.
+   *
+   * @throws Error if the target is out of the recovery's reach, or another Rollback has begun.
+   */
+  async beginRollback(target: RollbackTarget): Promise<Begun> {
+    if (this.rollingBack) {
+      throw new Error("another Rollback of the Volume has begun");
+    }
+    this.rollingBack = true;
+    try {
+      const { sql } = this.ctx.storage;
+      const bookmark = target.kind === "time" ? await this.recovery.bookmarkAt(target.ms) : target.bookmark;
+      const attempt = crypto.randomUUID();
+      noteAttempt(sql, attempt);
+      const undo = await this.recovery.restoreOnRestart(bookmark);
+      console.log({ message: "rolling back a Volume", volume: this.ctx.id.name ?? this.ctx.id.toString(), bookmark, undo });
+      return { attempt, bookmark, undo, carried: carriedRows(sql) };
+    } catch (err) {
+      this.rollingBack = false;
+      throw err;
+    }
+  }
+
+  /**
+   * Restarts the object, which {@link beginRollback} has set to bring its
+   * storage back. The call always fails, as the restart ends it. Called over
+   * RPC by the Worker's admin route.
+   */
+  restartForRollback(): Promise<void> {
+    return this.recovery.restart();
+  }
+
+  /**
+   * A Rollback's second step (ADR 0027), on the restarted object: see
+   * {@link finishRollback}. It then closes every WebSocket, as a client that
+   * reconnected before it saw the old Incarnation. Called over RPC by the
+   * Worker's admin route, again if a call fails.
+   *
+   * @returns The new Incarnation in hex, or `null` if the storage hasn't gone back yet.
+   */
+  async finishRollback(attempt: string, carried: CarriedRows): Promise<string | null> {
+    // Only says which of two wrappings of the same key to keep, so a
+    // Rollback goes on without it.
+    const master = await readMasterKey(this.env.FLAREFS_MASTER_KEY).then(
+      ({ id }) => id,
+      () => null,
+    );
+    const value = finishRollback(this.ctx.storage, attempt, carried, master, nowNs());
+    if (value === null) {
+      return null;
+    }
+    // Read from the storage before the carried rows were in place.
+    this.keys = null;
+    this.gcMark = null;
+    this.gcListing = null;
+    this.gcPages = null;
+    this.toldUsed = usedSpace(this.ctx.storage.sql);
+    for (const ws of this.ctx.getWebSockets()) {
+      const attachment = readAttachment(ws);
+      if (attachment !== null) {
+        this.shut(ws, attachment, RESTART_CLOSE, "the Volume was rolled back");
+      }
+    }
+    return value;
   }
 
   /** Ends a WebSocket's Session, if it has one, and closes it with `code`. */

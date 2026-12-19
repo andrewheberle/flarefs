@@ -134,9 +134,33 @@ The Worker logs to Workers Logs (`"observability"` in the config), and `npx wran
 - `re-wrapped the Volume's key`: a rotation reaching a **Volume**.
 - `mcp tool call`: one per agent's call to the MCP server, with the **Principal**, the OAuth client (none for a **Service account**'s key), the tool, the **Volume**, the file's ID, the result and how long it took, and no file names (ADR 0035). An agent's **Grant** is listed and revoked like any other.
 
-## Backups and rollback
+## Rolling a Volume back
 
-The operator's **Rollback** of a **Volume** (ADR 0027) and **Backups** outside the account (ADR 0028) are designed but not built yet (#177), apart from how clients react to a **Rollback** ([using.md](using.md#saving-conflicts-and-recovered-copies)). Until then, the bucket lock (deploying.md step 2) keeps each chunk for 7 days after it's written, and each file's **Generation history** keeps earlier versions that users restore themselves with `flarefs history`.
+A **Rollback** returns a whole **Volume** to a moment in the last 30 days (ADR 0027). It's for damage across many files at once, such as ransomware working through one machine's mount. It undoes everyone's work since that moment, so for a few files, use `flarefs history` instead ([using.md](using.md)).
+
+```sh
+ADMIN="Authorization: Bearer $(cat "$SECRETS_DIR/admin-token")"
+# To a time, which needs its zone: Z, or an offset such as +08:00
+curl -X POST -H "$ADMIN" "https://$API_HOST/v1/admin/volumes/<volume ID>/rollback" -d '{"time": "2026-12-19T09:00:00Z"}'
+```
+
+The answer gives the bookmark the **Volume** went back to, the `undo` bookmark and the **Volume**'s new **Incarnation**. Keep `undo`: for 30 days, it takes the **Volume** back to just before the **Rollback**, and gives an undo bookmark of its own.
+
+```sh
+curl -X POST -H "$ADMIN" "https://$API_HOST/v1/admin/volumes/<volume ID>/rollback" -d '{"bookmark": "<undo bookmark>"}'
+```
+
+- **What clients do:** every **Session** closes, and mounts reconnect by themselves. Files open at the time have to be opened again, and unsaved changes become **Recovered copies** ([using.md](using.md#saving-conflicts-and-recovered-copies)).
+- **What doesn't go back:** the **Volume**'s encryption key, each **Device**'s cache key, and revoked **Grants** and keys, so someone offboarded since stays out. The `users` list is the Worker's config, which a **Rollback** doesn't touch.
+- **Storage:** for 31 days after a **Rollback**, garbage collection deletes nothing of the **Volume**'s from R2, so that the undo finds every chunk. Replaced content takes up storage for that much longer.
+- **A 502** means the **Rollback** didn't begin, such as for a time before the **Volume** existed.
+- **A 500 with an `undo` bookmark** means the **Volume** may have gone back without its new **Incarnation**, so clients can't tell. Roll back to that `undo` bookmark at once, then try again.
+
+Each **Rollback** logs `rolling back a Volume` with its undo bookmark before it restores, then `rolled back a Volume` with everything the answer has, or the error `a Rollback didn't finish`. If `curl` fails without an answer, the undo bookmark is in those lines.
+
+## Backups
+
+**Backups** outside the account (ADR 0028) are designed but not built yet (#177). Until then, the bucket lock (deploying.md step 2) keeps each chunk for 7 days after it's written, and each file's **Generation history** keeps earlier versions that users restore themselves with `flarefs history`.
 
 ## Upgrading from older versions
 

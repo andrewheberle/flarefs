@@ -129,9 +129,8 @@ export interface Unwrapped {
  * The Volume's key: the one stored, unwrapped, or a new one, wrapped and
  * stored, if the Volume has none. A key wrapped by the previous master key
  * is re-wrapped with the current one, which never changes the key itself,
- * so its chunks still open. A point-in-time restore to before the key was
- * created makes a new one; chunks sealed under the old key are then lost
- * with it, as everything else written after the restore point is.
+ * so its chunks still open. A Rollback carries the key across its restore
+ * (rollback.ts), so going back to before it was created keeps it.
  *
  * Two calls may run at once, so the row is read again, in the same
  * synchronous step as the write, before a key is stored or re-wrapped.

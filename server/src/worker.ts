@@ -102,17 +102,26 @@ export default {
 async function serveNative(request: Request, env: Env, ctx: ExecutionContext, config: Config): Promise<Response> {
   // The operator's routes take the admin token, never clients' (ADR 0027).
   if (new URL(request.url).pathname.startsWith(ADMIN_PREFIX)) {
-    return serveAdmin(
+    const answer = serveAdmin(
       request,
       config.adminToken,
       config.volumes.map((v) => ({
         id: v.id,
         keyStatus: () => volumeObject(env, v).keyStatus(),
         closeSessions: (keys) => volumeObject(env, v).closeSessions(keys),
+        rollback: {
+          begin: (target) => volumeObject(env, v).beginRollback(target),
+          restart: () => volumeObject(env, v).restartForRollback(),
+          finish: (attempt, carried) => volumeObject(env, v).finishRollback(attempt, carried),
+        },
       })),
       config.oauth === null ? null : grantStore(env, config.oauth),
       serviceAccounts(env.OAUTH_KV),
     );
+    // A Rollback mustn't stop between its steps because the operator's
+    // connection dropped.
+    ctx.waitUntil(answer.catch(() => undefined));
+    return answer;
   }
   if (config.oauth !== null) {
     const answer = await serveOAuth(request, env, ctx, config.oauth);
