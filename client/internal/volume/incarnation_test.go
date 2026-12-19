@@ -502,31 +502,36 @@ func TestDeleteCutShortByARollback(t *testing.T) {
 func TestRecoveredOnceThoughRepliesAreLost(t *testing.T) {
 	tests := []struct {
 		name string
-		// lost says whether to lose the reply to m, and whether the server
-		// acts on it first.
-		lost func(m *flarefsv1.ClientMessage) (lose, landed bool)
+		// lose is the kinds of call to lose the reply to, in order, and
+		// landed is whether the server acts on them first.
+		lose   []string
+		landed bool
 	}{
-		{"the Commit's, which landed", func(m *flarefsv1.ClientMessage) (bool, bool) { return m.GetCommit() != nil, true }},
-		{"the Commit's, which didn't", func(m *flarefsv1.ClientMessage) (bool, bool) { return m.GetCommit() != nil, false }},
-		{"the Release's", func(m *flarefsv1.ClientMessage) (bool, bool) { return m.GetRelease() != nil, false }},
+		{"the Commit's, which landed", []string{"commit"}, true},
+		{"the Commit's, which didn't", []string{"commit"}, false},
+		{"the Commit's, which landed, and the check's", []string{"commit", "get_extents"}, true},
+		{"the Commit's, which landed, and two checks'", []string{"commit", "get_extents", "get_extents"}, true},
+		{"the Release's", []string{"release"}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			s := newServer()
-			var once sync.Once
+			var mu sync.Mutex
+			lose := tt.lose
 			root := t.TempDir()
-			v := testVolumeOn(t, &interceptor{s, func(ctx context.Context, m *flarefsv1.ClientMessage) (taken bool, err error) {
-				if lose, landed := tt.lost(m); lose {
-					once.Do(func() {
-						taken, err = true, session.ErrConnectionLost
-						if landed {
-							if _, e := s.Call(ctx, m); e != nil {
-								err = e
-							}
-						}
-					})
+			v := testVolumeOn(t, &interceptor{s, func(ctx context.Context, m *flarefsv1.ClientMessage) (bool, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				if len(lose) == 0 || session.CallKind(m) != lose[0] {
+					return false, nil
 				}
-				return taken, err
+				lose = lose[1:]
+				if tt.landed {
+					if _, err := s.Call(ctx, m); err != nil {
+						return true, err
+					}
+				}
+				return true, session.ErrConnectionLost
 			}}, s, root)
 			w, err := v.OpenWrite(t.Context(), find(t, v, "Docs", "a.txt").ID, true)
 			if err != nil {
@@ -548,6 +553,11 @@ func TestRecoveredOnceThoughRepliesAreLost(t *testing.T) {
 			if len(copies) != 1 {
 				t.Fatalf("Recovered copies %q, want one", copies)
 			}
+			mu.Lock()
+			if len(lose) != 0 {
+				t.Errorf("no reply to %q was lost", lose)
+			}
+			mu.Unlock()
 			if got, _ := s.named(2, copies[0]); got != "mineinal" {
 				t.Errorf("it holds %q", got)
 			}

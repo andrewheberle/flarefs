@@ -790,15 +790,11 @@ func (f *FS) uploadAndCommit(ctx context.Context, id, handle, base uint64, times
 // is refused with CODE_NO_HANDLE, and Flush commits through the Handle
 // registered in its place.
 func (f *FS) afterLostReply(ctx context.Context, id, handle, base uint64, times work.Times, size int64, pieces []work.Piece, upErr error) (vfs.Entry, error) {
-	reply, err := f.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_GetExtents{GetExtents: &flarefsv1.GetExtents{Id: id}}})
+	gen, landed, err := f.landed(ctx, id, base, size, pieces)
 	if err != nil {
-		return vfs.Entry{}, fmt.Errorf("checking whether the Commit of %d landed: %w", id, err)
+		return vfs.Entry{}, err
 	}
-	r := reply.GetGetExtents()
-	if r == nil {
-		return vfs.Entry{}, errors.New("the server answered GetExtents with something else")
-	}
-	if r.GetGeneration() <= base || !holds(r, size, pieces) {
+	if !landed {
 		if upErr != nil {
 			return vfs.Entry{}, upErr
 		}
@@ -806,12 +802,26 @@ func (f *FS) afterLostReply(ctx context.Context, id, handle, base uint64, times 
 	}
 	// It landed. The reply's entry is lost, so drop the cached one.
 	f.Apply([]*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
-	content := data.Content{Generation: r.GetGeneration(), Size: size, Extents: make([]data.Extent, len(pieces))}
+	content := data.Content{Generation: gen, Size: size, Extents: make([]data.Extent, len(pieces))}
 	for i, p := range pieces {
 		content.Extents[i] = data.Extent{Hash: p.Hash, Offset: p.Offset, Length: p.Length}
 	}
 	f.extents.Put(id, content)
-	return vfs.Entry{ID: id, Generation: r.GetGeneration(), Size: uint64(size)}, nil
+	return vfs.Entry{ID: id, Generation: gen, Size: uint64(size)}, nil
+}
+
+// landed asks whether a Commit of pieces, of size bytes, to the file on top
+// of base landed, and returns the file's Generation.
+func (f *FS) landed(ctx context.Context, id, base uint64, size int64, pieces []work.Piece) (gen uint64, landed bool, err error) {
+	reply, err := f.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_GetExtents{GetExtents: &flarefsv1.GetExtents{Id: id}}})
+	if err != nil {
+		return 0, false, fmt.Errorf("checking whether the Commit of %d landed: %w", id, err)
+	}
+	r := reply.GetGetExtents()
+	if r == nil {
+		return 0, false, errors.New("the server answered GetExtents with something else")
+	}
+	return r.GetGeneration(), r.GetGeneration() > base && holds(r, size, pieces), nil
 }
 
 // holds says whether r's content is pieces, of size bytes.
@@ -1082,6 +1092,9 @@ func (f *FS) saveBeside(ctx context.Context, st work.State, naming func(name, ma
 	if errors.Is(err, session.ErrConnectionLost) {
 		// It may have landed, and saving it again would make a second file.
 		_, err = f.afterLostReply(ctx, e.ID, r.GetHandle(), e.Generation, st.Times, size, pieces, nil)
+		if disconnected(err) {
+			err = &unsureError{saved: besideFile{id: e.ID, base: e.Generation, path: where}, err: err}
+		}
 	}
 	// Whatever comes of this, the changes are saved or not by now. If the
 	// connection went, the server releases the Handle itself.
@@ -1090,6 +1103,29 @@ func (f *FS) saveBeside(ctx context.Context, st work.State, naming func(name, ma
 		return nil, fmt.Errorf("committing %s: %w", tracing.Quote(cname), err)
 	}
 	return where, nil
+}
+
+// besideFile is a file saveBeside made, whose content it was to commit on
+// top of base.
+type besideFile struct {
+	id, base uint64
+	path     []string
+}
+
+// unsureError is saveBeside's when the connection went before it could find
+// out whether its Commit landed in saved.
+type unsureError struct {
+	saved besideFile
+	err   error
+}
+
+func (e *unsureError) Error() string { return e.err.Error() }
+func (e *unsureError) Unwrap() error { return e.err }
+
+// leftover is a leftover of dir's, by its file's ID.
+type leftover struct {
+	dir *work.Dir
+	id  uint64
 }
 
 // Recover commits the Working copies a crash left with changes, each as a
@@ -1148,9 +1184,20 @@ func (f *FS) recover(ctx context.Context, d *work.Dir, st work.State, why string
 	if err != nil {
 		return err
 	}
-	where, err := f.saveBeside(ctx, st, work.RecoveredName, content, content.Size(), pieces, nil)
+	key := leftover{d, st.ID}
+	where, err := f.recoveredBefore(ctx, key, content.Size(), pieces)
 	if err != nil {
 		return err
+	}
+	if where == nil {
+		where, err = f.saveBeside(ctx, st, work.RecoveredName, content, content.Size(), pieces, nil)
+		var unsure *unsureError
+		if errors.As(err, &unsure) {
+			f.unsure[key] = unsure.saved
+		}
+		if err != nil {
+			return err
+		}
 	}
 	f.recovered.Add(1)
 	f.log.Warn(why,
@@ -1160,6 +1207,24 @@ func (f *FS) recover(ctx context.Context, d *work.Dir, st work.State, why string
 			tracing.LogPath("recovered_copy", where), slog.Int("blocks_lost", lost), slog.Int("block_size", 4096))
 	}
 	return nil
+}
+
+// recoveredBefore returns the path of the Recovered copy an earlier try made
+// of the leftover, if its Commit turns out to have landed, or nil.
+func (f *FS) recoveredBefore(ctx context.Context, key leftover, size int64, pieces []work.Piece) ([]string, error) {
+	saved, ok := f.unsure[key]
+	if !ok {
+		return nil, nil
+	}
+	_, landed, err := f.landed(ctx, saved.id, saved.base, size, pieces)
+	if err != nil && code(err) != flarefsv1.Code_CODE_NOT_FOUND {
+		return nil, err
+	}
+	delete(f.unsure, key)
+	if !landed {
+		return nil, nil
+	}
+	return saved.path, nil
 }
 
 // chunk cuts the first size bytes of content into chunks, and tells the
