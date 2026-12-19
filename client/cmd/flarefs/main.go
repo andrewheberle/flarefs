@@ -63,7 +63,7 @@ type environment struct {
 	newDialer   func(mountConfig) session.Dialer
 	// newFetcher returns the chunk client, which tells onRetry of each
 	// request it tries again.
-	newFetcher func(cfg mountConfig, onRetry func(upload bool)) chunkClient
+	newFetcher func(cfg mountConfig, onRetry func(upload bool), passes data.PassSource) chunkClient
 	// serve mounts the Volume and returns once it's unmounted, telling obs
 	// how long each file system callback took.
 	serve  func(ctx context.Context, cfg mountConfig, fsys *volume.Volume, logger *slog.Logger, obs opObserver) error

@@ -241,17 +241,33 @@ export function requestTokens(env: Env, ctx: ExecutionContext, config: OAuthConf
  * revocation: a wrong secret marks nothing. That's whether or not the Grant
  * is still gone, so one a refresh in flight brought back meanwhile is
  * refused all the same.
+ *
+ * Each Volume also records the Grant's key, as revoking it from the admin
+ * routes does, closing its Sessions and refusing uploads with their Chunk
+ * passes (ADR 0046), which the Worker takes without reading KV. A public
+ * client's Volumes record it first, so a failure leaves the Grant in place
+ * for the client to try again.
  */
 async function tokenEndpoint(server: OAuthAuthorizationServer<Env>, request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const revoking = await revocationOf(server, request, env);
   if (revoking?.publicClient === true) {
     await markRevoked(env, revoking.userId, revoking.grantId);
+    await closeRevokedSessions(env, revoking.key);
   }
   const response = await server.fetch(request, env, ctx);
   if (revoking?.publicClient === false && response.ok) {
     await markRevoked(env, revoking.userId, revoking.grantId);
+    await closeRevokedSessions(env, revoking.key);
   }
   return response;
+}
+
+/** Has every Volume record a revoked Grant's key, if it has one, and close the Sessions it opened. */
+async function closeRevokedSessions(env: Env, key: string | null): Promise<void> {
+  if (key === null) {
+    return;
+  }
+  await Promise.all(parseVolumes(env.FLAREFS_VOLUMES).map((v) => volumeObject(env, v).closeSessions([key])));
 }
 
 /** A revocation of a Grant's own refresh token, by its own client. */
@@ -260,6 +276,8 @@ interface Revocation {
   readonly grantId: string;
   /** Whether the request is from a public client, sending only its ID. */
   readonly publicClient: boolean;
+  /** The Grant's own key, which its Sessions carry, or `null` if its metadata has none. */
+  readonly key: string | null;
 }
 
 /**
@@ -300,7 +318,8 @@ async function revocationOf(server: OAuthAuthorizationServer<Env>, request: Requ
   const bare =
     request.headers.get("Authorization") === null && !form.get("client_secret") && !form.get("client_assertion") && !form.get("client_assertion_type");
   const client = bare ? await server.getOAuthApi(env).lookupClient(clientId) : null;
-  return { userId, grantId, publicClient: client?.tokenEndpointAuthMethod === "none" };
+  const key = readMetadata(Reflect.get(grant, "metadata"))?.key ?? null;
+  return { userId, grantId, publicClient: client?.tokenEndpointAuthMethod === "none", key };
 }
 
 /**

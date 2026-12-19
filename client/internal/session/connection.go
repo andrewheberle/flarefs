@@ -33,6 +33,9 @@ type pushes struct {
 	// stale is called when a Renew's reply says the server couldn't send
 	// every change withheld while the sign-in was expired.
 	stale func()
+	// pass receives the Chunk pass a Hello's or a Renew's answer gives,
+	// or "" for none (ADR 0046), before the answer is delivered.
+	pass func(string)
 }
 
 // connection is one Transport, with the calls waiting for replies on it.
@@ -226,6 +229,10 @@ func (c *connection) read() {
 			if h := kind.Reply.GetHello(); h != nil && c.pushes.usage != nil {
 				c.pushes.usage(usageOf(h, h.Size != nil))
 			}
+			// The Chunk pass, so the chunk requests that follow carry it.
+			if h := kind.Reply.GetHello(); h != nil && c.pushes.pass != nil {
+				c.pushes.pass(h.GetChunkPass())
+			}
 			// So are a Renew's, and its word that the caches are stale,
 			// before the calls sent behind it are answered.
 			if r := kind.Reply.GetRenew(); r != nil {
@@ -234,6 +241,9 @@ func (c *connection) read() {
 				}
 				if r.GetCachesStale() && c.pushes.stale != nil {
 					c.pushes.stale()
+				}
+				if c.pushes.pass != nil {
+					c.pushes.pass(r.GetChunkPass())
 				}
 			}
 			// So are the folders a call changed the names of, so a push

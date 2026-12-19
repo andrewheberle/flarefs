@@ -64,14 +64,25 @@ type TokenSource interface {
 	Refresh(ctx context.Context, refused string) (string, error)
 }
 
+// PassSource hands out the Session's Chunk pass (ADR 0046), or "" for none.
+type PassSource interface {
+	ChunkPass() string
+}
+
+// chunkPassHeader carries the Chunk pass beside the bearer token.
+const chunkPassHeader = "X-FlareFS-Chunk-Pass"
+
 // HTTPFetcher downloads and uploads chunks at the Worker's chunk endpoint,
-// `/v1/volumes/<volume>/chunks/<sha256>`, with the bearer token.
+// `/v1/volumes/<volume>/chunks/<sha256>`, with the bearer token, and the
+// Session's Chunk pass, which lets the Worker skip checking the token.
 type HTTPFetcher struct {
 	// Server is the Worker's root URL.
 	Server *url.URL
 	Volume string
 	// Tokens hands out the token.
 	Tokens TokenSource
+	// Passes, if set, hands out the Chunk pass each request carries.
+	Passes PassSource
 	// Client makes the requests; nil means http.DefaultClient.
 	Client *http.Client
 	// RetryFor is how long a request that fails from the network, or with
@@ -242,15 +253,44 @@ func (f HTTPFetcher) try(ctx context.Context, method string, hash [32]byte, body
 		return nil, fmt.Errorf("building the request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
+	if f.Passes != nil {
+		if pass := f.Passes.ChunkPass(); pass != "" {
+			req.Header.Set(chunkPassHeader, pass)
+		}
+	}
 	client := f.Client
 	if client == nil {
 		client = http.DefaultClient
+	}
+	if req.Header.Get(chunkPassHeader) != "" {
+		client = keepPassOn(client, u.Host)
 	}
 	resp, err := client.Do(req)
 	if err == nil && span.IsRecording() {
 		setRay(span, resp.Header.Get("CF-Ray"))
 	}
 	return resp, err
+}
+
+// keepPassOn returns a copy of client that drops the Chunk pass from a
+// redirect to any host but host. net/http drops the bearer token from such
+// a redirect itself, but copies custom headers like the pass.
+func keepPassOn(client *http.Client, host string) *http.Client {
+	c := *client
+	check := client.CheckRedirect
+	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if req.URL.Host != host {
+			req.Header.Del(chunkPassHeader)
+		}
+		if check != nil {
+			return check(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+	return &c
 }
 
 // setRay records a reply's Cloudflare Ray ID on span, and the colo that

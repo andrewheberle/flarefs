@@ -372,6 +372,40 @@ func TestRenewResultAppliedBeforeTheCallBehindIt(t *testing.T) {
 	}
 }
 
+func TestChunkPassComesFromTheLastHelloOrRenew(t *testing.T) {
+	tests := []struct {
+		name string
+		// passes has the server issue Chunk passes.
+		passes               bool
+		wantHello, wantRenew string
+	}{
+		{"issued", true, "pass-1", "renewed-pass"},
+		{"none", false, "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, tokens, _, r := renewSetup(t, func(cfg *Config) {
+				// The Dialer is the fake server, which answers the Hello.
+				cfg.Dialer.(*fakeServer).chunkPasses = tt.passes
+			})
+			if tt.passes {
+				r.result = &flarefsv1.RenewResult{ChunkPass: "renewed-pass"}
+			}
+			if got := s.ChunkPass(); got != tt.wantHello {
+				t.Errorf("after Hello, ChunkPass() = %q, want %q", got, tt.wantHello)
+			}
+			tokens.set("t2", nil)
+			if _, err := s.Call(context.Background(), lookup("a")); err != nil {
+				t.Fatal(err)
+			}
+			// The Renew's reply was handled before the reply to the call behind it.
+			if got := s.ChunkPass(); got != tt.wantRenew {
+				t.Errorf("after Renew, ChunkPass() = %q, want %q", got, tt.wantRenew)
+			}
+		})
+	}
+}
+
 func TestRenewTheServerRefusesReconnects(t *testing.T) {
 	s, tokens, f, r := renewSetup(t, nil)
 	r.close4401 = true

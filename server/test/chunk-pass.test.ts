@@ -252,6 +252,23 @@ describe("chunk requests with a Chunk pass (ADR 0046)", () => {
     expect(await refused.text()).toContain("revoked");
   });
 
+  it("refuses an upload with the pass of a sign-in its command line logged out of", async () => {
+    const { tokens, clientId, pass } = await mount();
+    const revoked = await send(
+      new Request("https://flarefs.test/oauth/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ token: tokens.refresh_token, token_type_hint: "refresh_token", client_id: clientId }),
+      }),
+      oauthEnv(),
+    );
+    expect(revoked.status).toBe(200);
+    const { bytes, hash } = await chunk();
+    const refused = await put(hash, bytes, { [CHUNK_PASS_HEADER]: pass }, oauthEnv());
+    expect(refused.status).toBe(401);
+    expect(await refused.text()).toContain("revoked");
+  });
+
   it("gives a new pass with each Renew, expiring with the renewed sign-in", async () => {
     vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
     const { tokens, clientId, client, pass } = await mount();
