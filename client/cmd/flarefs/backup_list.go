@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"log/slog"
 	"strings"
 	"text/tabwriter"
@@ -80,12 +81,12 @@ func (c *backupListCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, 
 	if err != nil {
 		return err
 	}
-	r, err := backup.Open(cfg.folder, slog.New(slog.NewTextHandler(c.env.stderr, nil)))
+	r, err := backup.Open(ctx, cfg.folder, slog.New(slog.NewTextHandler(c.env.stderr, nil)))
 	if err != nil {
 		return fmt.Errorf("opening the Backup: %w", err)
 	}
 	if cfg.files == nil {
-		return listSnapshots(r, c.env.stdout)
+		return listSnapshots(ctx, r, c.env.stdout)
 	}
 	return listBackedUpFiles(ctx, r, *cfg.files, c.env.stdout, c.env.stderr)
 }
@@ -118,17 +119,23 @@ func newBackupListConfig(args []string, flags backupListFlags, env environment) 
 }
 
 // listSnapshots prints the Backup's snapshots to out, newest first.
-func listSnapshots(r *backup.Reader, out io.Writer) error {
-	snapshots, err := r.Snapshots()
+func listSnapshots(ctx context.Context, r *backup.Reader, out io.Writer) error {
+	snapshots, err := r.Snapshots(ctx)
 	if err != nil {
 		return fmt.Errorf("listing the snapshots: %w", err)
 	}
 	volume, server := r.Volume()
-	// The tabwriter buffers, and any error writing to out comes back from Flush.
-	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	// The tabwriter can lose an error from before its Flush, so write through
+	// a bufio.Writer, whose Flush returns the first one.
+	buf := bufio.NewWriter(out)
+	w := tabwriter.NewWriter(buf, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintf(w, "Backup of the Volume %s from %s\n", volume, server)
 	_, _ = fmt.Fprintln(w, "SNAPSHOT\tTAKEN\tSTATE\tCHUNKS\tMISSING\tBYTES ADDED\tBYTES OF RECORDS")
 	for _, s := range snapshots {
+		if s.Unreadable {
+			_, _ = fmt.Fprintf(w, "%s\t-\tunreadable\t-\t-\t-\t-\n", s.ID)
+			continue
+		}
 		state, missing := "complete", fmt.Sprint(s.Missing)
 		switch {
 		case !s.Finished:
@@ -140,7 +147,7 @@ func listSnapshots(r *backup.Reader, out io.Writer) error {
 		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%s\t%d\t%d\n",
 			s.ID, localTime(s.Taken.UnixNano()), state, s.Chunks, missing, s.AddedBytes, s.RecordsBytes)
 	}
-	if err := w.Flush(); err != nil {
+	if err := errors.Join(w.Flush(), buf.Flush()); err != nil {
 		return fmt.Errorf("printing the snapshots: %w", err)
 	}
 	return nil
@@ -161,9 +168,23 @@ func listBackedUpFiles(ctx context.Context, r *backup.Reader, cfg backupFilesCon
 	if _, err := fmt.Fprintf(notes, "Snapshot %s, taken %s%s\n", s.ID, localTime(s.Taken.UnixNano()), lacks); err != nil {
 		return fmt.Errorf("printing the snapshot: %w", err)
 	}
-	at, found := s.Find(cfg.path)
+	if err := printFiles(ctx, s, cfg.path, out); err != nil {
+		return fmt.Errorf("listing the files of the snapshot %s: %w", s.ID, err)
+	}
+	return nil
+}
+
+// snapshotFiles is what's in a snapshot, as backup.Snapshot has it.
+type snapshotFiles interface {
+	Find(path []string) (backup.Found, bool)
+	Walk(at backup.Entry) iter.Seq2[[]string, backup.Entry]
+}
+
+// printFiles prints the file or folder at path, and everything under it.
+func printFiles(ctx context.Context, s snapshotFiles, path []string, out io.Writer) error {
+	at, found := s.Find(path)
 	if !found {
-		return fmt.Errorf("the snapshot %s has no file or folder %s", s.ID, strings.Join(cfg.path, "/"))
+		return fmt.Errorf("there's no file or folder %s", strings.Join(path, "/"))
 	}
 	// Columns of a fixed width, and the path last, so that a whole Volume
 	// needn't be held to line them up. An error comes back from Flush.
@@ -180,12 +201,12 @@ func listBackedUpFiles(ctx context.Context, r *backup.Reader, cfg backupFilesCon
 	line(at.Path, at.Entry)
 	for under, e := range s.Walk(at.Entry) {
 		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("listing the files: %w", err)
+			return err //nolint:wrapcheck // the caller says what was interrupted.
 		}
 		line(append(at.Path[:len(at.Path):len(at.Path)], under...), e)
 	}
 	if err := w.Flush(); err != nil {
-		return fmt.Errorf("printing the files: %w", err)
+		return fmt.Errorf("printing them: %w", err)
 	}
 	return nil
 }

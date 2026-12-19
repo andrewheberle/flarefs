@@ -2,12 +2,18 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
+	"errors"
+	"io"
+	"iter"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/andrewheberle/flarefs/client/internal/backup"
 )
 
 func TestNewBackupListConfig(t *testing.T) {
@@ -85,8 +91,11 @@ func TestBackupListSnapshots(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(lines) != 5 || !strings.Contains(lines[0], "dev from https://flarefs.example.com") {
+	if len(lines) != 6 || !strings.Contains(lines[0], "dev from https://flarefs.example.com") {
 		t.Fatalf("it printed\n%s", out.String())
+	}
+	if got, want := strings.Fields(lines[2]), []string{"20270105T030405Z", "-", "unreadable", "-", "-", "-", "-"}; !slices.Equal(got, want) {
+		t.Errorf("the damaged one is %q, want %q", got, want)
 	}
 	// Without the local time taken, which is two fields.
 	for i, want := range [][]string{
@@ -94,12 +103,94 @@ func TestBackupListSnapshots(t *testing.T) {
 		{"20270103T030405Z", "incomplete", "0", "2", "0", "0"},
 		{"20270102T030405Z", "complete", "12", "0", "345", "678"},
 	} {
-		fields := strings.Fields(lines[i+2])
+		fields := strings.Fields(lines[i+3])
 		if len(fields) != 8 || !slices.Equal(slices.Delete(fields, 1, 3), want) {
-			t.Errorf("line %q, want %q", lines[i+2], want)
+			t.Errorf("line %q, want %q", lines[i+3], want)
 		}
 	}
 	if !strings.Contains(notes.String(), "20270105T030405Z.json") {
 		t.Errorf("it didn't log the damaged manifest: %s", notes.String())
+	}
+}
+
+// fakeFiles is a snapshot with one folder, Docs, holding a file.
+type fakeFiles struct{}
+
+func (fakeFiles) Find(path []string) (backup.Found, bool) {
+	switch strings.ToLower(strings.Join(path, "/")) {
+	case "":
+		return backup.Found{Entry: backup.Entry{ID: 1, Folder: true}}, true
+	case "docs":
+		return backup.Found{Entry: backup.Entry{ID: 2, Folder: true}, Path: []string{"Docs"}}, true
+	case "docs/a b.txt":
+		return backup.Found{Entry: backup.Entry{ID: 3, Size: 12}, Path: []string{"Docs", "a b.txt"}}, true
+	}
+	return backup.Found{}, false
+}
+
+func (fakeFiles) Walk(at backup.Entry) iter.Seq2[[]string, backup.Entry] {
+	return func(yield func([]string, backup.Entry) bool) {
+		file := backup.Entry{ID: 3, Size: 12}
+		switch at.ID {
+		case 1:
+			_ = yield([]string{"Docs"}, backup.Entry{ID: 2, Folder: true}) && yield([]string{"Docs", "a b.txt"}, file)
+		case 2:
+			yield([]string{"a b.txt"}, file)
+		}
+	}
+}
+
+func TestPrintFiles(t *testing.T) {
+	for path, want := range map[string][]string{
+		"/":            {"- /", "- /Docs/", "12 /Docs/a b.txt"},
+		"docs":         {"- /Docs/", "12 /Docs/a b.txt"},
+		"docs/A B.txt": {"12 /Docs/a b.txt"},
+	} {
+		var out bytes.Buffer
+		if err := printFiles(t.Context(), fakeFiles{}, splitPath(path), &out); err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+		var got []string
+		for _, line := range lines[1:] {
+			size, _, _ := strings.Cut(strings.TrimSpace(line), " ")
+			_, name, _ := strings.Cut(line, "/")
+			got = append(got, size+" /"+name)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s lists %q, want %q", path, got, want)
+		}
+	}
+
+	if err := printFiles(t.Context(), fakeFiles{}, []string{"nope"}, io.Discard); err == nil || !strings.Contains(err.Error(), "no file or folder nope") {
+		t.Errorf("a missing path: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := printFiles(ctx, fakeFiles{}, nil, io.Discard); !errors.Is(err, context.Canceled) {
+		t.Errorf("when cancelled: %v", err)
+	}
+}
+
+// failsOnce fails its first write, and takes the rest.
+type failsOnce struct{ failed bool }
+
+func (w *failsOnce) Write(b []byte) (int, error) {
+	if !w.failed {
+		w.failed = true
+		return 0, io.ErrShortWrite
+	}
+	return len(b), nil
+}
+
+func TestBackupListReportsAFailedWrite(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "backup.json"), []byte(`{"format": 1, "volume": "dev"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := keyEnv(nil, nil, &bytes.Buffer{})
+	env.stdout = &failsOnce{}
+	if err := run(t.Context(), []string{"backup", "list", dir}, env); !errors.Is(err, io.ErrShortWrite) {
+		t.Errorf("err = %v", err)
 	}
 }

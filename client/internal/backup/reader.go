@@ -23,6 +23,7 @@ import (
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/names"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
+	"github.com/andrewheberle/flarefs/client/internal/vfs"
 )
 
 // listTries is how many times the snapshots are listed, if one goes as its
@@ -42,7 +43,10 @@ type Reader struct {
 }
 
 // Open opens the Backup in the folder at dir for reading.
-func Open(dir string, log *slog.Logger) (*Reader, error) {
+func Open(ctx context.Context, dir string, log *slog.Logger) (*Reader, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("opening the folder: %w", err)
+	}
 	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("the folder %s doesn't exist", dir)
 	}
@@ -72,6 +76,9 @@ func (r *Reader) Volume() (volume, server string) { return r.id.Volume, r.id.Ser
 // key.
 type SnapshotInfo struct {
 	ID string
+	// Unreadable is whether its manifest can't be read, which leaves only
+	// its ID.
+	Unreadable bool
 	// Taken is when its export started.
 	Taken time.Time
 	// Finished is whether the run that takes it is done. Until then, or the
@@ -96,64 +103,95 @@ func (m manifest) describe() SnapshotInfo {
 	}
 }
 
-// Snapshots lists the snapshots, newest first, with any that's unfinished.
-// One whose manifest can't be read is logged and left out.
-func (r *Reader) Snapshots() ([]SnapshotInfo, error) {
-	finished, partial, err := r.manifests()
+// Snapshots lists the snapshots, newest first, with any that's unfinished
+// or whose manifest can't be read, which is logged too.
+func (r *Reader) Snapshots(ctx context.Context) ([]SnapshotInfo, error) {
+	found, err := r.find(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if partial != nil {
-		finished = append(finished, *partial)
-	}
-	infos := make([]SnapshotInfo, 0, len(finished))
-	for _, m := range finished {
+	var infos []SnapshotInfo
+	for _, m := range found.all() {
 		infos = append(infos, m.describe())
+	}
+	for _, u := range found.unreadable {
+		if !slices.ContainsFunc(infos, func(s SnapshotInfo) bool { return s.ID == u.id() }) {
+			infos = append(infos, SnapshotInfo{ID: u.id(), Unreadable: true})
+		}
 	}
 	slices.SortFunc(infos, func(a, b SnapshotInfo) int { return strings.Compare(b.ID, a.ID) })
 	return infos, nil
 }
 
-func (r *Reader) manifests() (finished []manifest, partial *manifest, err error) {
+// find reads the manifests, and logs those it can't.
+func (r *Reader) find(ctx context.Context) (found foundSnapshots, err error) {
 	for range listTries {
-		finished, partial, err = readSnapshots(r.files, r.log)
-		if !errors.Is(err, fs.ErrNotExist) {
+		if err := ctx.Err(); err != nil {
+			return found, fmt.Errorf("reading the snapshots: %w", err)
+		}
+		if found, err = readSnapshots(r.files); err != nil {
+			return found, fmt.Errorf("reading the snapshots: %w", err)
+		}
+		if !slices.ContainsFunc(found.unreadable, func(u unreadableManifest) bool { return errors.Is(u.err, fs.ErrNotExist) }) {
 			break
 		}
 	}
-	if err != nil {
-		return nil, nil, fmt.Errorf("reading the snapshots: %w", err)
+	found.logUnreadable(r.log)
+	if found.partial != nil && isFinished(found.finished, *found.partial) {
+		found.partial = nil
 	}
-	if partial != nil && isFinished(finished, *partial) {
-		partial = nil
-	}
-	return finished, partial, nil
+	return found, nil
 }
 
+// all returns every manifest that was read.
+func (s foundSnapshots) all() []manifest {
+	all := slices.Clone(s.finished)
+	if s.partial != nil {
+		all = append(all, *s.partial)
+	}
+	return all
+}
+
+// id returns the ID of the manifest's snapshot, which its name starts with.
+func (u unreadableManifest) id() string {
+	id, _, _ := strings.Cut(u.name, ".")
+	return id
+}
+
+// partial reports whether it's of a snapshot that isn't finished.
+func (u unreadableManifest) partial() bool { return strings.HasSuffix(u.name, partialSuffix) }
+
 // choose returns the manifest of the finished snapshot id, or of the newest
-// complete one if id is empty.
-func (r *Reader) choose(id string) (manifest, error) {
-	finished, partial, err := r.manifests()
+// complete one if id is empty. If a newer one can't be read, which is the
+// newest complete one isn't known, so it has to be named.
+func (r *Reader) choose(ctx context.Context, id string) (manifest, error) {
+	found, err := r.find(ctx)
 	if err != nil {
 		return manifest{}, err
 	}
 	if id == "" {
-		for _, m := range slices.Backward(finished) {
-			if m.Complete {
-				return m, nil
+		for _, m := range slices.Backward(found.finished) {
+			if !m.Complete {
+				continue
 			}
+			for _, u := range found.unreadable {
+				if !u.partial() && u.id() > m.ID {
+					return manifest{}, fmt.Errorf("the manifest of the snapshot %s can't be read, and the newest complete one that can is the older %s: name a snapshot to use", u.id(), m.ID)
+				}
+			}
+			return m, nil
 		}
-		if len(finished) > 0 {
+		if len(found.finished) > 0 {
 			return manifest{}, errors.New("the Backup has no complete snapshot: name an incomplete one to use it")
 		}
 		return manifest{}, errors.New("the Backup has no finished snapshot")
 	}
-	for _, m := range finished {
+	for _, m := range found.finished {
 		if m.ID == id {
 			return m, nil
 		}
 	}
-	if partial != nil && partial.ID == id {
+	if found.partial != nil && found.partial.ID == id {
 		return manifest{}, fmt.Errorf("the snapshot %s isn't finished: run the Backup again to finish it", id)
 	}
 	return manifest{}, fmt.Errorf("the Backup has no snapshot %s that can be read", id)
@@ -162,21 +200,27 @@ func (r *Reader) choose(id string) (manifest, error) {
 // unwrap returns the cipher for the Volume's key. Whichever master key
 // wrapped it, it's the same key (ADR 0028), so any that the folder still
 // has the wrapping of will do. An error names the newest's.
-func (r *Reader) unwrap(master MasterKey) (*volumeCipher, error) {
-	b, err := fs.ReadFile(r.files, path.Join(keysDir, master.ID()+".json"))
+func (r *Reader) unwrap(ctx context.Context, master MasterKey) (*volumeCipher, error) {
+	name := path.Join(keysDir, master.ID()+".json")
+	b, err := fs.ReadFile(r.files, name)
 	if errors.Is(err, fs.ErrNotExist) {
-		finished, partial, err := r.manifests()
-		if err != nil {
-			return nil, err
+		found, findErr := r.find(ctx)
+		if findErr != nil {
+			return nil, findErr
 		}
-		if partial != nil {
-			finished = append(finished, *partial)
-		}
-		if len(finished) == 0 {
+		all := found.all()
+		if len(all) == 0 {
 			return nil, errors.New("the Backup has no snapshot that says which master key it needs")
 		}
-		newest := slices.MaxFunc(finished, func(a, b manifest) int { return strings.Compare(a.ID, b.ID) })
-		return nil, fmt.Errorf("the Backup needs the master key with the ID %s, and the one given has the ID %s", newest.MasterKeyID, master.ID())
+		newest := slices.MaxFunc(all, func(a, b manifest) int { return strings.Compare(a.ID, b.ID) })
+		if newest.MasterKeyID != master.ID() {
+			return nil, fmt.Errorf("the Backup needs the master key with the ID %s, and the one given has the ID %s", newest.MasterKeyID, master.ID())
+		}
+		// It's the right one. A run may have added the file since, after a
+		// rotation, as it does so before it writes the manifest.
+		if b, err = fs.ReadFile(r.files, name); errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("the master key is the right one, but the Backup lacks the Volume's key that it wraps: %s is missing", name)
+		}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("reading the Volume's wrapped key: %w", err)
@@ -194,8 +238,8 @@ func (r *Reader) unwrap(master MasterKey) (*volumeCipher, error) {
 // Entry is a file or folder in a snapshot.
 type Entry struct {
 	ID uint64
-	// parent is the folder holding it, or 0 for the root and for a file
-	// that had lost its name.
+	// parent is the folder holding it, or 0 for the root and for a file or
+	// folder that had lost its name.
 	parent     uint64
 	Name       string
 	Folder     bool
@@ -225,12 +269,15 @@ type Snapshot struct {
 func (r *Reader) Snapshot(ctx context.Context, id string, master MasterKey) (_ *Snapshot, err error) {
 	ctx, span := tracing.Start(ctx, "backup open snapshot")
 	defer tracing.End(span, &err)
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("opening the snapshot: %w", err)
+	}
 	// The key first, as reading the records takes a while.
-	c, err := r.unwrap(master)
+	c, err := r.unwrap(ctx, master)
 	if err != nil {
 		return nil, err
 	}
-	m, err := r.choose(id)
+	m, err := r.choose(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -255,10 +302,10 @@ func (r *Reader) Snapshot(ctx context.Context, id string, master MasterKey) (_ *
 		return nil, fmt.Errorf("reading the records of the snapshot %s: %w", m.ID, err)
 	}
 	slices.SortFunc(s.entries, func(a, b Entry) int { return cmp.Compare(a.parent, b.parent) })
-	// The root has no folder above it, and neither has a file that had lost
-	// its name.
+	// The root has no folder above it, but nor has a file or folder that was
+	// deleted while something had it open.
 	for _, e := range s.children(0) {
-		if e.Folder {
+		if e.Folder && e.ID == vfs.RootID {
 			s.root = e
 			return s, nil
 		}
@@ -372,11 +419,11 @@ const (
 )
 
 // Extents returns the content of the file e, in order.
-func (s *Snapshot) Extents(e Entry) ([]Extent, error) {
+func (s *Snapshot) Extents(ctx context.Context, e Entry) ([]Extent, error) {
 	if e.Folder || e.Size == 0 {
 		return nil, nil
 	}
-	list, err := s.record("extents " + strconv.FormatUint(e.ID, 10) + " " + strconv.FormatUint(e.Generation, 10))
+	list, err := s.record(ctx, "extents "+strconv.FormatUint(e.ID, 10)+" "+strconv.FormatUint(e.Generation, 10))
 	if err != nil {
 		return nil, fmt.Errorf("reading an extent list: %w", err)
 	}
@@ -390,7 +437,7 @@ func (s *Snapshot) Extents(e Entry) ([]Extent, error) {
 		return nil, errors.New("reading an extent list: its index has the wrong length")
 	}
 	for page := range slices.Chunk(index, packedPage) {
-		r, err := s.record(fmt.Sprintf("page %x", page[:sha256.Size]))
+		r, err := s.record(ctx, fmt.Sprintf("page %x", page[:sha256.Size]))
 		if err != nil {
 			return nil, fmt.Errorf("reading a page of an extent list: %w", err)
 		}
@@ -417,7 +464,10 @@ func (s *Snapshot) Extents(e Entry) ([]Extent, error) {
 }
 
 // record reads and opens the record with this label.
-func (s *Snapshot) record(label string) (*flarefsv1.ExportedRecord, error) {
+func (s *Snapshot) record(ctx context.Context, label string) (*flarefsv1.ExportedRecord, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err //nolint:wrapcheck // the caller says what was interrupted.
+	}
 	key := s.cipher.recordKey(label)
 	at, found := slices.BinarySearchFunc(s.records, key, func(r recordRef, k recordKey) int { return compareKeys(r.key, k) })
 	if !found {
@@ -432,7 +482,10 @@ func (s *Snapshot) record(label string) (*flarefsv1.ExportedRecord, error) {
 
 // Chunk reads the content of x from the Backup, and checks it. The error
 // wraps fs.ErrNotExist if the Backup lacks the chunk.
-func (s *Snapshot) Chunk(x Extent) (_ []byte, err error) {
+func (s *Snapshot) Chunk(ctx context.Context, x Extent) (_ []byte, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("reading a chunk: %w", err)
+	}
 	dir, name := chunkPath(s.cipher.chunkName(x.SHA256))
 	file, err := s.files.Open(path.Join(chunksDir, dir, name))
 	if err != nil {

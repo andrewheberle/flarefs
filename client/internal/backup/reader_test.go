@@ -22,6 +22,7 @@ import (
 	"time"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/vfs"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -35,7 +36,7 @@ type sealedFixture struct {
 	cipher *volumeCipher
 }
 
-const rootID = 1
+const rootID = vfs.RootID
 
 func newSealedFixture(t *testing.T) *sealedFixture {
 	t.Helper()
@@ -64,7 +65,7 @@ func newMaster(t *testing.T) MasterKey {
 
 // wrapBy has the server give its key wrapped by master, as after a rotation.
 func (f *sealedFixture) wrapBy(master MasterKey) {
-	aead, err := newAEAD(master.key)
+	aead, err := newAEAD(master.key[:])
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -160,7 +161,7 @@ func (f *sealedFixture) file(id, parent, generation uint64, name string, paged b
 
 func (f *sealedFixture) reader() *Reader {
 	f.t.Helper()
-	r, err := Open(f.dir, f.cfg.Logger)
+	r, err := Open(f.t.Context(), f.dir, f.cfg.Logger)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -203,7 +204,7 @@ func extents(t *testing.T, s *Snapshot, path ...string) []Extent {
 	if !found {
 		t.Fatalf("there's no %q", path)
 	}
-	x, err := s.Extents(e.Entry)
+	x, err := s.Extents(t.Context(), e.Entry)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +216,7 @@ func content(t *testing.T, s *Snapshot, path ...string) string {
 	t.Helper()
 	var b []byte
 	for _, x := range extents(t, s, path...) {
-		c, err := s.Chunk(x)
+		c, err := s.Chunk(t.Context(), x)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -231,8 +232,12 @@ func TestReadsASnapshot(t *testing.T) {
 	f.file(4, 2, 1, "plain.txt", false, "one ", "two")
 	f.file(5, rootID, 7, "paged.bin", true, "three ", "four ", "five")
 	f.file(6, rootID, 1, "Nothing", false)
-	// Open somewhere, but deleted.
+	// Open somewhere, but deleted. Several folders, as the order of entries
+	// with the same parent isn't fixed.
 	f.file(7, 0, 1, "", false, "unnamed")
+	for id := uint64(100); id < 120; id++ {
+		f.folder(id, 0, "")
+	}
 	f.record("history 4", true, &flarefsv1.ExportedRecord{Kind: &flarefsv1.ExportedRecord_History{History: &flarefsv1.ExportedHistory{Lineage: 4}}}, nil)
 	f.mustRun()
 
@@ -286,7 +291,7 @@ func TestListsSnapshots(t *testing.T) {
 	f.file(2, rootID, 3, "a", false, "three")
 	f.stopped()
 
-	got, err := f.reader().Snapshots()
+	got, err := f.reader().Snapshots(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,7 +313,7 @@ func TestListsSnapshots(t *testing.T) {
 		t.Errorf("it opened %s", s.ID)
 	}
 	s := f.open(second.ID)
-	if _, err := s.Chunk(extents(t, s, "a")[0]); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := s.Chunk(t.Context(), extents(t, s, "a")[0]); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("reading a missing chunk: %v", err)
 	}
 	for id, want := range map[string]string{got[0].ID: "isn't finished", "20200101T000000Z": "no snapshot", "../" + first.ID: "no snapshot"} {
@@ -385,7 +390,7 @@ func TestReadsWithoutWriting(t *testing.T) {
 		setModes(0o500)
 		defer setModes(0o700)
 	}
-	if got, err := f.reader().Snapshots(); err != nil || len(got) != 1 {
+	if got, err := f.reader().Snapshots(t.Context()); err != nil || len(got) != 1 {
 		t.Errorf("snapshots %v, %v", got, err)
 	}
 	if got := content(t, f.open(""), "a"); got != "one" {
@@ -433,7 +438,7 @@ func TestRefusesADamagedBackup(t *testing.T) {
 			x := extents(t, s, "a")[0]
 			dir, file := chunkPath(s.cipher.chunkName(x.SHA256))
 			change(t, filepath.Join(f.dir, chunksDir, dir, file), edit)
-			if _, err := s.Chunk(x); err == nil || errors.Is(err, fs.ErrNotExist) {
+			if _, err := s.Chunk(t.Context(), x); err == nil || errors.Is(err, fs.ErrNotExist) {
 				t.Errorf("a damaged chunk, %s: %v", name, err)
 			}
 		}
@@ -451,10 +456,10 @@ func TestRefusesADamagedBackup(t *testing.T) {
 
 func TestOpenNeedsABackup(t *testing.T) {
 	log := slog.New(slog.DiscardHandler)
-	if _, err := Open(filepath.Join(t.TempDir(), "nope"), log); err == nil || !strings.Contains(err.Error(), "doesn't exist") {
+	if _, err := Open(t.Context(), filepath.Join(t.TempDir(), "nope"), log); err == nil || !strings.Contains(err.Error(), "doesn't exist") {
 		t.Errorf("a folder that isn't there: %v", err)
 	}
-	if _, err := Open(t.TempDir(), log); err == nil || !strings.Contains(err.Error(), "isn't a Backup") {
+	if _, err := Open(t.Context(), t.TempDir(), log); err == nil || !strings.Contains(err.Error(), "isn't a Backup") {
 		t.Errorf("an empty folder: %v", err)
 	}
 	if _, err := newReader(fstest.MapFS{identityFile: {Data: []byte(`{"format": 2}`)}}, "dir", log); err == nil || !strings.Contains(err.Error(), "newer client") {
@@ -464,7 +469,7 @@ func TestOpenNeedsABackup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := r.Snapshots(); err != nil || len(got) != 0 {
+	if got, err := r.Snapshots(t.Context()); err != nil || len(got) != 0 {
 		t.Errorf("snapshots %v, %v", got, err)
 	}
 }
@@ -488,14 +493,140 @@ func (v *vanishing) Open(name string) (fs.File, error) {
 func TestListsAgainWhenAManifestGoes(t *testing.T) {
 	f := newSealedFixture(t)
 	f.mustRun()
-	for times, wantErr := range map[int]bool{1: false, listTries: true} {
+	for times, wantUnreadable := range map[int]bool{1: false, listTries: true} {
 		r, err := newReader(&vanishing{FS: os.DirFS(f.dir), times: times}, f.dir, f.cfg.Logger)
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := r.Snapshots()
-		if wantErr != errors.Is(err, fs.ErrNotExist) || (!wantErr && len(got) != 1) {
+		got, err := r.Snapshots(t.Context())
+		if err != nil || len(got) != 1 || got[0].Unreadable != wantUnreadable {
 			t.Errorf("gone %d times: %v, %v", times, got, err)
 		}
+	}
+}
+
+func TestUnreadableManifests(t *testing.T) {
+	f := newSealedFixture(t)
+	f.file(2, rootID, 1, "a", false, "one")
+	first := f.mustRun()
+	second := f.mustRun()
+	damage := func(id string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(f.dir, snapshotsDir, id), []byte("damaged"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// One that isn't finished doesn't matter to which is the newest complete one.
+	damage("20990101T000000Z" + partialSuffix)
+	if s := f.open(""); s.ID != second.ID {
+		t.Errorf("it opened %s", s.ID)
+	}
+
+	damage(second.ID + manifestSuffix)
+	got, err := f.reader().Snapshots(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || !got[0].Unreadable || !got[1].Unreadable || got[1].ID != second.ID || got[2].Unreadable || got[2].ID != first.ID {
+		t.Errorf("snapshots %+v", got)
+	}
+	// It doesn't quietly use an older one, unless that's named.
+	if _, err := f.reader().Snapshot(t.Context(), "", f.master); err == nil || !strings.Contains(err.Error(), second.ID) || !strings.Contains(err.Error(), first.ID) {
+		t.Errorf("err = %v, want one naming both snapshots", err)
+	}
+	if s := f.open(first.ID); content(t, s, "a") != "one" {
+		t.Error("the older one doesn't hold its file")
+	}
+}
+
+// lateKey is a Backup where the wrapped key is missing the first few times
+// it's read, as when a run adds it.
+type lateKey struct {
+	fs.FS
+
+	times int
+}
+
+func (l *lateKey) Open(name string) (fs.File, error) {
+	if strings.HasPrefix(name, keysDir) && l.times > 0 {
+		l.times--
+		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
+	}
+	return l.FS.Open(name) //nolint:wrapcheck // a file system's own error.
+}
+
+func TestWrappedKeyAddedMeanwhile(t *testing.T) {
+	f := newSealedFixture(t)
+	f.mustRun()
+	for times, want := range map[int]string{1: "", 2: "the right one"} {
+		r, err := newReader(&lateKey{FS: os.DirFS(f.dir), times: times}, f.dir, f.cfg.Logger)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := r.Snapshot(t.Context(), "", f.master)
+		if err == nil {
+			_ = s.Close()
+		}
+		if (want == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), want)) {
+			t.Errorf("missing %d times: %v, want %q", times, err, want)
+		}
+	}
+}
+
+func TestReadingStopsWhenCancelled(t *testing.T) {
+	f := newSealedFixture(t)
+	f.file(2, rootID, 1, "a", false, "one")
+	f.mustRun()
+	s := f.open("")
+	e, _ := s.Find([]string{"a"})
+	x := extents(t, s, "a")[0]
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for name, read := range map[string]func() error{
+		"Open":      func() error { _, err := Open(ctx, f.dir, f.cfg.Logger); return err },
+		"Snapshots": func() error { _, err := f.reader().Snapshots(ctx); return err },
+		// Rather than that the key is wrong.
+		"Snapshot": func() error { _, err := f.reader().Snapshot(ctx, "", newMaster(t)); return err },
+		"Extents":  func() error { _, err := s.Extents(ctx, e.Entry); return err },
+		"Chunk":    func() error { _, err := s.Chunk(ctx, x); return err },
+	} {
+		if err := read(); !errors.Is(err, context.Canceled) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestRefusesABadExtentList(t *testing.T) {
+	f := newSealedFixture(t)
+	list := func(id uint64, x *flarefsv1.ExportedExtents) {
+		label := fmt.Sprintf("extents %d 1", id)
+		f.entry(&flarefsv1.ExportedEntry{Id: id, Parent: rootID, Name: fmt.Sprint(id), Kind: flarefsv1.Kind_KIND_FILE, Size: 4, Generation: 1}, label)
+		f.record(label, false, &flarefsv1.ExportedRecord{Kind: &flarefsv1.ExportedRecord_Extents{Extents: x}}, nil)
+	}
+	list(2, &flarefsv1.ExportedExtents{FileId: 9, Generation: 1})
+	list(3, &flarefsv1.ExportedExtents{FileId: 3, Generation: 1, List: &flarefsv1.ExportedExtents_Index{Index: make([]byte, 5)}})
+	list(4, &flarefsv1.ExportedExtents{FileId: 4, Generation: 1, List: &flarefsv1.ExportedExtents_Index{Index: make([]byte, packedPage)}})
+	list(5, &flarefsv1.ExportedExtents{FileId: 5, Generation: 1, List: &flarefsv1.ExportedExtents_Extents{Extents: make([]byte, 5)}})
+	list(6, &flarefsv1.ExportedExtents{FileId: 6, Generation: 1, List: &flarefsv1.ExportedExtents_Extents{Extents: make([]byte, packedExtent)}})
+	f.mustRun()
+	s := f.open("")
+	for name, want := range map[string]string{"2": "something else", "3": "index has the wrong length", "4": "a page", "5": "wrong length", "6": "covers 0 bytes"} {
+		e, _ := s.Find([]string{name})
+		if _, err := s.Extents(t.Context(), e.Entry); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("the list of %s: %v, want %q", name, err, want)
+		}
+	}
+}
+
+func TestRunSkipsADanglingManifest(t *testing.T) {
+	f := newSealedFixture(t)
+	f.file(2, rootID, 1, "a", false, "one")
+	f.mustRun()
+	link := filepath.Join(f.dir, snapshotsDir, "20200101T000000Z"+manifestSuffix)
+	if err := os.Symlink(filepath.Join(t.TempDir(), "nope"), link); err != nil {
+		t.Skipf("making a symlink: %v", err)
+	}
+	if err := f.run(); err != nil {
+		t.Errorf("the run failed: %v", err)
 	}
 }

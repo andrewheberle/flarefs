@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"google.golang.org/protobuf/proto"
@@ -44,32 +45,35 @@ var errSealed = errors.New("the Volume's key doesn't open it: it's damaged")
 
 // MasterKey is a master key, which wraps each Volume's key (ADR 0023).
 type MasterKey struct {
-	id  string
-	key []byte
+	id string
+	// key is a pointer because fmt prints a nested one as an address, so a
+	// struct holding a MasterKey doesn't show it either.
+	key *[keyLength]byte
 }
 
 // ParseMasterKey reads a master key as `openssl rand -base64 32` prints it.
-// Its error never quotes the key.
+// Like the server, it doesn't need the padding. Its error never quotes the
+// key.
 func ParseMasterKey(text string) (MasterKey, error) {
-	key, err := base64.StdEncoding.Strict().DecodeString(text)
+	key, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(text, "="))
 	if err != nil || len(key) != keyLength {
 		return MasterKey{}, fmt.Errorf("a master key is %d random bytes in base64, which is 44 characters", keyLength)
 	}
 	mac := hmac.New(sha256.New, key)
 	mac.Write([]byte(masterIDInfo))
-	return MasterKey{id: hex.EncodeToString(mac.Sum(nil)[:8]), key: key}, nil
+	return MasterKey{id: hex.EncodeToString(mac.Sum(nil)[:8]), key: (*[keyLength]byte)(key)}, nil
 }
 
 // ID tells the master key from another without revealing it, as the server
 // names it.
 func (k MasterKey) ID() string { return k.id }
 
-// String keeps the key out of anything that prints or logs it.
+// String names the key by its ID.
 func (k MasterKey) String() string { return "master key " + k.id }
 
 // unwrap returns the cipher for the Volume's key that k wraps.
 func (k MasterKey) unwrap(w wrappedKey) (*volumeCipher, error) {
-	aead, err := newAEAD(k.key)
+	aead, err := newAEAD(k.key[:])
 	if err != nil {
 		return nil, err
 	}

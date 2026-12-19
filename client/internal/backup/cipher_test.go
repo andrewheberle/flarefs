@@ -130,8 +130,15 @@ func TestParseMasterKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := fmt.Sprintf("%v %+v %s", k, k, k); strings.Contains(s, good) || strings.Contains(s, "7 7 7") || !strings.Contains(s, k.ID()) {
-		t.Errorf("it prints as %q", s)
+	holder := struct{ master MasterKey }{k}
+	for _, s := range []string{fmt.Sprintf("%v %+v %s", k, k, k), fmt.Sprintf("%#v", k), fmt.Sprintf("%v %+v", holder, holder), fmt.Sprintf("%#v", holder)} {
+		if strings.Contains(s, "7 7 7") || strings.Contains(s, "0x7, 0x7") || !strings.Contains(s, k.ID()) {
+			t.Errorf("it prints as %q", s)
+		}
+	}
+	// The server takes it without its padding, so it's the same key here.
+	if bare, err := ParseMasterKey(strings.TrimRight(good, "=")); err != nil || bare.ID() != k.ID() {
+		t.Errorf("without padding it's %v, %v", bare, err)
 	}
 	for name, text := range map[string]string{
 		"empty": "", "not base64": "not base64!", "too short": good[:40], "too long": base64.StdEncoding.EncodeToString(make([]byte, 33)), "with a space": " " + good,

@@ -342,10 +342,12 @@ func (f *folder) writeBytes(b []byte, elem ...string) error {
 // and that of one whose chunks are still being copied, if there's one. A
 // manifest that can't be read is logged and left out.
 func (f *folder) snapshots() (finished []manifest, partial *manifest, err error) {
-	finished, partial, err = readSnapshots(os.DirFS(f.dir), f.log)
+	found, err := readSnapshots(os.DirFS(f.dir))
 	if err != nil {
 		return nil, nil, err
 	}
+	found.logUnreadable(f.log)
+	finished, partial = found.finished, found.partial
 	if partial != nil && isFinished(finished, *partial) {
 		// The run stopped just before it removed it.
 		if err := f.remove(snapshotsDir, partial.ID+partialSuffix); err != nil {
@@ -362,13 +364,31 @@ func isFinished(finished []manifest, m manifest) bool {
 	return slices.ContainsFunc(finished, func(f manifest) bool { return f.ID == m.ID })
 }
 
-// readSnapshots reads the manifests in a Backup's files, as
-// folder.snapshots gives them. The partial one's snapshot may be among the
-// finished.
-func readSnapshots(files fs.FS, log *slog.Logger) (finished []manifest, partial *manifest, err error) {
+// foundSnapshots is what a Backup's files have for snapshots.
+type foundSnapshots struct {
+	// finished is oldest first, and partial's snapshot may be among them.
+	finished   []manifest
+	partial    *manifest
+	unreadable []unreadableManifest
+}
+
+// unreadableManifest is a manifest that can't be read, and why.
+type unreadableManifest struct {
+	name string
+	err  error
+}
+
+func (s foundSnapshots) logUnreadable(log *slog.Logger) {
+	for _, u := range s.unreadable {
+		log.Error("a snapshot's manifest can't be read: leaving it out", slog.String("manifest", u.name), slog.Any("err", u.err))
+	}
+}
+
+// readSnapshots reads the manifests in a Backup's files.
+func readSnapshots(files fs.FS) (found foundSnapshots, err error) {
 	entries, err := fs.ReadDir(files, snapshotsDir)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, nil, fmt.Errorf("listing the snapshots: %w", err)
+		return found, fmt.Errorf("listing the snapshots: %w", err)
 	}
 	for _, e := range entries {
 		name, isPartial := strings.CutSuffix(e.Name(), partialSuffix)
@@ -379,24 +399,21 @@ func readSnapshots(files fs.FS, log *slog.Logger) (finished []manifest, partial 
 			}
 		}
 		m, err := readManifest(files, e.Name())
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil, err
-		}
 		if err == nil && m.ID != name {
 			err = fmt.Errorf("it says it's the snapshot %q", m.ID)
 		}
 		if err != nil {
-			log.Error("a snapshot's manifest can't be read: leaving it out", slog.String("manifest", e.Name()), slog.Any("err", err))
+			found.unreadable = append(found.unreadable, unreadableManifest{name: e.Name(), err: err})
 			continue
 		}
 		if isPartial {
-			partial = &m
+			found.partial = &m
 		} else {
-			finished = append(finished, m)
+			found.finished = append(found.finished, m)
 		}
 	}
-	slices.SortFunc(finished, func(a, b manifest) int { return strings.Compare(a.ID, b.ID) })
-	return finished, partial, nil
+	slices.SortFunc(found.finished, func(a, b manifest) int { return strings.Compare(a.ID, b.ID) })
+	return found, nil
 }
 
 func readManifest(files fs.FS, name string) (manifest, error) {
