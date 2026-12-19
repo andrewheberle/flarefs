@@ -4,6 +4,7 @@ package integration
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"io"
 	"math"
@@ -187,7 +188,11 @@ func (pr profile) String() string {
 // cut when it sees a chunk upload.
 //
 // It reads each connection as HTTP/1.1, a request at a time, so each
-// chunk request pays its own cost. A WebSocket upgrade, such as the
+// chunk request pays its own cost. A request reaches the server after its
+// bytes have crossed the uplink and its cost has passed, less the one way
+// its response takes back, so what the server does in reply, such as
+// landing a Commit held for an uploaded chunk (ADR 0021), happens when it
+// would over the network (#504). A WebSocket upgrade, such as the
 // Session's, turns the connection into a byte pump with the profile's
 // latency each way. With jitter, each cost and latency is drawn afresh.
 type proxy struct {
@@ -302,7 +307,7 @@ func (p *proxy) handle(c net.Conn) {
 // connection to pump.
 func (p *proxy) exchange(c, s net.Conn) {
 	cr, sr := bufio.NewReader(c), bufio.NewReader(s)
-	toServer, toClient := p.writer(s, p.upLink), p.writer(c, p.downLink)
+	toClient := p.writer(c, p.downLink)
 	for {
 		req, err := http.ReadRequest(cr)
 		if err != nil {
@@ -316,10 +321,19 @@ func (p *proxy) exchange(c, s net.Conn) {
 		if kind == "get" && p.isServed(key) {
 			kind = "cached"
 		}
-		if err := req.Write(toServer); err != nil {
+		// The request crosses the uplink here, but is held from the
+		// server until its cost, less the way back, has passed.
+		var held bytes.Buffer
+		if err := req.Write(p.writer(&held, p.upLink)); err != nil {
 			return
 		}
-		due := time.Now().Add(p.cost(kind))
+		cost := p.cost(kind)
+		due := time.Now().Add(cost)
+		back := min(p.delay(p.prof.oneWay), cost)
+		time.Sleep(cost - back)
+		if _, err := p.writer(s, &link{}).Write(held.Bytes()); err != nil {
+			return
+		}
 		resp, err := http.ReadResponse(sr, req)
 		if err != nil {
 			return
@@ -464,7 +478,7 @@ const linkPiece = 16 << 10
 
 // writer writes to dst over l, holding writes while the proxy is
 // stalled.
-func (p *proxy) writer(dst net.Conn, l *link) io.Writer {
+func (p *proxy) writer(dst io.Writer, l *link) io.Writer {
 	return writerFunc(func(b []byte) (int, error) {
 		written := 0
 		for len(b) > 0 {

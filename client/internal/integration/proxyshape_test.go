@@ -22,6 +22,8 @@ import (
 // cost and bandwidth, against a stand-in server.
 func TestProxyShapes(t *testing.T) {
 	const chunk = 256 << 10
+	// arrivals has the time each upload's body reached the server.
+	arrivals := make(chan time.Time, 16)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Header.Get("Upgrade") == "websocket":
@@ -36,6 +38,7 @@ func TestProxyShapes(t *testing.T) {
 			_, _ = io.Copy(c, rw)
 		case r.Method == http.MethodPut:
 			_, _ = io.Copy(io.Discard, r.Body)
+			arrivals <- time.Now()
 			w.WriteHeader(http.StatusCreated)
 		case r.URL.Path == "/v1/volumes/dev/chunks/a" || r.URL.Path == "/v1/volumes/dev/chunks/b":
 			_, _ = w.Write(make([]byte, chunk))
@@ -95,6 +98,26 @@ func TestProxyShapes(t *testing.T) {
 			}
 		})
 	}
+	for len(arrivals) > 0 {
+		<-arrivals
+	}
+
+	// A Commit sent alongside its chunks is held until the chunks are
+	// recorded (ADR 0021), so an upload must reach the server when it
+	// would over the network: after its cost, less the one way its
+	// response takes back. Reaching it at once let the Commit's reply
+	// overtake the upload by nearly its whole cost (#504).
+	t.Run("an upload reaches the server one way before its response returns", func(t *testing.T) {
+		start := time.Now()
+		got := do(t, http.MethodPut, "/v1/volumes/dev/chunks/e", chunk)
+		arrived := (<-arrivals).Sub(start)
+		if want := prof.put.p50 - prof.oneWay.p50 + transfer(chunk, prof.up); arrived < want {
+			t.Errorf("the upload reached the server after %s, want at least %s", arrived, want)
+		}
+		if want := prof.put.p50 + transfer(chunk, prof.up); got < want || got > want+150*time.Millisecond {
+			t.Errorf("the upload took %s, want %s", got, want)
+		}
+	})
 
 	t.Run("a download after forgetting the cache comes from R2", func(t *testing.T) {
 		p.forgetCache()
