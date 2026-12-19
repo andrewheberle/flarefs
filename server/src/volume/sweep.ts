@@ -1044,7 +1044,7 @@ function trimBatch(sql: SqlStorage, state: State, now: bigint, limits: SweepLimi
  * without many large files finishes at once, saving an alarm.
  */
 function expiryBatch(sql: SqlStorage, after: number, state: State, now: bigint, limits: SweepLimits): Omit<SweepResult, "listing"> {
-  const batch = expireBatch(sql, after, state.started, limits);
+  const batch = expireBatch(sql, after, state.started, limits, now);
   sql.exec(
     "UPDATE gc SET generations_expired = generations_expired + ?, history_after = ?",
     batch.expired,

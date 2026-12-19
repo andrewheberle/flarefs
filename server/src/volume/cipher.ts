@@ -6,7 +6,7 @@
  */
 
 /** The first byte of every sealed chunk: the format below. */
-const FORMAT = 1;
+export const FORMAT = 1;
 
 /** AES-GCM's nonce, in bytes: random for each seal. */
 const NONCE_LENGTH = 12;

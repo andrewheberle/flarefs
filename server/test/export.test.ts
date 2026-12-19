@@ -2,18 +2,20 @@ import { fromBinary } from "@bufbuild/protobuf";
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ExportPageSchema, ExportedRecordSchema, type ExportPage, type ExportedRecord } from "../src/gen/flarefs/v1/export_pb";
+import { ExportPageSchema, ExportedRecordSchema, type ExportPage, type ExportedHistory, type ExportedRecord } from "../src/gen/flarefs/v1/export_pb";
 import { Disposition, Want } from "../src/gen/flarefs/v1/flarefs_pb";
-import { changesSince, lastSeq, reachesBack } from "../src/volume/changes";
-import { recordChunk } from "../src/volume/chunks";
+import { changesSince, lastSeq, reachesBack, recordHistoryChange } from "../src/volume/changes";
+import { chunkKey, recordChunk } from "../src/volume/chunks";
 import { commit, restore } from "../src/volume/content";
-import { EXPORT_KEPT_NS, exportPage, type ExportFrom, type ExportLimits, type PlainRecord } from "../src/volume/export";
+import { EXPORT_KEPT_NS, EXPORT_LIMITS, exportPage, type ExportFrom, type ExportLimits, type PlainRecord } from "../src/volume/export";
 import { moveExtents, pagesNamed, readExtents, removeExtents, type Extent } from "../src/volume/extents";
+import { Phase } from "../src/volume/gc";
 import { expireBatch } from "../src/volume/history";
 import { VolumeObject } from "../src/volume/object";
 import { PageSweep } from "../src/volume/pages";
 import { Refusal } from "../src/volume/refusal";
 import { ALL, DELETE, READ, WRITE } from "../src/volume/share";
+import { sweepBatch, type SweepStore } from "../src/volume/sweep";
 import { ROOT, open, posixRename, release, setDelete, setInfo, unlink, type OpenResult } from "../src/volume/volume";
 import { issueKey } from "./key";
 import { listOf, plain, randomFrom, writeOldExtents } from "./lists";
@@ -22,8 +24,9 @@ import { send } from "./web";
 
 const NS_PER_SECOND = 1_000_000_000n;
 const HOUR = 3_600n * NS_PER_SECOND;
+const DAY = 24n * HOUR;
 const NOW = 1_800_000_000n * NS_PER_SECOND;
-const ONE_PAGE: ExportLimits = { records: 100_000, bytes: 1 << 30, changes: 100_000 };
+const ONE_PAGE: ExportLimits = { records: 100_000, bytes: 1 << 30, changes: 100_000, generations: 100_000 };
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -124,6 +127,7 @@ function contentsOf(records: readonly PlainRecord[]): Contents {
   });
   const entries: Contents["entries"] = {};
   const histories: Contents["histories"] = {};
+  const parts = new Map<string, ExportedHistory[]>();
   const lists: Record<string, readonly string[]> = {};
   for (const kind of opened) {
     switch (kind?.case) {
@@ -133,12 +137,7 @@ function contentsOf(records: readonly PlainRecord[]): Contents {
         break;
       }
       case "history":
-        histories[String(kind.value.lineage)] = {
-          generations: kind.value.generations.map((g) =>
-            [g.fileId, g.generation, g.size, g.createdNs, g.writtenNs, g.changedNs, g.supersededNs, g.machine ?? null, g.parent, g.name].map(String),
-          ),
-          deleted: kind.value.deleted === undefined ? null : [kind.value.deleted.id, kind.value.deleted.path, kind.value.deleted.deletedNs].map(String),
-        };
+        parts.set(String(kind.value.lineage), [...(parts.get(String(kind.value.lineage)) ?? []), kind.value]);
         break;
       case "extents": {
         const { fileId, generation, list } = kind.value;
@@ -150,6 +149,20 @@ function contentsOf(records: readonly PlainRecord[]): Contents {
       case undefined:
         break;
     }
+  }
+  for (const [lineage, held] of parts) {
+    held.sort((a, b) => a.part - b.part);
+    // Each says how many there are, and they're all there.
+    expect(held.map((r) => [r.part, r.parts])).toEqual(held.map((_, i) => [i, held.length]));
+    const deleted = held[0]?.deleted;
+    histories[lineage] = {
+      generations: held.flatMap((r) =>
+        r.generations.map((g) =>
+          [g.fileId, g.generation, g.size, g.createdNs, g.writtenNs, g.changedNs, g.supersededNs, g.machine ?? null, g.parent, g.name].map(String),
+        ),
+      ),
+      deleted: deleted === undefined ? null : [deleted.id, deleted.path, deleted.deletedNs].map(String),
+    };
   }
   const chunks = new Set(records.flatMap((r) => Array.from({ length: r.chunks.length / 32 }, (_, i) => r.chunks.slice(i * 32, i * 32 + 32).toHex())));
   return { entries, histories, lists, chunks: [...chunks].sort() };
@@ -333,6 +346,104 @@ describe("an export", () => {
     });
   });
 
+  it("starts over if the log has lost any change it needs, at either end or between", async () => {
+    await inVolume((sql) => {
+      const finished = exportAll(sql, new Destination(), FULL, () => NOW);
+      const since: ExportFrom = { kind: "since", finished };
+      for (const name of ["a", "b", "c", "d"]) {
+        openAt(sql, [name], NOW);
+      }
+      const first = exportPage(sql, since, NOW, { ...ONE_PAGE, records: 1 });
+      const cursor: ExportFrom = { kind: "cursor", cursor: first.kind === "page" ? first.cursor : "" };
+      const all = sql.exec<{ seq: number }>("SELECT seq FROM changes ORDER BY seq").toArray().map((r) => r.seq);
+      sql.exec("CREATE TABLE kept AS SELECT * FROM changes");
+      const without = (from: ExportFrom, gone: readonly number[]): string => {
+        for (const seq of gone) {
+          sql.exec("DELETE FROM changes WHERE seq = ?", seq);
+        }
+        const answer = exportPage(sql, from, NOW, ONE_PAGE).kind;
+        sql.exec("INSERT OR IGNORE INTO changes SELECT * FROM kept");
+        return answer;
+      };
+      for (const from of [since, cursor]) {
+        expect(without(from, [])).toBe("page");
+        for (const seq of all) {
+          expect(without(from, [seq])).toBe("start over");
+        }
+        expect(without(from, all)).toBe("start over");
+      }
+    });
+  });
+
+  it("hears of what a garbage collection run expires days after it started", async () => {
+    const stub = env.VOLUMES.get(env.VOLUMES.newUniqueId());
+    await runInDurableObject(stub, async (_, { storage }) => {
+      const { sql } = storage;
+      const list = listOf(0, 2);
+      store(sql, list);
+      write(sql, ["doc"], list, NOW - 40n * DAY);
+      unlink(sql, { session: "a", folder: ROOT, name: "doc", isFolder: false }, NOW - 35n * DAY);
+      const none: SweepStore = new Proxy({} as SweepStore, { // Trimming uses nothing of R2, so none of it is there.
+        get: (): never => {
+          throw new Error("trimming used R2");
+        },
+      });
+      const run = async (started: bigint, now: bigint): Promise<void> => {
+        sql.exec("UPDATE gc SET run = run + 1, started_ns = CAST(? AS INTEGER), phase = ?, history_after = NULL", started.toString(), Phase.TRIM);
+        await sweepBatch(none, storage, null, () => now);
+      };
+      const destination = new Destination();
+      const finished = exportAll(sql, destination, FULL, () => NOW + 3n * DAY);
+      // This run started before the export, but couldn't go on until after it.
+      await run(NOW, NOW + 4n * DAY);
+      expect(sql.exec("SELECT 1 FROM history").toArray()).toEqual([]);
+      // A later one trims what was logged by the first day.
+      await run(NOW + 31n * DAY, NOW + 31n * DAY);
+      exportAll(sql, destination, { kind: "since", finished }, () => NOW + 31n * DAY);
+      expect(contentsOf(destination.prune())).toEqual(contentsIn(sql));
+      expect(contentsOf(destination.prune()).histories).toEqual({});
+    });
+  });
+
+  it("splits a long history into records of a bounded size, and drops those it no longer takes", async () => {
+    await inVolume((sql) => {
+      const id = openAt(sql, ["doc"], NOW).entry.id;
+      const long = "文".repeat(255);
+      // Empty, so none has an extent list.
+      sql.exec(
+        `WITH RECURSIVE n (g) AS (SELECT 1 UNION ALL SELECT g + 1 FROM n WHERE g < 5000)
+         INSERT INTO history (lineage, ino, generation, size, btime_ns, mtime_ns, ctime_ns, superseded_ns, machine, parent, name)
+         SELECT ?, ?, g, 0, 1, 1, 1, CAST(? AS INTEGER), ?, 1, ? FROM n`,
+        id,
+        id,
+        NOW.toString(),
+        long,
+        long,
+      );
+      const parts = (records: readonly PlainRecord[]): [string, boolean][] => records.filter((r) => r.label.startsWith("history ")).map((r) => [r.label, r.root]);
+      const given: [string, boolean][] = [];
+      let from: ExportFrom = FULL;
+      for (let finished = false; !finished; ) {
+        const page = exportPage(sql, from, NOW, EXPORT_LIMITS);
+        if (page.kind !== "page") {
+          throw new Error(page.kind);
+        }
+        const sizes = page.records.map((r) => r.value?.byteLength ?? 0);
+        expect(Math.max(...sizes)).toBeLessThan(2 * 1024 * 1024);
+        expect(sizes.reduce((n, size) => n + size, 0)).toBeLessThan(EXPORT_LIMITS.bytes + 2 * 1024 * 1024);
+        given.push(...parts(page.records));
+        finished = page.finished;
+        from = finished ? { kind: "since", finished: page.cursor } : { kind: "cursor", cursor: page.cursor };
+      }
+      expect(given).toHaveLength(5);
+      sql.exec("DELETE FROM history WHERE generation > 2500");
+      recordHistoryChange(sql, id, id, NOW);
+      const next = exportPage(sql, from, NOW, EXPORT_LIMITS);
+      const h = `history ${String(id)}`;
+      expect(next.kind === "page" ? parts(next.records) : next.kind).toEqual([[h, true], [`${h} 1`, false], [`${h} 2`, false]]);
+    });
+  });
+
   it("refuses to start from an export that didn't finish, or from anything else", async () => {
     await inVolume((sql) => {
       openAt(sql, ["a"], NOW);
@@ -358,7 +469,7 @@ describe("an export", () => {
       write(sql, ["large"], list, NOW);
       const before = sql.databaseSize;
       const changes = sql.exec<{ n: number }>("SELECT total_changes() AS n").one().n;
-      exportAll(sql, new Destination(), FULL, () => NOW, { records: 2, bytes: 1, changes: 1 });
+      exportAll(sql, new Destination(), FULL, () => NOW, { records: 2, bytes: 1, changes: 1, generations: 1 });
       expect(sql.exec<{ n: number }>("SELECT total_changes() AS n").one().n).toBe(changes);
       expect(sql.databaseSize).toBe(before);
     });
@@ -463,7 +574,7 @@ describe("an export", () => {
       const destination = new Destination();
       let from: ExportFrom = FULL;
       for (let i = 0; i < 6; i++) {
-        const limits: ExportLimits = { records: 1 + random(6), bytes: random(2) === 0 ? 1 : 300_000, changes: 1 + random(8) };
+        const limits: ExportLimits = { records: 1 + random(6), bytes: random(2) === 0 ? 1 : 300_000, changes: 1 + random(8), generations: 1 + random(3) };
         let left = 60; // So it ends.
         const finished = exportAll(sql, destination, from, () => now, limits, () => {
           for (let n = random(3); n > 0 && left > 0; n--, left--) {
@@ -557,7 +668,7 @@ describe("the backup routes", () => {
     const sha256 = new Uint8Array(await crypto.subtle.digest("SHA-256", content));
     await object().storeChunk(VOLUME, sha256.toHex(), content.slice().buffer);
     const id = await runInDurableObject(object(), (instance: VolumeObject, { storage }) => {
-      instance.exportLimits = { records: 1, bytes: 1, changes: 1 };
+      instance.exportLimits = { records: 1, bytes: 1, changes: 1, generations: 1 };
       return write(storage.sql, ["secret-name.xlsx"], [{ sha256, length: content.length }], BigInt(Date.now()) * 1_000_000n);
     });
 
@@ -654,6 +765,20 @@ describe("the backup routes", () => {
     expect(await status(`backup/export?from=${finished}`)).toBe(200);
     await runInDurableObject(object(), (_, { storage }) => storage.sql.exec("UPDATE incarnation SET value = randomblob(16)"));
     expect(await status(`backup/export?from=${finished}`)).toBe(410);
+  });
+
+  it.each([
+    { what: "one that can't be taken for a sealed one", first: 0x50 },
+    { what: "one that starts as a sealed one does", first: 1 },
+  ])("never give a chunk stored in plaintext: $what", async ({ first }) => {
+    const { key } = await issueKey("export-backup", ["backup"]);
+    const content = new TextEncoder().encode("a chunk from before chunks were sealed, kept after its migration");
+    content[0] = first;
+    const name = new Uint8Array(await crypto.subtle.digest("SHA-256", content)).toHex();
+    await env.CHUNKS.put(chunkKey(VOLUME, name), content);
+    const response = await request(key, `backup/chunks/${name}`);
+    expect(response.status).toBe(404);
+    expect(await response.text()).toBe("No such chunk");
   });
 
   it("answer 503 when the Volume can't be read", async () => {

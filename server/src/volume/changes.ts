@@ -34,6 +34,11 @@ export function recordHistoryChange(sql: SqlStorage, ino: number, lineage: numbe
   );
 }
 
+/** Whether the log still holds every change after `seq` up to `to`, with none trimmed from among them. */
+export function holdsAll(sql: SqlStorage, seq: number, to: number): boolean {
+  return sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM changes WHERE seq > ? AND seq <= ?", seq, to).one().n === to - seq;
+}
+
 /** Whether the log still holds every change after `seq`, given that there are some. */
 export function reachesBack(sql: SqlStorage, seq: number): boolean {
   // The log's sequence numbers count up by one, so a gap is what trimming took.

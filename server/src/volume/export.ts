@@ -1,7 +1,7 @@
 import { create, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import { ExportedRecordSchema } from "../gen/flarefs/v1/export_pb";
 import { Kind } from "../gen/flarefs/v1/flarefs_pb";
-import { latestSeq } from "./changes";
+import { holdsAll, latestSeq } from "./changes";
 import { chunksNamed, storedList } from "./extents";
 import { incarnation } from "./incarnation";
 import { CHANGES_KEPT_NS } from "./sweep";
@@ -10,7 +10,8 @@ import { CHANGES_KEPT_NS } from "./sweep";
  * The export a Backup reads (ADR 0028): the Volume's metadata as records,
  * which the Worker seals (backup.ts) and the Backup keeps by their keys.
  * There are four kinds. An entry is a file or folder, and a history a file's
- * earlier Generations: a snapshot holds those. Extent lists and their pages
+ * earlier Generations: a snapshot holds those. A long history takes several
+ * records, so that each is bounded, and its first needs the rest. Extent lists and their pages
  * never change, and are only there for as long as another record needs them.
  *
  * A full export reads each table a page at a time, while calls go on between
@@ -59,14 +60,16 @@ export interface ExportLimits {
   readonly bytes: number;
   /** The most rows of `changes` gathered into one set. */
   readonly changes: number;
+  /** The most Generations one record of a history holds. It must stay the same throughout an export. */
+  readonly generations: number;
 }
 
-export const EXPORT_LIMITS: ExportLimits = { records: 2_000, bytes: 4 * 1024 * 1024, changes: 1_000 };
+export const EXPORT_LIMITS: ExportLimits = { records: 2_000, bytes: 4 * 1024 * 1024, changes: 1_000, generations: 1_000 };
 
 /**
  * How old an export may be for another to start from it, or to go on: a day
- * less than the `changes` log goes back, as a garbage collection run logs
- * what it expires with the time the run started.
+ * less than the `changes` log goes back, so an export isn't cut short by
+ * trimming while it runs.
  */
 export const EXPORT_KEPT_NS = CHANGES_KEPT_NS - 24n * 60n * 60n * 1_000_000_000n;
 
@@ -132,16 +135,19 @@ export function exportPage(sql: SqlStorage, from: ExportFrom, now: bigint, limit
 
   const page = new PageOf(limits);
   while (at.table !== null && !page.full) {
-    at = readTable(sql, at, at.table, page);
+    at = readTable(sql, at, at.table, page, limits);
   }
   let finished = false;
   while (at.table === null && !page.full) {
     const to = at.set?.to ?? nextSet(sql, at.seq, limits.changes);
+    if (!holdsAll(sql, at.seq, to ?? latestSeq(sql))) {
+      return { kind: "start over" }; // Trimmed, so what they touched isn't known.
+    }
     if (to === null) {
       finished = true;
       break;
     }
-    at = readChanges(sql, at, to, page);
+    at = readChanges(sql, at, to, page, limits);
   }
   return { kind: "page", records: page.records, cursor: encode(at), finished };
 }
@@ -164,9 +170,9 @@ class PageOf {
 }
 
 /** Gives the rows of a table after the last one given, until the page is full or they end. */
-function readTable(sql: SqlStorage, at: Position, { name, after }: NonNullable<Position["table"]>, page: PageOf): Position {
+function readTable(sql: SqlStorage, at: Position, { name, after }: NonNullable<Position["table"]>, page: PageOf, limits: ExportLimits): Position {
   let last = after;
-  for (const { key, records } of rowsOf(sql, name, after)) {
+  for (const { key, records } of rowsOf(sql, name, after, limits)) {
     if (page.full) {
       return { ...at, table: { name, after: last } };
     }
@@ -186,7 +192,7 @@ interface TableRow {
 }
 
 /** The rows of `table` after the one whose key is `after`, read as they're asked for. */
-function* rowsOf(sql: SqlStorage, table: Table, after: readonly (number | string)[]): Generator<TableRow> {
+function* rowsOf(sql: SqlStorage, table: Table, after: readonly (number | string)[], limits: ExportLimits): Generator<TableRow> {
   const [first = 0, second = 0] = after;
   switch (table) {
     case "entries":
@@ -197,10 +203,19 @@ function* rowsOf(sql: SqlStorage, table: Table, after: readonly (number | string
     case "histories": {
       // Some histories are only a delete's record, and most have none. Each
       // query reads in the order of its table's key.
+      const partsOf = function* (lineage: number, from: number): Generator<TableRow> {
+        const parts = historyParts(sql, lineage, limits);
+        for (let part = from; part < parts; part++) {
+          yield { key: [lineage, part], records: () => [historyRecord(sql, lineage, part, parts, limits)] };
+        }
+      };
+      if (after.length > 0 && typeof first === "number") {
+        yield* partsOf(first, Number(second) + 1); // The rest of the last one given.
+      }
       const kept = sql.exec<{ lineage: number }>("SELECT DISTINCT lineage FROM history WHERE lineage > ? ORDER BY lineage", first);
       const deleted = sql.exec<{ lineage: number }>("SELECT lineage FROM departed WHERE lineage > ? ORDER BY lineage", first);
       for (const lineage of merged(kept, deleted)) {
-        yield { key: [lineage], records: () => [historyRecord(sql, lineage)] };
+        yield* partsOf(lineage, 0);
       }
       return;
     }
@@ -265,9 +280,9 @@ function nextSet(sql: SqlStorage, seq: number, limit: number): number | null {
  * whatever was passed over. Nothing else moves, as which things the changes
  * touched, and their order, are fixed.
  */
-function readChanges(sql: SqlStorage, at: Position, to: number, page: PageOf): Position {
+function readChanges(sql: SqlStorage, at: Position, to: number, page: PageOf, limits: ExportLimits): Position {
   const pages = new Set<string>();
-  const things = touched(sql, at.seq, to);
+  const things = touched(sql, at.seq, to, limits);
   for (let thing = at.set?.thing ?? 0; thing < things.length; thing++) {
     const before = thing === at.set?.thing ? at.set.given : 0;
     let given = 0;
@@ -292,7 +307,7 @@ function readChanges(sql: SqlStorage, at: Position, to: number, page: PageOf): P
 type Touched = (since: Position["since"], pages: Set<string>) => Iterable<PlainRecord>;
 
 /** What the changes after `seq`, up to `to`, touched, in the order they first did. */
-function touched(sql: SqlStorage, seq: number, to: number): Touched[] {
+function touched(sql: SqlStorage, seq: number, to: number, limits: ExportLimits): Touched[] {
   const things = new Map<string, Touched>();
   const entry = (ino: number): void => {
     things.set(entryLabel(ino), (since, pages) => entryRecords(sql, ino, since, pages));
@@ -307,7 +322,7 @@ function touched(sql: SqlStorage, seq: number, to: number): Touched[] {
       entry(parent); // Its times moved.
     }
     if (lineage !== null) {
-      things.set(historyLabel(lineage), (since, pages) => historyRecords(sql, lineage, since, pages));
+      things.set(historyLabel(lineage), (since, pages) => historyRecords(sql, lineage, since, pages, limits));
     }
   }
   return [...things.values()];
@@ -327,8 +342,17 @@ function* entryRecords(sql: SqlStorage, ino: number, since: Position["since"], p
  * superseded since. Any from before was given with the export that began
  * then, or an earlier one, as a file's content or in its history.
  */
-function* historyRecords(sql: SqlStorage, lineage: number, since: Position["since"], pages: Set<string>): Generator<PlainRecord> {
-  yield historyRecord(sql, lineage);
+function* historyRecords(
+  sql: SqlStorage,
+  lineage: number,
+  since: Position["since"],
+  pages: Set<string>,
+  limits: ExportLimits,
+): Generator<PlainRecord> {
+  const parts = historyParts(sql, lineage, limits);
+  for (let part = 0; part < parts; part++) {
+    yield historyRecord(sql, lineage, part, parts, limits);
+  }
   const rows = sql
     .exec<{ ino: number; generation: number }>(
       "SELECT ino, generation FROM history WHERE lineage = ? AND superseded_ns >= CAST(? AS INTEGER) ORDER BY ino, generation",
@@ -359,7 +383,7 @@ function writtenSince(sql: SqlStorage, name: string, run: number): boolean {
 const NO_CHUNKS = new Uint8Array(0);
 
 const entryLabel = (ino: number): string => `entry ${String(ino)}`;
-const historyLabel = (lineage: number): string => `history ${String(lineage)}`;
+const historyLabel = (lineage: number, part = 0): string => `history ${String(lineage)}${part === 0 ? "" : ` ${String(part)}`}`;
 const listLabel = (ino: number, generation: number): string => `extents ${String(ino)} ${String(generation)}`;
 const pageLabel = (hash: string): string => `page ${hash}`;
 
@@ -414,8 +438,18 @@ function entryRecord(sql: SqlStorage, ino: number): PlainRecord {
   };
 }
 
-/** The history of `lineage` as it is now, or that it's gone. */
-function historyRecord(sql: SqlStorage, lineage: number): PlainRecord {
+/** How many records the history of `lineage` takes: at least one, which says it's gone if it is. */
+function historyParts(sql: SqlStorage, lineage: number, limits: ExportLimits): number {
+  const { n } = sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM history WHERE lineage = ?", lineage).one();
+  return Math.max(1, Math.ceil(n / limits.generations));
+}
+
+/**
+ * Record `part`, from 0, of the `parts` the history of `lineage` takes (see
+ * {@link historyParts}), as it is now, or that it's gone. Only the first is a root, and it needs the others, so those a
+ * history no longer takes are dropped without being told of.
+ */
+function historyRecord(sql: SqlStorage, lineage: number, part: number, parts: number, limits: ExportLimits): PlainRecord {
   const generations = sql
     .exec<{
       ino: number;
@@ -431,8 +465,10 @@ function historyRecord(sql: SqlStorage, lineage: number): PlainRecord {
     }>(
       `SELECT ino, generation, size, CAST(btime_ns AS TEXT) AS btime, CAST(mtime_ns AS TEXT) AS mtime, CAST(ctime_ns AS TEXT) AS ctime,
          CAST(superseded_ns AS TEXT) AS superseded, machine, parent, name
-       FROM history WHERE lineage = ? ORDER BY ino, generation`,
+       FROM history WHERE lineage = ? ORDER BY ino, generation LIMIT ? OFFSET ?`,
       lineage,
+      limits.generations,
+      part * limits.generations,
     )
     .toArray();
   const deleted = sql
@@ -444,12 +480,15 @@ function historyRecord(sql: SqlStorage, lineage: number): PlainRecord {
   if (generations.length === 0 && deleted === undefined) {
     return { label: historyLabel(lineage), value: null, root: true, needs: [], chunks: NO_CHUNKS };
   }
+  const rest = part === 0 ? Array.from({ length: parts - 1 }, (_, i) => historyLabel(lineage, i + 1)) : [];
   return {
-    label: historyLabel(lineage),
+    label: historyLabel(lineage, part),
     value: encodeRecord({
       case: "history",
       value: {
         lineage: BigInt(lineage),
+        part,
+        parts,
         generations: generations.map((g) => ({
           fileId: BigInt(g.ino),
           generation: BigInt(g.generation),
@@ -465,8 +504,8 @@ function historyRecord(sql: SqlStorage, lineage: number): PlainRecord {
         ...(deleted === undefined ? {} : { deleted: { id: BigInt(deleted.ino), path: deleted.path, deletedNs: BigInt(deleted.deleted) } }),
       },
     }),
-    root: true,
-    needs: generations.map((g) => listLabel(g.ino, g.generation)),
+    root: part === 0,
+    needs: [...rest, ...generations.map((g) => listLabel(g.ino, g.generation))],
     chunks: NO_CHUNKS,
   };
 }

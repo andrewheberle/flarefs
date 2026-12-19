@@ -553,7 +553,12 @@ type ExportedHistory struct {
 	Lineage     uint64                `protobuf:"varint,1,opt,name=lineage,proto3" json:"lineage,omitempty"`
 	Generations []*ExportedGeneration `protobuf:"bytes,2,rep,name=generations,proto3" json:"generations,omitempty"`
 	// Set if the file is deleted.
-	Deleted       *ExportedDeletion `protobuf:"bytes,3,opt,name=deleted,proto3" json:"deleted,omitempty"`
+	Deleted *ExportedDeletion `protobuf:"bytes,3,opt,name=deleted,proto3" json:"deleted,omitempty"`
+	// A long history takes several records, each with some of its Generations:
+	// which this is, from 0, and how many there are. The first is the root, and
+	// needs the others.
+	Part          uint32 `protobuf:"varint,4,opt,name=part,proto3" json:"part,omitempty"`
+	Parts         uint32 `protobuf:"varint,5,opt,name=parts,proto3" json:"parts,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -607,6 +612,20 @@ func (x *ExportedHistory) GetDeleted() *ExportedDeletion {
 		return x.Deleted
 	}
 	return nil
+}
+
+func (x *ExportedHistory) GetPart() uint32 {
+	if x != nil {
+		return x.Part
+	}
+	return 0
+}
+
+func (x *ExportedHistory) GetParts() uint32 {
+	if x != nil {
+		return x.Parts
+	}
+	return 0
 }
 
 // An earlier Generation. Its content is the ExportedExtents of its file ID
@@ -997,11 +1016,13 @@ const file_flarefs_v1_export_proto_rawDesc = "" +
 	"\alineage\x18\v \x01(\x04R\alineage\x12\x1d\n" +
 	"\amachine\x18\f \x01(\tH\x00R\amachine\x88\x01\x01B\n" +
 	"\n" +
-	"\b_machine\"\xa5\x01\n" +
+	"\b_machine\"\xcf\x01\n" +
 	"\x0fExportedHistory\x12\x18\n" +
 	"\alineage\x18\x01 \x01(\x04R\alineage\x12@\n" +
 	"\vgenerations\x18\x02 \x03(\v2\x1e.flarefs.v1.ExportedGenerationR\vgenerations\x126\n" +
-	"\adeleted\x18\x03 \x01(\v2\x1c.flarefs.v1.ExportedDeletionR\adeleted\"\xba\x02\n" +
+	"\adeleted\x18\x03 \x01(\v2\x1c.flarefs.v1.ExportedDeletionR\adeleted\x12\x12\n" +
+	"\x04part\x18\x04 \x01(\rR\x04part\x12\x14\n" +
+	"\x05parts\x18\x05 \x01(\rR\x05parts\"\xba\x02\n" +
 	"\x12ExportedGeneration\x12\x17\n" +
 	"\afile_id\x18\x01 \x01(\x04R\x06fileId\x12\x1e\n" +
 	"\n" +

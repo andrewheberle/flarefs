@@ -101,6 +101,11 @@ message ExportedHistory {
   repeated ExportedGeneration generations = 2;
   // Set if the file is deleted.
   ExportedDeletion deleted = 3;
+  // A long history takes several records, each with some of its Generations:
+  // which this is, from 0, and how many there are. The first is the root, and
+  // needs the others.
+  uint32 part = 4;
+  uint32 parts = 5;
 }
 
 // An earlier Generation. Its content is the ExportedExtents of its file ID

@@ -293,6 +293,10 @@ export interface ExpiryLimits {
  * The extents of a Generation that's still a file's current one, as for a
  * file a POSIX delete left open, stay.
  *
+ * `now` is what the schedule counts from: when the run started. `at` is when
+ * this batch runs, which can be days later if the run had to wait, and is
+ * what the `changes` log records, as trimming goes by it.
+ *
  * @returns how many Generations expired, and the last lineage handled, or
  * `null` once every history is done.
  */
@@ -301,6 +305,7 @@ export function expireBatch(
   after: number,
   now: bigint,
   limits: ExpiryLimits,
+  at: bigint = now,
 ): { expired: number; after: number | null } {
   const lineages = sql
     .exec<{ lineage: number }>(
@@ -355,7 +360,7 @@ export function expireBatch(
       count++;
     }
     if (gone.includes(true)) {
-      recordHistoryChange(sql, lineage, lineage, now);
+      recordHistoryChange(sql, lineage, lineage, at);
     }
   }
   return { expired: count, after: lineages.length < limits.expiryLineages ? null : last };
