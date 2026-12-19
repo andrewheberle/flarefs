@@ -1,14 +1,15 @@
 import { env } from "cloudflare:workers";
-import { createExecutionContext, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
+import { createExecutionContext, runDurableObjectAlarm, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { serveAdmin, type AdminVolume, type RollbackReport, type RollbackSteps } from "../src/admin";
 import { Disposition, type HelloResult, type Resume } from "../src/gen/flarefs/v1/flarefs_pb";
 import { setSessionHeaders } from "../src/mcp/session";
-import { ChunkState } from "../src/volume/chunks";
+import { chunkCipher } from "../src/volume/cipher";
+import { ChunkState, recordChunk, sealedChunkKey } from "../src/volume/chunks";
 import { GRACE_NS, MARGIN_NS } from "../src/volume/gc";
 import type { VolumeObject } from "../src/volume/object";
-import { carriedRows, deletionHeld, finishRollback, noteAttempt, type Begun, type CarriedRows } from "../src/volume/rollback";
-import { GRANT_HEADER, RESTART_CLOSE } from "../src/volume/object";
+import { finishRollback, finishedAs, holds, markerKey, newMarker, noteAttempt, readMarker, writeMarker, type Begun } from "../src/volume/rollback";
+import { GRANT_HEADER } from "../src/volume/object";
 import worker from "../src/worker";
 import { TEST_PRINCIPAL, connect, type TestClient } from "./client";
 import { devAuth } from "./key";
@@ -206,6 +207,12 @@ describe("the Rollback route", () => {
     expect((await send(rollbackRequest("dev", body), "dev")).status).toBe(400);
   });
 
+  it("refuses a day its month doesn't have, rather than take it for one in the next", async () => {
+    const response = await send(rollbackRequest("dev", { time: "2026-11-31T00:00:00Z" }), "dev");
+    expect(response.status).toBe(400);
+    expect(await response.text()).toContain("must be a date and time");
+  });
+
   it("says so when the Volume can't go back there, and leaves it as it was", async () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     const { id, stub } = fresh();
@@ -219,7 +226,7 @@ describe("the Rollback route", () => {
     expect((await hello(stub)).result.incarnation).toEqual(result.incarnation);
   });
 
-  const begun: Begun = { attempt: "a", bookmark: "then", undo: "undo", carried: { volumeKey: null, deviceKeys: [], revokedGrants: [] } };
+  const begun: Begun = { attempt: "a", bookmark: "then", undo: "undo" };
 
   function volumeWith(steps: Partial<RollbackSteps>): AdminVolume {
     return {
@@ -235,25 +242,25 @@ describe("the Rollback route", () => {
     };
   }
 
-  it("tries the second step again with the same rows, and restarts again an object that hadn't gone back", async () => {
+  it("tries the second step again, and restarts again an object that hadn't gone back", async () => {
     vi.spyOn(console, "log").mockImplementation(() => undefined);
-    let restarts = 0;
-    const tried: [string, CarriedRows][] = [];
+    const restarts: string[] = [];
+    const tried: string[] = [];
     const answers = [(): Promise<string | null> => Promise.reject(new Error("unreachable")), () => Promise.resolve(null), () => Promise.resolve("0f")];
     const volume = volumeWith({
-      restart: () => {
-        restarts++;
+      restart: (attempt) => {
+        restarts.push(attempt);
         return Promise.reject(new Error("restarting for a Rollback"));
       },
-      finish: (attempt, carried) => {
-        tried.push([attempt, carried]);
+      finish: (attempt) => {
+        tried.push(attempt);
         return (answers.shift() ?? ((): Promise<null> => Promise.resolve(null)))();
       },
     });
     const response = await serveAdmin(rollbackRequest("dev", { bookmark: "then" }), TEST_ADMIN_TOKEN, [volume]);
     expect(response.status).toBe(200);
-    expect(tried).toEqual(Array.from({ length: 3 }, () => ["a", begun.carried]));
-    expect(restarts).toBe(2);
+    expect(tried).toEqual(["a", "a", "a"]);
+    expect(restarts).toEqual(["a", "a"]);
   });
 
   it("gives the undo bookmark, and logs it, when the second step keeps failing", async () => {
@@ -262,7 +269,7 @@ describe("the Rollback route", () => {
     const response = await serveAdmin(rollbackRequest("dev", { bookmark: "then" }), TEST_ADMIN_TOKEN, [volume]);
     expect(response.status).toBe(500);
     expect(await response.json()).toMatchObject({ volume: "dev", undo: "undo", error: expect.stringContaining("unreachable") as unknown });
-    expect(error).toHaveBeenCalledWith(expect.objectContaining({ message: "a Rollback didn't finish", undo: "undo" }));
+    expect(error).toHaveBeenCalledWith(expect.objectContaining({ message: "a Rollback isn't confirmed", undo: "undo" }));
   });
 });
 
@@ -356,83 +363,201 @@ describe("a Rollback", () => {
     await expect(hello(stub)).rejects.toThrow("HTTP 503");
     await runInDurableObject(stub, async (instance: VolumeObject) => {
       expect(() => instance.closeSessions(["g1"])).toThrow("being rolled back");
+      // A report that it re-wrapped the key would go with the storage.
+      await expect(instance.keyStatus()).rejects.toThrow("being rolled back");
       await expect(instance.beginRollback({ kind: "bookmark", bookmark: then })).rejects.toThrow("another Rollback");
     });
   });
 
-  it("closes a WebSocket that connected before the second step, whose client saw the old Incarnation", async () => {
-    const { stub } = fresh();
-    const { client } = await hello(stub);
-    const value = await stub.finishRollback("a", { volumeKey: null, deviceKeys: [], revokedGrants: [] });
-    expect(value).toMatch(/^[0-9a-f]{32}$/);
-    expect(await client.closed).toBe(RESTART_CLOSE);
+  /** Begins a Rollback to `then` and restarts the object, but never finishes it, as when the Worker stops. */
+  async function leaveUnfinished(id: string, then: string): Promise<Begun> {
+    await fakeRecovery(stubOf(id));
+    const begun = await stubOf(id).beginRollback({ kind: "bookmark", bookmark: then });
+    await stubOf(id).restartForRollback(begun.attempt).catch(() => undefined);
+    return begun;
+  }
+
+  it("finishes by itself before a Session opens, when the route never does", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { id } = fresh();
+    const old = await hello(stubOf(id));
+    const then = await bookmarkNow(stubOf(id));
+    const deviceId = newDevice();
+    const { cacheKey } = (await hello(stubOf(id), { deviceId })).result;
+    const { attempt } = await leaveUnfinished(id, then);
+    const { result } = await hello(stubOf(id), { deviceId });
+    expect(result.cacheKey).toEqual(cacheKey);
+    expect(result.incarnation).not.toEqual(old.result.incarnation);
+    // The route finds it done, with the same Incarnation.
+    expect(await stubOf(id).completeRollback(attempt)).toBe(hex(result.incarnation));
+  });
+
+  it("makes no second key for a Volume whose storage went back to before its first", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { id } = fresh();
+    const then = await bookmarkNow(stubOf(id));
+    const key = await stubOf(id).chunkKey();
+    await leaveUnfinished(id, then);
+    expect(await stubOf(id).chunkKey()).toEqual(key);
+  });
+
+  it("refuses a Grant revoked since at its Hello, when the route hasn't finished", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { id } = fresh();
+    (await hello(stubOf(id))).client.close();
+    const then = await bookmarkNow(stubOf(id));
+    await stubOf(id).closeSessions(["g1"]);
+    await leaveUnfinished(id, then);
+    // The upgrade is let in, as the restored storage doesn't know.
+    const client = await connect({}, (request) => {
+      const headers = new Headers(request.headers);
+      setSessionHeaders(headers, { name: TEST_PRINCIPAL }, { label: "Rollback" }, false);
+      headers.set(GRANT_HEADER, "g1");
+      return stubOf(id).fetch(new Request(request, { headers }));
+    });
+    void client.call({ case: "hello", value: { protocolVersion: 1, machine: "laptop" } });
+    expect(await client.closed).toBe(1008);
+  });
+
+  it("deletes no chunk after the restore, even before it has finished", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { id } = fresh();
+    const hash = "ab".repeat(32);
+    await stubOf(id).chunkKey();
+    const key = await runInDurableObject(stubOf(id), async (instance: VolumeObject, { storage }) => {
+      const cipher = await chunkCipher(await instance.chunkKey());
+      // Condemned long ago, with a run about to delete it.
+      recordChunk(storage.sql, hash, 1, 1n, true);
+      storage.sql.exec("UPDATE chunks SET state = ?, condemned_ns = 1", ChunkState.CONDEMNED);
+      storage.sql.exec("UPDATE gc SET started_ns = CAST(? AS INTEGER), phase = 1", (BigInt(Date.now()) * 1_000_000n).toString());
+      return sealedChunkKey(id, await cipher.name(hash));
+    });
+    await env.CHUNKS.put(key, "x");
+    const then = await bookmarkNow(stubOf(id));
+    await leaveUnfinished(id, then);
+    // Wakes the object, which schedules the run's next batch.
+    await runInDurableObject(stubOf(id), () => undefined);
+    for (let i = 0; i < 10 && (await runDurableObjectAlarm(stubOf(id))); i++);
+    expect(await runInDurableObject(stubOf(id), (_, { storage }) => storage.sql.exec("SELECT started_ns FROM gc").one().started_ns)).toBeNull();
+    expect(await env.CHUNKS.head(key)).not.toBeNull();
+  });
+
+  it("finishes before another begins, whose route is then the only one to succeed", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { id } = fresh();
+    const then = await bookmarkNow(stubOf(id));
+    const deviceId = newDevice();
+    const { cacheKey } = (await hello(stubOf(id), { deviceId })).result;
+    const first = await leaveUnfinished(id, then);
+    await fakeRecovery(stubOf(id));
+    const second = await stubOf(id).beginRollback({ kind: "bookmark", bookmark: then });
+    // The first route can't restart the object for its own Rollback now.
+    await stubOf(id).restartForRollback(first.attempt);
+    await stubOf(id).restartForRollback(second.attempt).catch(() => undefined);
+    expect(await stubOf(id).completeRollback(first.attempt)).toBeNull();
+    expect(await stubOf(id).completeRollback(second.attempt)).toMatch(/^[0-9a-f]{32}$/);
+    expect((await hello(stubOf(id), { deviceId })).result.cacheKey).toEqual(cacheKey);
+  });
+
+  it("restarts by itself when the Worker never restarts it", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { id } = fresh();
+    await create((await hello(stubOf(id))).client, "before.txt");
+    const then = await bookmarkNow(stubOf(id));
+    await create((await hello(stubOf(id))).client, "after.txt");
+    await fakeRecovery(stubOf(id));
+    await runInDurableObject(stubOf(id), (instance: VolumeObject) => {
+      instance.rollbackRestartMs = 10;
+    });
+    await stubOf(id).beginRollback({ kind: "bookmark", bookmark: then });
+    await vi.waitFor(async () => {
+      expect(await names(stubOf(id))).toEqual(["before.txt"]);
+    });
+  });
+
+  it("opens no Session while it can't tell whether the Volume went back", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { id, stub } = fresh();
+    await env.CHUNKS.put(markerKey(id), "{}");
+    const client = await connect({}, (request) => {
+      const headers = new Headers(request.headers);
+      setSessionHeaders(headers, { name: TEST_PRINCIPAL }, { label: "Rollback" }, false);
+      return stub.fetch(new Request(request, { headers }));
+    });
+    void client.call({ case: "hello", value: { protocolVersion: 1, machine: "laptop" } });
+    expect(await client.closed).toBe(1011);
   });
 });
 
 describe("a Rollback's second step", () => {
-  const NONE: CarriedRows = { volumeKey: null, deviceKeys: [], revokedGrants: [] };
-
   /** Runs `body` in a new Volume's storage. */
   function inStorage<T>(body: (storage: DurableObjectStorage) => T): Promise<T> {
     return runInDurableObject(fresh().stub, (_, { storage }) => body(storage));
   }
 
-  const bytes = (n: number): ArrayBuffer => new Uint8Array([n]).buffer;
-
   it("does nothing to storage that hasn't gone back, and runs once", async () => {
     await inStorage((storage) => {
+      const marker = newMarker(storage.sql, "a", 1n);
       noteAttempt(storage.sql, "a");
-      expect(finishRollback(storage, "a", NONE, null, 1n)).toBeNull();
+      expect(finishRollback(storage, marker, 1n)).toBe(false);
+      expect(finishedAs(storage.sql, "a")).toBeNull();
       noteAttempt(storage.sql, "before");
-      const first = finishRollback(storage, "a", NONE, null, 1n);
-      expect(first).toMatch(/^[0-9a-f]{32}$/);
-      expect(finishRollback(storage, "a", NONE, null, 1n)).toBe(first);
+      expect(finishRollback(storage, marker, 1n)).toBe(true);
+      const value = finishedAs(storage.sql, "a");
+      expect(value).toMatch(/^[0-9a-f]{32}$/);
+      expect(finishRollback(storage, marker, 1n)).toBe(false);
+      expect(finishedAs(storage.sql, "a")).toBe(value);
     });
+  });
+
+  it("keeps the Volume key's newer wrapping, from a rotation since", async () => {
+    await inStorage((storage) => {
+      const { sql } = storage;
+      sql.exec("INSERT INTO volume_key (only, key_id, wrapped, master_id, created_ns) VALUES (1, 'k', x'02', 'new', 5)");
+      const marker = newMarker(sql, "a", 1n);
+      sql.exec("UPDATE volume_key SET wrapped = x'01', master_id = 'old'");
+      finishRollback(storage, marker, 1n);
+      expect(sql.exec("SELECT hex(wrapped) AS wrapped, master_id FROM volume_key").one()).toEqual({ wrapped: "02", master_id: "new" });
+    });
+  });
+
+  it("stops what the restored storage was deleting", async () => {
+    await inStorage((storage) => {
+      const { sql } = storage;
+      sql.exec("INSERT INTO chunks (hash, len, first_seen, encrypted, state) VALUES (x'01', 1, 1, 1, ?)", ChunkState.DELETING);
+      sql.exec("INSERT INTO sweeping (name) VALUES ('n')");
+      finishRollback(storage, newMarker(sql, "a", 1n), 1n);
+      expect(sql.exec("SELECT state FROM chunks").one().state).toBe(ChunkState.CONDEMNED);
+      expect(sql.exec("SELECT name FROM sweeping").toArray()).toEqual([]);
+    });
+  });
+});
+
+describe("a Rollback's marker", () => {
+  it("is read back as written, and holds deletion for the undo's 30 days and the margin", async () => {
+    const now = 1_000_000_000_000n;
+    const row = { wrapped: "0102", created: "1766000000000000001" };
+    const marker = {
+      attempt: "a",
+      keepUntil: now + GRACE_NS + MARGIN_NS,
+      carried: {
+        volumeKey: { ...row, keyId: "k", masterId: "m" },
+        deviceKeys: [{ ...row, device: "d", volumeKeyId: "k" }],
+        revokedGrants: [{ grant: "g", until: 5 }],
+      },
+    };
+    await writeMarker(env.CHUNKS, "marker-test", marker);
+    expect(await readMarker(env.CHUNKS, "marker-test")).toEqual(marker);
+    expect(await readMarker(env.CHUNKS, "marker-none")).toBeNull();
+    expect([holds(null, now), holds(marker, marker.keepUntil - 1n), holds(marker, marker.keepUntil)]).toEqual([false, true, false]);
   });
 
   it.each([
-    { name: "a rotation since", restored: "old", carried: "new", current: "new", kept: "new" },
-    { name: "an undo of a Rollback that never finished", restored: "new", carried: "old", current: "new", kept: "new" },
-    { name: "a current master key that can't be read", restored: "old", carried: "new", current: null, kept: "new" },
-  ])("keeps the Volume key's right wrapping after $name", async ({ restored, carried, current, kept }) => {
-    await inStorage((storage) => {
-      const { sql } = storage;
-      sql.exec("INSERT INTO volume_key (only, key_id, wrapped, master_id, created_ns) VALUES (1, 'k', x'01', ?, 5)", restored);
-      const volumeKey = { key_id: "k", wrapped: bytes(2), master_id: carried, created: "5" };
-      finishRollback(storage, "a", { ...NONE, volumeKey }, current, 1n);
-      expect(carriedRows(sql).volumeKey?.master_id).toBe(kept);
-    });
-  });
-
-  it("doesn't replace the Volume's keys with ones made by storage that had gone back without them", async () => {
-    await inStorage((storage) => {
-      const { sql } = storage;
-      sql.exec("INSERT INTO volume_key (only, key_id, wrapped, master_id, created_ns) VALUES (1, 'first', x'01', 'm', 5)");
-      sql.exec("INSERT INTO device_keys (device, volume_key_id, wrapped, created_ns) VALUES ('d1', 'first', x'01', 6)");
-      const carried: CarriedRows = {
-        ...NONE,
-        volumeKey: { key_id: "second", wrapped: bytes(2), master_id: "m", created: "9" },
-        deviceKeys: ["d1", "d2"].map((device) => ({ device, volume_key_id: "second", wrapped: bytes(2), created: "9" })),
-      };
-      finishRollback(storage, "a", carried, "m", 1n);
-      const rows = carriedRows(sql);
-      expect(rows.volumeKey?.key_id).toBe("first");
-      expect(rows.deviceKeys.map((r) => [r.device, r.volume_key_id])).toEqual([["d1", "first"]]);
-    });
-  });
-
-  it("holds deletion for the undo's 30 days and the margin, and stops what was being deleted", async () => {
-    await inStorage((storage) => {
-      const { sql } = storage;
-      const now = 1_000_000_000_000n;
-      expect(deletionHeld(sql, now)).toBe(false);
-      sql.exec("INSERT INTO chunks (hash, len, first_seen, encrypted, state) VALUES (x'01', 1, 1, 1, ?)", ChunkState.DELETING);
-      sql.exec("INSERT INTO sweeping (name) VALUES ('n')");
-      finishRollback(storage, "a", NONE, null, now);
-      expect(sql.exec("SELECT state FROM chunks").one().state).toBe(ChunkState.CONDEMNED);
-      expect(sql.exec("SELECT name FROM sweeping").toArray()).toEqual([]);
-      const end = now + GRACE_NS + MARGIN_NS;
-      expect([deletionHeld(sql, end - 1n), deletionHeld(sql, end)]).toEqual([true, false]);
-    });
+    { name: "no rows", text: '{"attempt": "a", "keepUntil": "1"}' },
+    { name: "a key that isn't hex", text: '{"attempt": "a", "keepUntil": "1", "carried": {"volumeKey": {"keyId": "k", "wrapped": "zz", "masterId": "m", "created": "1"}, "deviceKeys": [], "revokedGrants": []}}' },
+    { name: "a malformed Device", text: '{"attempt": "a", "keepUntil": "1", "carried": {"volumeKey": null, "deviceKeys": [{}], "revokedGrants": []}}' },
+  ])("is refused with $name", async ({ text }) => {
+    await env.CHUNKS.put(markerKey("marker-bad"), text);
+    await expect(readMarker(env.CHUNKS, "marker-bad")).rejects.toThrow("malformed");
   });
 });

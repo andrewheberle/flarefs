@@ -51,18 +51,20 @@ Point-in-time recovery exists only on a deployed Worker, so the tests fake it (`
    ./flarefs login "https://$API_HOST"
    ADMIN="Authorization: Bearer $(cat "$SECRETS_DIR/admin-token")"
    ROLLBACK="https://$API_HOST/v1/admin/volumes/rollback-test/rollback"
-   A=$(mktemp -d) B=$(mktemp -d) CACHE_B=$(mktemp -d)
+   A=$(mktemp -d) B=$(mktemp -d) CACHE_B=$(mktemp -d) CONFIG_B=$(mktemp -d)
    ./flarefs mount "https://$API_HOST" rollback-test "$A" 2> a.log &
    ```
-2. Once it's mounted, save two files, and note the time between changes:
+2. Once it's mounted, save two files, then write the time to a third every second, and choose a time in the middle:
    ```sh
    echo one > "$A/kept.txt"; head -c 5M /dev/urandom > "$A/big.bin"; sha256sum "$A/big.bin"
-   sleep 30; THEN=$(date -u +%Y-%m-%dT%H:%M:%SZ); sleep 30
+   sleep 5; while :; do date -u +%Y-%m-%dT%H:%M:%SZ > "$A/clock.txt"; sleep 1; done & CLOCK=$!
+   sleep 30; THEN=$(date -u +%Y-%m-%dT%H:%M:%SZ); sleep 30; kill "$CLOCK"
    echo two > "$A/kept.txt"; rm "$A/big.bin"; echo new > "$A/later.txt"
    ```
-3. Mount as a **Device** first seen after that time, by giving it a cache folder of its own, and kill it with a change unsaved:
+3. Mount as a **Device** first seen after that time, by giving it cache and config folders of its own, and kill it with a change unsaved. It signs in separately, as a sign-in belongs to one **Device**:
    ```sh
-   ./flarefs mount "https://$API_HOST" rollback-test "$B" --cache-dir "$CACHE_B" 2> b.log & PID_B=$!
+   XDG_CONFIG_HOME="$CONFIG_B" ./flarefs login --cache-dir "$CACHE_B" "https://$API_HOST"
+   XDG_CONFIG_HOME="$CONFIG_B" ./flarefs mount "https://$API_HOST" rollback-test "$B" --cache-dir "$CACHE_B" 2> b.log & PID_B=$!
    # Once it's mounted:
    exec 3> "$B/unsaved.txt"; echo "only on this machine" >&3
    kill -9 "$PID_B"; exec 3>&-; fusermount3 -u "$B"
@@ -71,8 +73,8 @@ Point-in-time recovery exists only on a deployed Worker, so the tests fake it (`
    ```sh
    curl -X POST -H "$ADMIN" "$ROLLBACK" -d "{\"time\": \"$THEN\"}"
    ```
-   Within a few seconds `$A` shows `kept.txt` holding `one` and `big.bin` with the hash from step 2, and no `later.txt`. `a.log` says the **Volume** was rolled back.
-5. Mount the second **Device** again, as in step 3. A **Recovered copy** of `unsaved.txt` appears, holding `only on this machine`. The client could open it only because the **Device**'s cache key is the same as before.
+   Within a few seconds `$A` shows `kept.txt` holding `one` and `big.bin` with the hash from step 2, and no `later.txt`. `a.log` says the **Volume** was rolled back. Compare `cat "$A/clock.txt"` with `echo "$THEN"`: the difference is how close Cloudflare's bookmark came, and to which side, which its docs don't say. Note it on the PR or issue you're checking for, and if it's more than a minute, correct "Choosing the time" in [docs/operating.md](../docs/operating.md#rolling-a-volume-back).
+5. Mount the second **Device** again, with step 3's `mount` command. A **Recovered copy** of `unsaved.txt` appears, holding `only on this machine`. The client could open it only because the **Device**'s cache key is the same as before.
 6. Undo it:
    ```sh
    curl -X POST -H "$ADMIN" "$ROLLBACK" -d '{"bookmark": "<undo>"}'

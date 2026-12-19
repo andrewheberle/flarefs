@@ -144,6 +144,12 @@ ADMIN="Authorization: Bearer $(cat "$SECRETS_DIR/admin-token")"
 curl -X POST -H "$ADMIN" "https://$API_HOST/v1/admin/volumes/<volume ID>/rollback" -d '{"time": "2026-12-19T09:00:00Z"}'
 ```
 
+**Choosing the time.** Cloudflare keeps a continuous log of each **Volume**'s changes, and a bookmark is a place in that log, so there are no fixed points to choose between. Your time is turned into a bookmark, but Cloudflare says only that it's "approximately" that time: not how close, nor whether it falls before or after.
+
+- Pick a time a minute or so before the damage began, not the moment itself.
+- Check the files afterwards. If it landed wrong, roll back to the `undo` bookmark, then try an earlier or later time.
+- An undo doesn't depend on a time: its bookmark is exactly the state just before the **Rollback**.
+
 The answer gives the bookmark the **Volume** went back to, the `undo` bookmark and the **Volume**'s new **Incarnation**. Keep `undo`: for 30 days, it takes the **Volume** back to just before the **Rollback**, and gives an undo bookmark of its own.
 
 ```sh
@@ -152,11 +158,11 @@ curl -X POST -H "$ADMIN" "https://$API_HOST/v1/admin/volumes/<volume ID>/rollbac
 
 - **What clients do:** every **Session** closes, and mounts reconnect by themselves. Files open at the time have to be opened again, and unsaved changes become **Recovered copies** ([using.md](using.md#saving-conflicts-and-recovered-copies)).
 - **What doesn't go back:** the **Volume**'s encryption key, each **Device**'s cache key, and revoked **Grants** and keys, so someone offboarded since stays out. The `users` list is the Worker's config, which a **Rollback** doesn't touch.
-- **Storage:** for 31 days after a **Rollback**, garbage collection deletes nothing of the **Volume**'s from R2, so that the undo finds every chunk. Replaced content takes up storage for that much longer.
+- **Storage:** for 31 days after a **Rollback**, garbage collection deletes none of the **Volume**'s chunks, so that the undo finds every one. Replaced content takes up storage for that much longer.
 - **A 502** means the **Rollback** didn't begin, such as for a time before the **Volume** existed.
-- **A 500 with an `undo` bookmark** means the **Volume** may have gone back without its new **Incarnation**, so clients can't tell. Roll back to that `undo` bookmark at once, then try again.
+- **A 500 with an `undo` bookmark** means the route couldn't confirm the **Rollback**. The **Volume** finishes it by itself within seconds, or when it's next used, and opens no **Session** until it has. Look for the log line `gave a rolled back Volume its new Incarnation`, and check the files.
 
-Each **Rollback** logs `rolling back a Volume` with its undo bookmark before it restores, then `rolled back a Volume` with everything the answer has, or the error `a Rollback didn't finish`. If `curl` fails without an answer, the undo bookmark is in those lines.
+Each **Rollback** logs `rolling back a Volume` with its undo bookmark before it restores, then `rolled back a Volume` with everything the answer has, or the error `a Rollback isn't confirmed`. If `curl` fails without an answer, the undo bookmark is in those lines.
 
 ## Backups
 

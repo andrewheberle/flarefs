@@ -5,14 +5,16 @@ import { INCARNATION_LENGTH, incarnation } from "./incarnation";
 import { closeSession } from "./sessions";
 
 /**
- * The operator's Rollback of a Volume (ADR 0027), in the two steps the
- * Worker's admin route drives (admin.ts): the object goes back to a moment
- * in its point-in-time recovery and restarts, then {@link finishRollback}
- * marks the restored storage with a new Incarnation.
+ * The operator's Rollback of a Volume (ADR 0027), in two steps: the object
+ * goes back to a moment in its point-in-time recovery and restarts, then
+ * {@link finishRollback} marks the restored storage with a new Incarnation.
  *
- * Some rows mustn't go back with the rest, so the first step hands them to
- * the route ({@link carriedRows}) and the second puts them in place: the
- * Volume's key, each Device's cache key, and the revoked Grants.
+ * The restored storage can't tell that it went back, so the first step
+ * leaves a {@link Marker} in R2, which no restore touches. The restarted
+ * object reads it before it opens a Session, makes a key or deletes a chunk,
+ * and finishes the Rollback itself if nothing has. The marker also holds the
+ * rows that mustn't go back with the rest: the Volume's key, each Device's
+ * cache key, and the revoked Grants.
  */
 
 /**
@@ -20,7 +22,7 @@ import { closeSession } from "./sessions";
  * `wrangler dev` and the tests' workerd have none: the tests fake it.
  */
 export interface Recovery {
-  /** The bookmark of the storage as it was at `ms`, in milliseconds since the epoch. */
+  /** The bookmark of the storage as it was about `ms`, in milliseconds since the epoch. Cloudflare doesn't say how close it is, nor to which side. */
   bookmarkAt(ms: number): Promise<string>;
   /**
    * Has the object's next restart bring its storage back to `bookmark`.
@@ -38,7 +40,8 @@ export function pointInTime(ctx: DurableObjectState): Recovery {
     bookmarkAt: (ms) => ctx.storage.getBookmarkForTime(ms),
     restoreOnRestart: (bookmark) => ctx.storage.onNextSessionRestoreBookmark(bookmark),
     async restart() {
-      await ctx.storage.sync();
+      // Storage that can't be written is no reason not to restart.
+      await ctx.storage.sync().catch(() => undefined);
       ctx.abort("restarting for a Rollback");
     },
   };
@@ -47,26 +50,26 @@ export function pointInTime(ctx: DurableObjectState): Recovery {
 /** Where a Rollback goes back to: a time, in milliseconds since the epoch, or a bookmark, such as an undo's. */
 export type RollbackTarget = { readonly kind: "time"; readonly ms: number } | { readonly kind: "bookmark"; readonly bookmark: string };
 
-/** The Volume's key as stored, still wrapped (keys.ts). Times are nanoseconds, as text. */
+/** The Volume's key as stored, still wrapped (keys.ts). Times are nanoseconds, as text, and bytes lowercase hex. */
 export interface VolumeKeyRow {
-  readonly key_id: string;
-  readonly wrapped: ArrayBuffer;
-  readonly master_id: string;
+  readonly keyId: string;
+  readonly wrapped: string;
+  readonly masterId: string;
   readonly created: string;
 }
 
 /** A Device's cache key as stored, still wrapped (devices.ts). */
 export interface DeviceKeyRow {
   readonly device: string;
-  readonly volume_key_id: string;
-  readonly wrapped: ArrayBuffer;
+  readonly volumeKeyId: string;
+  readonly wrapped: string;
   readonly created: string;
 }
 
-/** A revoked Grant's key, and until when it's kept. */
+/** A revoked Grant's key, and until when it's kept, in milliseconds since the epoch. */
 export interface RevokedGrantRow {
-  readonly grant_key: string;
-  readonly until_ms: number;
+  readonly grant: string;
+  readonly until: number;
 }
 
 /** The rows a Rollback carries across the restore. */
@@ -76,15 +79,125 @@ export interface CarriedRows {
   readonly revokedGrants: readonly RevokedGrantRow[];
 }
 
-/** What a Rollback's first step returns, for its second. */
+/** What a Rollback's first step leaves in R2, until the next Rollback's replaces it. */
+export interface Marker {
+  /** Names the Rollback, so the storage can tell whether it went back, and whether the Rollback finished. */
+  readonly attempt: string;
+  /** Until when garbage collection deletes nothing, in nanoseconds since the epoch: see {@link holds}. */
+  readonly keepUntil: bigint;
+  readonly carried: CarriedRows;
+}
+
+/** What a Rollback's first step returns. */
 export interface Begun {
-  /** Names this Rollback, so the second step can tell whether the storage went back. */
+  /** Names this Rollback, for the calls after it. */
   readonly attempt: string;
   /** The bookmark the storage goes back to. */
   readonly bookmark: string;
   /** The bookmark that undoes the Rollback. */
   readonly undo: string;
-  readonly carried: CarriedRows;
+}
+
+/** The marker for a Rollback beginning at `now`, with the rows as they are. */
+export function newMarker(sql: SqlStorage, attempt: string, now: bigint): Marker {
+  return { attempt, keepUntil: now + GRACE_NS + MARGIN_NS, carried: carriedRows(sql) };
+}
+
+/**
+ * Reports whether `marker` keeps garbage collection from deleting anything
+ * from R2 at `now`, as its Rollback can still be undone. Chunks stored since
+ * the moment it went back to have no row in the restored storage, and others
+ * there may be condemned that were used again later, so they'd be deleted
+ * from under the undo, which needs them for the 30 days its bookmark lasts.
+ */
+export function holds(marker: Marker | null, now: bigint): boolean {
+  return marker !== null && marker.keepUntil > now;
+}
+
+/**
+ * The marker's key in R2. It's outside `vol/`, whose bucket lock (ADR 0030)
+ * would keep the next Rollback from replacing it.
+ */
+export function markerKey(volume: string): string {
+  return `rollback/${volume}`;
+}
+
+/** Writes `volume`'s marker, replacing the last Rollback's. */
+export async function writeMarker(bucket: R2Bucket, volume: string, marker: Marker): Promise<void> {
+  await bucket.put(markerKey(volume), JSON.stringify({ ...marker, keepUntil: marker.keepUntil.toString() }));
+}
+
+/**
+ * Reads `volume`'s marker, or returns `null` if it was never rolled back.
+ *
+ * @throws Error if R2 fails, or the marker is malformed.
+ */
+export async function readMarker(bucket: R2Bucket, volume: string): Promise<Marker | null> {
+  const stored = await bucket.get(markerKey(volume));
+  if (stored === null) {
+    return null;
+  }
+  const marker = parseMarker(JSON.parse(await stored.text()));
+  if (marker === null) {
+    throw new Error("malformed Rollback marker");
+  }
+  return marker;
+}
+
+function parseMarker(value: unknown): Marker | null {
+  const attempt = field(value, "attempt");
+  const keepUntil = field(value, "keepUntil");
+  const carried = field(value, "carried");
+  const volumeKey = field(carried, "volumeKey");
+  const deviceKeys = field(carried, "deviceKeys");
+  const revokedGrants = field(carried, "revokedGrants");
+  if (
+    typeof attempt !== "string" ||
+    !isInteger(keepUntil) ||
+    !(volumeKey === null || isVolumeKeyRow(volumeKey)) ||
+    !Array.isArray(deviceKeys) ||
+    !deviceKeys.every(isDeviceKeyRow) ||
+    !Array.isArray(revokedGrants) ||
+    !revokedGrants.every(isRevokedGrantRow)
+  ) {
+    return null;
+  }
+  return { attempt, keepUntil: BigInt(keepUntil), carried: { volumeKey, deviceKeys, revokedGrants } };
+}
+
+function field(value: unknown, name: string): unknown {
+  return typeof value === "object" && value !== null ? (Reflect.get(value, name) as unknown) : undefined;
+}
+
+/** A whole number as text. */
+function isInteger(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9]+$/.test(value);
+}
+
+function isHex(value: unknown): value is string {
+  return typeof value === "string" && /^([0-9a-f]{2})+$/.test(value);
+}
+
+function isVolumeKeyRow(value: unknown): value is VolumeKeyRow {
+  return (
+    typeof field(value, "keyId") === "string" &&
+    isHex(field(value, "wrapped")) &&
+    typeof field(value, "masterId") === "string" &&
+    isInteger(field(value, "created"))
+  );
+}
+
+function isDeviceKeyRow(value: unknown): value is DeviceKeyRow {
+  return (
+    typeof field(value, "device") === "string" &&
+    typeof field(value, "volumeKeyId") === "string" &&
+    isHex(field(value, "wrapped")) &&
+    isInteger(field(value, "created"))
+  );
+}
+
+function isRevokedGrantRow(value: unknown): value is RevokedGrantRow {
+  return typeof field(value, "grant") === "string" && typeof field(value, "until") === "number";
 }
 
 /**
@@ -97,66 +210,81 @@ export function noteAttempt(sql: SqlStorage, attempt: string): void {
 
 /** Reads the rows a Rollback carries across the restore. */
 export function carriedRows(sql: SqlStorage): CarriedRows {
+  const key = sql
+    .exec<{ key_id: string; wrapped: ArrayBuffer; master_id: string; created: string }>(
+      "SELECT key_id, wrapped, master_id, CAST(created_ns AS TEXT) AS created FROM volume_key",
+    )
+    .toArray()[0];
   return {
-    volumeKey:
-      sql
-        .exec<{ key_id: string; wrapped: ArrayBuffer; master_id: string; created: string }>(
-          "SELECT key_id, wrapped, master_id, CAST(created_ns AS TEXT) AS created FROM volume_key",
-        )
-        .toArray()[0] ?? null,
+    volumeKey: key === undefined ? null : { keyId: key.key_id, wrapped: toHex(key.wrapped), masterId: key.master_id, created: key.created },
     deviceKeys: sql
       .exec<{ device: string; volume_key_id: string; wrapped: ArrayBuffer; created: string }>(
         "SELECT device, volume_key_id, wrapped, CAST(created_ns AS TEXT) AS created FROM device_keys",
       )
-      .toArray(),
-    revokedGrants: sql.exec<{ grant_key: string; until_ms: number }>("SELECT grant_key, until_ms FROM revoked_grants").toArray(),
+      .toArray()
+      .map((row) => ({ device: row.device, volumeKeyId: row.volume_key_id, wrapped: toHex(row.wrapped), created: row.created })),
+    revokedGrants: sql
+      .exec<{ grant_key: string; until_ms: number }>("SELECT grant_key, until_ms FROM revoked_grants")
+      .toArray()
+      .map((row) => ({ grant: row.grant_key, until: row.until_ms })),
   };
 }
 
+/** The new Incarnation, in hex, of the Rollback `attempt`, if it was the last to finish on this storage, or `null`. */
+export function finishedAs(sql: SqlStorage, attempt: string): string | null {
+  const { finished } = sql.exec<{ finished: string | null }>("SELECT finished FROM rollback").one();
+  return finished === attempt ? toHex(incarnation(sql)) : null;
+}
+
 /**
- * A Rollback's second step, on the restored storage: puts the `carried`
- * rows in place, ends every Session the restore brought back, has garbage
- * collection delete nothing until the Rollback can no longer be undone
- * ({@link deletionHeld}), and gives the Volume a new Incarnation, all in one
- * transaction. Run again for the same `attempt`, it changes nothing.
+ * A Rollback's second step, if the storage needs it: if it went back for
+ * `marker`'s Rollback, which hasn't finished. It puts the carried rows in
+ * place, ends every Session the restore brought back, and gives the Volume a
+ * new Incarnation, all in one transaction.
  *
- * `currentMaster` is the ID of the current master key, or `null` if it
- * can't be read.
- *
- * @returns The new Incarnation in hex, or `null` if the storage hasn't
- * gone back yet.
+ * @returns Whether the storage needed it.
  */
-export function finishRollback(
-  storage: DurableObjectStorage,
-  attempt: string,
-  carried: CarriedRows,
-  currentMaster: string | null,
-  now: bigint,
-): string | null {
+export function finishRollback(storage: DurableObjectStorage, { attempt, carried }: Marker, now: bigint): boolean {
   const { sql } = storage;
   return storage.transactionSync(() => {
     const { begun, finished } = sql.exec<{ begun: string | null; finished: string | null }>("SELECT begun, finished FROM rollback").one();
-    if (begun === attempt) {
-      return null;
+    if (begun === attempt || finished === attempt) {
+      return false;
     }
-    if (finished === attempt) {
-      return toHex(incarnation(sql));
+    const { volumeKey, deviceKeys, revokedGrants } = carried;
+    if (volumeKey !== null) {
+      sql.exec(
+        "INSERT OR REPLACE INTO volume_key (only, key_id, wrapped, master_id, created_ns) VALUES (1, ?, ?, ?, CAST(? AS INTEGER))",
+        volumeKey.keyId,
+        fromHex(volumeKey.wrapped),
+        volumeKey.masterId,
+        volumeKey.created,
+      );
     }
-    carryKeys(sql, carried, currentMaster);
-    for (const { grant_key, until_ms } of carried.revokedGrants) {
+    for (const row of deviceKeys) {
+      sql.exec(
+        "INSERT OR REPLACE INTO device_keys (device, volume_key_id, wrapped, created_ns) VALUES (?, ?, ?, CAST(? AS INTEGER))",
+        row.device,
+        row.volumeKeyId,
+        fromHex(row.wrapped),
+        row.created,
+      );
+    }
+    for (const { grant, until } of revokedGrants) {
+      // One revoked again on the restored storage is kept for longer.
       sql.exec(
         `INSERT INTO revoked_grants (grant_key, until_ms) VALUES (?, ?)
          ON CONFLICT (grant_key) DO UPDATE SET until_ms = MAX(until_ms, excluded.until_ms)`,
-        grant_key,
-        until_ms,
+        grant,
+        until,
       );
     }
     for (const { session } of sql.exec<{ session: string }>("SELECT session FROM sessions").toArray()) {
       closeSession(sql, session, now);
     }
     // A chunk the restored storage was deleting may be one the undone
-    // storage uses, so it isn't deleted now. Condemned, an upload can use it
-    // again, as one can a name no longer fenced.
+    // storage uses, so it isn't deleted now ({@link holds}). Condemned, an
+    // upload can use it again, as one can a name no longer fenced.
     sql.exec(
       "UPDATE chunks SET state = ?, condemned_ns = CAST(? AS INTEGER) WHERE state = ?",
       ChunkState.CONDEMNED,
@@ -164,66 +292,13 @@ export function finishRollback(
       ChunkState.DELETING,
     );
     sql.exec("DELETE FROM sweeping");
-    sql.exec(
-      "UPDATE rollback SET finished = ?, keep_until_ns = CAST(? AS INTEGER)",
-      attempt,
-      (now + GRACE_NS + MARGIN_NS).toString(),
-    );
+    sql.exec("UPDATE rollback SET finished = ?", attempt);
     sql.exec("UPDATE incarnation SET value = ?", crypto.getRandomValues(new Uint8Array(INCARNATION_LENGTH)).buffer);
-    return toHex(incarnation(sql));
+    return true;
   });
 }
 
-/**
- * Puts the Volume's key and the Devices' cache keys in place. Those carried
- * are normally the newer rows of the same keys. Undoing a Rollback whose
- * second step never ran carries rows from storage that had gone back without
- * them, where keys may have been made again, so a different key only
- * replaces one made after it.
- */
-function carryKeys(sql: SqlStorage, { volumeKey, deviceKeys }: CarriedRows, currentMaster: string | null): void {
-  const restored = carriedRows(sql).volumeKey;
-  const replaces =
-    volumeKey !== null &&
-    (restored === null ||
-      (restored.key_id === volumeKey.key_id
-        ? restored.master_id !== currentMaster
-        : BigInt(volumeKey.created) < BigInt(restored.created)));
-  if (replaces) {
-    sql.exec(
-      "INSERT OR REPLACE INTO volume_key (only, key_id, wrapped, master_id, created_ns) VALUES (1, ?, ?, ?, CAST(? AS INTEGER))",
-      volumeKey.key_id,
-      volumeKey.wrapped,
-      volumeKey.master_id,
-      volumeKey.created,
-    );
-  }
-  const key = replaces ? volumeKey.key_id : restored?.key_id;
-  for (const row of deviceKeys) {
-    // One wrapped under another Volume key couldn't be opened.
-    if (row.volume_key_id !== key) {
-      continue;
-    }
-    sql.exec(
-      `INSERT INTO device_keys (device, volume_key_id, wrapped, created_ns) VALUES (?, ?, ?, CAST(? AS INTEGER))
-       ON CONFLICT (device) DO UPDATE SET volume_key_id = excluded.volume_key_id, wrapped = excluded.wrapped,
-         created_ns = excluded.created_ns
-       WHERE excluded.created_ns < created_ns OR volume_key_id != excluded.volume_key_id`,
-      row.device,
-      row.volume_key_id,
-      row.wrapped,
-      row.created,
-    );
-  }
-}
-
-/**
- * Reports whether garbage collection may delete nothing from R2 at `now`,
- * as a Rollback can still be undone. Chunks stored since the moment it went
- * back to have no row in the restored storage, and others there may be
- * condemned that were used again later, so they'd be deleted from under the
- * undo, which needs them for the 30 days its bookmark lasts.
- */
-export function deletionHeld(sql: SqlStorage, now: bigint): boolean {
-  return sql.exec("SELECT 1 FROM rollback WHERE keep_until_ns > CAST(? AS INTEGER)", now.toString()).toArray().length > 0;
+/** Decodes lowercase hex, already checked. */
+function fromHex(hex: string): ArrayBuffer {
+  return Uint8Array.from(hex.match(/../g) ?? [], (h) => Number.parseInt(h, 16)).buffer;
 }

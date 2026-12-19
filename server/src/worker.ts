@@ -111,8 +111,8 @@ async function serveNative(request: Request, env: Env, ctx: ExecutionContext, co
         closeSessions: (keys) => volumeObject(env, v).closeSessions(keys),
         rollback: {
           begin: (target) => volumeObject(env, v).beginRollback(target),
-          restart: () => volumeObject(env, v).restartForRollback(),
-          finish: (attempt, carried) => volumeObject(env, v).finishRollback(attempt, carried),
+          restart: (attempt) => volumeObject(env, v).restartForRollback(attempt),
+          finish: (attempt) => volumeObject(env, v).completeRollback(attempt),
         },
       })),
       config.oauth === null ? null : grantStore(env, config.oauth),

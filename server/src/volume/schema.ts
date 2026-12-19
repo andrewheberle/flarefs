@@ -411,15 +411,13 @@ export const MIGRATIONS: readonly Migration[] = [
 
   // 23: Rollbacks (ADR 0027, rollback.ts). The one `rollback` row holds the
   // attempt about to restore this storage, `begun`, which a restore takes
-  // back with the rest, the last that finished, and until when garbage
-  // collection deletes nothing from R2, so that one can be undone. All are
-  // NULL for a Volume never rolled back.
+  // back with the rest, and the last that finished, each NULL before the
+  // first.
   (sql: SqlStorage): void => {
     sql.exec(`CREATE TABLE rollback (
-      only          INTEGER PRIMARY KEY CHECK (only = 1),
-      begun         TEXT,
-      finished      TEXT,
-      keep_until_ns INTEGER
+      only     INTEGER PRIMARY KEY CHECK (only = 1),
+      begun    TEXT,
+      finished TEXT
     )`);
     sql.exec("INSERT INTO rollback (only) VALUES (1)");
   },
