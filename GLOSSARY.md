@@ -89,7 +89,7 @@ A value a **Volume** changes when it's rolled back, so that a client knows the I
 _Avoid_: Epoch, version
 
 **Backup**:
-A copy of a **Volume** kept outside the Cloudflare account. All of it can be restored as a new **Volume**, single files into any **Volume**, and lost chunks into the one it was taken from.
+A copy of a **Volume** kept outside the Cloudflare account. All of its files, but not their **Generation history**, can be restored into a new **Volume**, single files into any **Volume**, and lost chunks into the one it was taken from.
 _Avoid_: Recovered copy
 
 **Snapshot**:

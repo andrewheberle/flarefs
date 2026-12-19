@@ -245,6 +245,8 @@ type Entry struct {
 	Folder     bool
 	Size       uint64
 	Generation uint64
+	// Attributes are Windows attributes, without FILE_ATTRIBUTE_DIRECTORY.
+	Attributes uint32
 	// CreatedNs and WrittenNs are in nanoseconds since the Unix epoch.
 	CreatedNs, WrittenNs int64
 }
@@ -335,7 +337,7 @@ func (s *Snapshot) addEntry(ref recordRef, r *flarefsv1.ExportRecord) error {
 	if e := opened.GetEntry(); e != nil {
 		s.entries = append(s.entries, Entry{
 			ID: e.GetId(), parent: e.GetParent(), Name: e.GetName(), Folder: e.GetKind() == flarefsv1.Kind_KIND_FOLDER,
-			Size: e.GetSize(), Generation: e.GetGeneration(), CreatedNs: e.GetCreatedNs(), WrittenNs: e.GetWrittenNs(),
+			Size: e.GetSize(), Generation: e.GetGeneration(), Attributes: e.GetAttributes(), CreatedNs: e.GetCreatedNs(), WrittenNs: e.GetWrittenNs(),
 		})
 	}
 	return nil
