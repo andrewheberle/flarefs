@@ -2,6 +2,7 @@ import { env, exports } from "cloudflare:workers";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import { Code, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
+import { EXPIRED_CLOSE } from "../src/volume/object";
 import { graceSessionsExcept, isValidMachine } from "../src/volume/sessions";
 import { TEST_PRINCIPAL, connect, hello } from "./client";
 import { devKey } from "./key";
@@ -89,6 +90,25 @@ describe("a Session", () => {
     await vi.waitFor(async () => {
       expect(await sessionRow(session)).toBeNull();
     });
+  });
+
+  it.each([
+    ["1000, as at unmount", 1000],
+    ["1001, as a browser leaving the page", 1001],
+    ["4401, as its sign-in has ended", EXPIRED_CLOSE],
+  ])("is answered when its client closes the WebSocket with %s", async (_, code) => {
+    const client = await connect();
+    await client.call(hello());
+    client.closeWith(code);
+    expect(await client.closed).toBe(code);
+  });
+
+  it("is answered when its client closes the WebSocket with no code", async () => {
+    const client = await connect();
+    await client.call(hello());
+    client.drop();
+    // What a close frame without a code is reported as.
+    expect(await client.closed).toBe(1005);
   });
 
   it("keeps working after the object hibernates", async () => {

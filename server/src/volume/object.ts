@@ -1030,9 +1030,13 @@ export class VolumeObject extends DurableObject<Env> {
    * with {@link NORMAL_CLOSE}, or else puts it into its grace ({@link drop}).
    */
   override webSocketClose(ws: WebSocket, code: number): void {
-    // 4401 says the sign-in has ended, as when the object sends it: nothing
-    // will resume the Session.
-    this.drop(ws, code === NORMAL_CLOSE || code === EXPIRED_CLOSE);
+    try {
+      // 4401 says the sign-in has ended, as when the object sends it: nothing
+      // will resume the Session.
+      this.drop(ws, code === NORMAL_CLOSE || code === EXPIRED_CLOSE);
+    } finally {
+      answerClose(ws, code);
+    }
   }
 
   /** Puts the WebSocket's Session, if it had one, into its grace ({@link drop}). */
@@ -2138,6 +2142,25 @@ function changesMessage(sql: SqlStorage, changes: readonly Change[]): Uint8Array
       },
     }),
   );
+}
+
+/**
+ * Answers a client's close frame, which had `code`: 1005 if it had none, and
+ * 1006 if the connection dropped without one. The runtime is documented to do
+ * this itself, but it doesn't for a WebSocket that can hibernate
+ * (https://github.com/cloudflare/workerd/issues/8426), and the client then
+ * waits for several seconds before it gives up.
+ */
+function answerClose(ws: WebSocket, code: number): void {
+  try {
+    if (code === 1005) {
+      ws.close();
+    } else {
+      ws.close(code);
+    }
+  } catch {
+    // It can't be answered: it dropped, or has closed already.
+  }
 }
 
 /** Reads a WebSocket's {@link Attachment}, or `null` if it has none or it's malformed. */
