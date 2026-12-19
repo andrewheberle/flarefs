@@ -80,12 +80,20 @@ var profiles = map[string]profile{
 	"fixed": {name: "fixed", oneWay: ms(30, 30),
 		put: ms(60, 60), get: ms(60, 60), cached: ms(60, 60)},
 	// common is from home, in Perth: S1's WebSocket p50 of 51.2 ms (p99
-	// 53.8 ms), and S4's 256 KiB PUT of 468 ms (p99 623 ms), first GET of
-	// 180 ms (262 ms) and repeat GET of 22 ms (28 ms). The uplink is the
-	// slope of PUT time against size (6.2 MiB/s), and the downlink S4's
-	// best GET throughput (32 MiB/s).
+	// 53.8 ms), and S4's first GET of 180 ms (262 ms) and repeat GET of
+	// 22 ms (28 ms). The uplink is the slope of S4's PUT time against size
+	// (6.2 MiB/s), and the downlink S4's best GET throughput (32 MiB/s).
+	//
+	// The PUT is measured again since ADR 0020 had the Volume's object
+	// write chunks to R2, which S4 predates (#504). Workers traces from
+	// 2026-12-14 to 2026-12-19 put a lone small upload at 207-211 ms in
+	// the Worker (the R2 put in Sydney 126-136 ms, the rest the round trip
+	// to the object), and the client's round trip to the edge at a median
+	// of 17-25 ms: about 230 ms. The p99 is the small uploads' 645 ms, the
+	// Worker's time and the client's round trip, which includes those that
+	// waited about 300 ms to check their token in KV (#519).
 	"common": {name: "common", oneWay: ms(25.6, 26.9),
-		put: ms(428, 583), get: ms(172, 254), cached: ms(14, 20),
+		put: ms(230, 640), get: ms(172, 254), cached: ms(14, 20),
 		up: 6.2 * mib, down: 32 * mib},
 	// limited is from the office, in Perth: S1's WebSocket p50 of 58.1 ms
 	// (p99 79.7 ms), and S4's 256 KiB PUT of 428 ms (p99 601 ms), first GET
@@ -95,7 +103,8 @@ var profiles = map[string]profile{
 	// median instead. The uplink is the slope of PUT time against size
 	// (1.0 MiB/s), and the downlink S4's best GET throughput (7.6 MiB/s).
 	// The fixed cost of a PUT comes out smaller than from home: most of
-	// the office's PUT time is the uplink.
+	// the office's PUT time is the uplink. Unlike common's, it hasn't been
+	// measured again since ADR 0020 (#504).
 	"limited": {name: "limited", oneWay: ms(29.05, 39.85),
 		put: ms(175, 348), get: ms(173, 238), cached: ms(10, 14.3),
 		up: 1.0 * mib, down: 7.6 * mib},
