@@ -1790,7 +1790,14 @@ type HelloResult struct {
 	// The Volume's Incarnation (ADR 0027): 16 random bytes that only a Rollback
 	// changes. A client that last saw another value drops everything it knows
 	// of the Volume by ID, as IDs given out since may now name other files.
-	Incarnation   []byte `protobuf:"bytes,11,opt,name=incarnation,proto3" json:"incarnation,omitempty"`
+	Incarnation []byte `protobuf:"bytes,11,opt,name=incarnation,proto3" json:"incarnation,omitempty"`
+	// The Session's Chunk pass (ADR 0046): sent in the X-FlareFS-Chunk-Pass
+	// header beside the bearer token on chunk requests, so the Worker
+	// authorizes them without reading KV. It expires with the sign-in, and
+	// each RenewResult gives a new one. Empty when the server issues none: for
+	// a sign-in that doesn't expire, a Service account, or a deployment
+	// without passes. The client keeps it in memory only.
+	ChunkPass     string `protobuf:"bytes,12,opt,name=chunk_pass,json=chunkPass,proto3" json:"chunk_pass,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1900,6 +1907,13 @@ func (x *HelloResult) GetIncarnation() []byte {
 		return x.Incarnation
 	}
 	return nil
+}
+
+func (x *HelloResult) GetChunkPass() string {
+	if x != nil {
+		return x.ChunkPass
+	}
+	return ""
 }
 
 // A file or folder, as Lookup, ReadDir and Open return it.
@@ -4195,7 +4209,10 @@ type RenewResult struct {
 	// The withheld changes weren't pushed, as the changes log no longer
 	// reaches back to them or they were too many: the client clears its
 	// caches, as after a reconnect.
-	CachesStale   bool `protobuf:"varint,3,opt,name=caches_stale,json=cachesStale,proto3" json:"caches_stale,omitempty"`
+	CachesStale bool `protobuf:"varint,3,opt,name=caches_stale,json=cachesStale,proto3" json:"caches_stale,omitempty"`
+	// The Session's new Chunk pass, as HelloResult gives it, expiring with the
+	// renewed sign-in. Empty when the server issues none.
+	ChunkPass     string `protobuf:"bytes,4,opt,name=chunk_pass,json=chunkPass,proto3" json:"chunk_pass,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4249,6 +4266,13 @@ func (x *RenewResult) GetCachesStale() bool {
 		return x.CachesStale
 	}
 	return false
+}
+
+func (x *RenewResult) GetChunkPass() string {
+	if x != nil {
+		return x.ChunkPass
+	}
+	return ""
 }
 
 // One Handle on a file, and who holds it.
@@ -4418,7 +4442,7 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\asession\x18\x01 \x01(\tR\asession\x12\x16\n" +
 	"\x06secret\x18\x02 \x01(\fR\x06secret\x12\x18\n" +
 	"\ahandles\x18\x03 \x03(\x04R\ahandles\x12 \n" +
-	"\vincarnation\x18\x04 \x01(\fR\vincarnation\"\xfd\x02\n" +
+	"\vincarnation\x18\x04 \x01(\fR\vincarnation\"\x9c\x03\n" +
 	"\vHelloResult\x12\x18\n" +
 	"\asession\x18\x01 \x01(\tR\asession\x12!\n" +
 	"\fvolume_label\x18\x02 \x01(\tR\vvolumeLabel\x12#\n" +
@@ -4432,7 +4456,9 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\aresumed\x18\t \x01(\bR\aresumed\x12%\n" +
 	"\x0eaccepts_deltas\x18\n" +
 	" \x01(\bR\racceptsDeltas\x12 \n" +
-	"\vincarnation\x18\v \x01(\fR\vincarnationB\a\n" +
+	"\vincarnation\x18\v \x01(\fR\vincarnation\x12\x1d\n" +
+	"\n" +
+	"chunk_pass\x18\f \x01(\tR\tchunkPassB\a\n" +
 	"\x05_sizeB\r\n" +
 	"\v_expires_ms\"\xc1\x02\n" +
 	"\x05Entry\x12\x0e\n" +
@@ -4616,12 +4642,14 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\x05Renew\x12\x1e\n" +
 	"\n" +
 	"credential\x18\x01 \x01(\tR\n" +
-	"credential\"\x8c\x01\n" +
+	"credential\"\xab\x01\n" +
 	"\vRenewResult\x12\"\n" +
 	"\n" +
 	"expires_ms\x18\x01 \x01(\x04H\x00R\texpiresMs\x88\x01\x01\x12'\n" +
 	"\x05usage\x18\x02 \x01(\v2\x11.flarefs.v1.UsageR\x05usage\x12!\n" +
-	"\fcaches_stale\x18\x03 \x01(\bR\vcachesStaleB\r\n" +
+	"\fcaches_stale\x18\x03 \x01(\bR\vcachesStale\x12\x1d\n" +
+	"\n" +
+	"chunk_pass\x18\x04 \x01(\tR\tchunkPassB\r\n" +
 	"\v_expires_ms\"\x96\x01\n" +
 	"\x06Holder\x12\x1c\n" +
 	"\tprincipal\x18\x01 \x01(\tR\tprincipal\x12\x18\n" +

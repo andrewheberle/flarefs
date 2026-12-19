@@ -315,6 +315,13 @@ message HelloResult {
   // changes. A client that last saw another value drops everything it knows
   // of the Volume by ID, as IDs given out since may now name other files.
   bytes incarnation = 11;
+  // The Session's Chunk pass (ADR 0046): sent in the X-FlareFS-Chunk-Pass
+  // header beside the bearer token on chunk requests, so the Worker
+  // authorizes them without reading KV. It expires with the sign-in, and
+  // each RenewResult gives a new one. Empty when the server issues none: for
+  // a sign-in that doesn't expire, a Service account, or a deployment
+  // without passes. The client keeps it in memory only.
+  string chunk_pass = 12;
 }
 
 // A file or folder, as Lookup, ReadDir and Open return it.
@@ -769,6 +776,9 @@ message RenewResult {
   // reaches back to them or they were too many: the client clears its
   // caches, as after a reconnect.
   bool caches_stale = 3;
+  // The Session's new Chunk pass, as HelloResult gives it, expiring with the
+  // renewed sign-in. Empty when the server issues none.
+  string chunk_pass = 4;
 }
 
 // One Handle on a file, and who holds it.

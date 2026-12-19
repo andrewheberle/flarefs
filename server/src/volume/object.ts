@@ -22,6 +22,7 @@ import type { MessageInitShape } from "@bufbuild/protobuf";
 import type { Principal } from "../auth";
 import { oauthSettings, parseSessionGrace } from "../config";
 import { GRANT_IDLE_TTL_S, authenticateToken } from "../oauth";
+import { holderOf, issueChunkPass, parseChunkPassKey } from "../pass";
 import { changesSince, lastSeq, latestSeq, reachesBack, type Change } from "./changes";
 import { chunkCipher, type ChunkCipher, type VolumeKey } from "./cipher";
 import { isChunkHash, markLost, storeChunk, type Stored } from "./chunks";
@@ -212,6 +213,13 @@ const REVOKED_KEEP_MS = 2 * 60 * 60 * 1000;
  * What the object keeps on each WebSocket. It's kept with the WebSocket, so
  * it survives the object hibernating.
  */
+/** Who the Worker trusted an upload from: by a Chunk pass or a bearer token. */
+export interface Uploader {
+  readonly principal: string;
+  readonly grant: string | null;
+  readonly device: string | null;
+}
+
 interface Attachment {
   readonly principal: string;
   readonly volumeLabel: string;
@@ -554,11 +562,19 @@ export class VolumeObject extends DurableObject<Env> {
    * it's there, and records it (ADR 0013, ADR 0020). Called over RPC by the
    * Worker, which has checked the body's length and hash. The object takes
    * other calls while it awaits R2. A chunk recorded, or revived from
-   * condemned, lands the held Commits waiting only for it.
+   * condemned, lands the held Commits waiting only for it. An upload from a
+   * sign-in this object has recorded as revoked is refused (ADR 0046).
    *
-   * @returns what this call did: see {@link Stored}.
+   * @returns what this call did: see {@link Stored}, or `revoked` if `uploader`'s sign-in was revoked.
    */
-  async storeChunk(volume: string, hash: string, body: ArrayBuffer): Promise<Stored> {
+  async storeChunk(volume: string, hash: string, body: ArrayBuffer, uploader: Uploader): Promise<Stored | "revoked"> {
+    // A Chunk pass outlives a revocation, which KV may also be slow to
+    // show; the object's record of revoked keys isn't (ADR 0046), once an
+    // unfinished Rollback has put back the revocations it carried.
+    await this.settle();
+    if (revocationKeysOf(uploader.principal, uploader.grant, uploader.device).some((key) => revoked(this.ctx.storage.sql, key))) {
+      return "revoked";
+    }
     this.collect();
     const stored = await storeChunk(
       this.env.CHUNKS,
@@ -1751,7 +1767,11 @@ export class VolumeObject extends DurableObject<Env> {
       }
       // Another Hello on this WebSocket may have started a Session while this one awaited.
       const current = readAttachment(ws) ?? attachment;
-      const reply = this.startSession(ws, id, hello, current, cacheKey, { secret, secretHash, offered });
+      const chunkPass = await this.chunkPass(current);
+      if (ws.readyState !== WebSocket.READY_STATE_OPEN) {
+        return;
+      }
+      const reply = this.startSession(ws, id, hello, readAttachment(ws) ?? current, cacheKey, { secret, secretHash, offered }, chunkPass);
       ws.send(toBinary(ServerMessageSchema, create(ServerMessageSchema, { kind: { case: "reply", value: reply } })));
     })();
   }
@@ -1780,7 +1800,9 @@ export class VolumeObject extends DurableObject<Env> {
       }
       const result = this.renewSession(session, principal);
       if (result !== null) {
-        sendReply(ws, create(ReplySchema, { id, result: { case: "renew", value: result } }));
+        const renewed = readAttachment(ws);
+        const chunkPass = renewed === null ? "" : await this.chunkPass(renewed);
+        sendReply(ws, create(ReplySchema, { id, result: { case: "renew", value: { ...result, chunkPass } } }));
       }
     })();
     const turn: Promise<void> = work.finally(() => {
@@ -1790,6 +1812,25 @@ export class VolumeObject extends DurableObject<Env> {
     });
     this.renewing.set(ws, turn);
     return turn;
+  }
+
+  /**
+   * The Chunk pass for a Session signed in as `attachment` says (ADR 0046),
+   * or `""` if it gets none: on a deployment without
+   * `FLAREFS_CHUNK_PASS_KEY`, or for a sign-in {@link holderOf} gives none.
+   * A key that isn't valid is logged, and issues none.
+   */
+  private async chunkPass(attachment: Attachment): Promise<string> {
+    let secret: string | null;
+    try {
+      secret = parseChunkPassKey(Reflect.get(this.env, "FLAREFS_CHUNK_PASS_KEY"));
+    } catch (err) {
+      console.error({ message: "issuing no Chunk passes", error: err instanceof Error ? err.message : String(err) });
+      return "";
+    }
+    const volume = this.ctx.id.name;
+    const holder = secret === null || volume === undefined ? null : holderOf(volume, attachment);
+    return secret === null || holder === null ? "" : issueChunkPass(secret, holder);
   }
 
   /**
@@ -1910,7 +1951,15 @@ export class VolumeObject extends DurableObject<Env> {
    * Resumes the Session the Hello offered, or records a new one, attaches it
    * to the WebSocket, and answers the Hello.
    */
-  private startSession(ws: WebSocket, id: bigint, hello: Hello, attachment: Attachment, cacheKey: Uint8Array, resume: HelloResume): Reply {
+  private startSession(
+    ws: WebSocket,
+    id: bigint,
+    hello: Hello,
+    attachment: Attachment,
+    cacheKey: Uint8Array,
+    resume: HelloResume,
+    chunkPass: string,
+  ): Reply {
     if (attachment.session !== null) {
       return refusal(id, Code.SESSION_EXISTS, "this WebSocket already has a Session");
     }
@@ -1941,6 +1990,7 @@ export class VolumeObject extends DurableObject<Env> {
           resumeSecret: resume.secret ?? new Uint8Array(0),
           resumed: resumed !== null,
           incarnation: incarnation(this.ctx.storage.sql),
+          chunkPass,
         },
       },
     });

@@ -419,6 +419,20 @@ describe("a Rollback", () => {
     expect(await client.closed).toBe(1008);
   });
 
+  it("refuses an upload from a Grant revoked since, when the route hasn't finished", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { id } = fresh();
+    (await hello(stubOf(id))).client.close();
+    const then = await bookmarkNow(stubOf(id));
+    await stubOf(id).closeSessions(["g1"]);
+    await leaveUnfinished(id, then);
+    // A Chunk pass from g1 outlives its revocation (ADR 0046), so only the object stands in the way.
+    const body = new TextEncoder().encode("written after the revocation");
+    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", body)).toHex();
+    expect(await stubOf(id).storeChunk(id, hash, body.slice().buffer, { principal: TEST_PRINCIPAL, grant: "g1", device: null })).toBe("revoked");
+    expect(await env.CHUNKS.list({ prefix: `${id}/` }).then((l) => l.objects.length)).toBe(0);
+  });
+
   it("deletes no chunk after the restore, even before it has finished", async () => {
     vi.spyOn(console, "log").mockImplementation(() => undefined);
     const { id } = fresh();

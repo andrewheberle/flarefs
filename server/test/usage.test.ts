@@ -444,7 +444,7 @@ describe("a Volume with a size", () => {
     // A later call on the same Session is answered first, so the Commit is held.
     await client.call({ case: "readDir", value: { folder: 1n } });
     expect(settled).toBe(false);
-    await stub(id).storeChunk(id, toHex(sha256), bytes.buffer);
+    await stub(id).storeChunk(id, toHex(sha256), bytes.buffer, { principal: "tests@example.com", grant: null, device: null });
     expect((await reply).result).toMatchObject({ case: "error", value: { code: Code.NO_SPACE } });
   });
 

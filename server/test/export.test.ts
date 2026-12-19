@@ -678,7 +678,7 @@ describe("the backup routes", () => {
     const { key } = await issueKey("export-backup", ["backup"]);
     const content = new TextEncoder().encode("the quarterly figures, which nobody else may read");
     const sha256 = new Uint8Array(await crypto.subtle.digest("SHA-256", content));
-    await object().storeChunk(VOLUME, sha256.toHex(), content.slice().buffer);
+    await object().storeChunk(VOLUME, sha256.toHex(), content.slice().buffer, { principal: "tests@example.com", grant: null, device: null });
     const id = await runInDurableObject(object(), (instance: VolumeObject, { storage }) => {
       instance.exportLimits = { records: 1, bytes: 1, changes: 1, generations: 1 };
       return write(storage.sql, ["secret-name.xlsx"], [{ sha256, length: content.length }], BigInt(Date.now()) * 1_000_000n);
