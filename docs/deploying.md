@@ -142,17 +142,21 @@ Leave everything else as the example has it. It matches the release's `wrangler.
 
 ## 7. Set the secrets
 
-Set the Worker's two secrets before its first deploy, so that the deploy comes up working. Each is read from its file, through a pipe because wrangler can't read a secret from a `<` redirect.
+Set the Worker's secrets before its first deploy, so that the deploy comes up working. Each is read from its file, through a pipe because wrangler can't read a secret from a `<` redirect.
 
 ```sh
 openssl rand -hex 32 | tr -d '\n' > "$SECRETS_DIR/admin-token"
 cat "$SECRETS_DIR/admin-token" | npx wrangler secret put FLAREFS_ADMIN_TOKEN --config wrangler.production.jsonc
 cat "$SECRETS_DIR/oidc-client-secret" | npx wrangler secret put FLAREFS_OIDC_CLIENT_SECRET --config wrangler.production.jsonc
+openssl rand -hex 32 | tr -d '\n' > "$SECRETS_DIR/chunk-pass-key"
+cat "$SECRETS_DIR/chunk-pass-key" | npx wrangler secret put FLAREFS_CHUNK_PASS_KEY --config wrangler.production.jsonc
 ```
 
 The first `secret put` finds no Worker yet, and asks to create one: answer yes. It makes an empty Worker with no routes, which step 8 replaces.
 
 The admin token opens the operator's routes (ADR 0027), which answer 404 without it. Clients' tokens and keys can't reach them.
+
+`FLAREFS_CHUNK_PASS_KEY` is optional, and must be at least 32 characters if set. It signs the **Chunk passes** that let a mount's chunk requests skip checking its sign-in in KV, which from far off can add about 300 ms to the first save or read after a pause (ADR 0046). Without it, chunk requests are checked as before. A new value, put the same way, can replace it at any time: clients check their chunk requests the old way until their sign-in next renews, within the hour.
 
 ## 8. Deploy
 

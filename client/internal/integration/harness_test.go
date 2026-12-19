@@ -199,7 +199,10 @@ func startWrangler(tmp, name string, vars ...string) (string, int, error) {
 		"--var", "FLAREFS_ADMIN_TOKEN:" + env.adminToken,
 		"--var", "FLAREFS_VOLUMES:" + volumes,
 		"--var", "FLAREFS_OIDC:" + oidc,
-		"--var", "FLAREFS_OIDC_CLIENT_SECRET:" + providerSecret}
+		"--var", "FLAREFS_OIDC_CLIENT_SECRET:" + providerSecret,
+		// Chunk passes on (ADR 0046), so the client's chunk requests meet a
+		// server that issues them.
+		"--var", "FLAREFS_CHUNK_PASS_KEY:" + rand.Text() + rand.Text()}
 	for _, v := range vars {
 		args = append(args, "--var", v)
 	}

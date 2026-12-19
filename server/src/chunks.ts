@@ -14,7 +14,7 @@ export interface ChunkStore {
    * Puts a checked chunk to R2 and records it, through its Volume's object
    * (ADR 0020). Resolves to what it did.
    */
-  readonly store: (hash: string, body: ArrayBuffer) => Promise<Stored>;
+  readonly store: (hash: string, body: ArrayBuffer) => Promise<Stored | "revoked">;
   /**
    * Tells the Volume's object that a download found the chunk's object
    * missing or damaged, so it marks the chunk lost (ADR 0030). `began` is
@@ -115,7 +115,7 @@ async function upload(
     return text(400, "The body's SHA-256 doesn't match the chunk's name");
   }
 
-  let stored: Stored;
+  let stored: Stored | "revoked";
   try {
     stored = await store.store(hash, body);
   } catch (err) {
@@ -132,6 +132,9 @@ async function upload(
     case "deleting":
       // Once the delete finishes, the retried upload stores it afresh.
       return text(503, "The chunk is being deleted; try again");
+    case "revoked":
+      // A Chunk pass outlives a revocation, but an upload doesn't (ADR 0046).
+      return text(401, "The sign-in was revoked");
     default: {
       const unknown: never = stored;
       throw new Error(`unknown store result ${JSON.stringify(unknown)}`);

@@ -21,6 +21,7 @@ import { MCP_PATH, serveMcp } from "./mcp/server";
 import { authenticateToken, challenge, grantStore, resourcesOf, serveOAuth } from "./oauth";
 
 import { openWorkerSession, setSessionHeaders } from "./mcp/session";
+import { CHUNK_PASS_HEADER, checkChunkPass, parseChunkPassKey } from "./pass";
 import { authenticateServiceKey, isServiceKey, serviceAccounts } from "./service";
 import { volumeObject } from "./volumes";
 
@@ -77,6 +78,8 @@ interface Config {
    * through it.
    */
   readonly oauth: OAuthConfig | null;
+  /** The secret Chunk passes are signed with (ADR 0046), or `null` if none are issued or taken. */
+  readonly chunkPassKey: string | null;
 }
 
 export default {
@@ -143,12 +146,14 @@ async function serveNative(request: Request, env: Env, ctx: ExecutionContext, co
   }
   // Authenticate before anything else, so the responses reveal nothing
   // about which Volumes exist. Opening a Session checks the token afresh,
-  // as a Session outlives the minute a checked token is trusted.
+  // as a Session outlives the minute a checked token is trusted. A chunk
+  // request with a valid Chunk pass reads no KV (ADR 0046).
   const route = routeOf(new URL(request.url).pathname);
   const principal =
     route?.kind === "export" || route?.kind === "sealed chunk"
       ? await authenticateBackup(request, env)
-      : await authenticateNative(request, env, config, route?.kind === "session");
+      : ((route?.kind === "chunk" ? await passPrincipal(request, config, route.volume) : null) ??
+        (await authenticateNative(request, env, config, route?.kind === "session")));
   if (principal === null) {
     return new Response("Unauthorized", {
       status: 401,
@@ -172,7 +177,12 @@ async function serveNative(request: Request, env: Env, ctx: ExecutionContext, co
           bucket: env.CHUNKS,
           cache: caches.default,
           keys: volumeKeys(env, volume),
-          store: (hash, body) => volumeObject(env, volume).storeChunk(volume.id, hash, body),
+          store: (hash, body) =>
+            volumeObject(env, volume).storeChunk(volume.id, hash, body, {
+              principal: principal.name,
+              grant: principal.grant ?? null,
+              device: principal.device ?? null,
+            }),
           lost: (hash, began) => volumeObject(env, volume).chunkLost(hash, began),
           waitUntil: (promise) => {
             ctx.waitUntil(promise);
@@ -468,6 +478,19 @@ async function authenticateNative(request: Request, env: Env, config: Config, fr
 }
 
 /**
+ * The Principal a native client's Chunk pass names, if the request carries
+ * one valid for Volume `volume` (ADR 0046), or `null`, so its bearer token
+ * is checked instead.
+ */
+async function passPrincipal(request: Request, config: Config, volume: string): Promise<Principal | null> {
+  const pass = request.headers.get(CHUNK_PASS_HEADER);
+  if (pass === null || config.chunkPassKey === null) {
+    return null;
+  }
+  return checkChunkPass(config.chunkPassKey, pass, volume, Date.now());
+}
+
+/**
  * Authenticates a Backup's request: a service account's key with the
  * `backup` scope (ADR 0036), and nothing else. A key can have no other scope
  * beside it, so it reads exports and chunks, and is refused every other call.
@@ -545,6 +568,7 @@ function loadConfig(env: Env): Config | null {
       volumes: parseVolumes(env.FLAREFS_VOLUMES),
       web: parseWeb(Reflect.get(env, "FLAREFS_WEB")),
       oauth: oauthSettings((name) => Reflect.get(env, name)),
+      chunkPassKey: parseChunkPassKey(Reflect.get(env, "FLAREFS_CHUNK_PASS_KEY")),
     };
   } catch (err) {
     if (err instanceof ConfigError) {

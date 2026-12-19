@@ -1,6 +1,6 @@
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
-import { RETIRED_TOKEN, TEST_ADMIN_TOKEN } from "./test/token.ts";
+import { RETIRED_TOKEN, TEST_ADMIN_TOKEN, TEST_CHUNK_PASS_KEY } from "./test/token.ts";
 
 export default defineConfig({
   test: {
@@ -26,6 +26,8 @@ export default defineConfig({
           FLAREFS_ADMIN_TOKEN: TEST_ADMIN_TOKEN,
           FLAREFS_OIDC: { origin: "https://flarefs.test", provider: { issuer: "https://idp.test", clientId: "flarefs-worker" } },
           FLAREFS_OIDC_CLIENT_SECRET: "the-provider's-client-secret",
+          // Chunk passes (ADR 0046), which the Volume's object, reading its own env, issues.
+          FLAREFS_CHUNK_PASS_KEY: TEST_CHUNK_PASS_KEY,
         },
       },
     }),
