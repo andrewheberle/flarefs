@@ -89,7 +89,8 @@ export async function serveLostChunks(request: Request, source: LostChunks, volu
  * can't make a lost chunk look healthy. The answer is:
  *
  * - 201 once the chunk is live again, which logs one line.
- * - 409 if the chunk isn't lost, such as one a client healed meanwhile.
+ * - 409 if the chunk is no longer lost: a client healed it, an earlier try
+ *   repaired it, or garbage collection condemned it.
  * - 422 if the body isn't that chunk, sealed under this Volume's key.
  * - 423 if the bucket lock still keeps its damaged object: a later try can work.
  *

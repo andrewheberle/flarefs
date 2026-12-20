@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -83,9 +84,10 @@ func TestRepairCommand(t *testing.T) {
 		status    int
 		requests  int32
 	}{
-		{name: "repaired", answer: http.StatusCreated, token: token, announced: "Repairing the Volume dev at http://", want: "lost chunks 1, repaired 1, bytes 6, healed meanwhile 0, lacking in the Backup 0, kept by the bucket lock 0", requests: 2},
+		{name: "repaired", answer: http.StatusCreated, token: token, announced: "Repairing the Volume dev at http://", want: "lost chunks 1, repaired 1, bytes 6, no longer lost 0, lacking in the Backup 0, kept by the bucket lock 0", requests: 2},
 		{name: "a dry run", answer: http.StatusCreated, token: token, dryRun: true, announced: "Dry run of repairing the Volume dev at http://", want: "can be repaired 1", requests: 1},
 		{name: "locked", answer: http.StatusLocked, token: token, announced: "Repairing the Volume dev at http://", want: "for 7 days", wantErr: backup.ErrUnrepaired.Error(), status: 65, requests: 2},
+		{name: "no longer lost", answer: http.StatusConflict, token: token, announced: "Repairing the Volume dev at http://", want: "repaired 0, bytes 0, no longer lost 1,", requests: 2},
 		{name: "refused", token: "another", announced: "Repairing the Volume dev at http://", wantErr: "refused the admin token", status: 77, requests: 1},
 		{name: "no server", token: token, noServer: true, wantErr: "with --server: the Backup's folder names https://recorded.example.com", status: 1},
 	}
@@ -149,5 +151,22 @@ func TestRepairCommand(t *testing.T) {
 				t.Errorf("it printed the token: %s", text)
 			}
 		})
+	}
+}
+
+// TestPrintRepairedWhenStopped checks that a repair that stopped early
+// doesn't look finished.
+func TestPrintRepairedWhenStopped(t *testing.T) {
+	server, err := url.Parse("https://flarefs.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := printRepaired(&out, repairConfig{server: server}, "dev", backup.Repaired{Lost: 3, Repaired: 2, Bytes: 10, NotLost: 1}, true); err != nil {
+		t.Fatal(err)
+	}
+	want := "Stopped partway: Repaired the Volume dev at https://flarefs.example.com: lost chunks it got to 3, repaired 2, bytes 10, no longer lost 1, lacking in the Backup 0, kept by the bucket lock 0\n"
+	if out.String() != want {
+		t.Errorf("it printed %q, want %q", out.String(), want)
 	}
 }

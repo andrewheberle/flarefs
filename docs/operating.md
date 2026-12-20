@@ -253,12 +253,12 @@ flarefs repair --admin-token-file "$SECRETS_DIR/admin-token" --server "https://$
 
 - **It needs the admin token,** and not the master key, as the chunks go back as they are, encrypted. Run it as the operator, and don't keep the admin token on the machine that takes the daily **Backup**.
 - **`--server` has to be given.** The address in the **Backup**'s folder isn't protected, so someone who can write to the folder could otherwise have the admin token sent elsewhere. The **Volume** is always the one the **Backup** was taken from, and the command prints which before it starts, and stops if its key isn't the one in the **Backup**. There's no `--volume`: each **Volume**'s chunks are encrypted with a key of its own, so a **Backup** can't repair another. To put files into another **Volume**, use `flarefs restore --to-volume`.
-- **It repairs only what the Volume knows is lost:** chunks that a download or the weekly listing has found. After objects were deleted by hand, some may not be found for up to a week, so run it again then.
-- **It prints** how many chunks were lost and repaired, and how many a client healed meanwhile, the **Backup** lacks, or the bucket lock keeps. The bucket lock keeps a damaged object for 7 days after it was written, so run it again after that. A dry run can't tell which those are.
+- **It repairs only what the Volume knows is lost:** chunks that a download or garbage collection's listing has found. After objects were deleted by hand, wait for a listing that started after that, then run it again. The next listing starts at least 7 days after the last one did, with a garbage collection run, which a **Volume** nobody uses doesn't have. A run that listed logs `garbage collection` with `listing` as `true`, and `durationMs`, which says when it started.
+- **It prints** how many chunks were lost and repaired, and how many are no longer lost, such as those a client healed meanwhile, how many the **Backup** lacks, and how many the bucket lock keeps. The bucket lock keeps a damaged object for 7 days after it was written, so run it again after that. If it stops partway, it prints the counts for the chunks it got to.
 - **A chunk damaged in the Backup** counts as one it lacks, and the log names the first ten. If you have another copy of the folder, repair from that too.
 - It can run during a **Backup**, and if it's interrupted, run it again.
 
-It exits with 0 if none of the chunks it found is still lost, 65 if some are, 77 if the server refused the admin token, and 1 for anything else.
+It exits with 0 if none of the chunks it found is still lost, 65 if some are, 77 if the server refused the admin token, and 1 for anything else. A dry run repairs nothing: 0 means that every chunk it found looks repairable, and 65 that the **Backup** can't repair some. It can't tell which chunks the bucket lock keeps, or the server would refuse.
 
 ### Bringing a whole Volume back
 

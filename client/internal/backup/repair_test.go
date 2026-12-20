@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 )
 
@@ -202,9 +203,9 @@ func TestRepair(t *testing.T) {
 			want: Repaired{Lost: 1, Repaired: 1, Bytes: sizeOf("one")}, sent: []string{"one"},
 		},
 		{
-			name: "one healed meanwhile", lost: []string{"one", "two"},
+			name: "one that is no longer lost", lost: []string{"one", "two"},
 			spoil: func(_ *testing.T, _ *fixture, s *repairServer) { s.answers["two"] = http.StatusConflict },
-			want:  Repaired{Lost: 2, Repaired: 1, Bytes: sizeOf("one"), Healed: 1}, sent: []string{"one", "two"},
+			want:  Repaired{Lost: 2, Repaired: 1, Bytes: sizeOf("one"), NotLost: 1}, sent: []string{"one", "two"},
 			dry: &Repaired{Lost: 2, Repaired: 2, Bytes: sizeOf("one", "two")},
 		},
 		{
@@ -319,37 +320,80 @@ func TestRepairFails(t *testing.T) {
 	}
 }
 
-// TestRepairReadsChecksumsARunReplaces has a file of checksums go as it's
-// read, as a run that replaces it does.
+// TestRepairReadsChecksumsARunReplaces has a run replace the file of
+// checksums just as it's read.
 func TestRepairReadsChecksumsARunReplaces(t *testing.T) {
-	f := newFixture(t)
-	f.server.save("a", 1, "one")
-	f.mustRun()
-	r, err := Open(t.Context(), f.dir, f.cfg.Logger)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.files = &vanishingFS{FS: r.files, vanish: 1}
-	name, sealed := chunkOf("one")
-	lost := []lostChunk{{name: name}}
-	if err := r.addSums(t.Context(), lost); err != nil {
-		t.Fatal(err)
-	}
-	if b, err := r.sealedChunk(t.Context(), lost[0]); err != nil || !slices.Equal(b, sealed) {
-		t.Errorf("the chunk is %q, %v", b, err)
+	for _, tt := range []struct {
+		name string
+		// left is whether the old file is still there, emptied.
+		left bool
+	}{{name: "emptied, and not yet removed", left: true}, {name: "removed"}} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.server.save("a", 1, "one")
+			f.mustRun()
+			r, err := Open(t.Context(), f.dir, f.cfg.Logger)
+			if err != nil {
+				t.Fatal(err)
+			}
+			replaced := false
+			r.files = openHook{FS: r.files, before: func(name string) {
+				if !strings.HasSuffix(name, checksumSuffix) || replaced {
+					return
+				}
+				replaced = true
+				old := filepath.Join(f.dir, filepath.FromSlash(name))
+				if err := os.Rename(old, filepath.Join(f.dir, checksumsDir, "20990101T000000Z-000001"+checksumSuffix)); err != nil {
+					t.Error(err)
+				}
+				if tt.left {
+					if err := os.WriteFile(old, nil, 0o600); err != nil {
+						t.Error(err)
+					}
+				}
+			}}
+			name, sealed := chunkOf("one")
+			lost := []lostChunk{{name: name}}
+			if err := r.addSums(t.Context(), lost); err != nil {
+				t.Fatal(err)
+			}
+			if !replaced {
+				t.Fatal("no file of checksums was read")
+			}
+			if b, err := r.sealedChunk(t.Context(), lost[0]); err != nil || !slices.Equal(b, sealed) {
+				t.Errorf("the chunk is %q, %v", b, err)
+			}
+		})
 	}
 }
 
-// vanishingFS says the first vanish files of checksums opened aren't there.
-type vanishingFS struct {
-	fs.FS
-	vanish int
+// TestRepairGivesUpOnChecksumsItCantOpen checks that a file of checksums
+// that's always listed and never there doesn't keep a repair going for good.
+func TestRepairGivesUpOnChecksumsItCantOpen(t *testing.T) {
+	name, _ := chunkOf("one")
+	r := &Reader{files: neverThere{fstest.MapFS{checksumsDir + "/a" + checksumSuffix: {}}}}
+	if err := r.addSums(t.Context(), []lostChunk{{name: name}}); err == nil || !strings.Contains(err.Error(), "can't be opened") {
+		t.Errorf("err = %v", err)
+	}
 }
 
-func (v *vanishingFS) Open(name string) (fs.File, error) {
-	if strings.HasSuffix(name, checksumSuffix) && v.vanish > 0 {
-		v.vanish--
+// neverThere lists files of checksums, and says none is there when opened.
+type neverThere struct{ fs.FS }
+
+func (n neverThere) Open(name string) (fs.File, error) {
+	if strings.HasSuffix(name, checksumSuffix) {
 		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
 	}
-	return v.FS.Open(name) //nolint:wrapcheck // it stands in for the FS.
+	return n.FS.Open(name) //nolint:wrapcheck // it stands in for the FS.
+}
+
+// openHook calls before with the name of each file as it's opened.
+type openHook struct {
+	fs.FS
+	before func(name string)
+}
+
+func (h openHook) Open(name string) (fs.File, error) {
+	h.before(name)
+	return h.FS.Open(name) //nolint:wrapcheck // it stands in for the FS.
 }

@@ -59,9 +59,10 @@ type Repaired struct {
 	// size.
 	Repaired int
 	Bytes    int64
-	// Healed were no longer lost by the time they were sent: a client had
-	// uploaded them, or the Volume no longer needed them.
-	Healed int
+	// NotLost were no longer lost by the time they were sent: a client had
+	// healed them, an earlier try whose answer didn't arrive had repaired
+	// them, or the Volume no longer needed them.
+	NotLost int
 	// Lacking are those the Backup lacks, or has only damaged.
 	Lacking int
 	// Locked are those whose damaged object the bucket lock still keeps
@@ -82,8 +83,9 @@ type lostChunk struct {
 // Repair puts the lost chunks of the Volume the Backup is of back from it
 // (ADR 0030), sending each as the Backup holds it, so it needs no master
 // key. It writes nothing to the folder. Its error wraps ErrUnrepaired if any
-// are still lost, with the counts returned, and ErrAdminRefused if the server
-// refused the admin token.
+// are still lost, and ErrAdminRefused if the server refused
+// the admin token. With any error, it returns the counts of the chunks it got
+// to.
 func (r *Reader) Repair(ctx context.Context, cfg RepairConfig) (_ Repaired, err error) {
 	ctx, span := tracing.Start(ctx, "backup repair")
 	defer tracing.End(span, &err)
@@ -185,7 +187,7 @@ func (p *repair) one(ctx context.Context, chunk lostChunk) error {
 	p.count(func(done *Repaired) {
 		switch result {
 		case http.StatusConflict:
-			done.Healed++
+			done.NotLost++
 		case http.StatusLocked:
 			done.Locked++
 		default:
@@ -211,66 +213,100 @@ func (p *repair) count(update func(*Repaired)) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	update(&p.done)
-	p.done.Lost = p.done.Repaired + p.done.Healed + p.done.Lacking + p.done.Locked
+	p.done.Lost = p.done.Repaired + p.done.NotLost + p.done.Lacking + p.done.Locked
 	if now := time.Now(); now.Sub(p.reported) >= progressEvery {
 		p.reported = now
 		p.reader.log.Info("repairing lost chunks", slog.Int("done", p.done.Lost), slog.Int("of", p.total), slog.Int("repaired", p.done.Repaired))
 	}
 }
 
-// addSums gives each chunk the checksums the Backup has of it. It reads
-// them again if a file of them goes meanwhile, as a run replaces them.
+// addSums gives each chunk the checksums the Backup has of it. A run can
+// replace a file of them meanwhile: it writes the new one, then empties the
+// old one and removes it. So this lists the files again until there's none it
+// hasn't read.
 func (r *Reader) addSums(ctx context.Context, lost []lostChunk) error {
 	if len(lost) == 0 {
 		return nil
 	}
 	slices.SortFunc(lost, func(a, b lostChunk) int { return compareNames(a.name, b.name) })
-	var err error
+	read := map[sumsFile]bool{}
 	for range listTries {
-		for i := range lost {
-			lost[i].sums = nil
-		}
-		if err = r.readSums(ctx, lost); !errors.Is(err, fs.ErrNotExist) {
-			break
+		for {
+			n, err := r.readSums(ctx, lost, read)
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("reading the checksums: %w", err)
+			}
+			if err == nil && n == 0 {
+				return nil
+			}
+			if n == 0 {
+				break // Only ones that have gone: they should be off the next list.
+			}
 		}
 	}
-	if err != nil {
-		return fmt.Errorf("reading the checksums: %w", err)
-	}
-	return nil
+	return errors.New("reading the checksums: some that are listed can't be opened")
 }
 
-func (r *Reader) readSums(ctx context.Context, lost []lostChunk) error {
+// sumsFile tells a file of checksums from a later one with its name, which a
+// run can use again, and from itself once it's emptied.
+type sumsFile struct {
+	name     string
+	size     int64
+	modified time.Time
+}
+
+// readSums reads the files of checksums that aren't in read, adds them to it,
+// and returns how many there were. If any went before it could be read, the
+// error wraps fs.ErrNotExist, once the rest are read.
+func (r *Reader) readSums(ctx context.Context, lost []lostChunk, read map[sumsFile]bool) (n int, gone error) {
 	files, err := fs.ReadDir(r.files, checksumsDir)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil // No run has copied a chunk yet.
+		return 0, nil // No run has copied a chunk yet.
 	}
 	if err != nil {
-		return err //nolint:wrapcheck // addSums says what failed.
+		return 0, err //nolint:wrapcheck // addSums says what failed.
 	}
-	for _, file := range files {
-		if !strings.HasSuffix(file.Name(), checksumSuffix) {
+	for _, entry := range files {
+		if !strings.HasSuffix(entry.Name(), checksumSuffix) {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
-			return err //nolint:wrapcheck // as above.
+			return n, err //nolint:wrapcheck // as above.
 		}
-		b, err := fs.ReadFile(r.files, path.Join(checksumsDir, file.Name()))
+		info, err := entry.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			gone = err
+			continue
+		}
 		if err != nil {
-			return err //nolint:wrapcheck // as above.
+			return n, err //nolint:wrapcheck // as above.
 		}
+		file := sumsFile{name: entry.Name(), size: info.Size(), modified: info.ModTime()}
+		if read[file] {
+			continue
+		}
+		b, err := fs.ReadFile(r.files, path.Join(checksumsDir, entry.Name()))
+		if errors.Is(err, fs.ErrNotExist) {
+			gone = err
+			continue
+		}
+		if err != nil {
+			return n, err //nolint:wrapcheck // as above.
+		}
+		read[file] = true
+		n++
 		for line := range strings.Lines(string(b)) {
 			sum, ok := parseChecksum(line)
 			if !ok {
 				continue
 			}
 			i, found := slices.BinarySearchFunc(lost, sum.name, func(c lostChunk, name chunkName) int { return compareNames(c.name, name) })
-			if found {
+			if found && !slices.Contains(lost[i].sums, sum.sum) {
 				lost[i].sums = append(lost[i].sums, sum.sum)
 			}
 		}
 	}
-	return nil
+	return n, gone
 }
 
 // sealedChunk reads a chunk from the Backup as it holds it, and checks it

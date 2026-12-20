@@ -37,7 +37,7 @@ export type ChunkState = (typeof ChunkState)[keyof typeof ChunkState];
 export type Stored = "created" | "existed" | "deleting";
 
 /**
- * What {@link repairChunk} did: stored the chunk, found that it isn't lost,
+ * What {@link repairChunk} did: made the chunk live, found that it isn't lost,
  * or found that the bucket lock still keeps its damaged object.
  */
 export type Repaired = "repaired" | "not lost" | "locked";
@@ -406,13 +406,21 @@ function healed(sql: SqlStorage, hash: string, key: ArrayBuffer, length: number,
   return true;
 }
 
+/** Reports whether the object R2 has under `key` is the chunk `hash`, whole. */
+async function holdsChunk(bucket: R2Bucket, key: string, cipher: ChunkCipher, hash: string): Promise<boolean> {
+  const object = await bucket.get(key);
+  const content = object === null ? null : await cipher.open(hash, await object.arrayBuffer());
+  return content !== null && new Uint8Array(await crypto.subtle.digest("SHA-256", content)).toHex() === hash;
+}
+
 /**
  * Puts the lost chunk `hash` of `volume` back as a Backup holds it (ADR
  * 0030): `sealed` already, under the Volume's key, which the Worker has
  * checked. It overwrites whatever R2 holds under the chunk's keyed name, then
  * makes the chunk live again, as an upload that heals it does. A chunk that
- * isn't both live and marked lost is left alone, with its object. `recorded`
- * is as for {@link storeChunk}.
+ * isn't both live and marked lost is left alone, with its object. If the
+ * bucket lock refuses the write, but the object it keeps is the chunk whole,
+ * that one makes the chunk live. `recorded` is as for {@link storeChunk}.
  *
  * @throws Error if `hash` isn't a chunk's name or `sealed` has a length no
  * sealed chunk has: the Worker checks both, so either is a bug. Also if R2
@@ -438,19 +446,32 @@ export async function repairChunk(
   const key = hexToBytes(hash).buffer;
   const name = await cipher.name(hash);
   const sha256 = await crypto.subtle.digest("SHA-256", sealed);
+  const isLost = (): boolean => {
+    const row = chunkRow(sql, key);
+    return row?.state === ChunkState.LIVE && row.lost;
+  };
   // Looked up just before the put, with no await between, so a chunk healed
   // before then isn't overwritten.
-  const row = chunkRow(sql, key);
-  if (row?.state !== ChunkState.LIVE || !row.lost) {
+  if (!isLost()) {
     return "not lost";
   }
+  const object = sealedChunkKey(volume, name);
   try {
-    await bucket.put(sealedChunkKey(volume, name), sealed, { sha256 });
+    await bucket.put(object, sealed, { sha256 });
   } catch (err) {
-    if (err instanceof Error && LOCKED.test(err.message)) {
+    if (!(err instanceof Error && LOCKED.test(err.message))) {
+      throw err;
+    }
+    // What the lock keeps may be whole: an earlier repair's or upload's,
+    // which the object stopped before recording, or which a Rollback
+    // forgot. Then it only has to be recorded.
+    const whole = await holdsChunk(bucket, object, cipher, hash);
+    if (!isLost()) {
+      return "not lost"; // A client healed it meanwhile.
+    }
+    if (!whole) {
       return "locked";
     }
-    throw err;
   }
   if (!healed(sql, hash, key, length, now())) {
     return "not lost";

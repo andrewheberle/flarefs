@@ -289,6 +289,49 @@ describe("repairing a lost chunk", () => {
     expect(await object(chunk)).toBeNull();
   });
 
+  it("makes one live whose whole object the bucket lock keeps, such as after a repair stopped before recording it", async () => {
+    const chunk = await lostChunk();
+    // Another seal of the same chunk, as a client's upload makes.
+    const kept = await (await cipherOf()).seal(chunk.hash, chunk.bytes.buffer);
+    await env.CHUNKS.put(await sealedKeyOf(chunk.hash), kept);
+    expect(await repairWith(chunk, () => Promise.reject(new Error("put: Object is locked by a bucket policy (10069)")))).toBe("repaired");
+    expect(await row(chunk)).toMatchObject({ state: ChunkState.LIVE, lost: null });
+    expect(await object(chunk)).toEqual(kept);
+  });
+
+  it("leaves one lost whose object the bucket lock keeps damaged", async () => {
+    const chunk = await lostChunk();
+    const damaged = chunk.sealed.slice();
+    damaged[50] = (damaged[50] ?? 0) ^ 1;
+    await env.CHUNKS.put(await sealedKeyOf(chunk.hash), damaged);
+    const before = await row(chunk);
+    expect(await repairWith(chunk, () => Promise.reject(new Error("put: Object is locked by a bucket policy (10069)")))).toBe("locked");
+    expect(await row(chunk)).toEqual(before);
+    expect(await object(chunk)).toEqual(damaged);
+  });
+
+  it("says one isn't lost if a client heals it while the put is out, and the bucket lock then refuses the put", async () => {
+    const chunk = await lostChunk();
+    const result = await runInDurableObject(dev(), async (_, state) => {
+      const { sql } = state.storage;
+      const healing = new Proxy(env.CHUNKS, {
+        get: (target, key): unknown => {
+          const value: unknown = Reflect.get(target, key);
+          if (key !== "put") {
+            return typeof value === "function" ? value.bind(target) : value;
+          }
+          return async (): Promise<never> => {
+            await storeChunk(env.CHUNKS, sql, () => cipherOf(), "dev", chunk.hash, chunk.bytes.buffer, later);
+            throw new Error("put: Object is locked by a bucket policy (10069)");
+          };
+        },
+      });
+      return repairChunk(healing, sql, await cipherOf(), "dev", chunk.hash, chunk.sealed.buffer, later);
+    });
+    expect(result).toBe("not lost");
+    expect(await row(chunk)).toMatchObject({ lost: null });
+  });
+
   it("leaves it lost when R2 fails, to be tried again", async () => {
     const chunk = await lostChunk();
     await expect(repairWith(chunk, () => Promise.reject(new Error("R2 is down")))).rejects.toThrow("R2 is down");

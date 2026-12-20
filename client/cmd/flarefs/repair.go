@@ -59,11 +59,12 @@ func newRepairCommand(env environment) *repairCommand {
 				"--server has to say where to send it, as the address in the Backup's folder could have been changed. "+
 				"It needs no master key.\n\n"+
 				"It writes nothing to the folder, and can run during a Backup. If it's interrupted, run it again.\n\n"+
-				"It prints how many chunks were lost, and how many it repaired. Of the rest, some may have been healed meanwhile by a client that had them. "+
+				"It prints how many chunks were lost, and how many it repaired. Of the rest, some may be no longer lost, such as those a client that had them healed meanwhile. "+
 				"Some the Backup may lack, or have only damaged. "+
 				"And the bucket lock keeps a damaged object for 7 days after it was written, so one it still keeps can be repaired by a later run.\n\n"+
 				"Exits with 0 if no chunk it found is still lost, 65 if some are, 77 if the server refused the admin token, and 1 for anything else. "+
-				"A dry run exits as the repair would, as far as it can tell: it can't tell which chunks the bucket lock keeps."),
+				"A dry run repairs nothing: its status is 0 if every chunk it found looks repairable, and 65 if the Backup can't repair some. "+
+				"It can't tell which chunks the bucket lock keeps, or the server would refuse."),
 			simplecommand.WithArgs(cobra.ExactArgs(1)),
 		),
 		env: env,
@@ -105,16 +106,15 @@ func (c *repairCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args
 		return err
 	}
 	done, err := r.Repair(ctx, backup.RepairConfig{Server: cfg.server, AdminToken: cfg.token, Concurrency: data.MaxTransfers, DryRun: cfg.dryRun})
-	if err != nil && !errors.Is(err, backup.ErrUnrepaired) {
-		return fmt.Errorf("repairing the Volume %s at %s: %w", volume, cfg.server, err)
-	}
-	if printErr := printRepaired(c.env.stdout, cfg, volume, done); printErr != nil {
-		return printErr
-	}
 	if err != nil {
-		return fmt.Errorf("repairing the Volume %s at %s: %w", volume, cfg.server, err)
+		err = fmt.Errorf("repairing the Volume %s at %s: %w", volume, cfg.server, err)
 	}
-	return nil
+	stopped := err != nil && !errors.Is(err, backup.ErrUnrepaired)
+	if stopped && done.Lost == 0 {
+		return err
+	}
+	// Even if it stopped, as the next run lists only the chunks still lost.
+	return errors.Join(err, printRepaired(c.env.stdout, cfg, volume, done, stopped))
 }
 
 // announceRepair says which Volume it's about to repair.
@@ -129,14 +129,18 @@ func announceRepair(notes io.Writer, cfg repairConfig, volume string) error {
 	return nil
 }
 
-// printRepaired prints what came of the lost chunks.
-func printRepaired(out io.Writer, cfg repairConfig, volume string, done backup.Repaired) error {
-	what, repaired := "Repaired", "repaired"
+// printRepaired prints what came of the lost chunks, or of those it got to if
+// it stopped early.
+func printRepaired(out io.Writer, cfg repairConfig, volume string, done backup.Repaired, stopped bool) error {
+	what, lost, repaired := "Repaired", "lost chunks", "repaired"
 	if cfg.dryRun {
 		what, repaired = "Dry run of repairing", "can be repaired"
 	}
-	text := fmt.Sprintf("%s the Volume %s at %s: lost chunks %d, %s %d, bytes %d, healed meanwhile %d, lacking in the Backup %d, kept by the bucket lock %d\n",
-		what, volume, cfg.server, done.Lost, repaired, done.Repaired, done.Bytes, done.Healed, done.Lacking, done.Locked)
+	if stopped {
+		what, lost = "Stopped partway: "+what, "lost chunks it got to"
+	}
+	text := fmt.Sprintf("%s the Volume %s at %s: %s %d, %s %d, bytes %d, no longer lost %d, lacking in the Backup %d, kept by the bucket lock %d\n",
+		what, volume, cfg.server, lost, done.Lost, repaired, done.Repaired, done.Bytes, done.NotLost, done.Lacking, done.Locked)
 	if done.Locked > 0 {
 		text += "The bucket lock keeps an object for 7 days after it was written: run this again after that to repair those chunks.\n"
 	}
