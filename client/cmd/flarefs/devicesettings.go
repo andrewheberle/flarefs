@@ -7,6 +7,7 @@ import (
 	"time"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/logpush"
 	"github.com/andrewheberle/flarefs/client/internal/metrics"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/telemetry"
@@ -159,6 +160,60 @@ func deviceMetrics(cfg mountConfig, settings *flarefsv1.DeviceSettings, getenv f
 		attrs = append(attrs, slog.String("metrics_endpoint", sourceSettings))
 	} else {
 		attrs = append(attrs, slog.String("metrics_endpoint", sourceLocal))
+	}
+	return opts, attrs, nil
+}
+
+// errLogsNames says why a mount with --trace-names takes no logs push from
+// the Device settings.
+var errLogsNames = errors.New("--trace-names is on, so logs don't follow the Device settings, which would send file names off the machine: use --logs to send them")
+
+// mayPushLogs says whether the mount may push its log over OTLP: with
+// --logs, or if the Device settings could turn the push on after the
+// first Hello.
+func (cfg mountConfig) mayPushLogs() bool {
+	return cfg.logs || (!cfg.logsSet && !cfg.ignoreDeviceSettings && !cfg.names)
+}
+
+// deviceLogs returns the logs push to start once the mount's first Hello
+// has given its Device settings, or nil for none, and for the mounted line,
+// where the logs switch and endpoint came from.
+//
+// A push started locally, before the Hello, is left as it is, as is one
+// turned off locally. The endpoint and headers come from the settings as
+// one pair, and only if the machine sets neither for logs
+// (telemetry.Pair). A mount with --trace-names starts no push from the
+// settings, as log lines then name files, which would leave the machine
+// for an endpoint it didn't choose. An error says why the settings start
+// no push: --trace-names, or an endpoint or headers that aren't valid; it
+// never holds a header value.
+func deviceLogs(cfg mountConfig, settings *flarefsv1.DeviceSettings, getenv func(string) string) (*logpush.Options, []slog.Attr, error) {
+	t := settings.GetTelemetry()
+	if cfg.ignoreDeviceSettings {
+		t = nil
+	}
+	switch {
+	case cfg.logs:
+		return nil, []slog.Attr{slog.String("logs", sourceLocal), slog.String("logs_endpoint", sourceLocal)}, nil
+	case cfg.logsSet:
+		// Turned off on the machine.
+		return nil, []slog.Attr{slog.String("logs", sourceLocal)}, nil
+	case !t.GetLogs():
+		return nil, []slog.Attr{slog.String("logs", sourceOff)}, nil
+	case cfg.names:
+		return nil, []slog.Attr{slog.String("logs", sourceOff)}, errLogsNames
+	}
+	dest, err := telemetry.Pair(getenv, telemetry.Logs, t)
+	if err != nil {
+		return nil, []slog.Attr{slog.String("logs", sourceOff)}, err
+	}
+	attrs := []slog.Attr{slog.String("logs", sourceSettings)}
+	opts := &logpush.Options{}
+	if dest != nil {
+		opts.Endpoint, opts.Headers = dest.URL, dest.Headers
+		attrs = append(attrs, slog.String("logs_endpoint", sourceSettings))
+	} else {
+		attrs = append(attrs, slog.String("logs_endpoint", sourceLocal))
 	}
 	return opts, attrs, nil
 }

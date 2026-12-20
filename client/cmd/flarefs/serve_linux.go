@@ -7,6 +7,7 @@ import (
 
 	"github.com/andrewheberle/flarefs/client/internal/buildinfo"
 	"github.com/andrewheberle/flarefs/client/internal/gofuse"
+	"github.com/andrewheberle/flarefs/client/internal/logattr"
 	"github.com/andrewheberle/flarefs/client/internal/volume"
 )
 
@@ -23,7 +24,7 @@ func serve(ctx context.Context, cfg mountConfig, fsys *volume.Volume, logger *sl
 		return err
 	}
 	fsys.SetInvalidator(m.Invalidator())
-	logger.Info("mounted", append([]any{slog.String("mountpoint", cfg.mountpoint), slog.String("version", buildinfo.Get().Version)},
+	logger.Info("mounted", append([]any{logattr.Local("mountpoint", cfg.mountpoint), slog.String("version", buildinfo.Get().Version)},
 		cfg.deviceAttrs()...)...)
 
 	unmounted := make(chan struct{})
@@ -32,13 +33,13 @@ func serve(ctx context.Context, cfg mountConfig, fsys *volume.Volume, logger *sl
 		case <-ctx.Done():
 			if err := m.Unmount(); err != nil {
 				logger.Warn("can't unmount while files are in use: close them, or run fusermount -u",
-					slog.String("mountpoint", cfg.mountpoint), slog.Any("err", err))
+					logattr.Local("mountpoint", cfg.mountpoint), slog.Any("err", err))
 			}
 		case <-unmounted:
 		}
 	}()
 	m.Wait()
 	close(unmounted)
-	logger.Info("unmounted", slog.String("mountpoint", cfg.mountpoint))
+	logger.Info("unmounted", logattr.Local("mountpoint", cfg.mountpoint))
 	return nil
 }

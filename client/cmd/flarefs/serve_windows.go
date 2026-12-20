@@ -6,6 +6,7 @@ import (
 	"log/slog"
 
 	"github.com/andrewheberle/flarefs/client/internal/buildinfo"
+	"github.com/andrewheberle/flarefs/client/internal/logattr"
 	"github.com/andrewheberle/flarefs/client/internal/volume"
 	"github.com/andrewheberle/flarefs/client/internal/winfsp"
 )
@@ -25,7 +26,7 @@ func serve(ctx context.Context, cfg mountConfig, fsys *volume.Volume, logger *sl
 	if err != nil {
 		return err
 	}
-	logger.Info("mounted", append([]any{slog.String("mountpoint", cfg.mountpoint), slog.String("share", `\\flarefs\`+cfg.uncName),
+	logger.Info("mounted", append([]any{logattr.Local("mountpoint", cfg.mountpoint), slog.String("share", `\\flarefs\`+cfg.uncName),
 		slog.String("version", buildinfo.Get().Version),
 		slog.Duration("file_info_timeout", cmp.Or(cfg.fileInfoTimeout, winfsp.DefaultFileInfoTimeout))},
 		cfg.deviceAttrs()...)...)
@@ -33,6 +34,6 @@ func serve(ctx context.Context, cfg mountConfig, fsys *volume.Volume, logger *sl
 	<-ctx.Done()
 	fsys.SetObserver(nil)
 	m.Unmount()
-	logger.Info("unmounted", slog.String("mountpoint", cfg.mountpoint))
+	logger.Info("unmounted", logattr.Local("mountpoint", cfg.mountpoint))
 	return nil
 }

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/logattr"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 )
 
@@ -84,7 +85,7 @@ func (f *FS) logHoldersOf(ctx context.Context, id uint64, path []string) {
 			access = "writing"
 		}
 		f.log.InfoContext(ctx, "can't open a file for writing, as it's open elsewhere: one machine at a time can write it, and Share modes can refuse others",
-			tracing.LogPath("file", path), slog.String("principal", h.GetPrincipal()), slog.String("machine", h.GetMachine()), slog.String("open_for", access))
+			tracing.LogPath("file", path), logattr.Local("principal", h.GetPrincipal()), logattr.Local("machine", h.GetMachine()), slog.String("open_for", access))
 	}
 }
 
