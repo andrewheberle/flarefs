@@ -280,7 +280,8 @@ flarefs backup prune /mnt/backups/<volume ID>
 - **If it can't read** a manifest, or the records of a snapshot it would keep, it deletes nothing, and says which file. Put that file back from another copy of the folder, or delete the snapshot's manifest to give it up.
 - **A file that can't be deleted,** such as one that's locked or open, is left, and the log names the first ten. If it's a snapshot's manifest, its chunks stay too. The next prune tries again.
 - **If it's interrupted,** run it again. What's left does no harm.
-- **A wrapped key of an older master key** goes once no snapshot left was made under it. The newest one, which opens every snapshot, stays.
+- **A wrapped key of an older master key** goes with the last snapshot that was made under it. The newest one, which opens every snapshot, stays, and so does one that no snapshot names.
+- **After a power cut on Windows,** a snapshot that was just deleted can show up again without its records or chunks. The next prune deletes it again.
 
 It exits with 0 if it deleted all it meant to, 65 if some files couldn't be deleted, and 1 for anything else.
 

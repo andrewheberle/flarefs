@@ -79,7 +79,7 @@ func (c *backupPruneCommand) Run(ctx context.Context, _ *simplecobra.Commandeer,
 		err = fmt.Errorf("pruning the Backup: %w", err)
 	}
 	stopped := err != nil && !errors.Is(err, backup.ErrLeft)
-	if stopped && done.Deleted+done.Chunks == 0 {
+	if stopped && !done.Any() {
 		return err
 	}
 	return errors.Join(err, printPruned(c.env.stdout, cfg, done, stopped))

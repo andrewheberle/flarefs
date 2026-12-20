@@ -2,12 +2,14 @@ package backup
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"io/fs"
 	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -58,6 +60,9 @@ func (f *fixture) wantChunks(contents ...string) {
 		got = append(got, filepath.Base(file))
 	}
 	for _, line := range f.checksumLines() {
+		if line == "" {
+			continue // A file that was emptied, and couldn't be removed.
+		}
 		summed = append(summed, line[strings.LastIndex(line, "/")+1:])
 	}
 	for _, name := range namesOf(contents...) {
@@ -338,6 +343,39 @@ func TestPruneLeavesLockedFiles(t *testing.T) {
 		}
 		unlocked(t, f)
 	})
+	t.Run("a folder of checksums", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("needs a folder that can't be written to")
+		}
+		f, first := setUp(t)
+		dir := filepath.Join(f.dir, checksumsDir)
+		if err := os.Chmod(dir, 0o500); err != nil { //nolint:gosec // a folder needs it.
+			t.Fatal(err)
+		}
+		writable := func() {
+			if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // as above.
+				t.Error(err)
+			}
+		}
+		t.Cleanup(writable)
+		// The old snapshot's file is emptied, and can't be removed. Each prune
+		// says so, and a run goes on regardless.
+		for range 2 {
+			if _, done, err := f.prune(nil); !errors.Is(err, ErrLeft) || done.Left != 1 {
+				t.Errorf("%+v, %v", done, err)
+			}
+			f.wantChunks("three")
+		}
+		f.mustRun()
+		if got := f.files("checksums/" + first.ID + "-*"); len(got) != 1 {
+			t.Errorf("the old checksums are %q", got)
+		}
+		writable()
+		unlocked(t, f)
+		if got := f.files("checksums/*"); len(got) != 1 {
+			t.Errorf("checksums/ holds %q", got)
+		}
+	})
 	t.Run("a failing disk", func(t *testing.T) {
 		if !isDiskFault(syscall.EIO) {
 			t.Skip("Windows has other errors for it")
@@ -366,6 +404,51 @@ func TestPruneKeys(t *testing.T) {
 		t.Errorf("without the old one's: %+v, %v", done, err)
 	}
 	f.open("")
+}
+
+// TestPruneKeepsTheNewestKey has the master key change, and the only snapshot
+// made under the new one be incomplete, so that it goes.
+func TestPruneKeepsTheNewestKey(t *testing.T) {
+	f := newSealedFixture(t)
+	f.file(2, rootID, 1, "a", false, "one")
+	complete := f.mustRun()
+	old := f.master
+	f.master = newMaster(t)
+	f.wrapBy(f.master)
+	f.file(2, rootID, 2, "a", false, "two")
+	delete(f.server.chunks, f.cipher.chunkName(sha256.Sum256([]byte("two"))))
+	if err := f.run(); !errors.Is(err, ErrIncomplete) {
+		t.Fatalf("err = %v", err)
+	}
+	// Twice, as no manifest names it after the first.
+	for i := range 2 {
+		plan, done, err := f.prune(nil)
+		if err != nil || done.Keys != 0 || done.Deleted != 1-i || plan[complete.ID] != "newest" {
+			t.Errorf("%q, %+v, %v", plan, done, err)
+		}
+		for _, k := range []MasterKey{old, f.master} {
+			s, err := f.reader().Snapshot(t.Context(), "", k)
+			if err != nil {
+				t.Fatalf("after %d prunes: %v", i+1, err)
+			}
+			_ = s.Close()
+		}
+	}
+}
+
+// TestPruneKeepsOldKeysWithoutTheNewest has the newest one's file missing.
+func TestPruneKeepsOldKeysWithoutTheNewest(t *testing.T) {
+	f := newSealedFixture(t)
+	f.mustRun()
+	f.master = newMaster(t)
+	f.wrapBy(f.master)
+	f.mustRun()
+	if err := os.Remove(filepath.Join(f.dir, keysDir, f.master.ID()+".json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, done, err := f.prune(nil); err != nil || done.Keys != 0 || len(f.files("keys/*")) != 1 {
+		t.Errorf("%+v, %v, and the keys are %q", done, err, f.files("keys/*"))
+	}
 }
 
 // TestPruneCleansUp has a folder with what a run or a prune that was stopped
@@ -511,6 +594,41 @@ func TestPruneStops(t *testing.T) {
 		t.Errorf("after that: %+v, %v", done, err)
 	}
 	f.wantChunks("two")
+
+	// Cancelled at the last file there is to delete, or the only one.
+	for _, at := range []string{"records", "key"} {
+		g := newSealedFixture(t)
+		g.mustRun()
+		if at == "records" {
+			if err := g.onDisk().writeBytes(nil, snapshotsDir, "20260101T000000Z"+recordsSuffix); err != nil {
+				t.Fatal(err)
+			}
+			if err := g.onDisk().writeBytes(nil, snapshotsDir, "20260102T000000Z"+recordsSuffix); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			g.wrapBy(newMaster(t))
+			g.mustRun()
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		removed := 0
+		_, err := Prune(ctx, PruneConfig{
+			Folder: g.dir, Logger: g.cfg.Logger, Report: func(Planned) error { return nil },
+			remove: func(path string) error { removed++; cancel(); return os.Remove(path) },
+		})
+		cancel()
+		if !errors.Is(err, context.Canceled) || removed != 1 {
+			t.Errorf("cancelled at the first of the %s: %v, after %d were removed", at, err, removed)
+		}
+	}
+	for _, done := range []Pruned{{Deleted: 1}, {Chunks: 1}, {Keys: 1}, {Bytes: 1}} {
+		if !done.Any() {
+			t.Errorf("%+v deleted nothing", done)
+		}
+	}
+	if (Pruned{Kept: 1, Left: 1}).Any() {
+		t.Error("keeping and leaving count as deleting")
+	}
 
 	// While a run has the folder, only a dry run works.
 	f.lockReadOnly()

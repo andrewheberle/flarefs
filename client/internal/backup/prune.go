@@ -60,6 +60,9 @@ type Pruned struct {
 	Left int
 }
 
+// Any reports whether anything was deleted, or would have been.
+func (p Pruned) Any() bool { return p.Deleted > 0 || p.Chunks > 0 || p.Keys > 0 || p.Bytes > 0 }
+
 // Prune deletes the snapshots that the schedule doesn't keep, and then the
 // chunks that none of the rest needs (ADR 0028). It needs no master key. A
 // prune that's stopped leaves only files that the next one deletes. Its error
@@ -78,7 +81,7 @@ func Prune(ctx context.Context, cfg PruneConfig) (_ Pruned, err error) {
 	if cfg.remove == nil {
 		cfg.remove = os.Remove
 	}
-	p := &prune{cfg: cfg, reader: r, reported: time.Now()}
+	p := &prune{cfg: cfg, reader: r, oldKeys: map[string]bool{}, reported: time.Now()}
 	if !cfg.DryRun {
 		// The run's own lock, as a run counts on the chunks it found.
 		if p.folder, err = openFolder(cfg.Folder, r.id.Volume, cfg.Logger); err != nil {
@@ -107,6 +110,8 @@ type prune struct {
 	needed bitset
 	// missing are chunks they need that the folder lacks.
 	missing map[chunkName]bool
+	// oldKeys are the master keys whose wrapped key it has tried to delete.
+	oldKeys map[string]bool
 
 	done     Pruned
 	reported time.Time
@@ -139,13 +144,14 @@ func (p *prune) run(ctx context.Context) error {
 			return fmt.Errorf("nothing was deleted: %w", err)
 		}
 	}
-	if staying, err = p.snapshots(ctx, staying, going); err != nil {
+	// Keys first, as the manifests that are going say which they were.
+	if err := p.keys(ctx, staying, going); err != nil {
 		return err
 	}
-	if err := p.unneeded(ctx); err != nil {
+	if err := p.snapshots(ctx, staying, going); err != nil {
 		return err
 	}
-	return p.keys(found.partial != nil, staying)
+	return p.unneeded(ctx)
 }
 
 // plan reports what's to be done with each snapshot, newest first, and
@@ -238,21 +244,18 @@ func (p *prune) need(ctx context.Context, m manifest) error {
 }
 
 // snapshots deletes the manifests of those going, and then every records
-// file without one, which a run or a prune that was stopped leaves too. It
-// returns the manifests left. One that can't be deleted is still a snapshot,
+// file without one, which a run or a prune that was stopped leaves too. One
+// that can't be deleted is still a snapshot,
 // so what it needs is kept.
-func (p *prune) snapshots(ctx context.Context, staying, going []manifest) ([]manifest, error) {
+func (p *prune) snapshots(ctx context.Context, staying, going []manifest) error {
 	for _, m := range going {
-		if err := ctx.Err(); err != nil {
-			return nil, fmt.Errorf("deleting snapshots: %w", err)
-		}
 		// A partial manifest that a stopped run left would make it look
 		// unfinished, so that goes first.
 		gone := true
 		for _, suffix := range []string{partialSuffix, manifestSuffix} {
 			var err error
-			if gone, err = p.delete(snapshotsDir, m.ID+suffix); err != nil {
-				return nil, err
+			if gone, err = p.delete(ctx, snapshotsDir, m.ID+suffix); err != nil {
+				return err
 			}
 			if !gone {
 				break
@@ -265,18 +268,18 @@ func (p *prune) snapshots(ctx context.Context, staying, going []manifest) ([]man
 		p.done.Kept++
 		staying = append(staying, m)
 		if err := p.need(ctx, m); err != nil {
-			return nil, fmt.Errorf("a snapshot couldn't be deleted, so no chunks were: %w", err)
+			return fmt.Errorf("a snapshot couldn't be deleted, so no chunks were: %w", err)
 		}
 	}
 	if p.folder != nil {
 		// So that a power cut can't bring one back without its chunks.
 		if err := syncDir(p.folder.path(snapshotsDir)); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	files, err := fs.ReadDir(p.reader.files, snapshotsDir)
 	if err != nil {
-		return nil, fmt.Errorf("listing the snapshots: %w", err)
+		return fmt.Errorf("listing the snapshots: %w", err)
 	}
 	for _, file := range files {
 		id, isRecords := strings.CutSuffix(file.Name(), recordsSuffix)
@@ -284,15 +287,15 @@ func (p *prune) snapshots(ctx context.Context, staying, going []manifest) ([]man
 			continue
 		}
 		size := sizeOfEntry(file)
-		gone, err := p.delete(snapshotsDir, file.Name())
+		gone, err := p.delete(ctx, snapshotsDir, file.Name())
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if gone {
 			p.done.Bytes += size
 		}
 	}
-	return staying, nil
+	return nil
 }
 
 // unneeded deletes the chunks that no snapshot needs, and then the checksums
@@ -305,15 +308,12 @@ func (p *prune) unneeded(ctx context.Context) error {
 		if p.needed.has(i) {
 			continue
 		}
-		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("deleting chunks: %w", err)
-		}
 		dir, file := chunkPath(name)
 		var size int64
 		if info, err := fs.Stat(p.reader.files, path.Join(chunksDir, dir, file)); err == nil {
 			size = info.Size()
 		}
-		ok, err := p.delete(chunksDir, dir, file)
+		ok, err := p.delete(ctx, chunksDir, dir, file)
 		if err != nil {
 			return err
 		}
@@ -337,23 +337,33 @@ func (p *prune) unneeded(ctx context.Context) error {
 	}, p.leave)
 }
 
-// keys deletes the wrapped keys of master keys that no snapshot left was made
-// under. The newest snapshot's always stays. With an unfinished one, they all
-// do, as the run may have kept a newer key than its manifest names.
-func (p *prune) keys(unfinished bool, staying []manifest) error {
-	if unfinished {
-		return nil
+// keys deletes the wrapped keys of older master keys that only snapshots that
+// are going were made under. The newest snapshot's stays even if the snapshot
+// goes, as it may be the only one the operator still has. So does one that no
+// manifest names, as it may be newer: a run stores the key before it writes a
+// manifest.
+func (p *prune) keys(ctx context.Context, staying, going []manifest) error {
+	newest := ""
+	last := ""
+	for _, m := range slices.Concat(staying, going) {
+		if m.ID > last {
+			last, newest = m.ID, m.MasterKeyID
+		}
 	}
-	files, err := fs.ReadDir(p.reader.files, keysDir)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("listing the wrapped keys: %w", err)
+	has := func(id string) bool {
+		_, err := fs.Stat(p.reader.files, path.Join(keysDir, id+".json"))
+		return plainID.MatchString(id) && err == nil
 	}
-	for _, file := range files {
-		id, isKey := strings.CutSuffix(file.Name(), ".json")
-		if !isKey || slices.ContainsFunc(staying, func(m manifest) bool { return m.MasterKeyID == id }) {
+	if !has(newest) {
+		return nil // The older ones may be all there is.
+	}
+	for _, m := range going {
+		id := m.MasterKeyID
+		if id == newest || !has(id) || p.oldKeys[id] || slices.ContainsFunc(staying, func(s manifest) bool { return s.MasterKeyID == id }) {
 			continue
 		}
-		gone, err := p.delete(keysDir, file.Name())
+		p.oldKeys[id] = true
+		gone, err := p.delete(ctx, keysDir, id+".json")
 		if err != nil {
 			return err
 		}
@@ -366,7 +376,10 @@ func (p *prune) keys(unfinished bool, staying []manifest) error {
 
 // delete deletes a file, unless it's a dry run, and reports whether it's
 // gone. One that can't be deleted is left, unless the disk is failing.
-func (p *prune) delete(elem ...string) (gone bool, err error) {
+func (p *prune) delete(ctx context.Context, elem ...string) (gone bool, err error) {
+	if err := ctx.Err(); err != nil {
+		return false, fmt.Errorf("deleting files: %w", err)
+	}
 	if p.folder == nil {
 		return true, nil
 	}

@@ -165,7 +165,7 @@ func TestBackup(t *testing.T) {
 
 	repairFromBackup(t, m, folder, "first-secret-name.bin", first, slices.Sorted(maps.Keys(before))[0])
 
-	pruneBackup(t, folder, one.ID, two.ID)
+	pruneBackup(t, folder, one.ID, two.ID, second)
 
 	// A key of the right form that the server never issued.
 	key = key[:len(key)-43] + strings.Repeat("A", 43)
@@ -213,8 +213,8 @@ func verifyBackup(t *testing.T, folder, chunk string) {
 }
 
 // pruneBackup prunes the Backup in folder to its newest snapshot, last, and
-// checks that it's whole and restores.
-func pruneBackup(t *testing.T, folder, first, last string) {
+// checks that it's whole, and restores the file whose content is given.
+func pruneBackup(t *testing.T, folder, first, last string, content []byte) {
 	t.Helper()
 	flarefs := func(args ...string) string {
 		t.Helper()
@@ -248,8 +248,8 @@ func pruneBackup(t *testing.T, folder, first, last string) {
 	flarefs(append([]string{"backup", "verify", folder, "--read"}, master...)...)
 	to := t.TempDir()
 	flarefs(append([]string{"restore", folder, "/folder", "--to-folder", to}, master...)...)
-	if files, err := filepath.Glob(filepath.Join(to, "folder", "second.bin")); err != nil || len(files) != 1 {
-		t.Errorf("the restore gave %q, %v", files, err)
+	if !contentIs(filepath.Join(to, "folder", "second.bin"), content) {
+		t.Error("the restored file doesn't have its content")
 	}
 }
 
