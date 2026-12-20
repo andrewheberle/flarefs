@@ -50,6 +50,12 @@ func (e everyServer) Replace(_, old, _ string) error {
 	return nil
 }
 
+// Renew renews nothing: what renew returns isn't kept.
+func (e everyServer) Renew(_ context.Context, _ string, renew func(string) (string, error)) error {
+	_, err := renew(e.value)
+	return err
+}
+
 func (everyServer) Delete(string) error { return nil }
 
 // signedIn returns a store holding a sign-in for every server, live for a

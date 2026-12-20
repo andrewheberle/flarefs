@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/binary"
@@ -334,6 +335,8 @@ func signedIn(t *testing.T, cache string) string {
 
 // memStore keeps a sign-in in memory.
 type memStore struct {
+	// lock stands for the lock processes renewing the sign-in take.
+	lock  sync.Mutex
 	mu    sync.Mutex
 	value string
 }
@@ -347,18 +350,21 @@ func (m *memStore) Get() (string, error) {
 	return m.value, nil
 }
 
-func (m *memStore) Replace(old, v string) error {
+func (m *memStore) Renew(_ context.Context, renew func(string) (string, error)) error {
+	m.lock.Lock()
+	defer m.lock.Unlock()
+	v, err := m.Get()
+	if err != nil {
+		return err
+	}
+	next, err := renew(v)
+	if err != nil {
+		return err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	switch m.value {
-	case "":
-		return oauth.ErrNotStored
-	case old:
-		m.value = v
-		return nil
-	default:
-		return oauth.ErrChanged
-	}
+	m.value = next
+	return nil
 }
 
 func freePort() (int, error) {

@@ -3,6 +3,7 @@
 package credential
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -24,11 +25,11 @@ type KeyringStore struct {
 }
 
 // lock takes the lock at LockPath, if there's one.
-func (s KeyringStore) lock() (unlock func(), err error) {
+func (s KeyringStore) lock(ctx context.Context) (unlock func(), err error) {
 	if s.LockPath == "" {
 		return func() {}, nil
 	}
-	return lockFile(s.LockPath)
+	return lockFile(ctx, s.LockPath)
 }
 
 // Get returns the token stored for server, or [ErrNotFound].
@@ -45,7 +46,7 @@ func (s KeyringStore) Get(server string) (string, error) {
 
 // Set stores token for server, replacing any it had.
 func (s KeyringStore) Set(server, token string) error {
-	unlock, err := s.lock()
+	unlock, err := s.lock(context.Background())
 	if err != nil {
 		return err
 	}
@@ -56,7 +57,7 @@ func (s KeyringStore) Set(server, token string) error {
 // Replace stores token for server if old is what it has, and otherwise
 // returns [ErrChanged], or [ErrNotFound] if it has none.
 func (s KeyringStore) Replace(server, old, token string) error {
-	unlock, err := s.lock()
+	unlock, err := s.lock(context.Background())
 	if err != nil {
 		return err
 	}
@@ -71,6 +72,29 @@ func (s KeyringStore) Replace(server, old, token string) error {
 	return s.set(server, token)
 }
 
+// Renew calls renew with the token stored for server, and stores what it
+// returns, all while holding the lock, so another process's Renew waits
+// for it to finish, then sees what it stored. It returns [ErrNotFound]
+// without calling renew if server has no token, and renew's error, storing
+// nothing, if it fails. Waiting for the lock ends with ctx. renew mustn't
+// use the store, as it can't take the lock again.
+func (s KeyringStore) Renew(ctx context.Context, server string, renew func(current string) (string, error)) error {
+	unlock, err := s.lock(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	current, err := s.Get(server)
+	if err != nil {
+		return err
+	}
+	next, err := renew(current)
+	if err != nil || next == current {
+		return err
+	}
+	return s.set(server, next)
+}
+
 func (s KeyringStore) set(server, token string) error {
 	if err := keyring.Set(s.Service, server, token); err != nil {
 		return fmt.Errorf("storing the credential in Credential Manager: %w", err)
@@ -80,7 +104,7 @@ func (s KeyringStore) set(server, token string) error {
 
 // Delete removes server's token, or returns [ErrNotFound] if it has none.
 func (s KeyringStore) Delete(server string) error {
-	unlock, err := s.lock()
+	unlock, err := s.lock(context.Background())
 	if err != nil {
 		return err
 	}

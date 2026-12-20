@@ -137,3 +137,18 @@ func TestFileStoreConcurrentReplaces(t *testing.T) {
 	s := FileStore{Path: filepath.Join(t.TempDir(), "credentials.json")}
 	testConcurrentReplaces(t, s, "https://flarefs.example.com", 20)
 }
+
+func TestFileStoreRenew(t *testing.T) {
+	s := FileStore{Path: filepath.Join(t.TempDir(), "flarefs", "credentials.json")}
+	testRenew(t, s, "https://flarefs.example.com")
+}
+
+func TestFileStoreConcurrentRenewals(t *testing.T) {
+	s := FileStore{Path: filepath.Join(t.TempDir(), "credentials.json")}
+	testConcurrentRenewals(t, s, "https://flarefs.example.com", 20)
+}
+
+func TestFileStoreRenewWaitGivesUp(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "credentials.json")
+	testRenewWaitGivesUp(t, FileStore{Path: path}, FileStore{Path: path}, "https://flarefs.example.com")
+}

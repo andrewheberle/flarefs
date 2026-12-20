@@ -44,6 +44,19 @@ func (m memStore) Replace(server, old, token string) error {
 	return nil
 }
 
+func (m memStore) Renew(_ context.Context, server string, renew func(string) (string, error)) error {
+	current, ok := m[server]
+	if !ok {
+		return credential.ErrNotFound
+	}
+	next, err := renew(current)
+	if err != nil {
+		return err
+	}
+	m[server] = next
+	return nil
+}
+
 func (m memStore) Delete(server string) error {
 	if _, ok := m[server]; !ok {
 		return credential.ErrNotFound

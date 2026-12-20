@@ -44,13 +44,10 @@ func (b boundStore) Get() (string, error) {
 	return v, err
 }
 
-func (b boundStore) Replace(old, v string) error {
-	err := b.store.Replace(b.key, old, v)
-	switch {
-	case errors.Is(err, credential.ErrNotFound):
+func (b boundStore) Renew(ctx context.Context, renew func(string) (string, error)) error {
+	err := b.store.Renew(ctx, b.key, renew)
+	if errors.Is(err, credential.ErrNotFound) {
 		return fmt.Errorf("%w: %w", oauth.ErrNotStored, err)
-	case errors.Is(err, credential.ErrChanged):
-		return fmt.Errorf("%w: %w", oauth.ErrChanged, err)
 	}
 	return err
 }

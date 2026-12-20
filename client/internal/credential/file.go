@@ -3,6 +3,7 @@
 package credential
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,7 +36,7 @@ func (s FileStore) Get(server string) (string, error) {
 
 // Set stores token for server, replacing any it had.
 func (s FileStore) Set(server, token string) error {
-	unlock, err := s.lock()
+	unlock, err := s.lock(context.Background())
 	if err != nil {
 		return err
 	}
@@ -52,7 +53,7 @@ func (s FileStore) Set(server, token string) error {
 // returns [ErrChanged], or [ErrNotFound] if it has none. A Set or Delete
 // by another process can't come between the check and the write.
 func (s FileStore) Replace(server, old, token string) error {
-	unlock, err := s.lock()
+	unlock, err := s.lock(context.Background())
 	if err != nil {
 		return err
 	}
@@ -72,9 +73,37 @@ func (s FileStore) Replace(server, old, token string) error {
 	return s.write(creds)
 }
 
+// Renew calls renew with the token stored for server, and stores what it
+// returns, all while holding the lock, so another process's Renew waits
+// for it to finish, then sees what it stored. It returns [ErrNotFound]
+// without calling renew if server has no token, and renew's error, storing
+// nothing, if it fails. Waiting for the lock ends with ctx. renew mustn't
+// use the store, as it can't take the lock again.
+func (s FileStore) Renew(ctx context.Context, server string, renew func(current string) (string, error)) error {
+	unlock, err := s.lock(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	creds, err := s.read()
+	if err != nil {
+		return err
+	}
+	current, ok := creds[server]
+	if !ok {
+		return ErrNotFound
+	}
+	next, err := renew(current)
+	if err != nil || next == current {
+		return err
+	}
+	creds[server] = next
+	return s.write(creds)
+}
+
 // Delete removes server's token, or returns [ErrNotFound] if it has none.
 func (s FileStore) Delete(server string) error {
-	unlock, err := s.lock()
+	unlock, err := s.lock(context.Background())
 	if err != nil {
 		return err
 	}
@@ -93,8 +122,8 @@ func (s FileStore) Delete(server string) error {
 // lock takes an exclusive lock on <Path>.lock, for a Set, Replace or
 // Delete to hold from before it reads the file until it has replaced it, so
 // two at once can't lose either's change.
-func (s FileStore) lock() (unlock func(), err error) {
-	return lockFile(s.Path + ".lock")
+func (s FileStore) lock(ctx context.Context) (unlock func(), err error) {
+	return lockFile(ctx, s.Path+".lock")
 }
 
 // read returns the file's credentials, or none if it's missing. It refuses a
