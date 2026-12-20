@@ -55,6 +55,11 @@ Weigh every change on its running cost, as well as its technical merit and need.
 - Go toolchain: the `toolchain` line pins the Go that CI and releases use (ADR 0008). Renovate updates it; change it by hand only when asked.
 - Build with `CGO_ENABLED=0`. The Windows client reaches WinFsp through go-winfsp without cgo (ADR 0005).
 - Logging: log through `log/slog`, with structured key/value attributes.
+- Logs leave the machine: assume every log line goes to a third-party service, such as Grafana Cloud, as it does with `--logs` or when a **Volume**'s Device settings turn the push on (ADR 0029). There it is kept under that service's retention, readable by whoever has access to it, and can't be recalled. So review each new log line and each attribute added to one for what it reveals.
+  - A file's name goes into a log line or error text only through `tracing.Quote` (ADR 0024).
+  - A value that's only for the machine's own diagnostics, such as a local path, a chunk hash or a cache key, goes in as `logattr.Local(key, value)`. The local log shows it as it is, and a push the Device settings started sends `<redacted>` in its place.
+  - Error text isn't redacted, so keep such values out of the errors you log where you can, or log them as `logattr.Local` attributes instead.
+  - Never log a secret: a token, a key, a header's value or a file's content.
 - Tracing: give work that waits on the server, the network or the disk a span through `internal/tracing`. A file's name reaches a span only through `tracing.SetName` or `tracing.SetTarget`, and error text only through `tracing.Quote`, which keep it to the extension unless the mount has `--trace-names`.
 - Metrics: series are defined in `internal/metrics`, the one package that imports Prometheus. Other packages keep counts as atomics behind a `Stats` method, and take durations through a small `Observer` interface of their own. Label values come from small fixed sets: never a file name, ID, Handle or chunk hash. Dashboards query series by name and labels, so rename or relabel a series only when the task asks for it, as a breaking change (`feat(client)!:`).
 - Errors: wrap them with `fmt.Errorf("doing x: %w", err)` and return them. Log an error and carry on only at the top level, or where the parent holds a `*slog.Logger`.

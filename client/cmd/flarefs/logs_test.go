@@ -19,6 +19,7 @@ import (
 	"time"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/logattr"
 	"github.com/andrewheberle/flarefs/client/internal/logpush"
 	"github.com/andrewheberle/flarefs/client/internal/otlptest"
 	"github.com/andrewheberle/flarefs/client/internal/session"
@@ -309,7 +310,7 @@ func TestRunMountPushesLogsFromDeviceSettings(t *testing.T) {
 			var beforeUnmount int
 			env.serve = func(_ context.Context, cfg mountConfig, _ *volume.Volume, logger *slog.Logger, _ opObserver) error {
 				mounted = cfg
-				logger.Info("mounted", cfg.deviceAttrs()...)
+				logger.Info("mounted", append(cfg.deviceAttrs(), logattr.Local("mountpoint", cfg.mountpoint))...)
 				beforeUnmount = len(remote.LogRequests()) + len(local.LogRequests())
 				return errNotImplemented
 			}
@@ -339,6 +340,10 @@ func TestRunMountPushesLogsFromDeviceSettings(t *testing.T) {
 				if slices.Contains(msgs, "mount requested") || !slices.Contains(msgs, "mounted") {
 					t.Errorf("the settings' push sent %q, want the lines after the first Hello", msgs)
 				}
+				// Values for the machine only stay on it.
+				if got := mountpointSent(remote); got != logattr.Redacted {
+					t.Errorf("the settings' push sent mountpoint %q, want %s", got, logattr.Redacted)
+				}
 			}
 			if tt.wantLocal {
 				if len(local.LogHeaders()[0].Values("Authorization")) != 0 {
@@ -348,6 +353,11 @@ func TestRunMountPushesLogsFromDeviceSettings(t *testing.T) {
 				msgs := local.Messages()
 				if !slices.Contains(msgs, "mount requested") || !slices.Contains(msgs, "mounted") {
 					t.Errorf("the local push sent %q, want every line", msgs)
+				}
+				// The machine chose this push, so it sends what the local
+				// log holds.
+				if got := mountpointSent(local); got != "/mnt" {
+					t.Errorf("the local push sent mountpoint %q, want /mnt", got)
 				}
 			}
 			log := stderr.String()
@@ -362,6 +372,9 @@ func TestRunMountPushesLogsFromDeviceSettings(t *testing.T) {
 					t.Errorf("the mounted line doesn't say %s: %s", want, line)
 				}
 			}
+			if !strings.Contains(line, "mountpoint=/mnt") {
+				t.Errorf("the local log's mounted line doesn't say mountpoint=/mnt: %s", line)
+			}
 			if tt.wantWarning != "" && !strings.Contains(log, tt.wantWarning) {
 				t.Errorf("the log doesn't warn %q:\n%s", tt.wantWarning, log)
 			}
@@ -370,6 +383,16 @@ func TestRunMountPushesLogsFromDeviceSettings(t *testing.T) {
 			}
 		})
 	}
+}
+
+// mountpointSent returns the mountpoint r was sent on the mounted line.
+func mountpointSent(r *otlptest.Receiver) string {
+	for _, rec := range r.LogRecords() {
+		if rec.GetBody().GetStringValue() == "mounted" {
+			return otlptest.Attributes(rec.GetAttributes())["mountpoint"]
+		}
+	}
+	return ""
 }
 
 // logLineTime matches what differs between two runs of a mount's log: the

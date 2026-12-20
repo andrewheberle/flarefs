@@ -16,6 +16,7 @@ import (
 	"time"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/logattr"
 	"github.com/andrewheberle/flarefs/client/internal/meta"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
@@ -347,7 +348,7 @@ func (v *Volume) recoverRolledBack(d *work.Dir) {
 func (v *Volume) recoverOnce(d *work.Dir) (again bool) {
 	left, _, err := d.Leftovers(v.ctx)
 	if err != nil {
-		v.log.Error("can't look for changes made before the Volume was rolled back; will look again at the next start", slog.Any("err", err))
+		v.log.Error("can't look for changes made before the Volume was rolled back; will look again at the next start", logattr.Local("err", err))
 		return false
 	}
 	for _, st := range left {

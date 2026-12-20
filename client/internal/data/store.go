@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/andrewheberle/flarefs/client/internal/logattr"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 )
 
@@ -373,7 +374,7 @@ func (s *Store) ReadAt(ctx context.Context, e Extent, p []byte, off int64) (int,
 			continue
 		}
 		if errors.Is(err, errUnsealed) {
-			s.log.Warn("dropping a damaged cached chunk", slog.String("cache_entry", hex.EncodeToString(name[:])))
+			s.log.Warn("dropping a damaged cached chunk", logattr.Local("cache_entry", hex.EncodeToString(name[:])))
 			s.drop(el)
 			unsealed = true
 			continue
@@ -532,7 +533,7 @@ func (s *Store) Cached(ctx context.Context, hash [32]byte) ([]byte, error) {
 		s.drop(el)
 		return nil, ErrNotCached
 	case err == nil || errors.Is(err, errUnsealed):
-		s.log.Warn("dropping a damaged cached chunk", slog.String("cache_entry", hex.EncodeToString(name[:])))
+		s.log.Warn("dropping a damaged cached chunk", logattr.Local("cache_entry", hex.EncodeToString(name[:])))
 		s.drop(el)
 		return nil, ErrNotCached
 	default:
@@ -590,7 +591,7 @@ func (s *Store) Prefetch(ctx context.Context, e Extent) {
 		s.ahead <- struct{}{}
 		defer func() { <-s.ahead }()
 		if _, err := s.ensure(ctx, k, name, e, true); err != nil {
-			s.log.DebugContext(ctx, "prefetching a chunk", slog.String("chunk", hex.EncodeToString(e.Hash[:])), slog.Any("err", err))
+			s.log.DebugContext(ctx, "prefetching a chunk", logattr.Local("chunk", hex.EncodeToString(e.Hash[:])), logattr.Local("err", err))
 		}
 	})
 }
@@ -679,7 +680,7 @@ func (s *Store) check(ctx context.Context, k *sealer, name [32]byte, e Extent) e
 		s.mu.Unlock()
 		return nil
 	}
-	s.log.Warn("dropping a damaged cached chunk", slog.String("chunk", hex.EncodeToString(e.Hash[:])), slog.Any("err", err))
+	s.log.Warn("dropping a damaged cached chunk", logattr.Local("chunk", hex.EncodeToString(e.Hash[:])), logattr.Local("err", err))
 	s.mu.Lock()
 	if s.byName[name] == el {
 		s.remove(el)
@@ -779,6 +780,6 @@ func (s *Store) remove(el *list.Element) {
 	s.forgetOpened(c.name)
 	s.used -= c.size
 	if err := os.Remove(s.path(c.name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		s.log.Warn("removing a cached chunk", slog.String("cache_entry", hex.EncodeToString(c.name[:])), slog.Any("err", err))
+		s.log.Warn("removing a cached chunk", logattr.Local("cache_entry", hex.EncodeToString(c.name[:])), logattr.Local("err", err))
 	}
 }

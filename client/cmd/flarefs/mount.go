@@ -22,6 +22,7 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/data"
 	"github.com/andrewheberle/flarefs/client/internal/device"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/logattr"
 	"github.com/andrewheberle/flarefs/client/internal/logfile"
 	"github.com/andrewheberle/flarefs/client/internal/logpush"
 	"github.com/andrewheberle/flarefs/client/internal/metrics"
@@ -331,8 +332,8 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 	logger.Info("mount requested",
 		slog.String("server", cfg.server.String()),
 		slog.String("volume", cfg.volume),
-		slog.String("mountpoint", cfg.mountpoint),
-		slog.String("cache_dir", cfg.cacheDir),
+		logattr.Local("mountpoint", cfg.mountpoint),
+		logattr.Local("cache_dir", cfg.cacheDir),
 		slog.Int64("cache_size", cfg.cacheSize),
 		slog.Duration("reconnect_timeout", cfg.reconnectTimeout),
 		slog.Bool("names", cfg.names),
@@ -365,7 +366,7 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 			}
 		}()
 		logger.Info("tracing",
-			slog.String("trace_file", opts.File),
+			logattr.Local("trace_file", opts.File),
 			slog.Duration("min_duration", opts.MinDuration),
 		)
 	}
@@ -495,7 +496,7 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 	caller.s.Store(s)
 	m.WatchSession(s)
 	if err := fsys.Recover(ctx); err != nil {
-		logger.Error("can't look for changes a crash left", slog.Any("err", err))
+		logger.Error("can't look for changes a crash left", logattr.Local("err", err))
 	}
 	if err := c.env.serve(ctx, cfg, fsys, logger, m); err != nil {
 		return err
@@ -599,6 +600,9 @@ func (c *mountCommand) applyDeviceLogs(ctx context.Context, cfg *mountConfig, se
 	}
 	opts.Resource = res
 	opts.Logger = local
+	// The settings started this push, not the machine, so values only for
+	// the machine stay on it.
+	opts.Redact = true
 	if opts.Endpoint != "" {
 		client, err := telemetry.HTTPClient(c.env.getenv, telemetry.Logs)
 		if err != nil {

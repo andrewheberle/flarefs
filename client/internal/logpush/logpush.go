@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/andrewheberle/flarefs/client/internal/logattr"
 	"github.com/andrewheberle/flarefs/client/internal/telemetry"
 	"go.opentelemetry.io/contrib/bridges/otelslog"
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp"
@@ -43,6 +44,10 @@ type Options struct {
 	// local log only, never to the push, which couldn't send a failure to
 	// send.
 	Logger *slog.Logger
+	// Redact replaces every value marked with [logattr.Local], such as a
+	// local path, with [logattr.Redacted], for a push the Device settings
+	// started rather than the machine.
+	Redact bool
 }
 
 // Push starts pushing log records over OTLP/HTTP, configured by the
@@ -72,7 +77,11 @@ func Push(ctx context.Context, opts Options) (h slog.Handler, shutdown func(cont
 		providerOpts = append(providerOpts, sdklog.WithResource(opts.Resource))
 	}
 	provider := sdklog.NewLoggerProvider(providerOpts...)
-	return otelslog.NewHandler(instrumentation, otelslog.WithLoggerProvider(provider)), func(ctx context.Context) error {
+	var handler slog.Handler = otelslog.NewHandler(instrumentation, otelslog.WithLoggerProvider(provider))
+	if opts.Redact {
+		handler = logattr.Redacting(handler)
+	}
+	return handler, func(ctx context.Context) error {
 		// The batch processor sends what it holds as it stops.
 		if err := provider.Shutdown(ctx); err != nil {
 			return fmt.Errorf("stopping the logs push: %w", err)
