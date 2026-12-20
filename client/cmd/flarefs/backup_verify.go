@@ -139,6 +139,9 @@ func printVerified(out io.Writer, volume string, cfg backupVerifyConfig, done ba
 		read = fmt.Sprintf("chunks read %d, bytes %d", done.Read, done.Bytes)
 	}
 	if cfg.master != nil {
+		if !cfg.read {
+			read = "not every chunk read or checked against its checksum, as that needs --read"
+		}
 		opened = fmt.Sprintf("records opened %d, chunks opened %d", done.Records, done.Opened)
 	}
 	if _, err := fmt.Fprintf(out, "Checked the Backup of the Volume %s: snapshots %d, chunks there %d, problems %d; %s; %s\n",

@@ -90,7 +90,11 @@ func TestPrintVerified(t *testing.T) {
 	if err := printVerified(&out, "dev", backupVerifyConfig{read: true, master: &backup.MasterKey{}}, done); err != nil {
 		t.Fatal(err)
 	}
-	want := "every snapshot: no key\nChecked the Backup of the Volume dev: snapshots 2, chunks there 5, problems 1; chunks read 5, bytes 90; records opened 7, chunks opened 4\n"
+	if err := printVerified(&out, "dev", backupVerifyConfig{master: &backup.MasterKey{}}, backup.Verified{Snapshots: 2, Chunks: 5, Records: 7, Opened: 4}); err != nil {
+		t.Fatal(err)
+	}
+	want := "every snapshot: no key\nChecked the Backup of the Volume dev: snapshots 2, chunks there 5, problems 1; chunks read 5, bytes 90; records opened 7, chunks opened 4\n" +
+		"Checked the Backup of the Volume dev: snapshots 2, chunks there 5, problems 0; not every chunk read or checked against its checksum, as that needs --read; records opened 7, chunks opened 4\n"
 	if out.String() != want {
 		t.Errorf("it printed %q, want %q", out.String(), want)
 	}

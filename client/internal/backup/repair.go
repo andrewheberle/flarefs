@@ -317,12 +317,17 @@ func (r *Reader) readSums(ctx context.Context, read map[sumsFile]bool, each func
 // sealedChunk reads a chunk from the Backup as it holds it, and checks it
 // against its checksum.
 func (r *Reader) sealedChunk(ctx context.Context, chunk lostChunk) ([]byte, error) {
+	if len(chunk.sums) == 0 {
+		// There's nothing to check it against, so it only matters if it's there.
+		dir, name := chunkPath(chunk.name)
+		if _, err := fs.Stat(r.files, path.Join(chunksDir, dir, name)); err != nil {
+			return nil, fmt.Errorf("looking for a chunk: %w", err)
+		}
+		return nil, errNoChecksum
+	}
 	sealed, err := r.readChunk(ctx, chunk.name)
 	if err != nil {
 		return nil, err
-	}
-	if len(chunk.sums) == 0 {
-		return nil, errNoChecksum
 	}
 	if !slices.Contains(chunk.sums, sha256.Sum256(sealed)) {
 		return nil, errDamaged
@@ -330,8 +335,11 @@ func (r *Reader) sealedChunk(ctx context.Context, chunk lostChunk) ([]byte, erro
 	return sealed, nil
 }
 
-// readChunk reads a chunk as the Backup holds it. If it's longer than any
-// chunk can be, it reads only enough to fail every check.
+// errTooLong is a chunk that's longer than any can be, which the server would
+// refuse too.
+var errTooLong = errors.New("it's damaged: it's longer than any chunk can be")
+
+// readChunk reads a chunk as the Backup holds it.
 func (r *Reader) readChunk(ctx context.Context, chunk chunkName) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("reading a chunk: %w", err)
@@ -346,6 +354,9 @@ func (r *Reader) readChunk(ctx context.Context, chunk chunkName) ([]byte, error)
 	sealed, err := io.ReadAll(io.LimitReader(file, maxSealedChunk+1))
 	if err != nil {
 		return nil, fmt.Errorf("reading a chunk: %w", err)
+	}
+	if len(sealed) > maxSealedChunk {
+		return nil, errTooLong
 	}
 	return sealed, nil
 }

@@ -232,7 +232,8 @@ func (r *Reader) unwrap(ctx context.Context, master MasterKey) (*volumeCipher, e
 	return master.unwrap(w)
 }
 
-// parseWrappedKey reads a file of keysDir, and checks that it's this Backup's.
+// parseWrappedKey reads a file of keysDir, and checks what it can without the
+// master key: that it's this Backup's, and has a whole key in it.
 func (r *Reader) parseWrappedKey(b []byte) (wrappedKey, error) {
 	var w wrappedKey
 	if err := json.Unmarshal(b, &w); err != nil {
@@ -240,6 +241,9 @@ func (r *Reader) parseWrappedKey(b []byte) (wrappedKey, error) {
 	}
 	if w.KeyID != r.id.KeyID {
 		return w, fmt.Errorf("the wrapped key is %q, and the Backup's is %q: it belongs to another Backup", w.KeyID, r.id.KeyID)
+	}
+	if len(w.Wrapped) != wrappedLength {
+		return w, fmt.Errorf("the Volume's wrapped key is damaged: it has %d bytes, not %d", len(w.Wrapped), wrappedLength)
 	}
 	return w, nil
 }

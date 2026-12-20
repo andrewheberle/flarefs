@@ -75,7 +75,7 @@ type Verified struct {
 func (r *Reader) Verify(ctx context.Context, cfg VerifyConfig) (_ Verified, err error) {
 	ctx, span := tracing.Start(ctx, "backup verify")
 	defer tracing.End(span, &err)
-	v := &verification{reader: r, cfg: cfg}
+	v := &verification{reader: r, cfg: cfg, gone: map[string]bool{}}
 	err = v.run(ctx)
 	span.SetAttributes(attribute.Int("flarefs.chunks", v.done.Chunks), attribute.Int("flarefs.problems", v.done.Problems))
 	if err == nil && v.done.Problems > 0 {
@@ -106,7 +106,9 @@ type verification struct {
 	sample  []sampled
 
 	checked []checkedSnapshot
-	done    Verified
+	// gone are the snapshots reported as removed meanwhile.
+	gone map[string]bool
+	done Verified
 }
 
 // checkedSnapshot is a snapshot whose records are whole, and the chunks in
@@ -543,13 +545,14 @@ func (v *verification) checkChunk(ctx context.Context, i int, open *[sha256.Size
 
 // report reports problems with a snapshot, or if id is empty, with what all
 // of them need. If the snapshot has gone, as after a prune, what it lacks
-// says nothing, so it reports only that.
+// says nothing, so it reports only that, once.
 func (v *verification) report(id string, problems ...string) error {
-	if len(problems) == 0 {
+	if len(problems) == 0 || v.gone[id] {
 		return nil
 	}
 	if id != "" {
 		if _, err := fs.Stat(v.reader.files, path.Join(snapshotsDir, id+manifestSuffix)); errors.Is(err, fs.ErrNotExist) {
+			v.gone[id] = true
 			problems = []string{"it was removed while the Backup was being checked, as a prune does: check again"}
 		}
 	}

@@ -239,6 +239,15 @@ func TestVerifyFindsDamage(t *testing.T) {
 			want: same(": no snapshot can be restored, as the Volume's wrapped key can't be read"),
 		},
 		{
+			name: "a wrapped key with nothing in it",
+			damage: func(t *testing.T, f *sealedFixture, _, _ manifest) {
+				if err := f.onDisk().keepKey(wrappedKey{KeyID: f.server.keyID, MasterKeyID: f.master.ID()}); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: same(": no snapshot can be restored with "),
+		},
+		{
 			name: "a damaged wrapped key",
 			damage: func(t *testing.T, f *sealedFixture, _, _ manifest) {
 				w := wrappedKey{KeyID: f.server.keyID, MasterKeyID: f.master.ID(), Wrapped: flip(slices.Clone(f.server.wrapped))}
@@ -411,6 +420,30 @@ func TestVerifyWhileASnapshotIsPruned(t *testing.T) {
 			wantProblems(t, problems, first.ID+": "+want)
 		})
 	}
+}
+
+// TestVerifyReportsARemovedSnapshotOnce removes a snapshot that lacks a chunk
+// and has a damaged one, so that each phase finds something wrong with it.
+func TestVerifyReportsARemovedSnapshotOnce(t *testing.T) {
+	f, first, second := twoSnapshots(t)
+	_, missing := f.chunkOfContent("two")
+	if err := os.Remove(missing); err != nil {
+		t.Fatal(err)
+	}
+	name, damaged := f.chunkOfContent("one")
+	if err := os.WriteFile(damaged, []byte("damaged"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := f.reader()
+	r.files = openHook{FS: r.files, before: func(opened string) {
+		if strings.HasSuffix(opened, first.ID+recordsSuffix) {
+			if err := os.Remove(filepath.Join(f.dir, snapshotsDir, first.ID+manifestSuffix)); err != nil {
+				t.Error(err)
+			}
+		}
+	}}
+	problems, _, _ := verify(t, r, VerifyConfig{Read: true})
+	wantProblems(t, problems, first.ID+": it was removed", second.ID+": the chunk "+name+" is damaged")
 }
 
 func TestVerifyStops(t *testing.T) {
