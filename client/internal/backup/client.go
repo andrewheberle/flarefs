@@ -2,6 +2,7 @@ package backup
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -59,15 +60,51 @@ const (
 	damagedTries = 3
 )
 
-// client reads a Volume's export and its sealed chunks.
+// client reads a Volume's export and its sealed chunks, or with the admin
+// token, repairs its lost chunks.
 type client struct {
 	server *url.URL
 	volume string
-	key    string
-	http   *http.Client
-	limit  *limiter
+	// key is the service key, or the admin token.
+	key string
+	// refused is the error for a 401. nil means ErrRefused.
+	refused error
+	http    *http.Client
+	limit   *limiter
 	// retryFor, backoff and stall are the constants above, except in tests.
 	retryFor, backoff, stall time.Duration
+}
+
+// newClient returns a client that makes up to conns requests at once, and
+// what closes its connections.
+func newClient(server *url.URL, volume, key string, conns int) (*client, func(), error) {
+	transport, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return nil, nil, errors.New("the default HTTP transport isn't one")
+	}
+	transport = transport.Clone()
+	transport.MaxIdleConnsPerHost = conns
+	return &client{
+		server: server, volume: volume, key: key,
+		http: &http.Client{
+			Transport: transport,
+			// The server never redirects these routes, and following one
+			// could take the key elsewhere, or off HTTPS.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+		retryFor: retryFor, backoff: firstBackoff, stall: stallAfter,
+	}, transport.CloseIdleConnections, nil
+}
+
+// request is what to ask the server.
+type request struct {
+	method string
+	// path is the whole path, already escaped.
+	path  string
+	query url.Values
+	body  []byte
+	// limit is the most bytes the answer may have.
+	limit int64
 }
 
 // answer is a response that was read whole.
@@ -211,20 +248,25 @@ func parseDigest(header string) (sum [32]byte, ok bool) {
 }
 
 // get sends a GET for path under the Volume's backup routes, and reads the
-// answer, of at most limit bytes. One that fails from the network, or with
-// a 429 or 5xx, is tried again with backoff for up to retryFor. A 401 is
-// final, as a service key can't be renewed.
+// answer, of at most limit bytes. See do.
 func (c *client) get(ctx context.Context, path string, query url.Values, limit int64) (answer, error) {
+	return c.do(ctx, request{method: http.MethodGet, path: "/v1/volumes/" + c.volume + "/backup/" + path, query: query, limit: limit})
+}
+
+// do sends a request, and reads the answer. One that fails from the network,
+// or with a 429 or 5xx, is tried again with backoff for up to retryFor. A
+// 401 is final, as neither a service key nor the admin token can be renewed.
+func (c *client) do(ctx context.Context, r request) (answer, error) {
 	wait := c.backoff
 	deadline := time.Now().Add(c.retryFor)
 	for attempt := 1; ; attempt++ {
-		a, err := c.try(ctx, path, query, limit)
+		a, err := c.try(ctx, r)
 		switch {
 		case ctx.Err() != nil:
 			return answer{}, ctx.Err()
 		case err != nil:
 		case a.status == http.StatusUnauthorized:
-			return answer{}, ErrRefused
+			return answer{}, cmp.Or(c.refused, ErrRefused)
 		case a.status == http.StatusTooManyRequests || a.status >= 500:
 			err = fmt.Errorf("the server answered %d %s", a.status, http.StatusText(a.status))
 		default:
@@ -241,18 +283,26 @@ func (c *client) get(ctx context.Context, path string, query url.Values, limit i
 	}
 }
 
-func (c *client) try(ctx context.Context, path string, query url.Values, limit int64) (answer, error) {
+func (c *client) try(ctx context.Context, r request) (answer, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	stalled := time.AfterFunc(c.stall, func() { cancel(fmt.Errorf("nothing arrived for %s", c.stall)) })
 	defer stalled.Stop()
 
 	u := *c.server
-	u.Path = "/v1/volumes/" + c.volume + "/backup/" + path
-	u.RawQuery = query.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	u.Path = r.path
+	u.RawQuery = r.query.Encode()
+	var sending io.Reader
+	if r.body != nil {
+		// What's sent shows it hasn't stalled, as what arrives does.
+		sending = &progressReader{r: bytes.NewReader(r.body), progress: func() { stalled.Reset(c.stall) }}
+	}
+	req, err := http.NewRequestWithContext(ctx, r.method, u.String(), sending)
 	if err != nil {
 		return answer{}, fmt.Errorf("building the request: %w", err)
+	}
+	if r.body != nil {
+		req.ContentLength = int64(len(r.body))
 	}
 	req.Header.Set("Authorization", "Bearer "+c.key)
 	resp, err := c.http.Do(req)
@@ -266,8 +316,8 @@ func (c *client) try(ctx context.Context, path string, query url.Values, limit i
 		stalled.Reset(c.stall)
 		n, err := resp.Body.Read(buf)
 		body.Write(buf[:n])
-		if int64(body.Len()) > limit {
-			return answer{}, fmt.Errorf("the answer is over %d bytes", limit)
+		if int64(body.Len()) > r.limit {
+			return answer{}, fmt.Errorf("the answer is over %d bytes", r.limit)
 		}
 		if err != nil && err != io.EOF {
 			return answer{}, causeOf(ctx, err)
@@ -282,6 +332,17 @@ func (c *client) try(ctx context.Context, path string, query url.Values, limit i
 			return answer{status: resp.StatusCode, header: resp.Header, body: body.Bytes()}, nil
 		}
 	}
+}
+
+// progressReader calls progress before each read of r.
+type progressReader struct {
+	r        io.Reader
+	progress func()
+}
+
+func (p *progressReader) Read(b []byte) (int, error) {
+	p.progress()
+	return p.r.Read(b) //nolint:wrapcheck // a Reader's EOF has to be returned as it is.
 }
 
 // causeOf returns why ctx was cancelled if it was, and otherwise err.

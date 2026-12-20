@@ -17,8 +17,8 @@ import (
 )
 
 // exitIncomplete is the status `flarefs backup run` exits with when its
-// snapshot lacks chunks, and `flarefs restore` when it skipped
-// files: EX_DATAERR from sysexits.h.
+// snapshot lacks chunks, `flarefs restore` when it skipped files, and
+// `flarefs repair` when chunks are still lost: EX_DATAERR from sysexits.h.
 const exitIncomplete = 65
 
 // maxConcurrency bounds --concurrency, here and for `flarefs restore`. Each

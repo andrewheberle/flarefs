@@ -37,6 +37,12 @@ export type ChunkState = (typeof ChunkState)[keyof typeof ChunkState];
 export type Stored = "created" | "existed" | "deleting";
 
 /**
+ * What {@link repairChunk} did: stored the chunk, found that it isn't lost,
+ * or found that the bucket lock still keeps its damaged object.
+ */
+export type Repaired = "repaired" | "not lost" | "locked";
+
+/**
  * The largest chunk a Commit's extents may name (design review §3.2.6).
  * Chunks this large were uploaded before ADR 0016, and stay readable.
  */
@@ -378,18 +384,79 @@ async function healChunk(
     }
     throw err;
   }
-  // Garbage collection may have moved the row on to deleting, or deleted
-  // it, while the put was out, and its delete may follow the put.
-  const state = chunkState(sql, key);
-  if (state === null || state === ChunkState.DELETING) {
+  if (!healed(sql, hash, key, body.byteLength, now())) {
     return "deleting";
   }
-  if (!recordChunk(sql, hash, body.byteLength, now(), true)) {
-    return "deleting";
-  }
-  restored(sql, key, now());
   recorded?.(name);
   return "created";
+}
+
+/**
+ * Records that the lost chunk `hash`, whose SHA-256 is `key`, has just been
+ * stored afresh.
+ *
+ * @returns `false` if garbage collection moved the row on to deleting, or
+ * deleted it, while the put was out, as its delete may follow the put.
+ */
+function healed(sql: SqlStorage, hash: string, key: ArrayBuffer, length: number, now: bigint): boolean {
+  if (chunkState(sql, key) === null || !recordChunk(sql, hash, length, now, true)) {
+    return false;
+  }
+  restored(sql, key, now);
+  return true;
+}
+
+/**
+ * Puts the lost chunk `hash` of `volume` back as a Backup holds it (ADR
+ * 0030): `sealed` already, under the Volume's key, which the Worker has
+ * checked. It overwrites whatever R2 holds under the chunk's keyed name, then
+ * makes the chunk live again, as an upload that heals it does. A chunk that
+ * isn't both live and marked lost is left alone, with its object. `recorded`
+ * is as for {@link storeChunk}.
+ *
+ * @throws Error if `hash` isn't a chunk's name or `sealed` has a length no
+ * sealed chunk has: the Worker checks both, so either is a bug. Also if R2
+ * fails, in which case the chunk stays lost.
+ */
+export async function repairChunk(
+  bucket: R2Bucket,
+  sql: SqlStorage,
+  cipher: ChunkCipher,
+  volume: string,
+  hash: string,
+  sealed: ArrayBuffer,
+  now: () => bigint,
+  recorded?: (name: string) => void,
+): Promise<Repaired> {
+  const length = sealed.byteLength - SEAL_OVERHEAD;
+  if (!isChunkHash(hash)) {
+    throw new Error(`not a chunk hash: ${JSON.stringify(hash)}`);
+  }
+  if (length < 1 || length > MAX_CHUNK_LENGTH) {
+    throw new Error(`sealed chunk length out of range: ${String(sealed.byteLength)}`);
+  }
+  const key = hexToBytes(hash).buffer;
+  const name = await cipher.name(hash);
+  const sha256 = await crypto.subtle.digest("SHA-256", sealed);
+  // Looked up just before the put, with no await between, so a chunk healed
+  // before then isn't overwritten.
+  const row = chunkRow(sql, key);
+  if (row?.state !== ChunkState.LIVE || !row.lost) {
+    return "not lost";
+  }
+  try {
+    await bucket.put(sealedChunkKey(volume, name), sealed, { sha256 });
+  } catch (err) {
+    if (err instanceof Error && LOCKED.test(err.message)) {
+      return "locked";
+    }
+    throw err;
+  }
+  if (!healed(sql, hash, key, length, now())) {
+    return "not lost";
+  }
+  recorded?.(name);
+  return "repaired";
 }
 
 /**

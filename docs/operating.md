@@ -129,6 +129,9 @@ The Worker logs to Workers Logs (`"observability"` in the config), and `npx wran
 - `refusing requests: bad configuration`: the config or a secret is wrong, and every request answers 500 until it's fixed. The line says which.
 - `garbage collection`: one per **Volume** a day, with what the run found and deleted (ADR 0022). A delete that failed is logged as a `garbage collection delete` error, and tried again by the next run. A `garbage collection batch` error is tried again a minute later.
 - `garbage collection listing` errors: an object in R2 of the wrong size, found by the listing of the bucket at most once a week. That's a damaged chunk (ADR 0030).
+- `a chunk was found lost`: a download found a chunk missing from R2, or damaged there, and files that use it can't be read until it's back. The `garbage collection` line counts those still lost as `lost`, and then asks clients that hold them to upload them. If any stay lost after a day, repair them from a **Backup** (Repairing lost chunks, below).
+- `too many chunks are lost to heal from clients`: over 1,000 are, so clients aren't asked. Repair them from a **Backup**. Find out why first, such as objects deleted by hand.
+- `repaired a lost chunk`: one for each chunk `flarefs repair` put back, by its name in R2.
 - `chunk migration`: chunks stored before encryption (v0.2.0) being sealed, with how many remain.
 - `extent list migration`: files' extent lists stored before they were shared (ADR 0039) being moved to the new format, with how many of their pages remain. An `extent list migration batch` error ends the pass, and the next run's goes on from there.
 - `re-wrapped the Volume's key`: a rotation reaching a **Volume**.
@@ -238,6 +241,24 @@ A service key needs both `--server` and `--volume`. Their names in the **Backup*
 To restore a whole **Volume**, see below.
 
 To check the chunks for damage, run `sha256sum --check --quiet checksums/*.sha256` in the folder. It checks every chunk the files list, and not the snapshots or the wrapped keys, nor whether a checksum file is missing. A run checks only that each chunk it needs is there, and checks the last snapshot's records as it builds on them. If a chunk is damaged, delete it, and the next run downloads it again if the **Volume** still needs it. A full check of a **Backup** is [#313](https://github.com/andrewheberle/flarefs/issues/313).
+
+### Repairing lost chunks
+
+A chunk is lost when its object in R2 is missing or damaged (ADR 0030). `flarefs repair` puts the **Volume**'s lost chunks back from its **Backup**, in place: no file, name or history changes, and no healthy chunk is written over. Use it when the logs show chunks that stay lost (Logs to watch, above). If the files themselves are wrong or gone, restore them instead.
+
+```sh
+flarefs repair --admin-token-file "$SECRETS_DIR/admin-token" --server "https://$API_HOST" /mnt/backups/<volume ID> --dry-run
+flarefs repair --admin-token-file "$SECRETS_DIR/admin-token" --server "https://$API_HOST" /mnt/backups/<volume ID>
+```
+
+- **It needs the admin token,** and not the master key, as the chunks go back as they are, encrypted. Run it as the operator, and don't keep the admin token on the machine that takes the daily **Backup**.
+- **`--server` has to be given.** The address in the **Backup**'s folder isn't protected, so someone who can write to the folder could otherwise have the admin token sent elsewhere. The **Volume** is the one the folder names, and the command stops if its key isn't the one in the **Backup**.
+- **It repairs only what the Volume knows is lost:** chunks that a download or the weekly listing has found. After objects were deleted by hand, some may not be found for up to a week, so run it again then.
+- **It prints** how many chunks were lost and repaired, and how many a client healed meanwhile, the **Backup** lacks, or the bucket lock keeps. The bucket lock keeps a damaged object for 7 days after it was written, so run it again after that. A dry run can't tell which those are.
+- **A chunk damaged in the Backup** counts as one it lacks, and the log names the first ten. If you have another copy of the folder, repair from that too.
+- It can run during a **Backup**, and if it's interrupted, run it again.
+
+It exits with 0 if none of the chunks it found is still lost, 65 if some are, 77 if the server refused the admin token, and 1 for anything else.
 
 ### Bringing a whole Volume back
 
