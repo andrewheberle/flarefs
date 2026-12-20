@@ -133,7 +133,7 @@ function parseHeaders(value: unknown): Record<string, string> {
     throw new SettingsError(`at most ${String(MAX_HEADERS)} headers`);
   }
   const seen = new Set<string>();
-  const headers: Record<string, string> = {};
+  const headers: [string, string][] = [];
   for (const [name, header] of entries) {
     if (name.length > MAX_HEADER_NAME_LENGTH || !TOKEN.test(name)) {
       throw new SettingsError(`a header's name must be an HTTP token of at most ${String(MAX_HEADER_NAME_LENGTH)} characters`);
@@ -147,9 +147,11 @@ function parseHeaders(value: unknown): Record<string, string> {
         `header ${name}'s value must be 1 to ${String(MAX_HEADER_VALUE_LENGTH)} visible ASCII characters, with spaces only between them`,
       );
     }
-    headers[name] = header;
+    headers.push([name, header]);
   }
-  return headers;
+  // Own properties, as an assignment to a header named __proto__ would set
+  // the object's prototype instead.
+  return Object.fromEntries(headers);
 }
 
 function keyOf(device: string | null): string {

@@ -108,6 +108,24 @@ describe("Device settings at Hello", () => {
     expect(telemetry?.traces).toBe(true);
   });
 
+  it("keep a header named __proto__, from storage to the HelloResult", async () => {
+    const volume = fresh();
+    const device = newDevice();
+    const settings: unknown = JSON.parse('{"endpoint": "https://otlp.example.com", "headers": {"__proto__": "kept", "X-Auth": "also"}}');
+    await runInDurableObject(stubOf(volume), (_, { storage }) => {
+      putSettings(storage.sql, null, settings);
+      expect(Object.entries(readSettings(storage.sql, null)?.headers ?? {})).toEqual([
+        ["__proto__", "kept"],
+        ["X-Auth", "also"],
+      ]);
+    });
+    const headers = (await hello(volume, device))?.telemetry?.headers ?? {};
+    expect(Object.entries(headers)).toEqual([
+      ["__proto__", "kept"],
+      ["X-Auth", "also"],
+    ]);
+  });
+
   it("aren't given to a Hello that names no Device", async () => {
     const volume = fresh();
     await put(volume, null, FLEET);
@@ -187,12 +205,14 @@ describe("parseSettings", () => {
   });
 
   it("never puts a header's value in its error", () => {
+    let caught: unknown;
     try {
       parseSettings({ endpoint: "https://o.example.com", headers: { Authorization: "Basic secret\x01" } });
-      expect.unreachable();
     } catch (err) {
-      expect(err instanceof Error ? err.message : "").not.toContain("secret");
+      caught = err;
     }
+    expect(caught).toBeInstanceOf(SettingsError);
+    expect(caught instanceof Error ? caught.message : "").not.toContain("secret");
   });
 
   it("accepts an empty set, and a full one with spaces inside a header value", () => {
