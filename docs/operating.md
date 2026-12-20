@@ -29,13 +29,13 @@ Who may use a **Volume** is its `users` list: emails, or `"*"` for everyone who 
 
 Signing in gives each client a **Grant**. Access tokens last an hour and refresh tokens 30 days, renewed while in use. Each renewal asks the identity provider again, so a user the provider has disabled or removed loses access within the hour. A provider that gives no refresh token isn't asked again, and its users keep access until their **Grants** expire unused, 30 days after their last renewal.
 
-A mount renews its **Session**'s sign-in in place as its token is renewed (ADR 0041), so it keeps the files it has open, and their locks, through each hour. A **Session** whose token has expired can do nothing until it renews, but a **Device** left on, connected and idle, with a document open, keeps that document **Locked** after its user is disabled at the provider: until it sleeps or disconnects, or, once 30 days have passed since its token expired, until the **Volume** next pushes a change to its **Sessions**, which ends that one. Revoking the user's **Grants** (step 3 below) frees those locks at once, while the **Grants** are still there to revoke. One that has expired unused, 30 days after its last renewal, can't be revoked, and its **Session** keeps its locks until the next push ends it ([#453](https://github.com/andrewheberle/flarefs/issues/453)).
+A mount renews its **Session**'s sign-in in place as its token is renewed (ADR 0041), so it keeps the files it has open, and their locks, through each hour. A **Session** whose token has expired can do nothing until it renews, but a **Device** left on, connected and idle, with a document open, keeps that document **Locked** after its user is disabled at the provider: until it sleeps or disconnects, or, once 30 days have passed since its token expired, until the **Volume** next pushes a change to its **Sessions**, which ends that one. Revoking by the user's email or the **Device**'s ID (step 3 below) frees those locks at once, even after the **Grant** has expired unused, 30 days after its last renewal.
 
 To offboard someone:
 
 1. Disable them at the provider.
 2. Take them off every **Volume**'s `users` list, and deploy.
-3. Revoke their **Grants**, which closes the **Sessions** they opened at once. Without step 1, they could sign in again.
+3. Revoke their **Grants** by their email, which closes all their **Sessions** at once. Without step 1, they could sign in again. If they signed in within the last few minutes, list their **Grants** again a few minutes later, and revoke any that appear, as KV can take a minute or more to show a new one.
 
 The operator lists and revokes **Grants** with the admin token:
 
@@ -51,6 +51,8 @@ curl -X DELETE -H "$ADMIN" "https://$API_HOST/v1/admin/grants?device=<device ID>
 ```
 
 Every **Volume** refuses new **Sessions** with a revoked **Grant** from then on, even while KV, which is only eventually consistent, still shows its tokens. A revoked token can still fetch chunks for up to a minute.
+
+The answer counts the **Grants** revoked and the **Sessions** closed. Revoking by `principal` alone, or by `device`, also closes **Sessions** whose **Grant** has expired, so it can close some when `revoked` is 0. It leaves **Service accounts**' **Sessions**, which are revoked as below. Revoking one `grant` closes only the **Sessions** it opened, and does nothing once it has expired, so use `device` or `principal` then.
 
 ## Service accounts
 
