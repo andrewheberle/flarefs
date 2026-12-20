@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797765425638,
+  "lastUpdate": 1797765425846,
   "repoUrl": "https://github.com/andrewheberle/flarefs",
   "entries": {
     "scenarios-linux-steady": [
@@ -32465,6 +32465,191 @@ window.BENCHMARK_DATA = {
             "name": "write-large-file/close",
             "value": 5,
             "range": "p90 +0.0",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "1817155945b562b52a3785de76a5342497f3ba00",
+          "message": "fix(server): close Sessions whose Grant has expired when revoking (#539)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-20T10:59:11Z",
+          "tree_id": "88fdd6c0c61aff413dd10fb2c85daa25f3ae04d2",
+          "url": "https://github.com/andrewheberle/flarefs/commit/1817155945b562b52a3785de76a5342497f3ba00"
+        },
+        "date": 1797765425809,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "value": 303.8,
+            "range": "p90 +21.6",
+            "unit": "ms",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "value": 221.6,
+            "range": "p90 +1.1",
+            "unit": "ms",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "value": 110.5,
+            "range": "p90 +2.0",
+            "unit": "ms",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "value": 54.4,
+            "range": "p90 +0.6",
+            "unit": "ms",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-folder/list",
+            "value": 220.5,
+            "range": "p90 +1.8",
+            "unit": "ms",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "value": 56.2,
+            "range": "p90 +0.6",
+            "unit": "ms",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "value": 109,
+            "range": "p90 +0.8",
+            "unit": "ms",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "value": 5,
+            "range": "p90 +0.0",
+            "unit": "ms",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "value": 1033,
+            "range": "p90 +48.5",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "value": 415.6,
+            "range": "p90 +3.3",
+            "unit": "ms",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "value": 57.4,
+            "range": "p90 +0.2",
+            "unit": "ms",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "value": 476.2,
+            "range": "p90 +0.4",
+            "unit": "ms",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "value": 55.8,
+            "range": "p90 +0.7",
+            "unit": "ms",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "value": 415.7,
+            "range": "p90 +4.2",
+            "unit": "ms",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "value": 238.8,
+            "range": "p90 +11.7",
+            "unit": "ms",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "value": 56,
+            "range": "p90 +0.7",
+            "unit": "ms",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "value": 347.3,
+            "range": "p90 +3.2",
+            "unit": "ms",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "value": 421.3,
+            "range": "p90 +1.7",
+            "unit": "ms",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "value": 930,
+            "range": "p90 +12.7",
+            "unit": "ms",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "value": 224,
+            "range": "p90 +3.3",
+            "unit": "ms",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "value": 227.2,
+            "range": "p90 +0.1",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "value": 469.1,
+            "range": "p90 +19.1",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "value": 5,
+            "range": "p90 +0.6",
             "unit": "ms",
             "extra": "3 runs, cold cache"
           }
