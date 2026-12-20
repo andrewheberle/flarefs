@@ -62,7 +62,19 @@ import {
 import { MIGRATION_LIMITS, endPass, migrateBatch, needsPass, passInProgress, startPass, type MigrationLimits } from "./migrate";
 import { MOVE_LIMITS, endMove, moveBatch, moveInProgress, needsMove, startMove, type MoveLimits } from "./move";
 import { MIGRATIONS, migrate } from "./schema";
-import { helloSettings } from "./settings";
+import {
+  SettingsError,
+  changedFields,
+  deleteSettings,
+  hasSettings,
+  devicesSeen,
+  helloSettings,
+  putSettings,
+  readSettings,
+  viewOf,
+  type DeviceSeen,
+  type SettingsView,
+} from "./settings";
 import { holders } from "./handles";
 import {
   closeSession,
@@ -668,6 +680,73 @@ export class VolumeObject extends DurableObject<Env> {
       throw new Error("the Volume is being rolled back: try again");
     }
     return keys;
+  }
+
+  /**
+   * Replaces the Device settings of `device`, or the Volume's own if it's
+   * `null` (ADR 0029), with `settings` from the operator, validated first.
+   * Called over RPC by the Worker's admin route.
+   *
+   * Refused while a Rollback is pending, as the restore would undo it.
+   *
+   * @returns The set as the route shows it, the fields that changed and whether the set is new, or why `settings` or `device` was refused.
+   */
+  putDeviceSettings(device: string | null, settings: unknown): SettingsChange {
+    this.refuseWhileRollingBack();
+    const { sql } = this.ctx.storage;
+    try {
+      return this.ctx.storage.transactionSync(() => {
+        const created = !hasSettings(sql, device);
+        const before = readSettingsOrNone(sql, device);
+        const after = putSettings(sql, device, settings);
+        return { kind: "put", view: viewOf(after), changed: changedFields(before, after), created };
+      });
+    } catch (err) {
+      if (err instanceof SettingsError) {
+        return { kind: "invalid", error: err.message };
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Removes the Device settings of `device`, or the Volume's own if it's
+   * `null` (ADR 0029). Called over RPC by the Worker's admin route.
+   *
+   * Refused while a Rollback is pending, as the restore would undo it.
+   *
+   * @returns Whether there was a set to remove, and the fields it had.
+   */
+  deleteDeviceSettings(device: string | null): SettingsRemoval {
+    this.refuseWhileRollingBack();
+    const { sql } = this.ctx.storage;
+    return this.ctx.storage.transactionSync(() => {
+      const before = readSettingsOrNone(sql, device);
+      const removed = deleteSettings(sql, device);
+      return { removed, changed: changedFields(before, null) };
+    });
+  }
+
+  /** Throws if a Rollback is pending, for a change the restore would lose. */
+  private refuseWhileRollingBack(): void {
+    if (this.rollingBack !== null) {
+      throw new Error("the Volume is being rolled back: try again");
+    }
+  }
+
+  /**
+   * The Device settings of `device`, or the Volume's own if it's `null`
+   * (ADR 0029), with header values hidden, or `null` if there are none.
+   * Called over RPC by the Worker's admin route.
+   */
+  deviceSettings(device: string | null): SettingsView | null {
+    const settings = readSettings(this.ctx.storage.sql, device);
+    return settings === null ? null : viewOf(settings);
+  }
+
+  /** The Devices the Volume has seen or has settings for (ADR 0029). Called over RPC by the Worker's admin route. */
+  devicesSeen(): DeviceSeen[] {
+    return devicesSeen(this.ctx.storage.sql);
   }
 
   /**
@@ -2525,4 +2604,30 @@ function toMessage(entry: Entry): EntryMessage {
 
 function refusal(id: bigint, code: Code, detail: string): Reply {
   return create(ReplySchema, { id, result: { case: "error", value: { code, detail } } });
+}
+
+/** What putting a set of Device settings did: see {@link VolumeObject.putDeviceSettings}. */
+export type SettingsChange =
+  | { readonly kind: "put"; readonly view: SettingsView; readonly changed: readonly string[]; readonly created: boolean }
+  | { readonly kind: "invalid"; readonly error: string };
+
+/** What {@link VolumeObject.deleteDeviceSettings} removed: whether there was a set, and the fields it had. */
+export interface SettingsRemoval {
+  readonly removed: boolean;
+  readonly changed: readonly string[];
+}
+
+/**
+ * The stored set of `device`, or `null` if there's none or it isn't valid,
+ * as one about to be replaced or removed may not be.
+ */
+function readSettingsOrNone(sql: SqlStorage, device: string | null): ReturnType<typeof readSettings> {
+  try {
+    return readSettings(sql, device);
+  } catch (err) {
+    if (err instanceof SettingsError) {
+      return null;
+    }
+    throw err;
+  }
 }

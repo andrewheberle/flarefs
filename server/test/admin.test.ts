@@ -61,6 +61,14 @@ const noRollback: AdminVolume["rollback"] = {
   finish: () => Promise.reject(new Error("unused")),
 };
 
+/** For a Volume no test gives Device settings. */
+const noSettings: AdminVolume["settings"] = {
+  put: () => Promise.reject(new Error("unused")),
+  remove: () => Promise.reject(new Error("unused")),
+  read: () => Promise.reject(new Error("unused")),
+  devices: () => Promise.reject(new Error("unused")),
+};
+
 /** For a Volume no test repairs. */
 const noLost: AdminVolume["lost"] = {
   page: () => Promise.reject(new Error("unused")),
@@ -103,8 +111,8 @@ describe("the master key report (#189)", () => {
       new Request(REPORT_URL, { method: "POST", headers: { Authorization: `Bearer ${TEST_ADMIN_TOKEN}` } }),
       TEST_ADMIN_TOKEN,
       [
-        { id: "empty", keyStatus: () => Promise.resolve({ state: "none" }), closeSessions: () => Promise.resolve(0), rollback: noRollback, lost: noLost },
-        { id: "gone", keyStatus: () => Promise.reject(new Error("object reset")), closeSessions: () => Promise.resolve(0), rollback: noRollback, lost: noLost },
+        { id: "empty", keyStatus: () => Promise.resolve({ state: "none" }), closeSessions: () => Promise.resolve(0), rollback: noRollback, lost: noLost, settings: noSettings },
+        { id: "gone", keyStatus: () => Promise.reject(new Error("object reset")), closeSessions: () => Promise.resolve(0), rollback: noRollback, lost: noLost, settings: noSettings },
       ],
     );
     expect(await response.json()).toEqual({
@@ -193,6 +201,7 @@ describe("revoking Grants", () => {
       closeSessions: () => (++calls === 1 ? Promise.reject(new Error("the Volume couldn't be reached")) : Promise.resolve(1)),
       rollback: noRollback,
       lost: noLost,
+      settings: noSettings,
     };
     const request = (): Request =>
       new Request("https://flarefs.test/v1/admin/grants?principal=pat@example.com", { method: "DELETE", headers: { Authorization: `Bearer ${TEST_ADMIN_TOKEN}` } });
@@ -230,6 +239,7 @@ describe("revoking Grants", () => {
       },
       rollback: noRollback,
       lost: noLost,
+      settings: noSettings,
     };
     const request = (): Request =>
       new Request("https://flarefs.test/v1/admin/grants?principal=pat@example.com", { method: "DELETE", headers: { Authorization: `Bearer ${TEST_ADMIN_TOKEN}` } });

@@ -1,4 +1,5 @@
 import { authenticateAdmin } from "./auth";
+import { serveDeviceSettings, type DeviceSettingsAccess } from "./device-settings";
 import type { GrantStore, GrantView } from "./oauth";
 import { serveLostChunks, serveRepair, type LostChunks } from "./repair";
 import { ACCOUNT_NAME, MAX_KEY_DAYS, MAX_LIVE_KEYS, parseScopes, type Refused, type Revocation, type ServiceAccountStore } from "./service";
@@ -25,6 +26,9 @@ const ROLLBACK_PATH = /^\/v1\/admin\/volumes\/([^/]+)\/rollback$/;
 
 /** Listing a Volume's lost chunks, by its ID, or `/<ref>`, repairing one (ADR 0030). */
 const LOST_CHUNKS_PATH = /^\/v1\/admin\/volumes\/([^/]+)\/lost-chunks(?:\/([^/]+))?$/;
+
+/** A Volume's Device settings, by its ID, or `/<device ID>`, one Device's (ADR 0029). */
+const DEVICE_SETTINGS_PATH = /^\/v1\/admin\/volumes\/([^/]+)\/device-settings(?:\/([^/]+))?$/;
 
 /** A bookmark, as the object's point-in-time recovery writes them. */
 const BOOKMARK = /^[0-9A-Za-z-]{1,200}$/;
@@ -54,6 +58,8 @@ export interface AdminVolume {
   readonly rollback: RollbackSteps;
   /** Its lost chunks, for a repair from a Backup. */
   readonly lost: LostChunks;
+  /** Its Device settings (ADR 0029). */
+  readonly settings: DeviceSettingsAccess;
 }
 
 /** A Rollback's calls to the Volume's object, each on a new stub, as a restart breaks the last one's. */
@@ -136,6 +142,10 @@ export interface RevocationReport {
  * `GET /v1/admin/volumes/<volume ID>/lost-chunks` lists a Volume's lost
  * chunks, and `PUT` on `/<ref>` under it puts one back from a Backup (ADR
  * 0030). See {@link serveLostChunks} and {@link serveRepair}.
+ *
+ * `/v1/admin/volumes/<volume ID>/device-settings`, and `/<device ID>` under
+ * it, read, replace and remove a Volume's Device settings (ADR 0029). See
+ * {@link serveDeviceSettings}.
  */
 export async function serveAdmin(
   request: Request,
@@ -169,6 +179,18 @@ export async function serveAdmin(
     }
     const ref = lost[2];
     return ref === undefined ? serveLostChunks(request, volume.lost, volume.id) : serveRepair(request, volume.lost, volume.id, ref);
+  }
+  const settings = DEVICE_SETTINGS_PATH.exec(pathname);
+  if (settings !== null) {
+    const volume = volumes.find((v) => v.id === settings[1]);
+    if (volume === undefined) {
+      return new Response("Not found", { status: 404 });
+    }
+    const device = settings[2] ?? null;
+    if (device !== null && !DEVICE_ID.test(device)) {
+      return new Response("The Device ID must be 32 lowercase hex characters", { status: 400 });
+    }
+    return serveDeviceSettings(request, volume.settings, volume.id, device);
   }
   if (pathname !== MASTER_KEYS_PATH) {
     return new Response("Not found", { status: 404 });

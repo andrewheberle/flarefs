@@ -245,6 +245,12 @@ describe("the Rollback route", () => {
         repair: () => Promise.reject(new Error("unused")),
         keys: { current: () => Promise.reject(new Error("unused")), refresh: () => Promise.reject(new Error("unused")) },
       },
+      settings: {
+        put: () => Promise.reject(new Error("unused")),
+        remove: () => Promise.reject(new Error("unused")),
+        read: () => Promise.reject(new Error("unused")),
+        devices: () => Promise.reject(new Error("unused")),
+      },
     };
   }
 
@@ -392,6 +398,9 @@ describe("a Rollback", () => {
       expect(() => instance.closeSessions(["g1"])).toThrow("being rolled back");
       // A report that it re-wrapped the key would go with the storage.
       await expect(instance.keyStatus()).rejects.toThrow("being rolled back");
+      // So would a change to Device settings, after the operator was told it was made.
+      expect(() => instance.putDeviceSettings(null, { logs: true })).toThrow("being rolled back");
+      expect(() => instance.deleteDeviceSettings(null)).toThrow("being rolled back");
       await expect(instance.beginRollback({ kind: "bookmark", bookmark: then })).rejects.toThrow("another Rollback");
     });
   });
