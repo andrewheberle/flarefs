@@ -735,10 +735,10 @@ export type HelloResult = Message<"flarefs.v1.HelloResult"> & {
   incarnation: Uint8Array;
 
   /**
-   * The Session's Chunk pass (ADR 0046): sent in the X-FlareFS-Chunk-Pass
-   * header beside the bearer token on chunk requests, so the Worker
-   * authorizes them without reading KV. It expires with the sign-in, and
-   * each RenewResult gives a new one. Empty when the server issues none: for
+   * The Session's Chunk pass (ADR 0046): sent in the
+   * X-FlareFS-Chunk-Pass-Token header beside the bearer token on chunk
+   * requests, so the Worker authorizes them without reading KV. It expires
+   * with the sign-in, and each RenewResult gives a new one. Empty when the server issues none: for
    * a sign-in that doesn't expire, a Service account, or a deployment
    * without passes. The client keeps it in memory only.
    *

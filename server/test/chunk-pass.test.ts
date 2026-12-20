@@ -180,6 +180,33 @@ describe("chunk requests with a Chunk pass (ADR 0046)", () => {
     expect(reply.result).toMatchObject({ case: "hello", value: { chunkPass: "" } });
   });
 
+  it("is sent in a header Workers Logs redact", () => {
+    // Workers Logs keep a request header's value unless its name contains
+    // auth, jwt, key, secret or token, and a pass is a credential.
+    expect(CHUNK_PASS_HEADER).toBe("X-FlareFS-Chunk-Pass-Token");
+    expect(CHUNK_PASS_HEADER.toLowerCase()).toContain("token");
+  });
+
+  it("still takes a pass in the old header, reading no KV", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    const { tokens, pass } = await mount();
+    pastTokenCache();
+    const counted = countingEnv();
+    const { bytes, hash } = await chunk();
+    const old = { Authorization: `Bearer ${tokens.access_token}`, "X-FlareFS-Chunk-Pass": pass };
+    expect((await put(hash, bytes, old, counted.env)).status).toBe(201);
+    expect((await get(hash, old, counted.env)).status).toBe(200);
+    expect(counted.reads()).toBe(0);
+  });
+
+  it("reads the new header over the old one when a request has both", async () => {
+    const { pass } = await mount();
+    const forged = `${pass.slice(0, -4)}AAAA`;
+    const { bytes, hash } = await chunk();
+    expect((await put(hash, bytes, { "X-FlareFS-Chunk-Pass-Token": pass, "X-FlareFS-Chunk-Pass": forged }, oauthEnv())).status).toBe(201);
+    expect((await get(hash, { "X-FlareFS-Chunk-Pass-Token": forged, "X-FlareFS-Chunk-Pass": pass }, oauthEnv())).status).toBe(401);
+  });
+
   it("uploads and downloads with a valid pass, reading no KV", async () => {
     vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
     const { tokens, pass } = await mount();

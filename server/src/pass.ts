@@ -4,9 +4,18 @@ import { SERVICE_PREFIX } from "./service";
 
 /**
  * The header a native client sends its Chunk pass in on chunk requests,
- * beside its bearer token (ADR 0046).
+ * beside its bearer token (ADR 0046). A pass is a credential, so the name
+ * contains "token": Workers Logs keep a request header's value unless its
+ * name contains auth, jwt, key, secret or token.
  */
-export const CHUNK_PASS_HEADER = "X-FlareFS-Chunk-Pass";
+export const CHUNK_PASS_HEADER = "X-FlareFS-Chunk-Pass-Token";
+
+/**
+ * The header older clients send their Chunk pass in, which Workers
+ * Logs keep in full. Still read, after {@link CHUNK_PASS_HEADER}, so those
+ * clients skip KV until they upgrade; #548 removes it.
+ */
+export const OLD_CHUNK_PASS_HEADER = "X-FlareFS-Chunk-Pass";
 
 /** The shortest `FLAREFS_CHUNK_PASS_KEY` taken. `openssl rand -hex 32` gives 64 characters. */
 export const MIN_CHUNK_PASS_KEY_LENGTH = 32;
