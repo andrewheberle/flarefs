@@ -1,5 +1,55 @@
 # Changelog
 
+## [0.8.0](https://github.com/andrewheberle/flarefs/compare/v0.7.0...v0.8.0) (2026-12-20)
+
+
+### Features
+
+* **client:** apply Device settings from the first Hello ([#536](https://github.com/andrewheberle/flarefs/issues/536)) ([836b545](https://github.com/andrewheberle/flarefs/commit/836b545dce5d8faccac0c2928ea91d376e6333c0))
+* **client:** check that a Backup is whole and can be opened ([#534](https://github.com/andrewheberle/flarefs/issues/534)) ([8a88b03](https://github.com/andrewheberle/flarefs/commit/8a88b03171025607c7e6c03ee0cf30ad2fb5ad96))
+* **client:** list the snapshots and files in a Backup ([#503](https://github.com/andrewheberle/flarefs/issues/503)) ([2bac1ad](https://github.com/andrewheberle/flarefs/commit/2bac1addd38fe162dbfd2d619776309a234da4a0))
+* **client:** prune a Backup's old snapshots ([#537](https://github.com/andrewheberle/flarefs/issues/537)) ([ab5ad1b](https://github.com/andrewheberle/flarefs/commit/ab5ad1b57d0645155713ae0ac25c12666d9ec734))
+* **client:** push logs over OTLP with --logs ([#541](https://github.com/andrewheberle/flarefs/issues/541)) ([1c16e06](https://github.com/andrewheberle/flarefs/commit/1c16e062827f9d0326fe517dd4eff18aa8aff303))
+* **client:** push metrics over OTLP with --metrics ([#538](https://github.com/andrewheberle/flarefs/issues/538)) ([a2bd7ae](https://github.com/andrewheberle/flarefs/commit/a2bd7ae78558f0d5313b52e60378c264c1dab8ea))
+* **client:** restore a whole Volume with flarefs restore --to-volume ([#526](https://github.com/andrewheberle/flarefs/issues/526)) ([f0046d0](https://github.com/andrewheberle/flarefs/commit/f0046d0368b68bd19ad1426df8944c4b37ef5ab8))
+* **client:** restore files from a Backup into the Volume ([#523](https://github.com/andrewheberle/flarefs/issues/523)) ([96b2d37](https://github.com/andrewheberle/flarefs/commit/96b2d371001b28cf5549aeeae35ac42d8243b9cf))
+* **client:** restore files from a Backup to a local folder ([#517](https://github.com/andrewheberle/flarefs/issues/517)) ([bef7f85](https://github.com/andrewheberle/flarefs/commit/bef7f8505286fd835e99fcbf704d3100cfe2ae84))
+* **client:** restore several files at once to a Volume ([#530](https://github.com/andrewheberle/flarefs/issues/530)) ([d4ef93a](https://github.com/andrewheberle/flarefs/commit/d4ef93a1433bc4099051f6a3e44c7a0cd288b8df))
+* **client:** schedule Backups with systemd units and a container image ([#500](https://github.com/andrewheberle/flarefs/issues/500)) ([4a7536a](https://github.com/andrewheberle/flarefs/commit/4a7536a25251958ee4ef9c7506e3ba6679973d64))
+* **client:** send the Session's Chunk pass on chunk requests ([03a0d81](https://github.com/andrewheberle/flarefs/commit/03a0d81d6120c50ffe26ee4a42d84310f5510ceb))
+* **client:** take Backups of a Volume into a local folder ([#498](https://github.com/andrewheberle/flarefs/issues/498)) ([89f63bd](https://github.com/andrewheberle/flarefs/commit/89f63bdc65b20fd3a4491f56fab8499a83f0dd4e))
+* give a Volume an Incarnation, and react in the client when a Rollback changes it ([#493](https://github.com/andrewheberle/flarefs/issues/493)) ([392b27a](https://github.com/andrewheberle/flarefs/commit/392b27a7c94155a03922f6ce4b1cea12cf704ec0))
+* repair a Volume's lost chunks from a Backup ([#531](https://github.com/andrewheberle/flarefs/issues/531)) ([98079ba](https://github.com/andrewheberle/flarefs/commit/98079ba4461ced370a441fe477243837b9693a8f))
+* send Device settings in HelloResult ([29821dc](https://github.com/andrewheberle/flarefs/commit/29821dced09a1f24ad34e8e022bb21e5ca64f03c))
+* **server:** accept Commits that send only the extents that changed ([#487](https://github.com/andrewheberle/flarefs/issues/487)) ([242d73e](https://github.com/andrewheberle/flarefs/commit/242d73e10c5e8429ef3469bec9718e360d21cd9b))
+* **server:** admin routes to set Device settings ([#535](https://github.com/andrewheberle/flarefs/issues/535)) ([d6b2862](https://github.com/andrewheberle/flarefs/commit/d6b28625f61ddd44048ca3e18bcf8615d0af31cb))
+* **server:** authorize chunk requests by a Chunk pass, without KV ([#524](https://github.com/andrewheberle/flarefs/issues/524)) ([2601888](https://github.com/andrewheberle/flarefs/commit/2601888364c436567729a3331df377eabce55fe6))
+* **server:** export a Volume, sealed, for Backups ([#497](https://github.com/andrewheberle/flarefs/issues/497)) ([0ade5c4](https://github.com/andrewheberle/flarefs/commit/0ade5c4ba7383e89fbcd123affaf44ec18f8bdba))
+* **server:** let the operator roll a Volume back to a moment in the last 30 days ([#495](https://github.com/andrewheberle/flarefs/issues/495)) ([fc3b3b2](https://github.com/andrewheberle/flarefs/commit/fc3b3b2c081c0e0895e67458d02b3b90244381b3))
+
+
+### Bug Fixes
+
+* **client:** refuse an open for writing without waiting to log who has the file open ([#475](https://github.com/andrewheberle/flarefs/issues/475)) ([258078a](https://github.com/andrewheberle/flarefs/commit/258078a6d27020a57758df9a2da21ef3003667bd))
+* **client:** renew a sign-in in turn with other processes on the Device ([#529](https://github.com/andrewheberle/flarefs/issues/529)) ([8a6daa1](https://github.com/andrewheberle/flarefs/commit/8a6daa1219f003bea9324a7aeb1b93cacd806552))
+* **deps:** update dependency @cloudflare/workers-oauth-provider to v1.5.0 ([#463](https://github.com/andrewheberle/flarefs/issues/463)) ([5f946ef](https://github.com/andrewheberle/flarefs/commit/5f946ef84dc7651f94cebfb1ba97e2aa28e51bb0))
+* **deps:** update mcp typescript sdk to v2.6.0 ([#479](https://github.com/andrewheberle/flarefs/issues/479)) ([e655d22](https://github.com/andrewheberle/flarefs/commit/e655d22764a9b37712b6904ab478916c46f3e05a))
+* **deps:** update module github.com/coder/websocket to v1.8.17 ([#483](https://github.com/andrewheberle/flarefs/issues/483)) ([35e0643](https://github.com/andrewheberle/flarefs/commit/35e0643b136ed22f73c826cb72c5345e40096d0a))
+* **deps:** update module go.opentelemetry.io/proto/otlp to v1.12.0 ([#540](https://github.com/andrewheberle/flarefs/issues/540)) ([baa332f](https://github.com/andrewheberle/flarefs/commit/baa332f9ec7aab7e8361320c4998bd6a68de1a8a))
+* **server:** answer a client's WebSocket close ([#525](https://github.com/andrewheberle/flarefs/issues/525)) ([c582eb2](https://github.com/andrewheberle/flarefs/commit/c582eb2fe80f754fce735d5606f8345d185a47e3))
+* **server:** close Sessions whose Grant has expired when revoking ([#539](https://github.com/andrewheberle/flarefs/issues/539)) ([1817155](https://github.com/andrewheberle/flarefs/commit/1817155945b562b52a3785de76a5342497f3ba00))
+* **server:** refuse a Device at Hello from a sign-in tied to none ([29821dc](https://github.com/andrewheberle/flarefs/commit/29821dced09a1f24ad34e8e022bb21e5ca64f03c))
+* **server:** refuse uploads with the Chunk pass of a sign-in logged out of ([03a0d81](https://github.com/andrewheberle/flarefs/commit/03a0d81d6120c50ffe26ee4a42d84310f5510ceb))
+
+
+### Performance Improvements
+
+* **client:** send only the extents that changed in a Commit ([#489](https://github.com/andrewheberle/flarefs/issues/489)) ([2d8362f](https://github.com/andrewheberle/flarefs/commit/2d8362ff4b6259c354a44b036d20adbc6ece5e58))
+* read only what changed in a file's extents since the client's copy ([#490](https://github.com/andrewheberle/flarefs/issues/490)) ([7a4434b](https://github.com/andrewheberle/flarefs/commit/7a4434bd9a1ba04a6f0cf44c7a4229ac9af84f70))
+* **server:** check only the chunks a Commit's base Generation lacks ([#481](https://github.com/andrewheberle/flarefs/issues/481)) ([cdce6cc](https://github.com/andrewheberle/flarefs/commit/cdce6cc91e58a2c9174ae68b1a6749b24b725c04))
+* **server:** move stored extent lists to shared pages ([#485](https://github.com/andrewheberle/flarefs/issues/485)) ([3c1e81a](https://github.com/andrewheberle/flarefs/commit/3c1e81a475d4bb93c2979071ff1876b45019494b))
+* **server:** share extent pages between Generations ([#482](https://github.com/andrewheberle/flarefs/issues/482)) ([a029a2d](https://github.com/andrewheberle/flarefs/commit/a029a2de154fb996300352f755eaed2f68a8100a))
+
 ## [0.7.0](https://github.com/andrewheberle/flarefs/compare/v0.6.0...v0.7.0) (2026-12-18)
 
 
