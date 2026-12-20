@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797779320529,
+  "lastUpdate": 1797779320785,
   "repoUrl": "https://github.com/andrewheberle/flarefs",
   "entries": {
     "scenarios-linux-steady": [
@@ -39267,6 +39267,58 @@ window.BENCHMARK_DATA = {
             "name": "write-large-file-warm/close",
             "value": 62.7,
             "range": "p90 +0.2",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "297e5238d5efb8fb1530a1b3d566818d8b370df4",
+          "message": "fix: send the Chunk pass in a header Workers Logs redact (#549)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-20T14:51:46Z",
+          "tree_id": "5c0306e969f8393f9163273eaffb3e854e4731b9",
+          "url": "https://github.com/andrewheberle/flarefs/commit/297e5238d5efb8fb1530a1b3d566818d8b370df4"
+        },
+        "date": 1797779320730,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5591.6,
+            "range": "p90 +2.5",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1126.8,
+            "range": "p90 +1.2",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 316.1,
+            "range": "p90 +17.3",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 132.4,
+            "range": "p90 +237.6",
             "unit": "ms",
             "extra": "3 runs, kept cache"
           }
