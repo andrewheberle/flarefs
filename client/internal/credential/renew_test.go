@@ -105,3 +105,55 @@ func testRenewWaitGivesUp(t *testing.T, held, waiting renewer, server string) {
 		t.Fatal(err)
 	}
 }
+
+// testRenewHoldsOnlyItsServer checks that a Renew of server a holds up
+// changes to a's credential, which wait for it and aren't lost, but not
+// another server's.
+func testRenewHoldsOnlyItsServer(t *testing.T, held, other renewer, a, b string) {
+	t.Helper()
+	for _, server := range []string{a, b} {
+		if err := held.Set(server, "one"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inside, release := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- held.Renew(context.Background(), a, func(string) (string, error) {
+			close(inside)
+			<-release
+			return "renewed", nil
+		})
+	}()
+	<-inside
+	// Another server's renewal and login go ahead.
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if err := other.Renew(ctx, b, func(string) (string, error) { return "two", nil }); err != nil {
+		t.Fatalf("Renew of another server while one renews = %v, want it to go ahead", err)
+	}
+	if err := other.Set(b, "three"); err != nil {
+		t.Fatal(err)
+	}
+	// A login to the server being renewed waits for the renewal, then
+	// replaces it.
+	login := make(chan error, 1)
+	go func() { login <- other.Set(a, "login") }()
+	select {
+	case err := <-login:
+		t.Fatalf("Set of the server being renewed = %v before the renewal ended, want it to wait", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-login; err != nil {
+		t.Fatal(err)
+	}
+	for server, want := range map[string]string{a: "login", b: "three"} {
+		if got, err := held.Get(server); err != nil || got != want {
+			t.Errorf("Get(%s) = %q, %v, want %q", server, got, err, want)
+		}
+	}
+}

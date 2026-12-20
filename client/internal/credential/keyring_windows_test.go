@@ -119,3 +119,10 @@ func TestKeyringStoreRenewWaitGivesUp(t *testing.T) {
 	t.Cleanup(func() { _ = s.Delete(server) })
 	testRenewWaitGivesUp(t, s, s, server)
 }
+
+func TestKeyringStoreRenewHoldsOnlyItsServer(t *testing.T) {
+	s := KeyringStore{Service: "flarefs-test-" + rand.Text(), LockPath: filepath.Join(t.TempDir(), "credentials.lock")}
+	const a, b = "https://a.example.com", "https://b.example.com"
+	t.Cleanup(func() { _ = s.Delete(a); _ = s.Delete(b) })
+	testRenewHoldsOnlyItsServer(t, s, s, a, b)
+}

@@ -152,3 +152,8 @@ func TestFileStoreRenewWaitGivesUp(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "credentials.json")
 	testRenewWaitGivesUp(t, FileStore{Path: path}, FileStore{Path: path}, "https://flarefs.example.com")
 }
+
+func TestFileStoreRenewHoldsOnlyItsServer(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "credentials.json")
+	testRenewHoldsOnlyItsServer(t, FileStore{Path: path}, FileStore{Path: path}, "https://a.example.com", "https://b.example.com")
+}
