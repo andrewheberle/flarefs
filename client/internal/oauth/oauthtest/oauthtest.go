@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // ClientID is the command line's client ID at the stand-in.
@@ -21,7 +22,10 @@ const ClientID = "cli"
 
 // Server is the stand-in: discovery at /v1/login and the RFC 8414
 // metadata, an authorization endpoint that signs in at once, and a token
-// endpoint, with rotating refresh tokens, that also revokes.
+// endpoint, with rotating refresh tokens, that also revokes. As
+// workers-oauth-provider does, a refresh takes a Grant's current refresh
+// token or its previous one, and makes the one it took the previous one
+// (#528).
 type Server struct {
 	// URL is its root, which is also its issuer.
 	URL string
@@ -29,8 +33,10 @@ type Server struct {
 	mu sync.Mutex
 	// codes are the codes issued, with what they were issued for.
 	codes map[string]authRequest
-	// live is each live refresh token's Device.
-	live map[string]string
+	// live is each live refresh token's Grant: its current and previous.
+	live map[string]*grant
+	// refreshDelay is how long a refresh takes.
+	refreshDelay time.Duration
 	// access is each access token issued, in order.
 	access []string
 	// refreshErrors are the errors the token endpoint answers refreshes
@@ -45,6 +51,11 @@ type Server struct {
 	n              int
 }
 
+// grant is a Grant's Device, and its current and previous refresh tokens.
+type grant struct {
+	device, current, previous string
+}
+
 // authRequest is what a code was issued for.
 type authRequest struct {
 	challenge, redirect, device, resource string
@@ -53,7 +64,7 @@ type authRequest struct {
 // NewServer starts a stand-in, which stops when the test ends.
 func NewServer(t testing.TB) *Server {
 	t.Helper()
-	s := &Server{codes: map[string]authRequest{}, live: map[string]string{}}
+	s := &Server{codes: map[string]authRequest{}, live: map[string]*grant{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/login", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"issuer": s.URL, "client_id": ClientID, "resource": s.URL + "/v1"})
@@ -113,6 +124,12 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if r.Form.Get("grant_type") == "refresh_token" {
+		s.mu.Lock()
+		delay := s.refreshDelay
+		s.mu.Unlock()
+		time.Sleep(delay)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	fail := func(code string) {
@@ -122,11 +139,14 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 		fail("invalid_client")
 		return
 	}
-	var device string
+	var g *grant
 	switch {
 	case r.Form.Has("token_type_hint"):
 		s.revoked = append(s.revoked, r.Form.Get("token"))
-		delete(s.live, r.Form.Get("token"))
+		if g := s.live[r.Form.Get("token")]; g != nil {
+			delete(s.live, g.current)
+			delete(s.live, g.previous)
+		}
 		w.WriteHeader(http.StatusOK)
 		return
 	case r.Form.Get("grant_type") == "authorization_code":
@@ -139,7 +159,7 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 			fail("invalid_grant")
 			return
 		}
-		device = req.device
+		g = &grant{device: req.device}
 	case r.Form.Get("grant_type") == "refresh_token":
 		s.refreshes++
 		if len(s.refreshErrors) > 0 {
@@ -152,20 +172,27 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 			fail(code)
 			return
 		}
-		var ok bool
-		device, ok = s.live[r.Form.Get("refresh_token")]
-		if !ok {
+		presented := r.Form.Get("refresh_token")
+		g = s.live[presented]
+		if g == nil {
 			fail("invalid_grant")
 			return
 		}
-		delete(s.live, r.Form.Get("refresh_token"))
+		// Only the token presented stays live beside the new one.
+		for _, old := range []string{g.current, g.previous} {
+			if old != presented {
+				delete(s.live, old)
+			}
+		}
+		g.previous = presented
 	default:
 		fail("unsupported_grant_type")
 		return
 	}
 	access, refresh := s.next("access"), s.next("refresh")
 	s.access = append(s.access, access)
-	s.live[refresh] = device
+	g.current = refresh
+	s.live[refresh] = g
 	writeJSON(w, http.StatusOK, map[string]any{"access_token": access, "token_type": "bearer", "refresh_token": refresh, "expires_in": 3600})
 }
 
@@ -173,7 +200,7 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 func (s *Server) Grant(refresh, device string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.live[refresh] = device
+	s.live[refresh] = &grant{device: device, current: refresh}
 }
 
 // Spend makes refresh no longer live, as using it elsewhere would.
@@ -181,6 +208,13 @@ func (s *Server) Spend(refresh string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.live, refresh)
+}
+
+// DelayRefreshes makes each refresh take d, as a slow server would.
+func (s *Server) DelayRefreshes(d time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refreshDelay = d
 }
 
 // FailRefreshes answers the next refreshes with codes, in order: OAuth
@@ -223,7 +257,10 @@ func (s *Server) Access() []string {
 func (s *Server) Device(refresh string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.live[refresh]
+	if g := s.live[refresh]; g != nil {
+		return g.device
+	}
+	return ""
 }
 
 // Browser follows a sign-in's redirects to the loopback address, as a

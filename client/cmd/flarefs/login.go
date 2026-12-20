@@ -30,6 +30,10 @@ type credentialStore interface {
 	// Replace stores token if old is what's stored, as one step that a
 	// Set or Delete by another process can't come between.
 	Replace(server, old, token string) error
+	// Renew calls renew with the token stored for server and stores what
+	// it returns, holding the lock that a Set, Replace or Delete takes, so
+	// renewals by other processes take turns (#528).
+	Renew(ctx context.Context, server string, renew func(current string) (string, error)) error
 	Delete(server string) error
 }
 

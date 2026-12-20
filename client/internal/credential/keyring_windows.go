@@ -3,6 +3,7 @@
 package credential
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -16,19 +17,20 @@ type KeyringStore struct {
 	// Service prefixes each credential's target name: "flarefs", or a name
 	// of their own for tests.
 	Service string
-	// LockPath is a file that Set, Replace and Delete lock while they work,
-	// so a Replace can't miss another process's change, as Credential
-	// Manager can't replace a credential only if it's unchanged. "" means
-	// no lock.
+	// LockPath names the lock files: beside it, one for each server's
+	// credential, which Set, Replace, Delete and Renew lock while they
+	// work, so a Replace can't miss another process's change, as Credential
+	// Manager can't replace a credential only if it's unchanged, and
+	// renewals take turns. "" means no lock.
 	LockPath string
 }
 
-// lock takes the lock at LockPath, if there's one.
-func (s KeyringStore) lock() (unlock func(), err error) {
+// lock takes the lock for server's credential, if there's one.
+func (s KeyringStore) lock(ctx context.Context, server string) (unlock func(), err error) {
 	if s.LockPath == "" {
 		return func() {}, nil
 	}
-	return lockFile(s.LockPath)
+	return lockFile(ctx, serverLockPath(s.LockPath, server))
 }
 
 // Get returns the token stored for server, or [ErrNotFound].
@@ -45,7 +47,7 @@ func (s KeyringStore) Get(server string) (string, error) {
 
 // Set stores token for server, replacing any it had.
 func (s KeyringStore) Set(server, token string) error {
-	unlock, err := s.lock()
+	unlock, err := s.lock(context.Background(), server)
 	if err != nil {
 		return err
 	}
@@ -56,7 +58,7 @@ func (s KeyringStore) Set(server, token string) error {
 // Replace stores token for server if old is what it has, and otherwise
 // returns [ErrChanged], or [ErrNotFound] if it has none.
 func (s KeyringStore) Replace(server, old, token string) error {
-	unlock, err := s.lock()
+	unlock, err := s.lock(context.Background(), server)
 	if err != nil {
 		return err
 	}
@@ -71,6 +73,31 @@ func (s KeyringStore) Replace(server, old, token string) error {
 	return s.set(server, token)
 }
 
+// Renew calls renew with the token stored for server, and stores what it
+// returns, all while holding server's lock, so another process's Renew of
+// server waits for it to finish, then sees what it stored, and a Set,
+// Replace or Delete of server waits too, but not one of another server's.
+// It returns [ErrNotFound] without calling renew if server has no token,
+// and renew's error, storing nothing, if it fails. Waiting for the lock
+// ends with ctx. renew mustn't use the store, as it can't take the lock
+// again.
+func (s KeyringStore) Renew(ctx context.Context, server string, renew func(current string) (string, error)) error {
+	unlock, err := s.lock(ctx, server)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	current, err := s.Get(server)
+	if err != nil {
+		return err
+	}
+	next, err := renew(current)
+	if err != nil || next == current {
+		return err
+	}
+	return s.set(server, next)
+}
+
 func (s KeyringStore) set(server, token string) error {
 	if err := keyring.Set(s.Service, server, token); err != nil {
 		return fmt.Errorf("storing the credential in Credential Manager: %w", err)
@@ -80,7 +107,7 @@ func (s KeyringStore) set(server, token string) error {
 
 // Delete removes server's token, or returns [ErrNotFound] if it has none.
 func (s KeyringStore) Delete(server string) error {
-	unlock, err := s.lock()
+	unlock, err := s.lock(context.Background(), server)
 	if err != nil {
 		return err
 	}

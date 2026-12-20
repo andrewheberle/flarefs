@@ -21,9 +21,8 @@ type memStore struct {
 	// reads the value, as another process would change it.
 	onGet func(m *memStore, n int)
 	gets  int
-	// onReplace, if set, is called as each Replace starts, as another
-	// process would change the value just before it.
-	onReplace func(m *memStore)
+	// lock stands for the lock processes renewing the sign-in take.
+	lock sync.Mutex
 }
 
 func (m *memStore) Get() (string, error) {
@@ -39,25 +38,25 @@ func (m *memStore) Get() (string, error) {
 	return m.value, nil
 }
 
-func (m *memStore) Replace(old, v string) error {
+func (m *memStore) Renew(_ context.Context, renew func(string) (string, error)) error {
+	m.lock.Lock()
+	defer m.lock.Unlock()
+	v, err := m.Get()
+	if err != nil {
+		return err
+	}
+	next, err := renew(v)
+	if err != nil || next == v {
+		return err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.onReplace != nil {
-		m.onReplace(m)
-	}
 	if m.fail != nil {
 		return m.fail
 	}
-	switch m.value {
-	case "":
-		return ErrNotStored
-	case old:
-		m.value = v
-		m.sets++
-		return nil
-	default:
-		return ErrChanged
-	}
+	m.value = next
+	m.sets++
+	return nil
 }
 
 func (m *memStore) stored(t *testing.T) Credential {
@@ -271,9 +270,9 @@ func TestSourceTakesUpAnotherRenewalAfterRefusal(t *testing.T) {
 }
 
 func TestSourceAfterLoginOrLogout(t *testing.T) {
-	// Another process changes the store while this Source renews: before
-	// it reads the store, or just before it stores the renewal, which the
-	// store's Replace does as one step.
+	// Another process changes the store before this Source renews. It
+	// can't between the renewal and its write, which take the store's
+	// lock.
 	newer := func(f *oauthtest.Server, now time.Time) string {
 		return Credential{ClientID: oauthtest.ClientID, TokenEndpoint: f.URL + "/token", Resource: f.URL + "/v1",
 			AccessToken: "access-new", RefreshToken: "refresh-new", Expiry: now.Add(time.Hour)}.Encode()
@@ -286,9 +285,6 @@ func TestSourceAfterLoginOrLogout(t *testing.T) {
 	none := func(*oauthtest.Server, time.Time) string { return "" }
 	tests := []struct {
 		name string
-		// beforeWrite is whether the change comes just before the write,
-		// rather than before the renewal.
-		beforeWrite bool
 		// stored is what the other process leaves in the store: "" for
 		// none, or a value from newer.
 		stored  func(f *oauthtest.Server, now time.Time) string
@@ -296,12 +292,10 @@ func TestSourceAfterLoginOrLogout(t *testing.T) {
 		refused bool
 	}{
 		{name: "logout before the renewal", stored: none, refused: true},
-		{name: "logout just before the write", beforeWrite: true, stored: none, refused: true},
-		{name: "login with a token just before the write", beforeWrite: true,
+		{name: "login with a token before the renewal",
 			stored: func(*oauthtest.Server, time.Time) string { return "a-shared-token-of-at-least-32-characters" }, refused: true},
-		{name: "login just before the write", beforeWrite: true, stored: newer, want: "access-new"},
+		{name: "login before the renewal", stored: newer, want: "access-new"},
 		{name: "login through another client before the renewal", stored: anotherClient, want: "access-other"},
-		{name: "login through another client just before the write", beforeWrite: true, stored: anotherClient, want: "access-other"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -309,14 +303,9 @@ func TestSourceAfterLoginOrLogout(t *testing.T) {
 			var refusals int
 			s, store, now := newTestSource(t, f, 0, SourceOptions{OnRefused: func(error) { refusals++ }})
 			after := tt.stored(f, now)
-			change := func(m *memStore) { m.value = after }
-			if tt.beforeWrite {
-				store.onReplace = change
-			} else {
-				store.onGet = func(m *memStore, n int) {
-					if n == 1 {
-						change(m)
-					}
+			store.onGet = func(m *memStore, n int) {
+				if n == 1 {
+					m.value = after
 				}
 			}
 			got, err := s.Token(t.Context())

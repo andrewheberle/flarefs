@@ -96,3 +96,33 @@ func TestKeyringStoreConcurrentReplaces(t *testing.T) {
 	t.Cleanup(func() { _ = s.Delete(server) })
 	testConcurrentReplaces(t, s, server, 10)
 }
+
+func TestKeyringStoreRenew(t *testing.T) {
+	s := KeyringStore{Service: "flarefs-test-" + rand.Text(), LockPath: filepath.Join(t.TempDir(), "credentials.lock")}
+	const server = "https://flarefs.example.com"
+	t.Cleanup(func() { _ = s.Delete(server) })
+	testRenew(t, s, server)
+}
+
+// TestKeyringStoreConcurrentRenewals checks the lock file makes renewals
+// take turns.
+func TestKeyringStoreConcurrentRenewals(t *testing.T) {
+	s := KeyringStore{Service: "flarefs-test-" + rand.Text(), LockPath: filepath.Join(t.TempDir(), "credentials.lock")}
+	const server = "https://flarefs.example.com"
+	t.Cleanup(func() { _ = s.Delete(server) })
+	testConcurrentRenewals(t, s, server, 10)
+}
+
+func TestKeyringStoreRenewWaitGivesUp(t *testing.T) {
+	s := KeyringStore{Service: "flarefs-test-" + rand.Text(), LockPath: filepath.Join(t.TempDir(), "credentials.lock")}
+	const server = "https://flarefs.example.com"
+	t.Cleanup(func() { _ = s.Delete(server) })
+	testRenewWaitGivesUp(t, s, s, server)
+}
+
+func TestKeyringStoreRenewHoldsOnlyItsServer(t *testing.T) {
+	s := KeyringStore{Service: "flarefs-test-" + rand.Text(), LockPath: filepath.Join(t.TempDir(), "credentials.lock")}
+	const a, b = "https://a.example.com", "https://b.example.com"
+	t.Cleanup(func() { _ = s.Delete(a); _ = s.Delete(b) })
+	testRenewHoldsOnlyItsServer(t, s, s, a, b)
+}
