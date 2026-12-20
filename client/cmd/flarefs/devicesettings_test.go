@@ -128,6 +128,25 @@ func TestDeviceTracing(t *testing.T) {
 			wantAttrs: map[string]string{"device_settings": "ignored", "traces": "local", "trace_min_duration": "local", "trace_endpoint": "local"},
 		},
 		{
+			name:      "trace-names starts no tracing from the settings",
+			cfg:       mountConfig{traceMinDuration: tracing.DefaultMinDuration, names: true},
+			settings:  everything,
+			wantAttrs: map[string]string{"traces": "off"},
+			wantErr:   "--trace-names",
+		},
+		{
+			name:      "trace-names, with settings that don't turn tracing on",
+			cfg:       mountConfig{traceMinDuration: tracing.DefaultMinDuration, names: true},
+			settings:  telemetrySettings(&flarefsv1.TelemetrySettings{Metrics: proto.Bool(true)}),
+			wantAttrs: map[string]string{"traces": "off"},
+		},
+		{
+			name:      "trace-names, with tracing started locally",
+			cfg:       mountConfig{trace: local, traceSet: true, traceMinDuration: tracing.DefaultMinDuration, names: true},
+			settings:  everything,
+			wantAttrs: map[string]string{"traces": "local", "trace_min_duration": "local", "trace_endpoint": "local"},
+		},
+		{
 			name: "an endpoint that isn't valid",
 			cfg:  mountConfig{traceMinDuration: tracing.DefaultMinDuration},
 			settings: telemetrySettings(&flarefsv1.TelemetrySettings{Traces: proto.Bool(true), Endpoint: proto.String("http://otel.example.com"),

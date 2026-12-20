@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -73,9 +74,11 @@ func (f *firstHello) deviceSettings() *flarefsv1.DeviceSettings {
 // Local settings come first, setting by setting. Tracing started locally,
 // before the Hello, is left as it is, as is tracing turned off locally. The
 // endpoint and headers come from the settings as one pair, and only if the
-// machine sets neither (telemetry.Pair). An error says the settings'
-// endpoint or headers aren't valid, so the settings start no tracing; it
-// never holds a header value.
+// machine sets neither (telemetry.Pair). A mount with --trace-names starts
+// no tracing from the settings, as file names would then leave the machine
+// for an endpoint it didn't choose. An error says why the settings start
+// no tracing: --trace-names, or an endpoint or headers that aren't valid;
+// it never holds a header value.
 func deviceTracing(cfg mountConfig, settings *flarefsv1.DeviceSettings, getenv func(string) string) (*tracing.Options, []slog.Attr, error) {
 	var attrs []slog.Attr
 	t := settings.GetTelemetry()
@@ -95,6 +98,9 @@ func deviceTracing(cfg mountConfig, settings *flarefsv1.DeviceSettings, getenv f
 		return nil, append(attrs, slog.String("traces", sourceLocal)), nil
 	case !t.GetTraces():
 		return nil, append(attrs, slog.String("traces", sourceOff)), nil
+	case cfg.names:
+		return nil, append(attrs, slog.String("traces", sourceOff)),
+			errors.New("--trace-names is on, so traces don't follow the Device settings, which would send file names off the machine: use --trace to send them")
 	}
 	dest, err := telemetry.Pair(getenv, telemetry.Traces, t)
 	if err != nil {

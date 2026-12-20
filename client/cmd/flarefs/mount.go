@@ -25,6 +25,7 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/metrics"
 	"github.com/andrewheberle/flarefs/client/internal/oauth"
 	"github.com/andrewheberle/flarefs/client/internal/session"
+	"github.com/andrewheberle/flarefs/client/internal/telemetry"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"github.com/andrewheberle/flarefs/client/internal/volume"
 	"github.com/andrewheberle/flarefs/client/internal/work"
@@ -430,6 +431,14 @@ func (c *mountCommand) applyDeviceTracing(ctx context.Context, cfg *mountConfig,
 	}
 	opts.Stdout = c.env.stdout
 	opts.Logger = logger
+	if opts.Endpoint != "" {
+		client, err := telemetry.HTTPClient(c.env.getenv, telemetry.Traces)
+		if err != nil {
+			logger.Warn("not tracing as the Device settings say", slog.Any("err", err))
+			return func() {}
+		}
+		opts.HTTPClient = client
+	}
 	shutdown, err := tracing.Setup(ctx, *opts)
 	if err != nil {
 		logger.Warn("not tracing as the Device settings say", slog.Any("err", err))

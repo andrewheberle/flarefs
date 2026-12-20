@@ -13,6 +13,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -51,6 +52,9 @@ type Options struct {
 	Endpoint string
 	// Headers go only to Endpoint, and are never logged.
 	Headers map[string]string
+	// HTTPClient, if set, sends spans to Endpoint, in place of the client
+	// the OTEL_EXPORTER_OTLP_* variables configure.
+	HTTPClient *http.Client
 	// MinDuration is how long a root span that started no child span must
 	// last to be kept; zero keeps every span.
 	MinDuration time.Duration
@@ -127,6 +131,9 @@ func newExporter(ctx context.Context, opts Options) (sdktrace.SpanExporter, func
 		var options []otlptracehttp.Option
 		if opts.Endpoint != "" {
 			options = append(options, otlptracehttp.WithEndpointURL(opts.Endpoint), otlptracehttp.WithHeaders(opts.Headers))
+			if opts.HTTPClient != nil {
+				options = append(options, otlptracehttp.WithHTTPClient(opts.HTTPClient))
+			}
 		}
 		e, err := otlptracehttp.New(ctx, options...)
 		if err != nil {
