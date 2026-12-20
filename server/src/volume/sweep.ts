@@ -1175,3 +1175,37 @@ export function lostChunks(sql: SqlStorage): Uint8Array[] | null {
     .toArray();
   return rows.length > MAX_LOST_PUSHED ? null : rows.map((row) => new Uint8Array(row.hash));
 }
+
+/** Where a listing of lost chunks has got to: the last chunk it gave, and when that was found lost. */
+export interface LostPosition {
+  /** `chunks.lost_ns`, in decimal, as it's past what a number holds exactly. */
+  readonly lostNs: string;
+  /** The chunk's SHA-256, in lowercase hex. */
+  readonly hash: string;
+}
+
+/** How many lost chunks one page of a listing gives. */
+export const LOST_PAGE = 1000;
+
+/**
+ * Up to {@link LOST_PAGE} of the live chunks that are lost, after `after` or
+ * from the first, however many are (ADR 0030), as their SHA-256 in hex, and
+ * where the next page starts, or `null` on the last. They're in the order
+ * they were found lost, which the partial index holds them in, so each page
+ * reads only its own, and repairing a chunk moves no other.
+ */
+export function lostPage(sql: SqlStorage, after: LostPosition | null): { chunks: string[]; next: LostPosition | null } {
+  const rows = sql
+    .exec<{ lost: string; hash: ArrayBuffer }>(
+      `SELECT CAST(lost_ns AS TEXT) AS lost, hash FROM chunks
+       WHERE lost_ns IS NOT NULL AND state = ? AND (lost_ns, hash) > (CAST(? AS INTEGER), ?)
+       ORDER BY lost_ns, hash LIMIT ?`,
+      ChunkState.LIVE,
+      after?.lostNs ?? "-1",
+      Uint8Array.fromHex(after?.hash ?? "").buffer,
+      LOST_PAGE,
+    )
+    .toArray()
+    .map((row) => ({ lostNs: row.lost, hash: new Uint8Array(row.hash).toHex() }));
+  return { chunks: rows.map((row) => row.hash), next: rows.length < LOST_PAGE ? null : (rows.at(-1) ?? null) };
+}

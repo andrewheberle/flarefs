@@ -126,6 +126,11 @@ async function serveNative(request: Request, env: Env, ctx: ExecutionContext, co
           restart: (attempt) => volumeObject(env, v).restartForRollback(attempt),
           finish: (attempt) => volumeObject(env, v).completeRollback(attempt),
         },
+        lost: {
+          page: (after) => volumeObject(env, v).lostChunks(after),
+          repair: (hash, sealed, keyId) => volumeObject(env, v).repairChunk(v.id, hash, sealed, keyId),
+          keys: volumeKeys(env, v),
+        },
       })),
       config.oauth === null ? null : grantStore(env, config.oauth),
       serviceAccounts(env.OAUTH_KV),

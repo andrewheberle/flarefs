@@ -6,7 +6,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -38,7 +40,7 @@ type snapshotManifest struct {
 // TestBackup backs a Volume up, changes it and backs it up again, and
 // checks that the second run copied only the new chunks. It then lists what
 // each snapshot holds. A run with a key the server refuses exits with the
-// status for it.
+// status for it. A chunk the Volume loses is put back from the Backup.
 func TestBackup(t *testing.T) {
 	var issued struct {
 		Key struct {
@@ -158,9 +160,59 @@ func TestBackup(t *testing.T) {
 		t.Error(err)
 	}
 
+	repairFromBackup(t, m, folder, "first-secret-name.bin", first, slices.Sorted(maps.Keys(before))[0])
+
 	// A key of the right form that the server never issued.
 	key = key[:len(key)-43] + strings.Repeat("A", 43)
 	backUp(77)
+}
+
+// repairFromBackup deletes the object of a chunk of the file name, whose
+// content is given, behind the server's back, has a mount find it lost, and
+// puts it back from the Backup in folder (ADR 0030).
+func repairFromBackup(t *testing.T, m *mount, folder, name string, content []byte, chunk string) {
+	t.Helper()
+	repair := func(want int, token string, args ...string) string {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, env.bin, append([]string{"repair", folder, "--server", "http://" + env.proxy.addr()}, args...)...)
+		cmd.Env = append(os.Environ(), "FLAREFS_ADMIN_TOKEN="+token)
+		out, err := cmd.CombinedOutput()
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != want {
+			t.Fatalf("flarefs repair %q: %v, want status %d:\n%s", args, err, want, out)
+		}
+		return string(out)
+	}
+	if out := repair(0, env.adminToken); !strings.Contains(out, "lost chunks 0, repaired 0,") {
+		t.Errorf("with nothing lost, the repair printed\n%s", out)
+	}
+
+	_, _ = explorer(t, http.MethodDelete, "/r2/buckets/"+chunkBucket+"/objects/"+url.PathEscape("vol/"+backedUpVolume+"/c/"+chunk), nil)
+	// A mount without the chunk cached, whose download tells the server.
+	b := startMountOf(t, backedUpVolume, "")
+	if _, err := os.ReadFile(b.path(name)); err == nil {
+		t.Fatal("the file read back whole with a chunk's object deleted")
+	}
+	eventually(t, 10*time.Second, "the server marks the chunk lost", func() bool { return lostChunksIn(t, backedUpVolume) == 1 })
+
+	repair(77, "not-the-admin-token")
+	if out := repair(0, env.adminToken, "--dry-run"); !strings.Contains(out, "lost chunks 1, can be repaired 1,") {
+		t.Errorf("the dry run printed\n%s", out)
+	}
+	if n := lostChunksIn(t, backedUpVolume); n != 1 {
+		t.Errorf("%d chunks are lost after a dry run, not 1", n)
+	}
+	if out := repair(0, env.adminToken); !strings.Contains(out, "lost chunks 1, repaired 1,") || strings.Contains(out, env.adminToken) {
+		t.Errorf("the repair printed\n%s", out)
+	}
+	if n := lostChunksIn(t, backedUpVolume); n != 0 {
+		t.Errorf("%d chunks are lost after the repair", n)
+	}
+	eventually(t, 10*time.Second, "the mount without the chunk reads the file", func() bool { return contentIs(b.path(name), content) })
+	if !contentIs(m.path(name), content) {
+		t.Error("the mount that wrote the file can't read it")
+	}
 }
 
 // newestSnapshot reads the manifest of the folder's newest snapshot.

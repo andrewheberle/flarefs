@@ -1,5 +1,6 @@
 import { authenticateAdmin } from "./auth";
 import type { GrantStore, GrantView } from "./oauth";
+import { serveLostChunks, serveRepair, type LostChunks } from "./repair";
 import { ACCOUNT_NAME, MAX_KEY_DAYS, MAX_LIVE_KEYS, parseScopes, type Refused, type Revocation, type ServiceAccountStore } from "./service";
 import type { KeyStatus } from "./volume/keys";
 import type { Begun, RollbackTarget } from "./volume/rollback";
@@ -21,6 +22,9 @@ const SERVICE_ACCOUNT_PATH = /^\/v1\/admin\/service-accounts\/([^/]+)(?:\/(keys)
 
 /** Rolling a Volume back (ADR 0027), by its ID. */
 const ROLLBACK_PATH = /^\/v1\/admin\/volumes\/([^/]+)\/rollback$/;
+
+/** Listing a Volume's lost chunks, by its ID, or `/<ref>`, repairing one (ADR 0030). */
+const LOST_CHUNKS_PATH = /^\/v1\/admin\/volumes\/([^/]+)\/lost-chunks(?:\/([^/]+))?$/;
 
 /** A bookmark, as the object's point-in-time recovery writes them. */
 const BOOKMARK = /^[0-9A-Za-z-]{1,200}$/;
@@ -48,6 +52,8 @@ export interface AdminVolume {
   /** Records these Grants' keys as revoked, refusing Sessions with them, and closes those open, returning how many. */
   readonly closeSessions: (keys: readonly string[]) => Promise<number>;
   readonly rollback: RollbackSteps;
+  /** Its lost chunks, for a repair from a Backup. */
+  readonly lost: LostChunks;
 }
 
 /** A Rollback's calls to the Volume's object, each on a new stub, as a restart breaks the last one's. */
@@ -126,6 +132,10 @@ export interface RevocationReport {
  *
  * `POST /v1/admin/volumes/<volume ID>/rollback` rolls a Volume back (ADR
  * 0027). See {@link serveRollback}.
+ *
+ * `GET /v1/admin/volumes/<volume ID>/lost-chunks` lists a Volume's lost
+ * chunks, and `PUT` on `/<ref>` under it puts one back from a Backup (ADR
+ * 0030). See {@link serveLostChunks} and {@link serveRepair}.
  */
 export async function serveAdmin(
   request: Request,
@@ -150,6 +160,15 @@ export async function serveAdmin(
   const rollback = ROLLBACK_PATH.exec(pathname);
   if (rollback !== null) {
     return serveRollback(request, volumes.find((v) => v.id === rollback[1]));
+  }
+  const lost = LOST_CHUNKS_PATH.exec(pathname);
+  if (lost !== null) {
+    const volume = volumes.find((v) => v.id === lost[1]);
+    if (volume === undefined) {
+      return new Response("Not found", { status: 404 });
+    }
+    const ref = lost[2];
+    return ref === undefined ? serveLostChunks(request, volume.lost, volume.id) : serveRepair(request, volume.lost, volume.id, ref);
   }
   if (pathname !== MASTER_KEYS_PATH) {
     return new Response("Not found", { status: 404 });
