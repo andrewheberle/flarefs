@@ -7,6 +7,7 @@ import (
 	"time"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/metrics"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/telemetry"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
@@ -119,6 +120,45 @@ func deviceTracing(cfg mountConfig, settings *flarefsv1.DeviceSettings, getenv f
 		attrs = append(attrs, slog.String("trace_endpoint", sourceSettings))
 	} else {
 		attrs = append(attrs, slog.String("trace_endpoint", sourceLocal))
+	}
+	return opts, attrs, nil
+}
+
+// deviceMetrics returns the metrics push to start once the mount's first
+// Hello has given its Device settings, or nil for none, and for the mounted
+// line, where the metrics switch and endpoint came from.
+//
+// A push started locally, before the Hello, is left as it is, as is one
+// turned off locally. The endpoint and headers come from the settings as
+// one pair, and only if the machine sets neither for metrics
+// (telemetry.Pair). --trace-names has no bearing, as metrics carry no file
+// names. An error says why the settings start no push: an endpoint or
+// headers that aren't valid; it never holds a header value.
+func deviceMetrics(cfg mountConfig, settings *flarefsv1.DeviceSettings, getenv func(string) string) (*metrics.PushOptions, []slog.Attr, error) {
+	t := settings.GetTelemetry()
+	if cfg.ignoreDeviceSettings {
+		t = nil
+	}
+	switch {
+	case cfg.metrics:
+		return nil, []slog.Attr{slog.String("metrics", sourceLocal), slog.String("metrics_endpoint", sourceLocal)}, nil
+	case cfg.metricsSet:
+		// Turned off on the machine.
+		return nil, []slog.Attr{slog.String("metrics", sourceLocal)}, nil
+	case !t.GetMetrics():
+		return nil, []slog.Attr{slog.String("metrics", sourceOff)}, nil
+	}
+	dest, err := telemetry.Pair(getenv, telemetry.Metrics, t)
+	if err != nil {
+		return nil, []slog.Attr{slog.String("metrics", sourceOff)}, err
+	}
+	attrs := []slog.Attr{slog.String("metrics", sourceSettings)}
+	opts := &metrics.PushOptions{}
+	if dest != nil {
+		opts.Endpoint, opts.Headers = dest.URL, dest.Headers
+		attrs = append(attrs, slog.String("metrics_endpoint", sourceSettings))
+	} else {
+		attrs = append(attrs, slog.String("metrics_endpoint", sourceLocal))
 	}
 	return opts, attrs, nil
 }

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andrewheberle/flarefs/client/internal/otlptest"
 	"github.com/andrewheberle/flarefs/client/internal/volume"
 )
 
@@ -58,6 +59,8 @@ func TestMountConfigFile(t *testing.T) {
 		args    []string
 		check   func(t *testing.T, cfg mountConfig)
 		wantErr string
+		// push says the mount pushes metrics, to a receiver the test starts.
+		push bool
 	}{
 		{
 			name:   "two arguments take the default server",
@@ -108,6 +111,17 @@ func TestMountConfigFile(t *testing.T) {
 				if cfg.cacheSize != 1<<30 || cfg.reconnectTimeout != time.Minute || !cfg.names || cfg.logLevel != slog.LevelDebug {
 					t.Errorf("cache size %d, reconnect timeout %v, names %v, log level %v, want 1Gi, 1m, true, debug",
 						cfg.cacheSize, cfg.reconnectTimeout, cfg.names, cfg.logLevel)
+				}
+			},
+		},
+		{
+			name:   "the Volume's section turns the metrics push on",
+			config: `{"volumes": {"home": {"metrics": true}}}`,
+			args:   []string{given, "home", "/mnt"},
+			push:   true,
+			check: func(t *testing.T, cfg mountConfig) {
+				if !cfg.metrics || !cfg.metricsSet {
+					t.Errorf("metrics %v, metricsSet %v, want both", cfg.metrics, cfg.metricsSet)
 				}
 			},
 		},
@@ -188,7 +202,15 @@ func TestMountConfigFile(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			var r *otlptest.Receiver
+			if tt.push {
+				r = otlptest.New(t)
+				t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", r.URL())
+			}
 			cfg, err := mountWithConfig(t, tt.config, nil, signedIn(), tt.args...)
+			if r != nil && len(r.Requests()) == 0 {
+				t.Error("no metrics were pushed")
+			}
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("err = %v, want one containing %q", err, tt.wantErr)

@@ -41,6 +41,10 @@ const namespace = "flarefs"
 // unless [WithExemplarLabel] names another.
 const DefaultExemplarLabel = "trace_id"
 
+// SpanIDLabel is the label exemplars carry their span's ID in, beside the
+// trace ID, as OpenTelemetry's Prometheus bridge reads it.
+const SpanIDLabel = "span_id"
+
 // Buckets are the upper bounds of every duration histogram, in seconds:
 // fine below 5 ms, where cached calls fall, with the 60-75 ms round trip
 // between buckets and room for a slow upload.
@@ -88,7 +92,8 @@ type Option func(*Metrics)
 // WithExemplarLabel names the label exemplars carry their trace ID in, in
 // place of [DefaultExemplarLabel], to match what a trace back end's
 // exemplar links look for, such as Grafana Cloud's traceID. The caller
-// checks it's a valid label name.
+// checks it's a valid label name, and not [SpanIDLabel], which carries the
+// span's ID.
 func WithExemplarLabel(name string) Option {
 	return func(m *Metrics) { m.exemplarLabel = name }
 }
@@ -321,12 +326,14 @@ func fsOutcome(err error) string {
 	return outcomeError
 }
 
-// observe records d, with the trace it was part of as an exemplar if
-// tracing is on.
+// observe records d, with the trace and span it was part of as an
+// exemplar if tracing is on. The labels' names and values stay within
+// OpenMetrics' 128 characters: a label name of at most 64, a trace ID of
+// 32, and span_id with its 16.
 func (m *Metrics) observe(ctx context.Context, o prometheus.Observer, d time.Duration) {
 	if sc := trace.SpanContextFromContext(ctx); sc.IsSampled() {
 		if eo, ok := o.(prometheus.ExemplarObserver); ok {
-			eo.ObserveWithExemplar(d.Seconds(), prometheus.Labels{m.exemplarLabel: sc.TraceID().String()})
+			eo.ObserveWithExemplar(d.Seconds(), prometheus.Labels{m.exemplarLabel: sc.TraceID().String(), SpanIDLabel: sc.SpanID().String()})
 			return
 		}
 	}

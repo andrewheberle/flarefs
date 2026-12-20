@@ -20,7 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"go.opentelemetry.io/otel"
+	"github.com/andrewheberle/flarefs/client/internal/telemetry"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
@@ -60,6 +60,9 @@ type Options struct {
 	MinDuration time.Duration
 	// Logger is told of failures to export.
 	Logger *slog.Logger
+	// Resource describes the mount, as its metrics' does; nil is
+	// service.name flarefs alone.
+	Resource *resource.Resource
 }
 
 // state is tracing's state while it's on.
@@ -100,13 +103,14 @@ func Setup(ctx context.Context, opts Options) (shutdown func(context.Context) er
 // it off and calls closeFile, if it isn't nil.
 func start(exporter sdktrace.SpanExporter, closeFile func() error, opts Options) func(context.Context) error {
 	if opts.Logger != nil {
-		logger := opts.Logger
-		otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) {
-			logger.Warn("tracing", slog.Any("err", err))
-		}))
+		telemetry.LogErrors(opts.Logger)
+	}
+	res := opts.Resource
+	if res == nil {
+		res = resource.NewSchemaless(attribute.String("service.name", "flarefs"))
 	}
 	provider := sdktrace.NewTracerProvider(
-		sdktrace.WithResource(resource.NewSchemaless(attribute.String("service.name", "flarefs"))),
+		sdktrace.WithResource(res),
 		sdktrace.WithSpanProcessor(newDropProcessor(sdktrace.NewBatchSpanProcessor(exporter), opts.MinDuration)),
 	)
 	current.Store(&state{tracer: provider.Tracer(instrumentation)})

@@ -173,7 +173,7 @@ Each **Rollback** logs `rolling back a Volume` with its undo bookmark before it 
 
 A **Volume** can give each **Device** that mounts it its telemetry settings (ADR 0029), so a fleet sends traces, metrics and logs over OTLP without setting up each machine. Nothing is sent until you set something. Each **Volume** has a set of its own, for every **Device**, and a **Device** can have a set of its own that wins over it, field by field. A **Device** applies them from its next mount, and only where its machine hasn't set its own: a flag, a `config.json` key or an `OTEL_*` variable on the machine always wins.
 
-Only a client that knows about **Device settings** applies them, and an older one ignores them all. So far a client applies the trace settings: `traces`, with the `endpoint`, `headers` and `traceMinDurationMs`. `metrics` and `logs` are stored and sent, but take effect only once the client can push metrics and logs over OTLP ([#232](https://github.com/andrewheberle/flarefs/issues/232), [#233](https://github.com/andrewheberle/flarefs/issues/233)).
+Only a client that knows about **Device settings** applies them, and an older one ignores them all. So far a client applies the trace and metrics settings: `traces` and `metrics`, with the `endpoint`, `headers` and `traceMinDurationMs`. `logs` is stored and sent, but takes effect only once the client can push logs over OTLP ([#233](https://github.com/andrewheberle/flarefs/issues/233)).
 
 A set is a JSON object, with any of these fields:
 

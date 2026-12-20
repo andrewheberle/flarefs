@@ -17,8 +17,9 @@ import (
 const defaultTimeout = 10 * time.Second
 
 // HTTPClient returns the client to send signal with to a [Destination] the
-// Device settings gave. It never follows a redirect away from https, so the
-// settings' headers never go out in plain text. As an exporter given its
+// Device settings gave. It follows a redirect only to the same https host
+// and port, so the settings' headers and the signal's data go nowhere else,
+// and never out in plain text. As an exporter given its
 // own client reads no OTEL_EXPORTER_OTLP_* variable, it takes from those
 // getenv reads the timeout and the certificate to trust, the signal's
 // variable first, and the proxy from the usual variables. Client
@@ -54,19 +55,23 @@ func HTTPClient(getenv func(string) string, signal Signal) (*http.Client, error)
 	return &http.Client{
 		Transport:     transport,
 		Timeout:       timeout,
-		CheckRedirect: refuseInsecureRedirect,
+		CheckRedirect: checkRedirect,
 	}, nil
 }
 
 // maxRedirects is as many redirects as [http.Client] follows by default.
 const maxRedirects = 10
 
-// refuseInsecureRedirect is a [http.Client] CheckRedirect that follows only
-// https redirects, as [http.Client] copies headers to a redirect on the same
-// host whatever its scheme.
-func refuseInsecureRedirect(req *http.Request, via []*http.Request) error {
+// checkRedirect is a [http.Client] CheckRedirect that follows a redirect
+// only to the first request's scheme and host, https with its port, as
+// [http.Client] copies headers to a redirect on the same host whatever its
+// scheme, and headers other than Authorization and cookies to any host.
+func checkRedirect(req *http.Request, via []*http.Request) error {
 	if req.URL.Scheme != "https" {
 		return errors.New("refusing a redirect away from https")
+	}
+	if len(via) > 0 && req.URL.Host != via[0].URL.Host {
+		return errors.New("refusing a redirect to another host")
 	}
 	if len(via) >= maxRedirects {
 		return fmt.Errorf("stopped after %d redirects", maxRedirects)

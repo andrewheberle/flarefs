@@ -27,6 +27,7 @@ import (
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/metrics"
 	"github.com/andrewheberle/flarefs/client/internal/oauth"
+	"github.com/andrewheberle/flarefs/client/internal/otlptest"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"github.com/andrewheberle/flarefs/client/internal/volume"
@@ -424,6 +425,25 @@ func TestNewMountConfig(t *testing.T) {
 			},
 		},
 		{
+			name:    "exemplar label that carries the span ID",
+			args:    validArgs,
+			signIn:  true,
+			flags:   func(f *mountFlags) { f.exemplarLabel = "span_id" },
+			wantErr: "carries the span's ID",
+		},
+		{
+			name:   "metrics pushed",
+			args:   validArgs,
+			signIn: true,
+			flags:  func(f *mountFlags) { f.metrics, f.metricsSet = true, true },
+			check: func(t *testing.T, c mountConfig) {
+				t.Helper()
+				if !c.metrics || !c.metricsSet || c.metricsAddr != "" {
+					t.Errorf("metrics = %v, metricsSet = %v, metricsAddr = %q, want a push and no endpoint", c.metrics, c.metricsSet, c.metricsAddr)
+				}
+			},
+		},
+		{
 			name:    "exemplar label starting with a digit",
 			args:    validArgs,
 			signIn:  true,
@@ -764,6 +784,73 @@ func TestRunMountServesMetrics(t *testing.T) {
 		if !strings.Contains(scraped, want) {
 			t.Errorf("the scrape lacks %q:\n%s", want, scraped)
 		}
+	}
+}
+
+// TestRunMountMetricsSwitches checks that --metrics pushes and
+// --metrics-addr serves, each without the other, or both together.
+func TestRunMountMetricsSwitches(t *testing.T) {
+	tests := []struct {
+		name      string
+		flags     []string
+		wantPush  bool
+		wantServe bool
+	}{
+		{name: "neither"},
+		{name: "push only", flags: []string{"--metrics"}, wantPush: true},
+		{name: "serve only", flags: []string{"--metrics-addr", "127.0.0.1:0"}, wantServe: true},
+		{name: "both", flags: []string{"--metrics", "--metrics-addr", "127.0.0.1:0"}, wantPush: true, wantServe: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			metricsEnv(t)
+			r := otlptest.New(t)
+			t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", r.URL())
+			var stderr bytes.Buffer
+			env := fakeEnv(true, &stderr)
+			env.getenv = os.Getenv
+			env.userCacheDir = func() (string, error) { return t.TempDir(), nil }
+			var served bool
+			env.serve = func(ctx context.Context, _ mountConfig, _ *volume.Volume, _ *slog.Logger, obs opObserver) error {
+				obs.ObserveOp(ctx, "lookup", time.Millisecond, nil)
+				if m := servingAddr.FindStringSubmatch(stderr.String()); m != nil {
+					resp, err := http.Get("http://" + m[1] + defaultMetricsPath)
+					if err != nil {
+						return err
+					}
+					_ = resp.Body.Close()
+					served = resp.StatusCode == http.StatusOK
+				}
+				return errNotImplemented
+			}
+			args := append([]string{"mount", "https://flarefs.example.com", "home", "/mnt"}, tt.flags...)
+			if err := run(t.Context(), args, env); !errors.Is(err, errNotImplemented) {
+				t.Fatalf("err = %v, want %v", err, errNotImplemented)
+			}
+			if served != tt.wantServe {
+				t.Errorf("served %v, want %v", served, tt.wantServe)
+			}
+			pushed := r.Metrics()
+			if got := pushed != nil; got != tt.wantPush {
+				t.Fatalf("pushed %v, want %v", got, tt.wantPush)
+			}
+			if !tt.wantPush {
+				return
+			}
+			// The last push, at unmount, has what the mount recorded.
+			var found bool
+			for _, dp := range pushed["flarefs_fs_operation_duration_seconds"].GetHistogram().GetDataPoints() {
+				if otlptest.Attributes(dp.GetAttributes())["op"] == "lookup" && dp.GetCount() == 1 {
+					found = true
+				}
+			}
+			if !found {
+				t.Error("the push lacks the lookup the mount recorded")
+			}
+			if pushed["flarefs_session_connected"] == nil || pushed["flarefs_mount_info"] == nil {
+				t.Error("the push lacks the Session's or the mount's series")
+			}
+		})
 	}
 }
 
