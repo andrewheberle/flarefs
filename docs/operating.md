@@ -252,7 +252,7 @@ flarefs repair --admin-token-file "$SECRETS_DIR/admin-token" --server "https://$
 ```
 
 - **It needs the admin token,** and not the master key, as the chunks go back as they are, encrypted. Run it as the operator, and don't keep the admin token on the machine that takes the daily **Backup**.
-- **`--server` has to be given.** The address in the **Backup**'s folder isn't protected, so someone who can write to the folder could otherwise have the admin token sent elsewhere. The **Volume** is the one the folder names, and the command stops if its key isn't the one in the **Backup**.
+- **`--server` has to be given.** The address in the **Backup**'s folder isn't protected, so someone who can write to the folder could otherwise have the admin token sent elsewhere. The **Volume** is always the one the **Backup** was taken from, and the command prints which before it starts, and stops if its key isn't the one in the **Backup**. There's no `--volume`: each **Volume**'s chunks are encrypted with a key of its own, so a **Backup** can't repair another. To put files into another **Volume**, use `flarefs restore --to-volume`.
 - **It repairs only what the Volume knows is lost:** chunks that a download or the weekly listing has found. After objects were deleted by hand, some may not be found for up to a week, so run it again then.
 - **It prints** how many chunks were lost and repaired, and how many a client healed meanwhile, the **Backup** lacks, or the bucket lock keeps. The bucket lock keeps a damaged object for 7 days after it was written, so run it again after that. A dry run can't tell which those are.
 - **A chunk damaged in the Backup** counts as one it lacks, and the log names the first ten. If you have another copy of the folder, repair from that too.

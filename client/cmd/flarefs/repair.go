@@ -51,6 +51,8 @@ func newRepairCommand(env environment) *repairCommand {
 			simplecommand.WithLong("Puts back the chunks that the Volume has lost, from the Backup of it in <folder>. "+
 				"A chunk is lost when its object in R2 is missing or damaged, and every file that uses it can't be read until it's back. "+
 				"The server logs when it finds one.\n\n"+
+				"The Volume is always the one the Backup was taken from, and the command says which before it starts. "+
+				"No other can be repaired from it, as each Volume's chunks are encrypted with a key of its own: to put files into another Volume, see flarefs restore.\n\n"+
 				"It changes only lost chunks: no file, name or history changes, and no healthy chunk is written over. "+
 				"Each chunk is checked against the Backup's checksum before it's sent, and by the server before it's stored.\n\n"+
 				"Needs the server's admin token, from --admin-token-file or else the "+adminTokenEnv+" environment variable. "+
@@ -98,6 +100,10 @@ func (c *repairCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args
 	if cfg.server == nil {
 		return fmt.Errorf("say which server to send the admin token to, with --server: the Backup's folder names %s, but could have been changed", recorded)
 	}
+	// Before it starts, so that a wrong one can be stopped.
+	if err := announceRepair(c.env.stderr, cfg, volume); err != nil {
+		return err
+	}
 	done, err := r.Repair(ctx, backup.RepairConfig{Server: cfg.server, AdminToken: cfg.token, Concurrency: data.MaxTransfers, DryRun: cfg.dryRun})
 	if err != nil && !errors.Is(err, backup.ErrUnrepaired) {
 		return fmt.Errorf("repairing the Volume %s at %s: %w", volume, cfg.server, err)
@@ -107,6 +113,18 @@ func (c *repairCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args
 	}
 	if err != nil {
 		return fmt.Errorf("repairing the Volume %s at %s: %w", volume, cfg.server, err)
+	}
+	return nil
+}
+
+// announceRepair says which Volume it's about to repair.
+func announceRepair(notes io.Writer, cfg repairConfig, volume string) error {
+	doing := "Repairing"
+	if cfg.dryRun {
+		doing = "Dry run of repairing"
+	}
+	if _, err := fmt.Fprintf(notes, "%s the Volume %s at %s\n", doing, volume, cfg.server); err != nil {
+		return fmt.Errorf("printing what it repairs: %w", err)
 	}
 	return nil
 }

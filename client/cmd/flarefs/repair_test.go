@@ -77,21 +77,27 @@ func TestRepairCommand(t *testing.T) {
 		noServer bool
 		dryRun   bool
 		want     string
-		wantErr  string
-		status   int
-		requests int32
+		// announced is what it says before its first request.
+		announced string
+		wantErr   string
+		status    int
+		requests  int32
 	}{
-		{name: "repaired", answer: http.StatusCreated, token: token, want: "lost chunks 1, repaired 1, bytes 6, healed meanwhile 0, lacking in the Backup 0, kept by the bucket lock 0", requests: 2},
-		{name: "a dry run", answer: http.StatusCreated, token: token, dryRun: true, want: "Dry run of repairing the Volume dev", requests: 1},
-		{name: "locked", answer: http.StatusLocked, token: token, want: "for 7 days", wantErr: backup.ErrUnrepaired.Error(), status: 65, requests: 2},
-		{name: "refused", token: "another", wantErr: "refused the admin token", status: 77, requests: 1},
+		{name: "repaired", answer: http.StatusCreated, token: token, announced: "Repairing the Volume dev at http://", want: "lost chunks 1, repaired 1, bytes 6, healed meanwhile 0, lacking in the Backup 0, kept by the bucket lock 0", requests: 2},
+		{name: "a dry run", answer: http.StatusCreated, token: token, dryRun: true, announced: "Dry run of repairing the Volume dev at http://", want: "can be repaired 1", requests: 1},
+		{name: "locked", answer: http.StatusLocked, token: token, announced: "Repairing the Volume dev at http://", want: "for 7 days", wantErr: backup.ErrUnrepaired.Error(), status: 65, requests: 2},
+		{name: "refused", token: "another", announced: "Repairing the Volume dev at http://", wantErr: "refused the admin token", status: 77, requests: 1},
 		{name: "no server", token: token, noServer: true, wantErr: "with --server: the Backup's folder names https://recorded.example.com", status: 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var requests atomic.Int32
+			var out, notes bytes.Buffer
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				requests.Add(1)
+				// The command writes nothing while it waits for this answer.
+				if requests.Add(1) == 1 && !strings.HasPrefix(notes.String(), tt.announced) {
+					t.Errorf("before its first request, it said %q, want %q", notes.String(), tt.announced)
+				}
 				switch {
 				case r.Header.Get("Authorization") != "Bearer "+token:
 					w.WriteHeader(http.StatusUnauthorized)
@@ -123,7 +129,6 @@ func TestRepairCommand(t *testing.T) {
 			if tt.dryRun {
 				args = append(args, "--dry-run")
 			}
-			var out, notes bytes.Buffer
 			env := keyEnv(map[string]string{adminTokenEnv: tt.token}, nil, &notes)
 			env.stdout = &out
 			err := run(t.Context(), args, env)
