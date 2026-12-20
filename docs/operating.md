@@ -225,7 +225,8 @@ flarefs restore --master-key-file "$SECRETS_DIR/master-key-1" /mnt/backups/<volu
 - `--beside` leaves the old file or folder as it is, and restores to a new one beside it, named like `Plan (restored 20270102T030405Z).docx` after the snapshot. It never adds to one that's there, so after a restore that was stopped or skipped files, delete or rename the new folder before running it again.
 - **It skips** a file that's open elsewhere for writing, or in a way that conflicts, one that's read-only, one that changes while it's being restored, and one with a missing or damaged chunk that the **Volume** lacks too. The exit statuses are as above, with 77 if the server refuses a service key. Run it again to try the skipped files again: those it restored are left alone.
 - **It stops** if the **Volume** reaches its size. A dry run can't tell that it will.
-- **If it's killed, or loses the server for good,** just as it makes a file that was gone, that file can be left empty. Run it again to fill it in. One killed just after it restores a read-only file can leave that file writable.
+- **It restores 8 files at once,** and uploads up to 8 chunks at once for all of them. `--concurrency` changes both, from 1 to 64. It uses up to 1 MiB of memory for each chunk.
+- **If it's killed, or loses the server for good,** files it was just making can be left empty, up to as many as it restores at once. Run it again to fill them in. Read-only files it had just restored can be left writable.
 - **Only chunks the Volume lacks are uploaded.** For content the **Volume** still has, such as in its history, that's none.
 
 It signs in as `flarefs history` does, so the person, or the **Service account** with the `client` scope, has to be on the **Volume**'s `users` list, and a `backup` key won't do.
@@ -257,9 +258,9 @@ What comes back is every file and folder in the snapshot. **Generation history**
    flarefs restore --master-key-file "$BACKUP_KEY" /mnt/backups/<old volume ID> / --to-volume --server "https://$API_HOST" --volume <new volume ID> --dry-run
    flarefs restore --master-key-file "$BACKUP_KEY" /mnt/backups/<old volume ID> / --to-volume --server "https://$API_HOST" --volume <new volume ID> --snapshot <ID>
    ```
-   It restores one file at a time, so a large **Volume** can take days. Run it on a machine that stays on, near the **Backup**. If it stops, run it again with the same `--snapshot` and `--into-existing`, and it goes on from where it was. Another snapshot would leave a mix of the two, so to change snapshot, start again with an empty **Volume**. It needs `--into-existing` because `/` is otherwise restored only into an empty **Volume**, so that a mistyped command can't put old files over everyone's work.
+   It restores 8 files at once, but a large **Volume** can still take days: 1 TiB needs two days at 6 MiB a second, whatever else it does. If the connection isn't busy, as with many small files, a higher `--concurrency` may be faster. Run it on a machine that stays on, near the **Backup**. If it stops, run it again with the same `--snapshot` and `--into-existing`, and it goes on from where it was. Another snapshot would leave a mix of the two, so to change snapshot, start again with an empty **Volume**. It needs `--into-existing` because `/` is otherwise restored only into an empty **Volume**, so that a mistyped command can't put old files over everyone's work.
 
-   If it was killed, or the machine went down, the last file it restored may have lost its read-only attribute, and running it again doesn't put that back. Do a dry run with both flags first: files are restored in the order it lists them, so it's the one just before the first `create`. Delete it, and it's restored again.
+   If it was killed, or the machine went down, up to 8 of the files it was restoring (or as many as `--concurrency` says) may have lost their read-only attribute. Running it again doesn't put that back, and a dry run can't tell which they are. So if that attribute matters, look at the files that should have it afterwards, and set it again where it's missing.
 4. Look at what it printed. It exits with 65 if it skipped any files, and names them.
 5. Mount the new **Volume**, and open some files of each kind that matters.
 6. Then, for a real recovery:

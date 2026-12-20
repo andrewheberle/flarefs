@@ -10,10 +10,12 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/andrewheberle/flarefs/client/internal/data"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
@@ -304,6 +306,7 @@ func (f *sealedFixture) toVolume(s *Snapshot, v *fakeVolume, cfg VolumeRestoreCo
 	}
 	did := map[string]string{}
 	cfg.Calls, cfg.Uploads, cfg.Logger = v, v, f.cfg.Logger
+	cfg.Concurrency = max(cfg.Concurrency, 1)
 	cfg.Each = func(path []string, _ Entry, a Action, err error) {
 		did[strings.Join(path, "/")] = [...]string{"created", "replaced", "unchanged"}[a]
 		if err != nil {
@@ -514,7 +517,7 @@ func TestRestoreToVolumeAttributes(t *testing.T) {
 			cancel()
 			return session.ErrConnectionLost
 		}
-		if _, err := s.RestoreToVolume(ctx, at, VolumeRestoreConfig{Calls: v, Uploads: v, Logger: f.cfg.Logger}); !errors.Is(err, context.Canceled) || calls != 1 {
+		if _, err := s.RestoreToVolume(ctx, at, VolumeRestoreConfig{Concurrency: 1, Calls: v, Uploads: v, Logger: f.cfg.Logger}); !errors.Is(err, context.Canceled) || calls != 1 {
 			t.Errorf("%v, after %d calls", err, calls)
 		}
 	})
@@ -915,7 +918,7 @@ func TestRestoreToVolumeStopsDuringARepair(t *testing.T) {
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	at, _ := s.Find([]string{"Docs", "changed.txt"})
-	done, err := s.RestoreToVolume(ctx, at, VolumeRestoreConfig{Calls: v, Uploads: &stallingUploads{v, stop}, Logger: f.cfg.Logger})
+	done, err := s.RestoreToVolume(ctx, at, VolumeRestoreConfig{Concurrency: 1, Calls: v, Uploads: &stallingUploads{v, stop}, Logger: f.cfg.Logger})
 	if !errors.Is(err, context.Canceled) || done.Uploaded != 1 || done.UploadedBytes != 4 || len(v.handles) != 0 {
 		t.Errorf("%+v, %v, with %d files open", done, err, len(v.handles))
 	}
@@ -961,4 +964,247 @@ func TestRestoreToVolumeStopsOnOtherErrors(t *testing.T) {
 	if _, _, err := f.toVolume(s, v, VolumeRestoreConfig{}, "Docs"); !errors.Is(err, session.ErrDisconnected) || errors.Is(err, ErrSkipped) {
 		t.Errorf("err = %v", err)
 	}
+}
+
+// slowUploads takes a while for each upload, and counts those in progress.
+type slowUploads struct {
+	*fakeVolume
+
+	mu        sync.Mutex
+	now, most int
+}
+
+func (u *slowUploads) add(n int) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.now += n
+	u.most = max(u.most, u.now)
+}
+
+func (u *slowUploads) Upload(ctx context.Context, hash [32]byte, chunk []byte) error {
+	u.add(1)
+	defer u.add(-1)
+	time.Sleep(time.Second)
+	return u.fakeVolume.Upload(ctx, hash, chunk)
+}
+
+// manyFiles is a Backup of three folders of ten files, each file with a chunk
+// of its own, two that only its folder's have, and one that they all have.
+func manyFiles(t *testing.T) (*sealedFixture, *Snapshot) {
+	f := newSealedFixture(t)
+	id := uint64(2)
+	for d := range 3 {
+		folder := id
+		f.folder(folder, rootID, fmt.Sprintf("folder %d", d))
+		id++
+		for i := range 10 {
+			f.file(id, folder, 1, fmt.Sprintf("file %d", i), false, fmt.Sprintf("%d %d.", d, i), fmt.Sprintf("folder %d.", d), fmt.Sprintf("also %d.", d), "all.")
+			id++
+		}
+	}
+	f.mustRun()
+	return f, f.open("")
+}
+
+// restoreMany restores all of s to v, up to atOnce files at a time, and
+// returns the paths in the order it told of them.
+func (f *sealedFixture) restoreMany(s *Snapshot, v *fakeVolume, uploads data.Uploader, atOnce int) (Restored, []string, error) {
+	at, _ := s.Find(nil)
+	var told []string
+	done, err := s.RestoreToVolume(f.t.Context(), at, VolumeRestoreConfig{
+		Calls: v, Uploads: uploads, Concurrency: atOnce, IntoExisting: true, Logger: f.cfg.Logger,
+		Each: func(path []string, _ Entry, _ Action, err error) {
+			name := strings.Join(path, "/")
+			if err != nil {
+				name += ": " + err.Error()
+			}
+			told = append(told, name)
+		},
+	})
+	if len(v.handles) != 0 {
+		f.t.Errorf("it left %d files open", len(v.handles))
+	}
+	return done, told, err
+}
+
+// TestRestoreToVolumeSeveralAtOnce checks that restoring several files at once
+// does just what one at a time does, sooner, and within its limits.
+func TestRestoreToVolumeSeveralAtOnce(t *testing.T) {
+	f, s := manyFiles(t)
+	type result struct {
+		done Restored
+		told []string
+		held map[string]string
+		took time.Duration
+	}
+	restore := func(atOnce int) (got result) {
+		synctest.Test(t, func(t *testing.T) {
+			v := newFakeVolume(t)
+			v.before = func(string) error {
+				time.Sleep(100 * time.Millisecond)
+				return nil
+			}
+			open := 0
+			v.after = func(string) error {
+				v.mu.Lock()
+				defer v.mu.Unlock()
+				open = max(open, len(v.handles))
+				return nil
+			}
+			u := &slowUploads{fakeVolume: v}
+			start := time.Now()
+			var err error
+			if got.done, got.told, err = f.restoreMany(s, v, u, atOnce); err != nil {
+				t.Fatal(err)
+			}
+			got.held, got.took = v.held(), time.Since(start)
+			if u.most != atOnce {
+				t.Errorf("%d at once: it made %d uploads at once", atOnce, u.most)
+			}
+			if open > atOnce || atOnce > 1 && open < 2 {
+				t.Errorf("%d at once: it had %d files open at once", atOnce, open)
+			}
+			// Each chunk once, however many files that lack it are restored
+			// at the same time.
+			if v.uploads != 37 {
+				t.Errorf("%d at once: it made %d uploads, want 37", atOnce, v.uploads)
+			}
+		})
+		return got
+	}
+	one, several := restore(1), restore(8)
+	if one.done.Files != 30 || one.done.Folders != 3 || one.done.Uploaded != 37 || len(one.held) != 33 {
+		t.Errorf("one at a time: %+v", one.done)
+	}
+	if several.done != one.done || !slices.Equal(several.told, one.told) || !maps.Equal(several.held, one.held) {
+		t.Errorf("several at once: %+v, %q, %q\nwant %+v, %q, %q", several.done, several.told, several.held, one.done, one.told, one.held)
+	}
+	if several.took > one.took/4 {
+		t.Errorf("several at once took %v, and one at a time %v", several.took, one.took)
+	}
+}
+
+// TestRestoreToVolumeSkipsSeveralAtOnce checks that skipping a file, or a
+// folder and what's in it, doesn't stop the others.
+func TestRestoreToVolumeSkipsSeveralAtOnce(t *testing.T) {
+	f, s := manyFiles(t)
+	v := newFakeVolume(t)
+	v.put("folder 0/", "")
+	v.put("folder 0/file 3/", "")
+	v.put("folder 0/file 5", "open").elsewhere = true
+	v.put("folder 1", "a file")
+	done, told, err := f.restoreMany(s, v, v, 8)
+	if !errors.Is(err, ErrSkipped) || done.Files != 18 || done.Folders != 1 || done.Skipped != 13 || len(told) != 33 {
+		t.Errorf("%+v, %v, %q", done, err, told)
+	}
+	got := v.held()
+	if got["folder 0/file 9"] != "0 9.folder 0.also 0.all." || got["folder 0/file 5"] != "open" || got["folder 1"] != "a file" || got["folder 2/file 0"] != "2 0.folder 2.also 2.all." {
+		t.Errorf("there is %q", got)
+	}
+}
+
+// TestRestoreToVolumeStopsSeveralAtOnce has one Commit refused for good while
+// other files are on the way. It stops them all, says why, and leaves none of
+// them empty.
+func TestRestoreToVolumeStopsSeveralAtOnce(t *testing.T) {
+	f, s := manyFiles(t)
+	synctest.Test(t, func(t *testing.T) {
+		v := newFakeVolume(t)
+		var commits atomic.Int32
+		v.before = func(kind string) error {
+			time.Sleep(100 * time.Millisecond)
+			if kind == "commit" && commits.Add(1) == 4 {
+				return refusal(flarefsv1.Code_CODE_NO_SPACE)
+			}
+			return nil
+		}
+		done, told, err := f.restoreMany(s, v, &slowUploads{fakeVolume: v}, 8)
+		if !errors.Is(err, errVolumeFull) || errors.Is(err, context.Canceled) || errors.Is(err, ErrSkipped) {
+			t.Errorf("err = %v", err)
+		}
+		files := 0
+		for name, content := range v.held() {
+			if strings.HasSuffix(name, "/") {
+				continue
+			}
+			files++
+			if content == "" {
+				t.Errorf("it left %s empty", name)
+			}
+		}
+		if files < 3 || files > 12 || done.Files != files || len(told) != done.Files+done.Folders {
+			t.Errorf("%+v, with %d files there, and it told of %q", done, files, told)
+		}
+	})
+}
+
+// TestRestoreToVolumeUploadsASharedChunkLostMeanwhile loses a chunk that the
+// files being restored have all uploaded, or waited for, before their Commits.
+func TestRestoreToVolumeUploadsASharedChunkLostMeanwhile(t *testing.T) {
+	f, s := manyFiles(t)
+	synctest.Test(t, func(t *testing.T) {
+		v := newFakeVolume(t)
+		var lost sync.Once
+		v.before = func(kind string) error {
+			time.Sleep(100 * time.Millisecond)
+			if kind == "commit" {
+				lost.Do(func() {
+					v.mu.Lock()
+					defer v.mu.Unlock()
+					delete(v.chunks, sha256.Sum256([]byte("all.")))
+				})
+			}
+			return nil
+		}
+		if done, told, err := f.restoreMany(s, v, &slowUploads{fakeVolume: v}, 8); err != nil || done.Files != 30 || done.Uploaded < 38 {
+			t.Errorf("%+v, %v, %q", done, err, told)
+		}
+	})
+}
+
+// TestRestoreToVolumeNeedsAConcurrency checks that none is refused, rather
+// than waiting for ever.
+func TestRestoreToVolumeNeedsAConcurrency(t *testing.T) {
+	f, s, v := volumeFixture(t)
+	if _, _, err := f.restoreMany(s, v, v, 0); err == nil || len(v.calls) != 0 {
+		t.Errorf("err = %v, after the calls %q", err, v.calls)
+	}
+}
+
+// TestRestoreToVolumeStoppedSeveralAtOnce stops a restore from outside while
+// several files are on the way.
+func TestRestoreToVolumeStoppedSeveralAtOnce(t *testing.T) {
+	f, s := manyFiles(t)
+	synctest.Test(t, func(t *testing.T) {
+		v := newFakeVolume(t)
+		why := errors.New("the operator stopped it")
+		ctx, stop := context.WithCancelCause(t.Context())
+		defer stop(nil)
+		var commits atomic.Int32
+		v.before = func(kind string) error {
+			time.Sleep(100 * time.Millisecond)
+			if kind == "commit" && commits.Add(1) == 4 {
+				stop(why)
+			}
+			return nil
+		}
+		at, _ := s.Find(nil)
+		done, err := s.RestoreToVolume(ctx, at, VolumeRestoreConfig{Calls: v, Uploads: &slowUploads{fakeVolume: v}, Concurrency: 8, Logger: f.cfg.Logger})
+		if !errors.Is(err, context.Canceled) || len(v.handles) != 0 {
+			t.Errorf("%v, with %d files open", err, len(v.handles))
+		}
+		files := 0
+		for name, content := range v.held() {
+			if strings.HasSuffix(name, "/") {
+				continue
+			}
+			files++
+			if content == "" {
+				t.Errorf("it left %s empty", name)
+			}
+		}
+		if files < 4 || files > 12 || done.Files != files {
+			t.Errorf("%+v, with %d files there", done, files)
+		}
+	})
 }

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/andrewheberle/flarefs/client/internal/backup"
+	"github.com/andrewheberle/flarefs/client/internal/data"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/oauth"
 )
@@ -32,6 +33,9 @@ func TestNewRestoreConfig(t *testing.T) {
 		{name: "no key", args: []string{"/backups/dev", "/"}, flags: restoreFlags{toFolder: "/out"}, wantErr: "needs the master key"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			if tt.flags.concurrency == 0 {
+				tt.flags.concurrency = data.MaxTransfers
+			}
 			cfg, err := newRestoreConfig(tt.args, tt.flags, keyEnv(tt.vars, nil, &bytes.Buffer{}))
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
@@ -102,9 +106,16 @@ func TestRestoreToVolumeFlags(t *testing.T) {
 		{name: "into an existing Volume", flags: restoreFlags{toVolume: true, volumeRestoreFlags: volumeRestoreFlags{intoExisting: true}}},
 		{name: "into an existing folder", flags: restoreFlags{toFolder: "/out", volumeRestoreFlags: volumeRestoreFlags{intoExisting: true}}, wantErr: "only for --to-volume"},
 		{name: "a Volume for a folder", flags: restoreFlags{toFolder: "/out", volumeRestoreFlags: volumeRestoreFlags{volume: "dev"}}, wantErr: "only for --to-volume"},
+		{name: "many at once", flags: restoreFlags{toVolume: true, concurrency: 64}},
+		{name: "too many at once", flags: restoreFlags{toVolume: true, concurrency: 65}, wantErr: "--concurrency must be 1 to 64"},
+		{name: "less than one at once", flags: restoreFlags{toVolume: true, concurrency: -1}, wantErr: "--concurrency must be 1 to 64"},
+		{name: "several at once for a folder", flags: restoreFlags{toFolder: "/out", concurrency: 2}, wantErr: "only for --to-volume"},
 		{name: "a server for a folder", flags: restoreFlags{toFolder: "/out", volumeRestoreFlags: volumeRestoreFlags{server: "https://x"}}, wantErr: "only for --to-volume"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			if tt.flags.concurrency == 0 {
+				tt.flags.concurrency = data.MaxTransfers
+			}
 			_, err := newRestoreConfig([]string{"/backups/dev", "/a"}, tt.flags, keyEnv(withKey, nil, &bytes.Buffer{}))
 			if tt.wantErr == "" && err != nil || tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)) {
 				t.Errorf("err = %v, want %q", err, tt.wantErr)

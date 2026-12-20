@@ -9,6 +9,7 @@ import (
 	"log/slog"
 
 	"github.com/andrewheberle/flarefs/client/internal/backup"
+	"github.com/andrewheberle/flarefs/client/internal/data"
 	"github.com/andrewheberle/simplecommand"
 	"github.com/bep/simplecobra"
 	"github.com/spf13/cobra"
@@ -31,6 +32,8 @@ type restoreFlags struct {
 	toFolder string
 	toVolume bool
 	dryRun   bool
+	// concurrency is only for a restore to the Volume too, but has a default.
+	concurrency int
 	volumeRestoreFlags
 }
 
@@ -41,7 +44,9 @@ type restoreConfig struct {
 	// toFolder is empty to restore to the Volume.
 	toFolder string
 	volume   volumeRestoreFlags
-	dryRun   bool
+	// concurrency is how many files to restore to the Volume at once.
+	concurrency int
+	dryRun      bool
 }
 
 func newRestoreCommand(env environment) *restoreCommand {
@@ -60,6 +65,7 @@ func newRestoreCommand(env environment) *restoreCommand {
 				"A file that's open elsewhere in a way that conflicts, or is read-only, is skipped. "+
 				"With --beside as well, it restores to a new file or folder beside the old one instead, named \"<name> (restored <snapshot ID>)<extension>\". "+
 				"Restoring / needs an empty Volume, or --into-existing. "+
+				"It restores several files at once, as many as --concurrency says. "+
 				"The server is the one the Backup was first taken from, unless --server gives another. "+
 				credentialHelp+" A service key needs --server and --volume as well, as it would otherwise be used with whichever ones the Backup's folder names.\n\n"+
 				"This needs the master key, from --master-key-file or else the "+masterKeyEnv+" environment variable. "+
@@ -89,6 +95,7 @@ func (c *restoreCommand) Init(cd *simplecobra.Commandeer) error {
 	flags.StringVar(&c.flags.volume, "volume", "", "with --to-volume, the ID of the Volume to restore to (default: the one the Backup is of); needed with a service key")
 	flags.StringVar(&c.flags.serviceKeyFile, "service-key-file", "", "with --to-volume, read a service account's key from this file instead of "+serviceKeyEnv)
 	flags.StringVar(&c.flags.cacheDir, "cache-dir", "", "with --to-volume, the cache folder of the mounts the sign-in was made for, which holds the Device's ID (default: the user cache directory); unused with a service key, which names its Device")
+	flags.IntVar(&c.flags.concurrency, "concurrency", data.MaxTransfers, "with --to-volume, how many files to restore at once, and how many chunks to upload at once for all of them")
 	flags.BoolVar(&c.flags.dryRun, "dry-run", false, "list what would be restored, and the files that lack chunks, and write nothing; it doesn't read the chunks, so it can't find every damaged one")
 	flags.StringVar(&c.flags.masterKeyFile, "master-key-file", "", "read the master key from this file instead of "+masterKeyEnv)
 	flags.StringVar(&c.flags.snapshot, "snapshot", "", "restore from the snapshot with this ID (default: the newest complete one)")
@@ -151,12 +158,16 @@ func newRestoreConfig(args []string, flags restoreFlags, env environment) (resto
 		return restoreConfig{}, errors.New("give only one of --to-folder and --to-volume")
 	case !flags.toVolume && flags.volumeRestoreFlags != volumeRestoreFlags{}:
 		return restoreConfig{}, errors.New("--beside, --into-existing, --server, --volume, --service-key-file and --cache-dir are only for --to-volume")
+	case !flags.toVolume && flags.concurrency != data.MaxTransfers:
+		return restoreConfig{}, errors.New("--concurrency is only for --to-volume")
+	case flags.concurrency < 1 || flags.concurrency > maxConcurrency:
+		return restoreConfig{}, fmt.Errorf("--concurrency must be 1 to %d, not %d", maxConcurrency, flags.concurrency)
 	}
 	list, err := newBackupListConfig(args, flags.backupListFlags, env)
 	if err != nil {
 		return restoreConfig{}, err
 	}
-	return restoreConfig{folder: list.folder, files: *list.files, toFolder: flags.toFolder, volume: flags.volumeRestoreFlags, dryRun: flags.dryRun}, nil
+	return restoreConfig{folder: list.folder, files: *list.files, toFolder: flags.toFolder, volume: flags.volumeRestoreFlags, concurrency: flags.concurrency, dryRun: flags.dryRun}, nil
 }
 
 // restoreOutput prints what a restore does: to w what it did, and to notes
