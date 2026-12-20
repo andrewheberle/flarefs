@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797773585490,
+  "lastUpdate": 1797773585808,
   "repoUrl": "https://github.com/andrewheberle/flarefs",
   "entries": {
     "scenarios-linux-steady": [
@@ -38828,6 +38828,58 @@ window.BENCHMARK_DATA = {
             "name": "write-large-file-warm/close",
             "value": 80.2,
             "range": "p90 +14.1",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "c9ead748b67be8473fff92b038a5333886960617",
+          "message": "docs: bring the README's features, what works and roadmap up to date (#543)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-20T21:16:46+08:00",
+          "tree_id": "b972d85e33479dedc2c7bda5f082d295004c96ac",
+          "url": "https://github.com/andrewheberle/flarefs/commit/c9ead748b67be8473fff92b038a5333886960617"
+        },
+        "date": 1797773585754,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5408.1,
+            "range": "p90 +36.7",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1058,
+            "range": "p90 +1095.5",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 229.3,
+            "range": "p90 +130.9",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 62.7,
+            "range": "p90 +0.2",
             "unit": "ms",
             "extra": "3 runs, kept cache"
           }
