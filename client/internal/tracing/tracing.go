@@ -13,6 +13,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -44,6 +45,16 @@ type Options struct {
 	File string
 	// Stdout is where File "-" writes.
 	Stdout io.Writer
+	// Endpoint, if set, is the URL spans go to over OTLP/HTTP, with Headers,
+	// in place of the endpoint and headers the OTEL_EXPORTER_OTLP_*
+	// variables give, as from a Volume's Device settings (ADR 0029). It's
+	// ignored with File.
+	Endpoint string
+	// Headers go only to Endpoint, and are never logged.
+	Headers map[string]string
+	// HTTPClient, if set, sends spans to Endpoint, in place of the client
+	// the OTEL_EXPORTER_OTLP_* variables configure.
+	HTTPClient *http.Client
 	// MinDuration is how long a root span that started no child span must
 	// last to be kept; zero keeps every span.
 	MinDuration time.Duration
@@ -117,7 +128,14 @@ func start(exporter sdktrace.SpanExporter, closeFile func() error, opts Options)
 func newExporter(ctx context.Context, opts Options) (sdktrace.SpanExporter, func() error, error) {
 	switch opts.File {
 	case "":
-		e, err := otlptracehttp.New(ctx)
+		var options []otlptracehttp.Option
+		if opts.Endpoint != "" {
+			options = append(options, otlptracehttp.WithEndpointURL(opts.Endpoint), otlptracehttp.WithHeaders(opts.Headers))
+			if opts.HTTPClient != nil {
+				options = append(options, otlptracehttp.WithHTTPClient(opts.HTTPClient))
+			}
+		}
+		e, err := otlptracehttp.New(ctx, options...)
 		if err != nil {
 			return nil, nil, fmt.Errorf("creating the OTLP trace exporter: %w", err)
 		}

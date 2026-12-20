@@ -25,6 +25,7 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/metrics"
 	"github.com/andrewheberle/flarefs/client/internal/oauth"
 	"github.com/andrewheberle/flarefs/client/internal/session"
+	"github.com/andrewheberle/flarefs/client/internal/telemetry"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"github.com/andrewheberle/flarefs/client/internal/volume"
 	"github.com/andrewheberle/flarefs/client/internal/work"
@@ -101,6 +102,12 @@ type mountFlags struct {
 	metricsAddr        string
 	metricsPath        string
 	exemplarLabel      string
+	// traceSet and traceMinDurationSet say --trace and --trace-min-duration
+	// were given, on the command line or in the config file, so the Device
+	// settings don't set them.
+	traceSet             bool
+	traceMinDurationSet  bool
+	ignoreDeviceSettings bool
 }
 
 // mountConfig is a validated mount request.
@@ -129,6 +136,16 @@ type mountConfig struct {
 	fileInfoTimeout time.Duration
 	// trace is nil unless tracing is on.
 	trace *tracing.Options
+	// traceSet says --trace was given, so the Device settings don't turn
+	// tracing on or off.
+	traceSet bool
+	// traceMinDuration is --trace-min-duration, and traceMinDurationSet
+	// says it was given, so the Device settings don't set it.
+	traceMinDuration    time.Duration
+	traceMinDurationSet bool
+	// ignoreDeviceSettings applies none of the Device settings a Volume
+	// gives at Hello (ADR 0029).
+	ignoreDeviceSettings bool
 	// names lets file names appear in spans, logs and error text, not only
 	// their extensions.
 	names bool
@@ -138,6 +155,11 @@ type mountConfig struct {
 	metricsPath string
 	// exemplarLabel is the label exemplars carry their trace ID in.
 	exemplarLabel string
+	// device is the Device ID the mount's Hello names, and telemetry says
+	// where each telemetry setting came from, for the mounted line, once
+	// the Session is open.
+	device    string
+	telemetry []slog.Attr
 }
 
 func newMountCommand(env environment) *mountCommand {
@@ -178,6 +200,7 @@ func (c *mountCommand) Init(cd *simplecobra.Commandeer) error {
 	flags.StringVar(&c.flags.traceFile, "trace-file", "", `write traces to this file as JSON instead, or to standard output if "-"; implies --trace`)
 	flags.BoolVar(&c.flags.traceNames, "trace-names", false, "put file names in traces, logs and error messages, not only their extensions")
 	flags.DurationVar(&c.flags.traceMinDuration, "trace-min-duration", tracing.DefaultMinDuration, "drop traces of file system calls that took less than this and made no server call or transfer; 0 keeps them all")
+	flags.BoolVar(&c.flags.ignoreDeviceSettings, "ignore-device-settings", false, "apply none of the telemetry settings the Volume gives this Device")
 	flags.StringVar(&c.flags.metricsAddr, "metrics-addr", "", "serve Prometheus metrics at this host:port, such as 127.0.0.1:9464, without authentication; a bare :port listens on every interface")
 	flags.StringVar(&c.flags.metricsPath, "metrics-path", defaultMetricsPath, "the path --metrics-addr serves metrics at")
 	flags.StringVar(&c.flags.exemplarLabel, "metrics-exemplar-label", metrics.DefaultExemplarLabel, "the label exemplars carry their trace ID in, such as traceID for Grafana Cloud's Prometheus data source")
@@ -193,6 +216,9 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 		args, err = applyConfig(args, cd.CobraCommand.Flags(), c.env)
 	}
 	c.flags.cacheDirFromConfig = !cacheDirGiven && cd.CobraCommand.Flags().Changed("cache-dir")
+	// Set by the command line or the config file.
+	c.flags.traceSet = cd.CobraCommand.Flags().Changed("trace")
+	c.flags.traceMinDurationSet = cd.CobraCommand.Flags().Changed("trace-min-duration")
 	var cfg mountConfig
 	if err == nil {
 		cfg, err = newMountConfig(args, c.flags, c.env)
@@ -217,7 +243,8 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 		logOut = f
 	}
 	var handler slog.Handler = slog.NewTextHandler(logOut, &slog.HandlerOptions{Level: cfg.logLevel})
-	if cfg.trace != nil {
+	// Device settings can turn tracing on after the first Hello.
+	if cfg.trace != nil || !cfg.ignoreDeviceSettings {
 		handler = tracing.LogHandler(handler)
 	}
 	logger := slog.New(handler)
@@ -338,6 +365,7 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 	healer := data.NewHealer(chunks, transfer, logger)
 	healCtx, stopHealing := context.WithCancel(ctx)
 	defer stopHealing()
+	hello := &firstHello{next: fsys.Hello}
 	s, err := session.Open(ctx, session.Config{
 		Dialer:           c.env.newDialer(cfg),
 		Machine:          machine,
@@ -349,7 +377,7 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 		OnLostChunks:     func(hashes [][]byte) { healer.Heal(healCtx, hashes) },
 		OnUsage:          fsys.SetUsage,
 		Handles:          fsys.ResumeHandles,
-		OnHello:          fsys.Hello,
+		OnHello:          hello.hello,
 		OnReconnect:      fsys.Reconnected,
 		Tokens:           sessionTokenSource(cfg),
 		OnCachesStale:    fsys.Reset,
@@ -374,6 +402,9 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 	if err := wd.SetKey(s.Info().CacheKey); err != nil {
 		return fmt.Errorf("unlocking the Working copies: %w", err)
 	}
+	cfg.device = deviceID
+	stopTracing := c.applyDeviceTracing(ctx, &cfg, hello.deviceSettings(), logger)
+	defer stopTracing()
 	caller.s.Store(s)
 	m.WatchSession(s)
 	if err := fsys.Recover(ctx); err != nil {
@@ -383,6 +414,48 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 		return err
 	}
 	return refusedCredentials(ctx)
+}
+
+// applyDeviceTracing starts the tracing the first Hello's Device settings
+// turn on, if any, and records in cfg where each telemetry setting came
+// from. It returns a function that stops it. Settings that can't be
+// applied are logged, and the mount goes on without them.
+func (c *mountCommand) applyDeviceTracing(ctx context.Context, cfg *mountConfig, settings *flarefsv1.DeviceSettings, logger *slog.Logger) (stop func()) {
+	opts, attrs, err := deviceTracing(*cfg, settings, c.env.getenv)
+	cfg.telemetry = attrs
+	if err != nil {
+		logger.Warn("not tracing as the Device settings say", slog.Any("err", err))
+	}
+	if opts == nil {
+		return func() {}
+	}
+	opts.Stdout = c.env.stdout
+	opts.Logger = logger
+	if opts.Endpoint != "" {
+		client, err := telemetry.HTTPClient(c.env.getenv, telemetry.Traces)
+		if err != nil {
+			logger.Warn("not tracing as the Device settings say", slog.Any("err", err))
+			return func() {}
+		}
+		opts.HTTPClient = client
+	}
+	shutdown, err := tracing.Setup(ctx, *opts)
+	if err != nil {
+		logger.Warn("not tracing as the Device settings say", slog.Any("err", err))
+		return func() {}
+	}
+	logger.Info("tracing",
+		slog.String("source", sourceSettings),
+		slog.Duration("min_duration", opts.MinDuration),
+	)
+	return func() {
+		// ctx is cancelled by the time the mount ends.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), traceShutdownTimeout)
+		defer cancel()
+		if err := shutdown(ctx); err != nil {
+			logger.Warn("exporting the last spans", slog.Any("err", err))
+		}
+	}
 }
 
 // refusedCredentials returns why ctx ended, if it was because the server
@@ -589,23 +662,27 @@ func newMountConfig(args []string, flags mountFlags, env environment) (mountConf
 		return mountConfig{}, fmt.Errorf("exemplar label %q must be a Prometheus label name: up to 64 letters, digits or underscores, not starting with a digit or __", flags.exemplarLabel)
 	}
 	return mountConfig{
-		server:           server,
-		volume:           args[1],
-		mountpoint:       args[2],
-		service:          creds.service,
-		signIn:           creds.signIn,
-		cacheDir:         cacheDir,
-		cacheSize:        int64(cacheSize),
-		logLevel:         level,
-		logFile:          flags.logFile,
-		reconnectTimeout: flags.reconnectTimeout,
-		uncName:          unc,
-		fileInfoTimeout:  flags.fileInfoTimeout,
-		trace:            trace,
-		names:            flags.traceNames,
-		metricsAddr:      flags.metricsAddr,
-		metricsPath:      flags.metricsPath,
-		exemplarLabel:    flags.exemplarLabel,
+		server:               server,
+		volume:               args[1],
+		mountpoint:           args[2],
+		service:              creds.service,
+		signIn:               creds.signIn,
+		cacheDir:             cacheDir,
+		cacheSize:            int64(cacheSize),
+		logLevel:             level,
+		logFile:              flags.logFile,
+		reconnectTimeout:     flags.reconnectTimeout,
+		uncName:              unc,
+		fileInfoTimeout:      flags.fileInfoTimeout,
+		trace:                trace,
+		traceSet:             flags.traceSet,
+		traceMinDuration:     flags.traceMinDuration,
+		traceMinDurationSet:  flags.traceMinDurationSet,
+		ignoreDeviceSettings: flags.ignoreDeviceSettings,
+		names:                flags.traceNames,
+		metricsAddr:          flags.metricsAddr,
+		metricsPath:          flags.metricsPath,
+		exemplarLabel:        flags.exemplarLabel,
 	}, nil
 }
 

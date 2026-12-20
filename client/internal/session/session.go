@@ -201,6 +201,10 @@ type Info struct {
 	// Incarnation is the Volume's, which only a Rollback changes (ADR
 	// 0027), or empty from a server that has none.
 	Incarnation []byte
+	// DeviceSettings are the telemetry settings the Volume gives the Device
+	// (ADR 0029), or nil for none. Their header values are credentials,
+	// never to be logged.
+	DeviceSettings *flarefsv1.DeviceSettings
 	// resumeSecret resumes the Session after a drop, held only in memory.
 	resumeSecret []byte
 }
@@ -630,13 +634,14 @@ func (s *Session) connect(ctx context.Context, prev *Info) (*connection, Info, e
 // gave a device ID and got no key.
 func (s *Session) infoOf(h *flarefsv1.HelloResult) (Info, error) {
 	info := Info{
-		SessionID:     h.GetSession(),
-		VolumeLabel:   h.GetVolumeLabel(),
-		HoldsCommits:  h.GetHoldsCommits(),
-		AcceptsDeltas: h.GetAcceptsDeltas(),
-		Resumed:       h.GetResumed(),
-		Incarnation:   h.GetIncarnation(),
-		resumeSecret:  h.GetResumeSecret(),
+		SessionID:      h.GetSession(),
+		VolumeLabel:    h.GetVolumeLabel(),
+		HoldsCommits:   h.GetHoldsCommits(),
+		AcceptsDeltas:  h.GetAcceptsDeltas(),
+		Resumed:        h.GetResumed(),
+		Incarnation:    h.GetIncarnation(),
+		resumeSecret:   h.GetResumeSecret(),
+		DeviceSettings: h.GetDeviceSettings(),
 	}
 	if s.cfg.DeviceID != "" {
 		if len(h.GetCacheKey()) != CacheKeyLength {

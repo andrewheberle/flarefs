@@ -58,6 +58,8 @@ type fakeServer struct {
 	// chunkPasses has each Hello answered with a Chunk pass naming its
 	// connection, as a server with FLAREFS_CHUNK_PASS_KEY does.
 	chunkPasses bool
+	// deviceSettings are what each Hello is answered with.
+	deviceSettings *flarefsv1.DeviceSettings
 	// tokens, if set, gives each connection the token it was dialled with.
 	tokens *settableTokens
 	// kinds holds the kind of each call other than Hello that was written,
@@ -256,7 +258,7 @@ func (c *fakeConn) handle(m *flarefsv1.ClientMessage) {
 			return
 		}
 		result := &flarefsv1.HelloResult{Session: fmt.Sprintf("s%d", c.n), VolumeLabel: "Test", HoldsCommits: true, AcceptsDeltas: true, Size: size, Used: used, Incarnation: f.incarnationNow(),
-			ResumeSecret: []byte(fmt.Sprintf("secret-%d", c.n))}
+			ResumeSecret: []byte(fmt.Sprintf("secret-%d", c.n)), DeviceSettings: f.deviceSettings}
 		f.mu.Lock()
 		if r := h.GetResume(); f.resumes && r != nil && bytes.Equal(f.secrets[r.GetSession()], r.GetSecret()) {
 			result.Session, result.Resumed = r.GetSession(), true
@@ -982,6 +984,33 @@ func TestCacheKey(t *testing.T) {
 			}
 			if got := s.Info().CacheKey; !bytes.Equal(got, tt.wantKey) {
 				t.Errorf("CacheKey = %x, want %x", got, tt.wantKey)
+			}
+		})
+	}
+}
+
+func TestDeviceSettingsAtHello(t *testing.T) {
+	traces := true
+	tests := []struct {
+		name     string
+		settings *flarefsv1.DeviceSettings
+	}{
+		{name: "none"},
+		{name: "given", settings: &flarefsv1.DeviceSettings{Telemetry: &flarefsv1.TelemetrySettings{Traces: &traces}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFakeServer()
+			f.deviceSettings = tt.settings
+			cfg := testConfig(f)
+			var hello Info
+			cfg.OnHello = func(info Info) { hello = info }
+			s := open(t, cfg)
+			if got := s.Info().DeviceSettings; !proto.Equal(got, tt.settings) {
+				t.Errorf("Info().DeviceSettings = %v, want %v", got, tt.settings)
+			}
+			if !proto.Equal(hello.DeviceSettings, tt.settings) {
+				t.Errorf("OnHello's DeviceSettings = %v, want %v", hello.DeviceSettings, tt.settings)
 			}
 		})
 	}

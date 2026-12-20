@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync"
@@ -109,6 +110,8 @@ type helloDialer struct {
 	down    atomic.Int32
 	machine atomic.Value
 	device  atomic.Value
+	// settings are the Device settings each Hello is answered with.
+	settings *flarefsv1.DeviceSettings
 }
 
 func (d *helloDialer) Dial(context.Context) (session.Transport, error) {
@@ -148,7 +151,7 @@ func (t *helloTransport) Write(_ context.Context, b []byte) error {
 		t.d.machine.Store(m.GetHello().GetMachine())
 		t.d.device.Store(m.GetHello().GetDeviceId())
 	}
-	result := &flarefsv1.HelloResult{Session: "s1", VolumeLabel: "Home"}
+	result := &flarefsv1.HelloResult{Session: "s1", VolumeLabel: "Home", DeviceSettings: t.d.settings}
 	if !t.d.noCacheKey {
 		result.CacheKey = bytes.Repeat([]byte{7}, session.CacheKeyLength)
 	}
@@ -369,7 +372,7 @@ func TestNewMountConfig(t *testing.T) {
 			check: func(t *testing.T, c mountConfig) {
 				t.Helper()
 				want := tracing.Options{MinDuration: tracing.DefaultMinDuration}
-				if c.trace == nil || *c.trace != want {
+				if c.trace == nil || !reflect.DeepEqual(*c.trace, want) {
 					t.Errorf("trace = %+v, want %+v", c.trace, want)
 				}
 			},
@@ -385,7 +388,7 @@ func TestNewMountConfig(t *testing.T) {
 			check: func(t *testing.T, c mountConfig) {
 				t.Helper()
 				want := tracing.Options{File: "-"}
-				if c.trace == nil || *c.trace != want {
+				if c.trace == nil || !reflect.DeepEqual(*c.trace, want) {
 					t.Errorf("trace = %+v, want %+v", c.trace, want)
 				}
 				if !c.names {
