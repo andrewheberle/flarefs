@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797731133663,
+  "lastUpdate": 1797731133856,
   "repoUrl": "https://github.com/andrewheberle/flarefs",
   "entries": {
     "scenarios-linux-steady": [
@@ -33121,6 +33121,58 @@ window.BENCHMARK_DATA = {
             "name": "write-large-file-warm/close",
             "value": 60.6,
             "range": "p90 +18.7",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "8a6daa1219f003bea9324a7aeb1b93cacd806552",
+          "message": "fix(client): renew a sign-in in turn with other processes on the Device (#529)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-20T09:28:01+08:00",
+          "tree_id": "d6814b328256cbda23d1b214eaecf6ecd3faad5d",
+          "url": "https://github.com/andrewheberle/flarefs/commit/8a6daa1219f003bea9324a7aeb1b93cacd806552"
+        },
+        "date": 1797731133823,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5403.1,
+            "range": "p90 +48.2",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1085,
+            "range": "p90 +3.2",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 227.4,
+            "range": "p90 +1.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 67.7,
+            "range": "p90 +0.3",
             "unit": "ms",
             "extra": "3 runs, kept cache"
           }
