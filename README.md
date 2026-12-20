@@ -64,7 +64,7 @@ A multi-user file system on Cloudflare Workers, Durable Objects and R2, which Wi
 | **Operations** | | |
 | Traces and Prometheus metrics from the client | ✅ | File names kept out unless asked for |
 | Metrics and logs pushed over OTLP | ✅ | `--metrics` and `--logs`, or the **Volume**'s **Device settings** |
-| Telemetry settings managed per **Volume** | 🚧 | [#241](https://github.com/andrewheberle/flarefs/issues/241) |
+| Telemetry settings managed per **Volume** | ✅ | **Device settings** the operator sets for every **Device** or for one, which a machine's own flags override (ADR 0029) |
 | A size per **Volume**, with free space shown on every client | ✅ | Counted in the bytes of live files (ADR 0037) |
 | A tray app showing each mount's state, and signing the user back in | 🚧 | [#444](https://github.com/andrewheberle/flarefs/issues/444) (ADR 0044); today an ended sign-in is only in the mount's log, and the mount unmounts |
 
@@ -116,9 +116,12 @@ The terms in bold are defined in [GLOSSARY.md](GLOSSARY.md).
   - A **Device**'s chunk cache and **Working copies** are sealed with a cache key the **Volume** gives it at each `Hello`, held only in memory.
   - Logs, like traces and metrics, name files only by their extension unless `--trace-names` is given.
 - **Garbage collection:** once a day, each **Volume** finds which chunks nothing references, condemns them, and deletes them from R2 once they've been condemned for 31 days. Once a week it lists R2, deletes objects an abandoned upload left without a row, and reports chunks whose object is missing or the wrong size. Uploads and **Commits** are fenced against each step.
+- **History:** `flarefs history` lists a file's earlier **Generations** and restores one, in place or beside the file, and restores deleted files for 30 days (ADR 0022).
+- **Rollback and Backups:** the operator can roll a whole **Volume** back to any moment in the last 30 days (ADR 0027). `flarefs backup` copies a **Volume**, still encrypted, to a folder outside Cloudflare, and lists, checks and prunes those copies. `flarefs restore` brings back a file, a folder or a whole **Volume**, and `flarefs repair` puts back lost chunks (ADRs 0028 and 0030).
+- **Volume sizes:** a **Volume** can have a size, counted in the bytes of its live files, and every client shows the free space (ADR 0037).
 - **Web access, read-only:** a file manager in the browser on a hostname of its own, signed in through the Worker's own OAuth server and the deployment's identity provider, with each **Volume** on the web only for the emails it lists. It browses folders, which update as other machines change them, sorts them, leaves out hidden files and dotfiles until asked to show them, and downloads files.
-- **Agents, read-only:** an MCP server at `/mcp` that lists **Volumes** and folders, reads text and images, and shows earlier **Generations**, deleted files and who has a file **Locked**, each call as the signed-in user, or a **Service account** with the `mcp` scope, through a short-lived **Session** (ADR 0035, ADR 0036).
-- **Observability:** OpenTelemetry traces (`--trace`, `--trace-file`), metrics, served for Prometheus (`--metrics-addr`) or pushed over OTLP (`--metrics`), and logs pushed over OTLP beside the local log (`--logs`), which name files only by their extension unless `--trace-names` is given.
+- **Agents, read-only:** an MCP server at `/mcp` that lists **Volumes** and folders, reads text and images, shows earlier **Generations** and what changed between two of them, and shows deleted files and who has a file **Locked**, each call as the signed-in user, or a **Service account** with the `mcp` scope, through a short-lived **Session** (ADR 0035, ADR 0036).
+- **Observability:** OpenTelemetry traces (`--trace`, `--trace-file`), metrics, served for Prometheus (`--metrics-addr`) or pushed over OTLP (`--metrics`), and logs pushed over OTLP beside the local log (`--logs`), which name files only by their extension unless `--trace-names` is given. An operator can turn each on for a **Volume**'s machines with **Device settings** (ADR 0029).
 - **Testing:**
   - Integration tests run on Linux and Windows against a local server, behind a proxy that adds latency and drops connections.
   - Share modes are checked against NTFS.
@@ -239,7 +242,7 @@ The design review's plan is in phases. Phases 0 and 1 (decisions and spikes) are
 - **Protecting chunks** (ADR 0030): failing at once on a damaged chunk, healing lost chunks from clients that still hold them, and repairing them from a **Backup** ([#311](https://github.com/andrewheberle/flarefs/issues/311)) are done.
 - **Telemetry:**
   - pushing the client's metrics over OTLP with `--metrics`, alongside the Prometheus endpoint ([#232](https://github.com/andrewheberle/flarefs/issues/232)), and its logs with `--logs`, alongside stderr ([#233](https://github.com/andrewheberle/flarefs/issues/233)), which are done;
-  - **Volumes** giving their **Devices** telemetry settings ([#241](https://github.com/andrewheberle/flarefs/issues/241), ADR 0029), in order: settings in `HelloResult` ([#242](https://github.com/andrewheberle/flarefs/issues/242)), admin routes to set them ([#243](https://github.com/andrewheberle/flarefs/issues/243)), and the client applying them from the first `Hello` ([#244](https://github.com/andrewheberle/flarefs/issues/244)).
+  - **Volumes** giving their **Devices** telemetry settings ([#241](https://github.com/andrewheberle/flarefs/issues/241), ADR 0029): settings in `HelloResult` ([#242](https://github.com/andrewheberle/flarefs/issues/242)), admin routes to set them ([#243](https://github.com/andrewheberle/flarefs/issues/243)), and the client applying them from the first `Hello` ([#244](https://github.com/andrewheberle/flarefs/issues/244)), which are done.
 - **Releases:** deploying the Worker from CI on a release tag ([#204](https://github.com/andrewheberle/flarefs/issues/204)).
 - **Web access** ([#209](https://github.com/andrewheberle/flarefs/issues/209), ADRs 0025 and 0026): a file manager in the browser, signed in through the Worker's own OAuth server (ADR 0034), in three slices. Sign in, browse and download ([#210](https://github.com/andrewheberle/flarefs/issues/210)) is done; next come new folder, rename, move and delete ([#211](https://github.com/andrewheberle/flarefs/issues/211)), and uploads, which encryption and the GC fences no longer block ([#212](https://github.com/andrewheberle/flarefs/issues/212)).
 - **A tray app** ([#444](https://github.com/andrewheberle/flarefs/issues/444), ADR 0044), in order:
@@ -247,13 +250,13 @@ The design review's plan is in phases. Phases 0 and 1 (decisions and spikes) are
   2. a local channel each mount serves, with its state ([#446](https://github.com/andrewheberle/flarefs/issues/446));
   3. `flarefs tray`, with each **Volume**'s state and Sign in, Open and Show log ([#447](https://github.com/andrewheberle/flarefs/issues/447)), then notifications ([#448](https://github.com/andrewheberle/flarefs/issues/448));
   4. starting it without a console window ([#449](https://github.com/andrewheberle/flarefs/issues/449)), and at sign-in, from the MSI ([#450](https://github.com/andrewheberle/flarefs/issues/450)) and the Linux packages ([#451](https://github.com/andrewheberle/flarefs/issues/451)).
-- **Multi-user (Phase 3):** per-**Volume** roles, catch-up through `ChangesSince`, and handling lost **Handles**. Not yet broken into issues.
+- **Large files written in place** ([#89](https://github.com/andrewheberle/flarefs/issues/89)): cutting only what changed, fetching only what the first write touches (ADR 0038), and sending and storing only the extents that changed ([#372](https://github.com/andrewheberle/flarefs/issues/372), ADR 0039) are done.
+- **Multi-user (Phase 3):** per-**Volume** lists of who may use it, and keeping a dropped **Session**'s **Handles** for 90 s (ADR 0040), are done. Still to come are per-**Volume** roles, catch-up through `ChangesSince`, and handling **Handles** lost after that. Not yet broken into issues.
 - **Being considered:**
   - asynchronous commits ([#129](https://github.com/andrewheberle/flarefs/issues/129), [#138](https://github.com/andrewheberle/flarefs/issues/138));
   - a shared chunk cache for an office ([#152](https://github.com/andrewheberle/flarefs/issues/152));
   - letting Windows cache file data ([#172](https://github.com/andrewheberle/flarefs/issues/172));
   - trace context from the client to the Worker ([#158](https://github.com/andrewheberle/flarefs/issues/158));
-  - large files written in place ([#89](https://github.com/andrewheberle/flarefs/issues/89)): Commits cut only what changed, and the first write fetches only what it touches (ADR 0038), and what a Commit costs the server and sends follows what changed ([#372](https://github.com/andrewheberle/flarefs/issues/372), ADR 0039);
   - performance ideas held until real use shows they matter ([#130](https://github.com/andrewheberle/flarefs/issues/130));
   - change notifications upstream in go-winfsp ([#90](https://github.com/andrewheberle/flarefs/issues/90)).
 
