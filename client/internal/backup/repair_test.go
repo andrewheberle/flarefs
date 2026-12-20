@@ -2,6 +2,8 @@ package backup
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io"
@@ -10,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -396,4 +399,37 @@ type openHook struct {
 func (h openHook) Open(name string) (fs.File, error) {
 	h.before(name)
 	return h.FS.Open(name) //nolint:wrapcheck // it stands in for the FS.
+}
+
+// TestSealedChunkRefuses checks what a repair refuses to send, and that it
+// doesn't read a chunk it has no checksum for.
+func TestSealedChunkRefuses(t *testing.T) {
+	name, sealed := chunkOf("one")
+	dir, base := chunkPath(name)
+	file := path.Join(chunksDir, dir, base)
+	long := make([]byte, maxSealedChunk+1)
+	for _, tt := range []struct {
+		what    string
+		content []byte
+		sums    [][sha256.Size]byte
+		want    error
+	}{
+		{what: "one without a checksum", content: sealed, want: errNoChecksum},
+		{what: "one that doesn't match", content: sealed, sums: [][sha256.Size]byte{{}}, want: errDamaged},
+		{what: "one that's too long, though it matches", content: long, sums: [][sha256.Size]byte{sha256.Sum256(long)}, want: errTooLong},
+	} {
+		r := &Reader{files: fstest.MapFS{file: {Data: tt.content}}}
+		if _, err := r.sealedChunk(t.Context(), lostChunk{name: name, sums: tt.sums}); !errors.Is(err, tt.want) {
+			t.Errorf("%s: %v, want %v", tt.what, err, tt.want)
+		}
+	}
+	r := &Reader{files: fstest.MapFS{}}
+	if _, err := r.sealedChunk(t.Context(), lostChunk{name: name}); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("one that isn't there: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := r.sealedChunk(ctx, lostChunk{name: name}); !errors.Is(err, context.Canceled) {
+		t.Errorf("when cancelled: %v", err)
+	}
 }

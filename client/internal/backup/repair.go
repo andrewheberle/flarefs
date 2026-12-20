@@ -220,19 +220,29 @@ func (p *repair) count(update func(*Repaired)) {
 	}
 }
 
-// addSums gives each chunk the checksums the Backup has of it. A run can
-// replace a file of them meanwhile: it writes the new one, then empties the
-// old one and removes it. So this lists the files again until there's none it
-// hasn't read.
+// addSums gives each chunk the checksums the Backup has of it.
 func (r *Reader) addSums(ctx context.Context, lost []lostChunk) error {
 	if len(lost) == 0 {
 		return nil
 	}
 	slices.SortFunc(lost, func(a, b lostChunk) int { return compareNames(a.name, b.name) })
+	return r.eachChecksum(ctx, func(sum checksum) {
+		i, found := slices.BinarySearchFunc(lost, sum.name, func(c lostChunk, name chunkName) int { return compareNames(c.name, name) })
+		if found && !slices.Contains(lost[i].sums, sum.sum) {
+			lost[i].sums = append(lost[i].sums, sum.sum)
+		}
+	})
+}
+
+// eachChecksum calls each with every checksum in the Backup. A run can
+// replace a file of them meanwhile: it writes the new one, then empties the
+// old one and removes it. So this lists the files again until there's none it
+// hasn't read, and can give the same checksum twice.
+func (r *Reader) eachChecksum(ctx context.Context, each func(checksum)) error {
 	read := map[sumsFile]bool{}
 	for range listTries {
 		for {
-			n, err := r.readSums(ctx, lost, read)
+			n, err := r.readSums(ctx, read, each)
 			if err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return fmt.Errorf("reading the checksums: %w", err)
 			}
@@ -256,15 +266,15 @@ type sumsFile struct {
 }
 
 // readSums reads the files of checksums that aren't in read, adds them to it,
-// and returns how many there were. If any went before it could be read, the
+// calls each with what they hold, and returns how many there were. If any went before it could be read, the
 // error wraps fs.ErrNotExist, once the rest are read.
-func (r *Reader) readSums(ctx context.Context, lost []lostChunk, read map[sumsFile]bool) (n int, gone error) {
+func (r *Reader) readSums(ctx context.Context, read map[sumsFile]bool, each func(checksum)) (n int, gone error) {
 	files, err := fs.ReadDir(r.files, checksumsDir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return 0, nil // No run has copied a chunk yet.
 	}
 	if err != nil {
-		return 0, err //nolint:wrapcheck // addSums says what failed.
+		return 0, err //nolint:wrapcheck // eachChecksum says what failed.
 	}
 	for _, entry := range files {
 		if !strings.HasSuffix(entry.Name(), checksumSuffix) {
@@ -296,13 +306,8 @@ func (r *Reader) readSums(ctx context.Context, lost []lostChunk, read map[sumsFi
 		read[file] = true
 		n++
 		for line := range strings.Lines(string(b)) {
-			sum, ok := parseChecksum(line)
-			if !ok {
-				continue
-			}
-			i, found := slices.BinarySearchFunc(lost, sum.name, func(c lostChunk, name chunkName) int { return compareNames(c.name, name) })
-			if found && !slices.Contains(lost[i].sums, sum.sum) {
-				lost[i].sums = append(lost[i].sums, sum.sum)
+			if sum, ok := parseChecksum(line); ok {
+				each(sum)
 			}
 		}
 	}
@@ -312,27 +317,58 @@ func (r *Reader) readSums(ctx context.Context, lost []lostChunk, read map[sumsFi
 // sealedChunk reads a chunk from the Backup as it holds it, and checks it
 // against its checksum.
 func (r *Reader) sealedChunk(ctx context.Context, chunk lostChunk) ([]byte, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("reading a chunk: %w", err)
-	}
-	dir, name := chunkPath(chunk.name)
-	file, err := r.files.Open(path.Join(chunksDir, dir, name))
-	if err != nil {
-		return nil, fmt.Errorf("opening a chunk: %w", err)
-	}
-	defer func() { _ = file.Close() }()
 	if len(chunk.sums) == 0 {
+		// There's nothing to check it against, so it only matters if it opens.
+		file, err := r.openChunk(ctx, chunk.name)
+		if err != nil {
+			return nil, err
+		}
+		_ = file.Close()
 		return nil, errNoChecksum
 	}
+	sealed, err := r.readChunk(ctx, chunk.name)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Contains(chunk.sums, sha256.Sum256(sealed)) {
+		return nil, errDamaged
+	}
+	return sealed, nil
+}
+
+// errTooLong is a chunk that's longer than any can be, which the server would
+// refuse too.
+var errTooLong = errors.New("it's damaged: it's longer than any chunk can be")
+
+// readChunk reads a chunk as the Backup holds it.
+func (r *Reader) readChunk(ctx context.Context, chunk chunkName) ([]byte, error) {
+	file, err := r.openChunk(ctx, chunk)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
 	// One byte more than the most it can have shows one that's too long.
 	sealed, err := io.ReadAll(io.LimitReader(file, maxSealedChunk+1))
 	if err != nil {
 		return nil, fmt.Errorf("reading a chunk: %w", err)
 	}
-	if len(sealed) > maxSealedChunk || !slices.Contains(chunk.sums, sha256.Sum256(sealed)) {
-		return nil, errDamaged
+	if len(sealed) > maxSealedChunk {
+		return nil, errTooLong
 	}
 	return sealed, nil
+}
+
+// openChunk opens a chunk's file. The caller closes it.
+func (r *Reader) openChunk(ctx context.Context, chunk chunkName) (fs.File, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("reading a chunk: %w", err)
+	}
+	dir, name := chunkPath(chunk)
+	file, err := r.files.Open(path.Join(chunksDir, dir, name))
+	if err != nil {
+		return nil, fmt.Errorf("opening a chunk: %w", err)
+	}
+	return file, nil
 }
 
 // lostPage is a page of the server's listing of lost chunks.

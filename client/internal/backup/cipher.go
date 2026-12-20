@@ -31,6 +31,9 @@ const (
 	masterIDInfo = "flarefs master key id v1"
 	// wrapInfo, with the Volume key's ID after it, is bound to its wrapping.
 	wrapInfo = "flarefs volume key "
+	// wrappedLength is the wrapping's: a 12-byte nonce, the key and a 16-byte
+	// tag.
+	wrappedLength = 12 + keyLength + 16
 
 	// HKDF's info for each key made from the Volume's. A chunk's has its
 	// SHA-256 after it.

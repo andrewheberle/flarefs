@@ -171,7 +171,7 @@ Each **Rollback** logs `rolling back a Volume` with its undo bookmark before it 
 
 ## Backups
 
-A **Backup** is a copy of a **Volume** outside the account (ADR 0028), for losing the account or the bucket. `flarefs backup run` takes one into a local folder, on Linux or Windows. `flarefs backup list` shows what it holds, and `flarefs restore` gets files back out (both below). Pruning old snapshots isn't built yet ([#226](https://github.com/andrewheberle/flarefs/issues/226)), so a folder only grows.
+A **Backup** is a copy of a **Volume** outside the account (ADR 0028), for losing the account or the bucket. `flarefs backup run` takes one into a local folder, on Linux or Windows. `flarefs backup list` shows what it holds, `flarefs backup verify` checks it, and `flarefs restore` gets files back out (all below). Pruning old snapshots isn't built yet ([#226](https://github.com/andrewheberle/flarefs/issues/226)), so a folder only grows.
 
 1. Issue a **Service account** with the `backup` scope (above), and add `svc:<name>` to the **Volume**'s `users` list.
 2. On a machine outside Cloudflare, make a folder for this **Volume** alone. On a disk of its own, use a folder on the disk rather than where it's mounted: if the disk isn't mounted, the folder isn't there, and the run fails instead of filling the system disk.
@@ -240,7 +240,28 @@ A service key needs both `--server` and `--volume`. Their names in the **Backup*
 
 To restore a whole **Volume**, see below.
 
-To check the chunks for damage, run `sha256sum --check --quiet checksums/*.sha256` in the folder. It checks every chunk the files list, and not the snapshots or the wrapped keys, nor whether a checksum file is missing. A run checks only that each chunk it needs is there, and checks the last snapshot's records as it builds on them. If a chunk is damaged, delete it, and the next run downloads it again if the **Volume** still needs it. A full check of a **Backup** is [#313](https://github.com/andrewheberle/flarefs/issues/313).
+### Checking a Backup
+
+A run checks what it downloads, and that each chunk its own snapshot needs is there. It doesn't look at older snapshots, or notice a chunk that was damaged since. `flarefs backup verify` does, for every finished snapshot, or the one `--snapshot <ID>` names. It has three levels:
+
+| Level | What it finds | How often |
+| --- | --- | --- |
+| `flarefs backup verify <folder>` | Manifests and records that are damaged or don't agree, and missing records, chunks, checksums and wrapped keys. It needs no key. | Weekly, after a run |
+| with `--read` | Also chunks that are damaged. It reads every chunk the snapshots need, once each: about 1.4 TB for 1 TiB of files, so allow hours, or days from a slow disk. | Every 3 months, or as often as the disk allows |
+| with the master key | Also a master key that doesn't open the **Backup**, records that don't open, and chunks of the wrong size. It opens 100 chunks, picked at random, and checks their content. | Every 3 months, with the restore drill (below), and after rotating the master key |
+
+```sh
+flarefs backup verify /mnt/backups/<volume ID>
+flarefs backup verify --read --master-key-file "$SECRETS_DIR/master-key-1" /mnt/backups/<volume ID>
+```
+
+- **The machine that takes the daily Backup** can run the first two levels on a schedule, as they need no key. Use the master key only where you work as the operator, as for listing files (above). It has to be the newest one. With another, the error gives the ID of the one it needs.
+- **It prints** each problem on a line of its own, after the ID of its snapshot, then a summary. A chunk that several snapshots need is named for each.
+- **It exits** with 0 if it found no problems, 65 if it found any, and 1 if it couldn't check, such as with the wrong master key. Alert on anything but 0.
+- **An incomplete snapshot counts as a problem** for as long as its chunks are missing, as it can't be restored whole. Such a chunk is marked `as it was when the snapshot was taken`. If that's expected, check a complete snapshot with `--snapshot`.
+- **It takes no lock and changes nothing,** so it works on a read-only copy, and during a **Backup**. It leaves out a snapshot that isn't finished.
+- **If a chunk is damaged,** delete it, and the next run downloads it again if the **Volume** still needs it. Otherwise restore what you need from a snapshot that doesn't need that chunk, or from another copy of the folder.
+- It can't tell if someone who can write to the folder removed a snapshot, or swapped in an older one's records.
 
 ### Repairing lost chunks
 
