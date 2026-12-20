@@ -240,6 +240,11 @@ describe("the Rollback route", () => {
         finish: () => Promise.resolve("0f"),
         ...steps,
       },
+      lost: {
+        page: () => Promise.reject(new Error("unused")),
+        repair: () => Promise.reject(new Error("unused")),
+        keys: { current: () => Promise.reject(new Error("unused")), refresh: () => Promise.reject(new Error("unused")) },
+      },
     };
   }
 

@@ -1,6 +1,7 @@
 import { create, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import { ExportPageSchema, type ExportRecordSchema } from "./gen/flarefs/v1/export_pb";
 import type { Keyring } from "./keyring";
+import { decodeToken, openToken, sealToken } from "./sealed-token";
 import { isChunkHash, sealedChunkKey } from "./volume/chunks";
 import { FORMAT, SEAL_OVERHEAD, type ChunkCipher } from "./volume/cipher";
 import type { ExportFrom, PlainRecord } from "./volume/export";
@@ -40,7 +41,7 @@ export async function serveExport(request: Request, source: ExportSource, volume
     return text(400, "Give cursor or from, not both");
   }
   const token = cursor ?? finished;
-  const sealed = token === null ? null : sealedToken(token);
+  const sealed = token === null ? null : decodeToken(token);
   if (token !== null && sealed === null) {
     return text(400, "The cursor or from parameter isn't one an export gave");
   }
@@ -50,10 +51,10 @@ export async function serveExport(request: Request, source: ExportSource, volume
     let cipher = await source.keys.current();
     let from: ExportFrom = { kind: "full" };
     if (sealed !== null) {
-      let position = await openToken(cipher, sealed);
+      let position = await openToken(cipher, CURSOR_LABEL, sealed);
       if (position === null) {
         cipher = await source.keys.refresh(cipher);
-        position = await openToken(cipher, sealed);
+        position = await openToken(cipher, CURSOR_LABEL, sealed);
       }
       if (position === null) {
         // Not one this key sealed, so perhaps from before the Volume had it.
@@ -81,7 +82,7 @@ export async function serveExport(request: Request, source: ExportSource, volume
       throw new Error("the Volume's key isn't the one the object stores");
     }
     const records = await sealAll(cipher, exported.records);
-    const next = await sealToken(cipher, exported.cursor);
+    const next = await sealToken(cipher, CURSOR_LABEL, exported.cursor);
     body = toBinary(
       ExportPageSchema,
       create(ExportPageSchema, {
@@ -157,36 +158,11 @@ function sealedDigest(name: string, { checksums }: R2Object): Uint8Array | null 
 }
 
 /**
- * What an export's cursors are sealed as. It isn't the label of any record
+ * What an export's cursors are sealed as: they hold times, file IDs and
+ * perhaps an extent page's SHA-256. It isn't the label of any record
  * (export.ts), so a record can't be passed off as a cursor.
  */
 const CURSOR_LABEL = "cursor";
-
-/**
- * Seals where an export has got to, as base64url. It holds times, file IDs
- * and perhaps an extent page's SHA-256, which would confirm a known file
- * (ADR 0023).
- */
-async function sealToken(cipher: ChunkCipher, position: string): Promise<string> {
-  const sealed = await cipher.sealRecord(await cipher.recordName(CURSOR_LABEL), new TextEncoder().encode(position));
-  return sealed.toBase64({ alphabet: "base64url", omitPadding: true });
-}
-
-/** Opens what {@link sealToken} sealed, or returns `null` if it wasn't sealed with this key. */
-async function openToken(cipher: ChunkCipher, sealed: Uint8Array<ArrayBuffer>): Promise<string | null> {
-  const position = await cipher.openRecord(await cipher.recordName(CURSOR_LABEL), sealed);
-  return position === null ? null : new TextDecoder().decode(position);
-}
-
-/** Decodes a cursor from a request, or returns `null` if it can't be one. */
-function sealedToken(token: string): Uint8Array<ArrayBuffer> | null {
-  try {
-    const sealed = Uint8Array.fromBase64(token, { alphabet: "base64url" });
-    return sealed.byteLength > SEAL_OVERHEAD ? sealed : null;
-  } catch {
-    return null;
-  }
-}
 
 /** A record as a page carries it. */
 type SealedRecord = MessageInitShape<typeof ExportRecordSchema>;

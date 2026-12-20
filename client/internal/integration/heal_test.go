@@ -163,6 +163,12 @@ func chunkObjects(t *testing.T) map[string]bool {
 // and returns the rows of its result.
 func volumeSQL(t *testing.T, sql string) [][]any {
 	t.Helper()
+	return volumeSQLIn(t, volume, sql)
+}
+
+// volumeSQLIn is volumeSQL for the Volume vol.
+func volumeSQLIn(t *testing.T, vol, sql string) [][]any {
+	t.Helper()
 	var namespaces []struct {
 		ID    string `json:"id"`
 		Class string `json:"class"`
@@ -181,7 +187,7 @@ func volumeSQL(t *testing.T, sql string) [][]any {
 		t.Fatalf("no VolumeObject namespace in %+v", namespaces)
 	}
 	body := map[string]any{
-		"durable_object_name": volume,
+		"durable_object_name": vol,
 		"queries":             []map[string]any{{"sql": sql, "params": []any{}}},
 	}
 	var results []struct {
@@ -197,7 +203,13 @@ func volumeSQL(t *testing.T, sql string) [][]any {
 // lostChunks returns how many of the Volume's chunks are lost.
 func lostChunks(t *testing.T) int {
 	t.Helper()
-	rows := volumeSQL(t, "SELECT COUNT(*) FROM chunks WHERE lost_ns IS NOT NULL AND state = 0")
+	return lostChunksIn(t, volume)
+}
+
+// lostChunksIn is lostChunks for the Volume vol.
+func lostChunksIn(t *testing.T, vol string) int {
+	t.Helper()
+	rows := volumeSQLIn(t, vol, "SELECT COUNT(*) FROM chunks WHERE lost_ns IS NOT NULL AND state = 0")
 	if len(rows) != 1 || len(rows[0]) != 1 {
 		t.Fatalf("counting lost chunks: %v", rows)
 	}

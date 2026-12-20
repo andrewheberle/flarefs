@@ -16,7 +16,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net/http"
 	"net/url"
 	"os"
 	"slices"
@@ -97,29 +96,17 @@ func Run(ctx context.Context, cfg Config) error {
 	if r.now == nil {
 		r.now = time.Now
 	}
-	transport, ok := http.DefaultTransport.(*http.Transport)
-	if !ok {
-		return errors.New("the default HTTP transport isn't one")
+	var err error
+	var closeClient func()
+	if r.client, closeClient, err = newClient(cfg.Server, cfg.Volume, cfg.ServiceKey, cfg.Concurrency); err != nil {
+		return err
 	}
-	transport = transport.Clone()
-	transport.MaxIdleConnsPerHost = cfg.Concurrency
-	defer transport.CloseIdleConnections()
-	r.client = &client{
-		server: cfg.Server, volume: cfg.Volume, key: cfg.ServiceKey,
-		http: &http.Client{
-			Transport: transport,
-			// The server never redirects these routes, and following one
-			// could take the key elsewhere, or off HTTPS.
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		},
-		limit:    newLimiter(cfg.Rate),
-		retryFor: retryFor, backoff: firstBackoff, stall: stallAfter,
-	}
+	defer closeClient()
+	r.client.limit = newLimiter(cfg.Rate)
 	if cfg.client != nil {
 		cfg.client(r.client)
 	}
 
-	var err error
 	if r.folder, err = openFolder(cfg.Folder, cfg.Volume, cfg.Logger); err != nil {
 		return err
 	}

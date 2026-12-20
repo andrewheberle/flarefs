@@ -25,7 +25,7 @@ import { GRANT_IDLE_TTL_S, authenticateToken } from "../oauth";
 import { holderOf, issueChunkPass, parseChunkPassKey } from "../pass";
 import { changesSince, lastSeq, latestSeq, reachesBack, type Change } from "./changes";
 import { chunkCipher, type ChunkCipher, type VolumeKey } from "./cipher";
-import { isChunkHash, markLost, storeChunk, type Stored } from "./chunks";
+import { isChunkHash, markLost, repairChunk, storeChunk, type Repaired, type Stored } from "./chunks";
 import {
   MAX_EXTENTS,
   awaitedChunks,
@@ -100,8 +100,10 @@ import {
   SWEEP_LIMITS,
   listingFor,
   lostChunks,
+  lostPage,
   sweepBatch,
   type Listing,
+  type LostPosition,
   type RunReport,
   type SweepLimits,
 } from "./sweep";
@@ -289,6 +291,16 @@ interface HeldCommit {
 export interface VolumeExport {
   readonly key: WrappedVolumeKey;
   readonly exported: Exported;
+}
+
+/** A page of a Volume's lost chunks, for a repair from a Backup (ADR 0030). */
+export interface LostPage {
+  /** The ID of the Volume's key. */
+  readonly keyId: string;
+  /** Their SHA-256s, in lowercase hex. */
+  readonly chunks: readonly string[];
+  /** Where the next page starts, or `null` on the last. */
+  readonly next: LostPosition | null;
 }
 
 /** The Volume's key as the object holds it once it has read it (ADR 0023). */
@@ -615,6 +627,47 @@ export class VolumeObject extends DurableObject<Env> {
       // The chunk's hash stays out of the log, as it would confirm a known file.
       console.error({ message: "a chunk was found lost", volume: this.ctx.id.name });
     }
+  }
+
+  /**
+   * Returns a page of the Volume's lost chunks (ADR 0030), and the ID of its
+   * key. Called over RPC by the Worker's admin route, which names them.
+   */
+  async lostChunks(after: LostPosition | null): Promise<LostPage> {
+    const { key } = await this.repairKeys();
+    return { keyId: key.id, ...lostPage(this.ctx.storage.sql, after) };
+  }
+
+  /**
+   * Puts the lost chunk `hash` (lowercase hex) back from a Backup, as it's
+   * `sealed` there (ADR 0030): see {@link repairChunk}. Called over RPC by the
+   * Worker's admin route, which has opened it under the key `keyId` and
+   * checked its hash. Like an upload, it lands the held Commits waiting only
+   * for the chunk.
+   */
+  async repairChunk(volume: string, hash: string, sealed: ArrayBuffer, keyId: string): Promise<Repaired> {
+    const { key, cipher } = await this.repairKeys();
+    if (key.id !== keyId) {
+      throw new Error("the chunk was checked under another key than the Volume's");
+    }
+    const repaired = await repairChunk(this.env.CHUNKS, this.ctx.storage.sql, cipher, volume, hash, sealed, nowNs, (name) => {
+      this.gcListing?.note(name);
+    });
+    if (repaired === "repaired") {
+      this.recorded(hash);
+    }
+    return repaired;
+  }
+
+  /** The Volume's keys, for a repair, once any Rollback is finished. */
+  private async repairKeys(): Promise<VolumeKeys> {
+    this.collect();
+    await this.settle();
+    const keys = await this.volumeKeys();
+    if (this.rollingBack !== null) {
+      throw new Error("the Volume is being rolled back: try again");
+    }
+    return keys;
   }
 
   /**
