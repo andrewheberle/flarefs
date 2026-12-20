@@ -123,7 +123,7 @@ func (c *restoreCommand) toVolume(ctx context.Context, cfg restoreConfig, r *bac
 
 	done, err := s.RestoreToVolume(ctx, at, backup.VolumeRestoreConfig{
 		Calls: held, Uploads: c.env.newFetcher(dialCfg, nil, calls),
-		DryRun: cfg.dryRun, Beside: cfg.volume.beside, IntoExisting: cfg.volume.intoExisting, Each: out.each, Logger: log,
+		Concurrency: cfg.concurrency, DryRun: cfg.dryRun, Beside: cfg.volume.beside, IntoExisting: cfg.volume.intoExisting, Each: out.each, Logger: log,
 	})
 	if errors.Is(err, backup.ErrNotEmpty) {
 		err = fmt.Errorf("%w, and restoring / would replace those that differ from the snapshot: nothing was written. Give --into-existing to do that, or to carry on with a restore of / that was interrupted, with the --snapshot it was from", err)

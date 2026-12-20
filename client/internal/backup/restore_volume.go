@@ -49,6 +49,9 @@ type Caller interface {
 type VolumeRestoreConfig struct {
 	Calls   Caller
 	Uploads data.Uploader
+	// Concurrency is how many files are restored at once, and how many chunks
+	// are uploaded at once for all of them.
+	Concurrency int
 	// DryRun is whether to change nothing in the Volume.
 	DryRun bool
 	// Beside is whether to restore to a new file or folder beside the one
@@ -87,11 +90,113 @@ type volumeRestore struct {
 	cfg VolumeRestoreConfig
 	// above is the path to the folder to restore into.
 	above []string
+	// uploads has a slot for each chunk that can be uploaded at once. A chunk
+	// is in memory only while it has one.
+	uploads slots
+
+	// mu guards what's below, which the files being restored share.
+	mu sync.Mutex
 	// fresh holds the folders made, by pathKey, as nothing needs looking for
 	// in one.
 	fresh map[string]bool
 	// counted holds the chunks a dry run would have uploaded by now.
 	counted map[[32]byte]bool
+	// claims holds the chunks of the files being restored now.
+	claims map[[32]byte]*claim
+	// uploaded counts the chunks uploaded, and uploadedBytes their size.
+	uploaded      int
+	uploadedBytes uint64
+}
+
+// slots limits how many of something happen at once.
+type slots chan struct{}
+
+// take waits for a slot, and reports whether it got one before ctx ended.
+func (s slots) take(ctx context.Context) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	select {
+	case s <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func (s slots) free() { <-s }
+
+// claim is a chunk that files being restored now have. It's there from before
+// the first of them asks whether the Volume lacks the chunk until the last is
+// done, so that however many are told it does, the chunk is uploaded once.
+type claim struct {
+	// files is how many have it.
+	files int
+	// turn is held to upload the chunk.
+	turn slots
+	// uploads is how many times they have uploaded it, which is more than once
+	// only if the Volume lost it in between. The restore's mu guards it.
+	uploads int
+}
+
+// lack is a chunk the Volume lacked when a file being restored asked.
+type lack struct {
+	Extent
+	// uploads is its claim's, from before the file asked. If that has grown
+	// since, the Volume has been given the chunk.
+	uploads int
+}
+
+// claim claims the chunks of extents for a file, until the function it returns
+// is called.
+func (r *volumeRestore) claim(extents []Extent) func() {
+	each := map[[32]byte]bool{}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, x := range extents {
+		if each[x.SHA256] {
+			continue
+		}
+		each[x.SHA256] = true
+		c := r.claims[x.SHA256]
+		if c == nil {
+			c = &claim{turn: make(slots, 1)}
+			r.claims[x.SHA256] = c
+		}
+		c.files++
+	}
+	return func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		for hash := range each {
+			c := r.claims[hash]
+			if c.files--; c.files == 0 {
+				delete(r.claims, hash)
+			}
+		}
+	}
+}
+
+// claimed returns the claim on x, which the file being restored has.
+func (r *volumeRestore) claimed(x Extent) *claim {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.claims[x.SHA256]
+}
+
+// sent reports whether x has been uploaded since the file being restored asked
+// for it.
+func (r *volumeRestore) sent(x lack) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.claims[x.SHA256].uploads > x.uploads
+}
+
+// isFresh reports whether the restore made the folder at path.
+func (r *volumeRestore) isFresh(path []string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.fresh[pathKey(path)]
 }
 
 // RestoreToVolume puts the file or folder at, with everything in it, back
@@ -102,6 +207,9 @@ type volumeRestore struct {
 func (s *Snapshot) RestoreToVolume(ctx context.Context, at Found, cfg VolumeRestoreConfig) (_ Restored, err error) {
 	ctx, span := tracing.Start(ctx, "backup restore to volume")
 	defer tracing.End(span, &err)
+	if cfg.Concurrency < 1 {
+		return Restored{}, fmt.Errorf("the concurrency must be at least 1, not %d", cfg.Concurrency)
+	}
 	name := at.Name
 	if cfg.Beside {
 		if at.ID == s.root.ID {
@@ -117,12 +225,15 @@ func (s *Snapshot) RestoreToVolume(ctx context.Context, at Found, cfg VolumeRest
 		}
 	}
 	r := &volumeRestore{
-		walk:  walk{s: s, each: cfg.Each, log: cfg.Logger, logged: time.Now()},
-		cfg:   cfg,
-		above: folderOf(at.Path),
-		fresh: map[string]bool{}, counted: map[[32]byte]bool{},
+		walk:    walk{s: s, each: cfg.Each, log: cfg.Logger},
+		cfg:     cfg,
+		above:   folderOf(at.Path),
+		uploads: make(slots, cfg.Concurrency),
+		fresh:   map[string]bool{}, counted: map[[32]byte]bool{}, claims: map[[32]byte]*claim{},
 	}
-	return r.all(ctx, at, name, r.one)
+	done, err := r.all(ctx, at, name, cfg.Concurrency, r.one)
+	done.Uploaded, done.UploadedBytes = r.uploaded, r.uploadedBytes
+	return done, err
 }
 
 // checkEmpty returns ErrNotEmpty if there's anything in the Volume.
@@ -182,7 +293,7 @@ func (r *volumeRestore) one(ctx context.Context, to []string, e Entry) (Action, 
 
 // folder makes the folder at target as e was, if it isn't there.
 func (r *volumeRestore) folder(ctx context.Context, target []string, e Entry) (Action, error) {
-	created := r.fresh[pathKey(folderOf(target))]
+	created := r.isFresh(folderOf(target))
 	if r.cfg.DryRun {
 		if !created {
 			now, err := r.lookup(ctx, target)
@@ -206,6 +317,8 @@ func (r *volumeRestore) folder(ctx context.Context, target []string, e Entry) (A
 		}
 		return Unchanged, nil
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.fresh[pathKey(target)] = true
 	return Created, nil
 }
@@ -277,7 +390,7 @@ func (r *volumeRestore) file(ctx context.Context, target []string, e Entry) (Act
 		return 0, r.unread(ctx, err)
 	}
 	var now *flarefsv1.Entry
-	if !r.fresh[pathKey(folderOf(target))] {
+	if !r.isFresh(folderOf(target)) {
 		if now, err = r.lookup(ctx, target); err != nil {
 			return 0, err
 		}
@@ -297,6 +410,7 @@ func (r *volumeRestore) file(ctx context.Context, target []string, e Entry) (Act
 			return Unchanged, nil
 		}
 	}
+	defer r.claim(extents)()
 	lacks, err := r.missing(ctx, extents)
 	if err != nil {
 		return 0, err
@@ -352,16 +466,19 @@ func (r *volumeRestore) holds(ctx context.Context, now *flarefsv1.Entry, e Entry
 	}), nil
 }
 
-// missing returns those of extents whose chunks the Volume lacks, each once.
-func (r *volumeRestore) missing(ctx context.Context, extents []Extent) ([]Extent, error) {
-	byHash := make(map[[32]byte]Extent, len(extents))
+// missing returns those of extents, which the file being restored has claimed,
+// whose chunks the Volume lacks, each once.
+func (r *volumeRestore) missing(ctx context.Context, extents []Extent) ([]lack, error) {
+	byHash := make(map[[32]byte]lack, len(extents))
 	var hashes [][]byte
+	r.mu.Lock()
 	for _, x := range extents {
 		if _, ok := byHash[x.SHA256]; !ok {
-			byHash[x.SHA256] = x
+			byHash[x.SHA256] = lack{Extent: x, uploads: r.claims[x.SHA256].uploads}
 			hashes = append(hashes, x.SHA256[:])
 		}
 	}
+	r.mu.Unlock()
 	if len(hashes) == 0 {
 		return nil, nil
 	}
@@ -369,7 +486,7 @@ func (r *volumeRestore) missing(ctx context.Context, extents []Extent) ([]Extent
 	if err != nil {
 		return nil, refused("asking which chunks are missing", err)
 	}
-	var lacks []Extent
+	var lacks []lack
 	for _, h := range reply.GetMissingChunks().GetMissing() {
 		if len(h) != 32 {
 			return nil, errors.New("the server listed a missing chunk with a bad hash")
@@ -386,69 +503,74 @@ func (r *volumeRestore) missing(ctx context.Context, extents []Extent) ([]Extent
 	return lacks, nil
 }
 
-// upload uploads the chunks of lacks from the Backup, or for a dry run
-// checks that the Backup has them.
-func (r *volumeRestore) upload(ctx context.Context, lacks []Extent) error {
+// upload uploads the chunks of lacks, which the file being restored has
+// claimed, from the Backup. For a dry run, it checks that the Backup has them.
+func (r *volumeRestore) upload(ctx context.Context, lacks []lack) error {
 	if r.cfg.DryRun {
 		for _, x := range lacks {
-			if err := r.s.hasChunk(ctx, x); err != nil {
+			if err := r.s.hasChunk(ctx, x.Extent); err != nil {
 				return r.unread(ctx, err)
 			}
 		}
+		r.mu.Lock()
+		defer r.mu.Unlock()
 		for _, x := range lacks {
 			if !r.counted[x.SHA256] {
 				r.counted[x.SHA256] = true
-				r.uploaded(x)
+				r.countUpload(x.Extent)
 			}
 		}
 		return nil
 	}
 	upCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	slots := make(chan struct{}, data.MaxTransfers)
 	var wg sync.WaitGroup
 	var readErr error
-	// Each is set by its own upload, and read once they're all done.
-	stored := make([]bool, len(lacks))
-	for i, x := range lacks {
-		select {
-		case slots <- struct{}{}:
-		case <-upCtx.Done():
-		}
-		if upCtx.Err() != nil {
+	for _, x := range lacks {
+		// Its turn first, so that nothing waits for a turn with a slot.
+		c := r.claimed(x.Extent)
+		if !c.turn.take(upCtx) {
 			break
 		}
-		// One at a time, as a Snapshot is read.
-		b, err := r.s.Chunk(ctx, x)
+		if r.sent(x) {
+			c.turn.free()
+			continue
+		}
+		if !r.uploads.take(upCtx) {
+			c.turn.free()
+			break
+		}
+		b, err := r.s.Chunk(ctx, x.Extent)
 		if err != nil {
 			readErr = r.unread(ctx, err)
+			r.uploads.free()
+			c.turn.free()
 			break
 		}
 		wg.Go(func() {
-			defer func() { <-slots }()
+			defer c.turn.free()
+			defer r.uploads.free()
 			if err := r.cfg.Uploads.Upload(upCtx, x.SHA256, b); err != nil {
 				cancel(err)
 				return
 			}
-			stored[i] = true
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			c.uploads++
+			r.countUpload(x.Extent)
 		})
-		r.progress()
 	}
 	wg.Wait()
-	for i, x := range lacks {
-		if stored[i] {
-			r.uploaded(x)
-		}
-	}
 	if err := context.Cause(upCtx); err != nil {
 		return fmt.Errorf("uploading a file's chunks: %w", err)
 	}
 	return readErr
 }
 
-func (r *volumeRestore) uploaded(x Extent) {
-	r.done.Uploaded++
-	r.done.UploadedBytes += uint64(x.Length)
+// countUpload counts x as uploaded. The caller holds mu.
+func (r *volumeRestore) countUpload(x Extent) {
+	r.uploaded++
+	r.uploadedBytes += uint64(x.Length)
 }
 
 // writing is a file that's open to be given its content.
@@ -607,7 +729,8 @@ func (r *volumeRestore) publish(ctx context.Context, target []string, was *flare
 
 // setAttributes changes the attributes of the file w, which has its content,
 // from has to want. If the connection drops, it tries again only if the file
-// still has the old ones, so it doesn't undo a change made since.
+// still has the old ones, so it doesn't undo a change made since. It does so
+// even after ctx ends, as a rerun leaves a file that has its content alone.
 func (r *volumeRestore) setAttributes(ctx context.Context, w *writing, has, want uint32) error {
 	for try := 1; ; try++ {
 		calls, cancel := settling(ctx)
@@ -629,9 +752,6 @@ func (r *volumeRestore) setAttributes(ctx context.Context, w *writing, has, want
 			return nil
 		case try == publishTries:
 			return refused("setting a file's attributes, after restoring its content", err)
-		}
-		if err := ctx.Err(); err != nil {
-			return err //nolint:wrapcheck // the caller says what was interrupted.
 		}
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
@@ -294,6 +295,35 @@ func TestRestoreStopsWhenCancelled(t *testing.T) {
 		t.Errorf("it did %+v, %v", done, err)
 	}
 	if got := held(t, to); !maps.Equal(got, map[string]string{"a": "one"}) {
+		t.Errorf("it left %q", got)
+	}
+}
+
+// TestRestoreStopsAtASkippedFile stops at a file whose folder was skipped, after
+// time enough for the next one to be restored if that had started.
+func TestRestoreStopsAtASkippedFile(t *testing.T) {
+	f := newSealedFixture(t)
+	f.folder(2, rootID, "..\\skipped")
+	f.file(3, 2, 1, "in it", false, "one")
+	f.file(4, rootID, 1, "next", false, "two")
+	f.mustRun()
+	s := f.open("")
+	at, _ := s.Find(nil)
+	to := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done, err := s.Restore(ctx, at, RestoreConfig{To: to, Logger: f.cfg.Logger, Each: func(_ []string, e Entry, _ Action, _ error) {
+			if e.Name == "in it" {
+				time.Sleep(time.Second)
+				cancel()
+			}
+		}})
+		if !errors.Is(err, context.Canceled) || done.Skipped != 2 || done.Files != 0 {
+			t.Errorf("it did %+v, %v", done, err)
+		}
+	})
+	if got := held(t, to); len(got) != 0 {
 		t.Errorf("it left %q", got)
 	}
 }

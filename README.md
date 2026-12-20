@@ -51,7 +51,7 @@ A multi-user file system on Cloudflare Workers, Durable Objects and R2, which Wi
 | Earlier versions of files, listed and restored | ✅ | `flarefs history`, in place or beside the file, and deleted files for 30 days; not Explorer's Previous Versions tab |
 | Lost chunks healed | ✅ | From clients whose chunk cache still holds them (ADR 0030); from Backups in [#311](https://github.com/andrewheberle/flarefs/issues/311) |
 | A whole **Volume** rolled back to any moment in the last 30 days | ✅ | By the operator, and it can be undone (ADR 0027) |
-| Backups outside Cloudflare | 🚧 | [#177](https://github.com/andrewheberle/flarefs/issues/177) |
+| Backups outside Cloudflare | ✅ | `flarefs backup run` to a folder, daily if scheduled, and `flarefs restore` for a file, a folder or a whole **Volume** (ADR 0028); S3-compatible stores in [#224](https://github.com/andrewheberle/flarefs/issues/224) |
 | **Access** | | |
 | Per-user sign-in through one identity provider | ✅ | The Worker's own OAuth server (ADR 0034), for `flarefs login`, the web app and agents |
 | Per-**Volume** lists of who may use it | ✅ | Each **Volume**'s `users` list, for every client that signs in |
@@ -235,7 +235,7 @@ The design review's plan is in phases. Phases 0 and 1 (decisions and spikes) are
   3. an incremental export for **Backups** ([#222](https://github.com/andrewheberle/flarefs/issues/222)), which is done;
   4. `flarefs backup run` to a local folder ([#223](https://github.com/andrewheberle/flarefs/issues/223)), which is done; then to S3-compatible stores ([#224](https://github.com/andrewheberle/flarefs/issues/224));
   5. listing a **Backup**'s files with `flarefs backup list` ([#314](https://github.com/andrewheberle/flarefs/issues/314)), and restoring them to a local folder with `flarefs restore` ([#501](https://github.com/andrewheberle/flarefs/issues/501)) or into the same **Volume** ([#310](https://github.com/andrewheberle/flarefs/issues/310)), which are done;
-  6. restoring a **Backup** into a new **Volume** ([#225](https://github.com/andrewheberle/flarefs/issues/225)), checking one ([#313](https://github.com/andrewheberle/flarefs/issues/313)), and pruning its destination ([#226](https://github.com/andrewheberle/flarefs/issues/226)).
+  6. restoring a **Backup** into a new **Volume** ([#225](https://github.com/andrewheberle/flarefs/issues/225)), which is done; then checking one ([#313](https://github.com/andrewheberle/flarefs/issues/313)), and pruning its destination ([#226](https://github.com/andrewheberle/flarefs/issues/226)).
 - **Protecting chunks** (ADR 0030): lost chunks repaired from a **Backup** into the same **Volume** ([#311](https://github.com/andrewheberle/flarefs/issues/311)). Failing at once on a damaged chunk, and healing lost chunks from clients that still hold them, are done.
 - **Telemetry:**
   - pushing the client's metrics over OTLP with `--metrics`, alongside the Prometheus endpoint ([#232](https://github.com/andrewheberle/flarefs/issues/232)), and its logs with `--logs`, alongside stderr ([#233](https://github.com/andrewheberle/flarefs/issues/233));

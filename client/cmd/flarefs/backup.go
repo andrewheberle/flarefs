@@ -21,9 +21,10 @@ import (
 // files: EX_DATAERR from sysexits.h.
 const exitIncomplete = 65
 
-// maxBackupConcurrency bounds --concurrency. Each download holds a chunk of
-// up to 4 MiB in memory.
-const maxBackupConcurrency = 64
+// maxConcurrency bounds --concurrency, here and for `flarefs restore`. Each
+// download holds a chunk of up to 4 MiB in memory, and each upload one of up
+// to 1 MiB.
+const maxConcurrency = 64
 
 // backupCommand is `flarefs backup`, which groups the commands for Backups
 // (ADR 0028).
@@ -123,8 +124,8 @@ func newBackupConfig(args []string, flags backupFlags, env environment) (backup.
 	if args[2] == "" {
 		return backup.Config{}, errors.New("the folder is empty")
 	}
-	if flags.concurrency < 1 || flags.concurrency > maxBackupConcurrency {
-		return backup.Config{}, fmt.Errorf("--concurrency must be 1 to %d, not %d", maxBackupConcurrency, flags.concurrency)
+	if flags.concurrency < 1 || flags.concurrency > maxConcurrency {
+		return backup.Config{}, fmt.Errorf("--concurrency must be 1 to %d, not %d", maxConcurrency, flags.concurrency)
 	}
 	if flags.limitRate.Get() > math.MaxInt64 {
 		return backup.Config{}, fmt.Errorf("--limit-rate %s is too large", flags.limitRate)

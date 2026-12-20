@@ -251,8 +251,8 @@ type Entry struct {
 	CreatedNs, WrittenNs int64
 }
 
-// Snapshot is a snapshot opened with the master key. Its methods can't be
-// called at once.
+// Snapshot is a snapshot opened with the master key. Its methods can be called
+// at once, apart from Close.
 type Snapshot struct {
 	SnapshotInfo
 
