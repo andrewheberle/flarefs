@@ -1,4 +1,4 @@
-import type { SettingsChange } from "./volume/object";
+import type { SettingsChange, SettingsRemoval } from "./volume/object";
 import type { DeviceSeen, SettingsView } from "./volume/settings";
 
 /**
@@ -11,8 +11,7 @@ import type { DeviceSeen, SettingsView } from "./volume/settings";
 /** What the routes need from one Volume's object. */
 export interface DeviceSettingsAccess {
   readonly put: (device: string | null, settings: unknown) => Promise<SettingsChange>;
-  /** Returns the fields the removed set had. */
-  readonly remove: (device: string | null) => Promise<readonly string[]>;
+  readonly remove: (device: string | null) => Promise<SettingsRemoval>;
   readonly read: (device: string | null) => Promise<SettingsView | null>;
   readonly devices: () => Promise<readonly DeviceSeen[]>;
 }
@@ -41,8 +40,12 @@ export interface SettingsAnswer {
   readonly settings: SettingsView | null;
 }
 
-/** The largest request body taken, well above the largest valid set. */
-export const MAX_BODY_BYTES = 128 * 1024;
+/**
+ * The largest request body taken. The largest valid set is about 135 KiB as
+ * JSON, with 16 headers of 4096 characters that are all quotes or
+ * backslashes, so each is escaped, and this leaves room for whitespace.
+ */
+export const MAX_BODY_BYTES = 256 * 1024;
 
 const NO_STORE = { "Cache-Control": "no-store" };
 
@@ -56,7 +59,8 @@ const NO_STORE = { "Cache-Control": "no-store" };
  *   `GET` would. An invalid one is refused with 400.
  * - `DELETE` removes the set, answering 204.
  *
- * A change logs one line, naming the fields that changed, never a header's value.
+ * A change logs one line, naming the fields that changed, and whether the
+ * set was created or removed, never a header's value.
  */
 export async function serveDeviceSettings(request: Request, access: DeviceSettingsAccess, volume: string, device: string | null): Promise<Response> {
   switch (request.method) {
@@ -86,12 +90,13 @@ export async function serveDeviceSettings(request: Request, access: DeviceSettin
       if (change.kind === "invalid") {
         return text(400, change.error);
       }
-      logChange(volume, device, change.changed);
+      logChange(volume, device, change.changed, change.created ? "created" : null);
       const answer: SettingsAnswer = { volume, device, settings: change.view };
       return Response.json(answer, { headers: NO_STORE });
     }
     case "DELETE": {
-      logChange(volume, device, await access.remove(device));
+      const removal = await access.remove(device);
+      logChange(volume, device, removal.changed, removal.removed ? "removed" : null);
       return new Response(null, { status: 204, headers: NO_STORE });
     }
     default:
@@ -99,8 +104,14 @@ export async function serveDeviceSettings(request: Request, access: DeviceSettin
   }
 }
 
-function logChange(volume: string, device: string | null, changed: readonly string[]): void {
-  if (changed.length > 0) {
+/**
+ * Logs a change, if there was one: `set` says whether the set itself was
+ * created or removed, which an empty one can be with no field changing.
+ */
+function logChange(volume: string, device: string | null, changed: readonly string[], set: "created" | "removed" | null): void {
+  if (set !== null) {
+    console.log({ message: "changed Device settings", volume, device, set, changed });
+  } else if (changed.length > 0) {
     console.log({ message: "changed Device settings", volume, device, changed });
   }
 }

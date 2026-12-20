@@ -66,6 +66,7 @@ import {
   SettingsError,
   changedFields,
   deleteSettings,
+  hasSettings,
   devicesSeen,
   helloSettings,
   putSettings,
@@ -682,25 +683,23 @@ export class VolumeObject extends DurableObject<Env> {
   }
 
   /**
-   * Returns the Volume's key, creating it if the Volume has none, for the
-   * Worker to open the chunks it downloads (ADR 0023). Called over RPC by
-   * the Worker, once an isolate, and again when a chunk can't be found or
-   * opened under the key it has. The key stays within Cloudflare.
-   */
-  /**
    * Replaces the Device settings of `device`, or the Volume's own if it's
    * `null` (ADR 0029), with `settings` from the operator, validated first.
    * Called over RPC by the Worker's admin route.
    *
-   * @returns The set as the route shows it, and the fields that changed, or why `settings` or `device` was refused.
+   * Refused while a Rollback is pending, as the restore would undo it.
+   *
+   * @returns The set as the route shows it, the fields that changed and whether the set is new, or why `settings` or `device` was refused.
    */
   putDeviceSettings(device: string | null, settings: unknown): SettingsChange {
+    this.refuseWhileRollingBack();
     const { sql } = this.ctx.storage;
     try {
       return this.ctx.storage.transactionSync(() => {
+        const created = !hasSettings(sql, device);
         const before = readSettingsOrNone(sql, device);
         const after = putSettings(sql, device, settings);
-        return { kind: "put", view: viewOf(after), changed: changedFields(before, after) };
+        return { kind: "put", view: viewOf(after), changed: changedFields(before, after), created };
       });
     } catch (err) {
       if (err instanceof SettingsError) {
@@ -714,15 +713,25 @@ export class VolumeObject extends DurableObject<Env> {
    * Removes the Device settings of `device`, or the Volume's own if it's
    * `null` (ADR 0029). Called over RPC by the Worker's admin route.
    *
-   * @returns The fields the removed set had, none if there was none.
+   * Refused while a Rollback is pending, as the restore would undo it.
+   *
+   * @returns Whether there was a set to remove, and the fields it had.
    */
-  deleteDeviceSettings(device: string | null): string[] {
+  deleteDeviceSettings(device: string | null): SettingsRemoval {
+    this.refuseWhileRollingBack();
     const { sql } = this.ctx.storage;
     return this.ctx.storage.transactionSync(() => {
       const before = readSettingsOrNone(sql, device);
-      deleteSettings(sql, device);
-      return changedFields(before, null);
+      const removed = deleteSettings(sql, device);
+      return { removed, changed: changedFields(before, null) };
     });
+  }
+
+  /** Throws if a Rollback is pending, for a change the restore would lose. */
+  private refuseWhileRollingBack(): void {
+    if (this.rollingBack !== null) {
+      throw new Error("the Volume is being rolled back: try again");
+    }
   }
 
   /**
@@ -740,6 +749,12 @@ export class VolumeObject extends DurableObject<Env> {
     return devicesSeen(this.ctx.storage.sql);
   }
 
+  /**
+   * Returns the Volume's key, creating it if the Volume has none, for the
+   * Worker to open the chunks it downloads (ADR 0023). Called over RPC by
+   * the Worker, once an isolate, and again when a chunk can't be found or
+   * opened under the key it has. The key stays within Cloudflare.
+   */
   async chunkKey(): Promise<VolumeKey> {
     this.collect();
     return (await this.volumeKeys()).key;
@@ -2593,8 +2608,14 @@ function refusal(id: bigint, code: Code, detail: string): Reply {
 
 /** What putting a set of Device settings did: see {@link VolumeObject.putDeviceSettings}. */
 export type SettingsChange =
-  | { readonly kind: "put"; readonly view: SettingsView; readonly changed: readonly string[] }
+  | { readonly kind: "put"; readonly view: SettingsView; readonly changed: readonly string[]; readonly created: boolean }
   | { readonly kind: "invalid"; readonly error: string };
+
+/** What {@link VolumeObject.deleteDeviceSettings} removed: whether there was a set, and the fields it had. */
+export interface SettingsRemoval {
+  readonly removed: boolean;
+  readonly changed: readonly string[];
+}
 
 /**
  * The stored set of `device`, or `null` if there's none or it isn't valid,

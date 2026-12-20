@@ -192,6 +192,12 @@ export function deleteSettings(sql: SqlStorage, device: string | null): boolean 
   return sql.exec("DELETE FROM device_settings WHERE device = ?", keyOf(device)).rowsWritten > 0;
 }
 
+/** Whether `device`, or the Volume if it's `null`, has a stored set of settings, valid or not. */
+export function hasSettings(sql: SqlStorage, device: string | null): boolean {
+  return sql.exec("SELECT 1 FROM device_settings WHERE device = ?", keyOf(device)).toArray().length > 0;
+}
+
+
 /**
  * The stored set of settings for `device`, or the Volume's own set if it's
  * `null`, or `null` if there's none.

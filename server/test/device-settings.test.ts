@@ -131,14 +131,33 @@ describe("the Device settings routes", () => {
     await put(id, `${id}/device-settings`, { ...FLEET, headers: { Authorization: "Basic rotated-secret" } });
     await put(id, `${id}/device-settings/${device}`, { traces: false });
     await send(id, `${id}/device-settings/${device}`, { method: "DELETE" });
+    await send(id, `${id}/device-settings/${device}`, { method: "DELETE" });
+    // An empty set changes no field, but lists the Device.
+    await put(id, `${id}/device-settings/${device}`, {});
+    await put(id, `${id}/device-settings/${device}`, {});
+    await send(id, `${id}/device-settings/${device}`, { method: "DELETE" });
     const lines = log.mock.calls.map(([line]) => line as unknown).filter((line) => (line as { message?: string }).message === "changed Device settings");
     expect(lines).toEqual([
-      { message: "changed Device settings", volume: id, device: null, changed: ["traces", "metrics", "endpoint", "headers", "traceMinDurationMs"] },
+      { message: "changed Device settings", volume: id, device: null, set: "created", changed: ["traces", "metrics", "endpoint", "headers", "traceMinDurationMs"] },
       { message: "changed Device settings", volume: id, device: null, changed: ["headers"] },
-      { message: "changed Device settings", volume: id, device, changed: ["traces"] },
-      { message: "changed Device settings", volume: id, device, changed: ["traces"] },
+      { message: "changed Device settings", volume: id, device, set: "created", changed: ["traces"] },
+      { message: "changed Device settings", volume: id, device, set: "removed", changed: ["traces"] },
+      { message: "changed Device settings", volume: id, device, set: "created", changed: [] },
+      { message: "changed Device settings", volume: id, device, set: "removed", changed: [] },
     ]);
     expect(JSON.stringify(log.mock.calls)).not.toMatch(/fleet-secret|rotated-secret/);
+  });
+
+  it("take the largest valid set, with every header value escaped in JSON", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const id = fresh();
+    const headers = Object.fromEntries(Array.from({ length: 16 }, (_, i) => [`X-${String(i).padStart(62, "0")}`, i % 2 === 0 ? '"'.repeat(4096) : "\\".repeat(4096)]));
+    const largest = { traces: true, metrics: true, logs: true, endpoint: `https://otlp.example.com/${"a".repeat(2000)}`, headers, traceMinDurationMs: 3_600_000 };
+    const body = JSON.stringify(largest, null, 2);
+    expect(body.length).toBeGreaterThan(128 * 1024);
+    const response = await send(id, `${id}/device-settings`, { method: "PUT", body });
+    expect(response.status).toBe(200);
+    expect(await stored(id, null)).toEqual(largest);
   });
 
   it.each<{ name: string; body: string; status: number }>([

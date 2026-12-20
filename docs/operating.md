@@ -173,6 +173,8 @@ Each **Rollback** logs `rolling back a Volume` with its undo bookmark before it 
 
 A **Volume** can give each **Device** that mounts it its telemetry settings (ADR 0029), so a fleet sends traces, metrics and logs over OTLP without setting up each machine. Nothing is sent until you set something. Each **Volume** has a set of its own, for every **Device**, and a **Device** can have a set of its own that wins over it, field by field. A **Device** applies them from its next mount, and only where its machine hasn't set its own: a flag, a `config.json` key or an `OTEL_*` variable on the machine always wins.
 
+Only a client that knows about **Device settings** applies them, and an older one ignores them all. So far a client applies the trace settings: `traces`, with the `endpoint`, `headers` and `traceMinDurationMs`. `metrics` and `logs` are stored and sent, but take effect only once the client can push metrics and logs over OTLP ([#232](https://github.com/andrewheberle/flarefs/issues/232), [#233](https://github.com/andrewheberle/flarefs/issues/233)).
+
 A set is a JSON object, with any of these fields:
 
 - `traces`, `metrics` and `logs`: `true` or `false`, to export each one or not;
@@ -201,7 +203,7 @@ curl -X DELETE -H "$ADMIN" "https://$API_HOST/v1/admin/volumes/<volume ID>/devic
 - **Anyone who can mount the Volume can read the headers,** as each `Hello` carries them. Give the endpoint a token that can only write telemetry.
 - **A Rollback takes them back too** (Rolling a Volume back, above), and **Backups** don't hold them, so a **Volume** brought back from a **Backup** starts with none.
 
-Each change logs `changed Device settings`, with the **Volume**, the **Device** (`null` for the **Volume**'s set) and the fields that changed, never a header's value.
+Each change logs `changed Device settings`, with the **Volume**, the **Device** (`null` for the **Volume**'s set) and the fields that changed, never a header's value. When a set is created or removed, `set` says which, as for an empty set, which changes no field. While a **Rollback** is under way, a `PUT` or `DELETE` fails, as the restore would undo it: try again once it's done.
 
 ## Backups
 
