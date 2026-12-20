@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797754607443,
+  "lastUpdate": 1797754607645,
   "repoUrl": "https://github.com/andrewheberle/flarefs",
   "entries": {
     "scenarios-linux-steady": [
@@ -35755,6 +35755,58 @@ window.BENCHMARK_DATA = {
             "name": "write-large-file-warm/close",
             "value": 67,
             "range": "p90 +0.1",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "836b545dce5d8faccac0c2928ea91d376e6333c0",
+          "message": "feat(client): apply Device settings from the first Hello (#536)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-20T16:00:19+08:00",
+          "tree_id": "e200d0b049d92ccd1d2fdc35668a0baaf07b84c9",
+          "url": "https://github.com/andrewheberle/flarefs/commit/836b545dce5d8faccac0c2928ea91d376e6333c0"
+        },
+        "date": 1797754607608,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5290.6,
+            "range": "p90 +1036.4",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1521.6,
+            "range": "p90 +81.8",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 372.5,
+            "range": "p90 +25.1",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 63.3,
+            "range": "p90 +6.4",
             "unit": "ms",
             "extra": "3 runs, kept cache"
           }
