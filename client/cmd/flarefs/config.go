@@ -20,7 +20,7 @@ const configFileName = "config.json"
 var configFlags = []string{
 	"cache-dir", "cache-size", "log-level", "log-file", "reconnect-timeout", "unc-name",
 	"trace", "trace-file", "trace-names", "trace-min-duration", "ignore-device-settings",
-	"metrics", "metrics-addr", "metrics-path", "metrics-exemplar-label",
+	"logs", "metrics", "metrics-addr", "metrics-path", "metrics-exemplar-label",
 }
 
 // configFolder returns the client's config folder: flarefs in the user's

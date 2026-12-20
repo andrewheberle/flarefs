@@ -23,6 +23,7 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/device"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/logfile"
+	"github.com/andrewheberle/flarefs/client/internal/logpush"
 	"github.com/andrewheberle/flarefs/client/internal/metrics"
 	"github.com/andrewheberle/flarefs/client/internal/oauth"
 	"github.com/andrewheberle/flarefs/client/internal/session"
@@ -63,6 +64,10 @@ const metricsShutdownTimeout = 5 * time.Second
 // metricsPushShutdownTimeout bounds how long an unmount waits to push the
 // metrics a last time.
 const metricsPushShutdownTimeout = 5 * time.Second
+
+// logsPushShutdownTimeout bounds how long an unmount waits to send the
+// log records not yet sent.
+const logsPushShutdownTimeout = 5 * time.Second
 
 // volumeID matches the IDs the Worker accepts: lower-case letters, digits and
 // dashes, starting with a letter or digit (server/src/config.ts).
@@ -112,6 +117,11 @@ type mountFlags struct {
 	// metricsSet says --metrics was given, on the command line or in the
 	// config file, so the Device settings don't turn the push on or off.
 	metricsSet bool
+	// logs pushes the log over OTLP, and logsSet says --logs was given, on
+	// the command line or in the config file, so the Device settings don't
+	// turn the push on or off.
+	logs    bool
+	logsSet bool
 	// traceSet and traceMinDurationSet say --trace and --trace-min-duration
 	// were given, on the command line or in the config file, so the Device
 	// settings don't set them.
@@ -164,6 +174,11 @@ type mountConfig struct {
 	// the push on or off.
 	metrics    bool
 	metricsSet bool
+	// logs pushes the log over OTLP from the mount's start, and logsSet
+	// says --logs was given, so the Device settings don't turn the push on
+	// or off.
+	logs    bool
+	logsSet bool
 	// metricsAddr is where metrics are served, at metricsPath; "" serves
 	// none.
 	metricsAddr string
@@ -216,6 +231,7 @@ func (c *mountCommand) Init(cd *simplecobra.Commandeer) error {
 	flags.BoolVar(&c.flags.traceNames, "trace-names", false, "put file names in traces, logs and error messages, not only their extensions")
 	flags.DurationVar(&c.flags.traceMinDuration, "trace-min-duration", tracing.DefaultMinDuration, "drop traces of file system calls that took less than this and made no server call or transfer; 0 keeps them all")
 	flags.BoolVar(&c.flags.ignoreDeviceSettings, "ignore-device-settings", false, "apply none of the telemetry settings the Volume gives this Device")
+	flags.BoolVar(&c.flags.logs, "logs", false, "push the log over OTLP/HTTP as well, configured by the standard OTEL_EXPORTER_OTLP_* environment variables")
 	flags.BoolVar(&c.flags.metrics, "metrics", false, "push metrics over OTLP/HTTP, configured by the standard OTEL_EXPORTER_OTLP_* and OTEL_METRIC_EXPORT_INTERVAL environment variables")
 	flags.StringVar(&c.flags.metricsAddr, "metrics-addr", "", "serve Prometheus metrics at this host:port, such as 127.0.0.1:9464, without authentication; a bare :port listens on every interface")
 	flags.StringVar(&c.flags.metricsPath, "metrics-path", defaultMetricsPath, "the path --metrics-addr serves metrics at")
@@ -236,6 +252,7 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 	c.flags.traceSet = cd.CobraCommand.Flags().Changed("trace")
 	c.flags.traceMinDurationSet = cd.CobraCommand.Flags().Changed("trace-min-duration")
 	c.flags.metricsSet = cd.CobraCommand.Flags().Changed("metrics")
+	c.flags.logsSet = cd.CobraCommand.Flags().Changed("logs")
 	var cfg mountConfig
 	if err == nil {
 		cfg, err = newMountConfig(args, c.flags, c.env)
@@ -264,7 +281,38 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 	if cfg.trace != nil || !cfg.ignoreDeviceSettings {
 		handler = tracing.LogHandler(handler)
 	}
-	logger := slog.New(handler)
+	// localLogger writes to the local log only. OpenTelemetry's errors and
+	// the exporters' warnings go to it, so a failing push never logs into
+	// the queue it can't empty.
+	localLogger := slog.New(handler)
+	logger := localLogger
+	// The log's OTLP side, which drops every record until a push starts:
+	// from here with --logs, or after the first Hello if the Device settings
+	// say so.
+	var otlpLog *logpush.Handler
+	if cfg.mayPushLogs() {
+		otlpLog = logpush.NewHandler(cfg.logLevel)
+		logger = slog.New(logpush.Tee(handler, otlpLog))
+	}
+	// stopLogs stops the push, whichever started it, sending what it holds.
+	// Deferred before the rest, it runs after them, the mount failed line
+	// included, so the push sends that line too.
+	var stopLogs func()
+	defer func() {
+		if stopLogs != nil {
+			stopLogs()
+		}
+	}()
+	// The Device's ID, for the cache key each Hello is answered with (ADR
+	// 0024) and for the telemetry resource: a service account's, which its
+	// key names (ADR 0036), or else the one kept beside the caches. Read
+	// before the first line, so a push started here sends it, and returned
+	// after it.
+	deviceID, deviceErr := mountDevice(ctx, cfg)
+	machine := machineName(c.env.hostname)
+	// One resource for traces, metrics and logs, so pushed series from
+	// different Devices and mounts don't collide.
+	res, resErr := telemetry.Resource(ctx, telemetry.Identity{Device: deviceID, Volume: cfg.volume, Host: machine, Version: buildinfo.Get().Version})
 	if cfg.logFile != "" {
 		// Standard error may go nowhere, as from the WinFsp Launcher.
 		defer func() {
@@ -272,6 +320,13 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 				logger.Error("mount failed", slog.Any("err", err))
 			}
 		}()
+	}
+	if cfg.logs && deviceErr == nil {
+		stop, err := pushLogs(ctx, otlpLog, logpush.Options{Resource: res, Logger: localLogger})
+		if err != nil {
+			return err
+		}
+		stopLogs = stop
 	}
 	logger.Info("mount requested",
 		slog.String("server", cfg.server.String()),
@@ -283,24 +338,19 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 		slog.Bool("names", cfg.names),
 		slog.String("credential", cfg.credentials().kind()),
 	)
-	// The Device's ID, for the cache key each Hello is answered with (ADR
-	// 0024) and for the telemetry resource: a service account's, which its
-	// key names (ADR 0036), or else the one kept beside the caches.
-	deviceID, err := mountDevice(ctx, cfg)
-	if err != nil {
-		return err
+	if deviceErr != nil {
+		return deviceErr
 	}
-	machine := machineName(c.env.hostname)
-	// One resource for traces and metrics, so pushed series from different
-	// Devices and mounts don't collide.
-	res, err := telemetry.Resource(ctx, telemetry.Identity{Device: deviceID, Volume: cfg.volume, Host: machine, Version: buildinfo.Get().Version})
-	if err != nil {
-		logger.Warn("not every telemetry resource attribute could be read", slog.Any("err", err))
+	if resErr != nil {
+		logger.Warn("not every telemetry resource attribute could be read", slog.Any("err", resErr))
+	}
+	if cfg.logs {
+		logger.Info("pushing logs", slog.String("source", sourceLocal))
 	}
 	if cfg.trace != nil {
 		opts := *cfg.trace
 		opts.Stdout = c.env.stdout
-		opts.Logger = logger
+		opts.Logger = localLogger
 		opts.Resource = res
 		shutdown, err := tracing.Setup(ctx, opts)
 		if err != nil {
@@ -311,7 +361,7 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), traceShutdownTimeout)
 			defer cancel()
 			if err := shutdown(ctx); err != nil {
-				logger.Warn("exporting the last spans", slog.Any("err", err))
+				localLogger.Warn("exporting the last spans", slog.Any("err", err))
 			}
 		}()
 		logger.Info("tracing",
@@ -340,7 +390,7 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 	m := metrics.New(metrics.WithExemplarLabel(cfg.exemplarLabel))
 	m.Mount(cfg.volume)
 	if cfg.metrics {
-		stop, err := pushMetrics(ctx, m, metrics.PushOptions{Resource: res, Logger: logger})
+		stop, err := pushMetrics(ctx, m, metrics.PushOptions{Resource: res, Logger: localLogger})
 		if err != nil {
 			return err
 		}
@@ -435,10 +485,13 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 		return fmt.Errorf("unlocking the Working copies: %w", err)
 	}
 	cfg.device = deviceID
-	stopTracing := c.applyDeviceTracing(ctx, &cfg, hello.deviceSettings(), res, logger)
+	stopTracing := c.applyDeviceTracing(ctx, &cfg, hello.deviceSettings(), res, logger, localLogger)
 	defer stopTracing()
-	stopMetrics := c.applyDeviceMetrics(ctx, &cfg, hello.deviceSettings(), m, res, logger)
+	stopMetrics := c.applyDeviceMetrics(ctx, &cfg, hello.deviceSettings(), m, res, logger, localLogger)
 	defer stopMetrics()
+	if stop := c.applyDeviceLogs(ctx, &cfg, hello.deviceSettings(), otlpLog, res, logger, localLogger); stop != nil {
+		stopLogs = stop
+	}
 	caller.s.Store(s)
 	m.WatchSession(s)
 	if err := fsys.Recover(ctx); err != nil {
@@ -454,7 +507,9 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 // turn on, if any, and records in cfg where each telemetry setting came
 // from. It returns a function that stops it. Settings that can't be
 // applied are logged, and the mount goes on without them.
-func (c *mountCommand) applyDeviceTracing(ctx context.Context, cfg *mountConfig, settings *flarefsv1.DeviceSettings, res *resource.Resource, logger *slog.Logger) (stop func()) {
+//
+// local is the local log's logger, which export failures go to.
+func (c *mountCommand) applyDeviceTracing(ctx context.Context, cfg *mountConfig, settings *flarefsv1.DeviceSettings, res *resource.Resource, logger, local *slog.Logger) (stop func()) {
 	opts, attrs, err := deviceTracing(*cfg, settings, c.env.getenv)
 	cfg.telemetry = append(cfg.telemetry, attrs...)
 	if err != nil {
@@ -464,7 +519,7 @@ func (c *mountCommand) applyDeviceTracing(ctx context.Context, cfg *mountConfig,
 		return func() {}
 	}
 	opts.Stdout = c.env.stdout
-	opts.Logger = logger
+	opts.Logger = local
 	opts.Resource = res
 	if opts.Endpoint != "" {
 		client, err := telemetry.HTTPClient(c.env.getenv, telemetry.Traces)
@@ -488,7 +543,7 @@ func (c *mountCommand) applyDeviceTracing(ctx context.Context, cfg *mountConfig,
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), traceShutdownTimeout)
 		defer cancel()
 		if err := shutdown(ctx); err != nil {
-			logger.Warn("exporting the last spans", slog.Any("err", err))
+			local.Warn("exporting the last spans", slog.Any("err", err))
 		}
 	}
 }
@@ -497,7 +552,9 @@ func (c *mountCommand) applyDeviceTracing(ctx context.Context, cfg *mountConfig,
 // settings turn on, if any, and records in cfg where the metrics settings
 // came from. It returns a function that stops it. Settings that can't be
 // applied are logged, and the mount goes on without them.
-func (c *mountCommand) applyDeviceMetrics(ctx context.Context, cfg *mountConfig, settings *flarefsv1.DeviceSettings, m *metrics.Metrics, res *resource.Resource, logger *slog.Logger) (stop func()) {
+//
+// local is the local log's logger, which export failures go to.
+func (c *mountCommand) applyDeviceMetrics(ctx context.Context, cfg *mountConfig, settings *flarefsv1.DeviceSettings, m *metrics.Metrics, res *resource.Resource, logger, local *slog.Logger) (stop func()) {
 	opts, attrs, err := deviceMetrics(*cfg, settings, c.env.getenv)
 	cfg.telemetry = append(cfg.telemetry, attrs...)
 	if err != nil {
@@ -507,7 +564,7 @@ func (c *mountCommand) applyDeviceMetrics(ctx context.Context, cfg *mountConfig,
 		return func() {}
 	}
 	opts.Resource = res
-	opts.Logger = logger
+	opts.Logger = local
 	if opts.Endpoint != "" {
 		client, err := telemetry.HTTPClient(c.env.getenv, telemetry.Metrics)
 		if err != nil {
@@ -523,6 +580,59 @@ func (c *mountCommand) applyDeviceMetrics(ctx context.Context, cfg *mountConfig,
 	}
 	logger.Info("pushing metrics", slog.String("source", sourceSettings))
 	return stop
+}
+
+// applyDeviceLogs starts the logs push the first Hello's Device settings
+// turn on, if any, sending to otlpLog, and records in cfg where the logs
+// settings came from. It returns a function that stops it, or nil if it
+// started none. Settings that can't be applied are logged, and the mount
+// goes on without them. local is the local log's logger, which export
+// failures go to.
+func (c *mountCommand) applyDeviceLogs(ctx context.Context, cfg *mountConfig, settings *flarefsv1.DeviceSettings, otlpLog *logpush.Handler, res *resource.Resource, logger, local *slog.Logger) (stop func()) {
+	opts, attrs, err := deviceLogs(*cfg, settings, c.env.getenv)
+	cfg.telemetry = append(cfg.telemetry, attrs...)
+	if err != nil {
+		logger.Warn("not pushing logs as the Device settings say", slog.Any("err", err))
+	}
+	if opts == nil || otlpLog == nil {
+		return nil
+	}
+	opts.Resource = res
+	opts.Logger = local
+	if opts.Endpoint != "" {
+		client, err := telemetry.HTTPClient(c.env.getenv, telemetry.Logs)
+		if err != nil {
+			logger.Warn("not pushing logs as the Device settings say", slog.Any("err", err))
+			return nil
+		}
+		opts.HTTPClient = client
+	}
+	stop, err = pushLogs(ctx, otlpLog, *opts)
+	if err != nil {
+		logger.Warn("not pushing logs as the Device settings say", slog.Any("err", err))
+		return nil
+	}
+	logger.Info("pushing logs", slog.String("source", sourceSettings))
+	return stop
+}
+
+// pushLogs starts pushing the log over OTLP, through to, and returns a
+// function that sends the records not yet sent and stops, logging a
+// failure to opts.Logger.
+func pushLogs(ctx context.Context, to *logpush.Handler, opts logpush.Options) (stop func(), err error) {
+	h, shutdown, err := logpush.Push(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	to.Start(h)
+	return func() {
+		// ctx is cancelled by the time the mount ends.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), logsPushShutdownTimeout)
+		defer cancel()
+		if err := shutdown(ctx); err != nil && opts.Logger != nil {
+			opts.Logger.Warn("pushing the last logs", slog.Any("err", err))
+		}
+	}, nil
 }
 
 // pushMetrics starts pushing m over OTLP, and returns a function that
@@ -769,6 +879,8 @@ func newMountConfig(args []string, flags mountFlags, env environment) (mountConf
 		names:                flags.traceNames,
 		metrics:              flags.metrics,
 		metricsSet:           flags.metricsSet,
+		logs:                 flags.logs,
+		logsSet:              flags.logsSet,
 		metricsAddr:          flags.metricsAddr,
 		metricsPath:          flags.metricsPath,
 		exemplarLabel:        flags.exemplarLabel,
