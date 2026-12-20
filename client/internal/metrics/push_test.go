@@ -9,7 +9,10 @@ import (
 
 	"github.com/andrewheberle/flarefs/client/internal/otlptest"
 	"github.com/andrewheberle/flarefs/client/internal/telemetry"
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 	"go.opentelemetry.io/otel/trace"
+	"google.golang.org/protobuf/proto"
 )
 
 // noTimedExports keeps the push from sending before it's stopped, so the
@@ -173,5 +176,56 @@ func TestPushResource(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestExemplarGathererRenamesCopies checks every kind of exemplar the
+// registry can hold, a counter's, a bucket's and a native histogram's, gets
+// its trace ID under the label the bridge reads, and that what the
+// registry handed out keeps the label the scrape endpoint serves.
+func TestExemplarGathererRenamesCopies(t *testing.T) {
+	exemplar := func() *dto.Exemplar {
+		return &dto.Exemplar{Label: []*dto.LabelPair{
+			{Name: proto.String("traceID"), Value: proto.String("t1")},
+			{Name: proto.String(SpanIDLabel), Value: proto.String("s1")},
+		}, Value: proto.Float64(1)}
+	}
+	family := &dto.MetricFamily{Name: proto.String("x"), Metric: []*dto.Metric{
+		{Counter: &dto.Counter{Value: proto.Float64(1), Exemplar: exemplar()}},
+		{Histogram: &dto.Histogram{
+			Bucket:    []*dto.Bucket{{UpperBound: proto.Float64(1), CumulativeCount: proto.Uint64(1), Exemplar: exemplar()}},
+			Exemplars: []*dto.Exemplar{exemplar()},
+		}},
+	}}
+	kept := proto.Clone(family)
+	original := family.GetMetric()[0].GetCounter().GetExemplar()
+	g := exemplarGatherer{g: prometheus.GathererFunc(func() ([]*dto.MetricFamily, error) {
+		return []*dto.MetricFamily{family}, nil
+	}), label: "traceID"}
+	got, err := g.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	counter, histogram := got[0].GetMetric()[0].GetCounter(), got[0].GetMetric()[1].GetHistogram()
+	for name, x := range map[string]*dto.Exemplar{
+		"counter": counter.GetExemplar(),
+		"bucket":  histogram.GetBucket()[0].GetExemplar(),
+		"native":  histogram.GetExemplars()[0],
+	} {
+		labels := map[string]string{}
+		for _, l := range x.GetLabel() {
+			labels[l.GetName()] = l.GetValue()
+		}
+		if labels[otlpTraceIDLabel] != "t1" || labels[SpanIDLabel] != "s1" || len(labels) != 2 {
+			t.Errorf("the %s exemplar's labels = %v, want trace_id and span_id", name, labels)
+		}
+	}
+	// The gatherer replaced the exemplars in the family it was handed, but
+	// never changed the registry's own.
+	if proto.Equal(kept, family) {
+		t.Error("the gathered family still holds the registry's exemplars")
+	}
+	if original.GetLabel()[0].GetName() != "traceID" {
+		t.Error("the registry's exemplar was changed")
 	}
 }

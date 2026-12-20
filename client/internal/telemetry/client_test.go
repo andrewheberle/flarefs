@@ -132,6 +132,7 @@ func TestHTTPClientSettings(t *testing.T) {
 		},
 		{name: "a timeout that isn't a number", env: map[string]string{"OTEL_EXPORTER_OTLP_TIMEOUT": "5s"}, wantErr: "milliseconds"},
 		{name: "a missing certificate", env: map[string]string{"OTEL_EXPORTER_OTLP_CERTIFICATE": "/nonexistent/ca.pem"}, wantErr: "reading the OTLP certificate"},
+		{name: "a certificate file with no certificate", env: map[string]string{"OTEL_EXPORTER_OTLP_CERTIFICATE": "client_test.go"}, wantErr: "no PEM certificate"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
