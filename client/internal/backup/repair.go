@@ -318,11 +318,12 @@ func (r *Reader) readSums(ctx context.Context, read map[sumsFile]bool, each func
 // against its checksum.
 func (r *Reader) sealedChunk(ctx context.Context, chunk lostChunk) ([]byte, error) {
 	if len(chunk.sums) == 0 {
-		// There's nothing to check it against, so it only matters if it's there.
-		dir, name := chunkPath(chunk.name)
-		if _, err := fs.Stat(r.files, path.Join(chunksDir, dir, name)); err != nil {
-			return nil, fmt.Errorf("looking for a chunk: %w", err)
+		// There's nothing to check it against, so it only matters if it opens.
+		file, err := r.openChunk(ctx, chunk.name)
+		if err != nil {
+			return nil, err
 		}
+		_ = file.Close()
 		return nil, errNoChecksum
 	}
 	sealed, err := r.readChunk(ctx, chunk.name)
@@ -341,13 +342,9 @@ var errTooLong = errors.New("it's damaged: it's longer than any chunk can be")
 
 // readChunk reads a chunk as the Backup holds it.
 func (r *Reader) readChunk(ctx context.Context, chunk chunkName) ([]byte, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("reading a chunk: %w", err)
-	}
-	dir, name := chunkPath(chunk)
-	file, err := r.files.Open(path.Join(chunksDir, dir, name))
+	file, err := r.openChunk(ctx, chunk)
 	if err != nil {
-		return nil, fmt.Errorf("opening a chunk: %w", err)
+		return nil, err
 	}
 	defer func() { _ = file.Close() }()
 	// One byte more than the most it can have shows one that's too long.
@@ -359,6 +356,19 @@ func (r *Reader) readChunk(ctx context.Context, chunk chunkName) ([]byte, error)
 		return nil, errTooLong
 	}
 	return sealed, nil
+}
+
+// openChunk opens a chunk's file. The caller closes it.
+func (r *Reader) openChunk(ctx context.Context, chunk chunkName) (fs.File, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("reading a chunk: %w", err)
+	}
+	dir, name := chunkPath(chunk)
+	file, err := r.files.Open(path.Join(chunksDir, dir, name))
+	if err != nil {
+		return nil, fmt.Errorf("opening a chunk: %w", err)
+	}
+	return file, nil
 }
 
 // lostPage is a page of the server's listing of lost chunks.

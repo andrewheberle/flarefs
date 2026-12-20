@@ -2,6 +2,7 @@ package backup
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -425,5 +426,10 @@ func TestSealedChunkRefuses(t *testing.T) {
 	r := &Reader{files: fstest.MapFS{}}
 	if _, err := r.sealedChunk(t.Context(), lostChunk{name: name}); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("one that isn't there: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := r.sealedChunk(ctx, lostChunk{name: name}); !errors.Is(err, context.Canceled) {
+		t.Errorf("when cancelled: %v", err)
 	}
 }
