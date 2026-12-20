@@ -131,6 +131,12 @@ async function serveNative(request: Request, env: Env, ctx: ExecutionContext, co
           repair: (hash, sealed, keyId) => volumeObject(env, v).repairChunk(v.id, hash, sealed, keyId),
           keys: volumeKeys(env, v),
         },
+        settings: {
+          put: (device, settings) => volumeObject(env, v).putDeviceSettings(device, settings),
+          remove: (device) => volumeObject(env, v).deleteDeviceSettings(device),
+          read: (device) => volumeObject(env, v).deviceSettings(device),
+          devices: () => volumeObject(env, v).devicesSeen(),
+        },
       })),
       config.oauth === null ? null : grantStore(env, config.oauth),
       serviceAccounts(env.OAUTH_KV),

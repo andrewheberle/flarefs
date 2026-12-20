@@ -216,6 +216,53 @@ export function readSettings(sql: SqlStorage, device: string | null): Settings |
   return parseSettings(parsed);
 }
 
+/** What a header's value is shown as: values are never returned. */
+export const HIDDEN = "<set>";
+
+/** A set of settings as the admin routes show it: every field, but each header's value hidden as {@link HIDDEN}. */
+export type SettingsView = Omit<Settings, "headers"> & { readonly headers?: Readonly<Record<string, typeof HIDDEN>> };
+
+/** Returns `settings` with each header's value hidden. */
+export function viewOf(settings: Settings): SettingsView {
+  const { headers, ...rest } = settings;
+  return headers === undefined ? rest : { ...rest, headers: Object.fromEntries(Object.keys(headers).map((name) => [name, HIDDEN])) };
+}
+
+/** The fields that differ between two sets, either of which may be none, by name. A header's value counts, but isn't given. */
+export function changedFields(before: Settings | null, after: Settings | null): string[] {
+  const names = ["traces", "metrics", "logs", "endpoint", "headers", "traceMinDurationMs"] as const;
+  return names.filter((name) => JSON.stringify(before?.[name]) !== JSON.stringify(after?.[name]));
+}
+
+/** A Device the Volume has seen, or has a set of settings for. */
+export interface DeviceSeen {
+  readonly device: string;
+  /** When it first said Hello, in milliseconds since the epoch, or `null` if it hasn't yet. */
+  readonly firstHelloMs: number | null;
+  /** Whether it has a set of settings of its own. */
+  readonly ownSettings: boolean;
+}
+
+/** Every Device the Volume has seen, from its cache keys (ADR 0024), and every Device with settings of its own, by ID. */
+export function devicesSeen(sql: SqlStorage): DeviceSeen[] {
+  const seen = new Map<string, DeviceSeen>();
+  for (const row of sql.exec("SELECT device, CAST(created_ns AS TEXT) AS created FROM device_keys")) {
+    const { device, created } = row;
+    if (typeof device !== "string" || typeof created !== "string") {
+      throw new Error("malformed device_keys row");
+    }
+    seen.set(device, { device, firstHelloMs: Number(BigInt(created) / 1_000_000n), ownSettings: false });
+  }
+  for (const row of sql.exec("SELECT device FROM device_settings WHERE device != ?", VOLUME)) {
+    const { device } = row;
+    if (typeof device !== "string") {
+      throw new Error("malformed device_settings row");
+    }
+    seen.set(device, { device, firstHelloMs: seen.get(device)?.firstHelloMs ?? null, ownSettings: true });
+  }
+  return [...seen.values()].sort((a, b) => a.device.localeCompare(b.device));
+}
+
 /**
  * Merges the Volume's set and a Device's own: field by field, with the
  * Device's winning, but the endpoint and its headers as one pair, from

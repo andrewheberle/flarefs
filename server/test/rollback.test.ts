@@ -245,6 +245,12 @@ describe("the Rollback route", () => {
         repair: () => Promise.reject(new Error("unused")),
         keys: { current: () => Promise.reject(new Error("unused")), refresh: () => Promise.reject(new Error("unused")) },
       },
+      settings: {
+        put: () => Promise.reject(new Error("unused")),
+        remove: () => Promise.reject(new Error("unused")),
+        read: () => Promise.reject(new Error("unused")),
+        devices: () => Promise.reject(new Error("unused")),
+      },
     };
   }
 

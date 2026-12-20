@@ -162,12 +162,46 @@ curl -X POST -H "$ADMIN" "https://$API_HOST/v1/admin/volumes/<volume ID>/rollbac
 ```
 
 - **What clients do:** every **Session** closes, and mounts reconnect by themselves. Files open at the time have to be opened again, and unsaved changes become **Recovered copies** ([using.md](using.md#saving-conflicts-and-recovered-copies)).
-- **What doesn't go back:** the **Volume**'s encryption key, each **Device**'s cache key, and revoked **Grants** and keys, so someone offboarded since stays out. The `users` list is the Worker's config, which a **Rollback** doesn't touch.
+- **What doesn't go back:** the **Volume**'s encryption key, each **Device**'s cache key, and revoked **Grants** and keys, so someone offboarded since stays out. The `users` list is the Worker's config, which a **Rollback** doesn't touch. **Device settings** do go back with the rest, so set them again if you changed them since the time you go back to.
 - **Storage:** for 31 days after a **Rollback**, garbage collection deletes none of the **Volume**'s chunks, so that the undo finds every one. Replaced content takes up storage for that much longer.
 - **A 502** means the **Rollback** didn't begin, such as for a time before the **Volume** existed.
 - **A 500 with an `undo` bookmark** means the route couldn't confirm the **Rollback**. The **Volume** finishes it by itself within seconds, or when it's next used, and opens no **Session** until it has. Look for the log line `gave a rolled back Volume its new Incarnation`, and check the files.
 
 Each **Rollback** logs `rolling back a Volume` with its undo bookmark before it restores, then `rolled back a Volume` with everything the answer has, or the error `a Rollback isn't confirmed`. If `curl` fails without an answer, the undo bookmark is in those lines.
+
+## Device settings
+
+A **Volume** can give each **Device** that mounts it its telemetry settings (ADR 0029), so a fleet sends traces, metrics and logs over OTLP without setting up each machine. Nothing is sent until you set something. Each **Volume** has a set of its own, for every **Device**, and a **Device** can have a set of its own that wins over it, field by field. A **Device** applies them from its next mount, and only where its machine hasn't set its own: a flag, a `config.json` key or an `OTEL_*` variable on the machine always wins.
+
+A set is a JSON object, with any of these fields:
+
+- `traces`, `metrics` and `logs`: `true` or `false`, to export each one or not;
+- `endpoint`: the OTLP/HTTP endpoint, an `https` URL without credentials in it, to which each signal's path is added, as for `OTEL_EXPORTER_OTLP_ENDPOINT`;
+- `headers`: the headers to send to that endpoint, such as its credentials, by name;
+- `traceMinDurationMs`: what `--trace-min-duration` would be, in milliseconds.
+
+```sh
+ADMIN="Authorization: Bearer $(cat "$SECRETS_DIR/admin-token")"
+# Send every Device's traces and metrics to Grafana Cloud
+curl -X PUT -H "$ADMIN" "https://$API_HOST/v1/admin/volumes/<volume ID>/device-settings" \
+  -d '{"traces": true, "metrics": true, "endpoint": "https://otlp-gateway-prod-au-southeast-1.grafana.net/otlp", "headers": {"Authorization": "Basic <base64 of instance ID:token>"}}'
+# Give one Device logs as well
+curl -X PUT -H "$ADMIN" "https://$API_HOST/v1/admin/volumes/<volume ID>/device-settings/<device ID>" -d '{"logs": true}'
+# Show the Volume's set, and the Devices it has seen or has settings for
+curl -H "$ADMIN" "https://$API_HOST/v1/admin/volumes/<volume ID>/device-settings"
+# Remove one Device's set, or the Volume's
+curl -X DELETE -H "$ADMIN" "https://$API_HOST/v1/admin/volumes/<volume ID>/device-settings/<device ID>"
+curl -X DELETE -H "$ADMIN" "https://$API_HOST/v1/admin/volumes/<volume ID>/device-settings"
+```
+
+- **A `PUT` replaces the whole set** it names. An invalid one is refused with a 400 saying why, and changes nothing.
+- **Header values are never shown.** Each `GET` and `PUT` answer gives every header's name, with `"<set>"` for its value. To change one, `PUT` the whole set again.
+- **The endpoint and its headers go together.** Headers go only to the endpoint they were set with: a **Device**'s set that gives an endpoint gets none of the **Volume**'s headers, and a machine that sets its own endpoint or headers uses neither from the settings.
+- **The Devices listed** are those that have said `Hello` to the **Volume**, with when each first did, and those you've given a set of their own. You can set a **Device**'s before its first mount. Its ID is in the `device-id` file in its cache folder (`--cache-dir`), and the admin route that lists **Grants** shows the **Device** of each sign-in.
+- **Anyone who can mount the Volume can read the headers,** as each `Hello` carries them. Give the endpoint a token that can only write telemetry.
+- **A Rollback takes them back too** (Rolling a Volume back, above), and **Backups** don't hold them, so a **Volume** brought back from a **Backup** starts with none.
+
+Each change logs `changed Device settings`, with the **Volume**, the **Device** (`null` for the **Volume**'s set) and the fields that changed, never a header's value.
 
 ## Backups
 

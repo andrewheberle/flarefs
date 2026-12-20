@@ -62,7 +62,18 @@ import {
 import { MIGRATION_LIMITS, endPass, migrateBatch, needsPass, passInProgress, startPass, type MigrationLimits } from "./migrate";
 import { MOVE_LIMITS, endMove, moveBatch, moveInProgress, needsMove, startMove, type MoveLimits } from "./move";
 import { MIGRATIONS, migrate } from "./schema";
-import { helloSettings } from "./settings";
+import {
+  SettingsError,
+  changedFields,
+  deleteSettings,
+  devicesSeen,
+  helloSettings,
+  putSettings,
+  readSettings,
+  viewOf,
+  type DeviceSeen,
+  type SettingsView,
+} from "./settings";
 import { holders } from "./handles";
 import {
   closeSession,
@@ -676,6 +687,59 @@ export class VolumeObject extends DurableObject<Env> {
    * the Worker, once an isolate, and again when a chunk can't be found or
    * opened under the key it has. The key stays within Cloudflare.
    */
+  /**
+   * Replaces the Device settings of `device`, or the Volume's own if it's
+   * `null` (ADR 0029), with `settings` from the operator, validated first.
+   * Called over RPC by the Worker's admin route.
+   *
+   * @returns The set as the route shows it, and the fields that changed, or why `settings` or `device` was refused.
+   */
+  putDeviceSettings(device: string | null, settings: unknown): SettingsChange {
+    const { sql } = this.ctx.storage;
+    try {
+      return this.ctx.storage.transactionSync(() => {
+        const before = readSettingsOrNone(sql, device);
+        const after = putSettings(sql, device, settings);
+        return { kind: "put", view: viewOf(after), changed: changedFields(before, after) };
+      });
+    } catch (err) {
+      if (err instanceof SettingsError) {
+        return { kind: "invalid", error: err.message };
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Removes the Device settings of `device`, or the Volume's own if it's
+   * `null` (ADR 0029). Called over RPC by the Worker's admin route.
+   *
+   * @returns The fields the removed set had, none if there was none.
+   */
+  deleteDeviceSettings(device: string | null): string[] {
+    const { sql } = this.ctx.storage;
+    return this.ctx.storage.transactionSync(() => {
+      const before = readSettingsOrNone(sql, device);
+      deleteSettings(sql, device);
+      return changedFields(before, null);
+    });
+  }
+
+  /**
+   * The Device settings of `device`, or the Volume's own if it's `null`
+   * (ADR 0029), with header values hidden, or `null` if there are none.
+   * Called over RPC by the Worker's admin route.
+   */
+  deviceSettings(device: string | null): SettingsView | null {
+    const settings = readSettings(this.ctx.storage.sql, device);
+    return settings === null ? null : viewOf(settings);
+  }
+
+  /** The Devices the Volume has seen or has settings for (ADR 0029). Called over RPC by the Worker's admin route. */
+  devicesSeen(): DeviceSeen[] {
+    return devicesSeen(this.ctx.storage.sql);
+  }
+
   async chunkKey(): Promise<VolumeKey> {
     this.collect();
     return (await this.volumeKeys()).key;
@@ -2525,4 +2589,24 @@ function toMessage(entry: Entry): EntryMessage {
 
 function refusal(id: bigint, code: Code, detail: string): Reply {
   return create(ReplySchema, { id, result: { case: "error", value: { code, detail } } });
+}
+
+/** What putting a set of Device settings did: see {@link VolumeObject.putDeviceSettings}. */
+export type SettingsChange =
+  | { readonly kind: "put"; readonly view: SettingsView; readonly changed: readonly string[] }
+  | { readonly kind: "invalid"; readonly error: string };
+
+/**
+ * The stored set of `device`, or `null` if there's none or it isn't valid,
+ * as one about to be replaced or removed may not be.
+ */
+function readSettingsOrNone(sql: SqlStorage, device: string | null): ReturnType<typeof readSettings> {
+  try {
+    return readSettings(sql, device);
+  } catch (err) {
+    if (err instanceof SettingsError) {
+      return null;
+    }
+    throw err;
+  }
 }
