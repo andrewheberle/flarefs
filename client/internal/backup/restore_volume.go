@@ -132,10 +132,19 @@ func (s slots) free() { <-s }
 type claim struct {
 	// files is how many have it.
 	files int
-	// turn is held to upload the chunk, and to use sent.
+	// turn is held to upload the chunk.
 	turn slots
-	// sent is whether one of them has uploaded it.
-	sent bool
+	// uploads is how many times they have uploaded it, which is more than once
+	// only if the Volume lost it in between. The restore's mu guards it.
+	uploads int
+}
+
+// lack is a chunk the Volume lacked when a file being restored asked.
+type lack struct {
+	Extent
+	// uploads is its claim's, from before the file asked. If that has grown
+	// since, the Volume has been given the chunk.
+	uploads int
 }
 
 // claim claims the chunks of extents for a file, until the function it returns
@@ -175,15 +184,12 @@ func (r *volumeRestore) claimed(x Extent) *claim {
 	return r.claims[x.SHA256]
 }
 
-// unsend forgets that the chunks of extents were uploaded, as the Volume has
-// lost one since, so that those it says it lacks are uploaded again.
-func (r *volumeRestore) unsend(ctx context.Context, extents []Extent) {
-	for _, x := range extents {
-		if c := r.claimed(x); c.turn.take(ctx) {
-			c.sent = false
-			c.turn.free()
-		}
-	}
+// sent reports whether x has been uploaded since the file being restored asked
+// for it.
+func (r *volumeRestore) sent(x lack) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.claims[x.SHA256].uploads > x.uploads
 }
 
 // isFresh reports whether the restore made the folder at path.
@@ -460,16 +466,19 @@ func (r *volumeRestore) holds(ctx context.Context, now *flarefsv1.Entry, e Entry
 	}), nil
 }
 
-// missing returns those of extents whose chunks the Volume lacks, each once.
-func (r *volumeRestore) missing(ctx context.Context, extents []Extent) ([]Extent, error) {
-	byHash := make(map[[32]byte]Extent, len(extents))
+// missing returns those of extents, which the file being restored has claimed,
+// whose chunks the Volume lacks, each once.
+func (r *volumeRestore) missing(ctx context.Context, extents []Extent) ([]lack, error) {
+	byHash := make(map[[32]byte]lack, len(extents))
 	var hashes [][]byte
+	r.mu.Lock()
 	for _, x := range extents {
 		if _, ok := byHash[x.SHA256]; !ok {
-			byHash[x.SHA256] = x
+			byHash[x.SHA256] = lack{Extent: x, uploads: r.claims[x.SHA256].uploads}
 			hashes = append(hashes, x.SHA256[:])
 		}
 	}
+	r.mu.Unlock()
 	if len(hashes) == 0 {
 		return nil, nil
 	}
@@ -477,7 +486,7 @@ func (r *volumeRestore) missing(ctx context.Context, extents []Extent) ([]Extent
 	if err != nil {
 		return nil, refused("asking which chunks are missing", err)
 	}
-	var lacks []Extent
+	var lacks []lack
 	for _, h := range reply.GetMissingChunks().GetMissing() {
 		if len(h) != 32 {
 			return nil, errors.New("the server listed a missing chunk with a bad hash")
@@ -496,10 +505,10 @@ func (r *volumeRestore) missing(ctx context.Context, extents []Extent) ([]Extent
 
 // upload uploads the chunks of lacks, which the file being restored has
 // claimed, from the Backup. For a dry run, it checks that the Backup has them.
-func (r *volumeRestore) upload(ctx context.Context, lacks []Extent) error {
+func (r *volumeRestore) upload(ctx context.Context, lacks []lack) error {
 	if r.cfg.DryRun {
 		for _, x := range lacks {
-			if err := r.s.hasChunk(ctx, x); err != nil {
+			if err := r.s.hasChunk(ctx, x.Extent); err != nil {
 				return r.unread(ctx, err)
 			}
 		}
@@ -508,7 +517,7 @@ func (r *volumeRestore) upload(ctx context.Context, lacks []Extent) error {
 		for _, x := range lacks {
 			if !r.counted[x.SHA256] {
 				r.counted[x.SHA256] = true
-				r.countUpload(x)
+				r.countUpload(x.Extent)
 			}
 		}
 		return nil
@@ -519,11 +528,11 @@ func (r *volumeRestore) upload(ctx context.Context, lacks []Extent) error {
 	var readErr error
 	for _, x := range lacks {
 		// Its turn first, so that nothing waits for a turn with a slot.
-		c := r.claimed(x)
+		c := r.claimed(x.Extent)
 		if !c.turn.take(upCtx) {
 			break
 		}
-		if c.sent {
+		if r.sent(x) {
 			c.turn.free()
 			continue
 		}
@@ -531,7 +540,7 @@ func (r *volumeRestore) upload(ctx context.Context, lacks []Extent) error {
 			c.turn.free()
 			break
 		}
-		b, err := r.s.Chunk(ctx, x)
+		b, err := r.s.Chunk(ctx, x.Extent)
 		if err != nil {
 			readErr = r.unread(ctx, err)
 			r.uploads.free()
@@ -545,10 +554,10 @@ func (r *volumeRestore) upload(ctx context.Context, lacks []Extent) error {
 				cancel(err)
 				return
 			}
-			c.sent = true
 			r.mu.Lock()
 			defer r.mu.Unlock()
-			r.countUpload(x)
+			c.uploads++
+			r.countUpload(x.Extent)
 		})
 	}
 	wg.Wait()
@@ -720,7 +729,8 @@ func (r *volumeRestore) publish(ctx context.Context, target []string, was *flare
 
 // setAttributes changes the attributes of the file w, which has its content,
 // from has to want. If the connection drops, it tries again only if the file
-// still has the old ones, so it doesn't undo a change made since.
+// still has the old ones, so it doesn't undo a change made since. It does so
+// even after ctx ends, as a rerun leaves a file that has its content alone.
 func (r *volumeRestore) setAttributes(ctx context.Context, w *writing, has, want uint32) error {
 	for try := 1; ; try++ {
 		calls, cancel := settling(ctx)
@@ -742,9 +752,6 @@ func (r *volumeRestore) setAttributes(ctx context.Context, w *writing, has, want
 			return nil
 		case try == publishTries:
 			return refused("setting a file's attributes, after restoring its content", err)
-		}
-		if err := ctx.Err(); err != nil {
-			return err //nolint:wrapcheck // the caller says what was interrupted.
 		}
 	}
 }
@@ -770,7 +777,6 @@ func (r *volumeRestore) settle(ctx context.Context, w *writing, e Entry, extents
 		case code == flarefsv1.Code_CODE_MISSING_CHUNK:
 			// One has gone since, such as by garbage collection.
 			repaired = true
-			r.unsend(ctx, extents)
 			lacks, err := r.missing(ctx, extents)
 			if err != nil {
 				return err

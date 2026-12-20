@@ -503,22 +503,28 @@ func TestRestoreToVolumeAttributes(t *testing.T) {
 			}
 		}
 	})
-	t.Run("stopped", func(t *testing.T) {
-		f, s, v := fixture(t)
-		at, _ := s.Find([]string{"both"})
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		calls := 0
-		v.before = func(kind string) error {
-			if kind != "set_info" {
+	// A file has its content by then, so a rerun wouldn't set them.
+	t.Run("stopped as the connection drops", func(t *testing.T) {
+		for drops, want := range map[int]uint32{1: all["both"], publishTries: hidden | archive} {
+			f, s, v := fixture(t)
+			at, _ := s.Find([]string{"both"})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			calls := 0
+			v.before = func(kind string) error {
+				if kind != "set_info" {
+					return nil
+				}
+				cancel()
+				if calls++; calls <= drops {
+					return session.ErrConnectionLost
+				}
 				return nil
 			}
-			calls++
-			cancel()
-			return session.ErrConnectionLost
-		}
-		if _, err := s.RestoreToVolume(ctx, at, VolumeRestoreConfig{Concurrency: 1, Calls: v, Uploads: v, Logger: f.cfg.Logger}); !errors.Is(err, context.Canceled) || calls != 1 {
-			t.Errorf("%v, after %d calls", err, calls)
+			_, err := s.RestoreToVolume(ctx, at, VolumeRestoreConfig{Concurrency: 1, Calls: v, Uploads: v, Logger: f.cfg.Logger})
+			if calls != min(drops+1, publishTries) || (err != nil) != (drops == publishTries) || got(v)["both"] != want {
+				t.Errorf("after %d drops: %v, after %d calls it has %#x, want %#x", drops, err, calls, got(v)["both"], want)
+			}
 		}
 	})
 	t.Run("it can't be made read-only", func(t *testing.T) {
@@ -1164,6 +1170,44 @@ func TestRestoreToVolumeUploadsASharedChunkLostMeanwhile(t *testing.T) {
 
 // TestRestoreToVolumeNeedsAConcurrency checks that none is refused, rather
 // than waiting for ever.
+// TestRestoreToVolumeRepairsOnlyWhatWasLost loses one chunk of a file after
+// another file was told that the Volume lacks its other one.
+func TestRestoreToVolumeRepairsOnlyWhatWasLost(t *testing.T) {
+	f := newSealedFixture(t)
+	f.file(2, rootID, 1, "a", false, "lost", "shared")
+	f.file(3, rootID, 1, "b", false, "shared", "its own")
+	f.mustRun()
+	s, v := f.open(""), newFakeVolume(t)
+	r := &volumeRestore{
+		walk: walk{s: s, log: f.cfg.Logger}, cfg: VolumeRestoreConfig{Calls: v, Uploads: v},
+		uploads: make(slots, 1), claims: map[[32]byte]*claim{},
+	}
+	a, _ := s.Find([]string{"a"})
+	b, _ := s.Find([]string{"b"})
+	extents, err := s.Extents(t.Context(), b.Entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.claim(extents)()
+	lacks, err := r.missing(t.Context(), extents)
+	if err != nil || len(lacks) != 2 {
+		t.Fatalf("it lacks %v, %v", lacks, err)
+	}
+	var lost sync.Once
+	v.before = func(kind string) error {
+		if kind == "commit" {
+			lost.Do(func() { delete(v.chunks, sha256.Sum256([]byte("lost"))) })
+		}
+		return nil
+	}
+	if _, err := r.file(t.Context(), []string{"a"}, a.Entry); err != nil || v.uploads != 3 {
+		t.Fatalf("%v, after %d uploads, want 3", err, v.uploads)
+	}
+	if err := r.upload(t.Context(), lacks); err != nil || v.uploads != 4 || r.uploaded != 4 {
+		t.Errorf("%v, after %d uploads, counted as %d, want 4", err, v.uploads, r.uploaded)
+	}
+}
+
 func TestRestoreToVolumeNeedsAConcurrency(t *testing.T) {
 	f, s, v := volumeFixture(t)
 	if _, _, err := f.restoreMany(s, v, v, 0); err == nil || len(v.calls) != 0 {

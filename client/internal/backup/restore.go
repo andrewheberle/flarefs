@@ -298,17 +298,16 @@ func (w *walk) start(ctx context.Context, at Found, name string, atOnce int, job
 			run(j)
 			return
 		}
-		if lost != nil && len(to) > len(lost) && slices.Equal(to[:len(lost)], lost) {
+		switch {
+		case lost != nil && len(to) > len(lost) && slices.Equal(to[:len(lost)], lost):
 			j.err = skipError{errors.New("its folder was skipped")}
 			close(j.done)
-			continue
-		}
-		if e.Folder {
+		case e.Folder:
 			run(j)
 			if isSkip(j.err) {
 				lost = to
 			}
-		} else {
+		default:
 			slots <- struct{}{}
 			go func() {
 				defer func() { <-slots }()
