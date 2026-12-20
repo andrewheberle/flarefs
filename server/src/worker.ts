@@ -120,7 +120,7 @@ async function serveNative(request: Request, env: Env, ctx: ExecutionContext, co
       config.volumes.map((v) => ({
         id: v.id,
         keyStatus: () => volumeObject(env, v).keyStatus(),
-        closeSessions: (keys) => volumeObject(env, v).closeSessions(keys),
+        closeSessions: (keys, of) => volumeObject(env, v).closeSessions(keys, of),
         rollback: {
           begin: (target) => volumeObject(env, v).beginRollback(target),
           restart: (attempt) => volumeObject(env, v).restartForRollback(attempt),

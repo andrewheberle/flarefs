@@ -4,6 +4,7 @@ import type { GrantStore, GrantView } from "./oauth";
 import { serveLostChunks, serveRepair, type LostChunks } from "./repair";
 import { ACCOUNT_NAME, MAX_KEY_DAYS, MAX_LIVE_KEYS, parseScopes, type Refused, type Revocation, type ServiceAccountStore } from "./service";
 import type { KeyStatus } from "./volume/keys";
+import type { SessionsOf } from "./volume/object";
 import type { Begun, RollbackTarget } from "./volume/rollback";
 
 /** The operator's routes: `/v1/admin/...`, on the native hostname (ADR 0027). */
@@ -53,8 +54,11 @@ export interface AdminVolume {
   readonly id: string;
   /** Asks the Volume's object which master key wraps its key, re-wrapping it if needed. */
   readonly keyStatus: () => Promise<KeyStatus>;
-  /** Records these Grants' keys as revoked, refusing Sessions with them, and closes those open, returning how many. */
-  readonly closeSessions: (keys: readonly string[]) => Promise<number>;
+  /**
+   * Records these Grants' keys as revoked, refusing Sessions with them, and
+   * closes those open, and all of `of`'s if it's given, returning how many.
+   */
+  readonly closeSessions: (keys: readonly string[], of?: SessionsOf | null) => Promise<number>;
   readonly rollback: RollbackSteps;
   /** Its lost chunks, for a repair from a Backup. */
   readonly lost: LostChunks;
@@ -128,7 +132,9 @@ export interface RevocationReport {
  * them: one, given `principal` and `grant`; all of a Principal's, given
  * `principal`; or all made on a Device, given `device`. Revoking first
  * has every Volume refuse new Sessions with the Grants and close those they
- * opened, then revokes the Grants, and logs one line.
+ * opened, then revokes the Grants, and logs one line. Without `grant`, it
+ * also closes the Principal's or Device's other Sessions, whose Grants may
+ * have expired (ADR 0041).
  * Without the OAuth server, the route doesn't exist.
  *
  * `/v1/admin/service-accounts` issues and lists service accounts (ADR
@@ -322,7 +328,14 @@ async function serveGrants(request: Request, volumes: readonly AdminVolume[], gr
   if (request.method === "GET") {
     return Response.json({ grants: chosen.map(listed) }, { headers: { "Cache-Control": "no-store" } });
   }
-  const report = await revoke(chosen, volumes, grants);
+  // A Session carries its Grant's key, not its ID, so one Grant that has gone can't be matched to its Sessions.
+  let of: SessionsOf | null = null;
+  if (principal !== null) {
+    of = grant === null ? { kind: "principal", principal } : null;
+  } else if (device !== null) {
+    of = { kind: "device", device };
+  }
+  const report = await revoke(chosen, of, volumes, grants);
   console.log({ message: "revoked Grants", principal, device, grant, ...report });
   return Response.json(report, { headers: { "Cache-Control": "no-store" } });
 }
@@ -483,14 +496,20 @@ function listed(grant: GrantView): Omit<GrantView, "key"> {
 /** Revokes `chosen`, then closes the Sessions they opened, on every Volume at once. */
 /**
  * Revokes Grants. Each Volume first records their keys, refusing new
- * Sessions with them from then on, and closes the Sessions they opened;
+ * Sessions with them from then on, and closes the Sessions they opened,
+ * and any others of `of`'s, whose Grants may have expired (ADR 0041);
  * only then are the Grants revoked. A failure before that leaves every
  * Grant in place, and one after leaves the rest, so retrying the request
  * finds whatever is left, and no Session can open with the keys meanwhile.
  */
-async function revoke(chosen: readonly GrantView[], volumes: readonly AdminVolume[], grants: GrantStore): Promise<RevocationReport> {
+async function revoke(
+  chosen: readonly GrantView[],
+  of: SessionsOf | null,
+  volumes: readonly AdminVolume[],
+  grants: GrantStore,
+): Promise<RevocationReport> {
   const keys = chosen.map((g) => g.key);
-  const closed = keys.length === 0 ? [] : await Promise.all(volumes.map((v) => v.closeSessions(keys)));
+  const closed = keys.length === 0 && of === null ? [] : await Promise.all(volumes.map((v) => v.closeSessions(keys, of)));
   for (const grant of chosen) {
     await grants.revoke(grant);
   }

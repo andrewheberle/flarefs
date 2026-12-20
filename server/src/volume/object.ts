@@ -235,6 +235,9 @@ export interface Uploader {
   readonly device: string | null;
 }
 
+/** Whose Sessions to close, whether or not a Grant still names them: a Principal's, or a Device's (ADR 0041). */
+export type SessionsOf = { readonly kind: "principal"; readonly principal: string } | { readonly kind: "device"; readonly device: string };
+
 interface Attachment {
   readonly principal: string;
   readonly volumeLabel: string;
@@ -1038,32 +1041,50 @@ export class VolumeObject extends DurableObject<Env> {
    * opened it. It first records the keys, so no Session opens with them
    * afterwards, whatever KV still shows. Called over RPC by the Worker.
    *
-   * @returns How many WebSockets it closed.
+   * Given `of`, it also closes that Principal's or Device's Sessions, as one
+   * that renews can outlive its Grant (ADR 0041), and records their Grants'
+   * keys too, in case KV's listing only missed a new Grant. It leaves service
+   * accounts' Sessions, whose keys are revoked by a route of their own.
+   *
+   * @returns How many Sessions it closed. A WebSocket that hasn't said Hello is closed too, but isn't one yet.
    * @throws Error if a Rollback has begun, as the keys would be lost with the storage.
    */
-  closeSessions(keys: readonly string[]): number {
+  closeSessions(keys: readonly string[], of: SessionsOf | null = null): number {
     if (this.rollingBack !== null) {
       throw new Error("the Volume is being rolled back: try again");
     }
     const { sql } = this.ctx.storage;
     const now = Date.now();
+    const recorded = new Set(keys);
+    const due = this.ctx.getWebSockets().filter((ws) => {
+      const attachment = readAttachment(ws);
+      if (attachment === null) {
+        return false;
+      }
+      if (of !== null && isOf(attachment, of)) {
+        if (attachment.grant !== null) {
+          recorded.add(attachment.grant);
+        }
+        return true;
+      }
+      return revocationKeysOf(attachment.principal, attachment.grant, attachment.device).some((key) => keys.includes(key));
+    });
     this.ctx.storage.transactionSync(() => {
       sql.exec("DELETE FROM revoked_grants WHERE until_ms <= ?", now);
-      for (const key of keys) {
+      for (const key of recorded) {
         sql.exec("INSERT OR REPLACE INTO revoked_grants (grant_key, until_ms) VALUES (?, ?)", key, now + REVOKED_KEEP_MS);
       }
     });
-    const revoked = new Set(keys);
-    let closed = 0;
-    for (const ws of this.ctx.getWebSockets()) {
+    // Counted first, as closing them detaches their Sessions.
+    const sessions = new Set(due.flatMap((ws) => readAttachment(ws)?.session ?? []));
+    for (const ws of due) {
+      // Read again, as an earlier one's push may have changed it.
       const attachment = readAttachment(ws);
-      if (attachment === null || !revocationKeysOf(attachment.principal, attachment.grant, attachment.device).some((key) => revoked.has(key))) {
-        continue;
+      if (attachment !== null) {
+        this.shut(ws, attachment, 1008, "the sign-in was revoked");
       }
-      this.shut(ws, attachment, 1008, "the sign-in was revoked");
-      closed++;
     }
-    return closed;
+    return sessions.size;
   }
 
   /**
@@ -2407,6 +2428,21 @@ function parseSize(header: string | null): number | null | undefined {
 /** The Usage fields for a Session whose Volume size is `size`, with `used` bytes used. */
 function usage(size: number | null, used: number): { size?: bigint; used: bigint } {
   return size === null ? { used: BigInt(used) } : { size: BigInt(size), used: BigInt(used) };
+}
+
+/** Whether `attachment`'s Session is one of `of`'s. A service account's never is. */
+function isOf(attachment: Attachment, of: SessionsOf): boolean {
+  if (attachment.principal.startsWith(SERVICE_PREFIX)) {
+    return false;
+  }
+  switch (of.kind) {
+    case "principal":
+      return attachment.principal === of.principal;
+    case "device":
+      return attachment.device === of.device;
+    default:
+      return of satisfies never;
+  }
 }
 
 /** Whether an operator has revoked the Grant whose key is `key`, within {@link REVOKED_KEEP_MS}. */
