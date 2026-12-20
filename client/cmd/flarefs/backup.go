@@ -17,7 +17,8 @@ import (
 )
 
 // exitIncomplete is the status `flarefs backup run` exits with when its
-// snapshot lacks chunks, `flarefs restore` when it skipped files, and
+// snapshot lacks chunks, `flarefs backup verify` when it finds a problem,
+// `flarefs restore` when it skipped files, and
 // `flarefs repair` when chunks are still lost: EX_DATAERR from sysexits.h.
 const exitIncomplete = 65
 
@@ -34,9 +35,9 @@ type backupCommand struct {
 
 func newBackupCommand(env environment) *backupCommand {
 	return &backupCommand{
-		Command: simplecommand.New("backup", "Takes Backups of a Volume, and lists what they hold",
-			simplecommand.WithLong("Takes Backups of a Volume, which are encrypted copies kept outside Cloudflare, and lists what they hold. To restore from one, see flarefs restore."),
-			simplecommand.WithSubCommands(newBackupRunCommand(env), newBackupListCommand(env)),
+		Command: simplecommand.New("backup", "Takes Backups of a Volume, lists what they hold, and checks them",
+			simplecommand.WithLong("Takes Backups of a Volume, which are encrypted copies kept outside Cloudflare, lists what they hold, and checks that they're whole. To restore from one, see flarefs restore."),
+			simplecommand.WithSubCommands(newBackupRunCommand(env), newBackupListCommand(env), newBackupVerifyCommand(env)),
 		),
 	}
 }
@@ -44,7 +45,7 @@ func newBackupCommand(env environment) *backupCommand {
 // Run refuses to do nothing: a scheduled job that left out "run" would
 // otherwise look as if it took Backups.
 func (c *backupCommand) Run(context.Context, *simplecobra.Commandeer, []string) error {
-	return errors.New("want a command: flarefs backup run <server-url> <volume-id> <folder>, or flarefs backup list <folder> [<path>]; to restore from a Backup, flarefs restore")
+	return errors.New("want a command: flarefs backup run <server-url> <volume-id> <folder>, flarefs backup list <folder> [<path>], or flarefs backup verify <folder>; to restore from a Backup, flarefs restore")
 }
 
 // backupRunCommand is `flarefs backup run <server-url> <volume-id>

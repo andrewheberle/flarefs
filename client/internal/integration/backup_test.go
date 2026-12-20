@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"net/url"
@@ -145,6 +146,8 @@ func TestBackup(t *testing.T) {
 		}
 	}
 
+	verifyBackup(t, folder, slices.Sorted(maps.Keys(before))[0])
+
 	// Nothing in the folder shows a name.
 	err := filepath.WalkDir(folder, func(path string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
@@ -165,6 +168,46 @@ func TestBackup(t *testing.T) {
 	// A key of the right form that the server never issued.
 	key = key[:len(key)-43] + strings.Repeat("A", 43)
 	backUp(77)
+}
+
+// verifyBackup checks the Backup in folder, which has two snapshots that are
+// whole and need chunk, and then again with that chunk damaged.
+func verifyBackup(t *testing.T, folder, chunk string) {
+	t.Helper()
+	verify := func(want int, args ...string) string {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, env.bin, append([]string{"backup", "verify", folder}, args...)...).CombinedOutput()
+		var exit *exec.ExitError
+		if (err != nil && !errors.As(err, &exit)) || (exit == nil && want != 0) || (exit != nil && exit.ExitCode() != want) {
+			t.Fatalf("flarefs backup verify %q: %v, want status %d:\n%s", args, err, want, out)
+		}
+		return string(out)
+	}
+	whole := []string{"--read", "--master-key-file", masterKeyFile(env.tmp, "")}
+	for _, args := range [][]string{nil, whole} {
+		if out := verify(0, args...); !strings.Contains(out, "snapshots 2,") || !strings.Contains(out, "problems 0;") {
+			t.Errorf("flarefs backup verify %q printed\n%s", args, out)
+		}
+	}
+
+	file := filepath.Join(folder, "chunks", chunk[:2], chunk)
+	good, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := slices.Clone(good)
+	bad[len(bad)-1] ^= 1
+	if err := os.WriteFile(file, bad, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out := verify(65, whole...); strings.Count(out, "the chunk "+chunk+" is damaged") != 2 {
+		t.Errorf("with a damaged chunk, it printed\n%s", out)
+	}
+	if err := os.WriteFile(file, good, 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // repairFromBackup deletes the object of a chunk of the file name, whose

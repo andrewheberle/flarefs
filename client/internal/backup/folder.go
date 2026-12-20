@@ -503,7 +503,7 @@ func (f *folder) writeChunk(name chunkName, b []byte) (err error) {
 // snapshot, so one removed by mistake is fetched again. So is one without a
 // checksum, which a run that was killed may leave, as it may not all have
 // reached the disk. It doesn't read the chunks, so it doesn't notice one
-// that was damaged since (#313).
+// that was damaged since: flarefs backup verify does.
 //
 // It drops the checksum of a chunk that's gone. The server may have sealed
 // it again since, as other bytes, which the old checksum would call

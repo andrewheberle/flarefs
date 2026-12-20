@@ -225,14 +225,23 @@ func (r *Reader) unwrap(ctx context.Context, master MasterKey) (*volumeCipher, e
 	if err != nil {
 		return nil, fmt.Errorf("reading the Volume's wrapped key: %w", err)
 	}
-	var w wrappedKey
-	if err := json.Unmarshal(b, &w); err != nil {
-		return nil, fmt.Errorf("reading the Volume's wrapped key: %w", err)
-	}
-	if w.KeyID != r.id.KeyID {
-		return nil, fmt.Errorf("the wrapped key is %q, and the Backup's is %q: it belongs to another Backup", w.KeyID, r.id.KeyID)
+	w, err := r.parseWrappedKey(b)
+	if err != nil {
+		return nil, err
 	}
 	return master.unwrap(w)
+}
+
+// parseWrappedKey reads a file of keysDir, and checks that it's this Backup's.
+func (r *Reader) parseWrappedKey(b []byte) (wrappedKey, error) {
+	var w wrappedKey
+	if err := json.Unmarshal(b, &w); err != nil {
+		return w, fmt.Errorf("reading the Volume's wrapped key: %w", err)
+	}
+	if w.KeyID != r.id.KeyID {
+		return w, fmt.Errorf("the wrapped key is %q, and the Backup's is %q: it belongs to another Backup", w.KeyID, r.id.KeyID)
+	}
+	return w, nil
 }
 
 // Entry is a file or folder in a snapshot.

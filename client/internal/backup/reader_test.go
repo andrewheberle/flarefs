@@ -366,12 +366,25 @@ func TestReadsWithoutWriting(t *testing.T) {
 	f := newSealedFixture(t)
 	f.file(2, rootID, 1, "a", false, "one")
 	f.mustRun()
-	// While a run holds the lock.
+	f.lockReadOnly()
+	if got, err := f.reader().Snapshots(t.Context()); err != nil || len(got) != 1 {
+		t.Errorf("snapshots %v, %v", got, err)
+	}
+	if got := content(t, f.open(""), "a"); got != "one" {
+		t.Errorf("the file holds %q", got)
+	}
+}
+
+// lockReadOnly makes the folder read-only for the rest of the test, with a
+// run holding its lock.
+func (f *fixture) lockReadOnly() {
+	t := f.t
+	t.Helper()
 	lock, err := os.OpenFile(filepath.Join(f.dir, lockFile), os.O_RDWR, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = lock.Close() }()
+	t.Cleanup(func() { _ = lock.Close() })
 	if err := tryLock(lock); err != nil {
 		t.Fatal(err)
 	}
@@ -389,13 +402,7 @@ func TestReadsWithoutWriting(t *testing.T) {
 	// Windows has no such folders, and root can write to them anyway.
 	if runtime.GOOS != "windows" {
 		setModes(0o500)
-		defer setModes(0o700)
-	}
-	if got, err := f.reader().Snapshots(t.Context()); err != nil || len(got) != 1 {
-		t.Errorf("snapshots %v, %v", got, err)
-	}
-	if got := content(t, f.open(""), "a"); got != "one" {
-		t.Errorf("the file holds %q", got)
+		t.Cleanup(func() { setModes(0o700) })
 	}
 }
 
