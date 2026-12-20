@@ -18,6 +18,9 @@ ignore:
   # A stand-in OAuth server for other packages' tests, with no tests of
   # its own.
   - "client/internal/oauth/oauthtest/**"
+  # A stand-in OTLP receiver for other packages' tests, with no tests of
+  # its own.
+  - "client/internal/otlptest/**"
 coverage:
   status:
     project:
