@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -246,6 +247,39 @@ func (r *Reader) parseWrappedKey(b []byte) (wrappedKey, error) {
 		return w, fmt.Errorf("the Volume's wrapped key is damaged: it has %d bytes, not %d", len(w.Wrapped), wrappedLength)
 	}
 	return w, nil
+}
+
+// listChunks returns the names of the chunks the folder has, in order.
+func (r *Reader) listChunks(ctx context.Context) ([]chunkName, error) {
+	dirs, err := fs.ReadDir(r.files, chunksDir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("listing the chunks: %w", err)
+	}
+	var chunks []chunkName
+	for _, dir := range dirs {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("listing the chunks: %w", err)
+		}
+		if !dir.IsDir() {
+			continue
+		}
+		files, err := fs.ReadDir(r.files, path.Join(chunksDir, dir.Name()))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("listing the chunks: %w", err)
+		}
+		for _, file := range files {
+			b, err := hex.DecodeString(file.Name())
+			if err != nil || len(b) != len(chunkName{}) || file.IsDir() {
+				continue
+			}
+			name := chunkName(b)
+			if in, as := chunkPath(name); in == dir.Name() && as == file.Name() {
+				chunks = append(chunks, name)
+			}
+		}
+	}
+	slices.SortFunc(chunks, compareNames)
+	return chunks, nil
 }
 
 // Entry is a file or folder in a snapshot.

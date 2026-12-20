@@ -171,7 +171,7 @@ Each **Rollback** logs `rolling back a Volume` with its undo bookmark before it 
 
 ## Backups
 
-A **Backup** is a copy of a **Volume** outside the account (ADR 0028), for losing the account or the bucket. `flarefs backup run` takes one into a local folder, on Linux or Windows. `flarefs backup list` shows what it holds, `flarefs backup verify` checks it, and `flarefs restore` gets files back out (all below). Pruning old snapshots isn't built yet ([#226](https://github.com/andrewheberle/flarefs/issues/226)), so a folder only grows.
+A **Backup** is a copy of a **Volume** outside the account (ADR 0028), for losing the account or the bucket. `flarefs backup run` takes one into a local folder, on Linux or Windows. `flarefs backup list` shows what it holds, `flarefs backup verify` checks it, and `flarefs restore` gets files back out. `flarefs backup prune` deletes old snapshots, which a run never does.
 
 1. Issue a **Service account** with the `backup` scope (above), and add `svc:<name>` to the **Volume**'s `users` list.
 2. On a machine outside Cloudflare, make a folder for this **Volume** alone. On a disk of its own, use a folder on the disk rather than where it's mounted: if the disk isn't mounted, the folder isn't there, and the run fails instead of filling the system disk.
@@ -262,6 +262,27 @@ flarefs backup verify --read --master-key-file "$SECRETS_DIR/master-key-1" /mnt/
 - **It takes no lock and changes nothing,** so it works on a read-only copy, and during a **Backup**. It leaves out a snapshot that isn't finished.
 - **If a chunk is damaged,** delete it, and the next run downloads it again if the **Volume** still needs it. Otherwise restore what you need from a snapshot that doesn't need that chunk, or from another copy of the folder.
 - It can't tell if someone who can write to the folder removed a snapshot, or swapped in an older one's records.
+
+### Pruning old snapshots
+
+Each run adds a snapshot, so a folder only grows until you prune it. `flarefs backup prune` deletes old snapshots, then every chunk that none of the others needs:
+
+```sh
+flarefs backup prune /mnt/backups/<volume ID> --dry-run
+flarefs backup prune /mnt/backups/<volume ID>
+```
+
+- **It keeps** one snapshot for each of the last 30 days and the last 12 months, counting today and this month, in UTC. `--keep-daily` and `--keep-monthly` change that. For each day or month, it's the newest complete one, or the newest incomplete one if none is complete.
+- **It always keeps** the newest complete snapshot, however old, and one that isn't finished. So a **Backup** that stopped running isn't pruned away.
+- **What it deletes is gone for good.** That includes files deleted from the **Volume** so long ago that only an old snapshot had them. It prints each snapshot it keeps and deletes, with `--dry-run` too, which changes nothing.
+- **Run it weekly or monthly,** after `flarefs backup verify` has found no problems, so that it doesn't delete an old snapshot while a newer one is damaged. It reads the records of every snapshot it keeps: up to about 40 GB for 1 TiB of files and the default schedule.
+- **It needs no key,** so the machine that takes the daily **Backup** can run it. It can't run during a **Backup**: whichever starts second exits with 1.
+- **If it can't read** a manifest, or the records of a snapshot it would keep, it deletes nothing, and says which file. Put that file back from another copy of the folder, or delete the snapshot's manifest to give it up.
+- **A file that can't be deleted,** such as one that's locked or open, is left, and the log names the first ten. If it's a snapshot's manifest, its chunks stay too. The next prune tries again.
+- **If it's interrupted,** run it again. What's left does no harm.
+- **A wrapped key of an older master key** goes once no snapshot left was made under it. The newest one, which opens every snapshot, stays.
+
+It exits with 0 if it deleted all it meant to, 65 if some files couldn't be deleted, and 1 for anything else.
 
 ### Repairing lost chunks
 

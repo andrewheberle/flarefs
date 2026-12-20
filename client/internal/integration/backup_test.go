@@ -165,6 +165,8 @@ func TestBackup(t *testing.T) {
 
 	repairFromBackup(t, m, folder, "first-secret-name.bin", first, slices.Sorted(maps.Keys(before))[0])
 
+	pruneBackup(t, folder, one.ID, two.ID)
+
 	// A key of the right form that the server never issued.
 	key = key[:len(key)-43] + strings.Repeat("A", 43)
 	backUp(77)
@@ -207,6 +209,47 @@ func verifyBackup(t *testing.T, folder, chunk string) {
 	}
 	if err := os.WriteFile(file, good, 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// pruneBackup prunes the Backup in folder to its newest snapshot, last, and
+// checks that it's whole and restores.
+func pruneBackup(t *testing.T, folder, first, last string) {
+	t.Helper()
+	flarefs := func(args ...string) string {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, env.bin, args...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("flarefs %q: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+	newest := []string{"backup", "prune", folder, "--keep-daily", "0", "--keep-monthly", "0"}
+	for _, tt := range []struct {
+		args []string
+		want []string
+	}{
+		{args: []string{"backup", "prune", folder, "--dry-run"}, want: []string{"Would keep the snapshot " + last, "Dry run of pruning"}},
+		{args: newest, want: []string{"Keeping the snapshot " + last, "Deleting the snapshot " + first, "snapshots kept 1, deleted 1;"}},
+	} {
+		out := flarefs(tt.args...)
+		for _, want := range tt.want {
+			if !strings.Contains(out, want) {
+				t.Errorf("flarefs %q didn't print %q:\n%s", tt.args, want, out)
+			}
+		}
+	}
+	if out := flarefs("backup", "list", folder); strings.Contains(out, first) || !strings.Contains(out, last) {
+		t.Errorf("after the prune, the snapshots are\n%s", out)
+	}
+	master := []string{"--master-key-file", masterKeyFile(env.tmp, "")}
+	flarefs(append([]string{"backup", "verify", folder, "--read"}, master...)...)
+	to := t.TempDir()
+	flarefs(append([]string{"restore", folder, "/folder", "--to-folder", to}, master...)...)
+	if files, err := filepath.Glob(filepath.Join(to, "folder", "second.bin")); err != nil || len(files) != 1 {
+		t.Errorf("the restore gave %q, %v", files, err)
 	}
 }
 

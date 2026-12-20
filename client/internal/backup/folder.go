@@ -543,7 +543,13 @@ func (f *folder) lacking(ctx context.Context, names []chunkName) (_ []chunkName,
 		}
 		names = names[n:]
 	}
-	return lacking, f.dropSums(ctx, stale)
+	if len(stale) == 0 {
+		return lacking, nil
+	}
+	return lacking, f.dropSums(ctx, func(name chunkName) bool {
+		_, drop := slices.BinarySearchFunc(stale, name, compareNames)
+		return drop
+	}, func(_ string, err error) error { return err })
 }
 
 // readNames lists the names in a folder, which may not be there.
@@ -636,38 +642,36 @@ func (f *folder) summed(ctx context.Context) ([]chunkName, error) {
 	return slices.Compact(names), err
 }
 
-// dropSums removes the checksums of the chunks in names, which are in order.
-func (f *folder) dropSums(ctx context.Context, names []chunkName) error {
-	if len(names) == 0 {
-		return nil
-	}
+// dropSums removes the checksums of the chunks that drop picks. refused is
+// called with each file that can't be changed, which is left as it is, and
+// what it returns stops the rest unless it's nil.
+func (f *folder) dropSums(ctx context.Context, drop func(chunkName) bool, refused func(file string, err error) error) error {
 	return f.checksumFiles(ctx, func(file string, sums []checksum) error {
-		kept := slices.DeleteFunc(slices.Clone(sums), func(c checksum) bool {
-			_, drop := slices.BinarySearchFunc(names, c.name, compareNames)
-			return drop
-		})
+		kept := slices.DeleteFunc(slices.Clone(sums), func(c checksum) bool { return drop(c.name) })
 		if len(kept) == len(sums) {
 			return nil
 		}
+		// Opened first, so that one that can't be emptied isn't copied either.
+		old, err := os.OpenFile(f.path(checksumsDir, file), os.O_WRONLY, 0)
+		if err != nil {
+			return refused(file, fmt.Errorf("emptying a file: %w", err))
+		}
 		if len(kept) > 0 {
 			if err := f.addSums(runOf(file), kept); err != nil {
+				_ = old.Close()
 				return err
 			}
 		}
-		return f.retire(checksumsDir, file)
+		return f.retire(old, checksumsDir, file)
 	})
 }
 
-// retire removes a file so that a power cut can't bring back what it held,
+// retire removes a file, which old has open, so that a power cut can't bring back what it held,
 // even where a folder can't be synced: it empties the file first, and makes
 // that durable. An old checksum that came back would call a chunk that was
 // copied again since damaged.
-func (f *folder) retire(elem ...string) error {
-	file, err := os.OpenFile(f.path(elem...), os.O_WRONLY|os.O_TRUNC, 0)
-	if err != nil {
-		return fmt.Errorf("emptying a file: %w", err)
-	}
-	if err := errors.Join(file.Sync(), file.Close()); err != nil {
+func (f *folder) retire(old *os.File, elem ...string) error {
+	if err := errors.Join(old.Truncate(0), old.Sync(), old.Close()); err != nil {
 		return fmt.Errorf("emptying a file: %w", err)
 	}
 	return f.remove(elem...)
