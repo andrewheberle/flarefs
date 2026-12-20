@@ -19,7 +19,7 @@ const configFileName = "config.json"
 // set. The token never goes in it, and nor do flags for tests.
 var configFlags = []string{
 	"cache-dir", "cache-size", "log-level", "log-file", "reconnect-timeout", "unc-name",
-	"trace", "trace-file", "trace-names", "trace-min-duration",
+	"trace", "trace-file", "trace-names", "trace-min-duration", "ignore-device-settings",
 	"metrics-addr", "metrics-path", "metrics-exemplar-label",
 }
 

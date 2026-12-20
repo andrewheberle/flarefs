@@ -23,7 +23,8 @@ func serve(ctx context.Context, cfg mountConfig, fsys *volume.Volume, logger *sl
 		return err
 	}
 	fsys.SetInvalidator(m.Invalidator())
-	logger.Info("mounted", slog.String("mountpoint", cfg.mountpoint), slog.String("version", buildinfo.Get().Version))
+	logger.Info("mounted", append([]any{slog.String("mountpoint", cfg.mountpoint), slog.String("version", buildinfo.Get().Version)},
+		cfg.deviceAttrs()...)...)
 
 	unmounted := make(chan struct{})
 	go func() {
