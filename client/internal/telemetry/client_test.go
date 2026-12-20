@@ -49,6 +49,43 @@ func TestHTTPClientRefusesRedirectToHTTP(t *testing.T) {
 	}
 }
 
+// TestHTTPClientRefusesRedirectToAnotherHost has an https collector
+// redirect an export to another https server, which must receive neither
+// the headers nor the data, as Go copies a header such as X-Api-Key to
+// any host.
+func TestHTTPClientRefusesRedirectToAnotherHost(t *testing.T) {
+	var other atomic.Int32
+	elsewhere := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		other.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(elsewhere.Close)
+	collector := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, elsewhere.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(collector.Close)
+
+	// httptest's servers share one certificate, so trusting the
+	// collector's trusts the other too, and only the redirect check stops
+	// the export.
+	client, err := HTTPClient(trusting(t, collector), Traces)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, collector.URL+"/v1/traces", strings.NewReader("spans"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-Api-Key", secret)
+	if resp, err := client.Do(req); err == nil {
+		_ = resp.Body.Close()
+		t.Fatalf("the export was redirected to another host, status %s", resp.Status)
+	}
+	if n := other.Load(); n != 0 {
+		t.Errorf("the other server got %d requests, want none", n)
+	}
+}
+
 func TestHTTPClientFollowsHTTPSRedirects(t *testing.T) {
 	var got atomic.Value
 	collector := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
