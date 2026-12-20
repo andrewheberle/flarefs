@@ -953,13 +953,33 @@ type passes string
 
 func (p passes) ChunkPass() string { return string(p) }
 
+// The headers a chunk request carries its Chunk pass in, spelled out rather
+// than taken from chunkPassHeader, so the tests pin the name on the wire.
+const (
+	passHeader    = "X-FlareFS-Chunk-Pass-Token"
+	oldPassHeader = "X-FlareFS-Chunk-Pass"
+)
+
+// TestChunkPassHeaderIsRedacted checks that the header's name is one
+// Workers Logs redacts: one containing auth, jwt, key, secret or token.
+// The Worker's logs keep request headers whose names don't match in full.
+func TestChunkPassHeaderIsRedacted(t *testing.T) {
+	if chunkPassHeader != passHeader {
+		t.Errorf("chunkPassHeader = %q, want %q", chunkPassHeader, passHeader)
+	}
+	if !strings.Contains(strings.ToLower(chunkPassHeader), "token") {
+		t.Errorf("%q doesn't contain %q, so Workers Logs would keep its value", chunkPassHeader, "token")
+	}
+}
+
 func TestChunkRequestsCarryTheChunkPass(t *testing.T) {
 	chunk := []byte("passed")
 	hash := sha256.Sum256(chunk)
-	var got atomic.Pointer[[]string]
+	var got, old atomic.Pointer[[]string]
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		v := r.Header.Values(chunkPassHeader)
+		v, o := r.Header.Values(passHeader), r.Header.Values(oldPassHeader)
 		got.Store(&v)
+		old.Store(&o)
 		if r.Method == http.MethodPut {
 			w.WriteHeader(http.StatusCreated)
 			return
@@ -989,11 +1009,17 @@ func TestChunkRequestsCarryTheChunkPass(t *testing.T) {
 			if v := *got.Load(); !slices.Equal(v, tt.want) {
 				t.Errorf("GET sent %q, want %q", v, tt.want)
 			}
+			if o := *old.Load(); o != nil {
+				t.Errorf("GET sent the old header %q", o)
+			}
 			if err := f.Upload(t.Context(), hash, chunk); err != nil {
 				t.Fatal(err)
 			}
 			if v := *got.Load(); !slices.Equal(v, tt.want) {
 				t.Errorf("PUT sent %q, want %q", v, tt.want)
+			}
+			if o := *old.Load(); o != nil {
+				t.Errorf("PUT sent the old header %q", o)
 			}
 		})
 	}
@@ -1007,7 +1033,7 @@ func TestChunkPassStaysOnTheServer(t *testing.T) {
 	hash := sha256.Sum256(chunk)
 	var got atomic.Pointer[[]string]
 	serve := func(w http.ResponseWriter, r *http.Request) {
-		v := r.Header.Values(chunkPassHeader)
+		v := r.Header.Values(passHeader)
 		got.Store(&v)
 		_, _ = w.Write(chunk)
 	}

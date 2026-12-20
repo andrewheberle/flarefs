@@ -1791,10 +1791,10 @@ type HelloResult struct {
 	// changes. A client that last saw another value drops everything it knows
 	// of the Volume by ID, as IDs given out since may now name other files.
 	Incarnation []byte `protobuf:"bytes,11,opt,name=incarnation,proto3" json:"incarnation,omitempty"`
-	// The Session's Chunk pass (ADR 0046): sent in the X-FlareFS-Chunk-Pass
-	// header beside the bearer token on chunk requests, so the Worker
-	// authorizes them without reading KV. It expires with the sign-in, and
-	// each RenewResult gives a new one. Empty when the server issues none: for
+	// The Session's Chunk pass (ADR 0046): sent in the
+	// X-FlareFS-Chunk-Pass-Token header beside the bearer token on chunk
+	// requests, so the Worker authorizes them without reading KV. It expires
+	// with the sign-in, and each RenewResult gives a new one. Empty when the server issues none: for
 	// a sign-in that doesn't expire, a Service account, or a deployment
 	// without passes. The client keeps it in memory only.
 	ChunkPass string `protobuf:"bytes,12,opt,name=chunk_pass,json=chunkPass,proto3" json:"chunk_pass,omitempty"`

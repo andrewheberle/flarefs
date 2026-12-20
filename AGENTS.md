@@ -79,6 +79,7 @@ These apply to both packages, except where they name the Worker or workerd. In `
 - `compatibility_date` in `server/wrangler.jsonc` changes the Worker's runtime behaviour. It moves only when asked, after reading the compatibility flag changes between the old and new dates.
 - Put packages bundled into the Worker in `dependencies`, and tools (wrangler, vitest, typescript, eslint, the Workers types) in `devDependencies`. Renovate commits updates to `dependencies` as `fix(deps)`, which releases, and to `devDependencies` as `chore(deps)`, which doesn't.
 - `strict` mode is on. Fix type errors in the code; `tsconfig.json` stays as strict as it is.
+- A request header that carries a credential needs a name Workers Logs redact: one containing `auth`, `jwt`, `key`, `secret` or `token`. Workers Logs keep other headers' values in full.
 - Use `unknown` and narrow it, rather than `any`. Use non-null assertions (`!`) and `as` casts only where there's no alternative, with a comment explaining why.
 - Model variants as discriminated unions, and narrow on the discriminant. Make exhaustive checks with a `never` default case.
 - Use `import type` for type-only imports.

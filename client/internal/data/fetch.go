@@ -69,8 +69,10 @@ type PassSource interface {
 	ChunkPass() string
 }
 
-// chunkPassHeader carries the Chunk pass beside the bearer token.
-const chunkPassHeader = "X-FlareFS-Chunk-Pass"
+// chunkPassHeader carries the Chunk pass beside the bearer token. A pass is a
+// credential, so the name contains "token": Workers Logs keep a request
+// header's value unless its name contains auth, jwt, key, secret or token.
+const chunkPassHeader = "X-FlareFS-Chunk-Pass-Token"
 
 // HTTPFetcher downloads and uploads chunks at the Worker's chunk endpoint,
 // `/v1/volumes/<volume>/chunks/<sha256>`, with the bearer token, and the
