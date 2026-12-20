@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797771386004,
+  "lastUpdate": 1797771386258,
   "repoUrl": "https://github.com/andrewheberle/flarefs",
   "entries": {
     "scenarios-linux-steady": [
@@ -37950,6 +37950,58 @@ window.BENCHMARK_DATA = {
             "name": "write-large-file-warm/close",
             "value": 66.7,
             "range": "p90 +1.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "29139614+renovate[bot]@users.noreply.github.com",
+            "name": "renovate[bot]",
+            "username": "renovate[bot]"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "baa332f9ec7aab7e8361320c4998bd6a68de1a8a",
+          "message": "fix(deps): update module go.opentelemetry.io/proto/otlp to v1.12.0 (#540)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-20T20:38:21+08:00",
+          "tree_id": "aa623c0b60db1e9dc7e04ce1bf26670756ece617",
+          "url": "https://github.com/andrewheberle/flarefs/commit/baa332f9ec7aab7e8361320c4998bd6a68de1a8a"
+        },
+        "date": 1797771386206,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5161.5,
+            "range": "p90 +33.9",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1202.7,
+            "range": "p90 +27.6",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 228.6,
+            "range": "p90 +1.1",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 65.6,
+            "range": "p90 +0.3",
             "unit": "ms",
             "extra": "3 runs, kept cache"
           }
