@@ -3,3 +3,6 @@
 
 # Coverage profiles (codecov.yml)
 coverage.txt
+
+# Claude Code's local state, such as the worktrees its agents work in
+.claude/
