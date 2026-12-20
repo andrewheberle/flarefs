@@ -217,6 +217,8 @@ func TestRunMountPushesLogsFromDeviceSettings(t *testing.T) {
 		wantAttrs    []string
 		// wantWarning is in the local log.
 		wantWarning string
+		// env is set for the mount.
+		env map[string]string
 	}{
 		{
 			name:         "applied after the first Hello",
@@ -259,6 +261,14 @@ func TestRunMountPushesLogsFromDeviceSettings(t *testing.T) {
 			wantWarning: "--trace-names is on, so logs don't follow the Device settings",
 		},
 		{
+			// The settings' push can't start, as the timeout for its own
+			// client isn't valid: the mount goes on without it.
+			name:        "settings that can't be applied",
+			env:         map[string]string{"OTEL_EXPORTER_OTLP_LOGS_TIMEOUT": "soon"},
+			wantAttrs:   []string{"logs=\"device settings\""},
+			wantWarning: "not pushing logs as the Device settings say",
+		},
+		{
 			name:      "trace-names with a local push",
 			flags:     []string{"--trace-names", "--logs"},
 			local:     true,
@@ -269,6 +279,9 @@ func TestRunMountPushesLogsFromDeviceSettings(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			logsEnv(t)
+			for k, v := range tt.env {
+				t.Setenv(k, v)
+			}
 			remote := otlptest.NewTLS(t)
 			local := otlptest.New(t)
 			if tt.local {

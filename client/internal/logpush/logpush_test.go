@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andrewheberle/flarefs/client/internal/logattr"
 	"github.com/andrewheberle/flarefs/client/internal/otlptest"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/resource"
@@ -181,6 +182,35 @@ func TestPushErrorsGoToTheLocalLogOnly(t *testing.T) {
 	got := r.Messages()
 	if !slices.Equal(got, []string{"sent"}) {
 		t.Errorf("sent %q, want only the record after the refused export", got)
+	}
+}
+
+// TestPushRedact checks a push with Redact sends logattr.Redacted for a
+// value marked logattr.Local, as for a push the Device settings started,
+// and one without it sends the value.
+func TestPushRedact(t *testing.T) {
+	for _, redact := range []bool{true, false} {
+		t.Run(map[bool]string{true: "redacted", false: "as it is"}[redact], func(t *testing.T) {
+			r := otlptest.New(t)
+			logsEnv(t, r)
+			p, stop := start(t, slog.LevelInfo, Options{Redact: redact})
+			slog.New(p).With(logattr.Local("cache_dir", "/home/alice/.cache")).Info("mounted", logattr.Local("mountpoint", "/home/alice/FlareFS"), slog.String("volume", "home"))
+			stop()
+			records := r.LogRecords()
+			if len(records) != 1 {
+				t.Fatalf("%d records, want 1", len(records))
+			}
+			got := otlptest.Attributes(records[0].GetAttributes())
+			want := map[string]string{"cache_dir": "/home/alice/.cache", "mountpoint": "/home/alice/FlareFS", "volume": "home"}
+			if redact {
+				want["cache_dir"], want["mountpoint"] = logattr.Redacted, logattr.Redacted
+			}
+			for k, v := range want {
+				if got[k] != v {
+					t.Errorf("%s = %q, want %q", k, got[k], v)
+				}
+			}
+		})
 	}
 }
 
