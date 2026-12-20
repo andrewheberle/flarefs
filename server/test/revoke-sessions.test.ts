@@ -131,7 +131,9 @@ describe("revoking by Principal or Device, once a Grant has expired (#453)", () 
     const device = newDevice();
     const account: Principal = { name: "svc:bystander", grant: sessionKeyOf(newDevice()), device };
     const robot = await connectAs(account);
-    const otherDevice = await connectAs({ name: email, grant: crypto.randomUUID(), device: newDevice() });
+    const theirs = newDevice();
+    const otherDevice = await connectAs({ name: email, grant: crypto.randomUUID(), device: theirs });
+    await otherDevice.call({ case: "hello", value: { protocolVersion: 1, machine: "bystander", deviceId: theirs } });
     const anotherDevice = newDevice();
     const otherPrincipal = await connectAs({ name: newEmail(), grant: crypto.randomUUID(), device: anotherDevice });
 
@@ -151,8 +153,21 @@ describe("revoking by Principal or Device, once a Grant has expired (#453)", () 
     }
     // Its own route still closes it.
     const again = await connectAs(account);
+    await again.call({ case: "hello", value: { protocolVersion: 1, machine: "bystander", deviceId: device } });
     expect(await open().closeSessions([accountSessionKeyOf(device)])).toBeGreaterThanOrEqual(1);
     expect(await again.closed).toBe(1008);
+  });
+
+  it("also closes a WebSocket that hasn't said Hello, without counting it as a Session, and a Session with no Grant", async () => {
+    const email = newEmail();
+    const grant = crypto.randomUUID();
+    const waiting = await connectAs({ name: email, grant });
+    const ungranted = await connectAs({ name: email });
+    expect((await ungranted.call(hello())).result.case).toBe("hello");
+
+    expect(await revoke(`principal=${email}`)).toEqual({ revoked: 0, sessionsClosed: 1 });
+    expect(await Promise.all([waiting.closed, ungranted.closed])).toEqual([1008, 1008]);
+    await expect(connectAs({ name: email, grant })).rejects.toThrow("HTTP 401");
   });
 
   it("closes nothing for one Grant that has gone, though its Principal has a Session open", async () => {

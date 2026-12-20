@@ -1046,7 +1046,7 @@ export class VolumeObject extends DurableObject<Env> {
    * keys too, in case KV's listing only missed a new Grant. It leaves service
    * accounts' Sessions, whose keys are revoked by a route of their own.
    *
-   * @returns How many WebSockets it closed.
+   * @returns How many Sessions it closed. A WebSocket that hasn't said Hello is closed too, but isn't one yet.
    * @throws Error if a Rollback has begun, as the keys would be lost with the storage.
    */
   closeSessions(keys: readonly string[], of: SessionsOf | null = null): number {
@@ -1075,6 +1075,8 @@ export class VolumeObject extends DurableObject<Env> {
         sql.exec("INSERT OR REPLACE INTO revoked_grants (grant_key, until_ms) VALUES (?, ?)", key, now + REVOKED_KEEP_MS);
       }
     });
+    // Counted first, as closing them detaches their Sessions.
+    const sessions = new Set(due.flatMap((ws) => readAttachment(ws)?.session ?? []));
     for (const ws of due) {
       // Read again, as an earlier one's push may have changed it.
       const attachment = readAttachment(ws);
@@ -1082,7 +1084,7 @@ export class VolumeObject extends DurableObject<Env> {
         this.shut(ws, attachment, 1008, "the sign-in was revoked");
       }
     }
-    return due.length;
+    return sessions.size;
   }
 
   /**
