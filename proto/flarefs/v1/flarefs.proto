@@ -322,6 +322,42 @@ message HelloResult {
   // a sign-in that doesn't expire, a Service account, or a deployment
   // without passes. The client keeps it in memory only.
   string chunk_pass = 12;
+  // The Device's settings (ADR 0029): the Volume's, with the Device's own
+  // winning. Unset when the Hello carried no device_id, or the Volume has
+  // none for the Device. A client applies a setting only where its machine
+  // hasn't set its own, and only from a mount's first Hello.
+  DeviceSettings device_settings = 13;
+}
+
+// Settings a Volume gives a Device at Hello (ADR 0029). A client ignores
+// fields it doesn't know.
+message DeviceSettings {
+  // Unset when no telemetry setting is set.
+  TelemetrySettings telemetry = 1;
+}
+
+// Where and what a Device sends over OTLP (ADR 0029). Each field is
+// optional, so that unset, which leaves it to the machine, differs from off.
+message TelemetrySettings {
+  // Whether to export traces.
+  optional bool traces = 1;
+  // Whether to export metrics.
+  optional bool metrics = 2;
+  // Whether to export logs.
+  optional bool logs = 3;
+  // The OTLP/HTTP endpoint, an https URL, to which the client adds each
+  // signal's path, as for OTEL_EXPORTER_OTLP_ENDPOINT. Unset to leave it to
+  // the machine.
+  optional string endpoint = 4;
+  // The headers to send to the endpoint, such as its credentials. They come
+  // only with an endpoint, and go together with it: a client that uses a
+  // signal's endpoint from its machine uses none of these headers for that
+  // signal, and one that uses its machine's headers ignores this endpoint.
+  // Never logged.
+  map<string, string> headers = 5;
+  // Drop traces of file system calls that took less than this, in
+  // milliseconds, as --trace-min-duration does; 0 keeps them all.
+  optional uint32 trace_min_duration_ms = 6;
 }
 
 // A file or folder, as Lookup, ReadDir and Open return it.

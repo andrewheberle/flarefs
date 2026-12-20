@@ -13,6 +13,7 @@ import { Phase } from "../src/volume/gc";
 import { expireBatch } from "../src/volume/history";
 import { VolumeObject } from "../src/volume/object";
 import { PageSweep } from "../src/volume/pages";
+import { putSettings } from "../src/volume/settings";
 import { Refusal } from "../src/volume/refusal";
 import { ALL, DELETE, READ, WRITE } from "../src/volume/share";
 import { sweepBatch, type SweepStore } from "../src/volume/sweep";
@@ -245,6 +246,17 @@ describe("an export", () => {
       expect(destination.pages).toEqual([["entry 1"]]);
       exportAll(sql, destination, { kind: "since", finished }, () => NOW + HOUR);
       expect(destination.pages[1]).toEqual([]);
+    });
+  });
+
+  it("holds no Device settings, whose headers may be credentials (ADR 0029)", async () => {
+    await inVolume((sql) => {
+      putSettings(sql, null, { endpoint: "https://otlp.example.com", headers: { Authorization: "Basic settings-secret" } });
+      const destination = new Destination();
+      exportAll(sql, destination, FULL, () => NOW);
+      expect(destination.pages).toEqual([["entry 1"]]);
+      const text = destination.prune().map((r) => (r.value === null ? "" : new TextDecoder().decode(r.value)));
+      expect(text.join("")).not.toContain("settings-secret");
     });
   });
 

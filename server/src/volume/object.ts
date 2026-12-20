@@ -62,6 +62,7 @@ import {
 import { MIGRATION_LIMITS, endPass, migrateBatch, needsPass, passInProgress, startPass, type MigrationLimits } from "./migrate";
 import { MOVE_LIMITS, endMove, moveBatch, moveInProgress, needsMove, startMove, type MoveLimits } from "./move";
 import { MIGRATIONS, migrate } from "./schema";
+import { helloSettings } from "./settings";
 import { holders } from "./handles";
 import {
   closeSession,
@@ -1768,6 +1769,11 @@ export class VolumeObject extends DurableObject<Env> {
           : "this sign-in belongs to another Device: run flarefs login on this one",
       );
     }
+    // A sign-in tied to no Device, such as the web app's, names none: it
+    // would otherwise be given any Device's cache key and settings.
+    if (attachment.device === null && deviceId !== "") {
+      return refusal(id, Code.ACCESS_DENIED, "this sign-in isn't tied to a Device, so its Hello can't name one");
+    }
     if (deviceId !== "" && !isDeviceId(deviceId)) {
       return refusal(id, Code.INVALID_ARGUMENT, "the device ID must be 32 lowercase hex characters");
     }
@@ -2044,6 +2050,7 @@ export class VolumeObject extends DurableObject<Env> {
           resumed: resumed !== null,
           incarnation: incarnation(this.ctx.storage.sql),
           chunkPass,
+          deviceSettings: helloSettings(this.ctx.storage.sql, device),
         },
       },
     });

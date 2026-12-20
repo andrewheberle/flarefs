@@ -428,6 +428,16 @@ export const MIGRATIONS: readonly Migration[] = [
   (sql: SqlStorage): void => {
     sql.exec("ALTER TABLE changes ADD COLUMN lineage INTEGER");
   },
+
+  // 25: Device settings (ADR 0029, settings.ts). The Volume's own set is the
+  // row whose `device` is the empty string, and each Device with a set of its
+  // own has a row under its device ID. `settings` is the set as JSON.
+  (sql: SqlStorage): void => {
+    sql.exec(`CREATE TABLE device_settings (
+      device   TEXT PRIMARY KEY,
+      settings TEXT NOT NULL
+    ) WITHOUT ROWID`);
+  },
 ];
 
 /**

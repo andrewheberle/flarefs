@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Code, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
 import { CACHE_KEY_LENGTH, isDeviceId } from "../src/volume/devices";
 import type { VolumeObject } from "../src/volume/object";
-import { connect } from "./client";
+import { connect, toVolume } from "./client";
 
 const dev = (): DurableObjectStub => env.VOLUMES.get(env.VOLUMES.idFromName("dev"));
 
@@ -15,7 +15,7 @@ function newDevice(): string {
 
 /** Says Hello on a new connection, with `deviceId` if it's given, and returns the reply. */
 async function helloAs(deviceId?: string): Promise<Reply> {
-  const client = await connect();
+  const client = await connect({}, toVolume("dev", undefined, undefined, deviceId));
   const reply = await client.call({ case: "hello", value: { protocolVersion: 1, machine: "test-machine", deviceId } });
   client.close();
   return reply;
@@ -58,6 +58,13 @@ describe("a Device's cache key", () => {
     expect(rows).toBe(1);
   });
 
+  it("isn't given to a sign-in tied to no Device, such as the web app's, whose Hello can't name one", async () => {
+    const client = await connect();
+    const reply = await client.call({ case: "hello", value: { protocolVersion: 1, machine: "test-machine", deviceId: newDevice() } });
+    client.close();
+    expect(reply.result.case === "error" ? reply.result.value.code : undefined).toBe(Code.ACCESS_DENIED);
+  });
+
   it("isn't given without a device ID, so an older client still mounts", async () => {
     expect(cacheKeyOf(await helloAs())).toHaveLength(0);
   });
@@ -87,8 +94,9 @@ describe("a Device's cache key", () => {
     await runInDurableObject(dev(), () => undefined);
     await evictDurableObject(dev());
     const machine = `closed-${crypto.randomUUID()}`;
-    const client = await connect();
-    void client.call({ case: "hello", value: { protocolVersion: 1, machine, deviceId: newDevice() } });
+    const device = newDevice();
+    const client = await connect({}, toVolume("dev", undefined, undefined, device));
+    void client.call({ case: "hello", value: { protocolVersion: 1, machine, deviceId: device } });
     client.close();
     // Long enough for the key to load and the Hello to finish.
     await new Promise((resolve) => setTimeout(resolve, 200));
@@ -110,8 +118,9 @@ describe("a Device's cache key", () => {
     });
     await evictDurableObject(stub);
     try {
-      const client = await connect();
-      void client.call({ case: "hello", value: { protocolVersion: 1, machine: "test-machine", deviceId: newDevice() } });
+      const device = newDevice();
+      const client = await connect({}, toVolume("dev", undefined, undefined, device));
+      void client.call({ case: "hello", value: { protocolVersion: 1, machine: "test-machine", deviceId: device } });
       expect(await client.closed).toBe(1011);
       expect(error).toHaveBeenCalledWith(expect.objectContaining({ message: "a Device's cache key" }));
     } finally {

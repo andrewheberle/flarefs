@@ -1797,9 +1797,14 @@ type HelloResult struct {
 	// each RenewResult gives a new one. Empty when the server issues none: for
 	// a sign-in that doesn't expire, a Service account, or a deployment
 	// without passes. The client keeps it in memory only.
-	ChunkPass     string `protobuf:"bytes,12,opt,name=chunk_pass,json=chunkPass,proto3" json:"chunk_pass,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	ChunkPass string `protobuf:"bytes,12,opt,name=chunk_pass,json=chunkPass,proto3" json:"chunk_pass,omitempty"`
+	// The Device's settings (ADR 0029): the Volume's, with the Device's own
+	// winning. Unset when the Hello carried no device_id, or the Volume has
+	// none for the Device. A client applies a setting only where its machine
+	// hasn't set its own, and only from a mount's first Hello.
+	DeviceSettings *DeviceSettings `protobuf:"bytes,13,opt,name=device_settings,json=deviceSettings,proto3" json:"device_settings,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *HelloResult) Reset() {
@@ -1916,6 +1921,159 @@ func (x *HelloResult) GetChunkPass() string {
 	return ""
 }
 
+func (x *HelloResult) GetDeviceSettings() *DeviceSettings {
+	if x != nil {
+		return x.DeviceSettings
+	}
+	return nil
+}
+
+// Settings a Volume gives a Device at Hello (ADR 0029). A client ignores
+// fields it doesn't know.
+type DeviceSettings struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Unset when no telemetry setting is set.
+	Telemetry     *TelemetrySettings `protobuf:"bytes,1,opt,name=telemetry,proto3" json:"telemetry,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeviceSettings) Reset() {
+	*x = DeviceSettings{}
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeviceSettings) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeviceSettings) ProtoMessage() {}
+
+func (x *DeviceSettings) ProtoReflect() protoreflect.Message {
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeviceSettings.ProtoReflect.Descriptor instead.
+func (*DeviceSettings) Descriptor() ([]byte, []int) {
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *DeviceSettings) GetTelemetry() *TelemetrySettings {
+	if x != nil {
+		return x.Telemetry
+	}
+	return nil
+}
+
+// Where and what a Device sends over OTLP (ADR 0029). Each field is
+// optional, so that unset, which leaves it to the machine, differs from off.
+type TelemetrySettings struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Whether to export traces.
+	Traces *bool `protobuf:"varint,1,opt,name=traces,proto3,oneof" json:"traces,omitempty"`
+	// Whether to export metrics.
+	Metrics *bool `protobuf:"varint,2,opt,name=metrics,proto3,oneof" json:"metrics,omitempty"`
+	// Whether to export logs.
+	Logs *bool `protobuf:"varint,3,opt,name=logs,proto3,oneof" json:"logs,omitempty"`
+	// The OTLP/HTTP endpoint, an https URL, to which the client adds each
+	// signal's path, as for OTEL_EXPORTER_OTLP_ENDPOINT. Unset to leave it to
+	// the machine.
+	Endpoint *string `protobuf:"bytes,4,opt,name=endpoint,proto3,oneof" json:"endpoint,omitempty"`
+	// The headers to send to the endpoint, such as its credentials. They come
+	// only with an endpoint, and go together with it: a client that uses a
+	// signal's endpoint from its machine uses none of these headers for that
+	// signal, and one that uses its machine's headers ignores this endpoint.
+	// Never logged.
+	Headers map[string]string `protobuf:"bytes,5,rep,name=headers,proto3" json:"headers,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// Drop traces of file system calls that took less than this, in
+	// milliseconds, as --trace-min-duration does; 0 keeps them all.
+	TraceMinDurationMs *uint32 `protobuf:"varint,6,opt,name=trace_min_duration_ms,json=traceMinDurationMs,proto3,oneof" json:"trace_min_duration_ms,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *TelemetrySettings) Reset() {
+	*x = TelemetrySettings{}
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TelemetrySettings) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TelemetrySettings) ProtoMessage() {}
+
+func (x *TelemetrySettings) ProtoReflect() protoreflect.Message {
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TelemetrySettings.ProtoReflect.Descriptor instead.
+func (*TelemetrySettings) Descriptor() ([]byte, []int) {
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *TelemetrySettings) GetTraces() bool {
+	if x != nil && x.Traces != nil {
+		return *x.Traces
+	}
+	return false
+}
+
+func (x *TelemetrySettings) GetMetrics() bool {
+	if x != nil && x.Metrics != nil {
+		return *x.Metrics
+	}
+	return false
+}
+
+func (x *TelemetrySettings) GetLogs() bool {
+	if x != nil && x.Logs != nil {
+		return *x.Logs
+	}
+	return false
+}
+
+func (x *TelemetrySettings) GetEndpoint() string {
+	if x != nil && x.Endpoint != nil {
+		return *x.Endpoint
+	}
+	return ""
+}
+
+func (x *TelemetrySettings) GetHeaders() map[string]string {
+	if x != nil {
+		return x.Headers
+	}
+	return nil
+}
+
+func (x *TelemetrySettings) GetTraceMinDurationMs() uint32 {
+	if x != nil && x.TraceMinDurationMs != nil {
+		return *x.TraceMinDurationMs
+	}
+	return 0
+}
+
 // A file or folder, as Lookup, ReadDir and Open return it.
 type Entry struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -1946,7 +2104,7 @@ type Entry struct {
 
 func (x *Entry) Reset() {
 	*x = Entry{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[11]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1958,7 +2116,7 @@ func (x *Entry) String() string {
 func (*Entry) ProtoMessage() {}
 
 func (x *Entry) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[11]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1971,7 +2129,7 @@ func (x *Entry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Entry.ProtoReflect.Descriptor instead.
 func (*Entry) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{11}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *Entry) GetId() uint64 {
@@ -2063,7 +2221,7 @@ type Lookup struct {
 
 func (x *Lookup) Reset() {
 	*x = Lookup{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[12]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2075,7 +2233,7 @@ func (x *Lookup) String() string {
 func (*Lookup) ProtoMessage() {}
 
 func (x *Lookup) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[12]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2088,7 +2246,7 @@ func (x *Lookup) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Lookup.ProtoReflect.Descriptor instead.
 func (*Lookup) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{12}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *Lookup) GetPath() []string {
@@ -2110,7 +2268,7 @@ type LookupResult struct {
 
 func (x *LookupResult) Reset() {
 	*x = LookupResult{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[13]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2122,7 +2280,7 @@ func (x *LookupResult) String() string {
 func (*LookupResult) ProtoMessage() {}
 
 func (x *LookupResult) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[13]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2135,7 +2293,7 @@ func (x *LookupResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LookupResult.ProtoReflect.Descriptor instead.
 func (*LookupResult) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{13}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *LookupResult) GetEntry() *Entry {
@@ -2162,7 +2320,7 @@ type ReadDir struct {
 
 func (x *ReadDir) Reset() {
 	*x = ReadDir{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[14]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2174,7 +2332,7 @@ func (x *ReadDir) String() string {
 func (*ReadDir) ProtoMessage() {}
 
 func (x *ReadDir) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[14]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2187,7 +2345,7 @@ func (x *ReadDir) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadDir.ProtoReflect.Descriptor instead.
 func (*ReadDir) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{14}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *ReadDir) GetFolder() uint64 {
@@ -2207,7 +2365,7 @@ type ReadDirResult struct {
 
 func (x *ReadDirResult) Reset() {
 	*x = ReadDirResult{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[15]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2219,7 +2377,7 @@ func (x *ReadDirResult) String() string {
 func (*ReadDirResult) ProtoMessage() {}
 
 func (x *ReadDirResult) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[15]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2232,7 +2390,7 @@ func (x *ReadDirResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadDirResult.ProtoReflect.Descriptor instead.
 func (*ReadDirResult) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{15}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *ReadDirResult) GetEntries() []*Entry {
@@ -2273,7 +2431,7 @@ type Open struct {
 
 func (x *Open) Reset() {
 	*x = Open{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[16]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2285,7 +2443,7 @@ func (x *Open) String() string {
 func (*Open) ProtoMessage() {}
 
 func (x *Open) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[16]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2298,7 +2456,7 @@ func (x *Open) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Open.ProtoReflect.Descriptor instead.
 func (*Open) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{16}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *Open) GetPath() []string {
@@ -2365,7 +2523,7 @@ type Access struct {
 
 func (x *Access) Reset() {
 	*x = Access{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[17]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2377,7 +2535,7 @@ func (x *Access) String() string {
 func (*Access) ProtoMessage() {}
 
 func (x *Access) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[17]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2390,7 +2548,7 @@ func (x *Access) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Access.ProtoReflect.Descriptor instead.
 func (*Access) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{17}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *Access) GetRead() bool {
@@ -2429,7 +2587,7 @@ type OpenResult struct {
 
 func (x *OpenResult) Reset() {
 	*x = OpenResult{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[18]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2441,7 +2599,7 @@ func (x *OpenResult) String() string {
 func (*OpenResult) ProtoMessage() {}
 
 func (x *OpenResult) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[18]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2454,7 +2612,7 @@ func (x *OpenResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OpenResult.ProtoReflect.Descriptor instead.
 func (*OpenResult) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{18}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *OpenResult) GetEntry() *Entry {
@@ -2489,7 +2647,7 @@ type Release struct {
 
 func (x *Release) Reset() {
 	*x = Release{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[19]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2501,7 +2659,7 @@ func (x *Release) String() string {
 func (*Release) ProtoMessage() {}
 
 func (x *Release) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[19]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2514,7 +2672,7 @@ func (x *Release) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Release.ProtoReflect.Descriptor instead.
 func (*Release) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{19}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *Release) GetHandle() uint64 {
@@ -2532,7 +2690,7 @@ type ReleaseResult struct {
 
 func (x *ReleaseResult) Reset() {
 	*x = ReleaseResult{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[20]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2544,7 +2702,7 @@ func (x *ReleaseResult) String() string {
 func (*ReleaseResult) ProtoMessage() {}
 
 func (x *ReleaseResult) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[20]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2557,7 +2715,7 @@ func (x *ReleaseResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReleaseResult.ProtoReflect.Descriptor instead.
 func (*ReleaseResult) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{20}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{22}
 }
 
 // Marks a file or an empty folder Delete pending, or unmarks it: a classic
@@ -2577,7 +2735,7 @@ type SetDelete struct {
 
 func (x *SetDelete) Reset() {
 	*x = SetDelete{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[21]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2589,7 +2747,7 @@ func (x *SetDelete) String() string {
 func (*SetDelete) ProtoMessage() {}
 
 func (x *SetDelete) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[21]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2602,7 +2760,7 @@ func (x *SetDelete) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetDelete.ProtoReflect.Descriptor instead.
 func (*SetDelete) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{21}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *SetDelete) GetId() uint64 {
@@ -2644,7 +2802,7 @@ type Rename struct {
 
 func (x *Rename) Reset() {
 	*x = Rename{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[22]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2656,7 +2814,7 @@ func (x *Rename) String() string {
 func (*Rename) ProtoMessage() {}
 
 func (x *Rename) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[22]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2669,7 +2827,7 @@ func (x *Rename) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Rename.ProtoReflect.Descriptor instead.
 func (*Rename) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{22}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *Rename) GetId() uint64 {
@@ -2716,7 +2874,7 @@ type PosixRename struct {
 
 func (x *PosixRename) Reset() {
 	*x = PosixRename{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[23]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2728,7 +2886,7 @@ func (x *PosixRename) String() string {
 func (*PosixRename) ProtoMessage() {}
 
 func (x *PosixRename) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[23]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2741,7 +2899,7 @@ func (x *PosixRename) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PosixRename.ProtoReflect.Descriptor instead.
 func (*PosixRename) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{23}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *PosixRename) GetFolder() uint64 {
@@ -2787,7 +2945,7 @@ type Unlink struct {
 
 func (x *Unlink) Reset() {
 	*x = Unlink{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[24]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2799,7 +2957,7 @@ func (x *Unlink) String() string {
 func (*Unlink) ProtoMessage() {}
 
 func (x *Unlink) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[24]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2812,7 +2970,7 @@ func (x *Unlink) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Unlink.ProtoReflect.Descriptor instead.
 func (*Unlink) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{24}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *Unlink) GetFolder() uint64 {
@@ -2844,7 +3002,7 @@ type UnlinkResult struct {
 
 func (x *UnlinkResult) Reset() {
 	*x = UnlinkResult{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[25]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2856,7 +3014,7 @@ func (x *UnlinkResult) String() string {
 func (*UnlinkResult) ProtoMessage() {}
 
 func (x *UnlinkResult) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[25]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2869,7 +3027,7 @@ func (x *UnlinkResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnlinkResult.ProtoReflect.Descriptor instead.
 func (*UnlinkResult) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{25}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{27}
 }
 
 // Changes a file's or folder's attributes or times. Unset fields don't change.
@@ -2888,7 +3046,7 @@ type SetInfo struct {
 
 func (x *SetInfo) Reset() {
 	*x = SetInfo{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[26]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2900,7 +3058,7 @@ func (x *SetInfo) String() string {
 func (*SetInfo) ProtoMessage() {}
 
 func (x *SetInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[26]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2913,7 +3071,7 @@ func (x *SetInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetInfo.ProtoReflect.Descriptor instead.
 func (*SetInfo) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{26}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *SetInfo) GetId() uint64 {
@@ -2966,7 +3124,7 @@ type Extent struct {
 
 func (x *Extent) Reset() {
 	*x = Extent{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[27]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2978,7 +3136,7 @@ func (x *Extent) String() string {
 func (*Extent) ProtoMessage() {}
 
 func (x *Extent) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[27]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2991,7 +3149,7 @@ func (x *Extent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Extent.ProtoReflect.Descriptor instead.
 func (*Extent) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{27}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *Extent) GetSha256() []byte {
@@ -3033,7 +3191,7 @@ type GetExtents struct {
 
 func (x *GetExtents) Reset() {
 	*x = GetExtents{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[28]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3045,7 +3203,7 @@ func (x *GetExtents) String() string {
 func (*GetExtents) ProtoMessage() {}
 
 func (x *GetExtents) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[28]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3058,7 +3216,7 @@ func (x *GetExtents) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetExtents.ProtoReflect.Descriptor instead.
 func (*GetExtents) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{28}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *GetExtents) GetId() uint64 {
@@ -3106,7 +3264,7 @@ type GetExtentsResult struct {
 
 func (x *GetExtentsResult) Reset() {
 	*x = GetExtentsResult{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[29]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3118,7 +3276,7 @@ func (x *GetExtentsResult) String() string {
 func (*GetExtentsResult) ProtoMessage() {}
 
 func (x *GetExtentsResult) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[29]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3131,7 +3289,7 @@ func (x *GetExtentsResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetExtentsResult.ProtoReflect.Descriptor instead.
 func (*GetExtentsResult) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{29}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *GetExtentsResult) GetGeneration() uint64 {
@@ -3173,7 +3331,7 @@ type MissingChunks struct {
 
 func (x *MissingChunks) Reset() {
 	*x = MissingChunks{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[30]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3185,7 +3343,7 @@ func (x *MissingChunks) String() string {
 func (*MissingChunks) ProtoMessage() {}
 
 func (x *MissingChunks) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[30]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3198,7 +3356,7 @@ func (x *MissingChunks) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MissingChunks.ProtoReflect.Descriptor instead.
 func (*MissingChunks) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{30}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *MissingChunks) GetHashes() [][]byte {
@@ -3219,7 +3377,7 @@ type MissingChunksResult struct {
 
 func (x *MissingChunksResult) Reset() {
 	*x = MissingChunksResult{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[31]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3231,7 +3389,7 @@ func (x *MissingChunksResult) String() string {
 func (*MissingChunksResult) ProtoMessage() {}
 
 func (x *MissingChunksResult) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[31]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3244,7 +3402,7 @@ func (x *MissingChunksResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MissingChunksResult.ProtoReflect.Descriptor instead.
 func (*MissingChunksResult) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{31}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *MissingChunksResult) GetMissing() [][]byte {
@@ -3301,7 +3459,7 @@ type Commit struct {
 
 func (x *Commit) Reset() {
 	*x = Commit{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[32]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3313,7 +3471,7 @@ func (x *Commit) String() string {
 func (*Commit) ProtoMessage() {}
 
 func (x *Commit) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[32]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3326,7 +3484,7 @@ func (x *Commit) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Commit.ProtoReflect.Descriptor instead.
 func (*Commit) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{32}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *Commit) GetId() uint64 {
@@ -3423,7 +3581,7 @@ type Delta struct {
 
 func (x *Delta) Reset() {
 	*x = Delta{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[33]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3435,7 +3593,7 @@ func (x *Delta) String() string {
 func (*Delta) ProtoMessage() {}
 
 func (x *Delta) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[33]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3448,7 +3606,7 @@ func (x *Delta) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Delta.ProtoReflect.Descriptor instead.
 func (*Delta) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{33}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *Delta) GetSplices() []*Splice {
@@ -3482,7 +3640,7 @@ type Splice struct {
 
 func (x *Splice) Reset() {
 	*x = Splice{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[34]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3494,7 +3652,7 @@ func (x *Splice) String() string {
 func (*Splice) ProtoMessage() {}
 
 func (x *Splice) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[34]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3507,7 +3665,7 @@ func (x *Splice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Splice.ProtoReflect.Descriptor instead.
 func (*Splice) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{34}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *Splice) GetAt() uint32 {
@@ -3545,7 +3703,7 @@ type ListGenerations struct {
 
 func (x *ListGenerations) Reset() {
 	*x = ListGenerations{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[35]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3557,7 +3715,7 @@ func (x *ListGenerations) String() string {
 func (*ListGenerations) ProtoMessage() {}
 
 func (x *ListGenerations) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[35]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3570,7 +3728,7 @@ func (x *ListGenerations) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListGenerations.ProtoReflect.Descriptor instead.
 func (*ListGenerations) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{35}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *ListGenerations) GetId() uint64 {
@@ -3590,7 +3748,7 @@ type ListGenerationsResult struct {
 
 func (x *ListGenerationsResult) Reset() {
 	*x = ListGenerationsResult{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[36]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3602,7 +3760,7 @@ func (x *ListGenerationsResult) String() string {
 func (*ListGenerationsResult) ProtoMessage() {}
 
 func (x *ListGenerationsResult) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[36]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3615,7 +3773,7 @@ func (x *ListGenerationsResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListGenerationsResult.ProtoReflect.Descriptor instead.
 func (*ListGenerationsResult) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{36}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *ListGenerationsResult) GetGenerations() []*HistoricGeneration {
@@ -3653,7 +3811,7 @@ type HistoricGeneration struct {
 
 func (x *HistoricGeneration) Reset() {
 	*x = HistoricGeneration{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[37]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3665,7 +3823,7 @@ func (x *HistoricGeneration) String() string {
 func (*HistoricGeneration) ProtoMessage() {}
 
 func (x *HistoricGeneration) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[37]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3678,7 +3836,7 @@ func (x *HistoricGeneration) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HistoricGeneration.ProtoReflect.Descriptor instead.
 func (*HistoricGeneration) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{37}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *HistoricGeneration) GetId() uint64 {
@@ -3773,7 +3931,7 @@ type Restore struct {
 
 func (x *Restore) Reset() {
 	*x = Restore{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[38]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3785,7 +3943,7 @@ func (x *Restore) String() string {
 func (*Restore) ProtoMessage() {}
 
 func (x *Restore) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[38]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3798,7 +3956,7 @@ func (x *Restore) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Restore.ProtoReflect.Descriptor instead.
 func (*Restore) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{38}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *Restore) GetId() uint64 {
@@ -3866,7 +4024,7 @@ type ListDeleted struct {
 
 func (x *ListDeleted) Reset() {
 	*x = ListDeleted{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[39]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3878,7 +4036,7 @@ func (x *ListDeleted) String() string {
 func (*ListDeleted) ProtoMessage() {}
 
 func (x *ListDeleted) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[39]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3891,7 +4049,7 @@ func (x *ListDeleted) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListDeleted.ProtoReflect.Descriptor instead.
 func (*ListDeleted) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{39}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *ListDeleted) GetPath() []string {
@@ -3934,7 +4092,7 @@ type ListDeletedResult struct {
 
 func (x *ListDeletedResult) Reset() {
 	*x = ListDeletedResult{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[40]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3946,7 +4104,7 @@ func (x *ListDeletedResult) String() string {
 func (*ListDeletedResult) ProtoMessage() {}
 
 func (x *ListDeletedResult) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[40]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3959,7 +4117,7 @@ func (x *ListDeletedResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListDeletedResult.ProtoReflect.Descriptor instead.
 func (*ListDeletedResult) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{40}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *ListDeletedResult) GetFiles() []*DeletedFile {
@@ -3995,7 +4153,7 @@ type DeletedFile struct {
 
 func (x *DeletedFile) Reset() {
 	*x = DeletedFile{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[41]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4007,7 +4165,7 @@ func (x *DeletedFile) String() string {
 func (*DeletedFile) ProtoMessage() {}
 
 func (x *DeletedFile) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[41]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4020,7 +4178,7 @@ func (x *DeletedFile) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeletedFile.ProtoReflect.Descriptor instead.
 func (*DeletedFile) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{41}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *DeletedFile) GetId() uint64 {
@@ -4065,7 +4223,7 @@ type ListHolders struct {
 
 func (x *ListHolders) Reset() {
 	*x = ListHolders{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[42]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4077,7 +4235,7 @@ func (x *ListHolders) String() string {
 func (*ListHolders) ProtoMessage() {}
 
 func (x *ListHolders) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[42]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4090,7 +4248,7 @@ func (x *ListHolders) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListHolders.ProtoReflect.Descriptor instead.
 func (*ListHolders) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{42}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *ListHolders) GetId() uint64 {
@@ -4111,7 +4269,7 @@ type ListHoldersResult struct {
 
 func (x *ListHoldersResult) Reset() {
 	*x = ListHoldersResult{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[43]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4123,7 +4281,7 @@ func (x *ListHoldersResult) String() string {
 func (*ListHoldersResult) ProtoMessage() {}
 
 func (x *ListHoldersResult) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[43]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4136,7 +4294,7 @@ func (x *ListHoldersResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListHoldersResult.ProtoReflect.Descriptor instead.
 func (*ListHoldersResult) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{43}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *ListHoldersResult) GetHolders() []*Holder {
@@ -4164,7 +4322,7 @@ type Renew struct {
 
 func (x *Renew) Reset() {
 	*x = Renew{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[44]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4176,7 +4334,7 @@ func (x *Renew) String() string {
 func (*Renew) ProtoMessage() {}
 
 func (x *Renew) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[44]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4189,7 +4347,7 @@ func (x *Renew) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Renew.ProtoReflect.Descriptor instead.
 func (*Renew) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{44}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *Renew) GetCredential() string {
@@ -4219,7 +4377,7 @@ type RenewResult struct {
 
 func (x *RenewResult) Reset() {
 	*x = RenewResult{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[45]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4231,7 +4389,7 @@ func (x *RenewResult) String() string {
 func (*RenewResult) ProtoMessage() {}
 
 func (x *RenewResult) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[45]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4244,7 +4402,7 @@ func (x *RenewResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RenewResult.ProtoReflect.Descriptor instead.
 func (*RenewResult) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{45}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *RenewResult) GetExpiresMs() uint64 {
@@ -4293,7 +4451,7 @@ type Holder struct {
 
 func (x *Holder) Reset() {
 	*x = Holder{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[46]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4305,7 +4463,7 @@ func (x *Holder) String() string {
 func (*Holder) ProtoMessage() {}
 
 func (x *Holder) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[46]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4318,7 +4476,7 @@ func (x *Holder) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Holder.ProtoReflect.Descriptor instead.
 func (*Holder) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{46}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *Holder) GetPrincipal() string {
@@ -4442,7 +4600,7 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\asession\x18\x01 \x01(\tR\asession\x12\x16\n" +
 	"\x06secret\x18\x02 \x01(\fR\x06secret\x12\x18\n" +
 	"\ahandles\x18\x03 \x03(\x04R\ahandles\x12 \n" +
-	"\vincarnation\x18\x04 \x01(\fR\vincarnation\"\x9c\x03\n" +
+	"\vincarnation\x18\x04 \x01(\fR\vincarnation\"\xe1\x03\n" +
 	"\vHelloResult\x12\x18\n" +
 	"\asession\x18\x01 \x01(\tR\asession\x12!\n" +
 	"\fvolume_label\x18\x02 \x01(\tR\vvolumeLabel\x12#\n" +
@@ -4458,9 +4616,28 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	" \x01(\bR\racceptsDeltas\x12 \n" +
 	"\vincarnation\x18\v \x01(\fR\vincarnation\x12\x1d\n" +
 	"\n" +
-	"chunk_pass\x18\f \x01(\tR\tchunkPassB\a\n" +
+	"chunk_pass\x18\f \x01(\tR\tchunkPass\x12C\n" +
+	"\x0fdevice_settings\x18\r \x01(\v2\x1a.flarefs.v1.DeviceSettingsR\x0edeviceSettingsB\a\n" +
 	"\x05_sizeB\r\n" +
-	"\v_expires_ms\"\xc1\x02\n" +
+	"\v_expires_ms\"M\n" +
+	"\x0eDeviceSettings\x12;\n" +
+	"\ttelemetry\x18\x01 \x01(\v2\x1d.flarefs.v1.TelemetrySettingsR\ttelemetry\"\x8a\x03\n" +
+	"\x11TelemetrySettings\x12\x1b\n" +
+	"\x06traces\x18\x01 \x01(\bH\x00R\x06traces\x88\x01\x01\x12\x1d\n" +
+	"\ametrics\x18\x02 \x01(\bH\x01R\ametrics\x88\x01\x01\x12\x17\n" +
+	"\x04logs\x18\x03 \x01(\bH\x02R\x04logs\x88\x01\x01\x12\x1f\n" +
+	"\bendpoint\x18\x04 \x01(\tH\x03R\bendpoint\x88\x01\x01\x12D\n" +
+	"\aheaders\x18\x05 \x03(\v2*.flarefs.v1.TelemetrySettings.HeadersEntryR\aheaders\x126\n" +
+	"\x15trace_min_duration_ms\x18\x06 \x01(\rH\x04R\x12traceMinDurationMs\x88\x01\x01\x1a:\n" +
+	"\fHeadersEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\t\n" +
+	"\a_tracesB\n" +
+	"\n" +
+	"\b_metricsB\a\n" +
+	"\x05_logsB\v\n" +
+	"\t_endpointB\x18\n" +
+	"\x16_trace_min_duration_ms\"\xc1\x02\n" +
 	"\x05Entry\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x16\n" +
 	"\x06parent\x18\x02 \x01(\x04R\x06parent\x12\x12\n" +
@@ -4723,7 +4900,7 @@ func file_flarefs_v1_flarefs_proto_rawDescGZIP() []byte {
 }
 
 var file_flarefs_v1_flarefs_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_flarefs_v1_flarefs_proto_msgTypes = make([]protoimpl.MessageInfo, 47)
+var file_flarefs_v1_flarefs_proto_msgTypes = make([]protoimpl.MessageInfo, 50)
 var file_flarefs_v1_flarefs_proto_goTypes = []any{
 	(ChangeKind)(0),               // 0: flarefs.v1.ChangeKind
 	(Code)(0),                     // 1: flarefs.v1.Code
@@ -4741,118 +4918,124 @@ var file_flarefs_v1_flarefs_proto_goTypes = []any{
 	(*Hello)(nil),                 // 13: flarefs.v1.Hello
 	(*Resume)(nil),                // 14: flarefs.v1.Resume
 	(*HelloResult)(nil),           // 15: flarefs.v1.HelloResult
-	(*Entry)(nil),                 // 16: flarefs.v1.Entry
-	(*Lookup)(nil),                // 17: flarefs.v1.Lookup
-	(*LookupResult)(nil),          // 18: flarefs.v1.LookupResult
-	(*ReadDir)(nil),               // 19: flarefs.v1.ReadDir
-	(*ReadDirResult)(nil),         // 20: flarefs.v1.ReadDirResult
-	(*Open)(nil),                  // 21: flarefs.v1.Open
-	(*Access)(nil),                // 22: flarefs.v1.Access
-	(*OpenResult)(nil),            // 23: flarefs.v1.OpenResult
-	(*Release)(nil),               // 24: flarefs.v1.Release
-	(*ReleaseResult)(nil),         // 25: flarefs.v1.ReleaseResult
-	(*SetDelete)(nil),             // 26: flarefs.v1.SetDelete
-	(*Rename)(nil),                // 27: flarefs.v1.Rename
-	(*PosixRename)(nil),           // 28: flarefs.v1.PosixRename
-	(*Unlink)(nil),                // 29: flarefs.v1.Unlink
-	(*UnlinkResult)(nil),          // 30: flarefs.v1.UnlinkResult
-	(*SetInfo)(nil),               // 31: flarefs.v1.SetInfo
-	(*Extent)(nil),                // 32: flarefs.v1.Extent
-	(*GetExtents)(nil),            // 33: flarefs.v1.GetExtents
-	(*GetExtentsResult)(nil),      // 34: flarefs.v1.GetExtentsResult
-	(*MissingChunks)(nil),         // 35: flarefs.v1.MissingChunks
-	(*MissingChunksResult)(nil),   // 36: flarefs.v1.MissingChunksResult
-	(*Commit)(nil),                // 37: flarefs.v1.Commit
-	(*Delta)(nil),                 // 38: flarefs.v1.Delta
-	(*Splice)(nil),                // 39: flarefs.v1.Splice
-	(*ListGenerations)(nil),       // 40: flarefs.v1.ListGenerations
-	(*ListGenerationsResult)(nil), // 41: flarefs.v1.ListGenerationsResult
-	(*HistoricGeneration)(nil),    // 42: flarefs.v1.HistoricGeneration
-	(*Restore)(nil),               // 43: flarefs.v1.Restore
-	(*ListDeleted)(nil),           // 44: flarefs.v1.ListDeleted
-	(*ListDeletedResult)(nil),     // 45: flarefs.v1.ListDeletedResult
-	(*DeletedFile)(nil),           // 46: flarefs.v1.DeletedFile
-	(*ListHolders)(nil),           // 47: flarefs.v1.ListHolders
-	(*ListHoldersResult)(nil),     // 48: flarefs.v1.ListHoldersResult
-	(*Renew)(nil),                 // 49: flarefs.v1.Renew
-	(*RenewResult)(nil),           // 50: flarefs.v1.RenewResult
-	(*Holder)(nil),                // 51: flarefs.v1.Holder
+	(*DeviceSettings)(nil),        // 16: flarefs.v1.DeviceSettings
+	(*TelemetrySettings)(nil),     // 17: flarefs.v1.TelemetrySettings
+	(*Entry)(nil),                 // 18: flarefs.v1.Entry
+	(*Lookup)(nil),                // 19: flarefs.v1.Lookup
+	(*LookupResult)(nil),          // 20: flarefs.v1.LookupResult
+	(*ReadDir)(nil),               // 21: flarefs.v1.ReadDir
+	(*ReadDirResult)(nil),         // 22: flarefs.v1.ReadDirResult
+	(*Open)(nil),                  // 23: flarefs.v1.Open
+	(*Access)(nil),                // 24: flarefs.v1.Access
+	(*OpenResult)(nil),            // 25: flarefs.v1.OpenResult
+	(*Release)(nil),               // 26: flarefs.v1.Release
+	(*ReleaseResult)(nil),         // 27: flarefs.v1.ReleaseResult
+	(*SetDelete)(nil),             // 28: flarefs.v1.SetDelete
+	(*Rename)(nil),                // 29: flarefs.v1.Rename
+	(*PosixRename)(nil),           // 30: flarefs.v1.PosixRename
+	(*Unlink)(nil),                // 31: flarefs.v1.Unlink
+	(*UnlinkResult)(nil),          // 32: flarefs.v1.UnlinkResult
+	(*SetInfo)(nil),               // 33: flarefs.v1.SetInfo
+	(*Extent)(nil),                // 34: flarefs.v1.Extent
+	(*GetExtents)(nil),            // 35: flarefs.v1.GetExtents
+	(*GetExtentsResult)(nil),      // 36: flarefs.v1.GetExtentsResult
+	(*MissingChunks)(nil),         // 37: flarefs.v1.MissingChunks
+	(*MissingChunksResult)(nil),   // 38: flarefs.v1.MissingChunksResult
+	(*Commit)(nil),                // 39: flarefs.v1.Commit
+	(*Delta)(nil),                 // 40: flarefs.v1.Delta
+	(*Splice)(nil),                // 41: flarefs.v1.Splice
+	(*ListGenerations)(nil),       // 42: flarefs.v1.ListGenerations
+	(*ListGenerationsResult)(nil), // 43: flarefs.v1.ListGenerationsResult
+	(*HistoricGeneration)(nil),    // 44: flarefs.v1.HistoricGeneration
+	(*Restore)(nil),               // 45: flarefs.v1.Restore
+	(*ListDeleted)(nil),           // 46: flarefs.v1.ListDeleted
+	(*ListDeletedResult)(nil),     // 47: flarefs.v1.ListDeletedResult
+	(*DeletedFile)(nil),           // 48: flarefs.v1.DeletedFile
+	(*ListHolders)(nil),           // 49: flarefs.v1.ListHolders
+	(*ListHoldersResult)(nil),     // 50: flarefs.v1.ListHoldersResult
+	(*Renew)(nil),                 // 51: flarefs.v1.Renew
+	(*RenewResult)(nil),           // 52: flarefs.v1.RenewResult
+	(*Holder)(nil),                // 53: flarefs.v1.Holder
+	nil,                           // 54: flarefs.v1.TelemetrySettings.HeadersEntry
 }
 var file_flarefs_v1_flarefs_proto_depIdxs = []int32{
 	13, // 0: flarefs.v1.ClientMessage.hello:type_name -> flarefs.v1.Hello
-	17, // 1: flarefs.v1.ClientMessage.lookup:type_name -> flarefs.v1.Lookup
-	19, // 2: flarefs.v1.ClientMessage.read_dir:type_name -> flarefs.v1.ReadDir
-	21, // 3: flarefs.v1.ClientMessage.open:type_name -> flarefs.v1.Open
-	31, // 4: flarefs.v1.ClientMessage.set_info:type_name -> flarefs.v1.SetInfo
-	24, // 5: flarefs.v1.ClientMessage.release:type_name -> flarefs.v1.Release
-	26, // 6: flarefs.v1.ClientMessage.set_delete:type_name -> flarefs.v1.SetDelete
-	27, // 7: flarefs.v1.ClientMessage.rename:type_name -> flarefs.v1.Rename
-	28, // 8: flarefs.v1.ClientMessage.posix_rename:type_name -> flarefs.v1.PosixRename
-	29, // 9: flarefs.v1.ClientMessage.unlink:type_name -> flarefs.v1.Unlink
-	33, // 10: flarefs.v1.ClientMessage.get_extents:type_name -> flarefs.v1.GetExtents
-	35, // 11: flarefs.v1.ClientMessage.missing_chunks:type_name -> flarefs.v1.MissingChunks
-	37, // 12: flarefs.v1.ClientMessage.commit:type_name -> flarefs.v1.Commit
-	40, // 13: flarefs.v1.ClientMessage.list_generations:type_name -> flarefs.v1.ListGenerations
-	43, // 14: flarefs.v1.ClientMessage.restore:type_name -> flarefs.v1.Restore
-	44, // 15: flarefs.v1.ClientMessage.list_deleted:type_name -> flarefs.v1.ListDeleted
-	47, // 16: flarefs.v1.ClientMessage.list_holders:type_name -> flarefs.v1.ListHolders
-	49, // 17: flarefs.v1.ClientMessage.renew:type_name -> flarefs.v1.Renew
+	19, // 1: flarefs.v1.ClientMessage.lookup:type_name -> flarefs.v1.Lookup
+	21, // 2: flarefs.v1.ClientMessage.read_dir:type_name -> flarefs.v1.ReadDir
+	23, // 3: flarefs.v1.ClientMessage.open:type_name -> flarefs.v1.Open
+	33, // 4: flarefs.v1.ClientMessage.set_info:type_name -> flarefs.v1.SetInfo
+	26, // 5: flarefs.v1.ClientMessage.release:type_name -> flarefs.v1.Release
+	28, // 6: flarefs.v1.ClientMessage.set_delete:type_name -> flarefs.v1.SetDelete
+	29, // 7: flarefs.v1.ClientMessage.rename:type_name -> flarefs.v1.Rename
+	30, // 8: flarefs.v1.ClientMessage.posix_rename:type_name -> flarefs.v1.PosixRename
+	31, // 9: flarefs.v1.ClientMessage.unlink:type_name -> flarefs.v1.Unlink
+	35, // 10: flarefs.v1.ClientMessage.get_extents:type_name -> flarefs.v1.GetExtents
+	37, // 11: flarefs.v1.ClientMessage.missing_chunks:type_name -> flarefs.v1.MissingChunks
+	39, // 12: flarefs.v1.ClientMessage.commit:type_name -> flarefs.v1.Commit
+	42, // 13: flarefs.v1.ClientMessage.list_generations:type_name -> flarefs.v1.ListGenerations
+	45, // 14: flarefs.v1.ClientMessage.restore:type_name -> flarefs.v1.Restore
+	46, // 15: flarefs.v1.ClientMessage.list_deleted:type_name -> flarefs.v1.ListDeleted
+	49, // 16: flarefs.v1.ClientMessage.list_holders:type_name -> flarefs.v1.ListHolders
+	51, // 17: flarefs.v1.ClientMessage.renew:type_name -> flarefs.v1.Renew
 	11, // 18: flarefs.v1.ServerMessage.reply:type_name -> flarefs.v1.Reply
 	9,  // 19: flarefs.v1.ServerMessage.changes:type_name -> flarefs.v1.Changes
 	8,  // 20: flarefs.v1.ServerMessage.lost_chunks:type_name -> flarefs.v1.LostChunks
 	7,  // 21: flarefs.v1.ServerMessage.usage:type_name -> flarefs.v1.Usage
 	10, // 22: flarefs.v1.Changes.changes:type_name -> flarefs.v1.Change
 	0,  // 23: flarefs.v1.Change.kind:type_name -> flarefs.v1.ChangeKind
-	16, // 24: flarefs.v1.Change.entry:type_name -> flarefs.v1.Entry
-	16, // 25: flarefs.v1.Change.folder:type_name -> flarefs.v1.Entry
+	18, // 24: flarefs.v1.Change.entry:type_name -> flarefs.v1.Entry
+	18, // 25: flarefs.v1.Change.folder:type_name -> flarefs.v1.Entry
 	12, // 26: flarefs.v1.Reply.error:type_name -> flarefs.v1.Error
 	15, // 27: flarefs.v1.Reply.hello:type_name -> flarefs.v1.HelloResult
-	18, // 28: flarefs.v1.Reply.lookup:type_name -> flarefs.v1.LookupResult
-	20, // 29: flarefs.v1.Reply.read_dir:type_name -> flarefs.v1.ReadDirResult
-	23, // 30: flarefs.v1.Reply.open:type_name -> flarefs.v1.OpenResult
-	16, // 31: flarefs.v1.Reply.set_info:type_name -> flarefs.v1.Entry
-	25, // 32: flarefs.v1.Reply.release:type_name -> flarefs.v1.ReleaseResult
-	16, // 33: flarefs.v1.Reply.set_delete:type_name -> flarefs.v1.Entry
-	16, // 34: flarefs.v1.Reply.rename:type_name -> flarefs.v1.Entry
-	16, // 35: flarefs.v1.Reply.posix_rename:type_name -> flarefs.v1.Entry
-	30, // 36: flarefs.v1.Reply.unlink:type_name -> flarefs.v1.UnlinkResult
-	34, // 37: flarefs.v1.Reply.get_extents:type_name -> flarefs.v1.GetExtentsResult
-	36, // 38: flarefs.v1.Reply.missing_chunks:type_name -> flarefs.v1.MissingChunksResult
-	16, // 39: flarefs.v1.Reply.commit:type_name -> flarefs.v1.Entry
-	41, // 40: flarefs.v1.Reply.list_generations:type_name -> flarefs.v1.ListGenerationsResult
-	16, // 41: flarefs.v1.Reply.restore:type_name -> flarefs.v1.Entry
-	45, // 42: flarefs.v1.Reply.list_deleted:type_name -> flarefs.v1.ListDeletedResult
-	48, // 43: flarefs.v1.Reply.list_holders:type_name -> flarefs.v1.ListHoldersResult
-	50, // 44: flarefs.v1.Reply.renew:type_name -> flarefs.v1.RenewResult
-	16, // 45: flarefs.v1.Reply.folders:type_name -> flarefs.v1.Entry
+	20, // 28: flarefs.v1.Reply.lookup:type_name -> flarefs.v1.LookupResult
+	22, // 29: flarefs.v1.Reply.read_dir:type_name -> flarefs.v1.ReadDirResult
+	25, // 30: flarefs.v1.Reply.open:type_name -> flarefs.v1.OpenResult
+	18, // 31: flarefs.v1.Reply.set_info:type_name -> flarefs.v1.Entry
+	27, // 32: flarefs.v1.Reply.release:type_name -> flarefs.v1.ReleaseResult
+	18, // 33: flarefs.v1.Reply.set_delete:type_name -> flarefs.v1.Entry
+	18, // 34: flarefs.v1.Reply.rename:type_name -> flarefs.v1.Entry
+	18, // 35: flarefs.v1.Reply.posix_rename:type_name -> flarefs.v1.Entry
+	32, // 36: flarefs.v1.Reply.unlink:type_name -> flarefs.v1.UnlinkResult
+	36, // 37: flarefs.v1.Reply.get_extents:type_name -> flarefs.v1.GetExtentsResult
+	38, // 38: flarefs.v1.Reply.missing_chunks:type_name -> flarefs.v1.MissingChunksResult
+	18, // 39: flarefs.v1.Reply.commit:type_name -> flarefs.v1.Entry
+	43, // 40: flarefs.v1.Reply.list_generations:type_name -> flarefs.v1.ListGenerationsResult
+	18, // 41: flarefs.v1.Reply.restore:type_name -> flarefs.v1.Entry
+	47, // 42: flarefs.v1.Reply.list_deleted:type_name -> flarefs.v1.ListDeletedResult
+	50, // 43: flarefs.v1.Reply.list_holders:type_name -> flarefs.v1.ListHoldersResult
+	52, // 44: flarefs.v1.Reply.renew:type_name -> flarefs.v1.RenewResult
+	18, // 45: flarefs.v1.Reply.folders:type_name -> flarefs.v1.Entry
 	1,  // 46: flarefs.v1.Error.code:type_name -> flarefs.v1.Code
 	14, // 47: flarefs.v1.Hello.resume:type_name -> flarefs.v1.Resume
-	2,  // 48: flarefs.v1.Entry.kind:type_name -> flarefs.v1.Kind
-	16, // 49: flarefs.v1.LookupResult.entry:type_name -> flarefs.v1.Entry
-	16, // 50: flarefs.v1.ReadDirResult.entries:type_name -> flarefs.v1.Entry
-	3,  // 51: flarefs.v1.Open.disposition:type_name -> flarefs.v1.Disposition
-	4,  // 52: flarefs.v1.Open.want:type_name -> flarefs.v1.Want
-	22, // 53: flarefs.v1.Open.access:type_name -> flarefs.v1.Access
-	22, // 54: flarefs.v1.Open.share:type_name -> flarefs.v1.Access
-	16, // 55: flarefs.v1.OpenResult.entry:type_name -> flarefs.v1.Entry
-	32, // 56: flarefs.v1.GetExtentsResult.extents:type_name -> flarefs.v1.Extent
-	38, // 57: flarefs.v1.GetExtentsResult.delta:type_name -> flarefs.v1.Delta
-	32, // 58: flarefs.v1.Commit.extents:type_name -> flarefs.v1.Extent
-	38, // 59: flarefs.v1.Commit.delta:type_name -> flarefs.v1.Delta
-	39, // 60: flarefs.v1.Delta.splices:type_name -> flarefs.v1.Splice
-	32, // 61: flarefs.v1.Splice.insert:type_name -> flarefs.v1.Extent
-	42, // 62: flarefs.v1.ListGenerationsResult.generations:type_name -> flarefs.v1.HistoricGeneration
-	46, // 63: flarefs.v1.ListDeletedResult.files:type_name -> flarefs.v1.DeletedFile
-	42, // 64: flarefs.v1.DeletedFile.newest:type_name -> flarefs.v1.HistoricGeneration
-	51, // 65: flarefs.v1.ListHoldersResult.holders:type_name -> flarefs.v1.Holder
-	7,  // 66: flarefs.v1.RenewResult.usage:type_name -> flarefs.v1.Usage
-	22, // 67: flarefs.v1.Holder.access:type_name -> flarefs.v1.Access
-	22, // 68: flarefs.v1.Holder.share:type_name -> flarefs.v1.Access
-	69, // [69:69] is the sub-list for method output_type
-	69, // [69:69] is the sub-list for method input_type
-	69, // [69:69] is the sub-list for extension type_name
-	69, // [69:69] is the sub-list for extension extendee
-	0,  // [0:69] is the sub-list for field type_name
+	16, // 48: flarefs.v1.HelloResult.device_settings:type_name -> flarefs.v1.DeviceSettings
+	17, // 49: flarefs.v1.DeviceSettings.telemetry:type_name -> flarefs.v1.TelemetrySettings
+	54, // 50: flarefs.v1.TelemetrySettings.headers:type_name -> flarefs.v1.TelemetrySettings.HeadersEntry
+	2,  // 51: flarefs.v1.Entry.kind:type_name -> flarefs.v1.Kind
+	18, // 52: flarefs.v1.LookupResult.entry:type_name -> flarefs.v1.Entry
+	18, // 53: flarefs.v1.ReadDirResult.entries:type_name -> flarefs.v1.Entry
+	3,  // 54: flarefs.v1.Open.disposition:type_name -> flarefs.v1.Disposition
+	4,  // 55: flarefs.v1.Open.want:type_name -> flarefs.v1.Want
+	24, // 56: flarefs.v1.Open.access:type_name -> flarefs.v1.Access
+	24, // 57: flarefs.v1.Open.share:type_name -> flarefs.v1.Access
+	18, // 58: flarefs.v1.OpenResult.entry:type_name -> flarefs.v1.Entry
+	34, // 59: flarefs.v1.GetExtentsResult.extents:type_name -> flarefs.v1.Extent
+	40, // 60: flarefs.v1.GetExtentsResult.delta:type_name -> flarefs.v1.Delta
+	34, // 61: flarefs.v1.Commit.extents:type_name -> flarefs.v1.Extent
+	40, // 62: flarefs.v1.Commit.delta:type_name -> flarefs.v1.Delta
+	41, // 63: flarefs.v1.Delta.splices:type_name -> flarefs.v1.Splice
+	34, // 64: flarefs.v1.Splice.insert:type_name -> flarefs.v1.Extent
+	44, // 65: flarefs.v1.ListGenerationsResult.generations:type_name -> flarefs.v1.HistoricGeneration
+	48, // 66: flarefs.v1.ListDeletedResult.files:type_name -> flarefs.v1.DeletedFile
+	44, // 67: flarefs.v1.DeletedFile.newest:type_name -> flarefs.v1.HistoricGeneration
+	53, // 68: flarefs.v1.ListHoldersResult.holders:type_name -> flarefs.v1.Holder
+	7,  // 69: flarefs.v1.RenewResult.usage:type_name -> flarefs.v1.Usage
+	24, // 70: flarefs.v1.Holder.access:type_name -> flarefs.v1.Access
+	24, // 71: flarefs.v1.Holder.share:type_name -> flarefs.v1.Access
+	72, // [72:72] is the sub-list for method output_type
+	72, // [72:72] is the sub-list for method input_type
+	72, // [72:72] is the sub-list for extension type_name
+	72, // [72:72] is the sub-list for extension extendee
+	0,  // [0:72] is the sub-list for field type_name
 }
 
 func init() { file_flarefs_v1_flarefs_proto_init() }
@@ -4909,17 +5092,18 @@ func file_flarefs_v1_flarefs_proto_init() {
 		(*Reply_Renew)(nil),
 	}
 	file_flarefs_v1_flarefs_proto_msgTypes[10].OneofWrappers = []any{}
-	file_flarefs_v1_flarefs_proto_msgTypes[26].OneofWrappers = []any{}
-	file_flarefs_v1_flarefs_proto_msgTypes[32].OneofWrappers = []any{}
-	file_flarefs_v1_flarefs_proto_msgTypes[37].OneofWrappers = []any{}
-	file_flarefs_v1_flarefs_proto_msgTypes[45].OneofWrappers = []any{}
+	file_flarefs_v1_flarefs_proto_msgTypes[12].OneofWrappers = []any{}
+	file_flarefs_v1_flarefs_proto_msgTypes[28].OneofWrappers = []any{}
+	file_flarefs_v1_flarefs_proto_msgTypes[34].OneofWrappers = []any{}
+	file_flarefs_v1_flarefs_proto_msgTypes[39].OneofWrappers = []any{}
+	file_flarefs_v1_flarefs_proto_msgTypes[47].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_flarefs_v1_flarefs_proto_rawDesc), len(file_flarefs_v1_flarefs_proto_rawDesc)),
 			NumEnums:      5,
-			NumMessages:   47,
+			NumMessages:   50,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

@@ -62,7 +62,9 @@ function helloWith(resume?: Resume, deviceId = ""): Call {
 
 /** Opens a Session on `v`, resuming `resume` if it's given. */
 async function start(v: Volume, resume?: Resume, opts: { principal?: Principal; deviceId?: string } = {}): Promise<Started> {
-  const client = await v.connect(opts.principal);
+  // A Hello names a Device only for a sign-in tied to it.
+  const principal = opts.deviceId === undefined ? opts.principal : { ...(opts.principal ?? { name: TEST_PRINCIPAL }), device: opts.deviceId };
+  const client = await v.connect(principal);
   const reply = await client.call(helloWith(resume, opts.deviceId));
   if (reply.result.case !== "hello") {
     throw new Error(`expected a HelloResult, got ${JSON.stringify(reply.result.value)}`);

@@ -8,6 +8,7 @@ import { chunkCipher } from "../src/volume/cipher";
 import { ChunkState, recordChunk, sealedChunkKey } from "../src/volume/chunks";
 import { GRACE_NS, MARGIN_NS } from "../src/volume/gc";
 import type { VolumeObject } from "../src/volume/object";
+import { putSettings } from "../src/volume/settings";
 import { finishRollback, finishedAs, holds, markerKey, newMarker, noteAttempt, readMarker, writeMarker, type Begun } from "../src/volume/rollback";
 import { GRANT_HEADER } from "../src/volume/object";
 import worker from "../src/worker";
@@ -131,7 +132,7 @@ interface HelloOptions {
 async function hello(stub: Stub, { deviceId, grant, resume }: HelloOptions = {}): Promise<{ client: TestClient; result: HelloResult }> {
   const client = await connect({}, (request) => {
     const headers = new Headers(request.headers);
-    setSessionHeaders(headers, { name: TEST_PRINCIPAL }, { label: "Rollback" }, false);
+    setSessionHeaders(headers, { name: TEST_PRINCIPAL, ...(deviceId === undefined ? {} : { device: deviceId }) }, { label: "Rollback" }, false);
     if (grant !== undefined) {
       headers.set(GRANT_HEADER, grant);
     }
@@ -328,6 +329,27 @@ describe("a Rollback", () => {
     await fakeRecovery(stubOf(id));
     await rollBack(id, { bookmark: undo });
     expect((await hello(stubOf(id), { deviceId })).result.cacheKey).toEqual(result.cacheKey);
+  });
+
+  it("takes Device settings back with the rest, rather than carry them across (ADR 0029)", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { id } = fresh();
+    const deviceId = newDevice();
+    const before = { endpoint: "https://old.example.com", headers: { Authorization: "Basic old" } };
+    await runInDurableObject(stubOf(id), (_, { storage }) => {
+      putSettings(storage.sql, null, before);
+    });
+    const then = await bookmarkNow(stubOf(id));
+    await runInDurableObject(stubOf(id), (_, { storage }) => {
+      putSettings(storage.sql, null, { endpoint: "https://new.example.com", headers: { Authorization: "Basic new" } });
+      putSettings(storage.sql, deviceId, { logs: true });
+    });
+    await fakeRecovery(stubOf(id));
+    await rollBack(id, { bookmark: then });
+    const telemetry = (await hello(stubOf(id), { deviceId })).result.deviceSettings?.telemetry;
+    expect(telemetry?.endpoint).toBe(before.endpoint);
+    expect(telemetry?.headers).toEqual(before.headers);
+    expect(telemetry?.logs).toBeUndefined();
   });
 
   it("still refuses a Grant revoked since", async () => {
