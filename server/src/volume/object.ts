@@ -62,6 +62,7 @@ import {
 import { MIGRATION_LIMITS, endPass, migrateBatch, needsPass, passInProgress, startPass, type MigrationLimits } from "./migrate";
 import { MOVE_LIMITS, endMove, moveBatch, moveInProgress, needsMove, startMove, type MoveLimits } from "./move";
 import { MIGRATIONS, migrate } from "./schema";
+import { helloSettings } from "./settings";
 import { holders } from "./handles";
 import {
   closeSession,
@@ -1991,6 +1992,7 @@ export class VolumeObject extends DurableObject<Env> {
           resumed: resumed !== null,
           incarnation: incarnation(this.ctx.storage.sql),
           chunkPass,
+          deviceSettings: helloSettings(this.ctx.storage.sql, device),
         },
       },
     });
