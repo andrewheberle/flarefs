@@ -118,7 +118,7 @@ The terms in bold are defined in [GLOSSARY.md](GLOSSARY.md).
 - **Garbage collection:** once a day, each **Volume** finds which chunks nothing references, condemns them, and deletes them from R2 once they've been condemned for 31 days. Once a week it lists R2, deletes objects an abandoned upload left without a row, and reports chunks whose object is missing or the wrong size. Uploads and **Commits** are fenced against each step.
 - **Web access, read-only:** a file manager in the browser on a hostname of its own, signed in through the Worker's own OAuth server and the deployment's identity provider, with each **Volume** on the web only for the emails it lists. It browses folders, which update as other machines change them, sorts them, leaves out hidden files and dotfiles until asked to show them, and downloads files.
 - **Agents, read-only:** an MCP server at `/mcp` that lists **Volumes** and folders, reads text and images, and shows earlier **Generations**, deleted files and who has a file **Locked**, each call as the signed-in user, or a **Service account** with the `mcp` scope, through a short-lived **Session** (ADR 0035, ADR 0036).
-- **Observability:** OpenTelemetry traces (`--trace`, `--trace-file`) and Prometheus metrics (`--metrics-addr`), which name files only by their extension unless `--trace-names` is given.
+- **Observability:** OpenTelemetry traces (`--trace`, `--trace-file`) and metrics, served for Prometheus (`--metrics-addr`) or pushed over OTLP (`--metrics`), which name files only by their extension unless `--trace-names` is given.
 - **Testing:**
   - Integration tests run on Linux and Windows against a local server, behind a proxy that adds latency and drops connections.
   - Share modes are checked against NTFS.

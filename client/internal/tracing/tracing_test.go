@@ -15,6 +15,7 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/sdk/resource"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -172,6 +173,20 @@ func TestSpans(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSpansCarryTheMountsResource(t *testing.T) {
+	res := resource.NewSchemaless(attribute.String("service.name", "flarefs"), attribute.String("service.instance.id", "d1/home"))
+	spans := traced(t, Options{Resource: res}, func() {
+		_, span := Start(context.Background(), "op")
+		span.End()
+	})
+	if len(spans) != 1 {
+		t.Fatalf("%d spans, want 1", len(spans))
+	}
+	if v, ok := attr(spans[0].Resource.Attributes(), "service.instance.id"); !ok || v.AsString() != "d1/home" {
+		t.Errorf("service.instance.id = %v, want d1/home", v)
 	}
 }
 

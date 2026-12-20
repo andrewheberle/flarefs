@@ -279,9 +279,9 @@ func scrape(t *testing.T, m *Metrics, accept string) string {
 }
 
 func TestExemplars(t *testing.T) {
-	traceID := trace.TraceID{0xab, 1, 2, 3}
+	traceID, spanID := trace.TraceID{0xab, 1, 2, 3}, trace.SpanID{1}
 	sampled := trace.ContextWithSpanContext(context.Background(), trace.NewSpanContext(trace.SpanContextConfig{
-		TraceID: traceID, SpanID: trace.SpanID{1}, TraceFlags: trace.FlagsSampled,
+		TraceID: traceID, SpanID: spanID, TraceFlags: trace.FlagsSampled,
 	}))
 	tests := []struct {
 		name  string
@@ -299,8 +299,21 @@ func TestExemplars(t *testing.T) {
 			m := New(tt.opts...)
 			m.ObserveCommit(tt.ctx, 30*time.Millisecond, nil)
 			out := scrape(t, m, "application/openmetrics-text; version=1.0.0")
-			if got := strings.Contains(out, "# {"+tt.label+`="`+traceID.String()+`"}`); got != tt.want {
+			// The exemplar's labels, as the scrape gives them.
+			var exemplar string
+			for l := range strings.Lines(out) {
+				if _, after, ok := strings.Cut(l, " # {"); ok {
+					exemplar, _, _ = strings.Cut(after, "}")
+				}
+			}
+			got := strings.Contains(exemplar, tt.label+`="`+traceID.String()+`"`)
+			if got != tt.want {
 				t.Errorf("exemplar under %s present %v, want %v:\n%s", tt.label, got, tt.want, out)
+			}
+			// The span beside the trace, and nothing else.
+			if tt.want && exemplar != tt.label+`="`+traceID.String()+`",span_id="`+spanID.String()+`"` &&
+				exemplar != `span_id="`+spanID.String()+`",`+tt.label+`="`+traceID.String()+`"` {
+				t.Errorf("exemplar labels = {%s}, want the trace ID under %s and span_id %s", exemplar, tt.label, spanID)
 			}
 		})
 	}
