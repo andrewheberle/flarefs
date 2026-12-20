@@ -295,7 +295,7 @@ func finishFile(file *os.File, to string, ok bool) (err error) {
 	if err := file.Close(); err != nil {
 		return fmt.Errorf("writing a file: %w", err)
 	}
-	if err := os.Rename(file.Name(), to); err != nil {
+	if err := rename(file.Name(), to); err != nil {
 		return fmt.Errorf("writing a file: %w", err)
 	}
 	return syncDir(filepath.Dir(to))
@@ -543,7 +543,18 @@ func (f *folder) lacking(ctx context.Context, names []chunkName) (_ []chunkName,
 		}
 		names = names[n:]
 	}
-	return lacking, f.dropSums(ctx, stale)
+	if len(stale) == 0 {
+		return lacking, nil
+	}
+	return lacking, f.dropSums(ctx, func(name chunkName) bool {
+		_, drop := slices.BinarySearchFunc(stale, name, compareNames)
+		return drop
+	}, func(_ string, err error) error {
+		if errors.Is(err, errEmptied) && !isDiskFault(err) {
+			return nil
+		}
+		return err
+	})
 }
 
 // readNames lists the names in a folder, which may not be there.
@@ -624,8 +635,12 @@ func (f *folder) summed(ctx context.Context) ([]chunkName, error) {
 	var names []chunkName
 	err := f.checksumFiles(ctx, func(file string, sums []checksum) error {
 		if len(sums) == 0 {
-			// One that retire emptied, or that's all damage.
-			return f.remove(checksumsDir, file)
+			// One that retire emptied, or that's all damage. It does no harm
+			// if it stays.
+			if err := f.remove(checksumsDir, file); err != nil && isDiskFault(err) {
+				return err
+			}
+			return nil
 		}
 		for _, c := range sums {
 			names = append(names, c.name)
@@ -636,41 +651,50 @@ func (f *folder) summed(ctx context.Context) ([]chunkName, error) {
 	return slices.Compact(names), err
 }
 
-// dropSums removes the checksums of the chunks in names, which are in order.
-func (f *folder) dropSums(ctx context.Context, names []chunkName) error {
-	if len(names) == 0 {
-		return nil
-	}
+// errEmptied is a file of checksums that was emptied, but can't be removed. It
+// does no harm.
+var errEmptied = errors.New("it's empty, but can't be removed")
+
+// dropSums removes the checksums of the chunks that drop picks, and files
+// that have none. refused is called with each file that can't be replaced or
+// removed, which is left, and what it returns stops the rest unless it's nil.
+// The error wraps errEmptied if what was to go from the file has gone.
+func (f *folder) dropSums(ctx context.Context, drop func(chunkName) bool, refused func(file string, err error) error) error {
 	return f.checksumFiles(ctx, func(file string, sums []checksum) error {
-		kept := slices.DeleteFunc(slices.Clone(sums), func(c checksum) bool {
-			_, drop := slices.BinarySearchFunc(names, c.name, compareNames)
-			return drop
-		})
-		if len(kept) == len(sums) {
+		kept := slices.DeleteFunc(slices.Clone(sums), func(c checksum) bool { return drop(c.name) })
+		if len(kept) == len(sums) && len(sums) > 0 {
 			return nil
+		}
+		// Opened first, so that one that can't be emptied isn't copied either.
+		old, err := os.OpenFile(f.path(checksumsDir, file), os.O_WRONLY, 0)
+		if err != nil {
+			return refused(file, fmt.Errorf("emptying a file: %w", err))
 		}
 		if len(kept) > 0 {
 			if err := f.addSums(runOf(file), kept); err != nil {
-				return err
+				_ = old.Close()
+				return refused(file, err)
 			}
 		}
-		return f.retire(checksumsDir, file)
+		if err := f.retire(old, checksumsDir, file); err != nil {
+			return refused(file, err)
+		}
+		return nil
 	})
 }
 
-// retire removes a file so that a power cut can't bring back what it held,
-// even where a folder can't be synced: it empties the file first, and makes
-// that durable. An old checksum that came back would call a chunk that was
+// retire removes a file, which old has open, so that a power cut can't bring
+// back what it held, even where a folder can't be synced: it empties the file
+// first, and makes that durable. An old checksum that came back would call a chunk that was
 // copied again since damaged.
-func (f *folder) retire(elem ...string) error {
-	file, err := os.OpenFile(f.path(elem...), os.O_WRONLY|os.O_TRUNC, 0)
-	if err != nil {
+func (f *folder) retire(old *os.File, elem ...string) error {
+	if err := errors.Join(old.Truncate(0), old.Sync(), old.Close()); err != nil {
 		return fmt.Errorf("emptying a file: %w", err)
 	}
-	if err := errors.Join(file.Sync(), file.Close()); err != nil {
-		return fmt.Errorf("emptying a file: %w", err)
+	if err := f.remove(elem...); err != nil {
+		return fmt.Errorf("%w: %w", errEmptied, err)
 	}
-	return f.remove(elem...)
+	return nil
 }
 
 // runOf returns the run that a file of checksums is named by.

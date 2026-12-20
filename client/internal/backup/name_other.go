@@ -4,8 +4,12 @@ package backup
 
 import (
 	"errors"
+	"os"
 	"syscall"
 )
+
+// rename renames a file, replacing what's there. syncDir makes it durable.
+func rename(from, to string) error { return os.Rename(from, to) }
 
 // isBadName reports whether err is the file system refusing a name, as one
 // that's too long, or has a character it can't hold.

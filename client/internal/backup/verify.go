@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -214,33 +213,10 @@ func (v *verification) key(found foundSnapshots) error {
 
 // list finds the chunks the folder has, and their checksums.
 func (v *verification) list(ctx context.Context) error {
-	dirs, err := fs.ReadDir(v.reader.files, chunksDir)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("listing the chunks: %w", err)
+	var err error
+	if v.chunks, err = v.reader.listChunks(ctx); err != nil {
+		return err
 	}
-	for _, dir := range dirs {
-		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("listing the chunks: %w", err)
-		}
-		if !dir.IsDir() {
-			continue
-		}
-		files, err := fs.ReadDir(v.reader.files, path.Join(chunksDir, dir.Name()))
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("listing the chunks: %w", err)
-		}
-		for _, file := range files {
-			b, err := hex.DecodeString(file.Name())
-			if err != nil || len(b) != len(chunkName{}) || file.IsDir() {
-				continue
-			}
-			name := chunkName(b)
-			if in, as := chunkPath(name); in == dir.Name() && as == file.Name() {
-				v.chunks = append(v.chunks, name)
-			}
-		}
-	}
-	slices.SortFunc(v.chunks, compareNames)
 	v.summed = newBitset(len(v.chunks))
 	if v.cfg.Read {
 		v.sums = make([][sha256.Size]byte, len(v.chunks))

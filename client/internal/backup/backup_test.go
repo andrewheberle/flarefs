@@ -512,14 +512,15 @@ func (f *fixture) interrupt() {
 		}
 		return false
 	})
+	finished := len(f.manifests())
 	f.clock = f.clock.Add(24 * time.Hour)
 	err := Run(ctx, f.cfg)
 	f.server.setAnswer(nil)
 	if !errors.Is(err, context.Canceled) {
 		f.t.Fatalf("the interrupted run ended with %v", err)
 	}
-	if got := len(f.files("snapshots/*.partial.json")); got != 1 || len(f.manifests()) != 0 {
-		f.t.Fatalf("%d partial snapshots and %d finished, want 1 and 0", got, len(f.manifests()))
+	if got := len(f.files("snapshots/*.partial.json")); got != 1 || len(f.manifests()) != finished {
+		f.t.Fatalf("%d partial snapshots and %d finished, want 1 and %d", got, len(f.manifests()), finished)
 	}
 }
 

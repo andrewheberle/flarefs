@@ -72,6 +72,7 @@ func TestBackupExitStatus(t *testing.T) {
 		{errors.New("anything else"), 1},
 		{fmt.Errorf("taking a Backup: %w", backup.ErrIncomplete), 65},
 		{fmt.Errorf("checking the Backup: %w", backup.ErrProblems), 65},
+		{fmt.Errorf("pruning the Backup: %w", backup.ErrLeft), 65},
 		{fmt.Errorf("taking a Backup: %w", backup.ErrRefused), 77},
 	}
 	for _, tt := range tests {
