@@ -34,7 +34,7 @@ async function put(volume: string, device: string | null, settings: Settings): P
 
 /** Says Hello to Volume `volume`, with `deviceId` if it's given, and returns the Device settings it got. */
 async function hello(volume: string, deviceId?: string): Promise<DeviceSettings | undefined> {
-  const client = await connect({}, toVolume(volume));
+  const client = await connect({}, toVolume(volume, undefined, undefined, deviceId));
   const reply: Reply = await client.call({ case: "hello", value: { protocolVersion: 1, machine: "test-machine", deviceId } });
   client.close();
   if (reply.result.case !== "hello") {

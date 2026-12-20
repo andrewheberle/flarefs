@@ -4,7 +4,7 @@ A **Device** keeps a **Volume**'s content on its disk: up to 10 GiB of cached ch
 
 - **Each Device has a cache key per Volume.**
   - The key is random, created at the **Device**'s first `Hello` and stored in the **Volume**'s object, wrapped by the **Volume**'s key (ADR 0023). It's separate from the key that encrypts chunks in R2.
-  - The client keeps a random device ID on disk. The ID isn't secret, because only a client with valid credentials is given the key.
+  - The client keeps a random device ID on disk. The ID isn't secret, because only a client with valid credentials is given the key. (Note: any sign-in with access to the **Volume** counts as valid here. `flarefs login` ties a sign-in to the ID the client gives, unproven, so one could claim another **Device**'s ID and be given its key (#532). A sign-in tied to no **Device**, such as the web app's, can't name one.)
   - The key is released at every `Hello`, and the client holds it in memory only.
   - There's no offline lease, as Microsoft's Rights Management offers, because mounting already needs the server.
 - **Revoking access stops the key being released.**

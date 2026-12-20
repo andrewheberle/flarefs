@@ -132,7 +132,7 @@ interface HelloOptions {
 async function hello(stub: Stub, { deviceId, grant, resume }: HelloOptions = {}): Promise<{ client: TestClient; result: HelloResult }> {
   const client = await connect({}, (request) => {
     const headers = new Headers(request.headers);
-    setSessionHeaders(headers, { name: TEST_PRINCIPAL }, { label: "Rollback" }, false);
+    setSessionHeaders(headers, { name: TEST_PRINCIPAL, ...(deviceId === undefined ? {} : { device: deviceId }) }, { label: "Rollback" }, false);
     if (grant !== undefined) {
       headers.set(GRANT_HEADER, grant);
     }

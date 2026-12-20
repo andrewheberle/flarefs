@@ -42,14 +42,16 @@ export const TEST_PRINCIPAL = "tests@example.com";
 
 /**
  * Sends a Session's upgrade straight to Volume `id`'s object, as the Worker
- * does once it has authenticated the request, from {@link TEST_PRINCIPAL}
- * on no particular Device, so the Hello may name any. The Worker's own
- * checks have tests of their own.
+ * does once it has authenticated the request, from {@link TEST_PRINCIPAL},
+ * signed in on `device` if it's given, which is then the only Device the
+ * Hello may name, or else on no Device, when the Hello may name none. The
+ * Worker's own checks have tests of their own.
  */
-export function toVolume(id = "dev", label = "FlareFS dev", size?: number): (request: Request) => Promise<Response> {
+export function toVolume(id = "dev", label = "FlareFS dev", size?: number, device?: string): (request: Request) => Promise<Response> {
   return (request) => {
     const headers = new Headers(request.headers);
-    setSessionHeaders(headers, { name: TEST_PRINCIPAL }, size === undefined ? { label } : { label, size });
+    const principal = device === undefined ? { name: TEST_PRINCIPAL } : { name: TEST_PRINCIPAL, device };
+    setSessionHeaders(headers, principal, size === undefined ? { label } : { label, size });
     return env.VOLUMES.get(env.VOLUMES.idFromName(id)).fetch(new Request(request, { headers }));
   };
 }
