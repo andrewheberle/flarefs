@@ -255,8 +255,9 @@ func golden(t *testing.T, name, got string) {
 	if err != nil {
 		t.Fatalf("%v: run go test -run TestReportMarkdown -update to write it", err)
 	}
-	if got != string(want) {
-		t.Errorf("%s differs from what the code writes:\n--- got\n%s\n--- want\n%s", path, got, want)
+	// Git on Windows may check the file out with CRLF line endings.
+	if w := strings.ReplaceAll(string(want), "\r\n", "\n"); got != w {
+		t.Errorf("%s differs from what the code writes:\n--- got\n%s\n--- want\n%s", path, got, w)
 	}
 }
 
