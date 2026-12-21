@@ -782,7 +782,7 @@ func TestShareModesOfAReplacedFile(t *testing.T) {
 				read func(h windows.Handle) string
 			}{{"plain", readPlain}, {"mapped", readMapped}} {
 				// A mapped file's pages can't be purged, so the new file's
-				// view is of the old one's, with NULs past its end.
+				// view is of the old one's, with NULs past its end (#580).
 				var deviation string
 				if m == stillMapped && read.name == "mapped" {
 					deviation = fmt.Sprintf("%d o", min(size.old, size.new))
