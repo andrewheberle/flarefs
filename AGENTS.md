@@ -80,6 +80,7 @@ These apply to both packages, except where they name the Worker or workerd. In `
 - Put packages bundled into the Worker in `dependencies`, and tools (wrangler, vitest, typescript, eslint, the Workers types) in `devDependencies`. Renovate commits updates to `dependencies` as `fix(deps)`, which releases, and to `devDependencies` as `chore(deps)`, which doesn't.
 - `strict` mode is on. Fix type errors in the code; `tsconfig.json` stays as strict as it is.
 - A request header that carries a credential needs a name Workers Logs redact: one containing `auth`, `jwt`, `key`, `secret` or `token`. Workers Logs keep other headers' values in full.
+- Tracing: a span or attribute goes through `src/tracing.ts` in `server/`, the one module that uses `tracing` from `cloudflare:workers`. It takes names and values from small fixed sets, counts and sizes, and never a file name, chunk hash, token, **Principal** or error text. Prefer an attribute on the automatic span to a new span, as traces are billed by volume. Don't time SQLite with one: the runtime's clock moves only with I/O, so it reads 0 ms once deployed.
 - Use `unknown` and narrow it, rather than `any`. Use non-null assertions (`!`) and `as` casts only where there's no alternative, with a comment explaining why.
 - Model variants as discriminated unions, and narrow on the discriminant. Make exhaustive checks with a `never` default case.
 - Use `import type` for type-only imports.

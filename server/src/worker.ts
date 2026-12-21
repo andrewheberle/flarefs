@@ -23,6 +23,7 @@ import { authenticateToken, challenge, grantStore, resourcesOf, serveOAuth } fro
 import { openWorkerSession, setSessionHeaders } from "./mcp/session";
 import { CHUNK_PASS_HEADER, OLD_CHUNK_PASS_HEADER, checkChunkPass, parseChunkPassKey } from "./pass";
 import { authenticateServiceKey, isServiceKey, serviceAccounts } from "./service";
+import { annotate } from "./tracing";
 import { volumeObject } from "./volumes";
 
 export { VolumeObject } from "./volume/object";
@@ -160,11 +161,11 @@ async function serveNative(request: Request, env: Env, ctx: ExecutionContext, co
   // as a Session outlives the minute a checked token is trusted. A chunk
   // request with a valid Chunk pass reads no KV (ADR 0046).
   const route = routeOf(new URL(request.url).pathname);
+  const passed = route?.kind === "chunk" ? await passPrincipal(request, config, route.volume) : null;
   const principal =
     route?.kind === "export" || route?.kind === "sealed chunk"
       ? await authenticateBackup(request, env)
-      : ((route?.kind === "chunk" ? await passPrincipal(request, config, route.volume) : null) ??
-        (await authenticateNative(request, env, config, route?.kind === "session")));
+      : (passed ?? (await authenticateNative(request, env, config, route?.kind === "session")));
   if (principal === null) {
     return new Response("Unauthorized", {
       status: 401,
@@ -182,6 +183,7 @@ async function serveNative(request: Request, env: Env, ctx: ExecutionContext, co
     case "session":
       return openSession(request, env, volume, principal);
     case "chunk":
+      annotate({ auth: passed === null ? "token" : "pass" });
       return serveChunk(
         request,
         {

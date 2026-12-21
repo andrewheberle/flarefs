@@ -129,13 +129,29 @@ Rotating the master key re-wraps each **Volume**'s key with a new master key. It
 `"observability"` in the config turns on two records of what the Worker does, each kept by Cloudflare for seven days:
 
 - `"logs"`: [Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/) have the lines the Worker logs, and one event for each request, WebSocket message, call to a **Volume**'s object and alarm.
-- `"traces"`: [traces](https://developers.cloudflare.com/workers/observability/traces/) split each of those into spans, which show how long it waited on R2, KV, the edge cache or a **Volume**'s object. They don't show the time spent in the object's SQLite database, which Cloudflare makes no spans for.
+- `"traces"`: [traces](https://developers.cloudflare.com/workers/observability/traces/) split each of those into spans, which show how long it waited on R2, KV, the edge cache or a **Volume**'s object. They don't show the time spent in the object's SQLite database: Cloudflare makes no spans for it, and the Worker's clock stands still meanwhile. The object's CPU time, on the same span, is the nearest there is.
 
 `"observability": { "enabled": true }` alone turns on the logs only. A deployment made from an older example config has just that, so copy the block from `wrangler.production.example.jsonc` and deploy to get traces. A deploy replaces what the dashboard has set, so set both here.
 
 Both are under the Worker's **Observability** tab in the Cloudflare dashboard, and can be read with the [telemetry query API](https://developers.cloudflare.com/workers/observability/query-builder/#query-telemetry-via-the-rest-api).
 
 **How much to trace.** `"head_sampling_rate"` is the share of requests recorded, from 0 to 1. The example traces a tenth, which is enough to see what's usually slow, but has only a one in ten chance of catching a slow request that happens once. Set it to 1 on a small deployment, or while looking into a problem. Cloudflare bills logs and traces together by volume, so on a large deployment tracing everything costs more: the README's **Estimated running cost** has the numbers. Leave the logs at 1, or lines you need, such as those below, go missing.
+
+**Finding a slow request.** The Worker adds to Cloudflare's own spans what each was for, in attributes the query builder can filter and group by:
+
+| Attribute | On the span of | Says |
+|---|---|---|
+| `flarefs.call` | a WebSocket message | which call it was, such as `commit` or `lookup` |
+| `flarefs.refusal` | a WebSocket message | why the call was refused, such as `CODE_NOT_FOUND`, if it was |
+| `flarefs.bytes` | a chunk's `PUT` or `GET` | the chunk's length |
+| `flarefs.auth` | a chunk's `PUT` or `GET` | `pass` if a **Chunk pass** let it in, or `token` if its token or key was checked, which can wait on KV |
+| `flarefs.cache` | a chunk's `GET` | `hit` if it came from the edge cache, or `miss` |
+| `flarefs.result` | the `storeChunk` call to the **Volume**'s object | `created`, `existed`, `deleting` or `revoked` |
+| `flarefs.phase` | an alarm | what garbage collection was doing: `mark`, `sweep`, `move extents`, `migrate chunks`, or `none` |
+
+It also makes two spans of its own: `chunk body read`, which is long when the client's uplink is slow, and `commit wait for chunks`, a **Commit** held until its chunks are uploaded, with how many it waited for in `flarefs.chunks`. So for slow saves, look at the spans whose `flarefs.call` is `commit`: most of a long one is usually that wait.
+
+To go from a client's trace to the Worker's, take the Ray ID on the client's `chunk PUT` or `chunk GET` span (`http.response.header.cf-ray`), without the data centre's code at its end, and look for it in the Worker's `cloudflare.ray_id`.
 
 **What they hold.** Treat both as personal data. Anyone with access to the account's observability data can read them:
 

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { env } from "cloudflare:workers";
 import { createExecutionContext, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -12,7 +13,8 @@ import {
   type Reply,
 } from "../src/gen/flarefs/v1/flarefs_pb";
 import { ChunkState, markLost } from "../src/volume/chunks";
-import { COMMIT_HOLD_MS, MAX_HELD_EXTENTS, decodeClientMessage, type VolumeObject } from "../src/volume/object";
+import * as tracingModule from "../src/tracing";
+import { COMMIT_HOLD_MS, MAX_HELD_EXTENTS, VolumeObject, decodeClientMessage } from "../src/volume/object";
 import worker from "../src/worker";
 import { connect, hello, type TestClient } from "./client";
 import { devAuth } from "./key";
@@ -342,6 +344,46 @@ describe("a Commit held for its chunks (ADR 0021)", () => {
     expect(error.code).toBe(Code.MISSING_CHUNK);
     expect(error.detail).toContain("after holding the Commit");
     a.close();
+  });
+
+  it("has its refusal recorded on its own message's span, though the upload's call refuses it", async () => {
+    // Tests run with tracing off, so each call into the object gets a
+    // context of its own to stand for its span, which follows the same rules.
+    const calls = new AsyncLocalStorage<Record<string, unknown>>();
+    const spans: Record<string, unknown>[] = [];
+    const inSpan = <T>(work: () => T): T => {
+      const span = {};
+      spans.push(span);
+      return calls.run(span, work);
+    };
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- called with the object as `this`, below
+    const { webSocketMessage, storeChunk } = VolumeObject.prototype;
+    vi.spyOn(VolumeObject.prototype, "webSocketMessage").mockImplementation(function (this: VolumeObject, ...args) {
+      return inSpan(() => webSocketMessage.apply(this, args));
+    });
+    vi.spyOn(VolumeObject.prototype, "storeChunk").mockImplementation(function (this: VolumeObject, ...args) {
+      return inSpan(() => storeChunk.apply(this, args));
+    });
+    vi.spyOn(tracingModule, "annotate").mockImplementation((facts) => {
+      Object.assign(calls.getStore() ?? {}, facts);
+    });
+    try {
+      const a = await session("A");
+      const file = await create(a);
+      const late = await newChunk();
+      const held = commitOf(a, file, [late], { baseGeneration: 5n });
+      // Held, or the upload would refuse nothing: the Commit's own call would.
+      expect(await settled(held, a)).toBe(false);
+      await upload(late);
+      expect(resultOf(await held, "error").value.code).toBe(Code.STALE_GENERATION);
+      await vi.waitFor(() => {
+        expect(spans).toContainEqual({ call: "commit", refusal: Code.STALE_GENERATION });
+      });
+      expect(spans).toContainEqual({ result: "created" });
+      a.close();
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it("is dropped when its Session's WebSocket closes, freeing its room under the cap", async () => {
