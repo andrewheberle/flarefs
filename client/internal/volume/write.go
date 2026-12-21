@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/data"
@@ -36,6 +37,14 @@ type handle struct {
 	folder   bool
 	writable bool
 	copy     *work.Copy // nil for a folder
+	// kept is the access and Share mode the kernel keeps for the open, to
+	// check this machine's later opens against (keptShareMode). A POSIX
+	// open's takes no part.
+	kept shareMode
+	// cleaning is set as Cleanup begins. The kernel stops counting the
+	// open's Share mode once Cleanup returns, whether or not its commit
+	// succeeded, so clashesWithOwn stops counting it from here.
+	cleaning atomic.Bool
 
 	mu sync.Mutex
 	// gen is the file's Generation when it was opened, or overwritten: the
@@ -58,15 +67,16 @@ type handle struct {
 }
 
 // newHandle returns the open file or folder for a Handle h on e, made by
-// the Open o, which began in reconnect round opened (beginOpen). A file
-// that's empty starts its Working copy empty, without fetching the content.
-func (f *FS) newHandle(e vfs.Entry, h uint64, empty bool, o *flarefsv1.Open, opened uint64) *handle {
+// the Open o, which began in reconnect round opened (beginOpen); kept is
+// the Share mode the kernel keeps for it. A file that's empty starts its
+// Working copy empty, without fetching the content.
+func (f *FS) newHandle(e vfs.Entry, h uint64, empty bool, o *flarefsv1.Open, opened uint64, kept shareMode) *handle {
 	want := flarefsv1.Want_WANT_FILE
 	if e.Folder {
 		want = flarefsv1.Want_WANT_FOLDER
 	}
 	fh := &handle{
-		fs: f, id: e.ID, folder: e.Folder, writable: o.GetAccess().GetWrite(), gen: e.Generation, created: empty,
+		fs: f, id: e.ID, folder: e.Folder, writable: o.GetAccess().GetWrite(), gen: e.Generation, created: empty, kept: kept,
 		reopen: &flarefsv1.Open{
 			Disposition: flarefsv1.Disposition_DISPOSITION_OPEN, Want: want,
 			Access: o.GetAccess(), Share: o.GetShare(), Posix: o.GetPosix(),

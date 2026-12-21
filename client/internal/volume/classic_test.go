@@ -663,7 +663,8 @@ func TestReconnectRegistersClassicHandlesAgain(t *testing.T) {
 	// Neither of these is registered again: the first has no Handle, and
 	// Cleanup released the second's.
 	mustOpen(t, fsys, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: readOnly, Share: vfs.ShareAll})
-	_, cleaned := mustOpen(t, fsys, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: readOnly, Share: shareRead})
+	_, cleaned := mustOpen(t, fsys, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: readOnly,
+		Share: vfs.Access{Read: true, Write: true}})
 	if err := cleaned.Cleanup(ctx, false); err != nil {
 		t.Fatal(err)
 	}

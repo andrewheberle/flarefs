@@ -281,11 +281,15 @@ func TestOpenAsks(t *testing.T) {
 			vfs.OpenRequest{Path: []string{"Docs", "a.txt"}, Disposition: vfs.DispositionOpen, Access: vfs.Access{Write: true, Delete: true},
 				Share: vfs.Access{Delete: true}}},
 		{"to overwrite", `\Docs\a.txt`, fileOverwrite << 24, fileReadData, 0,
-			vfs.OpenRequest{Path: []string{"Docs", "a.txt"}, Disposition: vfs.DispositionOpen, Access: vfs.Access{Read: true, Write: true}}},
+			vfs.OpenRequest{Path: []string{"Docs", "a.txt"}, Disposition: vfs.DispositionOpen, Access: vfs.Access{Read: true, Write: true},
+				Implied: vfs.Access{Write: true}}},
 		{"to overwrite if it exists", `\Docs\a.txt`, fileOverwriteIf << 24, fileWriteData, 0,
 			vfs.OpenRequest{Path: []string{"Docs", "a.txt"}, Disposition: vfs.DispositionOpen, Access: vfs.Access{Write: true}}},
 		{"to supersede", `\Docs\a.txt`, fileSupersede << 24, fileWriteData, 0,
-			vfs.OpenRequest{Path: []string{"Docs", "a.txt"}, Disposition: vfs.DispositionOpen, Access: vfs.Access{Write: true, Delete: true}}},
+			vfs.OpenRequest{Path: []string{"Docs", "a.txt"}, Disposition: vfs.DispositionOpen, Access: vfs.Access{Write: true, Delete: true},
+				Implied: vfs.Access{Delete: true}}},
+		{"to supersede, granted delete", `\Docs\a.txt`, fileSupersede << 24, accessDelete, 0,
+			vfs.OpenRequest{Path: []string{"Docs", "a.txt"}, Disposition: vfs.DispositionOpen, Access: vfs.Access{Delete: true}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -309,7 +313,7 @@ func TestOpenAsks(t *testing.T) {
 
 func equalRequests(a, b vfs.OpenRequest) bool {
 	return slices.Equal(a.Path, b.Path) && a.Disposition == b.Disposition && a.Want == b.Want &&
-		a.Access == b.Access && a.Share == b.Share && a.Attributes == b.Attributes
+		a.Access == b.Access && a.Implied == b.Implied && a.Share == b.Share && a.Attributes == b.Attributes
 }
 
 func TestCreateAsks(t *testing.T) {

@@ -163,6 +163,29 @@ func (c *Cache) Resolve(ctx context.Context, path []string) (vfs.Entry, error) {
 	return e, nil
 }
 
+// Cached finds the file or folder at path from the root in the cache
+// alone, making no call: ok is false if the cache doesn't hold its entry.
+// Unlike Resolve, it isn't counted in Stats.
+func (c *Cache) Cached(path []string) (_ vfs.Entry, ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	id := uint64(vfs.RootID)
+	for _, name := range path {
+		// Only a folder has a listing, so a path through a file isn't found.
+		l := c.dirs[id]
+		if l == nil {
+			return vfs.Entry{}, false
+		}
+		if id, ok = l.byKey[names.Key(name)]; !ok {
+			return vfs.Entry{}, false
+		}
+	}
+	if n := c.nodes[id]; n != nil && n.entry != nil {
+		return *n.entry, true
+	}
+	return vfs.Entry{}, false
+}
+
 // lookupCached answers from the cache, if it can: ok is false if it can't.
 func (c *Cache) lookupCached(parent uint64, key, name string) (vfs.Entry, bool, error) {
 	c.mu.Lock()
