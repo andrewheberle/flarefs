@@ -593,6 +593,144 @@ func TestStoreDropsDamagedChunk(t *testing.T) {
 	}
 }
 
+// TestStoreBadCachedFile checks that a cached chunk whose file was removed
+// or damaged behind the Store's back is dropped and counted once, by its
+// reason, whichever way it's found.
+func TestStoreBadCachedFile(t *testing.T) {
+	remove := func(t *testing.T, path string) {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	damage := func(t *testing.T, path string) {
+		if err := os.WriteFile(path, make([]byte, 40), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clearAll := func(t *testing.T, path string) {
+		if err := os.RemoveAll(filepath.Dir(filepath.Dir(path))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const damagedLog, missingLog = "dropping a damaged cached chunk", "dropping a cached chunk whose file is missing"
+	tests := []struct {
+		name string
+		harm func(t *testing.T, path string)
+		// restart opens the cache again before the harm, so the chunk isn't
+		// checked yet.
+		restart bool
+		// cached asks for the chunk through Cached before it's read.
+		cached  bool
+		want    StoreStats
+		wantLog string
+	}{
+		{"missing", remove, false, false, StoreStats{Misses: 1, Hits: 1, Missing: 1}, missingLog},
+		{"damaged", damage, false, false, StoreStats{Misses: 1, Hits: 1, Damaged: 1}, damagedLog},
+		{"the whole cache removed", clearAll, false, false, StoreStats{Misses: 1, Hits: 1, Missing: 1}, missingLog},
+		{"missing, after a restart", remove, true, false, StoreStats{Misses: 1, Hits: 1, Missing: 1}, missingLog},
+		{"damaged, after a restart", damage, true, false, StoreStats{Misses: 1, Hits: 1, Damaged: 1}, damagedLog},
+		{"missing, found by Cached", remove, false, true, StoreStats{Misses: 1, Hits: 1, Missing: 1}, missingLog},
+		{"damaged, found by Cached", damage, false, true, StoreStats{Misses: 1, Hits: 1, Damaged: 1}, damagedLog},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			data := pattern(40)
+			c, chunks := contentOf(data, 40)
+			e := c.Extents[0]
+			dir := t.TempDir()
+			f := newFakeFetcher(chunks...)
+			s := openStore(t, dir, 1<<20, f)
+			// Put, unlike a read, doesn't keep the chunk in memory, so the
+			// reads below need its file.
+			if err := s.Put(e.Hash, data); err != nil {
+				t.Fatal(err)
+			}
+			if tt.restart {
+				s = openStore(t, dir, 1<<20, f)
+			}
+			var logged bytes.Buffer
+			s.log = slog.New(slog.NewTextHandler(&logged, nil))
+			tt.harm(t, s.fileOf(e.Hash))
+
+			if tt.cached {
+				if _, err := s.Cached(t.Context(), e.Hash); !errors.Is(err, ErrNotCached) {
+					t.Errorf("Cached: err = %v, want ErrNotCached", err)
+				}
+			}
+			for i := range 2 {
+				got := make([]byte, 40)
+				if _, err := s.ReadAt(t.Context(), e, got, 0); err != nil {
+					t.Fatalf("read %d: %v", i, err)
+				}
+				if !bytes.Equal(got, data) {
+					t.Errorf("read %d returned the wrong bytes", i)
+				}
+			}
+			if n := f.count(e.Hash); n != 1 {
+				t.Errorf("fetched %d times, want 1", n)
+			}
+			if _, err := os.Stat(s.fileOf(e.Hash)); err != nil {
+				t.Errorf("the chunk wasn't cached again: %v", err)
+			}
+			want := tt.want
+			want.Used, want.Limit = 40+sealOverhead, 1<<20
+			if got := s.Stats(); got != want {
+				t.Errorf("Stats() = %+v, want %+v", got, want)
+			}
+			if n := strings.Count(logged.String(), "level=WARN"); n != 1 || !strings.Contains(logged.String(), tt.wantLog) {
+				t.Errorf("logged %q, want one warning, %q", logged.String(), tt.wantLog)
+			}
+		})
+	}
+}
+
+// TestStoreEvictedBeforeOpen checks that a chunk evicted once a read has
+// found it cached, but before the read opens its file, is fetched again,
+// and isn't taken for one whose file went missing.
+func TestStoreEvictedBeforeOpen(t *testing.T) {
+	data := pattern(40)
+	c, chunks := contentOf(data, 40)
+	e := c.Extents[0]
+	f := newFakeFetcher(chunks...)
+	s := openStore(t, t.TempDir(), 1<<20, f)
+	if err := s.Put(e.Hash, data); err != nil {
+		t.Fatal(err)
+	}
+	var logged bytes.Buffer
+	s.log = slog.New(slog.NewTextHandler(&logged, nil))
+	var once sync.Once
+	readFile = func(path string) ([]byte, error) {
+		once.Do(func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			limit := s.limit
+			s.limit = 0
+			s.evict()
+			s.limit = limit
+		})
+		return readSealed(path)
+	}
+	t.Cleanup(func() { readFile = readSealed })
+
+	got := make([]byte, 40)
+	if _, err := s.ReadAt(t.Context(), e, got, 0); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, data) {
+		t.Error("read the wrong bytes")
+	}
+	if n := f.count(e.Hash); n != 1 {
+		t.Errorf("fetched %d times, want 1", n)
+	}
+	want := StoreStats{Misses: 1, Evictions: 1, Used: 40 + sealOverhead, Limit: 1 << 20}
+	if got := s.Stats(); got != want {
+		t.Errorf("Stats() = %+v, want %+v", got, want)
+	}
+	if logged.Len() != 0 {
+		t.Errorf("logged %q, want nothing", logged.String())
+	}
+}
+
 func TestStoreRejectsWrongChunk(t *testing.T) {
 	c, _ := contentOf(pattern(10), 10)
 	f := newFakeFetcher()
