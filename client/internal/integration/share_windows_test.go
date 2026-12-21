@@ -817,9 +817,22 @@ func TestShareModesOfAReplacedFile(t *testing.T) {
 					name  string
 					write func(h windows.Handle) string
 				}{{"plain", writePlain}, {"mapped", writeMapped}} {
+					// The kernel sends a write through the shared view to the
+					// old file's open: it's lost if that open only reads,
+					// and lands in the old file if it writes (#580).
+					var deviation string
+					if m == stillMapped && write.name == "mapped" {
+						if first.open.access&bitWrite == 0 {
+							deviation = fmt.Sprintf("write FlushViewOfFile: %v; new file: %d n; old file: %d o",
+								windows.ERROR_ACCESS_DENIED, size.new, size.old)
+						} else {
+							deviation = fmt.Sprintf("write ok; new file: %d n; old file: %d w, %d o",
+								size.new, len(written), size.old-len(written))
+						}
+					}
 					cases = append(cases, replacedCase{
 						fmt.Sprintf("a %s write to a %s file, the old one %s and %s", write.name, size.name, first.name, m),
-						first.open, m, size.old, size.new, "", func(t *testing.T, r replacedFile) string {
+						first.open, m, size.old, size.new, deviation, func(t *testing.T, r replacedFile) string {
 							return r.afterWrite(t, withOpen(r.doc, readWriteAll, write.write))
 						}})
 				}
