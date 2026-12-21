@@ -180,7 +180,7 @@ curl -o /dev/null -w '%{http_code}\n' "https://$API_HOST/v1/"
 curl -X POST -H "Authorization: Bearer $(cat "$SECRETS_DIR/admin-token")" "https://$API_HOST/v1/admin/master-keys"
 ```
 
-To watch the Worker's logs while you try things, run `npx wrangler tail --config wrangler.production.jsonc`.
+To watch the Worker's logs while you try things, run `npx wrangler tail --config wrangler.production.jsonc`. The example config also keeps the logs, and traces of a tenth of the requests, for seven days: [operating.md](operating.md#logs-and-traces) says where to find them, what they hold, and when to trace more.
 
 ## 10. Make the first mount from near the users
 

@@ -61,5 +61,13 @@
     "run_worker_first": true,
     "not_found_handling": "single-page-application"
   },
-  "observability": { "enabled": true }
+  // Workers Logs and traces (docs/operating.md), which differ from
+  // wrangler.jsonc on purpose. Every request is logged, as operators rely on
+  // single log lines. Traces are sampled, as both are billed by volume: on a
+  // small deployment, or while looking into a slow request, trace them all
+  // with a rate of 1.
+  "observability": {
+    "logs": { "enabled": true, "head_sampling_rate": 1 },
+    "traces": { "enabled": true, "head_sampling_rate": 0.1 }
+  }
 }
