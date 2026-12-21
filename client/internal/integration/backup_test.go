@@ -275,7 +275,9 @@ func repairFromBackup(t *testing.T, m *mount, folder, name string, content []byt
 	}
 
 	_, _ = explorer(t, http.MethodDelete, "/r2/buckets/"+chunkBucket+"/objects/"+url.PathEscape("vol/"+backedUpVolume+"/c/"+chunk), nil)
-	// A mount without the chunk cached, whose download tells the server.
+	// A mount without the chunk cached, in another data centre than the one
+	// whose edge cache the upload filled, whose download tells the server.
+	env.proxy.forgetCache()
 	b := startMountOf(t, backedUpVolume, "")
 	if _, err := os.ReadFile(b.path(name)); err == nil {
 		t.Fatal("the file read back whole with a chunk's object deleted")

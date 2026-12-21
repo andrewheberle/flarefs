@@ -93,7 +93,8 @@ func TestWorkerSpansSayWhatTheyServed(t *testing.T) {
 		{"a refused Open", "", map[string]any{"flarefs.call": "open", "flarefs.refusal": "CODE_SHARING_VIOLATION"}},
 		{"the chunk's PUT", "PUT", map[string]any{"flarefs.auth": "pass", "flarefs.bytes": size}},
 		{"the chunk being stored", "", map[string]any{"flarefs.result": "created"}},
-		{"the chunk's GET", "GET", map[string]any{"flarefs.auth": "pass", "flarefs.bytes": size, "flarefs.cache": "miss"}},
+		// From the edge cache, where its upload put it (#516).
+		{"the chunk's GET", "GET", map[string]any{"flarefs.auth": "pass", "flarefs.bytes": size, "flarefs.cache": "hit"}},
 	}
 	matches := func(s workerSpan, name string, attrs map[string]any) bool {
 		if name != "" && s.name != name {

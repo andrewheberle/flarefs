@@ -119,6 +119,15 @@ func TestProxyShapes(t *testing.T) {
 		}
 	})
 
+	t.Run("a first download of an uploaded chunk costs the cache's", func(t *testing.T) {
+		do(t, http.MethodPut, "/v1/volumes/dev/chunks/b", chunk)
+		// Halfway between a hit and a miss.
+		mid := (prof.cached.p50+prof.get.p50)/2 + transfer(chunk, prof.down)
+		if got := do(t, http.MethodGet, "/v1/volumes/dev/chunks/b", 0); got >= mid {
+			t.Errorf("the download took %s, want a cache hit under %s", got, mid)
+		}
+	})
+
 	t.Run("a download after forgetting the cache comes from R2", func(t *testing.T) {
 		p.forgetCache()
 		got, want := do(t, http.MethodGet, "/v1/volumes/dev/chunks/a", 0), prof.get.p50+transfer(chunk, prof.down)

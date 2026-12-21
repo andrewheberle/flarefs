@@ -40,8 +40,10 @@ func TestLostChunkHealsFromAMountThatHasIt(t *testing.T) {
 	}
 	_, _ = explorer(t, http.MethodDelete, "/r2/buckets/"+chunkBucket+"/objects/"+url.PathEscape(added[0]), nil)
 
-	// Another mount, without the chunk cached, can't read the file, and its
-	// download tells the server the chunk is lost.
+	// Another mount, without the chunk cached and in another data centre
+	// than the one whose edge cache the upload filled, can't read the file,
+	// and its download tells the server the chunk is lost.
+	env.proxy.forgetCache()
 	b := startMount(t, "")
 	if _, err := os.ReadFile(b.path(name)); err == nil {
 		t.Fatal("the file read back whole with its chunk's object deleted")

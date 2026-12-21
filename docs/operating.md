@@ -147,7 +147,7 @@ Both are under the Worker's **Observability** tab in the Cloudflare dashboard, a
 | `flarefs.bytes` | a chunk's `PUT` or `GET` | the chunk's length |
 | `flarefs.auth` | a chunk's `PUT` or `GET` | `pass` if a **Chunk pass** let it in, or `token` if its token or key was checked, which can wait on KV |
 | `flarefs.cache` | a chunk's `GET` | `hit` if it came from the edge cache, or `miss` |
-| `flarefs.result` | the `storeChunk` call to the **Volume**'s object | `created`, `existed`, `deleting` or `revoked` |
+| `flarefs.result` | the `storeSealedChunk` call to the **Volume**'s object | `created`, `existed`, `deleting`, `revoked`, or `stale key` if the chunk was sealed under a key the **Volume** no longer has, and is sent again |
 | `flarefs.phase` | an alarm | what garbage collection was doing: `mark`, `sweep`, `move extents`, `migrate chunks`, or `none` |
 
 For slow saves, look at the spans whose `flarefs.call` is `commit`. One with `flarefs.chunks` was held until its chunks were uploaded, and nearly all of its time is that wait, so look at the chunks' `PUT`s next.

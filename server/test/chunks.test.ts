@@ -7,7 +7,7 @@ import { SEAL_OVERHEAD } from "../src/volume/cipher";
 import type { VolumeObject } from "../src/volume/object";
 import { ChunkState, MAX_CHUNK_LENGTH, MAX_UPLOAD_LENGTH, chunkKey, recordChunk, storeChunk } from "../src/volume/chunks";
 import worker from "../src/worker";
-import { cipherOf, sealedKeyOf } from "./sealed";
+import { cacheKeyOf, cipherOf, sealOf, sealedKeyOf, uncache } from "./sealed";
 import { devAuth } from "./key";
 
 /** The dev account's key, issued before the tests. */
@@ -202,10 +202,29 @@ describe("the chunk endpoints", () => {
     expect(response.status).toBe(400);
   });
 
+  it.each([
+    { name: "created", again: false, status: 201 },
+    { name: "found already there", again: true, status: 200 },
+  ])("serves the first download of an uploaded chunk it $name from the edge cache", async ({ again, status }) => {
+    const bytes = randomBytes(500);
+    const hash = await sha256(bytes);
+    if (again) {
+      await put(hash, bytes);
+      await uncache(hash);
+    }
+    expect((await put(hash, bytes)).status).toBe(status);
+
+    const first = await get(hash);
+    expect(first.headers.get(CACHE_STATUS_HEADER)).toBe("hit");
+    expect(first.headers.get("Cache-Control")).toBe("no-store");
+    expect(new Uint8Array(await first.arrayBuffer())).toEqual(bytes);
+  });
+
   it("serves a second download from the edge cache", async () => {
     const bytes = randomBytes(500);
     const hash = await sha256(bytes);
     await put(hash, bytes);
+    await uncache(hash);
 
     const first = await get(hash);
     expect(first.headers.get(CACHE_STATUS_HEADER)).toBe("miss");
@@ -217,14 +236,16 @@ describe("the chunk endpoints", () => {
     expect(new Uint8Array(await second.arrayBuffer())).toEqual(bytes);
   });
 
-  it("keeps a lifetime, without public, on the copy it caches", async () => {
+  it.each([{ filled: "an upload" }, { filled: "a download" }])("keeps a lifetime, without public, on the copy $filled caches", async ({ filled }) => {
     const bytes = randomBytes(500);
     const hash = await sha256(bytes);
     await put(hash, bytes);
-    await (await get(hash)).arrayBuffer();
+    if (filled === "a download") {
+      await uncache(hash);
+      await (await get(hash)).arrayBuffer();
+    }
 
-    const name = (await sealedKeyOf(hash)).split("/").pop() ?? "";
-    const cached = await caches.default.match(new Request(`https://flarefs.test/v1/volumes/dev/sealed/${name}`));
+    const cached = await caches.default.match(await cacheKeyOf(hash));
     expect(cached?.headers.get("Cache-Control")).toBe("max-age=2592000, immutable");
     await cached?.arrayBuffer();
   });
@@ -234,6 +255,7 @@ describe("the chunk endpoints", () => {
     const bytes = randomBytes(500);
     const hash = await sha256(bytes);
     await put(hash, bytes);
+    await uncache(hash);
     await caches.default.put(
       new Request(chunkUrl(hash)),
       new Response(bytes, { headers: { "Cache-Control": "public, max-age=31536000, immutable" } }),
@@ -291,16 +313,26 @@ describe("sealed chunks (ADR 0023)", () => {
     expect(await other.name(hash)).not.toBe(await (await cipherOf()).name(hash));
   });
 
-  it("serves the plaintext from R2, then from the edge cache, which holds it sealed", async () => {
+  it("caches an upload as R2 holds it: sealed, and not under its SHA-256", async () => {
     const bytes = randomBytes(700);
     const hash = await sha256(bytes);
     await put(hash, bytes);
 
+    const cached = await (await caches.default.match(await cacheKeyOf(hash)))?.arrayBuffer();
+    expect(cached).toEqual(await (await env.CHUNKS.get(await sealedKeyOf(hash)))?.arrayBuffer());
+    expect(await caches.default.match(new Request(chunkUrl(hash)))).toBeUndefined();
+  });
+
+  it("serves the plaintext from R2, then from the edge cache, which holds it sealed", async () => {
+    const bytes = randomBytes(700);
+    const hash = await sha256(bytes);
+    await put(hash, bytes);
+    await uncache(hash);
+
     const fromR2 = await get(hash);
     expect(fromR2.headers.get(CACHE_STATUS_HEADER)).toBe("miss");
     expect(new Uint8Array(await fromR2.arrayBuffer())).toEqual(bytes);
-    const name = (await sealedKeyOf(hash)).split("/").pop() ?? "";
-    const cached = await caches.default.match(new Request(`https://flarefs.test/v1/volumes/dev/sealed/${name}`));
+    const cached = await caches.default.match(await cacheKeyOf(hash));
     const copy = new Uint8Array(await (cached?.arrayBuffer() ?? Promise.resolve(new ArrayBuffer(0))));
     expect(copy.byteLength).toBe(700 + SEAL_OVERHEAD);
     expect(copy.subarray(13, 713)).not.toEqual(bytes);
@@ -319,6 +351,7 @@ describe("sealed chunks (ADR 0023)", () => {
     const sealed = new Uint8Array(await ((await env.CHUNKS.get(key))?.arrayBuffer() ?? Promise.resolve(new ArrayBuffer(0))));
     sealed[100] = (sealed[100] ?? 0) ^ 1;
     await env.CHUNKS.put(key, sealed);
+    await uncache(hash);
 
     const response = await get(hash);
     expect(response.status).toBe(500);
@@ -336,6 +369,7 @@ describe("sealed chunks (ADR 0023)", () => {
     const key = await sealedKeyOf(hash);
     const sealed = await ((await env.CHUNKS.get(key))?.arrayBuffer() ?? Promise.resolve(new ArrayBuffer(0)));
     await env.CHUNKS.put(key, sealed.slice(0, 200));
+    await uncache(hash);
 
     expect((await get(hash)).status).toBe(500);
   });
@@ -348,6 +382,7 @@ describe("sealed chunks (ADR 0023)", () => {
     await put(hashB, b);
     const sealedA = await ((await env.CHUNKS.get(await sealedKeyOf(hashA)))?.arrayBuffer() ?? Promise.resolve(new ArrayBuffer(0)));
     await env.CHUNKS.put(await sealedKeyOf(hashB), sealedA);
+    await uncache(hashB);
 
     expect((await get(hashB)).status).toBe(500);
   });
@@ -356,9 +391,8 @@ describe("sealed chunks (ADR 0023)", () => {
     const bytes = randomBytes(400);
     const hash = await sha256(bytes);
     await put(hash, bytes);
-    const name = (await sealedKeyOf(hash)).split("/").pop() ?? "";
     await caches.default.put(
-      new Request(`https://flarefs.test/v1/volumes/dev/sealed/${name}`),
+      await cacheKeyOf(hash),
       new Response(randomBytes(400 + SEAL_OVERHEAD), { headers: { "Cache-Control": "max-age=60" } }),
     );
 
@@ -392,6 +426,7 @@ describe("sealed chunks (ADR 0023)", () => {
     const hash = await sha256(bytes);
     await put(hash, bytes);
     await env.CHUNKS.delete(await sealedKeyOf(hash));
+    await uncache(hash);
     await env.CHUNKS.put(chunkKey("dev", hash), randomBytes(300));
 
     expect((await get(hash)).status).toBe(500);
@@ -453,8 +488,8 @@ describe("sealed chunks (ADR 0023)", () => {
     expect(await keyRow()).toEqual(row);
   });
 
-  it("asks the object again for a key that no longer matches, as after a restore", async () => {
-    // The isolate learns the key from a first download.
+  it.each([{ first: "an upload" }, { first: "a download" }])("asks the object again for a key that no longer matches, as after a restore, at $first", async ({ first }) => {
+    // The isolate learns the key from a first upload.
     const before = randomBytes(100);
     const beforeHash = await sha256(before);
     await put(beforeHash, before);
@@ -468,8 +503,17 @@ describe("sealed chunks (ADR 0023)", () => {
     await evictDurableObject(dev());
     const after = randomBytes(100);
     const afterHash = await sha256(after);
-    expect((await put(afterHash, after)).status).toBe(201);
+    if (first === "an upload") {
+      expect((await put(afterHash, after)).status).toBe(201);
+    } else {
+      // Stored by another isolate, which has the new key.
+      const { id } = await dev().chunkKey();
+      const sealed = await sealOf(await cipherOf(), { hash: afterHash, bytes: after });
+      expect(await dev().storeSealedChunk("dev", afterHash, sealed, id, { principal: "tests@example.com", grant: null, device: null })).toBe("created");
+    }
     expect((await dev().chunkKey()).id).not.toBe(old.id);
+    const object = await env.CHUNKS.get(await sealedKeyOf(afterHash));
+    expect(await (await cipherOf()).open(afterHash, (await object?.arrayBuffer()) ?? new ArrayBuffer(0))).toEqual(after);
 
     const response = await get(afterHash);
     expect(response.status).toBe(200);
@@ -501,6 +545,56 @@ describe("serveChunk", () => {
     );
     expect(response.status).toBe(503);
     expect(response.headers.get(CHUNK_STATUS_HEADER)).toBeNull();
+  });
+
+  it.each([
+    { answer: "deleting" as const, status: 503, stores: 1 },
+    { answer: "revoked" as const, status: 401, stores: 1 },
+    { answer: "stale key" as const, status: 503, stores: 2 },
+  ])("caches nothing when the Volume's object answers $answer", async ({ answer, status, stores }) => {
+    const bytes = randomBytes(100);
+    const hash = await sha256(bytes);
+    let calls = 0;
+    const after: Promise<unknown>[] = [];
+    const response = await serveChunk(
+      new Request(chunkUrl(hash), { method: "PUT", body: bytes, headers: { "Content-Length": String(bytes.byteLength) } }),
+      {
+        bucket: env.CHUNKS,
+        cache: caches.default,
+        keys: keyring("dev", () => dev().chunkKey()),
+        store: () => {
+          calls++;
+          return Promise.resolve(answer);
+        },
+        lost: () => Promise.resolve(),
+        waitUntil: (promise) => after.push(promise),
+      },
+      "dev",
+      hash,
+    );
+    await Promise.all(after);
+    expect(response.status).toBe(status);
+    expect(calls).toBe(stores);
+    expect(await caches.default.match(await cacheKeyOf(hash))).toBeUndefined();
+  });
+
+  it("answers 503 to an upload when the Volume's key can't be had, so the client retries", async () => {
+    const bytes = randomBytes(100);
+    const hash = await sha256(bytes);
+    const response = await serveChunk(
+      new Request(chunkUrl(hash), { method: "PUT", body: bytes, headers: { "Content-Length": String(bytes.byteLength) } }),
+      {
+        bucket: env.CHUNKS,
+        cache: caches.default,
+        keys: keyring(`no-key-${crypto.randomUUID()}`, () => Promise.reject(new Error("Durable Object reset"))),
+        store: () => Promise.reject(new Error("not called")),
+        lost: () => Promise.resolve(),
+        waitUntil: () => undefined,
+      },
+      "dev",
+      hash,
+    );
+    expect(response.status).toBe(503);
   });
 
   it("answers 503 without the corrupt mark when R2 can't be read, so the client retries", async () => {
@@ -536,8 +630,8 @@ describe("storeChunk", () => {
     const hash = await sha256(bytes);
     const cipher = await cipherOf();
     const results = await runInDurableObject(dev(), async (_, state) => [
-      await storeChunk(env.CHUNKS, state.storage.sql, () => Promise.resolve(cipher), "dev", hash, bytes.buffer, clock),
-      await storeChunk(env.CHUNKS, state.storage.sql, () => Promise.resolve(cipher), "dev", hash, bytes.buffer, () => 9_000n),
+      await storeChunk(env.CHUNKS, state.storage.sql, cipher, "dev", hash, await sealOf(cipher, { hash, bytes }), clock),
+      await storeChunk(env.CHUNKS, state.storage.sql, cipher, "dev", hash, await sealOf(cipher, { hash, bytes }), () => 9_000n),
     ]);
     expect(results).toEqual(["created", "existed"]);
     expect((await env.CHUNKS.head(await sealedKeyOf(hash)))?.size).toBe(200 + SEAL_OVERHEAD);
@@ -562,7 +656,7 @@ describe("storeChunk", () => {
     } as unknown as R2Bucket;
     await runInDurableObject(dev(), async (_, state) => {
       await expect(
-        storeChunk(counting, state.storage.sql, () => Promise.resolve(cipher), "dev", hash, new ArrayBuffer(length), clock),
+        storeChunk(counting, state.storage.sql, cipher, "dev", hash, new ArrayBuffer(length + SEAL_OVERHEAD), clock),
       ).rejects.toThrow();
     });
     expect(puts).toBe(0);
@@ -577,7 +671,7 @@ describe("storeChunk", () => {
     const cipher = await cipherOf();
     await runInDurableObject(dev(), async (_, state) => {
       await expect(
-        storeChunk(failing, state.storage.sql, () => Promise.resolve(cipher), "dev", hash, bytes.buffer, clock),
+        storeChunk(failing, state.storage.sql, cipher, "dev", hash, await sealOf(cipher, { hash, bytes }), clock),
       ).rejects.toThrow("R2 is down");
     });
     expect(await chunkRow(hash)).toBeUndefined();
@@ -598,8 +692,8 @@ describe("storeChunk and garbage collection (ADR 0022)", () => {
       await env.CHUNKS.put(await sealedKeyOf(hash), await cipher.seal(hash, bytes.buffer));
     }
     await setRow(hash, 64, ChunkState.CONDEMNED);
-    const stored = await runInDurableObject(dev(), (_, state) =>
-      storeChunk(env.CHUNKS, state.storage.sql, () => Promise.resolve(cipher), "dev", hash, bytes.buffer, clock),
+    const stored = await runInDurableObject(dev(), async (_, state) =>
+      storeChunk(env.CHUNKS, state.storage.sql, cipher, "dev", hash, await sealOf(cipher, { hash, bytes }), clock),
     );
     expect(stored).toBe(want);
     expect(await chunkRow(hash)).toEqual({
@@ -616,7 +710,7 @@ describe("storeChunk and garbage collection (ADR 0022)", () => {
     const hash = await sha256(bytes);
     await setRow(hash, 64, ChunkState.LIVE);
     const cipher = await cipherOf();
-    const stored = await runInDurableObject(dev(), (_, state) => {
+    const stored = await runInDurableObject(dev(), async (_, state) => {
       // A stand-in for the bucket that has garbage collection move the row
       // to deleting while the put is awaited; the cast is because R2Bucket
       // has no smaller interface to implement.
@@ -627,7 +721,7 @@ describe("storeChunk and garbage collection (ADR 0022)", () => {
         },
         head: (key: string) => env.CHUNKS.head(key),
       } as unknown as R2Bucket;
-      return storeChunk(racing, state.storage.sql, () => Promise.resolve(cipher), "dev", hash, bytes.buffer, clock);
+      return storeChunk(racing, state.storage.sql, cipher, "dev", hash, await sealOf(cipher, { hash, bytes }), clock);
     });
     expect(stored).toBe("deleting");
     expect(await chunkRow(hash)).toEqual({

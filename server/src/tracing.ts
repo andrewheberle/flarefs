@@ -36,7 +36,7 @@ export interface SpanFacts {
   /** Whether a chunk came from the edge cache. */
   readonly cache?: "hit" | "miss";
   /** What storing a chunk did. */
-  readonly result?: "created" | "existed" | "deleting" | "revoked";
+  readonly result?: "created" | "existed" | "deleting" | "revoked" | "stale key";
   /** What an alarm's batch did. */
   readonly phase?: AlarmPhase;
 }

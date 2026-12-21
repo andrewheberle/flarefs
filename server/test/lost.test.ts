@@ -10,7 +10,7 @@ import type { VolumeObject } from "../src/volume/object";
 import { MAX_LOST_PUSHED } from "../src/volume/sweep";
 import worker from "../src/worker";
 import { connect, hello, type TestClient } from "./client";
-import { cipherOf, sealedKeyOf } from "./sealed";
+import { cipherOf, sealOf, sealedKeyOf, uncache } from "./sealed";
 import { devAuth } from "./key";
 
 /** The dev account's key, issued before the tests. */
@@ -92,6 +92,7 @@ function row(hash: string): Promise<Row | undefined> {
 async function stored(length = 100): Promise<Chunk> {
   const chunk = await newChunk(length);
   expect((await put(chunk.hash, chunk.bytes)).status).toBe(201);
+  await uncache(chunk.hash);
   return chunk;
 }
 
@@ -262,7 +263,7 @@ describe("a lost chunk", () => {
           return env.CHUNKS.put(key, value, options);
         },
       });
-      return storeChunk(losing, sql, async () => cipherOf(), "dev", chunk.hash, chunk.bytes.buffer, () => later());
+      return storeChunk(losing, sql, await cipherOf(), "dev", chunk.hash, await sealOf(await cipherOf(), chunk), () => later());
     });
     expect(result).toBe("created");
     expect((await row(chunk.hash))?.lost).toBeNull();
@@ -280,10 +281,10 @@ describe("a lost chunk", () => {
         storeChunk(
           locked,
           state.storage.sql,
-          async () => cipherOf(),
+          await cipherOf(),
           "dev",
           chunk.hash,
-          chunk.bytes.buffer,
+          await sealOf(await cipherOf(), chunk),
           () => 9n,
         ),
       ),

@@ -465,7 +465,7 @@ describe("a Rollback", () => {
     // A Chunk pass from g1 outlives its revocation (ADR 0046), so only the object stands in the way.
     const body = new TextEncoder().encode("written after the revocation");
     const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", body)).toHex();
-    expect(await stubOf(id).storeChunk(id, hash, body.slice().buffer, { principal: TEST_PRINCIPAL, grant: "g1", device: null })).toBe("revoked");
+    expect(await stubOf(id).storeSealedChunk(id, hash, body.slice().buffer, "0".repeat(32), { principal: TEST_PRINCIPAL, grant: "g1", device: null })).toBe("revoked");
     expect(await env.CHUNKS.list({ prefix: `${id}/` }).then((l) => l.objects.length)).toBe(0);
   });
 

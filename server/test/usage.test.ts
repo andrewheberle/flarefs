@@ -15,6 +15,7 @@ import { ALL, DELETE, READ, WRITE } from "../src/volume/share";
 import { addUsed, usedSpace, withinSize } from "../src/volume/usage";
 import { open, posixRename, release, rename, setDelete, unlink, type OpenResult } from "../src/volume/volume";
 import { TEST_PRINCIPAL, connect, hello, toVolume, type TestClient } from "./client";
+import { cipherOf, sealOf } from "./sealed";
 
 const NOW = 1_800_000_000_000_000_000n;
 
@@ -444,7 +445,8 @@ describe("a Volume with a size", () => {
     // A later call on the same Session is answered first, so the Commit is held.
     await client.call({ case: "readDir", value: { folder: 1n } });
     expect(settled).toBe(false);
-    await stub(id).storeChunk(id, toHex(sha256), bytes.buffer, { principal: "tests@example.com", grant: null, device: null });
+    const sealed = await sealOf(await cipherOf(id), { hash: toHex(sha256), bytes });
+    await stub(id).storeSealedChunk(id, toHex(sha256), sealed, (await stub(id).chunkKey()).id, { principal: "tests@example.com", grant: null, device: null });
     expect((await reply).result).toMatchObject({ case: "error", value: { code: Code.NO_SPACE } });
   });
 
