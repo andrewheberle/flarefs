@@ -49,22 +49,28 @@ func denies(share, access vfs.Access) bool {
 // would refuse req then, after the server had registered a Handle that
 // Close then releases.
 //
+// Only an open that reads alone is refused here, as Word's own second open
+// of a document is. An open that writes, deletes or replaces is sent, as
+// before: when another Session's open clashes with it too, the server's
+// refusal drops the folder's listing, so that Office finds the owner file
+// the other machine made, and the kernel breaks an oplock on a delete's
+// way, which this check can't.
+//
 // It answers from the cache alone, so it makes no call, and says no
 // wherever the server would refuse req for another reason first, so a
 // refusal stays the one the server gives. An open still under way, which
 // has no handle yet, isn't counted, and neither is one being cleaned up,
-// which the kernel stops counting at Cleanup. So it can miss a clash,
-// which the kernel then refuses, but never reports one the kernel
-// wouldn't.
+// which the kernel stops counting at Cleanup: a clash it misses, the
+// kernel refuses. ADR 0006 lists where it refuses what NTFS wouldn't.
 func (f *FS) clashesWithOwn(req vfs.OpenRequest) bool {
-	wanted := shareMode{access: req.Access, share: req.Share}
-	if req.Disposition == vfs.DispositionCreate || !anyAccess(wanted.access) {
+	if !readsAlone(req) {
 		return false
 	}
 	e, ok := f.Cached(req.Path)
-	if !ok || refusedFirst(e, req) {
+	if !ok || check(e, req.Want) != nil {
 		return false
 	}
+	wanted := shareMode{access: req.Access, share: req.Share}
 	f.hmu.Lock()
 	defer f.hmu.Unlock()
 	for _, h := range f.handles[e.ID] {
@@ -75,16 +81,11 @@ func (f *FS) clashesWithOwn(req vfs.OpenRequest) bool {
 	return false
 }
 
-// refusedFirst reports whether the server refuses req on the existing e
-// before it checks Share modes, as volume.ts's open does: e is Delete
-// pending or not what req wants, a folder req overwrites, or a read-only
-// file req writes.
-func refusedFirst(e vfs.Entry, req vfs.OpenRequest) bool {
-	switch {
-	case check(e, req.Want) != nil:
-		return true
-	case e.Folder:
-		return replaces(req.Disposition)
-	}
-	return e.Attributes&vfs.AttributeReadOnly != 0 && (req.Access.Write || replaces(req.Disposition))
+// readsAlone reports whether req opens an existing file to read it and
+// nothing more: read access, without write or delete, and a disposition
+// that neither creates the file nor replaces it.
+func readsAlone(req vfs.OpenRequest) bool {
+	a := req.Access
+	return a.Read && !a.Write && !a.Delete &&
+		req.Disposition != vfs.DispositionCreate && !replaces(req.Disposition)
 }

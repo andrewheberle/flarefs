@@ -148,17 +148,16 @@ func classicOpen(path []string, access, share string) vfs.OpenRequest {
 	return vfs.OpenRequest{Path: path, Disposition: vfs.DispositionOpen, Access: acc(access), Share: acc(share)}
 }
 
-// TestOpenRefusesAClashWithOwnOpens checks that an open that clashes with
-// this Session's own opens of the file is refused with a Sharing violation
-// and no call, as the kernel would refuse it once the server had answered
-// (#515), and that one the kernel wouldn't refuse, or the server would
-// refuse for something else first, is still sent.
+// TestOpenRefusesAClashWithOwnOpens checks that an open that only reads and
+// clashes with this Session's own opens of the file is refused with a
+// Sharing violation and no call, as the kernel would refuse it once the
+// server had answered (#515). An open the kernel wouldn't refuse, that the
+// server would refuse for something else first, or that writes, deletes or
+// replaces, is still sent.
 func TestOpenRefusesAClashWithOwnOpens(t *testing.T) {
 	word := classicOpen(aPath, "rw", "r")
 	tests := []struct {
 		name string
-		// setUp, if set, changes the server's files first.
-		setUp func(s *server)
 		// first opens the file for this Session, and does what else the
 		// case needs to it.
 		first  func(t *testing.T, fsys *FS)
@@ -173,17 +172,25 @@ func TestOpenRefusesAClashWithOwnOpens(t *testing.T) {
 		{name: "sharing what Word's open asks for",
 			first: opens(word), second: classicOpen(aPath, "r", "rw")},
 		{name: "asking for what the open's Share mode denies",
-			first: opens(classicOpen(aPath, "r", "r")), second: classicOpen(aPath, "w", "rwd"), refused: true},
+			first: opens(classicOpen(aPath, "w", "")), second: classicOpen(aPath, "r", "rw"), refused: true},
 		{name: "an open with no Handle counts",
-			first: opens(classicOpen(aPath, "r", "rwd")), second: classicOpen(aPath, "w", "w"), refused: true},
+			first: opens(classicOpen(aPath, "r", "rwd")), second: classicOpen(aPath, "r", "w"), refused: true},
 		{name: "an open with no data access doesn't count",
-			first: opens(classicOpen(aPath, "", "")), second: classicOpen(aPath, "rw", "")},
+			first: opens(classicOpen(aPath, "", "")), second: classicOpen(aPath, "r", "")},
 		{name: "an open of another file doesn't count",
-			first: opens(classicOpen([]string{"Docs"}, "rw", "")), second: classicOpen(aPath, "rw", "")},
-		{name: "an overwrite's implied write is checked",
-			first:   opens(classicOpen(aPath, "r", "r")),
-			second:  vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: acc("w"), Implied: acc("w"), Share: acc("rwd")},
-			refused: true},
+			first: opens(classicOpen([]string{"Docs"}, "rw", "")), second: classicOpen(aPath, "r", "")},
+		// An open that writes, deletes or replaces is sent, even when it
+		// clashes.
+		{name: "opening to write",
+			first: opens(classicOpen(aPath, "r", "r")), second: classicOpen(aPath, "rw", "rwd")},
+		{name: "opening to delete",
+			first: opens(classicOpen(aPath, "r", "rw")), second: classicOpen(aPath, "d", "rwd")},
+		{name: "overwriting",
+			first:  opens(classicOpen(aPath, "r", "r")),
+			second: vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOverwrite, Access: acc("w"), Implied: acc("w"), Share: acc("rwd")}},
+		{name: "superseding, granted read",
+			first:  opens(classicOpen(aPath, "r", "r")),
+			second: vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionSupersede, Access: acc("rd"), Implied: acc("d"), Share: acc("rwd")}},
 		{name: "an overwrite's implied write isn't kept",
 			first:  opens(vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: acc("rw"), Implied: acc("w"), Share: acc("r")}),
 			second: classicOpen(aPath, "r", "r")},
@@ -238,17 +245,6 @@ func TestOpenRefusesAClashWithOwnOpens(t *testing.T) {
 			first:  opens(vfs.OpenRequest{Path: []string{"Docs"}, Disposition: vfs.DispositionOpen, Want: vfs.WantFolder, Access: acc("d")}),
 			second: vfs.OpenRequest{Path: []string{"Docs"}, Disposition: vfs.DispositionOpen, Want: vfs.WantFile, Access: acc("r"), Share: acc("r")},
 			code:   flarefsv1.Code_CODE_IS_A_FOLDER},
-		{name: "a read-only file opened for writing",
-			setUp: func(s *server) {
-				s.files[3].attributes = vfs.AttributeReadOnly
-				s.onOpen = func(o *flarefsv1.Open) error {
-					if o.GetAccess().GetWrite() {
-						return refusal(flarefsv1.Code_CODE_ACCESS_DENIED)
-					}
-					return nil
-				}
-			},
-			first: opens(classicOpen(aPath, "r", "")), second: classicOpen(aPath, "w", "rwd"), code: flarefsv1.Code_CODE_ACCESS_DENIED},
 		{name: "creating a file that exists",
 			first:  opens(word),
 			second: vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionCreate, Access: acc("r"), Share: acc("rd")},
@@ -257,9 +253,6 @@ func TestOpenRefusesAClashWithOwnOpens(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			s := newServer()
-			if tt.setUp != nil {
-				tt.setUp(s)
-			}
 			fsys := newWriteFS(t, s, t.TempDir())
 			tt.first(t, fsys)
 			before := len(s.callKinds())
@@ -287,6 +280,26 @@ func TestOpenRefusesAClashWithOwnOpens(t *testing.T) {
 				t.Errorf("made %v: want only the Open", sent)
 			}
 		})
+	}
+}
+
+// An open that writes is sent even when it clashes with this Session's own
+// opens, so that when another Session's open clashes with it too, the
+// server's refusal drops the folder's listing: Office then looks for the
+// owner file the other machine made, which this machine may not have heard
+// of yet.
+func TestOpenSendsAWriteThatClashesWithOwnOpens(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	mustOpen(t, fsys, classicOpen(aPath, "r", "r"))
+	s.setOnOpen(func(*flarefsv1.Open) error { return refusal(flarefsv1.Code_CODE_SHARING_VIOLATION) })
+
+	_, _, err := fsys.Open(t.Context(), classicOpen(aPath, "rw", "r"))
+	if code(err) != flarefsv1.Code_CODE_SHARING_VIOLATION {
+		t.Fatalf("Open = %v, want the server's Sharing violation", err)
+	}
+	if _, ok := fsys.Cached(aPath); ok {
+		t.Error("the folder's listing is still cached: want the server's refusal to drop it")
 	}
 }
 

@@ -44,8 +44,9 @@ func (f *FS) Resolve(ctx context.Context, path []string) (vfs.Entry, error) {
 
 // Open implements vfs.Classic. An open that only finds what's there, and
 // that the server wouldn't register a Handle for, is answered from the
-// cache with no call (ADR 0006), and so is a Sharing violation with this
-// Session's own opens (clashesWithOwn). The rest are one Open call by path
+// cache with no call (ADR 0006), and so is an open that only reads and
+// clashes with this Session's own opens (clashesWithOwn). The rest are one
+// Open call by path
 // (ADR 0010). The server's Sharing violation drops the cached listing of
 // the folder, since another Session is working in it: Office's next lookup
 // of the owner file then finds who has the document open.

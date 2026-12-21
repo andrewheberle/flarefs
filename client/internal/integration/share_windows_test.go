@@ -334,9 +334,9 @@ func TestShareModesMatchNTFS(t *testing.T) {
 
 // TestShareModesOfOneSessionMatchNTFS makes TestShareModesMatchNTFS's
 // pairs with both opens through one mount, so one Session. The client
-// refuses an open that clashes with its own opens itself, before asking the
-// server (#515), where WinFsp's kernel refused it once the server had
-// answered, so every pair must match NTFS.
+// refuses an open that only reads and clashes with its own opens itself,
+// before asking the server (#515), and WinFsp's kernel refuses the rest
+// once the server has answered, so every pair must match NTFS.
 func TestShareModesOfOneSessionMatchNTFS(t *testing.T) {
 	m := startMountAt(t, env.server, "")
 	ntfs, vol := sides{a: t.TempDir()}, sides{a: m.dir, b: m.dir, mounts: []*mount{m}}
