@@ -106,6 +106,7 @@ import {
 import { usedSpace, withinSize } from "./usage";
 import type { PageSweep } from "./pages";
 import { SERVICE_PREFIX, authenticateServiceKey, isServiceKey, revocationKeysOf } from "../service";
+import { annotate, traced } from "../tracing";
 import { DELETE, READ, WRITE } from "./share";
 import {
   MAX_LOST_PUSHED,
@@ -298,8 +299,12 @@ interface HeldCommit {
   /** The chunks it still waits for, as lowercase hex. */
   readonly waiting: Set<string>;
   readonly timer: ReturnType<typeof setTimeout>;
-  /** Settles the webSocketMessage call that holds it. */
-  readonly settle: () => void;
+  /**
+   * Settles the webSocketMessage call that holds it, with the code the
+   * Commit was refused with, if it was, for that call's span: another call
+   * lands or refuses it.
+   */
+  readonly settle: (refused: Code | null) => void;
 }
 
 /** A page of a Volume's export, and the key its records are to be sealed with. */
@@ -578,6 +583,7 @@ export class VolumeObject extends DurableObject<Env> {
       await answer;
       return;
     }
+    annotateRefusal(answer);
     if (NAMING_CALLS.has(answer.result.case)) {
       answer.folders = changedFolders(this.ctx.storage.sql, since);
     }
@@ -601,6 +607,7 @@ export class VolumeObject extends DurableObject<Env> {
     // unfinished Rollback has put back the revocations it carried.
     await this.settle();
     if (revocationKeysOf(uploader.principal, uploader.grant, uploader.device).some((key) => revoked(this.ctx.storage.sql, key))) {
+      annotate({ result: "revoked" });
       return "revoked";
     }
     this.collect();
@@ -616,6 +623,7 @@ export class VolumeObject extends DurableObject<Env> {
         this.gcListing?.note(name);
       },
     );
+    annotate({ result: stored });
     if (stored !== "deleting") {
       this.recorded(hash);
     }
@@ -899,16 +907,21 @@ export class VolumeObject extends DurableObject<Env> {
     try {
       if (nextRunAt(sql) !== null) {
         if (moveInProgress(sql)) {
+          annotate({ phase: "move extents" });
           return this.moveBatch();
         }
         if (passInProgress(sql)) {
+          annotate({ phase: "migrate chunks" });
           return await this.migrationBatch();
         }
+        annotate({ phase: "none" });
         return null; // Otherwise no run in progress: an alarm for a grace, or left over from before.
       }
       if (marking(sql)) {
+        annotate({ phase: "mark" });
         this.gcMark = this.ctx.storage.transactionSync(() => runBatch(sql, this.gcMark, nowNs(), this.gcLimits)).mark;
       } else {
+        annotate({ phase: "sweep" });
         report = await this.sweepBatch();
       }
     } catch (err) {
@@ -1250,6 +1263,7 @@ export class VolumeObject extends DurableObject<Env> {
   private unholdSession(session: string): void {
     for (const held of [...this.held].filter((h) => h.session === session)) {
       this.unhold(held);
+      held.settle(null);
     }
   }
 
@@ -1430,7 +1444,7 @@ export class VolumeObject extends DurableObject<Env> {
     if (waiting.size === 0 || this.heldExtents + charge > this.maxHeldExtents) {
       return null;
     }
-    return new Promise((settle) => {
+    const settled = traced("commit wait for chunks", { chunks: waiting.size }, () => new Promise<Code | null>((settle) => {
       const held: HeldCommit = {
         ws,
         id,
@@ -1452,6 +1466,11 @@ export class VolumeObject extends DurableObject<Env> {
         } else {
           list.push(held);
         }
+      }
+    }));
+    return settled.then((refused) => {
+      if (refused !== null) {
+        annotate({ refusal: refused });
       }
     });
   }
@@ -1480,19 +1499,30 @@ export class VolumeObject extends DurableObject<Env> {
    */
   private land(held: HeldCommit): void {
     this.unhold(held);
+    let refused: Code | null = null;
+    try {
+      refused = this.landUnheld(held);
+    } finally {
+      held.settle(refused);
+    }
+  }
+
+  /** {@link land}, once `held` is no longer held. Returns the code the Commit was refused with, or `null`. */
+  private landUnheld(held: HeldCommit): Code | null {
     // A Commit held past its Session's token lands no more than a new call would.
     const attachment = readAttachment(held.ws);
     if (attachment !== null && expired(attachment)) {
       if (attachment.renews) {
         sendReply(held.ws, refusal(held.id, Code.SIGN_IN_EXPIRED, SIGN_IN_EXPIRED_DETAIL));
-      } else {
-        this.shut(held.ws, attachment, EXPIRED_CLOSE, "the sign-in's token expired: reconnect with a renewed one");
+        return Code.SIGN_IN_EXPIRED;
       }
-      return;
+      this.shut(held.ws, attachment, EXPIRED_CLOSE, "the sign-in's token expired: reconnect with a renewed one");
+      return null;
     }
     const { sql } = this.ctx.storage;
     const since = lastSeq(sql);
     let reply: Reply;
+    let refused: Code | null = null;
     try {
       const entry = this.ctx.storage.transactionSync(() => withinSize(sql, attachment?.size ?? null, () => commit(sql, held.request, nowNs())));
       this.gcMark?.note(givenBy(held.request));
@@ -1503,12 +1533,14 @@ export class VolumeObject extends DurableObject<Env> {
         // WebSocket ends the Session, and the client commits again.
         console.error({ message: "landing a held Commit", error: err instanceof Error ? err.message : String(err) });
         held.ws.close(1011, "the Commit failed");
-        return;
+        return null;
       }
+      refused = err.code;
       reply = refusal(held.id, err.code, err.message);
     }
     sendReply(held.ws, reply);
     this.push(since, held.session);
+    return refused;
   }
 
   /** Refuses a held Commit whose chunks haven't all arrived in time. */
@@ -1523,9 +1555,10 @@ export class VolumeObject extends DurableObject<Env> {
         `the Volume has no chunk ${hash} after holding the Commit ${String(this.holdMs / 1000)} s for it`,
       ),
     );
+    held.settle(Code.MISSING_CHUNK);
   }
 
-  /** Stops holding `held`, and settles the call that holds it. */
+  /** Stops holding `held`. The caller settles the call that holds it. */
   private unhold(held: HeldCommit): void {
     if (!this.held.delete(held)) {
       return;
@@ -1540,7 +1573,6 @@ export class VolumeObject extends DurableObject<Env> {
         this.waiters.set(hash, list);
       }
     }
-    held.settle();
   }
 
   private answer(ws: WebSocket, message: string | ArrayBuffer): Reply | Promise<void> {
@@ -1559,6 +1591,9 @@ export class VolumeObject extends DurableObject<Env> {
       throw new Error("a WebSocket without an attachment");
     }
     const c = call.call;
+    if (c.case !== undefined) {
+      annotate({ call: c.case });
+    }
     if (c.case === "hello") {
       return this.hello(ws, call.id, c.value, attachment);
     }
@@ -1931,6 +1966,7 @@ export class VolumeObject extends DurableObject<Env> {
         return;
       }
       const reply = this.startSession(ws, id, hello, readAttachment(ws) ?? current, cacheKey, { secret, secretHash, offered }, chunkPass);
+      annotateRefusal(reply);
       ws.send(toBinary(ServerMessageSchema, create(ServerMessageSchema, { kind: { case: "reply", value: reply } })));
     })();
   }
@@ -2268,6 +2304,13 @@ function commitRequest(call: Commit, session: string): CommitRequest {
     changedNs,
     createdNs,
   };
+}
+
+/** Records why `reply` refuses its call, if it does, on the call's span. */
+function annotateRefusal(reply: Reply): void {
+  if (reply.result.case === "error") {
+    annotate({ refusal: reply.result.value.code });
+  }
 }
 
 /** Sends `reply` on `ws`, unless the WebSocket is closing. */

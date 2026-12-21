@@ -202,14 +202,14 @@ Chunks are deleted at least 31 days after their last reference, and history keep
 
   Each plaintext object is kept 31 days after its chunk migrates, for a point-in-time restore to before the migration, so storage holds about 2,400 GB-month more over the whole migration, about $36. Until a chunk migrates, a download of it from R2 first looks for its sealed name, so in the worst case, with every download still of an old chunk, each costs two reads. Once nothing is left to migrate or delete, the **Volume** records it, and later runs read no chunk rows for migration.
 - Extent lists stored before ADR 0039 are moved to the new format by a pass after each garbage collection run, 250,000 **Generations** a run ([#384](https://github.com/andrewheberle/flarefs/issues/384)). The table leaves this one-off cost out too. For this office, about 2.3M **Generations** (2M files plus history), it takes about 10 days and writes about 4.6M rows, one to delete each old row and one for each new, which is 9% of a month's included 50M. It adds about 1,200 alarms, and rows read well within the included amount. Once nothing is left to move, each run reads one empty table to find that out.
-- Workers Logs record every event, and traces a tenth of them, as the example config has it ([#544](https://github.com/andrewheberle/flarefs/issues/544)). Both are billed by volume and kept for seven days, so what's stored is about 7/30 of a month's. The sizes are averages of a deployed Worker's events, as Cloudflare's query API returned them in December 2026, so what's billed may differ:
-  - a WebSocket message (8M) is 0.9 KB of logs, and 1.6 KB of spans when it's traced;
-  - a download from R2 (1.9M), or of a **Backup**'s chunk (0.38M), is 2.4 KB and 8.3 KB;
-  - a download the edge cache serves (1.9M, the same guess as for CPU above) is 2.4 KB and 3.7 KB;
-  - a chunk upload (0.38M) is 3.3 KB and 11 KB;
-  - token refreshes, alarms, MCP tool calls and the rest are about 0.2 GB of logs in all, and 0.6 GB of spans if all were traced.
+- Workers Logs record every event, and traces a tenth of them, as the example config has it ([#544](https://github.com/andrewheberle/flarefs/issues/544)). Spans say which call or chunk request they were for, in attributes of about 60 bytes, and there are two spans besides Cloudflare's own, of about 1.5 KB: one in each upload, and one for each **Commit** held for its chunks ([#545](https://github.com/andrewheberle/flarefs/issues/545)). Both are billed by volume and kept for seven days, so what's stored is about 7/30 of a month's. The sizes are averages of a deployed Worker's events, as Cloudflare's query API returned them in December 2026, so what's billed may differ:
+  - a WebSocket message (8M) is 0.9 KB of logs, and 1.7 KB of spans when it's traced;
+  - a download from R2 (1.9M), or of a **Backup**'s chunk (0.38M), is 2.4 KB and 8.4 KB;
+  - a download the edge cache serves (1.9M, the same guess as for CPU above) is 2.4 KB and 3.8 KB;
+  - a chunk upload (0.38M) is 3.3 KB and 13 KB;
+  - token refreshes, alarms, MCP tool calls and the rest are about 0.2 GB of logs in all, and 0.7 GB of spans if all were traced, held **Commits**' included.
 
-  That's about 19 GB of logs, and 4.4 GB of traces. Tracing every request would make it about 62 GB ingested and 14.5 GB-month stored, about $3.50 a month beyond the included amounts.
+  That's about 19 GB of logs, and 4.5 GB of traces. Tracing every request would make it about 64 GB ingested and 15 GB-month stored, about $4 a month beyond the included amounts.
 
 Prices are Cloudflare's published rates in USD, as of December 2026: [Workers](https://developers.cloudflare.com/workers/platform/pricing/), [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/), [R2](https://developers.cloudflare.com/r2/pricing/) and [Observability](https://developers.cloudflare.com/observability/pricing/).
 
@@ -229,7 +229,7 @@ Prices are Cloudflare's published rates in USD, as of December 2026: [Workers](h
 | R2 Class B | Chunk downloads not served from the edge cache (GetObject), and an upload of a chunk R2 already has (HeadObject). Until migration seals it (#190), a download of a plaintext chunk also looks for its sealed name. A `Hello` also looks for the marker a **Rollback** leaves (up to 30k, ADR 0027). A daily **Backup** reads each new chunk (0.38M, ADR 0028). | 10M, then $0.36/M | 2.3M (23%), up to 4.2M while that lasts, $0 |
 | R2 egress and deletes | Downloads, and deleting chunks | Free | $0 |
 | Workers KV | The OAuth server (ADR 0034): three reads and two writes for each token refresh, native clients' and the web app's, about 111k reads and 74k writes, a read for each WebSocket upgrade's token check, a few thousand, as chunk requests carry a **Chunk pass** instead (ADR 0046; from clients before passes, about 0.3M), one for each **Session**'s `Renew`, about 2.2k, and one for each of the web app's renewals, about 1.1k; a few more for each sign-in | 10M reads, 1M writes and 1 GB, then $0.50/M reads and $5.00/M writes | 0.12M reads (1%), 80k writes (8%), under 1 MB, $0 |
-| Logs and traces ingested | Workers Logs of every event (19 GB), and traces of a tenth of them (4.4 GB) | 50 GB, then $0.25/GB | 23 GB (46%), $0 |
+| Logs and traces ingested | Workers Logs of every event (19 GB), and traces of a tenth of them (4.5 GB) | 50 GB, then $0.25/GB | 23 GB (46%), $0 |
 | Logs and traces stored | The same, kept for seven days | 10 GB-month, then $0.10/GB-month | 5.4 GB-month (54%), $0 |
 | **Total** | | | **≈ $31** |
 
