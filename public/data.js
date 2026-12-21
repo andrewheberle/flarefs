@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797835833418,
+  "lastUpdate": 1797835833688,
   "repoUrl": "https://github.com/andrewheberle/flarefs",
   "entries": {
     "scenarios-linux-steady": [
@@ -42779,6 +42779,58 @@ window.BENCHMARK_DATA = {
             "name": "write-large-file-warm/close",
             "value": 63.9,
             "range": "p90 +4.1",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "29139614+renovate[bot]@users.noreply.github.com",
+            "name": "renovate[bot]",
+            "username": "renovate[bot]"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "e3adcaaf5fb1b45727d5cf7f5a73d58cd73aaf3b",
+          "message": "chore(deps): update azure/login action to v3.1.1 (#567)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-21T14:34:59+08:00",
+          "tree_id": "30bb2a378e5d68dc5dab7aef98f04f6980a39614",
+          "url": "https://github.com/andrewheberle/flarefs/commit/e3adcaaf5fb1b45727d5cf7f5a73d58cd73aaf3b"
+        },
+        "date": 1797835833633,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5186.4,
+            "range": "p90 +9.6",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 694.1,
+            "range": "p90 +308.0",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 230,
+            "range": "p90 +2.0",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 63,
+            "range": "p90 +2.1",
             "unit": "ms",
             "extra": "3 runs, kept cache"
           }
