@@ -894,6 +894,43 @@ func TestReadaheadLeavesTransfersForReads(t *testing.T) {
 	}
 }
 
+func TestExactPrefetchUsesEveryTransfer(t *testing.T) {
+	// A Commit cutting a sparse Working copy prefetches what the cut
+	// needs and then waits on it, so its fetches aren't speculation: they
+	// may use every transfer, not only readahead's (#506).
+	lengths := slices.Repeat([]int{4}, MaxTransfers+4)
+	c, chunks := contentOf(pattern(4*len(lengths)), lengths...)
+	f := newFakeFetcher(chunks...)
+	f.gate = make(chan struct{})
+	s := openStore(t, t.TempDir(), 1<<20, f)
+	// Cleanups run last first, so a failure opens the gate before the
+	// store waits for its fetches.
+	var open sync.Once
+	release := func() { open.Do(func() { close(f.gate) }) }
+	t.Cleanup(release)
+	file := NewExactFile(s, c)
+
+	file.Prefetch(t.Context(), 0, c.Size)
+	deadline := time.Now().Add(5 * time.Second)
+	for f.inFlight.Load() < MaxTransfers {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d chunks in flight, want %d", f.inFlight.Load(), MaxTransfers)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	release()
+	s.background.Wait()
+	if got := f.total(); got != len(lengths) {
+		t.Errorf("fetched %d chunks, want %d", got, len(lengths))
+	}
+	if got := f.maxSeen.Load(); got > MaxTransfers {
+		t.Errorf("%d chunks were in flight at once, want at most %d", got, MaxTransfers)
+	}
+	if st := s.Stats(); st.Readaheads != 0 {
+		t.Errorf("stats %+v: want no fetch counted as readahead", st)
+	}
+}
+
 func TestHTTPFetcher(t *testing.T) {
 	chunk := []byte("chunk content")
 	hash := sha256.Sum256(chunk)

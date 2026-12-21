@@ -77,13 +77,14 @@ func NewExactFile(store *Store, content Content) *File {
 }
 
 // Prefetch starts fetching the chunks holding the n bytes at off, if the
-// store lacks them, without waiting.
+// store lacks them, without waiting. It's for a reader that will read them
+// soon, so the fetches use any transfer, not readahead's share (#506).
 func (f *File) Prefetch(ctx context.Context, off, n int64) {
 	if n <= 0 || off >= f.content.Size {
 		return
 	}
 	for _, s := range spans(f.content, off, int(min(n, f.content.Size-off))) {
-		f.store.Prefetch(ctx, f.content.Extents[s.extent])
+		f.store.Want(ctx, f.content.Extents[s.extent])
 	}
 }
 
