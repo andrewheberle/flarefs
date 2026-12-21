@@ -596,6 +596,29 @@ func (s *Store) Prefetch(ctx context.Context, e Extent) {
 	})
 }
 
+// Want fetches the extent's chunk in the background, if it isn't cached,
+// for a reader that will wait on it soon, such as a Commit that knows what
+// its cut reads (#506). Unlike Prefetch it takes no readahead place, so its
+// fetches may use every one of the MaxTransfers, and they aren't counted
+// as readahead. The fetch carries on after ctx ends, but is traced as part
+// of its span.
+func (s *Store) Want(ctx context.Context, e Extent) {
+	k, err := s.key()
+	if err != nil {
+		return
+	}
+	name := k.name(e.Hash)
+	ctx = context.WithoutCancel(ctx)
+	s.background.Go(func() {
+		if s.cached(name) {
+			return
+		}
+		if _, err := s.ensure(ctx, k, name, e, false); err != nil {
+			s.log.DebugContext(ctx, "fetching a wanted chunk", logattr.Local("chunk", hex.EncodeToString(e.Hash[:])), logattr.Local("err", err))
+		}
+	})
+}
+
 // cached says whether the chunk named name is on disk and checked.
 func (s *Store) cached(name [32]byte) bool {
 	s.mu.Lock()
