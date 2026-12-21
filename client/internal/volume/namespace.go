@@ -291,6 +291,7 @@ func timeOf(t time.Time) *time.Time {
 // open makes an Open call. A POSIX open, from Linux, has no Share mode: it
 // shares read, write and delete (ADR 0007).
 func (f *FS) open(ctx context.Context, o *flarefsv1.Open) (*flarefsv1.OpenResult, error) {
+	since := f.Moves()
 	reply, err := f.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Open{Open: o}})
 	if err != nil {
 		return nil, err
@@ -298,6 +299,11 @@ func (f *FS) open(ctx context.Context, o *flarefsv1.Open) (*flarefsv1.OpenResult
 	r := reply.GetOpen()
 	if r == nil || r.GetEntry() == nil {
 		return nil, errors.New("the server answered Open with something else")
+	}
+	// A folder it made is empty, which saves listing it at the first
+	// lookup in it (#514).
+	if r.GetCreated() && r.GetEntry().GetKind() == flarefsv1.Kind_KIND_FOLDER {
+		f.CreatedFolder(meta.EntryOf(r.GetEntry()), since)
 	}
 	return r, nil
 }

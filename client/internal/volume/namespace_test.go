@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -23,6 +24,9 @@ type recordingSession struct {
 	replies map[string]*flarefsv1.Reply
 	errs    map[string]error
 	calls   []*flarefsv1.ClientMessage
+	// listed are the folders ReadDir was asked for, which it answers
+	// without recording them as calls.
+	listed []uint64
 }
 
 var (
@@ -35,6 +39,7 @@ func (s *recordingSession) Call(_ context.Context, m *flarefsv1.ClientMessage) (
 	defer s.mu.Unlock()
 	switch c := m.GetCall().(type) {
 	case *flarefsv1.ClientMessage_ReadDir:
+		s.listed = append(s.listed, c.ReadDir.GetFolder())
 		var entries []*flarefsv1.Entry
 		switch c.ReadDir.GetFolder() {
 		case 1:
@@ -235,6 +240,17 @@ func TestNamespaceCalls(t *testing.T) {
 			check: func(t *testing.T, f *FS) {
 				if e, err := f.Lookup(t.Context(), 1, "new"); err != nil || e.ID != 10 || !e.Folder {
 					t.Errorf("New is %v, %v", e, err)
+				}
+				// A folder just made is empty: a lookup in it needs no
+				// listing (#514).
+				s := f.call.(*recordingSession)
+				if _, err := f.Lookup(t.Context(), 10, "a.txt"); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("a.txt in New: err = %v, want not found", err)
+				}
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				if slices.Contains(s.listed, 10) {
+					t.Error("listed New: want its empty listing from the cache")
 				}
 			},
 		},
