@@ -1,7 +1,7 @@
 import { tracing } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ClientMessageSchema, Code } from "../src/gen/flarefs/v1/flarefs_pb";
-import { annotate, attributesOf, traced, type CallCase, type SpanFacts } from "../src/tracing";
+import { annotate, attributesOf, type CallCase, type SpanFacts } from "../src/tracing";
 
 /** The attributes `facts` sets, without those left undefined, which the runtime ignores. */
 function set(facts: SpanFacts): Record<string, unknown> {
@@ -43,13 +43,5 @@ describe("annotate", () => {
     expect(() => {
       annotate({ bytes: 1 });
     }).not.toThrow();
-  });
-});
-
-describe("traced", () => {
-  it("returns what the work returns, and passes on what it throws", async () => {
-    expect(traced("chunk body read", {}, () => 1)).toBe(1);
-    await expect(traced("chunk body read", {}, () => Promise.resolve(2))).resolves.toBe(2);
-    await expect(traced("chunk body read", {}, () => Promise.reject(new Error("dropped")))).rejects.toThrow("dropped");
   });
 });

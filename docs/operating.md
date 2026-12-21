@@ -143,13 +143,16 @@ Both are under the Worker's **Observability** tab in the Cloudflare dashboard, a
 |---|---|---|
 | `flarefs.call` | a WebSocket message | which call it was, such as `commit` or `lookup` |
 | `flarefs.refusal` | a WebSocket message | why the call was refused, such as `CODE_NOT_FOUND`, if it was |
+| `flarefs.chunks` | a `commit` message | how many chunks the **Commit** was held for, if it reached the object before they were uploaded |
 | `flarefs.bytes` | a chunk's `PUT` or `GET` | the chunk's length |
 | `flarefs.auth` | a chunk's `PUT` or `GET` | `pass` if a **Chunk pass** let it in, or `token` if its token or key was checked, which can wait on KV |
 | `flarefs.cache` | a chunk's `GET` | `hit` if it came from the edge cache, or `miss` |
 | `flarefs.result` | the `storeChunk` call to the **Volume**'s object | `created`, `existed`, `deleting` or `revoked` |
 | `flarefs.phase` | an alarm | what garbage collection was doing: `mark`, `sweep`, `move extents`, `migrate chunks`, or `none` |
 
-It also makes two spans of its own: `chunk body read`, which is long when the client's uplink is slow, and `commit wait for chunks`, a **Commit** held until its chunks are uploaded, with how many it waited for in `flarefs.chunks`. So for slow saves, look at the spans whose `flarefs.call` is `commit`: most of a long one is usually that wait.
+For slow saves, look at the spans whose `flarefs.call` is `commit`. One with `flarefs.chunks` was held until its chunks were uploaded, and nearly all of its time is that wait, so look at the chunks' `PUT`s next.
+
+When several chunks are uploaded at once, Cloudflare can put the **Volume**'s object's spans for one, its `r2_put` among them, in the trace of another. So a `PUT`'s trace may have no `r2_put`, or several. The `PUT`'s own span is still right, and an `r2_put`'s size, 29 bytes more than its chunk's `flarefs.bytes`, says which it belongs to.
 
 To go from a client's trace to the Worker's, take the Ray ID on the client's `chunk PUT` or `chunk GET` span (`http.response.header.cf-ray`), without the data centre's code at its end, and look for it in the Worker's `cloudflare.ray_id`.
 

@@ -1,5 +1,5 @@
 import type { Keyring } from "./keyring";
-import { annotate, traced } from "./tracing";
+import { annotate } from "./tracing";
 import type { ChunkCipher } from "./volume/cipher";
 import { MAX_UPLOAD_LENGTH, chunkKey, isChunkHash, sealedChunkKey, type Stored } from "./volume/chunks";
 
@@ -109,7 +109,7 @@ async function upload(
   // At most 1 MiB, so the Worker reads the body whole and checks its hash
   // itself: a mismatch is then the client's fault (400), told apart from
   // storing it failing (503), and never reaches the Volume's object.
-  const body = await traced("chunk body read", {}, () => request.arrayBuffer());
+  const body = await request.arrayBuffer();
   if (body.byteLength !== length) {
     return text(400, "The body's length doesn't match its Content-Length");
   }
