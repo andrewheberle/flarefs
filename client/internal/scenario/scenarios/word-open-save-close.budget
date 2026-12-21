@@ -3,8 +3,8 @@
 # zero. Update it with the suite, rather than by hand (scenarios/README.md).
 # action platform session counter count
 open windows a commit 1
-open windows a open 3
-open windows a release 2
+open windows a open 2
+open windows a release 1
 open windows a upload 1
 save windows a commit 1
 save windows a open 7
