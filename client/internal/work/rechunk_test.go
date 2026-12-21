@@ -247,6 +247,103 @@ func commitsCutWhatChanged(t *testing.T, seed uint64, commits, partials *atomic.
 	}
 }
 
+// readLog is content that records the furthest byte read from it.
+type readLog struct {
+	r        io.ReaderAt
+	furthest atomic.Int64
+}
+
+func (l *readLog) ReadAt(p []byte, off int64) (int, error) {
+	n, err := l.r.ReadAt(p, off)
+	for end := off + int64(n); ; {
+		f := l.furthest.Load()
+		if end <= f || l.furthest.CompareAndSwap(f, end) {
+			break
+		}
+	}
+	return n, err
+}
+
+// TestRechunkReadsToTheNextCut checks that cutting again after a change
+// gives a full cut's pieces, reading only to the first old cut past the
+// change, plus ChunkMin, when the cut there holds again (#507). With random
+// content it does, except that a change ending on a cut moves that cut, as
+// the chunker's hash there takes in the bytes before it, so the cut reads
+// to the next one.
+func TestRechunkReadsToTheNextCut(t *testing.T) {
+	const size = 8 << 20
+	old := randomBytes(size, 1)
+	base := &chunked{pieces: chunkOf(t, old), size: size}
+	mid := base.pieces[len(base.pieces)/2]
+	tests := []struct {
+		name string
+		off  int64
+		n    int
+		// next is set if the cut read to the next old cut's reach.
+		next bool
+	}{
+		{"within a piece", mid.Offset + int64(mid.Length)/2, 4096, false},
+		{"on a cut", mid.Offset, 4096, false},
+		{"ending on a cut", mid.Offset - 4096, 4096, true},
+		{"across pieces", mid.Offset - 100<<10, 300 << 10, false},
+		{"at the start", 0, 512, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b := slices.Clone(old)
+			copy(b[tt.off:], randomBytes(tt.n, uint64(tt.off)))
+			changed := spans{{tt.off, tt.off + int64(tt.n)}}
+			content := &readLog{r: bytes.NewReader(b)}
+			pieces, _, err := rechunk(content, size, base, changed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(pieces, chunkOf(t, b)) {
+				t.Fatal("the pieces differ from a full cut's")
+			}
+			end := changed[0].end
+			if tt.next {
+				end++
+			}
+			if got, reach := content.furthest.Load(), base.reach(end, size); got > reach {
+				t.Errorf("read to %d, past the reach at %d", got, reach)
+			}
+		})
+	}
+}
+
+// TestRechunkReadsOnWhereCutsMoved checks that cutting again still gives a
+// full cut's pieces where it must read past the reach, piece by piece:
+// content whose cuts resynchronise only late, and random changes, half of
+// them starting on a cut, some reaching the end of the content.
+func TestRechunkReadsOnWhereCutsMoved(t *testing.T) {
+	r := rand.New(rand.NewPCG(1, 507))
+	for _, old := range [][]byte{lateResync(), randomBytes(3<<20, 2)} {
+		size := int64(len(old))
+		base := &chunked{pieces: chunkOf(t, old), size: size}
+		for i := range 40 {
+			b := slices.Clone(old)
+			var changed spans
+			for range 1 + r.IntN(3) {
+				off := r.Int64N(size)
+				if i%2 == 0 {
+					off = base.pieces[r.IntN(len(base.pieces))].Offset
+				}
+				n := 1 + r.Int64N(min(size-off, 600<<10))
+				copy(b[off:], randomBytes(int(n), r.Uint64()))
+				changed = changed.add(off, off+n)
+			}
+			pieces, _, err := rechunk(bytes.NewReader(b), size, base, changed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(pieces, chunkOf(t, b)) {
+				t.Fatalf("case %d: the pieces differ from a full cut's", i)
+			}
+		}
+	}
+}
+
 // TestCommitsCutAll checks when a Commit cuts the whole file, rather than
 // only what changed, after a first Commit following a write at 1 MiB.
 func TestCommitsCutAll(t *testing.T) {
@@ -329,9 +426,9 @@ func TestCommitsCutAll(t *testing.T) {
 }
 
 // TestPartialSnapshots checks a Commit cutting only what changed copies
-// only the blocks that cut reads, unless with the room left to read ahead
-// they're more than half the file: then it copies it all, and still cuts
-// only what changed.
+// only the blocks that cut reads, to each change's reach, unless they're
+// more than half the file: then it copies it all, and still cuts only what
+// changed.
 func TestPartialSnapshots(t *testing.T) {
 	const size = 8 << 20
 	tests := []struct {
@@ -340,7 +437,8 @@ func TestPartialSnapshots(t *testing.T) {
 		whole  bool
 	}{
 		{"one write", []int64{4 << 20}, false},
-		{"writes far apart", []int64{1 << 20, 6 << 20}, true},
+		{"writes far apart", []int64{1 << 20, 6 << 20}, false},
+		{"writes all over the file", spread(size, 256<<10), true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -354,7 +452,7 @@ func TestPartialSnapshots(t *testing.T) {
 			if !cut.partly {
 				t.Fatal("cut the whole file")
 			}
-			if limit := int64(len(tt.writes)) * (ChunkMax + 4096 + snapshotSlack); cut.bytes > limit {
+			if limit := int64(len(tt.writes)) * (2*ChunkMax + 4096); cut.bytes > limit {
 				t.Errorf("cut %d bytes, more than %d", cut.bytes, limit)
 			}
 			if whole := cut.copied == size; whole != tt.whole {
@@ -362,6 +460,16 @@ func TestPartialSnapshots(t *testing.T) {
 			}
 		})
 	}
+}
+
+// spread returns offsets every step bytes through size bytes, from the
+// middle of the first step.
+func spread(size, step int64) []int64 {
+	var out []int64
+	for off := step / 2; off < size; off += step {
+		out = append(out, off)
+	}
+	return out
 }
 
 // lateResync returns content where a Commit cutting a change at its start
@@ -406,7 +514,7 @@ func TestCommitReadsPastTheSnapshot(t *testing.T) {
 				t.Error("cut only what changed, though the Copy was written past the snapshot")
 			case !tt.write && !cut.partly:
 				t.Error("cut the whole file")
-			case !tt.write && cut.copied <= int64(4<<20+snapshotSlack):
+			case !tt.write && cut.copied <= int64(4<<20+2*ChunkMax):
 				t.Errorf("copied %d bytes: the cut found the old cuts within the snapshot, and the test needs content that resynchronises later", cut.copied)
 			}
 		})

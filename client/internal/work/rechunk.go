@@ -81,11 +81,20 @@ func fits(pieces []Piece, size int64) bool {
 // chunker takes, so it reads ahead of a cut by at most ChunkMax.
 const rechunkBuffer = ChunkMax
 
-// snapshotSlack is how far past a changed range a partial snapshot copies
-// to start with: room for the chunker to read ahead, by up to
-// rechunkBuffer, and to find the old cuts again, which it usually does
-// within a chunk or two.
-const snapshotSlack = rechunkBuffer + ChunkMax
+// reach returns where cutting again for a change ending at off first reads
+// to, of content of size bytes: base's first cut at or after off, plus
+// ChunkMin, or size. The cut there usually holds again, and the chunker
+// finds it from the byte at the cut and those before it, so it needn't read
+// further, as it would to fill its buffer. The ChunkMin past the cut keeps
+// the end of what it reads off the cut: the chunker cuts where its input
+// ends, so a cut there proves nothing (#507).
+func (base *chunked) reach(off, size int64) int64 {
+	i := sort.Search(len(base.pieces), func(i int) bool { return base.pieces[i].Offset >= off })
+	if i == len(base.pieces) {
+		return size
+	}
+	return min(base.pieces[i].Offset+ChunkMin, size)
+}
 
 // from returns where cutting again for a range changed from off starts:
 // the start of the piece holding the byte before off. A cut falls where
@@ -96,12 +105,13 @@ func (base *chunked) from(off int64) int64 {
 }
 
 // regions returns the ranges of content of size bytes a Commit cutting
-// only changed will read: from where cutting each one again starts, to
-// snapshotSlack past its end.
+// only changed will usually read: from where cutting each one again starts,
+// to its reach. A cut that doesn't find an old cut again there reads on,
+// past them.
 func (base *chunked) regions(size int64, changed spans) spans {
 	var out spans
 	for _, r := range changed {
-		out = out.add(base.from(r.start), min(r.end+snapshotSlack, size))
+		out = out.add(base.from(r.start), base.reach(r.end, size))
 	}
 	return out
 }
@@ -112,6 +122,11 @@ func (base *chunked) regions(size int64, changed spans) spans {
 // each range until a cut past the range falls where one of base's did:
 // from there the content is as it was, so base's pieces hold again. It
 // returns the pieces a full cut would, and how many bytes it cut.
+//
+// It reads only to a range's reach to start with. A cut at the end of what
+// it read may be there only because the input ended, so it's dropped, and
+// cutting starts again from that piece's start, reading to the reach past
+// it, until the cuts agree again or the content ends (#507).
 func rechunk(content io.ReaderAt, size int64, base *chunked, changed spans) (pieces []Piece, cut int64, err error) {
 	keep := func(from, until int64) {
 		i := sort.Search(len(base.pieces), func(i int) bool { return base.pieces[i].Offset >= from })
@@ -128,23 +143,36 @@ func rechunk(content io.ReaderAt, size int64, base *chunked, changed spans) (pie
 		k++
 		keep(pos, from)
 		pos = size // unless the cuts agree again before the end
-		err := cutFrom(io.NewSectionReader(content, from, size-from), from, buf, func(p Piece) bool {
-			pieces = append(pieces, p)
-			cut += int64(p.Length)
-			at := p.Offset + int64(p.Length)
-			// A range starting before this cut is being cut already.
-			for k < len(changed) && changed[k].start < at {
-				end = max(end, changed[k].end)
-				k++
+		past := end
+		for {
+			stop := base.reach(past, size)
+			short := int64(-1) // the start of a piece cut where the input stopped
+			err := cutFrom(io.NewSectionReader(content, from, stop-from), from, buf, func(p Piece) bool {
+				at := p.Offset + int64(p.Length)
+				if at == stop && stop < size {
+					short = p.Offset
+					return false
+				}
+				pieces = append(pieces, p)
+				cut += int64(p.Length)
+				// A range starting before this cut is being cut already.
+				for k < len(changed) && changed[k].start < at {
+					end = max(end, changed[k].end)
+					k++
+				}
+				if at >= end && at < size && base.isCut(at) {
+					pos = at
+					return false
+				}
+				return true
+			})
+			if err != nil {
+				return nil, 0, fmt.Errorf("cutting from %d: %w", from, err)
 			}
-			if at >= end && at < size && base.isCut(at) {
-				pos = at
-				return false
+			if short < 0 {
+				break
 			}
-			return true
-		})
-		if err != nil {
-			return nil, 0, fmt.Errorf("cutting from %d: %w", from, err)
+			from, past = short, max(end, stop)
 		}
 	}
 	if pos < size {
