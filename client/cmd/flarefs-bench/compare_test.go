@@ -26,47 +26,80 @@ func run1(commit string, pts ...point) entry {
 func ms(name string, v float64) point { return point{Name: name, Unit: "ms", Value: v} }
 
 // ci is the rule CI judges with.
-var ci = rule{runs: 10, margin: 0.05, steady: 1.2, noisy: 2}
+var ci = rule{runs: 10, margin: 0.05, ratio: 1.2, jump: 0.1, jumps: 3}
 
 func TestJudge(t *testing.T) {
-	// main's last 10 times range from 90 to 110 ms, so a change is over
-	// 115.5 ms or under 85.5 ms.
-	ten := []float64{100, 90, 95, 100, 105, 110, 100, 100, 100, 104}
-	// word-open-save-close/open on main up to ac13503, the base of #571,
-	// which cut it to 365.6 ms.
+	// main's last 10 times range from 92 to 110 ms, each within 10% of the
+	// one before, so a change is over 115.5 ms or under 87.4 ms.
+	ten := []float64{100, 95, 92, 96, 100, 105, 110, 104, 100, 104}
+	// word-open-save-close/open on Windows, on main up to ac13503, the base
+	// of #571, which cut it to 365.6 ms.
 	word := []float64{415.8, 430, 436.6, 418.8, 435.5, 432, 432.1, 433.9, 424.5, 433.5}
+	// write-large-file-warm/fill on Windows, on main up to ac13503: 5 jumps
+	// of more than 10%. #571's 437.2 ms was over its range.
+	fill := []float64{327.9, 226.3, 228.4, 307.3, 230.9, 227, 227.1, 230, 347.1, 227.1}
+	// Two jumps, as from one slow run, and three.
+	two := []float64{100, 100, 100, 100, 130, 100, 100, 100, 100, 100}
+	three := []float64{100, 100, 100, 130, 100, 100, 100, 100, 100, 130}
 	tests := []struct {
-		name  string
-		now   float64
-		past  []float64
-		noisy bool
-		want  row
+		name string
+		now  float64
+		past []float64
+		want row
 	}{
-		{"inside the range", 100, ten, false, row{Now: 100, Last: 104, Lo: 90, Hi: 110, Runs: 10}},
-		{"inside the margin above", 115.4, ten, false, row{Now: 115.4, Last: 104, Lo: 90, Hi: 110, Runs: 10}},
-		{"past the margin above", 115.6, ten, false, row{Now: 115.6, Last: 104, Lo: 90, Hi: 110, Runs: 10, Verdict: slower}},
-		{"inside the margin below", 85.6, ten, false, row{Now: 85.6, Last: 104, Lo: 90, Hi: 110, Runs: 10}},
-		{"past the margin below", 85.4, ten, false, row{Now: 85.4, Last: 104, Lo: 90, Hi: 110, Runs: 10, Verdict: faster}},
-		// The 50 ms is the 11th time back, so it's left out of the range.
-		{"only the last runs count", 60, append([]float64{50}, ten...), false, row{Now: 60, Last: 104, Lo: 90, Hi: 110, Runs: 10, Verdict: faster}},
-		// A noisy action's range is judged the same way.
-		{"noisy, past the margin", 116, ten, true, row{Now: 116, Last: 104, Lo: 90, Hi: 110, Runs: 10, Verdict: slower}},
-		{"#571's Word open", 365.6, word, false, row{Now: 365.6, Last: 433.5, Lo: 415.8, Hi: 436.6, Runs: 10, Verdict: faster}},
-		// With fewer runs, the ratio to the last: 120% either way.
-		{"fewer runs, under 120%", 119, []float64{90, 100}, false, row{Now: 119, Last: 100, Lo: 90, Hi: 100, Runs: 2}},
-		{"fewer runs, past 120%", 121, []float64{90, 100}, false, row{Now: 121, Last: 100, Lo: 90, Hi: 100, Runs: 2, Verdict: slower}},
-		{"fewer runs, over 1/120%", 84, []float64{90, 100}, false, row{Now: 84, Last: 100, Lo: 90, Hi: 100, Runs: 2}},
-		{"fewer runs, under 1/120%", 83, []float64{90, 100}, false, row{Now: 83, Last: 100, Lo: 90, Hi: 100, Runs: 2, Verdict: faster}},
-		// Or 200% for a noisy action.
-		{"fewer runs, noisy, under 200%", 199, []float64{100}, true, row{Now: 199, Last: 100, Lo: 100, Hi: 100, Runs: 1}},
-		{"fewer runs, noisy, past 200%", 201, []float64{100}, true, row{Now: 201, Last: 100, Lo: 100, Hi: 100, Runs: 1, Verdict: slower}},
-		{"fewer runs, noisy, under 1/200%", 49, []float64{100}, true, row{Now: 49, Last: 100, Lo: 100, Hi: 100, Runs: 1, Verdict: faster}},
-		{"new", 100, nil, false, row{Now: 100, Verdict: fresh}},
+		{"inside the range", 100, ten, row{Now: 100, Last: 104, Lo: 92, Hi: 110, Runs: 10}},
+		{"inside the margin above", 115.4, ten, row{Now: 115.4, Last: 104, Lo: 92, Hi: 110, Runs: 10}},
+		{"past the margin above", 115.6, ten, row{Now: 115.6, Last: 104, Lo: 92, Hi: 110, Runs: 10, Verdict: slower}},
+		{"inside the margin below", 87.5, ten, row{Now: 87.5, Last: 104, Lo: 92, Hi: 110, Runs: 10}},
+		{"past the margin below", 87.3, ten, row{Now: 87.3, Last: 104, Lo: 92, Hi: 110, Runs: 10, Verdict: faster}},
+		// The 50 ms is the 11th time back, so it's left out of the range,
+		// and its jump to 100 ms out of the count.
+		{"only the last runs count", 60, append([]float64{50}, ten...), row{Now: 60, Last: 104, Lo: 92, Hi: 110, Runs: 10, Verdict: faster}},
+		{"#571's Word open", 365.6, word, row{Now: 365.6, Last: 433.5, Lo: 415.8, Hi: 436.6, Runs: 10, Verdict: faster}},
+		{"#571's warm fill", 437.2, fill, row{Now: 437.2, Last: 227.1, Lo: 226.3, Hi: 347.1, Runs: 10, Verdict: tooNoisy}},
+		// Too noisy to judge, however far outside.
+		{"noisy, far below", 10, fill, row{Now: 10, Last: 227.1, Lo: 226.3, Hi: 347.1, Runs: 10, Verdict: tooNoisy}},
+		{"two jumps are judged", 140, two, row{Now: 140, Last: 100, Lo: 100, Hi: 130, Runs: 10, Verdict: slower}},
+		{"three jumps aren't", 140, three, row{Now: 140, Last: 130, Lo: 100, Hi: 130, Runs: 10, Verdict: tooNoisy}},
+		// A move of exactly 10% isn't a jump.
+		{"moves of 10%", 100, []float64{100, 110, 100, 110, 100, 110, 100, 110, 100, 110}, row{Now: 100, Last: 110, Lo: 100, Hi: 110, Runs: 10}},
+		// The run's own jump from main's last time is a change, not noise.
+		{"its own jump", 200, []float64{100, 100}, row{Now: 200, Last: 100, Lo: 100, Hi: 100, Runs: 2, Verdict: slower}},
+		// With fewer runs, the ratio to the last: 1.2 times either way.
+		{"fewer runs, under 1.2 times", 119, []float64{95, 100}, row{Now: 119, Last: 100, Lo: 95, Hi: 100, Runs: 2}},
+		{"fewer runs, past 1.2 times", 121, []float64{95, 100}, row{Now: 121, Last: 100, Lo: 95, Hi: 100, Runs: 2, Verdict: slower}},
+		{"fewer runs, over 1/1.2 times", 84, []float64{95, 100}, row{Now: 84, Last: 100, Lo: 95, Hi: 100, Runs: 2}},
+		{"fewer runs, under 1/1.2 times", 83, []float64{95, 100}, row{Now: 83, Last: 100, Lo: 95, Hi: 100, Runs: 2, Verdict: faster}},
+		{"fewer runs, noisy", 500, []float64{100, 150, 100, 150}, row{Now: 500, Last: 150, Lo: 100, Hi: 150, Runs: 4, Verdict: tooNoisy}},
+		{"new", 100, nil, row{Now: 100, Verdict: fresh}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := ci.judge(tt.now, tt.past, tt.noisy); got != tt.want {
+			if got := ci.judge(tt.now, tt.past); got != tt.want {
 				t.Errorf("judge = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestJumps(t *testing.T) {
+	tests := []struct {
+		name  string
+		times []float64
+		want  int
+	}{
+		{"none", nil, 0},
+		{"one time", []float64{100}, 0},
+		{"steady", []float64{100, 105, 100, 109}, 0},
+		{"up and down", []float64{100, 120, 100}, 2},
+		{"a step", []float64{100, 100, 60, 60}, 1},
+		// Measured from the lower: 100 is 10.5% over 90.5.
+		{"down", []float64{100, 90.5}, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := jumps(tt.times, 0.1); got != tt.want {
+				t.Errorf("jumps = %d, want %d", got, tt.want)
 			}
 		})
 	}
@@ -98,17 +131,18 @@ func TestPastTimes(t *testing.T) {
 	}
 }
 
-// testScenarios are the scenarios of the report's fixtures: read/read is
-// noisy, and gone runs on Linux only.
+// testScenarios are the scenarios of the report's fixtures: gone runs on
+// Linux only.
 var testScenarios = []*scenario.Scenario{
 	{Name: "save", Platforms: []string{"linux", "windows"}, Actions: []scenario.Action{{Name: "save"}, {Name: "look"}}},
-	{Name: "read", Platforms: []string{"linux", "windows"}, Actions: []scenario.Action{{Name: "read", Noisy: true}}},
+	{Name: "read", Platforms: []string{"linux", "windows"}, Actions: []scenario.Action{{Name: "read"}}},
 	{Name: "gone", Platforms: []string{"linux"}, Actions: []scenario.Action{{Name: "gone"}}},
 }
 
 // testHistory is main's 10 runs, a to j, for both platforms. save/save is
 // 100 to 110 ms on Linux, and save/look a steady 5 ms (the floor).
-// read/read has two runs on Linux and none on Windows.
+// read/read has two runs on Linux, recorded in the noisy set, and on
+// Windows flips between 4 and 6 s, too noisy to judge.
 func testHistory() *history {
 	h := &history{Entries: map[string][]entry{}}
 	for i, c := range "abcdefghij" {
@@ -121,6 +155,7 @@ func testHistory() *history {
 		if i >= 8 {
 			h.Entries["scenarios-linux-noisy"] = append(h.Entries["scenarios-linux-noisy"], dated(commit, date, ms("read/read", 4000)))
 		}
+		h.Entries["scenarios-windows-noisy"] = append(h.Entries["scenarios-windows-noisy"], dated(commit, date, ms("read/read", 4000+float64(i%2)*2000)))
 	}
 	return h
 }
@@ -145,11 +180,14 @@ func TestCompare(t *testing.T) {
 	}{
 		{"no change",
 			map[string]*scenario.Results{"linux": results("linux", 105, 0.3, 4100, gone), "windows": results("windows", 305, 0.3, 4100)},
-			[]string{"linux save/save 0", "linux save/look 0", "linux gone/gone 3", "linux read/read 0", "windows save/save 0", "windows save/look 0", "windows read/read 3"},
+			[]string{"linux save/save 0", "linux save/look 0", "linux read/read 0", "linux gone/gone 3", "windows save/save 0", "windows save/look 0", "windows read/read 4"},
 			nil},
+		// read/read on Linux is 3 s, 1/1.33 of main's last, so faster,
+		// whatever its set on bench-data. On Windows, 1 s is too noisy to
+		// judge.
 		{"both ways",
-			map[string]*scenario.Results{"linux": results("linux", 120, 60, 1900, gone), "windows": results("windows", 280, 5, 4100)},
-			[]string{"linux save/save 1", "linux save/look 1", "linux gone/gone 3", "linux read/read 2", "windows save/save 2", "windows save/look 0", "windows read/read 3"},
+			map[string]*scenario.Results{"linux": results("linux", 120, 60, 3000, gone), "windows": results("windows", 280, 5, 1000)},
+			[]string{"linux save/save 1", "linux save/look 1", "linux read/read 2", "linux gone/gone 3", "windows save/save 2", "windows save/look 0", "windows read/read 4"},
 			nil},
 		{"partial and missing",
 			map[string]*scenario.Results{"linux": results("linux", 105, 5, 4000)},
@@ -226,7 +264,7 @@ func TestReportMarkdown(t *testing.T) {
 		name    string
 		results map[string]*scenario.Results
 	}{
-		{"changes", map[string]*scenario.Results{"linux": results("linux", 120, 60, 1900, gone), "windows": results("windows", 280, 5, 4100)}},
+		{"changes", map[string]*scenario.Results{"linux": results("linux", 120, 60, 3000, gone), "windows": results("windows", 280, 5, 1000)}},
 		{"no-change", map[string]*scenario.Results{"linux": results("linux", 105, 0.3, 4100, gone), "windows": results("windows", 305, 0.3, 4100)}},
 		{"partial", map[string]*scenario.Results{"linux": results("linux", 200, 5, 4000)}},
 	}
@@ -346,8 +384,9 @@ func TestRunCompareRefuses(t *testing.T) {
 		{"no runs", t.Context(), []string{"-runs", "0", good, dir}, "-runs must be at least 1"},
 		{"margin not a percentage", t.Context(), []string{"-margin", "0.05", good, dir}, "-margin"},
 		{"margin of 100%", t.Context(), []string{"-margin", "100%", good, dir}, "-margin"},
-		{"steady not over 100%", t.Context(), []string{"-steady", "90%", good, dir}, "-steady"},
-		{"noisy not a percentage", t.Context(), []string{"-noisy", "2", good, dir}, "-noisy"},
+		{"ratio not over 100%", t.Context(), []string{"-ratio", "90%", good, dir}, "-ratio"},
+		{"jump not a percentage", t.Context(), []string{"-jump", "0.1", good, dir}, "-jump"},
+		{"no jumps", t.Context(), []string{"-jumps", "0", good, dir}, "-jumps must be at least 1"},
 		{"no folder", t.Context(), []string{good}, "a data.js and a results folder"},
 		{"missing history", t.Context(), []string{filepath.Join(t.TempDir(), "none.js"), dir}, "reading the history"},
 		{"mangled history", t.Context(), []string{data, dir}, "reading the history"},

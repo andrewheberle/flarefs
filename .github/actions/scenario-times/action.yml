@@ -43,9 +43,11 @@ runs:
         path: ${{ runner.temp }}/scenarios
     - name: Turn the results into series
       # Each platform's actions split into two sets for bench-data: those
-      # marked noisy in their scenario, and the others. A set with no
-      # times, as from a run whose scenarios all failed, is skipped. The
-      # report below notes a platform with no results, or partial ones.
+      # marked noisy in their scenario, and the others. No action is marked
+      # now, as the report measures noise (#576), so the noisy set is empty
+      # until #582 removes it. A set with no times, as from a run whose
+      # scenarios all failed, is skipped. The report below notes a platform
+      # with no results, or partial ones.
       id: series
       shell: bash
       working-directory: client
@@ -119,9 +121,10 @@ runs:
     - name: Move the history of actions that changed set
       # When an action gains or loses its noisy mark, its recorded times
       # move to the set it's in now, so its history stays in one line on
-      # the dashboard. It comes after the check above, which reads
-      # bench-data's latest commit, and isn't pushed unless the run is
-      # recorded.
+      # the dashboard. No action is marked now (#576), so the first run on
+      # main after that moves all the noisy set's history. It comes after
+      # the check above, which reads bench-data's latest commit, and isn't
+      # pushed unless the run is recorded.
       shell: bash
       env:
         SHA: ${{ github.sha }}
@@ -197,7 +200,7 @@ runs:
       shell: bash
       env:
         SHA: ${{ github.sha }}
-        # Steady actions well over the 5 ms floor, and one noisy one.
+        # Actions well over the 5 ms floor.
         LINUX: list-folder/list,create-rename-delete/rename,read-large-file-cold/read,write-large-file/flush-append
         WINDOWS: list-folder/list,create-rename-delete/rename,read-large-file-cold/read,write-large-file/flush-append,word-open-save-close/open,word-open-save-close/save
       run: |

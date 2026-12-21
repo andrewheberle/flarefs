@@ -44,9 +44,14 @@ type rule struct {
 	// against, and margin how far outside their range it must be.
 	runs   int
 	margin float64
-	// steady and noisy are the ratios to main's last time that an action
-	// with fewer runs must pass, either way.
-	steady, noisy float64
+	// ratio is how far from main's last time an action with fewer runs
+	// must be, either way.
+	ratio float64
+	// jump and jumps decide which actions are too noisy to judge: those
+	// whose time moved by more than jump from one of those runs to the
+	// next at least jumps times.
+	jump  float64
+	jumps int
 }
 
 // verdict is what a time did, judged against main's.
@@ -58,6 +63,8 @@ const (
 	faster
 	// fresh is an action main has no time for.
 	fresh
+	// tooNoisy is an action too noisy on main to judge.
+	tooNoisy
 )
 
 // row is one action's time and main's, as the report gives them.
@@ -72,10 +79,13 @@ type row struct {
 }
 
 // judge returns now's row against main's times past, oldest first. An
-// action with r.runs of them changed when it's more than r.margin outside
-// their range. One with fewer changed when it passes its set's ratio to the
-// last of them, either way.
-func (r rule) judge(now float64, past []float64, noisy bool) row {
+// action whose time jumped r.jumps times in the last r.runs of them is too
+// noisy to judge, whatever now is. Otherwise, with r.runs of them, it
+// changed when it's more than r.margin outside their range, and with fewer,
+// when it passes r.ratio to the last of them, either way. The noise is
+// main's alone: now's own jump from main's last time doesn't count, as a
+// change makes one.
+func (r rule) judge(now float64, past []float64) row {
 	out := row{Now: now, Runs: min(len(past), r.runs)}
 	if out.Runs == 0 {
 		out.Verdict = fresh
@@ -83,17 +93,29 @@ func (r rule) judge(now float64, past []float64, noisy bool) row {
 	}
 	recent := past[len(past)-out.Runs:]
 	out.Last, out.Lo, out.Hi = recent[len(recent)-1], slices.Min(recent), slices.Max(recent)
-	limit := r.steady
-	if noisy {
-		limit = r.noisy
-	}
 	switch {
-	case out.Runs == r.runs && now > out.Hi*(1+r.margin), out.Runs < r.runs && now > out.Last*limit:
+	case jumps(recent, r.jump) >= r.jumps:
+		out.Verdict = tooNoisy
+	case out.Runs == r.runs && now > out.Hi*(1+r.margin), out.Runs < r.runs && now > out.Last*r.ratio:
 		out.Verdict = slower
-	case out.Runs == r.runs && now < out.Lo*(1-r.margin), out.Runs < r.runs && now < out.Last/limit:
+	case out.Runs == r.runs && now < out.Lo*(1-r.margin), out.Runs < r.runs && now < out.Last/r.ratio:
 		out.Verdict = faster
 	}
 	return out
+}
+
+// jumps counts the times, oldest first, that moved by more than share from
+// the one before, up or down. A step to a new level is one jump; a single
+// slow run is two.
+func jumps(times []float64, share float64) int {
+	n := 0
+	for i := 1; i < len(times); i++ {
+		lo, hi := min(times[i-1], times[i]), max(times[i-1], times[i])
+		if lo > 0 && hi/lo > 1+share {
+			n++
+		}
+	}
+	return n
 }
 
 // ratio is the row's time as a share of main's last.
@@ -161,10 +183,9 @@ type report struct {
 
 // compare judges each platform's results, nil for one with none, against
 // main's history, leaving out the commit skip. all are the scenarios, for
-// their noisy marks and for those a partial run left out.
+// those a partial run left out.
 func compare(h *history, results map[string]*scenario.Results, all []*scenario.Scenario, r rule, skip string) *report {
 	rep := &report{rule: r, last: map[string]string{}}
-	noisy := noisyActions(all)
 	for _, platform := range platforms {
 		res := results[platform]
 		if res == nil {
@@ -176,12 +197,12 @@ func compare(h *history, results map[string]*scenario.Results, all []*scenario.S
 		}
 		past, last := pastTimes(h, platform, skip)
 		rep.last[platform] = last
-		for _, wantNoisy := range []bool{false, true} {
-			for _, p := range series(res, noisy, wantNoisy) {
-				row := r.judge(p.Value, past[p.Name], wantNoisy)
-				row.Platform, row.Action = platform, p.Name
-				rep.rows = append(rep.rows, row)
-			}
+		// Every action, whatever its set on bench-data: the noise is
+		// measured from each action's history, not marked (#576).
+		for _, p := range series(res, nil, false) {
+			row := r.judge(p.Value, past[p.Name])
+			row.Platform, row.Action = platform, p.Name
+			rep.rows = append(rep.rows, row)
 		}
 	}
 	return rep
@@ -225,8 +246,8 @@ func (rep *report) changes() string {
 	for _, n := range rep.notes {
 		b.WriteString(n + "\n\n")
 	}
-	fmt.Fprintf(&b, "Each action is judged against its last %d runs on `main`: a change is a time more than %s outside their range. An action with fewer runs is judged against its last: a change is %g times slower or faster, or %g times for one marked noisy.\n\n",
-		rep.rule.runs, percent(rep.rule.margin), rep.rule.steady, rep.rule.noisy)
+	fmt.Fprintf(&b, "Each action is judged against its last %d runs on `main`: a change is a time more than %s outside their range. An action with fewer runs is judged against its last: a change is %g times slower or faster. An action whose time moved more than %s from one of those runs to the next %d times or more is too noisy to judge.\n\n",
+		rep.rule.runs, percent(rep.rule.margin), rep.rule.ratio, percent(rep.rule.jump), rep.rule.jumps)
 	slow, fast := rep.changed(slower), rep.changed(faster)
 	if len(slow)+len(fast) == 0 {
 		b.WriteString("No action's time changed.\n\n")
@@ -283,7 +304,7 @@ func (rep *report) comment() string {
 // writeTable writes rows as a Markdown table, noting a range of fewer than
 // runs times. A table of changes from both platforms names each row's; a
 // table of one platform's every action marks the ratios of those that
-// changed in bold.
+// changed in bold, and of those too noisy to judge as noisy.
 func writeTable(b *strings.Builder, rows []row, runs int, changes bool) {
 	fmt.Fprintf(b, "| Action | `main` last (ms) | `main` range (ms) | Now (ms) | Ratio |\n|-|-|-|-|-|\n")
 	for _, r := range rows {
@@ -291,10 +312,10 @@ func writeTable(b *strings.Builder, rows []row, runs int, changes bool) {
 		if changes {
 			action += " (" + title(r.Platform) + ")"
 		}
-		last, span, ratio := "–", "–", "new"
+		last, span, ratio := "-", "-", "new"
 		if r.Runs > 0 {
 			last = ms1(r.Last)
-			span = ms1(r.Lo) + "–" + ms1(r.Hi)
+			span = ms1(r.Lo) + "-" + ms1(r.Hi)
 			if r.Lo == r.Hi {
 				span = ms1(r.Lo)
 			}
@@ -305,8 +326,13 @@ func writeTable(b *strings.Builder, rows []row, runs int, changes bool) {
 				span += fmt.Sprintf(" (%d runs)", r.Runs)
 			}
 			ratio = fmt.Sprintf("%.2f", r.ratio())
-			if !changes && (r.Verdict == slower || r.Verdict == faster) {
-				ratio = "**" + ratio + "**"
+			switch r.Verdict {
+			case slower, faster:
+				if !changes {
+					ratio = "**" + ratio + "**"
+				}
+			case tooNoisy:
+				ratio += ", noisy"
 			}
 		}
 		fmt.Fprintf(b, "| %s | %s | %s | %s | %s |\n", action, last, span, ms1(r.Now), ratio)
@@ -348,19 +374,21 @@ Judges the times in RESULTS-DIR's scenarios-linux.json and
 scenarios-windows.json, either of which may be missing, against main's in
 github-action-benchmark's DATA.js. An action changed when its time is more
 than -margin outside the range of its last -runs times on main, or, with
-fewer, past -steady of the last of them either way (-noisy for an action
-marked noisy). It writes the report as Markdown, and never fails for a
+fewer, past -ratio of the last of them either way. One whose time moved by
+more than -jump from one of those runs to the next -jumps times or more is
+too noisy to judge. It writes the report as Markdown, and never fails for a
 change.
 
 `)
 		flags.PrintDefaults()
 	}
 	r := rule{}
-	var margin, steady, noisy, skip, summaryPath, commentPath string
+	var margin, ratio, jump, skip, summaryPath, commentPath string
 	flags.IntVar(&r.runs, "runs", 10, "how many of main's latest runs to judge each action against")
 	flags.StringVar(&margin, "margin", "5%", "how far outside their range a time must be to count as a change")
-	flags.StringVar(&steady, "steady", "120%", "the ratio to main's last time an action with fewer runs must pass, either way")
-	flags.StringVar(&noisy, "noisy", "200%", "the same, for an action marked noisy")
+	flags.StringVar(&ratio, "ratio", "120%", "the ratio to main's last time an action with fewer runs must pass, either way")
+	flags.StringVar(&jump, "jump", "10%", "how far an action's time must move from one of those runs to the next to count as a jump")
+	flags.IntVar(&r.jumps, "jumps", 3, "how many jumps make an action too noisy to judge")
 	flags.StringVar(&skip, "commit", "", "the run's commit, left out of main's history so a run isn't judged against itself")
 	flags.StringVar(&summaryPath, "summary", "", "write the whole report here, in place of standard output")
 	flags.StringVar(&commentPath, "comment", "", "write the pull request comment here, or an empty file when no time changed")
@@ -374,11 +402,14 @@ change.
 	if r.margin, err = parseShare(margin); err != nil {
 		return fmt.Errorf("-margin: %w", err)
 	}
-	if r.steady, err = parsePercent(steady); err != nil {
-		return fmt.Errorf("-steady: %w", err)
+	if r.ratio, err = parsePercent(ratio); err != nil {
+		return fmt.Errorf("-ratio: %w", err)
 	}
-	if r.noisy, err = parsePercent(noisy); err != nil {
-		return fmt.Errorf("-noisy: %w", err)
+	if r.jump, err = parseShare(jump); err != nil {
+		return fmt.Errorf("-jump: %w", err)
+	}
+	if r.jumps < 1 {
+		return errors.New("-jumps must be at least 1")
 	}
 	if flags.NArg() != 2 {
 		return errors.New("compare takes a data.js and a results folder")

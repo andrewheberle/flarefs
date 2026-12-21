@@ -21,8 +21,6 @@ open h large.bin open rw rwd file ok
 write h 134217728 4096 ok
 
 action flush-middle
-# Its time varies 10-15% between runs of the same code (#390).
-noisy
 write h 67108864 4096 ok
 flush h ok
 
