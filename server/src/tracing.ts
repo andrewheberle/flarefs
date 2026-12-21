@@ -2,15 +2,17 @@ import { tracing } from "cloudflare:workers";
 import { ClientMessageSchema, CodeSchema, type ClientMessage, type Code } from "./gen/flarefs/v1/flarefs_pb";
 
 /**
- * The Worker's additions to its traces: what a span's automatic attributes
- * don't say, and spans for the waits that have none. It's the one module
- * that uses `tracing`, and takes only the names and attributes below, so
- * nothing private has a way in: no file name, chunk hash, token or Principal.
- * Error text can hold those, so a span is never given any.
+ * The Worker's additions to its traces: what the automatic spans don't say
+ * themselves. It's the one module that uses `tracing`, and takes only the
+ * attributes below, so nothing private has a way in: no file name, chunk
+ * hash, token or Principal. Error text can hold those, so a span is never
+ * given any.
  *
- * Traces are billed by volume, and a span costs about 25 times an
- * attribute, so prefer {@link annotate} to {@link traced}. Neither can time
- * SQLite: the runtime's clock moves only with I/O, which SQL does none of.
+ * It makes no spans of its own. Traces are billed by volume, and a span
+ * costs about 25 times an attribute. One held open until another call ended
+ * it lost its attributes once deployed, though not under `wrangler dev`
+ * (#545). One around SQLite would read 0 ms, as the runtime's clock moves
+ * only with I/O, which SQL does none of.
  */
 
 /** The kind of call a client's message carries. */
@@ -18,9 +20,6 @@ export type CallCase = NonNullable<ClientMessage["call"]["case"]>;
 
 /** What a garbage collection alarm's batch did, or `none` if it had none to run. */
 export type AlarmPhase = "mark" | "sweep" | "move extents" | "migrate chunks" | "none";
-
-/** The spans the Worker makes itself. */
-export type SpanName = "chunk body read" | "commit wait for chunks";
 
 /** What a span can be given. Each is recorded under its name with `flarefs.` before it. */
 export interface SpanFacts {
@@ -30,7 +29,7 @@ export interface SpanFacts {
   readonly refusal?: Code;
   /** The length of a chunk's content. */
   readonly bytes?: number;
-  /** How many chunks a held Commit waits for. */
+  /** How many chunks a Commit is held for (ADR 0021), so only a held one has it. */
   readonly chunks?: number;
   /** What let a chunk request in: a Chunk pass (ADR 0046), or its bearer token, a service account's key included. */
   readonly auth?: "pass" | "token";
@@ -61,16 +60,8 @@ export function attributesOf({ call, refusal, bytes, chunks, auth, cache, result
 
 /**
  * Adds `facts` to the span the caller runs in: its request's, message's or
- * RPC call's, unless it's inside {@link traced}. Does nothing if there's none.
+ * RPC call's. Does nothing if there's none.
  */
 export function annotate(facts: SpanFacts): void {
   tracing.getActiveSpan()?.setAttributes(attributesOf(facts));
-}
-
-/** Runs `work` in a span of its own, which ends once what it returns has settled. */
-export function traced<T>(name: SpanName, facts: SpanFacts, work: () => T): T {
-  return tracing.enterSpan(name, (span) => {
-    span.setAttributes(attributesOf(facts));
-    return work();
-  });
 }

@@ -106,7 +106,7 @@ import {
 import { usedSpace, withinSize } from "./usage";
 import type { PageSweep } from "./pages";
 import { SERVICE_PREFIX, authenticateServiceKey, isServiceKey, revocationKeysOf } from "../service";
-import { annotate, traced } from "../tracing";
+import { annotate } from "../tracing";
 import { DELETE, READ, WRITE } from "./share";
 import {
   MAX_LOST_PUSHED,
@@ -1444,7 +1444,9 @@ export class VolumeObject extends DurableObject<Env> {
     if (waiting.size === 0 || this.heldExtents + charge > this.maxHeldExtents) {
       return null;
     }
-    const settled = traced("commit wait for chunks", { chunks: waiting.size }, () => new Promise<Code | null>((settle) => {
+    // Set now, not when the wait ends: the call's span lasts as long as it does.
+    annotate({ chunks: waiting.size });
+    const settled = new Promise<Code | null>((settle) => {
       const held: HeldCommit = {
         ws,
         id,
@@ -1467,7 +1469,7 @@ export class VolumeObject extends DurableObject<Env> {
           list.push(held);
         }
       }
-    }));
+    });
     return settled.then((refused) => {
       if (refused !== null) {
         annotate({ refusal: refused });

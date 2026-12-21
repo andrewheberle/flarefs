@@ -377,7 +377,7 @@ describe("a Commit held for its chunks (ADR 0021)", () => {
       await upload(late);
       expect(resultOf(await held, "error").value.code).toBe(Code.STALE_GENERATION);
       await vi.waitFor(() => {
-        expect(spans).toContainEqual({ call: "commit", refusal: Code.STALE_GENERATION });
+        expect(spans).toContainEqual({ call: "commit", chunks: 1, refusal: Code.STALE_GENERATION });
       });
       expect(spans).toContainEqual({ result: "created" });
       a.close();

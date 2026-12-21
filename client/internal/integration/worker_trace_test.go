@@ -21,11 +21,11 @@ type workerSpan struct {
 }
 
 // workerSpans returns every span wrangler dev has recorded that FlareFS
-// made or described.
+// described.
 func workerSpans(t *testing.T) []workerSpan {
 	t.Helper()
 	raw, _ := explorer(t, http.MethodPost, "/local/observability/query", map[string]string{
-		"sql": "SELECT name, json(attributes) FROM spans WHERE json(attributes) LIKE '%\"flarefs.%' OR name = 'chunk body read'",
+		"sql": "SELECT name, json(attributes) FROM spans WHERE json(attributes) LIKE '%\"flarefs.%'",
 	})
 	var result struct {
 		Rows [][]any `json:"rows"`
@@ -92,7 +92,6 @@ func TestWorkerSpansSayWhatTheyServed(t *testing.T) {
 		{"a Commit", "", map[string]any{"flarefs.call": "commit"}},
 		{"a refused Open", "", map[string]any{"flarefs.call": "open", "flarefs.refusal": "CODE_SHARING_VIOLATION"}},
 		{"the chunk's PUT", "PUT", map[string]any{"flarefs.auth": "pass", "flarefs.bytes": size}},
-		{"the PUT's body being read", "chunk body read", nil},
 		{"the chunk being stored", "", map[string]any{"flarefs.result": "created"}},
 		{"the chunk's GET", "GET", map[string]any{"flarefs.auth": "pass", "flarefs.bytes": size, "flarefs.cache": "miss"}},
 	}
