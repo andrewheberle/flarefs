@@ -4,7 +4,6 @@
 # action platform session counter count
 create linux a commit 1
 create linux a open 1
-create linux a read_dir 1
 create linux a release 1
 create linux a upload 1
 create windows a commit 1
@@ -13,7 +12,6 @@ create windows a release 1
 create windows a upload 1
 rename linux a posix_rename 1
 rename windows a open 2
-rename windows a read_dir 1
 rename windows a release 2
 rename windows a rename 1
 delete linux a unlink 1

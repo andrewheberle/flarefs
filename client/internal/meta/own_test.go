@@ -141,6 +141,66 @@ func TestOwnChanges(t *testing.T) {
 	}
 }
 
+func TestCreatedFolder(t *testing.T) {
+	folder := vfs.Entry{ID: 9, Parent: 1, Name: "New", Folder: true}
+	child := &flarefsv1.Entry{Id: 11, Parent: 9, Name: "a.txt", Kind: flarefsv1.Kind_KIND_FILE}
+	tests := []struct {
+		name string
+		// between runs after the Open is sent and before its reply is
+		// recorded.
+		between func(c *Cache)
+		// listed is set if the cache answers for the folder by itself.
+		listed bool
+	}{
+		{"nothing in between", func(*Cache) {}, true},
+		{"the reply's folders", func(c *Cache) {
+			// The reply names the folder it put New in, with its new
+			// times, before it reaches the caller (#406).
+			c.Folders([]*flarefsv1.Entry{{Id: 1, Kind: flarefsv1.Kind_KIND_FOLDER}})
+		}, true},
+		{"another of this Session's creates in it", func(c *Cache) {
+			c.Created(vfs.Entry{ID: 11, Parent: 9, Name: "a.txt"})
+		}, false},
+		{"a push about a name in it", func(c *Cache) {
+			c.Apply([]*flarefsv1.Change{{Id: 11, Parent: 9, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CREATED, Entry: child}})
+		}, false},
+		{"a reconnect", func(c *Cache) { c.Reset() }, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := newFakeVolume()
+			// Another Session put a.txt in the new folder.
+			v.set(9, child)
+			c := New(v)
+			ctx := context.Background()
+			if _, err := c.ReadDir(ctx, 1); err != nil {
+				t.Fatal(err)
+			}
+			// The Open made New.
+			v.set(1, append(slices.Clone(v.folders[1]), &flarefsv1.Entry{Id: 9, Parent: 1, Name: "New", Kind: flarefsv1.Kind_KIND_FOLDER})...)
+			since := c.Moves()
+			tt.between(c)
+			c.CreatedFolder(folder, since)
+			calls := v.callCount()
+			e, err := c.Lookup(ctx, 9, "a.txt")
+			switch {
+			case tt.listed && !errors.Is(err, fs.ErrNotExist):
+				t.Errorf("a.txt: %v, %v: want not found, from the empty listing", e, err)
+			case !tt.listed && (err != nil || e.ID != 11):
+				t.Errorf("a.txt: %v, %v: want the file another Session made", e, err)
+			}
+			if got, want := v.callCount()-calls, 1; tt.listed && got != 0 {
+				t.Errorf("%d calls, want none", got)
+			} else if !tt.listed && got > want {
+				t.Errorf("%d calls, want at most %d", got, want)
+			}
+			if e, err := c.Lookup(ctx, 1, "new"); err != nil || e.ID != 9 {
+				t.Errorf("New is %v, %v", e, err)
+			}
+		})
+	}
+}
+
 func TestUpdatedSize(t *testing.T) {
 	v := newFakeVolume()
 	c := New(v)
