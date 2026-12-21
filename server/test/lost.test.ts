@@ -222,6 +222,8 @@ describe("a lost chunk", () => {
     await lose(chunk.hash);
     expect((await put(chunk.hash, chunk.bytes)).status).toBe(201);
     expect(await row(chunk.hash)).toEqual({ state: ChunkState.LIVE, encrypted: 1, lost: null });
+    // The healing upload cached the chunk, so the download reads R2 only without it.
+    await uncache(chunk.hash);
     const response = await get(chunk.hash);
     expect(response.status).toBe(200);
     expect(new Uint8Array(await response.arrayBuffer())).toEqual(chunk.bytes);
@@ -233,6 +235,7 @@ describe("a lost chunk", () => {
     await lose(chunk.hash);
     expect((await put(chunk.hash, chunk.bytes)).status).toBe(201);
     expect((await row(chunk.hash))?.lost).toBeNull();
+    await uncache(chunk.hash);
     expect(new Uint8Array(await (await get(chunk.hash)).arrayBuffer())).toEqual(chunk.bytes);
   });
 

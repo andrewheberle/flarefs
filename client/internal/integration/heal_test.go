@@ -65,6 +65,9 @@ func TestLostChunkHealsFromAMountThatHasIt(t *testing.T) {
 	eventually(t, 5*time.Second, "the mount that has the chunk logs uploading it", func() bool {
 		return strings.Contains(a.logText(), `msg="the server asked for lost chunks" lost=1 held=1 uploaded=1 failed=0`)
 	})
+	// The healing upload filled the edge cache, so the other mount reads
+	// the healed object from R2 only through another data centre.
+	env.proxy.forgetCache()
 	eventually(t, 10*time.Second, "the other mount reads the file", func() bool { return contentIs(b.path(name), content) })
 }
 
