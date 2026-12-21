@@ -39,8 +39,13 @@ func TestProxyShapes(t *testing.T) {
 		case r.Method == http.MethodPut:
 			_, _ = io.Copy(io.Discard, r.Body)
 			arrivals <- time.Now()
+			// The Worker answers 200 to an upload of a chunk it already has.
+			if r.URL.Path == "/v1/volumes/dev/chunks/d" {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
 			w.WriteHeader(http.StatusCreated)
-		case r.URL.Path == "/v1/volumes/dev/chunks/a" || r.URL.Path == "/v1/volumes/dev/chunks/b":
+		case r.URL.Path == "/v1/volumes/dev/chunks/a" || r.URL.Path == "/v1/volumes/dev/chunks/b" || r.URL.Path == "/v1/volumes/dev/chunks/d":
 			_, _ = w.Write(make([]byte, chunk))
 		default:
 			w.WriteHeader(http.StatusNoContent)
@@ -125,6 +130,14 @@ func TestProxyShapes(t *testing.T) {
 		mid := (prof.cached.p50+prof.get.p50)/2 + transfer(chunk, prof.down)
 		if got := do(t, http.MethodGet, "/v1/volumes/dev/chunks/b", 0); got >= mid {
 			t.Errorf("the download took %s, want a cache hit under %s", got, mid)
+		}
+	})
+
+	t.Run("a first download of a chunk an upload found already there comes from R2", func(t *testing.T) {
+		do(t, http.MethodPut, "/v1/volumes/dev/chunks/d", chunk)
+		<-arrivals
+		if got, want := do(t, http.MethodGet, "/v1/volumes/dev/chunks/d", 0), prof.get.p50+transfer(chunk, prof.down); got < want {
+			t.Errorf("the download took %s, want at least %s", got, want)
 		}
 	})
 

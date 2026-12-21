@@ -218,7 +218,8 @@ type proxy struct {
 	// onUpload runs once, the next time a chunk upload starts.
 	onUpload func()
 	// served are the chunks the edge cache has, which answers their GETs:
-	// those a GET has had, and those uploaded, as the Worker caches both.
+	// those a GET has had, and those an upload created, as the Worker
+	// caches both.
 	// servedFor is the test they were served for.
 	served    map[string]bool
 	servedFor string
@@ -376,10 +377,10 @@ func (p *proxy) exchange(c, s net.Conn) {
 			<-done
 			return
 		}
-		// The Worker caches a chunk it created or found already there, as
-		// well as one it read from R2.
+		// The Worker caches a chunk an upload created, but not one it found
+		// already there (200), as well as one it read from R2.
 		created := kind == "put" && resp.StatusCode == http.StatusCreated
-		if created || (kind == "put" || kind == "get") && resp.StatusCode == http.StatusOK {
+		if created || kind == "get" && resp.StatusCode == http.StatusOK {
 			p.markServed(key)
 		}
 		err = resp.Write(toClient)

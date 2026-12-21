@@ -146,6 +146,7 @@ describe("the chunk endpoints", () => {
 
     expect((await put(hash, bytes)).status).toBe(200);
     expect(await chunkRow(hash)).toMatchObject({ len: 300, encrypted: 1 });
+    expect(await caches.default.match(await cacheKeyOf(hash))).toBeUndefined();
   });
 
   it("refuses a body that doesn't match its hash, storing and recording nothing", async () => {
@@ -202,21 +203,27 @@ describe("the chunk endpoints", () => {
     expect(response.status).toBe(400);
   });
 
-  it.each([
-    { name: "created", again: false, status: 201 },
-    { name: "found already there", again: true, status: 200 },
-  ])("serves the first download of an uploaded chunk it $name from the edge cache", async ({ again, status }) => {
+  it("serves the first download of a chunk an upload created from the edge cache", async () => {
     const bytes = randomBytes(500);
     const hash = await sha256(bytes);
-    if (again) {
-      await put(hash, bytes);
-      await uncache(hash);
-    }
-    expect((await put(hash, bytes)).status).toBe(status);
+    expect((await put(hash, bytes)).status).toBe(201);
 
     const first = await get(hash);
     expect(first.headers.get(CACHE_STATUS_HEADER)).toBe("hit");
     expect(first.headers.get("Cache-Control")).toBe("no-store");
+    expect(new Uint8Array(await first.arrayBuffer())).toEqual(bytes);
+  });
+
+  it("doesn't cache an upload that finds its chunk already there, so the next download reads R2", async () => {
+    const bytes = randomBytes(500);
+    const hash = await sha256(bytes);
+    await put(hash, bytes);
+    await uncache(hash);
+    expect((await put(hash, bytes)).status).toBe(200);
+
+    expect(await caches.default.match(await cacheKeyOf(hash))).toBeUndefined();
+    const first = await get(hash);
+    expect(first.headers.get(CACHE_STATUS_HEADER)).toBe("miss");
     expect(new Uint8Array(await first.arrayBuffer())).toEqual(bytes);
   });
 
@@ -419,6 +426,7 @@ describe("sealed chunks (ADR 0023)", () => {
     expect((await put(hash, bytes)).status).toBe(200);
     expect(await env.CHUNKS.head(await sealedKeyOf(hash))).toBeNull();
     expect(await chunkRow(hash)).toMatchObject({ len: 500, encrypted: 0 });
+    expect(await caches.default.match(await cacheKeyOf(hash))).toBeUndefined();
   });
 
   it("refuses plaintext put in place of a sealed chunk that's gone", async () => {
@@ -474,6 +482,7 @@ describe("sealed chunks (ADR 0023)", () => {
     expect((await put(hash, bytes)).status).toBe(200);
     expect(await chunkRow(hash)).toMatchObject({ state: ChunkState.LIVE, unreferenced_since: null, encrypted: 0 });
     expect(await env.CHUNKS.head(await sealedKeyOf(hash))).toBeNull();
+    expect(await caches.default.match(await cacheKeyOf(hash))).toBeUndefined();
   });
 
   it("creates the Volume's key once, and keeps it when the object restarts", async () => {

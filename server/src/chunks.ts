@@ -7,7 +7,7 @@ import { MAX_UPLOAD_LENGTH, chunkKey, isChunkHash, sealedChunkKey, type UploadAn
 export interface ChunkStore {
   /** The bucket holding every Volume's chunks, which downloads read. */
   readonly bucket: R2Bucket;
-  /** The edge cache, which uploads fill and downloads read (design review §3.2.6). */
+  /** The edge cache, which uploads that create a chunk fill, and downloads read and fill (design review §3.2.6). */
   readonly cache: Cache;
   /** The Volume's keys, for sealing and opening its chunks (ADR 0023). */
   readonly keys: Keyring;
@@ -81,10 +81,10 @@ export async function serveChunk(
 
 /**
  * Checks a chunk and seals it (ADR 0023), then has the Volume's object store
- * it in R2 unless it's already there and record it (ADR 0020). The sealed
- * chunk goes into the edge cache too, after the response, so the first
- * download through the same data centre, such as by a colleague opening a
- * file just saved, needn't wait on R2. Returns 201 when it created the
+ * it in R2 unless it's already there and record it (ADR 0020). A sealed
+ * chunk it created goes into the edge cache too, after the response, so the
+ * first download through the same data centre, such as by a colleague
+ * opening a file just saved, needn't wait on R2. Returns 201 when it created the
  * chunk and 200 when the chunk already existed, so a retry is harmless, and
  * 503 when the object couldn't store it or garbage collection is deleting
  * it, both of which the client retries (ADR 0022).
@@ -146,14 +146,18 @@ async function upload(
     return text(503, "Couldn't store the chunk; try again");
   }
   switch (stored) {
-    case "created":
-    case "existed": {
-      // One that existed is cached as sealed here, which differs from R2's
-      // copy only by its nonce, or by being sealed at all (#190).
+    case "created": {
+      // R2 has just taken these sealed bytes, checking their SHA-256, so
+      // the cached copy is what R2 holds.
       const key = sealedCacheKey(new URL(request.url).origin, volume, await cipher.name(hash));
       store.waitUntil(store.cache.put(key, cacheable(sealed)));
-      return new Response(null, { status: stored === "created" ? 201 : 200 });
+      return new Response(null, { status: 201 });
     }
+    case "existed":
+      // Not cached: at most R2's size was checked, so a good copy here
+      // could hide damage there from the next download, which would find
+      // it and report the chunk lost (ADR 0030).
+      return new Response(null, { status: 200 });
     case "deleting":
       // Once the delete finishes, the retried upload stores it afresh.
       return text(503, "The chunk is being deleted; try again");

@@ -304,6 +304,14 @@ describe("a lost chunk", () => {
     const object = await env.CHUNKS.get(key);
     expect(new Uint8Array((await object?.arrayBuffer()) ?? new ArrayBuffer(0))).toEqual(damaged);
   });
+
+  it("is still found lost by a download after an upload that finds its damaged object, which caches nothing", async () => {
+    const chunk = await stored();
+    await env.CHUNKS.put(await sealedKeyOf(chunk.hash), new Uint8Array(chunk.bytes.byteLength + SEAL_OVERHEAD).fill(7));
+    expect((await put(chunk.hash, chunk.bytes)).status).toBe(200);
+    expect((await get(chunk.hash)).status).toBe(500);
+    expect((await row(chunk.hash))?.lost).not.toBeNull();
+  });
 });
 
 describe("asking Sessions to heal lost chunks", () => {
