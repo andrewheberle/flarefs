@@ -44,10 +44,11 @@ func (f *FS) Resolve(ctx context.Context, path []string) (vfs.Entry, error) {
 
 // Open implements vfs.Classic. An open that only finds what's there, and
 // that the server wouldn't register a Handle for, is answered from the
-// cache with no call (ADR 0006). The rest are one Open call by path (ADR
-// 0010). A Sharing violation drops the cached listing of the folder, since
-// another Session is working in it: Office's next lookup of the owner file
-// then finds who has the document open.
+// cache with no call (ADR 0006), and so is a Sharing violation with this
+// Session's own opens (clashesWithOwn). The rest are one Open call by path
+// (ADR 0010). The server's Sharing violation drops the cached listing of
+// the folder, since another Session is working in it: Office's next lookup
+// of the owner file then finds who has the document open.
 func (f *FS) Open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Handle, error) {
 	d, ok := dispositions[req.Disposition]
 	if !ok {
@@ -73,12 +74,17 @@ func (f *FS) Open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Hand
 			if err := check(e, req.Want); err != nil {
 				return vfs.Entry{}, nil, fmt.Errorf("opening %s: %w", tracing.Quote(strings.Join(req.Path, `\`)), err)
 			}
-			return e, f.newHandle(e, 0, false, o, 0), nil
+			return e, f.newHandle(e, 0, false, o, 0, keptShareMode(req)), nil
 		case missing && req.Disposition == vfs.DispositionOpenIf:
 			// The server creates it.
 		default:
 			return vfs.Entry{}, nil, fmt.Errorf("opening %s: %w", tracing.Quote(strings.Join(req.Path, `\`)), err)
 		}
+	}
+	if f.clashesWithOwn(req) {
+		return vfs.Entry{}, nil, fmt.Errorf("opening %s: %w", tracing.Quote(strings.Join(req.Path, `\`)), &session.RefusalError{
+			Code: flarefsv1.Code_CODE_SHARING_VIOLATION, Detail: "this Session's own open of the file conflicts",
+		})
 	}
 	opened := f.beginOpen()
 	defer f.endOpen()
@@ -110,7 +116,7 @@ func (f *FS) Open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Hand
 		// This Session's own change: its other opens of the file go on.
 		f.advanced(e.ID, e.Generation, true)
 	}
-	h := f.newHandle(e, r.GetHandle(), empty, o, opened)
+	h := f.newHandle(e, r.GetHandle(), empty, o, opened, keptShareMode(req))
 	return f.overlay(e), h, nil
 }
 
@@ -270,6 +276,7 @@ func (h *handle) through(ctx context.Context) (uint64, error) {
 
 // Cleanup implements vfs.Handle.
 func (h *handle) Cleanup(ctx context.Context, del bool) error {
+	h.cleaning.Store(true)
 	if del {
 		return h.cleanupDelete(ctx)
 	}

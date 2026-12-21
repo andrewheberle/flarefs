@@ -179,6 +179,11 @@ type OpenRequest struct {
 	Disposition Disposition
 	Want        Want
 	Access      Access
+	// Implied is what of Access the open asks for only because it
+	// overwrites or supersedes the file, beyond the access the kernel
+	// granted it. The kernel checks a new open's Share mode with it, but
+	// keeps only the granted access as the open's.
+	Implied Access
 	// Share is the open's Share mode.
 	Share Access
 	// Attributes are a created, overwritten or superseded file's Windows

@@ -318,6 +318,39 @@ func compare(t *testing.T, cases []string, ntfs, vol []string, deviation func(i 
 // for writing, whatever the Share modes allow.
 func TestShareModesMatchNTFS(t *testing.T) {
 	ntfs, vol := shareSetUp(t)
+	pairs := sharePairs()
+	ntfsResults, volResults := runPairs(t, ntfs, vol, pairs)
+	sharing := "second " + status(uint32(windows.STATUS_SHARING_VIOLATION))
+	compare(t, pairNames(pairs), ntfsResults, volResults, func(i int) bool {
+		first, second := pairs[i][0], pairs[i][1]
+		skipped := ntfsResults[i] == sharing && volResults[i] == "second ok" &&
+			(first.skipsServer() || second.skipsServer())
+		oneWriter := ntfsResults[i] == "second ok" && volResults[i] == sharing &&
+			first.access&bitWrite != 0 && second.writes()
+		return skipped || oneWriter
+	})
+	noConflictedCopies(t, vol, "open")
+}
+
+// TestShareModesOfOneSessionMatchNTFS makes TestShareModesMatchNTFS's
+// pairs with both opens through one mount, so one Session. The client
+// refuses an open that clashes with its own opens itself, before asking the
+// server (#515), where WinFsp's kernel refused it once the server had
+// answered, so every pair must match NTFS.
+func TestShareModesOfOneSessionMatchNTFS(t *testing.T) {
+	m := startMountAt(t, env.server, "")
+	ntfs, vol := sides{a: t.TempDir()}, sides{a: m.dir, b: m.dir, mounts: []*mount{m}}
+	ntfs.b = ntfs.a
+	pairs := sharePairs()
+	ntfsResults, volResults := runPairs(t, ntfs, vol, pairs)
+	compare(t, pairNames(pairs), ntfsResults, volResults, func(int) bool { return false })
+	noConflictedCopies(t, vol, "open")
+}
+
+// sharePairs is every access × Share mode of a first open against every
+// access × Share mode × open, overwrite or supersede of a second: 12,288
+// pairs.
+func sharePairs() [][2]open {
 	var pairs [][2]open
 	for _, first := range firstOpens() {
 		for _, d := range []uint32{windows.FILE_OPEN, windows.FILE_OVERWRITE, windows.FILE_SUPERSEDE} {
@@ -327,6 +360,22 @@ func TestShareModesMatchNTFS(t *testing.T) {
 			}
 		}
 	}
+	return pairs
+}
+
+// pairNames names each pair, for the results.
+func pairNames(pairs [][2]open) []string {
+	names := make([]string, len(pairs))
+	for i, p := range pairs {
+		names[i] = fmt.Sprintf("first %s, second %s", p[0], p[1])
+	}
+	return names
+}
+
+// runPairs makes each pair on NTFS and then on the Volume, with openPair,
+// and returns how they went on each.
+func runPairs(t *testing.T, ntfs, vol sides, pairs [][2]open) (ntfsResults, volResults []string) {
+	t.Helper()
 	// Workers each have a file of their own, as Share modes are per file.
 	const workers = 8
 	var files []string
@@ -351,27 +400,13 @@ func TestShareModesMatchNTFS(t *testing.T) {
 		return results
 	}
 	start := time.Now()
-	ntfsResults := run(ntfs)
+	ntfsResults = run(ntfs)
 	t.Logf("NTFS: %d pairs in %s", len(pairs), time.Since(start).Round(time.Millisecond))
 	start = time.Now()
-	volResults := run(vol)
+	volResults = run(vol)
 	t.Logf("Volume: %d pairs in %s", len(pairs), time.Since(start).Round(time.Millisecond))
 	requireConnected(t, vol)
-
-	names := make([]string, len(pairs))
-	for i, p := range pairs {
-		names[i] = fmt.Sprintf("first %s, second %s", p[0], p[1])
-	}
-	sharing := "second " + status(uint32(windows.STATUS_SHARING_VIOLATION))
-	compare(t, names, ntfsResults, volResults, func(i int) bool {
-		first, second := pairs[i][0], pairs[i][1]
-		skipped := ntfsResults[i] == sharing && volResults[i] == "second ok" &&
-			(first.skipsServer() || second.skipsServer())
-		oneWriter := ntfsResults[i] == "second ok" && volResults[i] == sharing &&
-			first.access&bitWrite != 0 && second.writes()
-		return skipped || oneWriter
-	})
-	noConflictedCopies(t, vol, "open")
+	return ntfsResults, volResults
 }
 
 // openPair makes first on name through side a and then second through

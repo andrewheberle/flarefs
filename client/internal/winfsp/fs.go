@@ -188,7 +188,8 @@ func (f *FS) SecurityByName(name string) (_ uint32, err error) {
 // Open opens an existing file or folder, with the access WinFsp granted
 // and the Share mode the request asked for, and returns the file context.
 // An overwrite or supersede asks for write or delete access, as the
-// server counts them, and waits for Overwrite to empty the file: WinFsp
+// server counts them and the kernel checks them, saying which of it WinFsp
+// didn't grant, and waits for Overwrite to empty the file: WinFsp
 // sends that only once its kernel has checked this machine's own opens.
 // The kernel also refuses to overwrite a hidden file for a request that
 // doesn't ask for a hidden one, as NTFS does, and goes by what Open
@@ -211,9 +212,11 @@ func (f *FS) Open(name string, createOptions, grantedAccess, shareAccess uint32)
 	describe := infoOf
 	switch createOptions >> 24 {
 	case fileOverwrite, fileOverwriteIf:
+		req.Implied.Write = !req.Access.Write
 		req.Access.Write = true
 		describe = storedInfoOf
 	case fileSupersede:
+		req.Implied.Delete = !req.Access.Delete
 		req.Access.Delete = true
 		describe = storedInfoOf
 	}

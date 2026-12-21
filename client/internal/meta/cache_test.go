@@ -629,6 +629,47 @@ func TestResolve(t *testing.T) {
 	}
 }
 
+func TestCached(t *testing.T) {
+	tests := []struct {
+		name string
+		path []string
+		// resolved is what's resolved first, to cache it.
+		resolved []string
+		stale    uint64
+		wantID   uint64
+		wantOK   bool
+	}{
+		{"the root", nil, nil, 0, 1, true},
+		{"a file resolved", []string{"Docs", "notes.txt"}, []string{"Docs", "notes.txt"}, 0, 4, true},
+		{"in another case", []string{"DOCS", "Notes.TXT"}, []string{"Docs", "notes.txt"}, 0, 4, true},
+		{"a folder not listed", []string{"Docs", "notes.txt"}, []string{"Docs"}, 0, 0, false},
+		{"nothing resolved", []string{"Docs"}, nil, 0, 0, false},
+		{"a name not found", []string{"Docs", "Thumbs.db"}, []string{"Docs", "notes.txt"}, 0, 0, false},
+		{"a file as a folder", []string{"Report.docx", "x.txt"}, []string{"Report.docx"}, 0, 0, false},
+		{"attributes no longer valid", []string{"Docs", "notes.txt"}, []string{"Docs", "notes.txt"}, 4, 0, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := newFakeVolume()
+			c := New(v)
+			if _, err := c.Resolve(context.Background(), tt.resolved); err != nil {
+				t.Fatal(err)
+			}
+			if tt.stale != 0 {
+				c.Stale(tt.stale)
+			}
+			calls := v.callCount()
+			e, ok := c.Cached(tt.path)
+			if ok != tt.wantOK || e.ID != tt.wantID {
+				t.Errorf("Cached(%q) = %d, %t, want %d, %t", tt.path, e.ID, ok, tt.wantID, tt.wantOK)
+			}
+			if v.callCount() != calls {
+				t.Error("made a call: want the cache alone")
+			}
+		})
+	}
+}
+
 // observer records what a ChangeObserver is told.
 type observer struct{ changes []vfs.Change }
 
