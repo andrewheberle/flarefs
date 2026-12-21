@@ -71,7 +71,7 @@ type Store struct {
 	// removed.
 	background sync.WaitGroup
 
-	hits, misses, evictions, readaheads atomic.Uint64
+	hits, misses, evictions, damaged, missing, readaheads atomic.Uint64
 
 	// mu guards the fields below. The maps are keyed by each chunk's file
 	// name.
@@ -123,6 +123,11 @@ type StoreStats struct {
 	Hits, Misses uint64
 	// Evictions counts chunks dropped to stay within the limit.
 	Evictions uint64
+	// Damaged counts cached chunks dropped because their file didn't open
+	// or held the wrong bytes, and Missing those whose file had gone, though
+	// the Store hadn't evicted them. Either means something else touched the
+	// cache.
+	Damaged, Missing uint64
 	// Readaheads counts chunks downloaded because readahead asked for
 	// them, before any read did.
 	Readaheads uint64
@@ -139,6 +144,8 @@ func (s *Store) Stats() StoreStats {
 		Hits:       s.hits.Load(),
 		Misses:     s.misses.Load(),
 		Evictions:  s.evictions.Load(),
+		Damaged:    s.damaged.Load(),
+		Missing:    s.missing.Load(),
 		Readaheads: s.readaheads.Load(),
 		Used:       used,
 		Limit:      s.limit,
@@ -354,29 +361,28 @@ func (s *Store) ReadAt(ctx context.Context, e Extent, p []byte, off int64) (int,
 		return 0, err
 	}
 	name := k.name(e.Hash)
-	// A chunk evicted between ensuring it and opening it, or whose file no
-	// longer opens, is fetched again.
-	var unsealed bool
-	for try := range 2 {
-		downloaded, err := s.ensure(ctx, k, name, e, false)
-		if try == 0 {
-			if downloaded {
-				s.misses.Add(1)
-			} else {
-				s.hits.Add(1)
-			}
+	// The read counts once, as a miss if either try waited for a download.
+	var waited bool
+	defer func() {
+		if waited {
+			s.misses.Add(1)
+		} else {
+			s.hits.Add(1)
 		}
+	}()
+	// A chunk evicted between ensuring it and opening it, or whose file has
+	// gone or no longer opens, is fetched again.
+	var unsealed bool
+	for range 2 {
+		downloaded, err := s.ensure(ctx, k, name, e, false)
+		waited = waited || downloaded
 		if err != nil {
 			return 0, err
 		}
 		b, el, err := s.load(ctx, k, name)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if errors.Is(err, errUnsealed) {
-			s.log.Warn("dropping a damaged cached chunk", logattr.Local("cache_entry", hex.EncodeToString(name[:])))
-			s.drop(el)
-			unsealed = true
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errUnsealed) {
+			s.drop(el, err)
+			unsealed = unsealed || errors.Is(err, errUnsealed)
 			continue
 		}
 		if err != nil {
@@ -448,17 +454,37 @@ func (s *Store) forgetOpened(name [32]byte) {
 	s.openedUsed -= cap(el.Value.(*openedChunk).b)
 }
 
-// drop removes a cached chunk whose file didn't open, if el is still its
-// entry: another reader may have dropped it and fetched it again since.
-func (s *Store) drop(el *list.Element) {
+// drop removes a cached chunk whose file couldn't be used, for the reason
+// err gives, if el is still its entry: the chunk may have been evicted, or
+// another reader may have dropped it and fetched it again since. Only a
+// chunk it removes is counted and logged, so an eviction isn't taken for a
+// missing file, and readers finding the same bad file count it once. A
+// missing file's path is left alone: a file there now was put there since,
+// by another mount sharing the cache folder.
+func (s *Store) drop(el *list.Element, err error) {
 	if el == nil {
 		return
 	}
+	name := el.Value.(*chunk).name
+	missing := errors.Is(err, fs.ErrNotExist)
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.byName[el.Value.(*chunk).name] == el {
+	current := s.byName[name] == el
+	switch {
+	case current && missing:
+		s.forget(el)
+	case current:
 		s.remove(el)
 	}
+	s.mu.Unlock()
+	if !current {
+		return
+	}
+	msg, count := "dropping a damaged cached chunk", &s.damaged
+	if missing {
+		msg, count = "dropping a cached chunk whose file is missing", &s.missing
+	}
+	count.Add(1)
+	s.log.Warn(msg, logattr.Local("cache_entry", hex.EncodeToString(name[:])), logattr.Local("err", err))
 }
 
 // Has reports whether the chunk is cached, and has been seen in the Volume.
@@ -507,6 +533,9 @@ func (s *Store) Seen(hash [32]byte) {
 // ErrNotCached says the chunk cache doesn't hold a chunk.
 var ErrNotCached = errors.New("the chunk isn't cached")
 
+// errWrongBytes says a cached chunk's file opened, but doesn't hold the chunk.
+var errWrongBytes = errors.New("the cached file doesn't hold its chunk")
+
 // Cached returns a chunk the cache holds, opened and checked against its
 // hash, without fetching it: ErrNotCached if it isn't cached. A cached copy
 // that no longer opens, or doesn't match its hash, is dropped, and counts
@@ -524,17 +553,14 @@ func (s *Store) Cached(ctx context.Context, hash [32]byte) ([]byte, error) {
 		return nil, ErrNotCached
 	}
 	b, err := s.openFile(ctx, k, name)
+	if err == nil && sha256.Sum256(b) != hash {
+		err = errWrongBytes
+	}
 	switch {
-	case err == nil && sha256.Sum256(b) == hash:
+	case err == nil:
 		return b, nil
-	case errors.Is(err, fs.ErrNotExist):
-		// Evicted meanwhile, or removed behind the Store's back: drop
-		// checks that the entry is still this one.
-		s.drop(el)
-		return nil, ErrNotCached
-	case err == nil || errors.Is(err, errUnsealed):
-		s.log.Warn("dropping a damaged cached chunk", logattr.Local("cache_entry", hex.EncodeToString(name[:])))
-		s.drop(el)
+	case errors.Is(err, fs.ErrNotExist), errors.Is(err, errUnsealed), errors.Is(err, errWrongBytes):
+		s.drop(el, err)
 		return nil, ErrNotCached
 	default:
 		return nil, fmt.Errorf("reading a cached chunk: %w", err)
@@ -683,7 +709,8 @@ func (s *Store) run(ctx context.Context, k *sealer, name [32]byte, e Extent, fl 
 }
 
 // check opens and hashes a chunk cached before this run, and drops it if
-// it doesn't open or it's wrong. One sealed under another key doesn't open.
+// its file has gone, doesn't open or is wrong. One sealed under another key
+// doesn't open.
 func (s *Store) check(ctx context.Context, k *sealer, name [32]byte, e Extent) error {
 	s.mu.Lock()
 	el, ok := s.byName[name]
@@ -692,7 +719,10 @@ func (s *Store) check(ctx context.Context, k *sealer, name [32]byte, e Extent) e
 		return fs.ErrNotExist
 	}
 	b, err := s.openFile(ctx, k, name)
-	if err == nil && sha256.Sum256(b) == e.Hash {
+	if err == nil && sha256.Sum256(b) != e.Hash {
+		err = errWrongBytes
+	}
+	if err == nil {
 		s.mu.Lock()
 		if s.byName[name] == el {
 			el.Value.(*chunk).verified = true
@@ -703,13 +733,8 @@ func (s *Store) check(ctx context.Context, k *sealer, name [32]byte, e Extent) e
 		s.mu.Unlock()
 		return nil
 	}
-	s.log.Warn("dropping a damaged cached chunk", logattr.Local("chunk", hex.EncodeToString(e.Hash[:])), logattr.Local("err", err))
-	s.mu.Lock()
-	if s.byName[name] == el {
-		s.remove(el)
-	}
-	s.mu.Unlock()
-	return errors.New("damaged")
+	s.drop(el, err)
+	return err
 }
 
 // download fetches a chunk, checks it and adds it to the cache.
@@ -767,6 +792,11 @@ func (s *Store) write(k *sealer, name, hash [32]byte, b []byte) (int64, error) {
 	if err := os.MkdirAll(filepath.Dir(final), 0o700); err != nil {
 		return 0, fmt.Errorf("creating the chunk's folder: %w", err)
 	}
+	// The folder for temporary files goes too if the whole cache is cleared
+	// while mounted.
+	if err := os.MkdirAll(s.tmpDir(), 0o700); err != nil {
+		return 0, fmt.Errorf("creating the chunk cache's temporary folder: %w", err)
+	}
 	sealed := k.seal(name, b)
 	var r [8]byte
 	_, _ = rand.Read(r[:])
@@ -797,12 +827,19 @@ func (s *Store) evict() {
 
 // remove drops a chunk from the index and the disk. The caller holds s.mu.
 func (s *Store) remove(el *list.Element) {
+	c := s.forget(el)
+	if err := os.Remove(s.path(c.name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		s.log.Warn("removing a cached chunk", logattr.Local("cache_entry", hex.EncodeToString(c.name[:])), logattr.Local("err", err))
+	}
+}
+
+// forget drops a chunk from the index, and from memory, but leaves its
+// file. The caller holds s.mu.
+func (s *Store) forget(el *list.Element) *chunk {
 	c := el.Value.(*chunk)
 	s.lru.Remove(el)
 	delete(s.byName, c.name)
 	s.forgetOpened(c.name)
 	s.used -= c.size
-	if err := os.Remove(s.path(c.name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		s.log.Warn("removing a cached chunk", logattr.Local("cache_entry", hex.EncodeToString(c.name[:])), logattr.Local("err", err))
-	}
+	return c
 }
