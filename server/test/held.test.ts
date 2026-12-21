@@ -372,6 +372,8 @@ describe("a Commit held for its chunks (ADR 0021)", () => {
       const file = await create(a);
       const late = await newChunk();
       const held = commitOf(a, file, [late], { baseGeneration: 5n });
+      // Held, or the upload would refuse nothing: the Commit's own call would.
+      expect(await settled(held, a)).toBe(false);
       await upload(late);
       expect(resultOf(await held, "error").value.code).toBe(Code.STALE_GENERATION);
       await vi.waitFor(() => {
