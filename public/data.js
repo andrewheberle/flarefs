@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797816305592,
+  "lastUpdate": 1797816305860,
   "repoUrl": "https://github.com/andrewheberle/flarefs",
   "entries": {
     "scenarios-linux-steady": [
@@ -40145,6 +40145,58 @@ window.BENCHMARK_DATA = {
             "name": "write-large-file-warm/close",
             "value": 60.9,
             "range": "p90 +46.8",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "aaba667d0ce748bf2aa80f8d2939680b56ba3837",
+          "message": "docs: enable traces as well as logs in the example Worker observability config (#551)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-21T01:08:59Z",
+          "tree_id": "7037bf5a61a76329134f3b2f53b4560e4e0ce7d7",
+          "url": "https://github.com/andrewheberle/flarefs/commit/aaba667d0ce748bf2aa80f8d2939680b56ba3837"
+        },
+        "date": 1797816305806,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5159.2,
+            "range": "p90 +40.5",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1136.1,
+            "range": "p90 +50.1",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 226.3,
+            "range": "p90 +1.3",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 64.3,
+            "range": "p90 +0.9",
             "unit": "ms",
             "extra": "3 runs, kept cache"
           }
