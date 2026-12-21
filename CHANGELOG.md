@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.1](https://github.com/andrewheberle/flarefs/compare/v0.8.0...v0.8.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* send the Chunk pass in a header Workers Logs redact ([#549](https://github.com/andrewheberle/flarefs/issues/549)) ([297e523](https://github.com/andrewheberle/flarefs/commit/297e5238d5efb8fb1530a1b3d566818d8b370df4))
+
 ## [0.8.0](https://github.com/andrewheberle/flarefs/compare/v0.7.0...v0.8.0) (2026-12-20)
 
 
