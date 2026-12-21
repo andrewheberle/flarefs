@@ -458,15 +458,21 @@ func (s *Store) forgetOpened(name [32]byte) {
 // err gives, if el is still its entry: the chunk may have been evicted, or
 // another reader may have dropped it and fetched it again since. Only a
 // chunk it removes is counted and logged, so an eviction isn't taken for a
-// missing file, and readers finding the same bad file count it once.
+// missing file, and readers finding the same bad file count it once. A
+// missing file's path is left alone: a file there now was put there since,
+// by another mount sharing the cache folder.
 func (s *Store) drop(el *list.Element, err error) {
 	if el == nil {
 		return
 	}
 	name := el.Value.(*chunk).name
+	missing := errors.Is(err, fs.ErrNotExist)
 	s.mu.Lock()
 	current := s.byName[name] == el
-	if current {
+	switch {
+	case current && missing:
+		s.forget(el)
+	case current:
 		s.remove(el)
 	}
 	s.mu.Unlock()
@@ -474,7 +480,7 @@ func (s *Store) drop(el *list.Element, err error) {
 		return
 	}
 	msg, count := "dropping a damaged cached chunk", &s.damaged
-	if errors.Is(err, fs.ErrNotExist) {
+	if missing {
 		msg, count = "dropping a cached chunk whose file is missing", &s.missing
 	}
 	count.Add(1)
@@ -821,12 +827,19 @@ func (s *Store) evict() {
 
 // remove drops a chunk from the index and the disk. The caller holds s.mu.
 func (s *Store) remove(el *list.Element) {
+	c := s.forget(el)
+	if err := os.Remove(s.path(c.name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		s.log.Warn("removing a cached chunk", logattr.Local("cache_entry", hex.EncodeToString(c.name[:])), logattr.Local("err", err))
+	}
+}
+
+// forget drops a chunk from the index, and from memory, but leaves its
+// file. The caller holds s.mu.
+func (s *Store) forget(el *list.Element) *chunk {
 	c := el.Value.(*chunk)
 	s.lru.Remove(el)
 	delete(s.byName, c.name)
 	s.forgetOpened(c.name)
 	s.used -= c.size
-	if err := os.Remove(s.path(c.name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		s.log.Warn("removing a cached chunk", logattr.Local("cache_entry", hex.EncodeToString(c.name[:])), logattr.Local("err", err))
-	}
+	return c
 }

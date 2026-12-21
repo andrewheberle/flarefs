@@ -731,6 +731,52 @@ func TestStoreEvictedBeforeOpen(t *testing.T) {
 	}
 }
 
+// TestStoreMissingFileKeepsPeersCopy checks that a read finding a chunk's
+// file missing leaves the copy another mount sharing the cache folder puts
+// there meanwhile, as two mounts of a Volume on one machine do by default.
+func TestStoreMissingFileKeepsPeersCopy(t *testing.T) {
+	data := pattern(40)
+	c, chunks := contentOf(data, 40)
+	e := c.Extents[0]
+	dir := t.TempDir()
+	// The server can't give this mount the chunk, so its read fails after
+	// the drop, and what's left on disk is the peer's.
+	s := openStore(t, dir, 1<<20, newFakeFetcher())
+	if err := s.Put(e.Hash, data); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(s.fileOf(e.Hash)); err != nil {
+		t.Fatal(err)
+	}
+	peer := openStore(t, dir, 1<<20, newFakeFetcher(chunks...))
+	var once sync.Once
+	readFile = func(path string) ([]byte, error) {
+		b, err := readSealed(path)
+		// The peer caches the chunk after this mount finds it missing, but
+		// before it drops the entry.
+		once.Do(func() {
+			if err := peer.Put(e.Hash, data); err != nil {
+				t.Error(err)
+			}
+		})
+		return b, err
+	}
+	t.Cleanup(func() { readFile = readSealed })
+
+	if _, err := s.ReadAt(t.Context(), e, make([]byte, 40), 0); err == nil {
+		t.Error("the read succeeded, though the server doesn't have the chunk")
+	}
+	if got := s.Stats().Missing; got != 1 {
+		t.Errorf("counted %d missing, want 1", got)
+	}
+	if _, err := os.Stat(peer.fileOf(e.Hash)); err != nil {
+		t.Errorf("the peer's copy was removed: %v", err)
+	}
+	if got, err := peer.Cached(t.Context(), e.Hash); err != nil || !bytes.Equal(got, data) {
+		t.Errorf("the peer's Cached: err = %v, want the chunk", err)
+	}
+}
+
 func TestStoreRejectsWrongChunk(t *testing.T) {
 	c, _ := contentOf(pattern(10), 10)
 	f := newFakeFetcher()
