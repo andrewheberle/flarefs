@@ -124,9 +124,29 @@ Rotating the master key re-wraps each **Volume**'s key with a new master key. It
    ```
    Keep the old key's copy outside Cloudflare until each folder you keep **Backups** in has had a run that started after step 4 finished and exited with 0. Until then, restoring from that folder needs the old key. After it, the new key opens every snapshot there, old ones included (ADR 0028).
 
+## Logs and traces
+
+`"observability"` in the config turns on two records of what the Worker does, each kept by Cloudflare for seven days:
+
+- `"logs"`: [Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/) have the lines the Worker logs, and one event for each request, WebSocket message, call to a **Volume**'s object and alarm.
+- `"traces"`: [traces](https://developers.cloudflare.com/workers/observability/traces/) split each of those into spans, which show how long it waited on R2, KV, the edge cache or a **Volume**'s object. They don't show the time spent in the object's SQLite database, which Cloudflare makes no spans for.
+
+`"observability": { "enabled": true }` alone turns on the logs only. A deployment made from an older example config has just that, so copy the block from `wrangler.production.example.jsonc` and deploy to get traces. A deploy replaces what the dashboard has set, so set both here.
+
+Both are under the Worker's **Observability** tab in the Cloudflare dashboard, and can be read with the [telemetry query API](https://developers.cloudflare.com/workers/observability/query-builder/#query-telemetry-via-the-rest-api).
+
+**How much to trace.** `"head_sampling_rate"` is the share of requests recorded, from 0 to 1. The example traces a tenth, which is enough to see what's usually slow, but has only a one in ten chance of catching a slow request that happens once. Set it to 1 on a small deployment, or while looking into a problem. Cloudflare bills logs and traces together by volume, so on a large deployment tracing everything costs more: the README's **Estimated running cost** has the numbers. Leave the logs at 1, or lines you need, such as those below, go missing.
+
+**What they hold.** Treat both as personal data. Anyone with access to the account's observability data can read them:
+
+- Traces give the names of the KV keys the Worker uses, and the OAuth server's keys (ADR 0034) contain the user's email address. The logs name the **Principal** too, such as when someone signs in.
+- Both give each request's city and the **Volume**'s ID.
+
+**Sending them elsewhere.** `"destinations"` in either block exports it to an OpenTelemetry service, such as Grafana Cloud, and `"persist": false` beside it stops Cloudflare keeping a copy: see [Cloudflare's guide](https://developers.cloudflare.com/workers/observability/opentelemetry-export/). An export sends those email addresses to that service, under its own retention and access. The Worker's spans don't join the client's traces there, as Cloudflare doesn't yet pass trace context to or from other services.
+
 ## Logs to watch
 
-The Worker logs to Workers Logs (`"observability"` in the config), and `npx wrangler tail --config wrangler.production.jsonc` follows them live. These lines are worth watching:
+`npx wrangler tail --config wrangler.production.jsonc` follows the Worker's logs live. These lines are worth watching:
 
 - `refusing requests: bad configuration`: the config or a secret is wrong, and every request answers 500 until it's fixed. The line says which.
 - `garbage collection`: one per **Volume** a day, with what the run found and deleted (ADR 0022). A delete that failed is logged as a `garbage collection delete` error, and tried again by the next run. A `garbage collection batch` error is tried again a minute later.
