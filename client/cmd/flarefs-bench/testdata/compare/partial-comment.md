@@ -1,0 +1,15 @@
+<!-- flarefs-bench compare -->
+## Scenario time changes
+
+**Partial Linux results:** no times for gone, as a scenario that fails leaves none.
+
+**No Windows scenario results:** its scenario job wrote none, so its times aren't compared or recorded in this run.
+
+Each action is judged against its last 10 runs on `main`: a change is a time more than 5% outside their range. An action with fewer runs is judged against its last: a change is 1.2 times slower or faster, or 2 times for one marked noisy.
+
+### Slower
+
+| Action | `main` last (ms) | `main` range (ms) | Now (ms) | Ratio |
+|-|-|-|-|-|
+| `save/save` (Linux) | 110.0 | 100.0–110.0 | 200.0 | 1.82 |
+

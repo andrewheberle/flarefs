@@ -91,12 +91,17 @@ Each scenario's counts are checked against the budget committed beside it. On Li
 
 #### Times over time
 
-CI compares each pull request's times with those of the latest `main` run, in the job summary of `scenarios (compare)` (#390). `flarefs-bench compare` flags an action whose median grew past 120%, or past 200% for an action marked `noisy` in its scenario, whose time varies widely between runs of the same code. When an action gains or loses that mark, `flarefs-bench regroup` moves its recorded times to the set it's in now, so its history stays in one line. It never fails a check; the budgets do that for the counts. Each run on `main` records its times on the `bench-data` branch, which the dashboard charts: <https://flarefs-bench.hebswebdesign.workers.dev/>.
+CI judges each action's time against its last 10 runs on `main` (#576). It's slower when more than 5% above the slowest of them, and faster when more than 5% below the fastest, so one slow run on `main` doesn't hide a change and one fast run doesn't invent one. An action with fewer runs on `main` is judged against the last of them: changed when 1.2 times slower or faster, or 2 times for an action marked `noisy` in its scenario, whose time varies widely between runs of the same code. An action with none is listed as new. The report never fails a check; the budgets do that for the counts.
 
-- An action is compared by its median, named `SCENARIO/ACTION`. Renaming either starts a new line on the chart.
+- The job summary of `scenarios (compare)` starts with the actions that changed, slower then faster, biggest change first, beside `main`'s last time and its range. Every action follows, a collapsed table per platform.
+- When an action changed, `scenarios (comment)` posts the same list as one comment on the pull request, and updates it on each run, to say so when a later run finds no change. It posts nothing on a pull request from a fork, whose token can't.
+- Each run on `main` gets the same report in the summary of `scenarios (record)`, judged against the runs before it, and records its times on the `bench-data` branch, which the dashboard charts: <https://flarefs-bench.hebswebdesign.workers.dev/>.
+- An action is judged by its median, named `SCENARIO/ACTION`. Renaming either starts a new line on the chart, and a new action in the report.
 - A median under 5 ms counts as 5 ms: the cache answered the action, and the difference between 0.3 ms and 0.6 ms is noise.
-- A run on `main` whose commit is older than the last one recorded, as when an older run finishes later, is compared but not recorded. A run with scenarios missing from its results, as when some failed, says which in the job summary.
-- A change to the proxy's delays moves every line, so the comparison on that pull request flags nearly every action, and the chart steps there.
+- When an action gains or loses its `noisy` mark, `flarefs-bench regroup` moves its recorded times to the set it's in now, so its history stays in one line.
+- A run on `main` whose commit is older than the last one recorded, as when an older run finishes later, is judged but not recorded. A run with scenarios missing from its results, as when some failed, says which at the top of the report.
+- A change to the proxy's delays moves every line, so the report on that pull request flags nearly every action, and the chart steps there.
+- `go run ./cmd/flarefs-bench compare data.js DIR` writes the report for the `scenarios-linux.json` and `scenarios-windows.json` in `DIR`, against `bench-data`'s `public/data.js`. Its flags change the rule.
 
 `go test ./internal/scenario/` also runs every scenario against a plain folder, so a scenario that records the wrong status fails there, on ext4 and NTFS.
 
