@@ -9,10 +9,10 @@ fill windows a get_extents 1
 fill windows a open 1
 fill windows a read_dir 2
 flush-middle linux a commit 1
-flush-middle linux a download 19
+flush-middle linux a download 6
 flush-middle linux a upload 2
 flush-middle windows a commit 1
-flush-middle windows a download 19
+flush-middle windows a download 6
 flush-middle windows a upload 2
 flush-append linux a commit 1
 flush-append linux a download 2
