@@ -21,7 +21,7 @@ import { ROOT, open, posixRename, release, setDelete, setInfo, unlink, type Open
 import { serveSealedChunk } from "../src/backup";
 import { issueKey } from "./key";
 import { listOf, plain, randomFrom, writeOldExtents } from "./lists";
-import { cipherOf } from "./sealed";
+import { cipherOf, sealOf } from "./sealed";
 import { send } from "./web";
 
 const NS_PER_SECOND = 1_000_000_000n;
@@ -690,7 +690,8 @@ describe("the backup routes", () => {
     const { key } = await issueKey("export-backup", ["backup"]);
     const content = new TextEncoder().encode("the quarterly figures, which nobody else may read");
     const sha256 = new Uint8Array(await crypto.subtle.digest("SHA-256", content));
-    await object().storeChunk(VOLUME, sha256.toHex(), content.slice().buffer, { principal: "tests@example.com", grant: null, device: null });
+    const upload = await sealOf(await cipherOf(VOLUME), { hash: sha256.toHex(), bytes: content });
+    await object().storeSealedChunk(VOLUME, sha256.toHex(), upload, (await object().chunkKey()).id, { principal: "tests@example.com", grant: null, device: null });
     const id = await runInDurableObject(object(), (instance: VolumeObject, { storage }) => {
       instance.exportLimits = { records: 1, bytes: 1, changes: 1, generations: 1 };
       return write(storage.sql, ["secret-name.xlsx"], [{ sha256, length: content.length }], BigInt(Date.now()) * 1_000_000n);

@@ -1,21 +1,22 @@
 import type { Keyring } from "./keyring";
 import { annotate } from "./tracing";
 import type { ChunkCipher } from "./volume/cipher";
-import { MAX_UPLOAD_LENGTH, chunkKey, isChunkHash, sealedChunkKey, type Stored } from "./volume/chunks";
+import { MAX_UPLOAD_LENGTH, chunkKey, isChunkHash, sealedChunkKey, type UploadAnswer } from "./volume/chunks";
 
 /** What {@link serveChunk} needs from the Worker's environment. */
 export interface ChunkStore {
   /** The bucket holding every Volume's chunks, which downloads read. */
   readonly bucket: R2Bucket;
-  /** The edge cache for downloads (design review §3.2.6). */
+  /** The edge cache, which uploads that create a chunk fill, and downloads read and fill (design review §3.2.6). */
   readonly cache: Cache;
-  /** The Volume's keys, for opening the chunks it downloads (ADR 0023). */
+  /** The Volume's keys, for sealing and opening its chunks (ADR 0023). */
   readonly keys: Keyring;
   /**
-   * Puts a checked chunk to R2 and records it, through its Volume's object
-   * (ADR 0020). Resolves to what it did.
+   * Puts a checked chunk, sealed under the Volume key `keyId`, to R2 and
+   * records it, through its Volume's object (ADR 0020). Resolves to what it
+   * did.
    */
-  readonly store: (hash: string, body: ArrayBuffer) => Promise<Stored | "revoked">;
+  readonly store: (hash: string, sealed: ArrayBuffer, keyId: string) => Promise<UploadAnswer>;
   /**
    * Tells the Volume's object that a download found the chunk's object
    * missing or damaged, so it marks the chunk lost (ADR 0030). `began` is
@@ -41,8 +42,8 @@ export const CHUNK_STATUS_HEADER = "X-FlareFS-Chunk";
  * How long the edge cache keeps a chunk: 30 days. A chunk's content never
  * changes, but garbage collection deletes a chunk 30 days after its last
  * reference goes, and a cached copy outlives that by at most this long
- * after its last fetch (ADR 0022). It has no `public`: the copy put into the
- * Cache API is never sent to a client as it is.
+ * after its last fetch or upload (ADR 0022). It has no `public`: the copy
+ * put into the Cache API is never sent to a client as it is.
  */
 const CACHED = "max-age=2592000, immutable";
 
@@ -79,8 +80,11 @@ export async function serveChunk(
 }
 
 /**
- * Checks a chunk, then has the Volume's object store it in R2 unless it's
- * already there and record it (ADR 0020). Returns 201 when it created the
+ * Checks a chunk and seals it (ADR 0023), then has the Volume's object store
+ * it in R2 unless it's already there and record it (ADR 0020). A sealed
+ * chunk it created goes into the edge cache too, after the response, so the
+ * first download through the same data centre, such as by a colleague
+ * opening a file just saved, needn't wait on R2. Returns 201 when it created the
  * chunk and 200 when the chunk already existed, so a retry is harmless, and
  * 503 when the object couldn't store it or garbage collection is deleting
  * it, both of which the client retries (ADR 0022).
@@ -106,6 +110,11 @@ async function upload(
     return text(400, "A chunk is at least 1 byte");
   }
   annotate({ bytes: length });
+  // Asked for while the body arrives, as the first request in an isolate
+  // waits on the Volume's object for it. Its failure is met below, unless
+  // the body is refused first.
+  const current = store.keys.current();
+  current.catch(() => undefined);
   // At most 1 MiB, so the Worker reads the body whole and checks its hash
   // itself: a mismatch is then the client's fault (400), told apart from
   // storing it failing (503), and never reaches the Volume's object.
@@ -117,9 +126,19 @@ async function upload(
     return text(400, "The body's SHA-256 doesn't match the chunk's name");
   }
 
-  let stored: Stored | "revoked";
+  let cipher: ChunkCipher;
+  let sealed: ArrayBuffer;
+  let stored: UploadAnswer;
   try {
-    stored = await store.store(hash, body);
+    cipher = await current;
+    sealed = (await cipher.seal(hash, body)).buffer;
+    stored = await store.store(hash, sealed, cipher.id);
+    if (stored === "stale key") {
+      // A point-in-time restore gave the Volume a new key.
+      cipher = await store.keys.refresh(cipher);
+      sealed = (await cipher.seal(hash, body)).buffer;
+      stored = await store.store(hash, sealed, cipher.id);
+    }
   } catch (err) {
     // The object reset, was overloaded or mid-deploy, or R2 failed: no row
     // was added without the chunk, and a retry is harmless.
@@ -127,9 +146,17 @@ async function upload(
     return text(503, "Couldn't store the chunk; try again");
   }
   switch (stored) {
-    case "created":
+    case "created": {
+      // R2 has just taken these sealed bytes, checking their SHA-256, so
+      // the cached copy is what R2 holds.
+      const key = sealedCacheKey(new URL(request.url).origin, volume, await cipher.name(hash));
+      store.waitUntil(store.cache.put(key, cacheable(sealed)));
       return new Response(null, { status: 201 });
+    }
     case "existed":
+      // Not cached: at most R2's size was checked, so a good copy here
+      // could hide damage there from the next download, which would find
+      // it and report the chunk lost (ADR 0030).
       return new Response(null, { status: 200 });
     case "deleting":
       // Once the delete finishes, the retried upload stores it afresh.
@@ -137,6 +164,9 @@ async function upload(
     case "revoked":
       // A Chunk pass outlives a revocation, but an upload doesn't (ADR 0046).
       return text(401, "The sign-in was revoked");
+    case "stale key":
+      // The key changed twice, or the isolate's refresh raced the change.
+      return text(503, "The Volume's key changed; try again");
     default: {
       const unknown: never = stored;
       throw new Error(`unknown store result ${JSON.stringify(unknown)}`);
@@ -301,10 +331,8 @@ async function readUnder(
       ? undefined
       : {
           ...source.cache,
-          // The sealed chunk's key isn't a route the Worker serves: it only
-          // keys the cache. The plaintext one is the download's URL, as
-          // chunks were cached before ADR 0023.
-          sealedKey: new Request(`${source.cache.origin}/v1/volumes/${volume}/sealed/${name}`),
+          sealedKey: sealedCacheKey(source.cache.origin, volume, name),
+          // The download's URL, as chunks were cached before ADR 0023.
           plainKey: new Request(`${source.cache.origin}/v1/volumes/${volume}/chunks/${hash}`),
         };
 
@@ -358,7 +386,15 @@ async function readUnder(
   return { bytes, from: "miss" };
 }
 
-/** A copy of a chunk for the edge cache, as R2 holds it. */
+/**
+ * What the edge cache keeps the sealed chunk of `volume` with the keyed name
+ * `name` under. It isn't a route the Worker serves: it only keys the cache.
+ */
+function sealedCacheKey(origin: string, volume: string, name: string): Request {
+  return new Request(`${origin}/v1/volumes/${volume}/sealed/${name}`);
+}
+
+/** A copy of a chunk for the edge cache, sealed, or in plaintext as R2 holds one not yet migrated. */
 function cacheable(body: ArrayBuffer): Response {
   return new Response(body, {
     headers: {

@@ -25,7 +25,7 @@ import { GRANT_IDLE_TTL_S, authenticateToken } from "../oauth";
 import { holderOf, issueChunkPass, parseChunkPassKey } from "../pass";
 import { changesSince, lastSeq, latestSeq, reachesBack, type Change } from "./changes";
 import { chunkCipher, type ChunkCipher, type VolumeKey } from "./cipher";
-import { isChunkHash, markLost, repairChunk, storeChunk, type Repaired, type Stored } from "./chunks";
+import { isChunkHash, markLost, repairChunk, storeChunk, type Repaired, type UploadAnswer } from "./chunks";
 import {
   MAX_EXTENTS,
   awaitedChunks,
@@ -594,14 +594,22 @@ export class VolumeObject extends DurableObject<Env> {
   /**
    * Puts the chunk `hash` (lowercase hex) of the Volume `volume` to R2 unless
    * it's there, and records it (ADR 0013, ADR 0020). Called over RPC by the
-   * Worker, which has checked the body's length and hash. The object takes
+   * Worker, which has checked the content's length and hash, and `sealed` it
+   * under the key `keyId` (ADR 0023). An isolate can hold a key from before a
+   * point-in-time restore gave the Volume a new one, so a chunk sealed under
+   * any other key than the Volume's is refused. The object takes
    * other calls while it awaits R2. A chunk recorded, or revived from
    * condemned, lands the held Commits waiting only for it. An upload from a
    * sign-in this object has recorded as revoked is refused (ADR 0046).
    *
-   * @returns what this call did: see {@link Stored}, or `revoked` if `uploader`'s sign-in was revoked.
+   * It was `storeChunk` while the object did the sealing. The name changed
+   * with what it takes, as a Worker and an object can run different versions
+   * during a deploy: the call then fails, and the client tries again, where
+   * an older object would have sealed the sealed chunk again.
+   *
+   * @returns what this call did: see {@link UploadAnswer}.
    */
-  async storeChunk(volume: string, hash: string, body: ArrayBuffer, uploader: Uploader): Promise<Stored | "revoked"> {
+  async storeSealedChunk(volume: string, hash: string, sealed: ArrayBuffer, keyId: string, uploader: Uploader): Promise<UploadAnswer> {
     // A Chunk pass outlives a revocation, which KV may also be slow to
     // show; the object's record of revoked keys isn't (ADR 0046), once an
     // unfinished Rollback has put back the revocations it carried.
@@ -611,13 +619,18 @@ export class VolumeObject extends DurableObject<Env> {
       return "revoked";
     }
     this.collect();
+    const { key, cipher } = await this.volumeKeys();
+    if (key.id !== keyId) {
+      annotate({ result: "stale key" });
+      return "stale key";
+    }
     const stored = await storeChunk(
       this.env.CHUNKS,
       this.ctx.storage.sql,
-      async () => (await this.volumeKeys()).cipher,
+      cipher,
       volume,
       hash,
-      body,
+      sealed,
       nowNs,
       (name) => {
         this.gcListing?.note(name);

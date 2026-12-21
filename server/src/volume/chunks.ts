@@ -37,6 +37,13 @@ export type ChunkState = (typeof ChunkState)[keyof typeof ChunkState];
 export type Stored = "created" | "existed" | "deleting";
 
 /**
+ * What the Volume's object answers an upload: what {@link storeChunk} did,
+ * that the uploader's sign-in was revoked (ADR 0046), or that the chunk was
+ * sealed under another key than the Volume's, so nothing was stored.
+ */
+export type UploadAnswer = Stored | "revoked" | "stale key";
+
+/**
  * What {@link repairChunk} did: made the chunk live, found that it isn't lost,
  * or found that the bucket lock still keeps its damaged object.
  */
@@ -239,10 +246,10 @@ export function chunkLength(sql: SqlStorage, sha256: Uint8Array): number | null 
 }
 
 /**
- * Seals the chunk `hash` of `volume` with `cipher` and puts it to R2 under
- * its keyed name unless R2 already has it there, then records it (ADR 0013,
- * ADR 0023). The Volume's object calls this, so the put and the row happen
- * in one place (ADR 0020).
+ * Puts the chunk `hash` of `volume`, `sealed` already under the key of
+ * `cipher`, to R2 under its keyed name unless R2 already has it there, then
+ * records it (ADR 0013, ADR 0023). The Volume's object calls this, so the put
+ * and the row happen in one place (ADR 0020), with a chunk the Worker sealed.
  *
  * A lost chunk (ADR 0030) is stored afresh, overwriting whatever R2 holds
  * under its keyed name: see {@link healChunk}.
@@ -250,8 +257,8 @@ export function chunkLength(sql: SqlStorage, sha256: Uint8Array): number | null 
  * A chunk whose row says it's stored in plaintext, from before ADR 0023,
  * keeps that object, which migration seals (migrate.ts): this only records it
  * again, as if R2 had answered that it exists. A condemned one is checked in
- * R2 first, and if its object has gone, it's sealed and put like a new
- * chunk, and its row marked encrypted. The row is checked again once
+ * R2 first, and if its object has gone, `sealed` is put as for a new chunk,
+ * and its row marked encrypted. The row is checked again once
  * the awaits on R2 return, as garbage collection may have moved it on
  * meanwhile: a condemned chunk is made live, and a deleting one gets no row,
  * so the client retries (ADR 0022). So does a chunk whose row went
@@ -264,25 +271,27 @@ export function chunkLength(sql: SqlStorage, sha256: Uint8Array): number | null 
  * anything else can run.
  *
  * @returns what this call did: see {@link Stored}.
- * @throws Error if `hash` isn't a chunk's name or `body` is empty or over
- * {@link MAX_UPLOAD_LENGTH}: the Worker checks all three, so any is a bug. Also
- * if R2 fails, in which case no row is added.
+ * @throws Error if `hash` isn't a chunk's name, or `sealed` is longer than
+ * a chunk of {@link MAX_UPLOAD_LENGTH} sealed or too short to hold any
+ * content: the Worker checks all three, so any is a bug. Also if R2 fails, in
+ * which case no row is added.
  */
 export async function storeChunk(
   bucket: R2Bucket,
   sql: SqlStorage,
-  cipher: () => Promise<ChunkCipher>,
+  cipher: ChunkCipher,
   volume: string,
   hash: string,
-  body: ArrayBuffer,
+  sealed: ArrayBuffer,
   now: () => bigint,
   recorded?: (name: string) => void,
 ): Promise<Stored> {
+  const length = sealed.byteLength - SEAL_OVERHEAD;
   if (!isChunkHash(hash)) {
     throw new Error(`not a chunk hash: ${JSON.stringify(hash)}`);
   }
-  if (body.byteLength < 1 || body.byteLength > MAX_UPLOAD_LENGTH) {
-    throw new Error(`upload length out of range: ${String(body.byteLength)}`);
+  if (length < 1 || length > MAX_UPLOAD_LENGTH) {
+    throw new Error(`sealed upload length out of range: ${String(sealed.byteLength)}`);
   }
   const key = hexToBytes(hash).buffer;
   const row = chunkRow(sql, key);
@@ -290,7 +299,7 @@ export async function storeChunk(
     return "deleting";
   }
   if (row?.lost === true) {
-    return healChunk(bucket, sql, cipher, volume, hash, key, body, now, recorded);
+    return healChunk(bucket, sql, cipher, volume, hash, key, sealed, now, recorded);
   }
   if (row !== null && !row.encrypted) {
     if (row.state === ChunkState.LIVE) {
@@ -305,18 +314,17 @@ export async function storeChunk(
       }
       return recordChunk(sql, hash, row.len, now(), false) ? "existed" : "deleting";
     }
-    // Otherwise it's sealed and put under its keyed name, like a new chunk.
+    // Otherwise it's put sealed, under its keyed name, like a new chunk.
   }
 
-  const sealer = await cipher();
-  const name = await sealer.name(hash);
+  const name = await cipher.name(hash);
   // Taken together, with no await between: a fence written before this is
   // seen now, and one written after moves the count.
   if (isSweeping(sql, name)) {
     return "deleting";
   }
   const fences = fencesWritten(sql);
-  const created = await putSealed(bucket, sealer, volume, hash, body);
+  const created = await putSealed(bucket, sealedChunkKey(volume, name), sealed);
   // Garbage collection may have deleted the object since the put found or
   // made it: its row went, or the object had none and was swept.
   if (
@@ -326,7 +334,7 @@ export async function storeChunk(
   ) {
     return "deleting";
   }
-  if (!recordChunk(sql, hash, body.byteLength, now(), true)) {
+  if (!recordChunk(sql, hash, length, now(), true)) {
     return "deleting";
   }
   if (created && row !== null) {
@@ -354,10 +362,10 @@ function restored(sql: SqlStorage, key: ArrayBuffer, now: bigint): void {
 
 /**
  * Stores afresh the lost chunk `hash`, whose SHA-256 is `key` (ADR 0030):
- * seals it and puts it under its keyed name, overwriting whatever R2 holds
+ * puts it, `sealed` already, under its keyed name, overwriting whatever R2 holds
  * there, the one upload that does, then makes it live, marks it sealed, and
  * counts it for the next garbage collection run's report. A chunk stored in
- * plaintext before ADR 0023 is sealed too, as its plaintext object is gone or
+ * plaintext before ADR 0023 is stored sealed too, as its plaintext object is gone or
  * damaged. A write the bucket lock refuses, as it does for 7 days after a
  * damaged object was written, leaves the chunk lost, for a later upload.
  *
@@ -366,25 +374,24 @@ function restored(sql: SqlStorage, key: ArrayBuffer, now: bigint): void {
 async function healChunk(
   bucket: R2Bucket,
   sql: SqlStorage,
-  cipher: () => Promise<ChunkCipher>,
+  cipher: ChunkCipher,
   volume: string,
   hash: string,
   key: ArrayBuffer,
-  body: ArrayBuffer,
+  sealed: ArrayBuffer,
   now: () => bigint,
   recorded?: (name: string) => void,
 ): Promise<Stored> {
-  const sealer = await cipher();
-  const name = await sealer.name(hash);
+  const name = await cipher.name(hash);
   try {
-    await putSealed(bucket, sealer, volume, hash, body, true);
+    await putSealed(bucket, sealedChunkKey(volume, name), sealed, true);
   } catch (err) {
     if (err instanceof Error && LOCKED.test(err.message)) {
       throw new Error(`the bucket lock keeps a lost chunk's damaged object, so it stays lost: ${err.message}`);
     }
     throw err;
   }
-  if (!healed(sql, hash, key, body.byteLength, now())) {
+  if (!healed(sql, hash, key, sealed.byteLength - SEAL_OVERHEAD, now())) {
     return "deleting";
   }
   recorded?.(name);
@@ -481,26 +488,22 @@ export async function repairChunk(
 }
 
 /**
- * Seals the chunk `hash` of `volume`, whose plaintext is `body`, with
- * `cipher`, and puts it to R2 under its keyed name unless R2 already has
- * it there (ADR 0023), or whatever R2 has there if `overwrite`, as only a
- * lost chunk's upload asks (ADR 0030). It records nothing: the caller does.
+ * Puts a `sealed` chunk to R2 under `key`, from {@link sealedChunkKey},
+ * unless R2 already has it there (ADR 0023), or whatever R2 has there if
+ * `overwrite`, as only a lost chunk's upload asks (ADR 0030). It records
+ * nothing: the caller does.
  *
  * @returns `true` if this call created or overwrote the object, `false`
  * if R2 had it.
  * @throws Error if R2 fails, or holds an object there that isn't the size
- * of this chunk's seal.
+ * of this one.
  */
 export async function putSealed(
   bucket: R2Bucket,
-  cipher: ChunkCipher,
-  volume: string,
-  hash: string,
-  body: ArrayBuffer,
+  key: string,
+  sealed: ArrayBuffer | Uint8Array<ArrayBuffer>,
   overwrite = false,
 ): Promise<boolean> {
-  const key = sealedChunkKey(volume, await cipher.name(hash));
-  const sealed = await cipher.seal(hash, body);
   // R2 checks the sealed bytes' hash too, and If-None-Match: * never
   // overwrites a chunk, though two seals of one chunk differ.
   const sha256 = await crypto.subtle.digest("SHA-256", sealed);
@@ -512,8 +515,8 @@ export async function putSealed(
   if (stored === null) {
     throw new Error(`R2 refused to create ${key}, but has no object there`);
   }
-  if (stored.size !== body.byteLength + SEAL_OVERHEAD) {
-    throw new Error(`R2 holds ${String(stored.size)} bytes at ${key}, not a seal of ${String(body.byteLength)}`);
+  if (stored.size !== sealed.byteLength) {
+    throw new Error(`R2 holds ${String(stored.size)} bytes at ${key}, not ${String(sealed.byteLength)}`);
   }
   return created !== null;
 }

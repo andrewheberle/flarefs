@@ -2,27 +2,27 @@ import { chunkCipher, type ChunkCipher, type VolumeKey } from "./volume/cipher";
 
 /**
  * Each Volume's {@link ChunkCipher}, kept for the isolate's life once the
- * Volume's object has handed over its key (ADR 0023), so later downloads
- * cost no call to the object.
+ * Volume's object has handed over its key (ADR 0023), so later uploads and
+ * downloads don't ask for it.
  */
 const ciphers = new Map<string, Promise<ChunkCipher>>();
 
-/** One Volume's keys, as the Worker gets them for downloads. */
+/** One Volume's keys, as the Worker gets them for uploads and downloads. */
 export interface Keyring {
   /** The Volume's cipher: the isolate's, or one from the object's key. */
   current(): Promise<ChunkCipher>;
   /**
    * Asks the object for the key again, after a chunk couldn't be found or
-   * opened under `stale`, and returns the cipher for whatever it answers:
+   * opened under `stale`, or the object refused one sealed under it, and returns the cipher for whatever it answers:
    * the same key, unless the object has made a new one, as after a
-   * point-in-time restore. A call another download already made is shared.
+   * point-in-time restore. A call another request already made is shared.
    */
   refresh(stale: ChunkCipher): Promise<ChunkCipher>;
 }
 
 /**
  * The {@link Keyring} of `volume`, which asks the Volume's object for its
- * key through `fetchKey`. A failed fetch isn't kept, so the next download
+ * key through `fetchKey`. A failed fetch isn't kept, so the next request
  * tries again.
  */
 export function keyring(volume: string, fetchKey: () => Promise<VolumeKey>): Keyring {

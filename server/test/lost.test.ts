@@ -10,7 +10,7 @@ import type { VolumeObject } from "../src/volume/object";
 import { MAX_LOST_PUSHED } from "../src/volume/sweep";
 import worker from "../src/worker";
 import { connect, hello, type TestClient } from "./client";
-import { cipherOf, sealedKeyOf } from "./sealed";
+import { cipherOf, sealOf, sealedKeyOf, uncache } from "./sealed";
 import { devAuth } from "./key";
 
 /** The dev account's key, issued before the tests. */
@@ -92,6 +92,7 @@ function row(hash: string): Promise<Row | undefined> {
 async function stored(length = 100): Promise<Chunk> {
   const chunk = await newChunk(length);
   expect((await put(chunk.hash, chunk.bytes)).status).toBe(201);
+  await uncache(chunk.hash);
   return chunk;
 }
 
@@ -221,6 +222,8 @@ describe("a lost chunk", () => {
     await lose(chunk.hash);
     expect((await put(chunk.hash, chunk.bytes)).status).toBe(201);
     expect(await row(chunk.hash)).toEqual({ state: ChunkState.LIVE, encrypted: 1, lost: null });
+    // The healing upload cached the chunk, so the download reads R2 only without it.
+    await uncache(chunk.hash);
     const response = await get(chunk.hash);
     expect(response.status).toBe(200);
     expect(new Uint8Array(await response.arrayBuffer())).toEqual(chunk.bytes);
@@ -232,6 +235,7 @@ describe("a lost chunk", () => {
     await lose(chunk.hash);
     expect((await put(chunk.hash, chunk.bytes)).status).toBe(201);
     expect((await row(chunk.hash))?.lost).toBeNull();
+    await uncache(chunk.hash);
     expect(new Uint8Array(await (await get(chunk.hash)).arrayBuffer())).toEqual(chunk.bytes);
   });
 
@@ -262,7 +266,7 @@ describe("a lost chunk", () => {
           return env.CHUNKS.put(key, value, options);
         },
       });
-      return storeChunk(losing, sql, async () => cipherOf(), "dev", chunk.hash, chunk.bytes.buffer, () => later());
+      return storeChunk(losing, sql, await cipherOf(), "dev", chunk.hash, await sealOf(await cipherOf(), chunk), () => later());
     });
     expect(result).toBe("created");
     expect((await row(chunk.hash))?.lost).toBeNull();
@@ -280,10 +284,10 @@ describe("a lost chunk", () => {
         storeChunk(
           locked,
           state.storage.sql,
-          async () => cipherOf(),
+          await cipherOf(),
           "dev",
           chunk.hash,
-          chunk.bytes.buffer,
+          await sealOf(await cipherOf(), chunk),
           () => 9n,
         ),
       ),
@@ -299,6 +303,14 @@ describe("a lost chunk", () => {
     expect((await put(chunk.hash, chunk.bytes)).status).toBe(200);
     const object = await env.CHUNKS.get(key);
     expect(new Uint8Array((await object?.arrayBuffer()) ?? new ArrayBuffer(0))).toEqual(damaged);
+  });
+
+  it("is still found lost by a download after an upload that finds its damaged object, which caches nothing", async () => {
+    const chunk = await stored();
+    await env.CHUNKS.put(await sealedKeyOf(chunk.hash), new Uint8Array(chunk.bytes.byteLength + SEAL_OVERHEAD).fill(7));
+    expect((await put(chunk.hash, chunk.bytes)).status).toBe(200);
+    expect((await get(chunk.hash)).status).toBe(500);
+    expect((await row(chunk.hash))?.lost).not.toBeNull();
   });
 });
 

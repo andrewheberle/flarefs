@@ -1,4 +1,5 @@
 import { env } from "cloudflare:workers";
+import { sealOf } from "./sealed";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SEAL_OVERHEAD, chunkCipher, type ChunkCipher } from "../src/volume/cipher";
@@ -424,7 +425,7 @@ describe("deleting unreferenced chunks", () => {
       const t0 = nowNs();
       await wholeRun(v, t0);
       expect(missingChunks(v.sql, [new Uint8Array(hashBytes(chunk.hash))])).toHaveLength(1);
-      const stored = await storeChunk(env.CHUNKS, v.sql, () => Promise.resolve(v.cipher), volume, chunk.hash, chunk.bytes.buffer, nowNs);
+      const stored = await storeChunk(env.CHUNKS, v.sql, v.cipher, volume, chunk.hash, await sealOf(v.cipher, chunk), nowNs);
       expect(stored).toBe("existed");
       expect(v.row(chunk)).toEqual({ state: ChunkState.LIVE, since: null });
       // Still unreferenced, so found again by the next run, and never deleted before 31 days from then.
@@ -454,14 +455,14 @@ describe("deleting unreferenced chunks", () => {
           return head;
         },
       });
-      const stored = await storeChunk(racing, v.sql, () => Promise.resolve(v.cipher), volume, chunk.hash, chunk.bytes.buffer, nowNs);
+      const stored = await storeChunk(racing, v.sql, v.cipher, volume, chunk.hash, await sealOf(v.cipher, chunk), nowNs);
       expect(stored).toBe("deleting");
       expect(await deletion.run).toMatchObject({ deleted: 1 });
       expect(v.row(chunk)).toBeUndefined();
       expect(await v.inR2(chunk)).toBe(false);
 
       // The client tries again, and the upload puts the chunk back.
-      const again = await storeChunk(env.CHUNKS, v.sql, () => Promise.resolve(v.cipher), volume, chunk.hash, chunk.bytes.buffer, nowNs);
+      const again = await storeChunk(env.CHUNKS, v.sql, v.cipher, volume, chunk.hash, await sealOf(v.cipher, chunk), nowNs);
       expect(again).toBe("created");
       expect(v.row(chunk)?.state).toBe(ChunkState.LIVE);
       expect(await v.inR2(chunk)).toBe(true);
@@ -482,7 +483,7 @@ describe("deleting unreferenced chunks", () => {
       );
       expect(missingChunks(v.sql, [new Uint8Array(hashBytes(chunk.hash))]).map((h) => toHex(h))).toEqual([chunk.hash]);
       expect(await wholeRun(v, nowNs())).toMatchObject({ listing: true, missing: 1, deleted: 0 });
-      const stored = await storeChunk(env.CHUNKS, v.sql, () => Promise.resolve(v.cipher), volume, chunk.hash, chunk.bytes.buffer, nowNs);
+      const stored = await storeChunk(env.CHUNKS, v.sql, v.cipher, volume, chunk.hash, await sealOf(v.cipher, chunk), nowNs);
       expect(stored).toBe("created");
       expect(v.row(chunk)).toEqual({ state: ChunkState.LIVE, since: null });
       expect(await v.inR2(chunk)).toBe(true);
@@ -514,7 +515,7 @@ describe("a restored condemned chunk stored in plaintext", () => {
       const chunk = await newChunk();
       await env.CHUNKS.put(chunkKey(volume, chunk.hash), chunk.bytes);
       restored(v, chunk);
-      const stored = await storeChunk(env.CHUNKS, v.sql, () => Promise.resolve(v.cipher), volume, chunk.hash, chunk.bytes.buffer, nowNs);
+      const stored = await storeChunk(env.CHUNKS, v.sql, v.cipher, volume, chunk.hash, await sealOf(v.cipher, chunk), nowNs);
       expect(stored).toBe("existed");
       expect(v.row(chunk)).toEqual({ state: ChunkState.LIVE, since: null });
       expect(encryptedOf(v, chunk)).toBe(0);
@@ -527,7 +528,7 @@ describe("a restored condemned chunk stored in plaintext", () => {
     await inVolume(stub, volume, async (v) => {
       const chunk = await newChunk();
       restored(v, chunk);
-      const stored = await storeChunk(env.CHUNKS, v.sql, () => Promise.resolve(v.cipher), volume, chunk.hash, chunk.bytes.buffer, nowNs);
+      const stored = await storeChunk(env.CHUNKS, v.sql, v.cipher, volume, chunk.hash, await sealOf(v.cipher, chunk), nowNs);
       expect(stored).toBe("created");
       expect(v.row(chunk)).toEqual({ state: ChunkState.LIVE, since: null });
       expect(encryptedOf(v, chunk)).toBe(1);
@@ -579,7 +580,7 @@ describe("listing R2", () => {
       const racing = bucketWith({
         delete: async (key: string | string[]) => {
           if (key === (await v.key(chunk))) {
-            upload.stored ??= storeChunk(env.CHUNKS, v.sql, () => Promise.resolve(v.cipher), volume, chunk.hash, chunk.bytes.buffer, nowNs);
+            upload.stored ??= storeChunk(env.CHUNKS, v.sql, v.cipher, volume, chunk.hash, await sealOf(v.cipher, chunk), nowNs);
             await upload.stored;
           }
           return env.CHUNKS.delete(key);
@@ -591,7 +592,7 @@ describe("listing R2", () => {
       expect(await v.inR2(chunk)).toBe(false);
 
       // Once the fence is gone, the upload goes through.
-      const again = await storeChunk(env.CHUNKS, v.sql, () => Promise.resolve(v.cipher), volume, chunk.hash, chunk.bytes.buffer, nowNs);
+      const again = await storeChunk(env.CHUNKS, v.sql, v.cipher, volume, chunk.hash, await sealOf(v.cipher, chunk), nowNs);
       expect(again).toBe("created");
       expect(await v.inR2(chunk)).toBe(true);
     });
@@ -612,7 +613,7 @@ describe("listing R2", () => {
           return head;
         },
       });
-      const stored = await storeChunk(racing, v.sql, () => Promise.resolve(v.cipher), volume, chunk.hash, chunk.bytes.buffer, nowNs);
+      const stored = await storeChunk(racing, v.sql, v.cipher, volume, chunk.hash, await sealOf(v.cipher, chunk), nowNs);
       expect(await sweep.run).toMatchObject({ orphansDeleted: 1 });
       expect(stored).toBe("deleting");
       expect(v.row(chunk)).toBeUndefined();
@@ -634,7 +635,7 @@ describe("listing R2", () => {
       }
       expect(listing).not.toBeNull();
       const held = listing;
-      const stored = await storeChunk(env.CHUNKS, v.sql, () => Promise.resolve(v.cipher), volume, chunk.hash, chunk.bytes.buffer, nowNs, (name) => {
+      const stored = await storeChunk(env.CHUNKS, v.sql, v.cipher, volume, chunk.hash, await sealOf(v.cipher, chunk), nowNs, (name) => {
         held?.note(name);
       });
       expect(stored).toBe("existed");
@@ -706,7 +707,7 @@ describe("listing R2", () => {
           return put;
         },
       });
-      const stored = await storeChunk(racing, v.sql, () => Promise.resolve(v.cipher), volume, chunk.hash, chunk.bytes.buffer, nowNs);
+      const stored = await storeChunk(racing, v.sql, v.cipher, volume, chunk.hash, await sealOf(v.cipher, chunk), nowNs);
       expect(stored).toBe("deleting");
       expect(v.row(chunk)).toBeUndefined();
     });
@@ -741,7 +742,7 @@ describe("listing R2", () => {
       await orphan(v, chunk);
       // As if the object stopped between fencing the object and deleting it.
       v.sql.exec("INSERT INTO sweeping (name) VALUES (?)", await v.cipher.name(chunk.hash));
-      const stored = await storeChunk(env.CHUNKS, v.sql, () => Promise.resolve(v.cipher), volume, chunk.hash, chunk.bytes.buffer, nowNs);
+      const stored = await storeChunk(env.CHUNKS, v.sql, v.cipher, volume, chunk.hash, await sealOf(v.cipher, chunk), nowNs);
       expect(stored).toBe("deleting");
       expect(await wholeRun(v, nowNs())).toMatchObject({ orphansDeleted: 1 });
       expect(await v.inR2(chunk)).toBe(false);

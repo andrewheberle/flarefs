@@ -1,8 +1,9 @@
 /**
- * How a Volume's chunks are sealed in R2 (ADR 0023), shared by the Volume's
- * object, which seals them as it stores them, and the Worker, which opens
- * them as it serves downloads. Everything here works from the Volume's key:
- * wrapping that key is the object's business (keys.ts).
+ * How a Volume's chunks are sealed in R2 (ADR 0023), shared by the Worker,
+ * which seals them as they're uploaded and opens them as it serves downloads,
+ * and the Volume's object, which names them and seals those it migrates.
+ * Everything here works from the Volume's key: wrapping that key is the
+ * object's business (keys.ts).
  */
 
 /** The first byte of every sealed chunk: the format below. */

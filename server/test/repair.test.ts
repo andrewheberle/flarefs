@@ -8,7 +8,7 @@ import type { VolumeObject } from "../src/volume/object";
 import { LOST_PAGE, lostPage } from "../src/volume/sweep";
 import worker from "../src/worker";
 import { devAuth } from "./key";
-import { cipherOf, sealedKeyOf } from "./sealed";
+import { cipherOf, sealOf, sealedKeyOf } from "./sealed";
 import { TEST_ADMIN_TOKEN } from "./token";
 
 const LOST_URL = "https://flarefs.test/v1/admin/volumes/dev/lost-chunks";
@@ -235,7 +235,7 @@ describe("repairing a lost chunk", () => {
     const { ref } = await listed(chunk);
     // A client heals it first, with a seal of its own.
     await runInDurableObject(dev(), async (_, state) =>
-      storeChunk(env.CHUNKS, state.storage.sql, () => cipherOf(), "dev", chunk.hash, chunk.bytes.buffer, () => 9n),
+      storeChunk(env.CHUNKS, state.storage.sql, await cipherOf(), "dev", chunk.hash, await sealOf(await cipherOf(), chunk), () => 9n),
     );
     const before = [await object(chunk), await row(chunk)];
     expect((await put(ref, chunk.sealed)).status).toBe(409);
@@ -321,7 +321,7 @@ describe("repairing a lost chunk", () => {
             return typeof value === "function" ? value.bind(target) : value;
           }
           return async (): Promise<never> => {
-            await storeChunk(env.CHUNKS, sql, () => cipherOf(), "dev", chunk.hash, chunk.bytes.buffer, later);
+            await storeChunk(env.CHUNKS, sql, await cipherOf(), "dev", chunk.hash, await sealOf(await cipherOf(), chunk), later);
             throw new Error("put: Object is locked by a bucket policy (10069)");
           };
         },

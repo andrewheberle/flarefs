@@ -5,7 +5,7 @@ A chunk upload still reaches the Worker, which checks it at the edge:
 - the upload limit;
 - that the body's SHA-256 matches the chunk's name.
 
-The Worker then passes the body to the **Volume**'s object over RPC. The object puts the chunk to R2 and adds its `chunks` row, which keeps ADR 0013's rule: a row only once R2 has the object, with R2's length.
+The Worker then seals the chunk with the **Volume**'s key (ADR 0023) and passes the ciphertext to the **Volume**'s object over RPC. The object puts the chunk to R2 and adds its `chunks` row, which keeps ADR 0013's rule: a row only once R2 has the object, with R2's length. Once the object has answered, the Worker also puts the ciphertext into the edge cache, after its response to the client. *Revised in December 2026 (#516): the Worker used to pass the plaintext, which the object sealed, so the Worker had nothing to cache.*
 
 The Worker used to make the put itself and then call the object to record the chunk. From Perth, with the bucket and the object both in Sydney, that crossed Australia twice: once for R2 and once for the object. With the object making the put, a chunk `PUT` took about 208 ms instead of 334-407 ms (spike S5, #156).
 
@@ -30,4 +30,5 @@ The Worker used to make the put itself and then call the object to record the ch
   - A put that succeeds without its row leaves an unrecorded object in R2, which a retry's `HEAD` finds and records.
   - A failed call to the object is answered with 503, which the client retries.
 - **Garbage collection (Phase 4) can fence a chunk inside the object,** since the put and the row now happen in one place.
-- **Downloads are unchanged.** The Worker reads R2 from the edge and keeps the edge cache.
+- **Downloads still don't touch the object.** The Worker reads R2 from the edge and keeps the edge cache. Since #516 an upload that stores a chunk fills that cache too, so the first download of a chunk just saved, such as by a colleague in the same office, is a cache hit if it goes through the same data centre: about 14 ms rather than 172 ms from Perth. In any other data centre it still reads R2.
+- **The first upload in an isolate asks the object for the Volume's key,** as the first download does (ADR 0023). The Worker asks while the body arrives, so a large chunk hides some of that round trip, and a small one waits for most of it. An isolate that has served the **Volume** before already has the key.

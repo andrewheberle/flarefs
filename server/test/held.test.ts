@@ -357,12 +357,12 @@ describe("a Commit held for its chunks (ADR 0021)", () => {
       return calls.run(span, work);
     };
     // eslint-disable-next-line @typescript-eslint/unbound-method -- called with the object as `this`, below
-    const { webSocketMessage, storeChunk } = VolumeObject.prototype;
+    const { webSocketMessage, storeSealedChunk } = VolumeObject.prototype;
     vi.spyOn(VolumeObject.prototype, "webSocketMessage").mockImplementation(function (this: VolumeObject, ...args) {
       return inSpan(() => webSocketMessage.apply(this, args));
     });
-    vi.spyOn(VolumeObject.prototype, "storeChunk").mockImplementation(function (this: VolumeObject, ...args) {
-      return inSpan(() => storeChunk.apply(this, args));
+    vi.spyOn(VolumeObject.prototype, "storeSealedChunk").mockImplementation(function (this: VolumeObject, ...args) {
+      return inSpan(() => storeSealedChunk.apply(this, args));
     });
     vi.spyOn(tracingModule, "annotate").mockImplementation((facts) => {
       Object.assign(calls.getStore() ?? {}, facts);

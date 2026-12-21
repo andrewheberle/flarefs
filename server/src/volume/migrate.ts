@@ -266,7 +266,8 @@ async function seal(store: MigrationStore, candidate: Candidate): Promise<Outcom
     if (body.byteLength !== len || toHex(await crypto.subtle.digest("SHA-256", body)) !== hex) {
       return { kind: "failed", hash, error: "its plaintext object doesn't match its row" };
     }
-    const created = await putSealed(store.bucket, store.cipher, store.volume, hex, body);
+    const sealed = await store.cipher.seal(hex, body);
+    const created = await putSealed(store.bucket, sealedChunkKey(store.volume, await store.cipher.name(hex)), sealed);
     return { kind: "sealed", hash, len, created };
   } catch (err) {
     return { kind: "failed", hash, error: err instanceof Error ? err.message : String(err) };

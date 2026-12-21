@@ -217,10 +217,16 @@ type proxy struct {
 	stalled bool
 	// onUpload runs once, the next time a chunk upload starts.
 	onUpload func()
-	// served are the chunks a GET has had, which the edge cache answers
-	// from then on, and servedFor is the test they were served for.
+	// served are the chunks the edge cache has, which answers their GETs:
+	// those a GET has had, and those an upload created, as the Worker
+	// caches both.
+	// servedFor is the test they were served for.
 	served    map[string]bool
 	servedFor string
+	// forgotten counts the times forgetCache emptied the edge cache. The
+	// Worker keys its cache by the request's host, so a chunk request gets
+	// a new one each time, and misses wrangler dev's cache as well.
+	forgotten int
 
 	// jitter draws the delays, while jitterOn; nil is no jitter.
 	jitter   *rand.Rand
@@ -327,6 +333,9 @@ func (p *proxy) exchange(c, s net.Conn) {
 			p.uploadSeen()
 		}
 		key := req.URL.Path
+		if host := p.edgeHost(); host != "" && (kind == "put" || kind == "get") {
+			req.Host = host
+		}
 		if kind == "get" && p.isServed(key) {
 			kind = "cached"
 		}
@@ -368,7 +377,10 @@ func (p *proxy) exchange(c, s net.Conn) {
 			<-done
 			return
 		}
-		if kind == "get" && resp.StatusCode == http.StatusOK {
+		// The Worker caches a chunk an upload created, but not one it found
+		// already there (200), as well as one it read from R2.
+		created := kind == "put" && resp.StatusCode == http.StatusCreated
+		if created || kind == "get" && resp.StatusCode == http.StatusOK {
 			p.markServed(key)
 		}
 		err = resp.Write(toClient)
@@ -524,15 +536,26 @@ func (p *proxy) markServed(key string) {
 }
 
 // forgetCache empties the edge cache, so the next download of every chunk
-// comes from R2, as in a cold run.
+// comes from R2, as in a cold run or another data centre.
 func (p *proxy) forgetCache() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	clear(p.served)
+	p.forgotten++
+}
+
+// edgeHost is the host chunk requests are sent on with, or "" for their own.
+func (p *proxy) edgeHost() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.forgotten == 0 {
+		return ""
+	}
+	return fmt.Sprintf("edge-%d.flarefs.test", p.forgotten)
 }
 
 // startTest empties the edge cache if test isn't the one it was filled
-// for, so no test is answered from chunks an earlier one downloaded.
+// for, so no test is answered from chunks an earlier one uploaded or downloaded.
 func (p *proxy) startTest(test string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

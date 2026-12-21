@@ -190,8 +190,8 @@ async function serveNative(request: Request, env: Env, ctx: ExecutionContext, co
           bucket: env.CHUNKS,
           cache: caches.default,
           keys: volumeKeys(env, volume),
-          store: (hash, body) =>
-            volumeObject(env, volume).storeChunk(volume.id, hash, body, {
+          store: (hash, sealed, keyId) =>
+            volumeObject(env, volume).storeSealedChunk(volume.id, hash, sealed, keyId, {
               principal: principal.name,
               grant: principal.grant ?? null,
               device: principal.device ?? null,
