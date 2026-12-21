@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -65,7 +67,9 @@ func TestScenarios(t *testing.T) {
 				t.Skipf("runs on %v only", sc.Platforms)
 			}
 			tgt := newMountsTarget(t, sc)
-			r, err := scenario.Run(t.Context(), sc, tgt, scenario.Options{Repeat: repeat, Gap: gap, Logf: t.Logf})
+			watch := watchForStall(t, tgt)
+			r, err := scenario.Run(t.Context(), sc, tgt, scenario.Options{Repeat: repeat, Gap: gap, Logf: watch.logf})
+			watch.stop()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -91,6 +95,124 @@ func TestScenarios(t *testing.T) {
 			}
 		})
 	}
+}
+
+// stallAfter is how long a scenario may go without finishing a run before
+// it's taken to have stalled: over 3 times the longest a passing run has
+// taken, 91 s for a run of save-in-large-folder on Windows.
+const stallAfter = 5 * time.Minute
+
+// stallWatch fails a scenario that stops making progress, and shows what
+// its mounts and wrangler dev were doing. Without it, go test's own
+// timeout ends the binary first, and neither log is shown (#564).
+type stallWatch struct {
+	t    *testing.T
+	mu   sync.Mutex
+	last time.Time
+	done chan struct{}
+	once sync.Once
+	wg   sync.WaitGroup
+}
+
+// watchForStall watches the scenario that t runs on tgt until stop.
+func watchForStall(t *testing.T, tgt *mountsTarget) *stallWatch {
+	w := &stallWatch{t: t, last: time.Now(), done: make(chan struct{})}
+	w.wg.Go(func() { w.watch(tgt) })
+	// Also on a Fatal, before the test ends, as the watch logs to t.
+	t.Cleanup(w.stop)
+	return w
+}
+
+// logf logs as t.Logf does, and counts as progress.
+func (w *stallWatch) logf(format string, args ...any) {
+	w.t.Helper()
+	w.mu.Lock()
+	w.last = time.Now()
+	w.mu.Unlock()
+	w.t.Logf(format, args...)
+}
+
+// stop ends the watch, and waits for it.
+func (w *stallWatch) stop() {
+	w.once.Do(func() { close(w.done) })
+	w.wg.Wait()
+}
+
+func (w *stallWatch) watch(tgt *mountsTarget) {
+	tick := time.NewTicker(10 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-w.done:
+			return
+		case <-tick.C:
+		}
+		w.mu.Lock()
+		idle := time.Since(w.last)
+		w.mu.Unlock()
+		if idle < stallAfter {
+			continue
+		}
+		w.t.Errorf("no run finished for %s: the scenario has stalled", idle.Round(time.Second))
+		for _, m := range tgt.all() {
+			w.t.Logf("--- the end of the log of the mount on %s, as it stalled:\n%s", m.dir, lastLines(m.logText(), 300))
+			w.t.Logf("--- the metrics of the mount on %s, as it stalled:\n%s", m.dir, mountMetrics(tgt, m))
+		}
+		if b, err := os.ReadFile(filepath.Join(env.tmp, "wrangler.log")); err == nil {
+			w.t.Logf("--- the end of wrangler dev's log, as it stalled:\n%s", lastLines(string(b), 300))
+		}
+		// The file calls stuck on the mounts fail once their clients are
+		// gone, so the scenario returns, and the test ends as a failure,
+		// showing each mount's whole log and then wrangler dev's.
+		for _, m := range tgt.all() {
+			m.kill()
+		}
+		return
+	}
+}
+
+// mountMetrics is the FlareFS series the mount m serves, without their
+// histograms' buckets, or why they couldn't be had.
+func mountMetrics(tgt *mountsTarget, m *mount) string {
+	tgt.mu.Lock()
+	var addr string
+	for s, mnt := range tgt.mounts {
+		if mnt == m {
+			addr = tgt.addrs[s]
+		}
+	}
+	tgt.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/metrics", nil)
+	if err != nil {
+		return err.Error()
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err.Error()
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var out strings.Builder
+	sc := bufio.NewScanner(resp.Body)
+	for sc.Scan() {
+		if line := sc.Text(); strings.HasPrefix(line, "flarefs_") && !strings.Contains(line, "_bucket{") {
+			out.WriteString(line + "\n")
+		}
+	}
+	if err := sc.Err(); err != nil {
+		out.WriteString(err.Error())
+	}
+	return out.String()
+}
+
+// lastLines is the last n lines of s.
+func lastLines(s string, n int) string {
+	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	if len(lines) > n {
+		lines = append([]string{fmt.Sprintf("(%d lines before these)", len(lines)-n)}, lines[len(lines)-n:]...)
+	}
+	return strings.Join(lines, "\n")
 }
 
 // writeBudget writes b as sc's budget, in the source tree.
