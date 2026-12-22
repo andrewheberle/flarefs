@@ -34,6 +34,7 @@ A multi-user file system on Cloudflare Workers, Durable Objects and R2, which Wi
 | Offline use | ➖ | Out of scope |
 | **Sharing and Office** | | |
 | Office's "locked for editing" across machines | ✅ | **Share modes** checked against other machines |
+| Finding who has a file open | ✅ | `flarefs holders`, by email and machine |
 | Changes from other machines appear promptly | ✅ | Pushed to every machine, refreshing Explorer |
 | Two saves of the same file keep both versions | ✅ | The second becomes a **Conflicted copy** |
 | Locks kept through a brief network drop | ✅ | A dropped **Session** keeps its **Handles** for 90 s, and the client resumes it on reconnect (ADR 0040) |
@@ -55,7 +56,7 @@ A multi-user file system on Cloudflare Workers, Durable Objects and R2, which Wi
 | **Access** | | |
 | Per-user sign-in through one identity provider | ✅ | The Worker's own OAuth server (ADR 0034), for `flarefs login`, the web app and agents |
 | Per-**Volume** lists of who may use it | ✅ | Each **Volume**'s `users` list, for every client that signs in |
-| Service accounts for mounts in CI, scripts and servers | ✅ | Keys the operator issues, scoped and expiring (ADR 0036), taken by `flarefs mount` and `flarefs history` |
+| Service accounts for mounts in CI, scripts and servers | ✅ | Keys the operator issues, scoped and expiring (ADR 0036), taken by `flarefs mount`, `flarefs history` and `flarefs holders` |
 | Service accounts for agents | ✅ | Keys with the `mcp` scope, given to an MCP client as a bearer header |
 | Service accounts for backups | ✅ | Keys with the `backup` scope, which read a **Volume**'s encrypted export and chunks, and nothing else (ADR 0028) |
 | Agents signing in over OAuth | ✅ | The Worker's own OAuth server (ADR 0034), after a consent page for each new client |

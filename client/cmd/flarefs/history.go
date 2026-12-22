@@ -126,25 +126,35 @@ func (c *historyCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, ar
 	}
 	// The person asking knows the file's name, so refusals may quote it.
 	tracing.SetNames(true)
-	dialCfg := mountConfig{server: cfg.server, volume: cfg.volume}
-	deviceID, err := dialCfg.signInWith(ctx, cfg.creds, nil, c.env)
+	s, err := openSession(ctx, cfg.server, cfg.volume, cfg.creds, c.env)
 	if err != nil {
 		return err
 	}
+	defer func() { _ = s.Close() }()
+	return runHistory(ctx, s, cfg, c.env.stdout)
+}
+
+// openSession opens a Session on the Volume at server with creds, for a
+// command that makes a few calls and closes it.
+func openSession(ctx context.Context, server *url.URL, volume string, creds credentials, env environment) (*session.Session, error) {
+	dialCfg := mountConfig{server: server, volume: volume}
+	deviceID, err := dialCfg.signInWith(ctx, creds, nil, env)
+	if err != nil {
+		return nil, err
+	}
 	s, err := session.Open(ctx, session.Config{
-		Dialer:           c.env.newDialer(dialCfg),
-		Machine:          machineName(c.env.hostname),
+		Dialer:           env.newDialer(dialCfg),
+		Machine:          machineName(env.hostname),
 		DeviceID:         deviceID,
 		ReconnectTimeout: defaultReconnectTimeout,
 	})
 	if err != nil {
 		if errors.Is(err, oauth.ErrRefused) {
-			return signInAgain(cfg.server, err)
+			return nil, signInAgain(server, err)
 		}
-		return fmt.Errorf("opening a session: %w", err)
+		return nil, fmt.Errorf("opening a session: %w", err)
 	}
-	defer func() { _ = s.Close() }()
-	return runHistory(ctx, s, cfg, c.env.stdout)
+	return s, nil
 }
 
 // signInWith has the configuration call the server with creds, and returns

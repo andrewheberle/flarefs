@@ -6,6 +6,8 @@ This replaces ADR 0009's rule for two machines. Applications such as Access and 
 
 The check is one indexed read of the file's **Handles**, beside the **Share mode** check an open already makes, so it adds no requests and no rows written. When the client is refused an open for writing, it logs who holds the file, with the **Principal** and machine, from the server's list of the file's **Handles**, at most once a minute per file.
 
+Everyone on a **Volume**'s `users` list can look up who has any file on it open, with `flarefs holders` (#436): the **Principal**, the machine, and whether for reading or writing. They can already read, change and delete the file, and someone it blocks needs to know who to ask. A **Service account** that can mount the **Volume** can too. When roles come, whoever can read a file can look up its holders, as a **Share mode** can block a reader as well. Any limit belongs in the server's `ListHolders`, which the command, the client's log and the MCP server all use: a check in one client would hide nothing.
+
 ## Considered Options
 
 - **Conflicted copies for databases, with the failed save reported** (#434): kept for documents, where the copy is the other version of a file a person can compare. A database's copy can't be merged back, and the second machine's work is still out of it.
@@ -15,6 +17,8 @@ The check is one indexed read of the file's **Handles**, beside the **Share mode
   - **Granting a lock is the easy part.** For the lock to protect anything, taking one must refresh what the machine has cached, and releasing one must first **Commit** what it wrote.
   - **A lock's range doesn't say what it protects.** SQLite locks bytes at 1 GiB, whatever page it writes, and Access places its locks in the `.laccdb`, a different file from the data. So a release must commit, and a grant must refresh, every file the application has open.
   - **Commits replace the whole file's content.** Two machines writing different ranges under different locks still conflict, unless a stale **Commit** is rebased onto the new **Generation**.
+
+- **Looking up holders with the admin token only:** it keeps what people have open from each other, but every file in use becomes a request to the operator, or puts a token that can roll back **Volumes** in more hands.
 
 ## Consequences
 

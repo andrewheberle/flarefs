@@ -85,6 +85,7 @@ func TestCacheDirIsOnlyForMounts(t *testing.T) {
 	for _, args := range [][]string{
 		{"login", "https://flarefs.example.com"},
 		{"history", "https://flarefs.example.com", "home", "a.txt"},
+		{"holders", "https://flarefs.example.com", "home", "a.txt"},
 		{"restore", "/backup", "/", "--to-volume"},
 	} {
 		t.Run(args[0], func(t *testing.T) {

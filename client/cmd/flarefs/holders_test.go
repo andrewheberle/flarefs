@@ -1,0 +1,165 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"slices"
+	"strings"
+	"testing"
+
+	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/session"
+)
+
+// holdersServer answers the calls the holders command makes, for the entry
+// with ID 12 at "Docs/books.db", and records their kinds.
+type holdersServer struct {
+	kind    flarefsv1.Kind
+	holders []*flarefsv1.Holder
+	// lookupErr and listErr, if set, are what the calls fail with.
+	lookupErr, listErr error
+
+	calls  []string
+	listed uint64
+}
+
+func (s *holdersServer) Call(_ context.Context, msg *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+	s.calls = append(s.calls, session.CallKind(msg))
+	switch c := msg.GetCall().(type) {
+	case *flarefsv1.ClientMessage_Lookup:
+		if s.lookupErr != nil {
+			return nil, s.lookupErr
+		}
+		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Lookup{Lookup: &flarefsv1.LookupResult{Entry: &flarefsv1.Entry{
+			Id: 12, Parent: 3, Name: "books.db", Kind: s.kind,
+		}}}}, nil
+	case *flarefsv1.ClientMessage_ListHolders:
+		s.listed = c.ListHolders.GetId()
+		if s.listErr != nil {
+			return nil, s.listErr
+		}
+		return &flarefsv1.Reply{Result: &flarefsv1.Reply_ListHolders{ListHolders: &flarefsv1.ListHoldersResult{Holders: s.holders}}}, nil
+	default:
+		return nil, errors.New("unexpected call " + session.CallKind(msg))
+	}
+}
+
+func TestRunHolders(t *testing.T) {
+	tests := []struct {
+		name    string
+		holders []*flarefsv1.Holder
+		want    string
+	}{
+		{
+			name: "none",
+			want: "No one has Docs/books.db open in a way that stops others using it\n",
+		},
+		{
+			name: "one line for each Handle, oldest first",
+			holders: []*flarefsv1.Holder{
+				{Principal: "alice@example.com", Machine: "desk-1", Access: &flarefsv1.Access{Read: true, Write: true}},
+				{Principal: "bob@example.com", Machine: "laptop", Access: &flarefsv1.Access{Read: true}},
+				{Principal: "bob@example.com", Machine: "laptop", Access: &flarefsv1.Access{Delete: true}},
+				{Principal: "svc:ci", Machine: "runner", Access: &flarefsv1.Access{Write: true}},
+			},
+			want: "" +
+				"WHO                MACHINE  OPEN FOR\n" +
+				"alice@example.com  desk-1   writing\n" +
+				"bob@example.com    laptop   reading\n" +
+				"bob@example.com    laptop   deleting\n" +
+				"svc:ci             runner   writing\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &holdersServer{kind: flarefsv1.Kind_KIND_FILE, holders: tt.holders}
+			var out bytes.Buffer
+			if err := runHolders(t.Context(), s, []string{"Docs", "books.db"}, &out); err != nil {
+				t.Fatal(err)
+			}
+			if out.String() != tt.want {
+				t.Errorf("printed\n%s\nwant\n%s", out.String(), tt.want)
+			}
+			if want := []string{"lookup", "list_holders"}; !slices.Equal(s.calls, want) || s.listed != 12 {
+				t.Errorf("calls %v for file %d, want %v for 12", s.calls, s.listed, want)
+			}
+		})
+	}
+}
+
+func TestRunHoldersFails(t *testing.T) {
+	refused := func(code flarefsv1.Code) error { return &session.RefusalError{Code: code} }
+	tests := []struct {
+		name    string
+		server  holdersServer
+		wantErr string
+	}{
+		{name: "no such file", server: holdersServer{lookupErr: refused(flarefsv1.Code_CODE_NOT_FOUND)}, wantErr: "there's no file Docs/books.db on the Volume"},
+		{name: "no such folder on the path", server: holdersServer{lookupErr: refused(flarefsv1.Code_CODE_PATH_NOT_FOUND)}, wantErr: "there's no file Docs/books.db on the Volume"},
+		{name: "a lookup that fails otherwise", server: holdersServer{lookupErr: session.ErrConnectionLost}, wantErr: "looking up Docs/books.db"},
+		{name: "a folder", server: holdersServer{kind: flarefsv1.Kind_KIND_FOLDER}, wantErr: "Docs/books.db is a folder"},
+		{name: "gone since the lookup", server: holdersServer{kind: flarefsv1.Kind_KIND_FILE, listErr: refused(flarefsv1.Code_CODE_NOT_FOUND)}, wantErr: "deleted or replaced just now"},
+		{name: "a listing that fails otherwise", server: holdersServer{kind: flarefsv1.Kind_KIND_FILE, listErr: session.ErrConnectionLost}, wantErr: "listing who has Docs/books.db open"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var out bytes.Buffer
+			err := runHolders(t.Context(), &tt.server, []string{"Docs", "books.db"}, &out)
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("err = %v, want one mentioning %q", err, tt.wantErr)
+			}
+			if out.Len() != 0 {
+				t.Errorf("printed %q, want nothing", out.String())
+			}
+		})
+	}
+}
+
+// TestPrintHoldersReportsAFailedWrite checks that output that can't be
+// written is an error, with holders and without.
+func TestPrintHoldersReportsAFailedWrite(t *testing.T) {
+	for _, holders := range [][]*flarefsv1.Holder{nil, {{Principal: "alice@example.com", Machine: "desk-1"}}} {
+		r, w := io.Pipe()
+		_ = r.Close()
+		if err := printHolders(w, "a.txt", holders); !errors.Is(err, io.ErrClosedPipe) {
+			t.Errorf("with %d holders, err = %v, want io.ErrClosedPipe", len(holders), err)
+		}
+	}
+}
+
+func TestNewHoldersConfig(t *testing.T) {
+	const server = "https://flarefs.example.com"
+	tests := []struct {
+		name     string
+		args     []string
+		signedIn bool
+		wantPath []string
+		wantErr  string
+	}{
+		{name: "a path with either separator", args: []string{server, "home", `Docs\2026/books.db`}, signedIn: true, wantPath: []string{"Docs", "2026", "books.db"}},
+		{name: "no path", args: []string{server, "home"}, signedIn: true, wantErr: "got 2 arguments"},
+		{name: "the Volume's root", args: []string{server, "home", "/"}, signedIn: true, wantErr: "names no file"},
+		{name: "a bad volume ID", args: []string{server, "Home", "a"}, signedIn: true, wantErr: "volume ID"},
+		{name: "a bad server URL", args: []string{"ftp://flarefs.example.com", "home", "a"}, signedIn: true, wantErr: "server"},
+		{name: "not signed in", args: []string{server, "home", "a"}, wantErr: "flarefs login"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := newHoldersConfig(tt.args, holdersFlags{}, fakeEnv(tt.signedIn, &bytes.Buffer{}))
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want one mentioning %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.server.String() != server || got.volume != "home" || !slices.Equal(got.path, tt.wantPath) || got.creds.signIn == nil {
+				t.Errorf("got %+v, want %v on home at %s, with the sign-in", got, tt.wantPath, server)
+			}
+		})
+	}
+}
