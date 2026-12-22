@@ -61,7 +61,7 @@ type connKey struct{}
 
 // stallServer serves h on in-memory connections, over HTTP/2 or HTTP/1.1,
 // and returns an HTTPFetcher for it with the timeouts a mount has by
-// default. Call it in a synctest bubble.
+// default.
 func stallServer(t *testing.T, http2 bool, h http.HandlerFunc) (HTTPFetcher, *pipeListener) {
 	t.Helper()
 	l := &pipeListener{conns: make(chan net.Conn), closed: make(chan struct{})}
@@ -264,32 +264,43 @@ func (c *slowLink) Write(b []byte) (int, error) {
 
 // TestSlowTransfersArentStalled checks that a transfer that takes longer
 // than the stall timeout, but never goes that long without moving, isn't
-// cancelled.
+// cancelled. It runs in real time: net/http holds a mutex as it writes to
+// an HTTP/2 connection, and synctest's clock stops while another goroutine
+// waits for one, so a write to a slow link would never end.
 func TestSlowTransfersArentStalled(t *testing.T) {
 	chunk := bytes.Repeat([]byte("chunk"), 100_000)
+	const stallAfter = time.Second
 	for _, upload := range []bool{true, false} {
-		t.Run(fmt.Sprintf("upload=%t", upload), func(t *testing.T) {
-			eachProtocol(t, func(t *testing.T, http2 bool) {
+		for _, http2 := range []bool{false, true} {
+			t.Run(fmt.Sprintf("upload=%t/http2=%t", upload, http2), func(t *testing.T) {
+				t.Parallel()
 				var tries atomic.Int32
 				f, l := stallServer(t, http2, func(w http.ResponseWriter, r *http.Request) {
 					tries.Add(1)
 					serveChunk(w, r, chunk)
 				})
 				l.wrap = func(c net.Conn) net.Conn {
-					return &slowLink{Conn: c, perPause: len(chunk) / 10, pause: defaultStallAfter / 3}
+					return &slowLink{Conn: c, perPause: len(chunk) / 30, pause: stallAfter / 10}
 				}
+				f.StallAfter, f.RetryFor = stallAfter, stallAfter
+				// A new HTTP/2 connection sends small frames until it has the
+				// server's settings, so use it once first.
+				if err := transfer(t.Context(), f, true, []byte("first")); err != nil {
+					t.Fatal(err)
+				}
+				tries.Store(0)
 				start := time.Now()
 				if err := transfer(t.Context(), f, upload, chunk); err != nil {
 					t.Error(err)
 				}
-				if took := time.Since(start); took < 2*defaultStallAfter {
+				if took := time.Since(start); took < 2*stallAfter {
 					t.Errorf("took %s, too short to test this", took)
 				}
 				if n := tries.Load(); n != 1 {
 					t.Errorf("%d tries, want 1", n)
 				}
 			})
-		})
+		}
 	}
 }
 
