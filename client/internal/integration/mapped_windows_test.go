@@ -6,10 +6,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// viewFlushCommits is whether flushing a view commits the file once the
-// open it was mapped through is closed. FlushViewOfFile only writes the
-// view's pages, and sends the client no flush (#585).
-const viewFlushCommits = false
+// mappedWritesCommit is whether a write through a view is committed once
+// the open it was mapped through is closed (ADR 0047). It isn't on Windows
+// yet (#585).
+const mappedWritesCommit = false
 
 // mapWriteAfterClose opens path to read and write, maps it, and closes
 // the open, leaving the view. Then it writes data at the start of the

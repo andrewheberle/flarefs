@@ -13,11 +13,13 @@ import (
 	"io"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/data"
 	"github.com/andrewheberle/flarefs/client/internal/fserr"
+	"github.com/andrewheberle/flarefs/client/internal/logattr"
 	"github.com/andrewheberle/flarefs/client/internal/names"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
@@ -79,7 +81,7 @@ func New(mountpoint string, fsys vfs.FileSystem, opts Options) (*Mount, error) {
 		fsys:          fsys,
 		opts:          opts,
 		dirs:          map[uint64]*dir{},
-		files:         map[uint64]vfs.File{},
+		files:         map[uint64]*openFile{},
 		notes:         make(chan note, notifyQueue),
 		notifierDone:  make(chan struct{}),
 	}
@@ -143,13 +145,23 @@ type rawFS struct {
 
 	mu     sync.Mutex
 	dirs   map[uint64]*dir
-	files  map[uint64]vfs.File
+	files  map[uint64]*openFile
 	nextFh uint64
 
 	notesMu      sync.RWMutex
 	notes        chan note
 	notesClosed  bool
 	notifierDone chan struct{}
+}
+
+// openFile is a file the kernel has open.
+type openFile struct {
+	vfs.File
+	// unflushed is set while a write has come since the last flush began.
+	// Release then has something to commit: the kernel sends a flush at
+	// each close, so such a write came through a mapping that outlived
+	// the close (ADR 0047).
+	unflushed atomic.Bool
 }
 
 // note is an invalidation waiting to be sent to the kernel.
@@ -291,14 +303,33 @@ func (r *rawFS) Read(cancel <-chan struct{}, in *fuse.ReadIn, buf []byte) (fuse.
 	return fuse.ReadResultData(buf[:n]), fuse.OK
 }
 
+// Release comes once nothing uses the open any more, neither a file
+// descriptor nor a mapping. Writes through a mapping that outlived the
+// close came after its Flush, so they're committed here, while the Handle
+// is still held (ADR 0047). No application is left to tell if that fails,
+// so it's logged.
 func (r *rawFS) Release(_ <-chan struct{}, in *fuse.ReleaseIn) {
-	_, o := r.begin(context.Background(), "release")
+	ctx, o := r.begin(context.Background(), "release")
 	defer o.end()
 	r.mu.Lock()
 	f, ok := r.files[in.Fh]
 	delete(r.files, in.Fh)
 	r.mu.Unlock()
 	if ok {
+		if f.unflushed.Load() {
+			if err := f.Flush(ctx); err != nil {
+				o.record(err)
+				// The commit has logged a full Volume and a Conflicted
+				// copy, which holds the changes. Any other error may come
+				// after the server took the changes, from saving the
+				// Working copy's state, so the message doesn't say they're
+				// unsaved. It may also name a file in the cache folder.
+				if !errors.Is(err, vfs.ErrNoSpace) && !errors.Is(err, vfs.ErrChangedElsewhere) {
+					r.opts.Logger.Error("committing changes made through a mapping after the file was closed: any not committed are kept on this machine, for the file's next save or the next start",
+						slog.Uint64("id", in.NodeId), logattr.Local("err", err))
+				}
+			}
+		}
 		if err := f.Close(); err != nil {
 			o.record(err)
 			r.opts.Logger.Warn("closing a file", slog.Any("err", err))
