@@ -85,7 +85,7 @@ func fakeEnv(signIn bool, stderr *bytes.Buffer) environment {
 		openBrowser:   func(context.Context, string) error { return errors.New("no browser") },
 		hostname:      func() (string, error) { return "test-host", nil },
 		newDialer:     func(mountConfig) session.Dialer { return &helloDialer{} },
-		newFetcher:    func(mountConfig, func(bool), data.PassSource) chunkClient { return noFetcher{} },
+		newFetcher:    func(mountConfig, func(bool), data.PassSource, *slog.Logger) chunkClient { return noFetcher{} },
 		serve: func(context.Context, mountConfig, *volume.Volume, *slog.Logger, opObserver) error {
 			return errNotImplemented
 		},

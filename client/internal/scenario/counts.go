@@ -51,6 +51,10 @@ func (c Counts) Budgeted() Counts {
 
 // Scrape reads a mount's metrics from url, its /metrics endpoint.
 func Scrape(ctx context.Context, client *http.Client, url string) (Counts, error) {
+	return scrape(ctx, client, url, counter)
+}
+
+func scrape(ctx context.Context, client *http.Client, url string, counter counters) (Counts, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, fmt.Errorf("scraping metrics: %w", err)
@@ -63,11 +67,14 @@ func Scrape(ctx context.Context, client *http.Client, url string) (Counts, error
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("scraping metrics from %s: %s", url, resp.Status)
 	}
-	return ParseMetrics(resp.Body)
+	return parseMetrics(resp.Body, counter)
 }
 
-// counter says which counter a metric's samples go to, from their labels.
-var counter = map[string]func(labels map[string]string) string{
+// counters says which counter each metric's samples go to, from their labels.
+type counters map[string]func(labels map[string]string) string
+
+// counter is the counters a scenario's budget and report are about.
+var counter = counters{
 	"flarefs_server_call_duration_seconds_count":    func(l map[string]string) string { return l["call"] },
 	"flarefs_chunk_transfer_duration_seconds_count": func(l map[string]string) string { return l["direction"] },
 	"flarefs_session_changes_applied_total":         func(map[string]string) string { return "changes" },
@@ -77,7 +84,9 @@ var counter = map[string]func(labels map[string]string) string{
 // ParseMetrics reads the counts from metrics in Prometheus's text format,
 // summing each counter's samples over the labels it doesn't keep, such as
 // a call's outcome.
-func ParseMetrics(r io.Reader) (Counts, error) {
+func ParseMetrics(r io.Reader) (Counts, error) { return parseMetrics(r, counter) }
+
+func parseMetrics(r io.Reader, counter counters) (Counts, error) {
 	c := Counts{}
 	s := bufio.NewScanner(r)
 	s.Buffer(make([]byte, 64<<10), 1<<20)

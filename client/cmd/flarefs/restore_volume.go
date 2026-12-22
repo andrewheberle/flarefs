@@ -122,7 +122,7 @@ func (c *restoreCommand) toVolume(ctx context.Context, cfg restoreConfig, r *bac
 	held.calls = calls
 
 	done, err := s.RestoreToVolume(ctx, at, backup.VolumeRestoreConfig{
-		Calls: held, Uploads: c.env.newFetcher(dialCfg, nil, calls),
+		Calls: held, Uploads: c.env.newFetcher(dialCfg, nil, calls, log),
 		Concurrency: cfg.concurrency, DryRun: cfg.dryRun, Beside: cfg.volume.beside, IntoExisting: cfg.volume.intoExisting, Each: out.each, Logger: log,
 	})
 	if errors.Is(err, backup.ErrNotEmpty) {

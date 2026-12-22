@@ -73,6 +73,12 @@ func TestScenarios(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if err := tgt.noteRetries(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := tgt.retries.Err(); err != nil {
+				t.Error(err)
+			}
 			if lost := lostConnection(tgt.all()...); lost != "" {
 				t.Fatalf("the counts mean nothing: %s", lost)
 			}
@@ -237,6 +243,9 @@ type mountsTarget struct {
 	mu     sync.Mutex
 	mounts map[string]*mount
 	addrs  map[string]string
+	// retries counts what every mount so far tried again, as a budget
+	// counts only the transfers that finished.
+	retries scenario.RetryCheck
 }
 
 func newMountsTarget(t *testing.T, sc *scenario.Scenario) *mountsTarget {
@@ -261,6 +270,19 @@ func (m *mountsTarget) mount(session string, mnt *mount) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.mounts[session], m.addrs[session] = mnt, found[1]
+}
+
+// noteRetries adds what the present mounts tried again to retries. It's
+// called once for each mount, as it's replaced or the scenario ends.
+func (m *mountsTarget) noteRetries(ctx context.Context) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for s, addr := range m.addrs {
+		if err := m.retries.Add(ctx, http.DefaultClient, s, "http://"+addr+"/metrics"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (m *mountsTarget) all() []*mount {
@@ -295,7 +317,11 @@ func (m *mountsTarget) Counts(ctx context.Context, session string) (scenario.Cou
 // makes the counts the same with or without them, so a cold run counts
 // the calls below the root. A cold run also empties the proxy's edge
 // cache.
-func (m *mountsTarget) Restart(_ context.Context, keep bool) error {
+func (m *mountsTarget) Restart(ctx context.Context, keep bool) error {
+	// Their counts go with them.
+	if err := m.noteRetries(ctx); err != nil {
+		return err
+	}
 	if !keep {
 		// Cold at the edge too, as S4's first downloads were.
 		env.proxy.forgetCache()
