@@ -97,6 +97,13 @@ export interface Socket {
 
 type Call = MessageInitShape<typeof ClientMessageSchema>["call"];
 
+/** What a call the server didn't refuse was answered with. */
+interface Answer {
+  readonly result: Exclude<Reply["result"], { case: "error" }>;
+  /** The folders whose names it changed, as they are after it. */
+  readonly folders: readonly Entry[];
+}
+
 /**
  * A **Session** over the Volume's WebSocket. The browser isn't a **Device**:
  * its Hello carries only a name for display, and it keeps nothing beyond the
@@ -158,7 +165,7 @@ export class WebSocketSession implements VolumeSession {
       });
     });
     try {
-      const result = await session.send({
+      const { result } = await session.send({
         case: "hello",
         value: { protocolVersion: PROTOCOL_VERSION, machine, renewsSignIn: renewer !== undefined },
       });
@@ -177,7 +184,7 @@ export class WebSocketSession implements VolumeSession {
   }
 
   async lookup(path: readonly string[]): Promise<LookupResult> {
-    const result = await this.call({ case: "lookup", value: { path: [...path] } });
+    const { result } = await this.call({ case: "lookup", value: { path: [...path] } });
     if (result.case !== "lookup") {
       throw new Error(`the server answered Lookup with ${String(result.case)}`);
     }
@@ -185,7 +192,7 @@ export class WebSocketSession implements VolumeSession {
   }
 
   async readDir(folder: bigint): Promise<Entry[]> {
-    const result = await this.call({ case: "readDir", value: { folder } });
+    const { result } = await this.call({ case: "readDir", value: { folder } });
     if (result.case !== "readDir") {
       throw new Error(`the server answered ReadDir with ${String(result.case)}`);
     }
@@ -193,7 +200,7 @@ export class WebSocketSession implements VolumeSession {
   }
 
   async createFolder(path: readonly string[]): Promise<Entry> {
-    const result = await this.call({
+    const { result, folders } = await this.call({
       case: "open",
       // It asks for no access, so it registers no Handle to release.
       value: { path: [...path], disposition: Disposition.CREATE, want: Want.FOLDER, access: {} },
@@ -202,23 +209,25 @@ export class WebSocketSession implements VolumeSession {
       throw new Error(`the server answered Open with ${String(result.case)}`);
     }
     this.made(ChangeKind.CREATED, result.value.entry);
+    this.touched(folders);
     return result.value.entry;
   }
 
   rename(path: readonly string[], entry: Entry, to: readonly string[]): Promise<Entry> {
     return this.withDeleteHandle(path, entry, async (handle) => {
-      const result = await this.call({ case: "rename", value: { id: entry.id, handle, to: [...to], replace: false } });
+      const { result, folders } = await this.call({ case: "rename", value: { id: entry.id, handle, to: [...to], replace: false } });
       if (result.case !== "rename") {
         throw new Error(`the server answered Rename with ${String(result.case)}`);
       }
       this.made(ChangeKind.RENAMED_TO, result.value);
+      this.touched(folders);
       return result.value;
     });
   }
 
   delete(path: readonly string[], entry: Entry): Promise<void> {
     return this.withDeleteHandle(path, entry, async (handle) => {
-      const result = await this.call({ case: "setDelete", value: { id: entry.id, handle, deletePending: true } });
+      const { result } = await this.call({ case: "setDelete", value: { id: entry.id, handle, deletePending: true } });
       if (result.case !== "setDelete") {
         throw new Error(`the server answered SetDelete with ${String(result.case)}`);
       }
@@ -234,7 +243,7 @@ export class WebSocketSession implements VolumeSession {
    * since `entry` was listed there, as the open is by path.
    */
   private async withDeleteHandle<T>(path: readonly string[], entry: Entry, change: (handle: bigint) => Promise<T>): Promise<T> {
-    const opened = await this.call({
+    const { result: opened } = await this.call({
       case: "open",
       value: {
         path: [...path],
@@ -257,7 +266,14 @@ export class WebSocketSession implements VolumeSession {
       // Sent without renewing the sign-in first, as the server takes a
       // Release from an expired Session. One that fails means the Session
       // has ended, and its Handles go with it.
-      await this.send({ case: "release", value: { handle } }).catch(() => undefined);
+      // The Release is what removes a file marked Delete pending, and so what
+      // changes its folder's times.
+      await this.send({ case: "release", value: { handle } }).then(
+        (released) => {
+          this.touched(released.folders);
+        },
+        () => undefined,
+      );
     }
   }
 
@@ -266,6 +282,16 @@ export class WebSocketSession implements VolumeSession {
     const change = create(ChangeSchema, { id: entry.id, parent: entry.parent, kind, entry });
     for (const listener of this.listeners) {
       listener([change]);
+    }
+  }
+
+  /**
+   * Tells the listeners of the folders a call of this Session's changed names
+   * in, whose times have moved.
+   */
+  private touched(folders: readonly Entry[]): void {
+    for (const folder of folders) {
+      this.made(ChangeKind.INFO, folder);
     }
   }
 
@@ -376,7 +402,7 @@ export class WebSocketSession implements VolumeSession {
    * the server refuses the call as expired. A call refused so wasn't applied,
    * so sending it again is safe, even one that changes something.
    */
-  private async call(call: Call): Promise<Exclude<Reply["result"], { case: "error" }>> {
+  private async call(call: Call): Promise<Answer> {
     if (this.renewer === undefined) {
       return this.send(call);
     }
@@ -410,7 +436,7 @@ export class WebSocketSession implements VolumeSession {
     }
   }
 
-  private send(call: Call): Promise<Exclude<Reply["result"], { case: "error" }>> {
+  private send(call: Call): Promise<Answer> {
     if (this.closed) {
       return Promise.reject(new Disconnected("the Session has ended"));
     }
@@ -423,7 +449,7 @@ export class WebSocketSession implements VolumeSession {
       if (r.result.case === "error") {
         throw new Refused(r.result.value.code, r.result.value.detail);
       }
-      return r.result;
+      return { result: r.result, folders: r.folders };
     });
   }
 

@@ -10,7 +10,26 @@ import { sortEntries } from "./sort";
 /** How many names or failures a dialog lists before it only counts the rest. */
 const LISTED = 10;
 
-/** A modal dialog, open for as long as it's rendered. Escape closes it. */
+/**
+ * A signal that aborts once the component is no longer rendered, for work
+ * that outlives its dialog: it starts nothing more, and doesn't call
+ * `onClose`, which would close whatever dialog is open by then.
+ */
+function useClosedSignal(): AbortSignal {
+  const abort = useMemo(() => new AbortController(), []);
+  useEffect(
+    () => () => {
+      abort.abort();
+    },
+    [],
+  );
+  return abort.signal;
+}
+
+/**
+ * A modal dialog, open for as long as it's rendered. Escape closes it.
+ * However it closes, focus goes back to what had it before.
+ */
 function Dialog({
   title,
   onClose,
@@ -21,13 +40,29 @@ function Dialog({
   readonly children: ComponentChildren;
 }): JSX.Element {
   const ref = useRef<HTMLDialogElement>(null);
+  const removed = useRef(false);
   // As it's rendered, not after the next paint, so that keys typed straight
   // after the click that opened it reach it.
   useLayoutEffect(() => {
-    ref.current?.showModal();
+    const dialog = ref.current;
+    dialog?.showModal();
+    return () => {
+      // Closed before it's removed, as only closing gives focus back. Its
+      // close event comes later, and isn't the user closing it.
+      removed.current = true;
+      dialog?.close();
+    };
   }, []);
   return (
-    <dialog ref={ref} aria-label={title} onClose={onClose}>
+    <dialog
+      ref={ref}
+      aria-label={title}
+      onClose={() => {
+        if (!removed.current) {
+          onClose();
+        }
+      }}
+    >
       <h2>{title}</h2>
       {children}
     </dialog>
@@ -53,6 +88,7 @@ function NameDialog({
   const [name, setName] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const closed = useClosedSignal();
   // After the dialog's own, which opens it.
   useLayoutEffect(() => {
     // The name without its extension, which a rename usually keeps.
@@ -73,6 +109,9 @@ function NameDialog({
           setBusy(true);
           setProblem(null);
           void submit(wanted).then((why) => {
+            if (closed.aborted) {
+              return;
+            }
             if (why === null) {
               onClose();
               return;
@@ -167,7 +206,10 @@ export function RenameDialog({
   );
 }
 
-/** Asks which folder to move `items` to, from the folder `from` that holds them, and moves them. */
+/**
+ * Asks which folder to move `items` to, from the folder `from` that holds
+ * them, and moves them. Closing it stops the move before the next item.
+ */
 export function MoveDialog({
   session,
   label,
@@ -188,6 +230,7 @@ export function MoveDialog({
   const [state, setState] = useState<FolderState>({ status: "loading" });
   const [busy, setBusy] = useState(false);
   const [failures, setFailures] = useState<readonly Failure[] | null>(null);
+  const closed = useClosedSignal();
   useEffect(() => {
     const folder = new Folder(session, to, setState);
     setState(folder.current);
@@ -250,14 +293,17 @@ export function MoveDialog({
       </ul>
       <div class="choices">
         <button type="button" onClick={onClose}>
-          Cancel
+          {busy ? "Stop" : "Cancel"}
         </button>
         <button
           type="button"
           disabled={busy || state.status !== "ready" || to.join("/") === from.join("/")}
           onClick={() => {
             setBusy(true);
-            void moveItems(session, items, to).then((left) => {
+            void moveItems(session, items, to, closed).then((left) => {
+              if (closed.aborted) {
+                return;
+              }
               if (left.length === 0) {
                 onClose();
               } else {
@@ -314,9 +360,9 @@ export function DeleteDialog({
   readonly onClose: () => void;
 }): JSX.Element {
   const [state, setState] = useState<DeleteStep>({ step: "checking" });
-  const abort = useMemo(() => new AbortController(), []);
+  const closed = useClosedSignal();
   useEffect(() => {
-    planDelete(session, items, abort.signal).then(
+    planDelete(session, items, closed).then(
       (plan) => {
         setState({ step: "asking", plan });
       },
@@ -324,9 +370,6 @@ export function DeleteDialog({
         setState({ step: "uncheckable", error: err instanceof Error ? err.message : String(err) });
       },
     );
-    return () => {
-      abort.abort();
-    };
     // Once: the dialog is opened afresh for each deletion.
   }, []);
 
@@ -335,9 +378,12 @@ export function DeleteDialog({
   }
   const confirm = (plan: DeletePlan): void => {
     setState({ step: "deleting", plan, done: 0 });
-    void runDelete(session, plan, abort.signal, (done) => {
+    void runDelete(session, plan, closed, (done) => {
       setState({ step: "deleting", plan, done });
     }).then((failures) => {
+      if (closed.aborted) {
+        return;
+      }
       if (failures.length === 0) {
         onClose();
       } else {
@@ -380,7 +426,7 @@ function DeleteDetails({ state }: { readonly state: Exclude<DeleteStep, { step: 
       return (
         <>
           {state.plan.inside === 0 ? null : <p>{insideText(state.plan)}</p>}
-          <p>There's no trash here. For 30 days, the FlareFS client can restore a deleted file from its history.</p>
+          <p>There's no trash here. For 30 days, the FlareFS client can restore deleted files that had content.</p>
         </>
       );
     case "deleting":

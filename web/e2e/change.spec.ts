@@ -86,6 +86,50 @@ test("creates, renames, moves and deletes", async ({ context, page }) => {
   await expect(page.locator("tbody tr")).toHaveText(["This folder is empty."]);
 });
 
+test("a dialog gives focus back when it closes, and one closed early leaves the next alone", async ({ context, page }) => {
+  // Replies are held back while `held`, as on a slow connection.
+  let held = false;
+  const late: (() => void)[] = [];
+  await page.routeWebSocket(/\/session$/, (ws) => {
+    ws.connectToServer().onMessage((message) => {
+      if (held) {
+        late.push(() => {
+          ws.send(message);
+        });
+      } else {
+        ws.send(message);
+      }
+    });
+  });
+  const writer = await start(context, page);
+  await writer.mkdir(["Slow"]);
+  await page.goto("/v/dev/Slow/");
+  const dialog = page.getByRole("dialog");
+  const newFolder = toolbar(page, "New folder");
+  for (const close of ["Cancel", "Escape"]) {
+    await newFolder.click();
+    await expect(dialog.getByLabel("Name")).toBeFocused();
+    await (close === "Cancel" ? dialog.getByRole("button", { name: "Cancel" }).click() : page.keyboard.press("Escape"));
+    await expect(dialog).toHaveCount(0);
+    await expect(newFolder).toBeFocused();
+  }
+
+  held = true;
+  await newFolder.click();
+  await dialog.getByLabel("Name").fill("First");
+  await page.keyboard.press("Enter");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await newFolder.click();
+  await dialog.getByLabel("Name").fill("Second");
+  await expect.poll(() => late.length).toBeGreaterThan(0);
+  held = false;
+  for (const send of late) {
+    send();
+  }
+  await expect(page.locator("tbody")).toContainText("First");
+  await expect(dialog.getByLabel("Name")).toHaveValue("Second");
+});
+
 test("says a folder being deleted holds hidden items, though listings leave them out", async ({ context, page }) => {
   const writer = await start(context, page);
   await writer.mkdir(["Bare"]);

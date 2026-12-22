@@ -60,7 +60,7 @@ describe("a listing over the Session that changes it", () => {
 describe("moveItems", () => {
   it("moves each item into the folder, keeping its name", async () => {
     const session = tree();
-    expect(await moveItems(session, pick(session, ["Docs"], 2n, "a.txt", "Inner"), ["Other"])).toEqual([]);
+    expect(await moveItems(session, pick(session, ["Docs"], 2n, "a.txt", "Inner"), ["Other"], never)).toEqual([]);
     expect(session.paths).toEqual(expect.arrayContaining(["Other/a.txt", "Other/Inner", "Other/Inner/deep.txt"]));
   });
 
@@ -69,13 +69,27 @@ describe("moveItems", () => {
     session.locked.add(3n);
     session.shared.add(8n);
     session.entries.set(12n, entry(12, 2, "c.txt"));
-    const failures = await moveItems(session, pick(session, ["Docs"], 2n, "a.txt", "b.txt", "Inner", "c.txt"), ["Other"]);
+    const failures = await moveItems(session, pick(session, ["Docs"], 2n, "a.txt", "b.txt", "Inner", "c.txt"), ["Other"], never);
     expect(failures.map((f) => f.message)).toEqual([
       'Locked: "a.txt" can\'t be moved, as it\'s open elsewhere.',
       '"b.txt" can\'t be moved, as "b.txt" already exists there.',
       'Locked: "Inner" can\'t be moved, as something in it is open elsewhere.',
     ]);
     expect(session.paths).toContain("Other/c.txt");
+  });
+});
+
+describe("moveItems, once stopped", () => {
+  it("finishes the item under way, and starts no more", async () => {
+    const session = tree();
+    const release = session.hold();
+    const abort = new AbortController();
+    const moving = moveItems(session, pick(session, ["Docs"], 2n, "a.txt", "Inner"), ["Other"], abort.signal);
+    abort.abort();
+    release();
+    expect(await moving).toEqual([]);
+    expect(session.paths).toContain("Other/a.txt");
+    expect(session.paths).toContain("Docs/Inner");
   });
 });
 
@@ -152,10 +166,43 @@ describe("runDelete", () => {
     expect(session.paths).toContain("Docs/late.txt");
   });
 
-  it("counts what someone else deleted first as done, but not a file that was replaced", async () => {
+  it("reports an item someone else moved as not deleted, and still deletes the folder it left", async () => {
+    const session = tree();
+    const plan = await planDelete(session, pick(session, [], 1n, "Docs", "readme.txt"), never);
+    session.entries.set(3n, entry(3, 9, "a.txt"));
+    session.entries.set(11n, entry(11, 1, "renamed.txt"));
+    const failures = await runDelete(session, plan, never);
+    expect(failures.map((f) => f.path.join("/")).sort()).toEqual(["Docs/a.txt", "readme.txt"]);
+    expect(failures[0]?.message).toContain("someone else has moved, renamed or deleted it");
+    expect(session.paths).toEqual(["Other", "Other/a.txt", "Other/b.txt", "renamed.txt"]);
+  });
+
+  it("reports a folder someone else moved once, not everything in it", async () => {
+    const session = tree();
+    const plan = await planDelete(session, pick(session, [], 1n, "Docs"), never);
+    session.entries.set(2n, entry(2, 9, "Docs", Kind.FOLDER));
+    const failures = await runDelete(session, plan, never);
+    expect(failures.map((f) => f.path)).toEqual([["Docs"]]);
+    expect(session.paths).toContain("Other/Docs/Inner/deep.txt");
+  });
+
+  it("reports each item picked when the folder they're in has moved", async () => {
     const session = tree();
     const plan = await planDelete(session, pick(session, ["Docs"], 2n, "a.txt", "b.txt"), never);
-    session.entries.delete(3n);
+    session.entries.set(2n, entry(2, 9, "Docs", Kind.FOLDER));
+    expect(await runDelete(session, plan, never)).toHaveLength(2);
+  });
+
+  it("counts a file that's Delete pending already as done", async () => {
+    const session = tree();
+    const plan = await planDelete(session, pick(session, ["Docs"], 2n, "a.txt"), never);
+    session.entries.set(3n, entry(3, 2, "a.txt", Kind.FILE, { deletePending: true }));
+    expect(await runDelete(session, plan, never)).toEqual([]);
+  });
+
+  it("leaves alone a file that has taken the name of one picked", async () => {
+    const session = tree();
+    const plan = await planDelete(session, pick(session, ["Docs"], 2n, "a.txt", "b.txt"), never);
     session.entries.delete(4n);
     session.entries.set(21n, entry(21, 2, "b.txt"));
     const failures = await runDelete(session, plan, never);
@@ -186,7 +233,7 @@ describe("what a refusal says", () => {
   it.each([
     { code: Code.SHARING_VIOLATION, want: 'Locked: "a" can\'t be renamed, as it\'s open elsewhere.' },
     { code: Code.EXISTS, want: '"a" can\'t be renamed, as "b" already exists there.' },
-    { code: Code.NOT_FOUND, want: '"a" can\'t be renamed, as it\'s no longer there.' },
+    { code: Code.NOT_FOUND, want: '"a" can\'t be renamed, as it\'s no longer there: someone else has moved, renamed or deleted it.' },
     { code: Code.PATH_NOT_FOUND, want: '"a" can\'t be renamed, as a folder on the way has been moved or deleted.' },
     { code: Code.DELETE_PENDING, want: '"a" can\'t be renamed, as it or its folder is being deleted.' },
     { code: Code.ACCESS_DENIED, want: '"a" can\'t be renamed: why.' },

@@ -53,7 +53,7 @@ export function changeProblem(action: Action, entry: Entry, err: unknown, target
     [Code.ACCESS_DENIED]:
       action !== "deleted" && entry.kind === Kind.FOLDER ? `Locked: ${what}, as something in it is open elsewhere.` : undefined,
     [Code.EXISTS]: `${what}, as "${target}" already exists there.`,
-    [Code.NOT_FOUND]: `${what}, as it's no longer there.`,
+    [Code.NOT_FOUND]: `${what}, as it's no longer there: someone else has moved, renamed or deleted it.`,
     [Code.PATH_NOT_FOUND]: `${what}, as a folder on the way has been moved or deleted.`,
     [Code.DELETE_PENDING]: `${what}, as it or its folder is being deleted.`,
     [Code.CANNOT_DELETE]: `${what}, as it's read-only.`,
@@ -68,11 +68,14 @@ function reason(err: unknown): string {
 
 /**
  * Moves each of `items` into the folder `to`, keeping its name, and returns
- * those that stayed.
+ * those refused. It starts no more once `signal` aborts.
  */
-export async function moveItems(session: VolumeSession, items: readonly Item[], to: readonly string[]): Promise<Failure[]> {
+export async function moveItems(session: VolumeSession, items: readonly Item[], to: readonly string[], signal: AbortSignal): Promise<Failure[]> {
   const failures: Failure[] = [];
   for (const { path, entry } of items) {
+    if (signal.aborted) {
+      break;
+    }
     try {
       await session.rename(path, entry, [...to, entry.name]);
     } catch (err) {
@@ -132,7 +135,8 @@ async function listed(session: VolumeSession, folder: bigint): Promise<Entry[]> 
  * Deletes what `plan` holds and nothing else: the files, then the folders
  * from the deepest up. Anything added since the user confirmed stays, and
  * its folder with it. A folder left holding something refused stays without
- * a failure of its own, as the refusal inside says why.
+ * a failure of its own, as the refusal inside says why. An item that has gone
+ * from its path is a failure, as it may live on under another.
  *
  * @param onProgress - Called with how many items have been dealt with.
  * @returns What wasn't deleted, and why. It ends early if `signal` aborts.
@@ -146,6 +150,8 @@ export async function runDelete(
   const failures: Failure[] = [];
   // The IDs of folders with something left inside.
   const kept = new Set<bigint>();
+  // What the user picked is all in one folder, and the rest is deeper.
+  const depth = plan.items[0]?.path.length ?? 0;
   let done = 0;
   const remove = async ({ path, entry }: Item): Promise<void> => {
     if (kept.has(entry.id)) {
@@ -154,12 +160,16 @@ export async function runDelete(
       try {
         await session.delete(path, entry);
       } catch (err) {
-        // Someone else deleted or moved it first, which is as good as done.
-        // Its folder says if it still holds something.
-        const gone = err instanceof Refused && (err.code === Code.NOT_FOUND || err.code === Code.PATH_NOT_FOUND || err.code === Code.DELETE_PENDING);
-        if (!gone) {
-          kept.add(entry.parent);
+        const code = err instanceof Refused ? err.code : null;
+        // Going already, or a folder above it in the plan has moved, which
+        // that folder's own failure says once for everything in it.
+        const covered = code === Code.DELETE_PENDING || (code === Code.PATH_NOT_FOUND && path.length > depth);
+        if (!covered) {
           failures.push({ path, message: changeProblem("deleted", entry, err) });
+          // One no longer there doesn't keep its folder.
+          if (code !== Code.NOT_FOUND) {
+            kept.add(entry.parent);
+          }
         }
       }
     }

@@ -176,15 +176,15 @@ describe("WebSocketSession", () => {
   });
 });
 
-/** Answers each call by its case, with a result or a refusal's code, and Release always. */
-function answering(answers: Partial<Record<string, Reply["result"] | Code>>): (message: ClientMessage) => ServerMessage["kind"] | null {
+/** Answers each call by its case, with a result or a refusal's code and the folders it changed, and Release always. */
+function answering(answers: Partial<Record<string, Reply["result"] | Code>>, folders: Partial<Record<string, Entry[]>> = {}): (message: ClientMessage) => ServerMessage["kind"] | null {
   return server((m) => {
     const answer = m.call.case === "release" ? { case: "release" as const, value: {} } : answers[m.call.case ?? ""];
     if (answer === undefined) {
       return null;
     }
     const result = typeof answer === "number" ? { case: "error" as const, value: { code: answer, detail: "" } } : answer;
-    return { case: "reply", value: create(ReplySchema, { id: m.id, result }) };
+    return { case: "reply", value: create(ReplySchema, { id: m.id, result, folders: folders[m.call.case ?? ""] ?? [] }) };
   });
 }
 
@@ -249,6 +249,27 @@ describe("a WebSocketSession's changes", () => {
       released,
     ]);
     expect(seen).toMatchObject([{ kind: ChangeKind.INFO, id: 3n, entry: { deletePending: true } }]);
+  });
+
+  it("tells its listeners of the folders its calls changed names in, whose times moved", async () => {
+    const folder = (writtenNs: bigint): Entry => entry(5, 2, "Done", Kind.FOLDER, { writtenNs });
+    const socket = new FakeSocket(
+      answering(
+        {
+          open: openedAs(file),
+          rename: { case: "rename", value: entry(3, 5, "a.txt") },
+          setDelete: { case: "setDelete", value: entry(3, 2, "a.txt", Kind.FILE, { deletePending: true }) },
+        },
+        { rename: [folder(7n)], release: [folder(8n)] },
+      ),
+    );
+    const session = await opened(socket);
+    const seen = changesOf(session);
+    await session.rename(["Docs", "a.txt"], file, ["Docs", "Done", "a.txt"]);
+    expect(seen.filter((c) => c.id === 5n)).toMatchObject([
+      { kind: ChangeKind.INFO, parent: 2n, entry: { writtenNs: 7n } },
+      { kind: ChangeKind.INFO, parent: 2n, entry: { writtenNs: 8n } },
+    ]);
   });
 
   it("registers no Handle to release when the open is refused", async () => {

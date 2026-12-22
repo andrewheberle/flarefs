@@ -104,7 +104,7 @@ export class FakeSession implements VolumeSession {
   async rename(path: readonly string[], e: Entry, to: readonly string[]): Promise<Entry> {
     this.calls.push(`rename ${path.join("/")} ${to.join("/")}`);
     await this.held;
-    this.openToDelete(path, e);
+    const stored = this.openToDelete(path, e);
     const parent = this.at(to.slice(0, -1));
     const name = to.at(-1) ?? "";
     this.checkName(name);
@@ -112,7 +112,7 @@ export class FakeSession implements VolumeSession {
     if (this.inside(e.id).some((id) => this.locked.has(id) || this.shared.has(id))) {
       throw new Refused(Code.ACCESS_DENIED, "");
     }
-    const moved = entry(Number(e.id), Number(parent.id), name, e.kind);
+    const moved = create(EntrySchema, { ...stored, parent: parent.id, name });
     this.entries.set(e.id, moved);
     this.push(change(ChangeKind.RENAMED_TO, Number(e.id), Number(parent.id), moved));
     return moved;
@@ -121,14 +121,14 @@ export class FakeSession implements VolumeSession {
   async delete(path: readonly string[], e: Entry): Promise<void> {
     this.calls.push(`delete ${path.join("/")}`);
     await this.held;
-    this.openToDelete(path, e);
-    if ((e.attributes & 0x1) !== 0) {
+    const stored = this.openToDelete(path, e);
+    if ((stored.attributes & 0x1) !== 0) {
       throw new Refused(Code.CANNOT_DELETE, "");
     }
     if (this.inside(e.id).length > 0) {
       throw new Refused(Code.NOT_EMPTY, "");
     }
-    const pending = entry(Number(e.id), Number(e.parent), e.name, e.kind, { deletePending: true });
+    const pending = create(EntrySchema, { ...stored, deletePending: true });
     if (this.shared.has(e.id)) {
       this.entries.set(e.id, pending);
     } else {
@@ -175,7 +175,8 @@ export class FakeSession implements VolumeSession {
     return [...this.entries.values()].filter((e) => e.parent === folder && e.id !== folder).flatMap((e) => [e.id, ...this.inside(e.id)]);
   }
 
-  private openToDelete(path: readonly string[], e: Entry): void {
+  /** Checks `e` can be opened to delete at `path`, and returns it as it's stored. */
+  private openToDelete(path: readonly string[], e: Entry): Entry {
     const found = this.child(this.at(path.slice(0, -1)).id, path.at(-1) ?? "");
     if (found === undefined) {
       throw new Refused(Code.NOT_FOUND, "");
@@ -189,6 +190,7 @@ export class FakeSession implements VolumeSession {
     if (found.id !== e.id) {
       throw new Replaced("another has taken its name");
     }
+    return found;
   }
 
   private checkName(name: string): void {
