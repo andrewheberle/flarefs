@@ -105,3 +105,19 @@ func TestMachineDeviceFails(t *testing.T) {
 		t.Errorf("machineDevice() = %q, %v; want an error finding the folder", id, err)
 	}
 }
+
+// TestMachineDeviceWithoutACacheFolder checks that a machine with no default
+// cache folder to carry an ID over from still gets one.
+func TestMachineDeviceWithoutACacheFolder(t *testing.T) {
+	env := fakeEnv(true, &bytes.Buffer{})
+	state := t.TempDir()
+	env.stateDir = func() (string, error) { return state, nil }
+	env.userCacheDir = func() (string, error) { return "", errors.New("no cache folder") }
+	id, err := machineDevice(t.Context(), env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err := machineDevice(t.Context(), env); err != nil || again != id {
+		t.Errorf("a second machineDevice() = %q, %v; want %q", again, err, id)
+	}
+}

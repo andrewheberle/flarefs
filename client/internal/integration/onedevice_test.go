@@ -24,11 +24,12 @@ type signInStore interface {
 	Set(server, signIn string) error
 }
 
-// TestOneSignInServesEveryCacheFolder signs in once with flarefs login, then
+// TestTwoMountsShareOneSignIn signs in once with flarefs login, then
 // mounts the Volume twice at once with a cache folder each. Each mount renews
 // the sign-in and restarts without disturbing the other, even once its cache
-// folder has been deleted (#597).
-func TestOneSignInServesEveryCacheFolder(t *testing.T) {
+// folder has been deleted (#597). CI's Windows job picks it by the start of
+// its name.
+func TestTwoMountsShareOneSignIn(t *testing.T) {
 	server := "http://" + env.server
 	environ, store := ownSignIns(t, server)
 	logIn(t, environ, server)

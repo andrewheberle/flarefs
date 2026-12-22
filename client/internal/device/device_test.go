@@ -268,3 +268,13 @@ func TestIDCarriedOverAtOnce(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestIDFolderCantBeMade(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if id, err := ID(t.Context(), filepath.Join(file, "state"), ""); err == nil {
+		t.Errorf("ID() = %q in a folder that can't be made, want an error", id)
+	}
+}
