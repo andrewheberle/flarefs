@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/data"
-	"github.com/andrewheberle/flarefs/client/internal/device"
 	"github.com/andrewheberle/flarefs/client/internal/oauth"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 )
@@ -31,12 +30,11 @@ func (f fixedToken) Refresh(context.Context, string) (string, error) {
 // bearer token the Worker would refuse, only the pass can.
 func TestChunkRequestsTakeTheSessionsChunkPass(t *testing.T) {
 	ctx := t.Context()
-	cache := t.TempDir()
-	cred, err := oauth.Decode(signedIn(t, cache))
+	cred, err := oauth.Decode(signedIn(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := device.ID(ctx, cache)
+	id, err := machineDevice(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

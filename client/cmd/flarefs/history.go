@@ -12,7 +12,6 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/andrewheberle/flarefs/client/internal/device"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/oauth"
 	"github.com/andrewheberle/flarefs/client/internal/session"
@@ -36,7 +35,6 @@ type historyCommand struct {
 // historyFlags holds the history command's flags as given.
 type historyFlags struct {
 	serviceKeyFile string
-	cacheDir       string
 	restore        string
 	beside         bool
 	deleted        string
@@ -49,10 +47,9 @@ type historyConfig struct {
 	server *url.URL
 	volume string
 	// creds are what the command calls the server with. A stored sign-in
-	// is tied to the Device whose ID is kept in cacheDir, and a service key
-	// to the Device it names.
-	creds    credentials
-	cacheDir string
+	// is tied to this machine's Device, and a service key to the Device it
+	// names.
+	creds credentials
 	// path is the file's path from the Volume's root, one name per level.
 	path []string
 	// restore is the Generation to restore, or nil to list them.
@@ -113,7 +110,6 @@ func (c *historyCommand) Init(cd *simplecobra.Commandeer) error {
 	cd.CobraCommand.Use = "history <server-url> <volume-id> (<path> | --deleted <path-prefix>) [flags]"
 	flags := cd.CobraCommand.Flags()
 	flags.StringVar(&c.flags.serviceKeyFile, "service-key-file", "", "read a service account's key from this file instead of "+serviceKeyEnv)
-	flags.StringVar(&c.flags.cacheDir, "cache-dir", "", "the cache folder of the mounts the sign-in was made for, which holds the Device's ID (default: the user cache directory); unused with a service key, which names its Device")
 	flags.StringVar(&c.flags.restore, "restore", "", "restore this Generation, as <id>:<generation> from the listing, or <generation> for one of the file's own; with --deleted, the deleted file with this <id>")
 	flags.BoolVar(&c.flags.beside, "beside", false, "with --restore, restore into a new file beside the file, leaving it as it is")
 	flags.StringVar(&c.flags.deleted, "deleted", "", "list the deleted files at or under this folder, or / for the whole Volume, instead of a file's Generations")
@@ -131,7 +127,7 @@ func (c *historyCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, ar
 	// The person asking knows the file's name, so refusals may quote it.
 	tracing.SetNames(true)
 	dialCfg := mountConfig{server: cfg.server, volume: cfg.volume}
-	deviceID, err := dialCfg.signInWith(ctx, cfg.creds, cfg.cacheDir, nil, c.env)
+	deviceID, err := dialCfg.signInWith(ctx, cfg.creds, nil, c.env)
 	if err != nil {
 		return err
 	}
@@ -153,10 +149,10 @@ func (c *historyCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, ar
 
 // signInWith has the configuration call the server with creds, and returns
 // the ID of the Device to say Hello as. A sign-in works only on its Device,
-// whose ID is kept in cacheDir (ADR 0034), and a service key only on the
-// Device it names (ADR 0036). onRefused, if it's set, is called once the
+// this machine's (ADR 0034), and a service key only on the Device it names
+// (ADR 0036). onRefused, if it's set, is called once the
 // server refuses the credentials for good.
-func (c *mountConfig) signInWith(ctx context.Context, creds credentials, cacheDir string, onRefused func(error), env environment) (string, error) {
+func (c *mountConfig) signInWith(ctx context.Context, creds credentials, onRefused func(error), env environment) (string, error) {
 	if creds.service != nil {
 		c.keys = &serviceKeySource{key: creds.service.key, onRefused: onRefused}
 		return creds.service.device, nil
@@ -165,11 +161,7 @@ func (c *mountConfig) signInWith(ctx context.Context, creds credentials, cacheDi
 		return "", nil
 	}
 	c.tokens = creds.signIn.source(nil, onRefused)
-	dir, err := resolveCacheDir(cacheDir, env)
-	if err != nil {
-		return "", err
-	}
-	return device.ID(ctx, dir)
+	return machineDevice(ctx, env)
 }
 
 // newHistoryConfig validates the history command's arguments and flags,
@@ -209,7 +201,7 @@ func newHistoryConfig(args []string, flags historyFlags, env environment) (histo
 	if err != nil {
 		return historyConfig{}, err
 	}
-	return historyConfig{server: server, volume: args[1], creds: creds, cacheDir: flags.cacheDir, path: p, restore: ref, beside: flags.beside}, nil
+	return historyConfig{server: server, volume: args[1], creds: creds, path: p, restore: ref, beside: flags.beside}, nil
 }
 
 // newDeletedConfig validates a request about deleted files, and reads
@@ -229,7 +221,7 @@ func newDeletedConfig(server *url.URL, volume string, flags historyFlags, env en
 	if err != nil {
 		return historyConfig{}, err
 	}
-	return historyConfig{server: server, volume: volume, creds: creds, cacheDir: flags.cacheDir, beside: flags.beside, deleted: d}, nil
+	return historyConfig{server: server, volume: volume, creds: creds, beside: flags.beside, deleted: d}, nil
 }
 
 // splitPath splits a path from the Volume's root into its names, with / or

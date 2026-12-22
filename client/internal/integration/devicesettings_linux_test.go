@@ -14,8 +14,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/andrewheberle/flarefs/client/internal/device"
 )
 
 // TestDeviceSettingsSendTraces gives a Device settings (ADR 0029) that
@@ -54,11 +52,11 @@ func TestDeviceSettingsSendTraces(t *testing.T) {
 	}
 
 	// A first mount makes the Device, and the Volume's object, before the
-	// Device is given settings of its own, so no other test's mount gets
-	// them.
+	// Device is given settings of its own. They're removed when the test
+	// ends, as other tests' mounts are the same Device.
 	first := startMount(t, "")
 	first.stop()
-	id, err := device.ID(t.Context(), first.cache)
+	id, err := machineDevice(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +84,7 @@ func TestDeviceSettingsSendTraces(t *testing.T) {
 	}
 	addr := env.proxy.addr()
 	environ = append(environ, "SSL_CERT_FILE="+certFile)
-	environ = append(environ, storeSignIn(t, addr, signedIn(t, first.cache))...)
+	environ = append(environ, storeSignIn(t, addr, signedIn(t))...)
 	dir, point, extra := newMountpoint(t)
 	m := mountOn(t, addr, first.cache, dir, point, extra, environ, nil)
 

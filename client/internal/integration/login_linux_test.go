@@ -3,19 +3,15 @@
 package integration
 
 import (
-	"bytes"
 	"encoding/json"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/oauth"
-	"github.com/andrewheberle/flarefs/client/internal/oauth/oauthtest"
 )
 
 // TestTheSharedTokenIsNoLongerRead checks that a command given only the
@@ -52,19 +48,15 @@ func TestTheSharedTokenIsNoLongerRead(t *testing.T) {
 // or revoked by flarefs logout.
 func TestLoginSignsInThroughTheProvider(t *testing.T) {
 	configHome := t.TempDir()
-	// The Device: login and the mounts use its cache folder.
 	cache, err := os.MkdirTemp(env.tmp, "cache-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(cache) })
 	server := "http://" + env.server
-	environ := []string{"XDG_CONFIG_HOME=" + configHome}
-	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "XDG_CONFIG_HOME=") {
-			environ = append(environ, kv)
-		}
-	}
+	// A Device of its own, as signing in for the harness's would replace the
+	// sign-in other tests' mounts use.
+	environ := append(os.Environ(), "XDG_CONFIG_HOME="+configHome, "XDG_STATE_HOME="+t.TempDir(), "XDG_CACHE_HOME="+t.TempDir())
 	flarefs := func(args ...string) (string, error) {
 		cmd := exec.Command(env.bin, args...)
 		cmd.Env = environ
@@ -100,38 +92,14 @@ func TestLoginSignsInThroughTheProvider(t *testing.T) {
 	}
 
 	// Sign in with no browser, pasting back where the browser ends.
-	cmd := exec.Command(env.bin, "login", "--no-browser", "--cache-dir", cache, server)
-	cmd.Env = environ
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	prompts := newAddressWriter()
-	cmd.Stderr, cmd.Stdout = prompts, prompts
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case address := <-prompts.address:
-		landed, err := oauthtest.Landing(t.Context(), address)
-		if err != nil {
-			t.Fatalf("signing in at %s: %v", address, err)
-		}
-		_, _ = io.WriteString(stdin, landed+"\n")
-	case <-time.After(30 * time.Second):
-		t.Fatalf("login printed no address:\n%s", prompts)
-	}
-	_ = stdin.Close()
-	if err := cmd.Wait(); err != nil {
-		t.Fatalf("login: %v\n%s", err, prompts)
-	}
+	logIn(t, environ, server)
 	first := stored()
 	if info, err := os.Stat(credentials); err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("the credentials file: %v, %v, want mode 0600", info, err)
 	}
 
 	// A command, and a mount, use the stored sign-in.
-	if out, err := flarefs("history", server, volume, "--deleted", "/", "--cache-dir", cache); err != nil {
+	if out, err := flarefs("history", server, volume, "--deleted", "/"); err != nil {
 		t.Fatalf("history with the stored sign-in: %v\n%s", err, out)
 	}
 	m := startMountWith(t, env.server, cache, environ)
@@ -151,7 +119,7 @@ func TestLoginSignsInThroughTheProvider(t *testing.T) {
 	expired := first
 	expired.Expiry = time.Now().Add(-time.Minute)
 	store(expired)
-	if out, err := flarefs("history", server, volume, "--deleted", "/", "--cache-dir", cache); err != nil {
+	if out, err := flarefs("history", server, volume, "--deleted", "/"); err != nil {
 		t.Fatalf("history with an expired access token: %v\n%s", err, out)
 	}
 	renewed := stored()
@@ -165,7 +133,7 @@ func TestLoginSignsInThroughTheProvider(t *testing.T) {
 	expired = renewed
 	expired.Expiry = time.Now().Add(-time.Minute)
 	store(expired)
-	out, err := flarefs("history", server, volume, "--deleted", "/", "--cache-dir", cache)
+	out, err := flarefs("history", server, volume, "--deleted", "/")
 	env.provider.allow()
 	if err == nil || !strings.Contains(out, "flarefs login") {
 		t.Errorf("history refused at the provider = %v, want it to say to run flarefs login:\n%s", err, out)
@@ -176,46 +144,13 @@ func TestLoginSignsInThroughTheProvider(t *testing.T) {
 	if out, err := flarefs("logout", server); err != nil {
 		t.Fatalf("logout: %v\n%s", err, out)
 	}
-	if out, err := flarefs("history", server, volume, "--deleted", "/", "--cache-dir", cache); err == nil || !strings.Contains(out, "flarefs login") {
+	if out, err := flarefs("history", server, volume, "--deleted", "/"); err == nil || !strings.Contains(out, "flarefs login") {
 		t.Errorf("history after logout = %v, want it to say to run flarefs login:\n%s", err, out)
 	}
 	store(renewed)
-	if out, err := flarefs("history", server, volume, "--deleted", "/", "--cache-dir", cache); err == nil || !strings.Contains(out, "flarefs login") {
+	if out, err := flarefs("history", server, volume, "--deleted", "/"); err == nil || !strings.Contains(out, "flarefs login") {
 		t.Errorf("history with a revoked sign-in = %v, want it to say to run flarefs login:\n%s", err, out)
 	}
-}
-
-// addressWriter collects what a command prints, and sends the first
-// address in it to address.
-type addressWriter struct {
-	mu      sync.Mutex
-	buf     bytes.Buffer
-	address chan string
-	sent    bool
-}
-
-func newAddressWriter() *addressWriter { return &addressWriter{address: make(chan string, 1)} }
-
-func (w *addressWriter) Write(b []byte) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.buf.Write(b)
-	if !w.sent {
-		for _, line := range strings.Split(w.buf.String(), "\n") {
-			if s := strings.TrimSpace(line); strings.HasPrefix(s, "http") {
-				w.address <- s
-				w.sent = true
-				break
-			}
-		}
-	}
-	return len(b), nil
-}
-
-func (w *addressWriter) String() string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.buf.String()
 }
 
 // startMountWith mounts the Volume from the server at addr, as

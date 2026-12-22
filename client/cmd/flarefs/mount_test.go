@@ -35,6 +35,22 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+// testState is the state folder of environments that don't set their own, so
+// tests that aren't about the Device's ID share one.
+var testState string
+
+func TestMain(m *testing.M) {
+	os.Exit(func() int {
+		var err error
+		if testState, err = os.MkdirTemp("", "flarefs-test-state-"); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		defer func() { _ = os.RemoveAll(testState) }()
+		return m.Run()
+	}())
+}
+
 // testAccess is the access token of the sign-in fakeEnv stores.
 const testAccess = "access-token-0123456789abcdef0123456789"
 
@@ -81,6 +97,7 @@ func fakeEnv(signIn bool, stderr *bytes.Buffer) environment {
 		userCacheDir: func() (string, error) { return "/home/u/.cache", nil },
 		// No config file.
 		userConfigDir: func() (string, error) { return filepath.Join(os.TempDir(), "flarefs-no-such-config"), nil },
+		stateDir:      func() (string, error) { return testState, nil },
 		credentials:   store,
 		openBrowser:   func(context.Context, string) error { return errors.New("no browser") },
 		hostname:      func() (string, error) { return "test-host", nil },
@@ -696,12 +713,7 @@ func TestRunMountOpensSession(t *testing.T) {
 				if got, _ := d.machine.Load().(string); got != tt.wantName {
 					t.Errorf("Hello's machine = %q, want %q", got, tt.wantName)
 				}
-				// The device ID kept beside the caches.
-				dir, err := resolveCacheDir("", env)
-				if err != nil {
-					t.Fatal(err)
-				}
-				kept, err := device.ID(t.Context(), dir)
+				kept, err := device.ID(t.Context(), testState, "")
 				if err != nil {
 					t.Fatal(err)
 				}

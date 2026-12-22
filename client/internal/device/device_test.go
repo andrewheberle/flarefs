@@ -37,7 +37,7 @@ func TestID(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			got, err := ID(t.Context(), dir)
+			got, err := ID(t.Context(), dir, "")
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("ID() = %q, %v; want an error: %v", got, err, tt.wantErr)
 			}
@@ -51,7 +51,7 @@ func TestID(t *testing.T) {
 			} else if got != tt.want {
 				t.Errorf("ID() = %q, want %q", got, tt.want)
 			}
-			again, err := ID(t.Context(), dir)
+			again, err := ID(t.Context(), dir, "")
 			if err != nil || again != got {
 				t.Errorf("a second ID() = %q, %v; want %q", again, err, got)
 			}
@@ -70,7 +70,7 @@ func TestIDAtOnce(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range n {
 		wg.Go(func() {
-			id, err := ID(t.Context(), dir)
+			id, err := ID(t.Context(), dir, "")
 			if err != nil {
 				t.Error(err)
 			}
@@ -103,7 +103,7 @@ func TestIDWhileAnotherMountWrites(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 		done <- os.WriteFile(path, []byte(id+"\n"), 0o600)
 	}()
-	got, err := ID(t.Context(), dir)
+	got, err := ID(t.Context(), dir, "")
 	if werr := <-done; werr != nil {
 		t.Fatal(werr)
 	}
@@ -116,7 +116,7 @@ func TestIDCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	dir := filepath.Join(t.TempDir(), "cache")
-	if _, err := ID(ctx, dir); !errors.Is(err, context.Canceled) {
+	if _, err := ID(ctx, dir, ""); !errors.Is(err, context.Canceled) {
 		t.Errorf("ID() error = %v, want context.Canceled", err)
 	}
 	if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
@@ -143,7 +143,7 @@ func TestIDCancelledPartway(t *testing.T) {
 	// Cancel at each check in turn, until ID gets through them all.
 	for n := 0; ; n++ {
 		dir := filepath.Join(t.TempDir(), "cache")
-		id, err := ID(&cancelAfter{Context: t.Context(), n: n}, dir)
+		id, err := ID(&cancelAfter{Context: t.Context(), n: n}, dir, "")
 		if err == nil {
 			if n < 3 {
 				t.Fatalf("ID() made %q with only %d checks passed", id, n)
@@ -170,21 +170,21 @@ func TestIDCancelledOnceWritten(t *testing.T) {
 	var taken string
 	written = func() {
 		cancel()
-		id, err := ID(t.Context(), dir)
+		id, err := ID(t.Context(), dir, "")
 		if err != nil {
 			t.Errorf("the other mount's ID() error = %v", err)
 		}
 		taken = id
 	}
 	t.Cleanup(func() { written = func() {} })
-	id, err := ID(ctx, dir)
+	id, err := ID(ctx, dir, "")
 	if err != nil {
 		t.Fatalf("ID() error = %v; the ID was written, so it's made", err)
 	}
 	if id != taken {
 		t.Errorf("ID() = %q, but the other mount took %q", id, taken)
 	}
-	later, err := ID(t.Context(), dir)
+	later, err := ID(t.Context(), dir, "")
 	if err != nil || later != taken {
 		t.Errorf("a later mount's ID() = %q, %v; want the %q the other mount took", later, err, taken)
 	}
@@ -196,4 +196,85 @@ func setSettle(t *testing.T, d time.Duration) {
 	old := settle
 	settle = d
 	t.Cleanup(func() { settle = old })
+}
+
+// TestIDCarriedOver checks that an ID kept in the old folder is copied, not
+// moved, unless there's one already, and that a damaged one isn't replaced
+// by a new one.
+func TestIDCarriedOver(t *testing.T) {
+	const kept, other = "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"
+	tests := []struct {
+		name string
+		// old and existing are the files' content before ID runs, or "" for
+		// none.
+		old, existing string
+		want          string
+		wantErr       bool
+	}{
+		{name: "copied", old: kept + "\n", want: kept},
+		{name: "not over one already there", old: kept + "\n", existing: other + "\n", want: other},
+		{name: "made new if there's none", want: "*"},
+		{name: "refused when damaged", old: "not an id\n", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setSettle(t, 50*time.Millisecond)
+			dir, old := t.TempDir(), t.TempDir()
+			for folder, content := range map[string]string{dir: tt.existing, old: tt.old} {
+				if content == "" {
+					continue
+				}
+				if err := os.WriteFile(filepath.Join(folder, FileName), []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := ID(t.Context(), dir, old)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("ID() = %q, %v; want an error: %v", got, err, tt.wantErr)
+			}
+			if tt.wantErr {
+				if _, err := os.Stat(filepath.Join(dir, FileName)); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("an ID was made: %v", err)
+				}
+				return
+			}
+			if got != tt.want && tt.want != "*" {
+				t.Errorf("ID() = %q, want %q", got, tt.want)
+			}
+			if b, _ := os.ReadFile(filepath.Join(old, FileName)); string(b) != tt.old {
+				t.Errorf("the old folder holds %q, want %q", b, tt.old)
+			}
+			// Without the old folder, as once its cache is deleted.
+			if again, err := ID(t.Context(), dir, filepath.Join(old, "gone")); err != nil || again != got {
+				t.Errorf("ID() with the old folder gone = %q, %v; want %q", again, err, got)
+			}
+		})
+	}
+}
+
+func TestIDCarriedOverAtOnce(t *testing.T) {
+	const kept = "0123456789abcdef0123456789abcdef"
+	dir, old := filepath.Join(t.TempDir(), "state"), t.TempDir()
+	if err := os.WriteFile(filepath.Join(old, FileName), []byte(kept+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			if id, err := ID(t.Context(), dir, old); err != nil || id != kept {
+				t.Errorf("ID() = %q, %v; want %q", id, err, kept)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func TestIDFolderCantBeMade(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if id, err := ID(t.Context(), filepath.Join(file, "state"), ""); err == nil {
+		t.Errorf("ID() = %q in a folder that can't be made, want an error", id)
+	}
 }

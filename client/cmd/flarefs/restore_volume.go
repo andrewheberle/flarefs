@@ -25,7 +25,6 @@ type volumeRestoreFlags struct {
 	server         string
 	volume         string
 	serviceKeyFile string
-	cacheDir       string
 }
 
 // volumeTarget is the Volume to restore to, and the credentials to open it
@@ -100,7 +99,7 @@ func (c *restoreCommand) toVolume(ctx context.Context, cfg restoreConfig, r *bac
 	dialCfg := mountConfig{server: target.server, volume: target.volume, reconnectTimeout: defaultReconnectTimeout}
 	ctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
-	deviceID, err := dialCfg.signInWith(ctx, target.creds, cfg.volume.cacheDir, stop, c.env)
+	deviceID, err := dialCfg.signInWith(ctx, target.creds, stop, c.env)
 	if err != nil {
 		return err
 	}

@@ -53,7 +53,7 @@ func TestLostChunkHealsFromAMountThatHasIt(t *testing.T) {
 	// The next garbage collection run is due now, and starts at the next
 	// call to the Volume's object: here, the report of a chunk it never had.
 	volumeSQL(t, "UPDATE gc SET finished_ns = 0 WHERE started_ns IS NULL")
-	fetchChunk(t, a.cache, strings.Repeat("0", 64))
+	fetchChunk(t, strings.Repeat("0", 64))
 	defer func() {
 		if t.Failed() {
 			t.Logf("garbage collection: %v", volumeSQL(t, "SELECT run, started_ns, phase, finished_ns, healed FROM gc"))
@@ -72,11 +72,10 @@ func TestLostChunkHealsFromAMountThatHasIt(t *testing.T) {
 }
 
 // fetchChunk downloads the Volume's chunk hash straight from wrangler dev,
-// with the sign-in of the Device whose ID is kept in cache, whatever the
-// answer.
-func fetchChunk(t *testing.T, cache, hash string) {
+// with the mounts' sign-in, whatever the answer.
+func fetchChunk(t *testing.T, hash string) {
 	t.Helper()
-	cred, err := oauth.Decode(signedIn(t, cache))
+	cred, err := oauth.Decode(signedIn(t))
 	if err != nil {
 		t.Fatal(err)
 	}

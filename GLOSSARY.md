@@ -21,7 +21,7 @@ One running client's connection to a **Volume**; it owns that client's **Handles
 _Avoid_: Client, mount, connection
 
 **Device**:
-A machine that mounts **Volumes**, known to each **Volume** across its **Sessions**, which keeps that **Volume**'s cached content and **Working copies** on its disk.
+One user's account on a machine that mounts **Volumes**, or a **Service account** wherever its key is used, known to each **Volume** across its **Sessions**. It keeps that **Volume**'s cached content and **Working copies** on its disk, in as many cache folders as its mounts use.
 _Avoid_: Machine, client, host
 
 **Device settings**:

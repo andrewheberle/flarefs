@@ -57,7 +57,7 @@ func TestRestoreToVolume(t *testing.T) {
 	// slow link isn't what's tested.
 	dir, point, extra := newMountpoint(t)
 	m := mountVolumeOn(t, restoredVolume, env.server, "", dir, point, extra, nil, nil)
-	server := mountServer(t, m.addr, m.cache)
+	server := m.addr
 	folder := t.TempDir()
 	run := func(want int, environ []string, args ...string) string {
 		t.Helper()
@@ -71,10 +71,10 @@ func TestRestoreToVolume(t *testing.T) {
 		}
 		return string(out)
 	}
-	signIn := storeSignIn(t, server, signedIn(t, m.cache))
+	signIn := storeSignIn(t, server, signedIn(t))
 	toVolume := func(want int, environ []string, args ...string) string {
 		t.Helper()
-		return run(want, environ, append([]string{"restore", "--master-key-file", masterKeyFile(env.tmp, ""), "--to-volume", "--cache-dir", m.cache, folder}, args...)...)
+		return run(want, environ, append([]string{"restore", "--master-key-file", masterKeyFile(env.tmp, ""), "--to-volume", folder}, args...)...)
 	}
 	write := func(name string, content []byte) {
 		t.Helper()
@@ -127,7 +127,7 @@ func TestRestoreToVolume(t *testing.T) {
 	}
 
 	// What it replaced is in the file's history.
-	history := []string{"history", "--cache-dir", m.cache, "http://" + server, restoredVolume, "Docs/changed.bin"}
+	history := []string{"history", "http://" + server, restoredVolume, "Docs/changed.bin"}
 	earlier := regexp.MustCompile(`(?m)^(\d+:\d+) +1048576 `).FindStringSubmatch(run(0, signIn, history...))
 	if earlier == nil {
 		t.Fatal("the history lacks the content that was replaced")
@@ -261,11 +261,11 @@ func TestRestoreWholeVolume(t *testing.T) {
 	folder := t.TempDir()
 	flarefs(0, []string{"FLAREFS_SERVICE_KEY=" + issued.Key.Key}, "backup", "run", "http://"+env.server, wholeVolume, folder)
 
-	server := mountServer(t, env.server, m.cache)
-	signIn := storeSignIn(t, server, signedIn(t, m.cache))
+	server := env.server
+	signIn := storeSignIn(t, server, signedIn(t))
 	restore := func(want int, key string, args ...string) string {
 		t.Helper()
-		return flarefs(want, signIn, append([]string{"restore", "--master-key-file", key, "--cache-dir", m.cache, folder, "/", "--to-volume", "--server", "http://" + server, "--volume", newVolume}, args...)...)
+		return flarefs(want, signIn, append([]string{"restore", "--master-key-file", key, folder, "/", "--to-volume", "--server", "http://" + server, "--volume", newVolume}, args...)...)
 	}
 	key := masterKeyFile(env.tmp, "")
 	wrong := filepath.Join(t.TempDir(), "wrong-key")

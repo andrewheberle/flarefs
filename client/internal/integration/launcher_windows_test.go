@@ -34,8 +34,7 @@ const launcherKey = `SOFTWARE\WOW6432Node\WinFsp\Services\flarefs`
 // stores a sign-in, maps \\flarefs\<volume> to a drive
 // letter with net use, reads and writes a file, checks that another local
 // account can't stop the mount, and disconnects. It stores the sign-in as
-// flarefs login would, for the Device in the user's cache folder, which the
-// Launcher's child uses.
+// flarefs login would, for the user's Device, which the Launcher's child is.
 func TestLauncher(t *testing.T) {
 	if os.Getenv(launcherEnv) == "" {
 		t.Skipf("%s is unset: this test changes the machine's WinFsp Launcher registration and the user's stored sign-in", launcherEnv)
@@ -54,10 +53,9 @@ func TestLauncher(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The Launcher's child dials the server the config file names, so its
-	// sign-in is stored for that address rather than a passthrough's, and
-	// the server made the default, as flarefs login does.
-	userCache := filepath.Join(cacheDir, "flarefs")
-	storeSignIn(t, env.server, signedIn(t, userCache))
+	// sign-in is stored for that address, and the server made the default,
+	// as flarefs login does.
+	storeSignIn(t, env.server, signedIn(t))
 	configDir, err := userdir.ConfigDir()
 	if err != nil {
 		t.Fatal(err)
@@ -67,7 +65,7 @@ func TestLauncher(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		flarefs(t, "", "logout", server)
-		forgetSignIn(t, userCache)
+		forgetSignIn()
 	})
 	logPath := filepath.Join(cacheDir, "flarefs", "logs", volume+".log")
 	var logStart int64

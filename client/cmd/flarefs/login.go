@@ -11,7 +11,6 @@ import (
 
 	"github.com/andrewheberle/flarefs/client/internal/config"
 	"github.com/andrewheberle/flarefs/client/internal/credential"
-	"github.com/andrewheberle/flarefs/client/internal/device"
 	"github.com/andrewheberle/flarefs/client/internal/oauth"
 	"github.com/andrewheberle/simplecommand"
 	"github.com/bep/simplecobra"
@@ -44,7 +43,6 @@ type loginCommand struct {
 	env       environment
 	noDefault bool
 	noBrowser bool
-	cacheDir  string
 }
 
 func newLoginCommand(env environment) *loginCommand {
@@ -53,7 +51,7 @@ func newLoginCommand(env environment) *loginCommand {
 			simplecommand.WithLong("Signs in to the server at <server-url> in a browser, through the identity provider it names, "+
 				"and stores the sign-in for this user, for every mount of a Volume there to use and renew: in Credential Manager on Windows, "+
 				"and in a file of mode 600 in the config folder elsewhere. It replaces anything stored for that server. "+
-				"The sign-in belongs to this Device, whose ID is kept in the cache folder: give --cache-dir if the mounts do.\n\n"+
+				"The sign-in is for this user on this machine, and every mount uses it, whatever its cache folder.\n\n"+
 				"With no browser, or with --no-browser, it prints the address to open in a browser elsewhere, "+
 				"and reads back the address the browser ends on.\n\n"+
 				"The server becomes the default for mounts that name none, unless --no-default is given."),
@@ -72,7 +70,6 @@ func (c *loginCommand) Init(cd *simplecobra.Commandeer) error {
 	flags := cd.CobraCommand.Flags()
 	flags.BoolVar(&c.noDefault, "no-default", false, "don't make this server the default for mounts that name none")
 	flags.BoolVar(&c.noBrowser, "no-browser", false, "print the address to sign in at, rather than open a browser, and read back the address the browser ends on")
-	flags.StringVar(&c.cacheDir, "cache-dir", "", "the cache folder the mounts use, which holds the Device's ID (default: the user cache directory)")
 	return nil
 }
 
@@ -110,11 +107,7 @@ func (c *loginCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args 
 // signIn signs in to server through its OAuth server, for this Device, and
 // returns the credential to store.
 func (c *loginCommand) signIn(ctx context.Context, server *url.URL) (string, error) {
-	cacheDir, err := resolveCacheDir(c.cacheDir, c.env)
-	if err != nil {
-		return "", err
-	}
-	deviceID, err := device.ID(ctx, cacheDir)
+	deviceID, err := machineDevice(ctx, c.env)
 	if err != nil {
 		return "", err
 	}

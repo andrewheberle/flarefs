@@ -28,6 +28,7 @@ func main() {
 		readFile:      os.ReadFile,
 		userCacheDir:  userdir.CacheDir,
 		userConfigDir: userdir.ConfigDir,
+		stateDir:      userdir.StateDir,
 		credentials:   openCredentials,
 		openBrowser:   openBrowser,
 		hostname:      os.Hostname,
@@ -54,6 +55,8 @@ type environment struct {
 	// userConfigDir returns the user's config folder, which holds the
 	// client's config file, and its credentials outside Windows.
 	userConfigDir func() (string, error)
+	// stateDir returns the folder that holds the Device's ID.
+	stateDir func() (string, error)
 	// credentials opens the store `flarefs login` keeps credentials in,
 	// given the client's config folder.
 	credentials func(dir string) credentialStore

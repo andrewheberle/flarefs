@@ -56,13 +56,14 @@ func (w *addressWriter) String() string {
 }
 
 // signInEnv returns an environment for signing in to the stand-in, with its
-// config folder and cache folder under dir.
+// config, cache and state folders under dir.
 func signInEnv(t *testing.T, dir string, store memStore, stdout *bytes.Buffer, stderr io.Writer) environment {
 	t.Helper()
 	var discard bytes.Buffer
 	env := loginEnv(dir, store, "", stdout, &discard)
 	env.stderr = stderr
 	env.userCacheDir = func() (string, error) { return filepath.Join(dir, "cache"), nil }
+	env.stateDir = func() (string, error) { return filepath.Join(dir, "state"), nil }
 	env.openBrowser = oauthtest.Browser
 	return env
 }
@@ -73,13 +74,11 @@ func TestLoginSignsIn(t *testing.T) {
 		args    []string
 		browser func(context.Context, string) error
 		// pastes is whether the address the browser ends on is pasted.
-		pastes   bool
-		cacheDir bool
+		pastes bool
 	}{
 		{name: "in the browser"},
 		{name: "with --no-browser", args: []string{"--no-browser"}, pastes: true},
 		{name: "with no browser to open", browser: func(context.Context, string) error { return errors.New("no display") }, pastes: true},
-		{name: "for the mounts' cache folder", cacheDir: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -92,12 +91,7 @@ func TestLoginSignsIn(t *testing.T) {
 			if tt.browser != nil {
 				env.openBrowser = tt.browser
 			}
-			cacheDir := filepath.Join(dir, "cache", "flarefs")
 			args := append([]string{"login", f.URL}, tt.args...)
-			if tt.cacheDir {
-				cacheDir = filepath.Join(dir, "elsewhere")
-				args = append(args, "--cache-dir", cacheDir)
-			}
 			if tt.pastes {
 				r, w := io.Pipe()
 				env.stdin = r
@@ -127,12 +121,12 @@ func TestLoginSignsIn(t *testing.T) {
 			if cred.AccessToken != f.Access()[0] || cred.TokenEndpoint != f.URL+"/token" {
 				t.Errorf("stored %+v", cred)
 			}
-			id, err := device.ID(t.Context(), cacheDir)
+			id, err := device.ID(t.Context(), filepath.Join(dir, "state"), "")
 			if err != nil {
 				t.Fatal(err)
 			}
 			if f.Device(cred.RefreshToken) != id {
-				t.Errorf("the sign-in is for Device %q, want %q, kept in %s", f.Device(cred.RefreshToken), id, cacheDir)
+				t.Errorf("the sign-in is for Device %q, want %q", f.Device(cred.RefreshToken), id)
 			}
 			file, err := config.Load(filepath.Join(dir, "flarefs", configFileName))
 			if err != nil || file.Server != f.URL {
@@ -348,8 +342,7 @@ func TestHistoryUsesStoredSignIn(t *testing.T) {
 				}
 				return tokenDialer{tokens: sessionTokens{cfg.tokens}, d: d}
 			}
-			cache := filepath.Join(dir, "elsewhere")
-			err := run(t.Context(), []string{"history", f.URL, "home", "Docs/report.docx", "--cache-dir", cache}, env)
+			err := run(t.Context(), []string{"history", f.URL, "home", "Docs/report.docx"}, env)
 			if tt.refused {
 				if !errors.Is(err, oauth.ErrRefused) || !strings.Contains(err.Error(), "run \"flarefs login "+f.URL+"\"") {
 					t.Errorf("history = %v, want it to say to run flarefs login", err)
@@ -358,12 +351,12 @@ func TestHistoryUsesStoredSignIn(t *testing.T) {
 			}
 			// The fake server answers only the Hello, so the listing itself
 			// fails; the Hello names the Device the sign-in is for.
-			id, err := device.ID(t.Context(), cache)
+			id, err := device.ID(t.Context(), filepath.Join(dir, "state"), "")
 			if err != nil {
 				t.Fatal(err)
 			}
 			if got, _ := d.device.Load().(string); got != id {
-				t.Errorf("the Hello named Device %q, want %q from --cache-dir", got, id)
+				t.Errorf("the Hello named Device %q, want %q", got, id)
 			}
 		})
 	}

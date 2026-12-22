@@ -4,6 +4,7 @@ package userdir
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -34,5 +35,33 @@ func TestFolders(t *testing.T) {
 				t.Fatalf("got %q, want %q, as the os package gives", got, want)
 			}
 		})
+	}
+}
+
+func TestStateDir(t *testing.T) {
+	home, state := t.TempDir(), t.TempDir()
+	tests := []struct {
+		name, env, want string
+	}{
+		{"by default", "", filepath.Join(home, ".local", "state", "flarefs")},
+		{"from XDG_STATE_HOME", state, filepath.Join(state, "flarefs")},
+		{"with a relative XDG_STATE_HOME", "state", filepath.Join(home, ".local", "state", "flarefs")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("HOME", home)
+			t.Setenv("XDG_STATE_HOME", tt.env)
+			if got, err := StateDir(); err != nil || got != tt.want {
+				t.Errorf("StateDir() = %q, %v; want %q", got, err, tt.want)
+			}
+		})
+	}
+}
+
+func TestStateDirNoHome(t *testing.T) {
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_STATE_HOME", "")
+	if got, err := StateDir(); err == nil {
+		t.Errorf("StateDir() = %q with no home, want an error", got)
 	}
 }

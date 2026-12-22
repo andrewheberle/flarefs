@@ -1,8 +1,9 @@
-// Package device keeps the Device's ID: random, made once, and kept beside
-// the client's caches. The client sends it at every Hello, and the Volume
-// answers with the Device's cache key (ADR 0024). The ID isn't secret: it
-// names the Device, and doesn't prove it. The key is of use only to someone
-// who also has the caches, and the ID is beside them.
+// Package device keeps the Device's ID: random, made once for each user on a
+// machine, and kept apart from the client's caches, which can be deleted
+// without it. The client sends it at every Hello, and the Volume answers with
+// the Device's cache key (ADR 0024). The ID isn't secret: it names the
+// Device, and doesn't prove it. The key is of use only to someone who also
+// has the caches.
 package device
 
 import (
@@ -19,7 +20,7 @@ import (
 	"time"
 )
 
-// FileName is the file in the cache directory that holds the ID.
+// FileName is the file that holds the ID.
 const FileName = "device-id"
 
 // valid is the ID's form, which the server checks too: 16 random bytes, as
@@ -33,9 +34,10 @@ var valid = regexp.MustCompile(`^[0-9a-f]{32}$`)
 var settle = 3 * time.Second
 
 // ID returns the Device's ID from dir, making it the first time. Making it
-// never replaces an ID already there, so mounts starting at once over the
-// same dir agree on one.
-func ID(ctx context.Context, dir string) (string, error) {
+// never replaces an ID already there, so mounts starting at once agree on
+// one. Rather than make a new ID, it copies one kept in old, if old isn't ""
+// and holds one, and leaves old's in place.
+func ID(ctx context.Context, dir, old string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", fmt.Errorf("reading the device ID: %w", err)
 	}
@@ -44,19 +46,36 @@ func ID(ctx context.Context, dir string) (string, error) {
 	if !errors.Is(err, fs.ErrNotExist) {
 		return id, err
 	}
+	id, err = first(ctx, old)
+	if err != nil {
+		return "", err
+	}
 	if err := ctx.Err(); err != nil {
 		return "", fmt.Errorf("making the device ID: %w", err)
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", fmt.Errorf("making the cache directory for the device ID: %w", err)
+		return "", fmt.Errorf("making the folder for the device ID: %w", err)
 	}
-	b := make([]byte, 16)
-	_, _ = rand.Read(b) // never fails
-	if err := create(ctx, path, hex.EncodeToString(b)); err != nil {
+	if err := create(ctx, path, id); err != nil {
 		return "", err
 	}
 	// Whatever is there now: this ID, or one another mount made first.
 	return read(ctx, path)
+}
+
+// first returns the ID to start with: the one kept in old, if there's one,
+// or a new one. A damaged one in old is an error, as a new ID in its place
+// would leave the caches it opens unreadable.
+func first(ctx context.Context, old string) (string, error) {
+	if old != "" {
+		id, err := read(ctx, filepath.Join(old, FileName))
+		if !errors.Is(err, fs.ErrNotExist) {
+			return id, err
+		}
+	}
+	b := make([]byte, 16)
+	_, _ = rand.Read(b) // never fails
+	return hex.EncodeToString(b), nil
 }
 
 // read reads and checks the ID at path. The ID is complete only once its
