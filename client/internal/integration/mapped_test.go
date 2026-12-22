@@ -27,8 +27,9 @@ var mappedWrite = bytes.Repeat([]byte("m"), 1000)
 // Windows job's mounts tests too.
 //
 // Cleanup on Windows, and Flush at close() on Linux, commit before the
-// write is made, and nothing commits it after (#585): the other mount
-// never sees it, and the writing mount's Working copy keeps it.
+// write is made. After that only an msync on Linux commits it, as an
+// fsync. Otherwise nothing does (#585): the other mount never sees it, and
+// the writing mount's Working copy keeps it.
 func TestTwoMountsMappedWriteAfterClose(t *testing.T) {
 	a := startMount(t, "")
 	b := startMount(t, "")
@@ -52,12 +53,15 @@ func TestTwoMountsMappedWriteAfterClose(t *testing.T) {
 			if want != committed {
 				t.Fatalf("the local folder gave %q, want %q: the test's expectation is wrong for this platform", want, committed)
 			}
-			switch got {
-			case committed:
-			case uncommitted:
+			deviates := !flush || !viewFlushCommits
+			switch {
+			case got == committed:
+			case got == uncommitted && deviates:
 				t.Logf("known deviation (#585): the write after close isn't committed")
-			default:
+			case deviates:
 				t.Errorf("Volume: %s\nwant %s,\nor the known deviation (#585) %s", got, committed, uncommitted)
+			default:
+				t.Errorf("Volume: %s\nwant %s", got, committed)
 			}
 		})
 	}

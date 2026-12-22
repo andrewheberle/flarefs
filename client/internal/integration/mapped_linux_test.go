@@ -8,6 +8,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// viewFlushCommits is whether flushing a view commits the file once the
+// open it was mapped through is closed. msync reaches the client as an
+// fsync, which commits.
+const viewFlushCommits = true
+
 // mapWriteAfterClose opens path to read and write, maps it shared, and
 // closes the file, leaving the mapping. Then it writes data at the start
 // of the mapping, syncs it with msync if flush is set, and unmaps it. It
