@@ -114,13 +114,12 @@ runs:
           { echo "**Not recorded:** $SHA is $status of $last, the last commit recorded, so recording it would put an older run after a newer one."; echo; } >> "$GITHUB_STEP_SUMMARY"
         fi
     - name: Add Linux's actions to the history
-      # The series keeps its name from when a noisy set sat beside it
-      # (#582): a new name would split every action's line on the
-      # dashboard. flarefs-bench's seriesName reads it.
+      # One series per platform, named as flarefs-bench's seriesName reads
+      # it. Until #582 it was scenarios-PLATFORM-steady, beside a noisy set.
       if: inputs.record == 'true' && steps.series.outputs.linux == 'true'
       uses: benchmark-action/github-action-benchmark@4322e5726e6334590d251fc4f92bec0efafc45dc # v1.22.2
       with:
-        name: scenarios-linux-steady
+        name: scenarios-linux
         tool: customSmallerIsBetter
         output-file-path: ${{ runner.temp }}/series/linux.json
         gh-pages-branch: bench-data
@@ -133,7 +132,7 @@ runs:
       if: inputs.record == 'true' && steps.series.outputs.windows == 'true'
       uses: benchmark-action/github-action-benchmark@4322e5726e6334590d251fc4f92bec0efafc45dc # v1.22.2
       with:
-        name: scenarios-windows-steady
+        name: scenarios-windows
         tool: customSmallerIsBetter
         output-file-path: ${{ runner.temp }}/series/windows.json
         gh-pages-branch: bench-data

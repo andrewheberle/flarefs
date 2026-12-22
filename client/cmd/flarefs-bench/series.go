@@ -32,11 +32,10 @@ type point struct {
 // it. A round trip added to it still shows.
 const floorMS = 5
 
-// seriesName is the name bench-data records a platform's times under. Its
-// -steady is from when a second set held the actions marked noisy, which
-// #576 and #582 removed: renaming it would split every action's line on
-// the dashboard.
-func seriesName(platform string) string { return "scenarios-" + platform + "-steady" }
+// seriesName is the name bench-data records a platform's times under.
+// Until #582 it was scenarios-PLATFORM-steady, beside a set of the actions
+// marked noisy, and bench-data's history was renamed with it.
+func seriesName(platform string) string { return "scenarios-" + platform }
 
 // runSeries turns a results file into the points bench-data records.
 func runSeries(ctx context.Context, args []string, stdout, stderr io.Writer) error {
