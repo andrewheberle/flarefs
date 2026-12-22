@@ -42,12 +42,9 @@ runs:
         merge-multiple: true
         path: ${{ runner.temp }}/scenarios
     - name: Turn the results into series
-      # Each platform's actions split into two sets for bench-data: those
-      # marked noisy in their scenario, and the others. No action is marked
-      # now, as the report measures noise (#576), so the noisy set is empty
-      # until #582 removes it. A set with no times, as from a run whose
-      # scenarios all failed, is skipped. The report below notes a platform
-      # with no results, or partial ones.
+      # One series per platform for bench-data. A platform with no times,
+      # as from a run whose scenarios all failed, is skipped. The report
+      # below notes a platform with no results, or partial ones.
       id: series
       shell: bash
       working-directory: client
@@ -61,12 +58,10 @@ runs:
         for platform in linux windows; do
           results="$IN/scenarios-$platform.json"
           [ -f "$results" ] || continue
-          for set in steady noisy; do
-            "$RUNNER_TEMP/flarefs-bench" series -set "$set" -o "$OUT/$platform-$set.json" "$results"
-            if [ "$(tr -d ' \n' < "$OUT/$platform-$set.json")" != "[]" ]; then
-              echo "$platform-$set=true" >> "$GITHUB_OUTPUT"
-            fi
-          done
+          "$RUNNER_TEMP/flarefs-bench" series -o "$OUT/$platform.json" "$results"
+          if [ "$(tr -d ' \n' < "$OUT/$platform.json")" != "[]" ]; then
+            echo "$platform=true" >> "$GITHUB_OUTPUT"
+          fi
         done
     - name: Fetch bench-data
       # Once, here: each comparison below commits to the local branch, so
@@ -118,73 +113,28 @@ runs:
         else
           { echo "**Not recorded:** $SHA is $status of $last, the last commit recorded, so recording it would put an older run after a newer one."; echo; } >> "$GITHUB_STEP_SUMMARY"
         fi
-    - name: Move the history of actions that changed set
-      # When an action gains or loses its noisy mark, its recorded times
-      # move to the set it's in now, so its history stays in one line on
-      # the dashboard. No action is marked now (#576), so the first run on
-      # main after that moves all the noisy set's history. It comes after
-      # the check above, which reads bench-data's latest commit, and isn't
-      # pushed unless the run is recorded.
-      shell: bash
-      env:
-        SHA: ${{ github.sha }}
-      run: |
-        set -euo pipefail
-        wt="$RUNNER_TEMP/regroup"
-        git worktree add --quiet "$wt" bench-data
-        moved=$("$RUNNER_TEMP/flarefs-bench" regroup "$wt/public/data.js")
-        if [ -n "$moved" ]; then
-          { echo "**Moved between the steady and noisy sets, with their history:**"; echo; sed 's/^/- /' <<< "$moved"; echo; } >> "$GITHUB_STEP_SUMMARY"
-          git -C "$wt" -c user.name=github-action-benchmark -c user.email=github@users.noreply.github.com \
-            commit --quiet -am "move scenario times between sets for $SHA"
-        fi
-        git worktree remove "$wt"
-    - name: Add Linux's steady actions to the history
-      if: inputs.record == 'true' && steps.series.outputs.linux-steady == 'true'
+    - name: Add Linux's actions to the history
+      # One series per platform, named as flarefs-bench's seriesName reads
+      # it. Until #582 it was scenarios-PLATFORM-steady, beside a noisy set.
+      if: inputs.record == 'true' && steps.series.outputs.linux == 'true'
       uses: benchmark-action/github-action-benchmark@4322e5726e6334590d251fc4f92bec0efafc45dc # v1.22.2
       with:
-        name: scenarios-linux-steady
+        name: scenarios-linux
         tool: customSmallerIsBetter
-        output-file-path: ${{ runner.temp }}/series/linux-steady.json
+        output-file-path: ${{ runner.temp }}/series/linux.json
         gh-pages-branch: bench-data
         benchmark-data-dir-path: public
         skip-fetch-gh-pages: true
         auto-push: false
         summary-always: false
         max-items-in-chart: 1000
-    - name: Add Linux's noisy actions to the history
-      if: inputs.record == 'true' && steps.series.outputs.linux-noisy == 'true'
+    - name: Add Windows's actions to the history
+      if: inputs.record == 'true' && steps.series.outputs.windows == 'true'
       uses: benchmark-action/github-action-benchmark@4322e5726e6334590d251fc4f92bec0efafc45dc # v1.22.2
       with:
-        name: scenarios-linux-noisy
+        name: scenarios-windows
         tool: customSmallerIsBetter
-        output-file-path: ${{ runner.temp }}/series/linux-noisy.json
-        gh-pages-branch: bench-data
-        benchmark-data-dir-path: public
-        skip-fetch-gh-pages: true
-        auto-push: false
-        summary-always: false
-        max-items-in-chart: 1000
-    - name: Add Windows's steady actions to the history
-      if: inputs.record == 'true' && steps.series.outputs.windows-steady == 'true'
-      uses: benchmark-action/github-action-benchmark@4322e5726e6334590d251fc4f92bec0efafc45dc # v1.22.2
-      with:
-        name: scenarios-windows-steady
-        tool: customSmallerIsBetter
-        output-file-path: ${{ runner.temp }}/series/windows-steady.json
-        gh-pages-branch: bench-data
-        benchmark-data-dir-path: public
-        skip-fetch-gh-pages: true
-        auto-push: false
-        summary-always: false
-        max-items-in-chart: 1000
-    - name: Add Windows's noisy actions to the history
-      if: inputs.record == 'true' && steps.series.outputs.windows-noisy == 'true'
-      uses: benchmark-action/github-action-benchmark@4322e5726e6334590d251fc4f92bec0efafc45dc # v1.22.2
-      with:
-        name: scenarios-windows-noisy
-        tool: customSmallerIsBetter
-        output-file-path: ${{ runner.temp }}/series/windows-noisy.json
+        output-file-path: ${{ runner.temp }}/series/windows.json
         gh-pages-branch: bench-data
         benchmark-data-dir-path: public
         skip-fetch-gh-pages: true
@@ -193,7 +143,7 @@ runs:
         max-items-in-chart: 1000
     - name: Chart the headline actions
       # For the README (#470): an SVG per platform, of a few actions with
-      # their own scales, drawn from the history the comparisons committed
+      # their own scales, drawn from the history the steps above committed,
       # and pushed with it. _headers keeps GitHub's image proxy from
       # holding a chart for more than an hour.
       if: inputs.record == 'true' && steps.order.outputs.record == 'true'

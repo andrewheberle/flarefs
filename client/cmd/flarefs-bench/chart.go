@@ -89,9 +89,8 @@ panel per action. An action with no times recorded gets an empty panel.
 	return nil
 }
 
-// collect returns each wanted action's times on platform, from either of
-// its sets, in date order. A run recorded twice for one commit counts
-// once, its latest.
+// collect returns each wanted action's times on platform, in date order.
+// A run recorded twice for one commit counts once, its latest.
 func collect(h *history, platform string, want []string) []line {
 	all := make([]line, len(want))
 	for i, a := range want {
@@ -101,13 +100,11 @@ func collect(h *history, platform string, want []string) []line {
 			v    float64
 		}
 		byCommit := map[string]pt{}
-		for _, set := range []string{"steady", "noisy"} {
-			for _, e := range h.Entries["scenarios-"+platform+"-"+set] {
-				for _, p := range e.Benches {
-					if p.Name == a {
-						if old, ok := byCommit[e.Commit.ID]; !ok || e.Date >= old.date {
-							byCommit[e.Commit.ID] = pt{e.Date, p.Value}
-						}
+		for _, e := range h.Entries[seriesName(platform)] {
+			for _, p := range e.Benches {
+				if p.Name == a {
+					if old, ok := byCommit[e.Commit.ID]; !ok || e.Date >= old.date {
+						byCommit[e.Commit.ID] = pt{e.Date, p.Value}
 					}
 				}
 			}

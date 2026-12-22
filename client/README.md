@@ -100,7 +100,7 @@ An action whose time moved more than 10% from one of those runs on `main` to the
 - Each run on `main` gets the same report in the summary of `scenarios (record)`, judged against the runs before it, and records its times on the `bench-data` branch, which the dashboard charts: <https://flarefs-bench.hebswebdesign.workers.dev/>.
 - An action is judged by its median, named `SCENARIO/ACTION`. Renaming either starts a new line on the chart, and a new action in the report.
 - A median under 5 ms counts as 5 ms: the cache answered the action, and the difference between 0.3 ms and 0.6 ms is noise.
-- `bench-data` still records each platform's times in a steady set and a noisy set, from a mark in the scenario files that no action carries now. `flarefs-bench regroup` moves the noisy set's history to the steady set on `main`'s next run, and #582 removes the sets.
+- `bench-data` records each platform's times as one series, `scenarios-linux` or `scenarios-windows`. Until #582 they were `scenarios-PLATFORM-steady`, beside a set of actions marked noisy by hand.
 - A run on `main` whose commit is older than the last one recorded, as when an older run finishes later, is judged but not recorded. A run with scenarios missing from its results, as when some failed, says which at the top of the report.
 - A change to the proxy's delays moves every line, so the report on that pull request flags nearly every action, and the chart steps there.
 - `go run ./cmd/flarefs-bench compare data.js DIR` writes the report for the `scenarios-linux.json` and `scenarios-windows.json` in `DIR`, against `bench-data`'s `public/data.js`. Its flags change the rule.

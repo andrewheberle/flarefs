@@ -107,19 +107,20 @@ func TestJumps(t *testing.T) {
 
 func TestPastTimes(t *testing.T) {
 	h := &history{Entries: map[string][]entry{
-		"scenarios-linux-steady": {
+		"scenarios-linux": {
 			dated("a", 1, ms("x", 100), ms("y", 10)),
 			dated("b", 2, ms("x", 110)),
 			// Recorded again later: the later time counts, once.
 			dated("b", 4, ms("x", 115)),
 			dated("pr", 9, ms("x", 999)),
 		},
-		// An action that changed set keeps its history.
-		"scenarios-linux-noisy":    {dated("c", 3, ms("x", 120))},
-		"scenarios-windows-steady": {dated("d", 5, ms("x", 500))},
+		// The names bench-data had until #582 aren't read.
+		"scenarios-linux-steady": {dated("c", 3, ms("x", 120))},
+		"scenarios-linux-noisy":  {dated("c", 3, ms("x", 130))},
+		"scenarios-windows":      {dated("d", 5, ms("x", 500))},
 	}}
 	got, last := pastTimes(h, "linux", "pr")
-	want := map[string][]float64{"x": {100, 120, 115}, "y": {10}}
+	want := map[string][]float64{"x": {100, 115}, "y": {10}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("times = %v, want %v", got, want)
 	}
@@ -141,21 +142,20 @@ var testScenarios = []*scenario.Scenario{
 
 // testHistory is main's 10 runs, a to j, for both platforms. save/save is
 // 100 to 110 ms on Linux, and save/look a steady 5 ms (the floor).
-// read/read has two runs on Linux, recorded in the noisy set, and on
-// Windows flips between 4 and 6 s, too noisy to judge.
+// read/read has two runs on Linux, and on Windows flips between 4 and 6 s,
+// too noisy to judge.
 func testHistory() *history {
 	h := &history{Entries: map[string][]entry{}}
 	for i, c := range "abcdefghij" {
 		commit := strings.Repeat(string(c), 40)
 		date := int64(i + 1)
-		h.Entries["scenarios-linux-steady"] = append(h.Entries["scenarios-linux-steady"],
-			dated(commit, date, ms("save/save", 100+float64(i)+float64(i%2)), ms("save/look", 5)))
-		h.Entries["scenarios-windows-steady"] = append(h.Entries["scenarios-windows-steady"],
-			dated(commit, date, ms("save/save", 300+float64(i)), ms("save/look", 5)))
+		linux := []point{ms("save/save", 100+float64(i)+float64(i%2)), ms("save/look", 5)}
 		if i >= 8 {
-			h.Entries["scenarios-linux-noisy"] = append(h.Entries["scenarios-linux-noisy"], dated(commit, date, ms("read/read", 4000)))
+			linux = append(linux, ms("read/read", 4000))
 		}
-		h.Entries["scenarios-windows-noisy"] = append(h.Entries["scenarios-windows-noisy"], dated(commit, date, ms("read/read", 4000+float64(i%2)*2000)))
+		h.Entries["scenarios-linux"] = append(h.Entries["scenarios-linux"], dated(commit, date, linux...))
+		h.Entries["scenarios-windows"] = append(h.Entries["scenarios-windows"],
+			dated(commit, date, ms("save/save", 300+float64(i)), ms("save/look", 5), ms("read/read", 4000+float64(i%2)*2000)))
 	}
 	return h
 }
@@ -221,7 +221,7 @@ func TestCompare(t *testing.T) {
 func TestCompareLeavesOutItsCommit(t *testing.T) {
 	h := testHistory()
 	j := strings.Repeat("j", 40)
-	h.Entries["scenarios-linux-steady"][9] = dated(j, 10, ms("save/save", 200), ms("save/look", 5))
+	h.Entries["scenarios-linux"][9] = dated(j, 10, ms("save/save", 200), ms("save/look", 5))
 	rep := compare(h, map[string]*scenario.Results{"linux": results("linux", 200, 5, 4000)}, testScenarios, ci, j)
 	if r := rep.rows[0]; r.Runs != 9 || r.Last == 200 || r.Verdict != slower {
 		t.Errorf("save/save = %+v: want it judged against the 9 runs before j's", r)
@@ -299,6 +299,15 @@ func golden(t *testing.T, name, got string) {
 	}
 }
 
+func writeHistory(t *testing.T, s string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "data.js")
+	if err := os.WriteFile(path, []byte(s), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 // writeResults writes res into a results folder as the scenario jobs'
 // artifacts name them.
 func writeResults(t *testing.T, all ...*scenario.Results) string {
@@ -321,7 +330,7 @@ func TestRunCompare(t *testing.T) {
   "lastUpdate": 1,
   "repoUrl": "https://github.com/x/y",
   "entries": {
-    "scenarios-linux-steady": [
+    "scenarios-linux": [
       {"commit": {"id": "aaaaaaa1"}, "date": 1, "tool": "customSmallerIsBetter", "benches": [{"name": "list-folder/list", "unit": "ms", "value": 164}]}
     ]
   }

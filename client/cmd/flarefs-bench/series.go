@@ -32,31 +32,29 @@ type point struct {
 // it. A round trip added to it still shows.
 const floorMS = 5
 
-// runSeries turns a results file into the points of one set: the actions
-// marked noisy, or the others.
+// seriesName is the name bench-data records a platform's times under.
+// Until #582 it was scenarios-PLATFORM-steady, beside a set of the actions
+// marked noisy, and bench-data's history was renamed with it.
+func seriesName(platform string) string { return "scenarios-" + platform }
+
+// runSeries turns a results file into the points bench-data records.
 func runSeries(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("flarefs-bench series", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
-		_, _ = fmt.Fprint(stderr, `Usage: flarefs-bench series -set steady|noisy [flags] RESULTS.json
+		_, _ = fmt.Fprint(stderr, `Usage: flarefs-bench series [flags] RESULTS.json
 
 Turns a results file, from the integration harness or from flarefs-bench
 -results, into github-action-benchmark's customSmallerIsBetter JSON: each
-action's median time, named SCENARIO/ACTION. -set picks the actions marked
-noisy in their scenario, or the others, for bench-data's two sets. No action
-is marked now (#576). A time under `+fmt.Sprint(floorMS)+` ms is given as `+fmt.Sprint(floorMS)+` ms.
+action's median time, named SCENARIO/ACTION. A time under `+fmt.Sprint(floorMS)+` ms is given as `+fmt.Sprint(floorMS)+` ms.
 
 `)
 		fs.PrintDefaults()
 	}
-	var set, out string
-	fs.StringVar(&set, "set", "", "steady or noisy (required)")
+	var out string
 	fs.StringVar(&out, "o", "", "the file to write, in place of standard output")
 	if err := fs.Parse(args); err != nil {
 		return err
-	}
-	if set != "steady" && set != "noisy" {
-		return errors.New("-set must be steady or noisy")
 	}
 	if fs.NArg() != 1 {
 		return errors.New("series takes one results file")
@@ -76,7 +74,7 @@ is marked now (#576). A time under `+fmt.Sprint(floorMS)+` ms is given as `+fmt.
 	if err != nil {
 		return err
 	}
-	pts := series(&res, noisyActions(all), set == "noisy")
+	pts := series(&res)
 	if gone := missing(&res, all); len(gone) > 0 {
 		// A scenario that failed leaves no times, and the run is partial.
 		_, _ = fmt.Fprintf(stderr, "flarefs-bench: the results have no times for %d of the scenarios that run on %s: %s\n", len(gone), res.Platform, strings.Join(gone, ", "))
@@ -114,31 +112,12 @@ func missing(res *scenario.Results, all []*scenario.Scenario) []string {
 	return gone
 }
 
-// noisyActions returns the actions marked noisy, as SCENARIO/ACTION.
-func noisyActions(all []*scenario.Scenario) map[string]bool {
-	noisy := map[string]bool{}
-	for _, sc := range all {
-		for _, a := range sc.Actions {
-			if a.Noisy {
-				noisy[sc.Name+"/"+a.Name] = true
-			}
-		}
-	}
-	return noisy
-}
-
-// series returns the points of the noisy actions, or of the others. The
-// marks come from the scenarios, not the results, so results written
-// before an action was marked, or with an older scenario, split the same
-// way. An action no scenario has any more is steady.
-func series(res *scenario.Results, noisy map[string]bool, wantNoisy bool) []point {
+// series returns the points of every action in res, in its order.
+func series(res *scenario.Results) []point {
 	pts := []point{}
 	for _, sc := range res.Scenarios {
 		for _, a := range sc.Actions {
 			name := sc.Scenario + "/" + a.Name
-			if noisy[name] != wantNoisy {
-				continue
-			}
 			pts = append(pts, point{
 				Name:  name,
 				Unit:  "ms",

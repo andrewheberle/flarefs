@@ -32,7 +32,6 @@ close h ok
 @b close d ok
 
 action probe
-noisy
 @b stat gone.txt notfound
 open h2 x open wd - deleteonclose sharing
 `
@@ -66,9 +65,6 @@ open h2 x open wd - deleteonclose sharing
 	}
 	if d := save[6]; d.Session != "b" || !d.Dir || d.Access != 0 || d.Path != "." {
 		t.Errorf("@b open = %+v", d)
-	}
-	if sc.Actions[0].Noisy || !sc.Actions[1].Noisy {
-		t.Errorf("noisy: save %v, probe %v; want false, true", sc.Actions[0].Noisy, sc.Actions[1].Noisy)
 	}
 	probe := sc.Actions[1].Ops
 	if probe[0].Want != NotFound || probe[1].Want != Sharing || !probe[1].DeleteOnClose {
@@ -115,10 +111,8 @@ func TestParseRefuses(t *testing.T) {
 		{"bad size", "action a\nopen h x openif rw - ok\nwrite h 0 -1 ok\n", "isn't a size"},
 		{"bad rename mode", "action a\nopen h x open d rwd ok\nrename h y maybe ok\n", "replace or keep"},
 		{"seeds in an action", "action a\nseeds d 10 1 ok\n", "seeds belongs in setup"},
-		{"noisy in the header", "noisy\naction a\nstat x ok\n", "noisy must be a line of its own, in an action"},
-		{"noisy in setup", "setup\nnoisy\naction a\nstat x ok\n", "noisy must be a line of its own, in an action"},
-		{"noisy with an argument", "action a\nnoisy yes\nstat x ok\n", "noisy must be a line of its own"},
-		{"noisy twice", "action a\nnoisy\nstat x ok\nnoisy\n", "a second noisy line in the action a"},
+		// CI's report measures each action's noise instead (#576, #582).
+		{"noisy", "action a\nnoisy\nstat x ok\n", `no operation "noisy"`},
 		{"duplicate action", "action a\nstat x ok\naction a\nstat x ok\n", "second action named a"},
 		{"cold with a Handle open", "cache cold\nsetup\nopen h x openif rw - ok\naction a\nstat x ok\n", "still open after setup"},
 		{"kept with a Handle open", "cache kept\nsetup\nopen h x openif rw - ok\naction a\nstat x ok\n", "kept scenario's restart"},

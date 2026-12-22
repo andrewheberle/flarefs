@@ -19,17 +19,16 @@ func dated(commit string, date int64, pts ...point) entry {
 
 func TestCollect(t *testing.T) {
 	h := &history{Entries: map[string][]entry{
-		"scenarios-linux-steady": {
+		"scenarios-linux": {
 			dated("b", 2, ms("list-folder/list", 170)),
-			dated("a", 1, ms("list-folder/list", 160)),
+			dated("a", 1, ms("list-folder/list", 160), ms("read/read", 4300)),
 			// A re-run of b: its latest counts.
-			dated("b", 3, ms("list-folder/list", 175)),
+			dated("b", 3, ms("list-folder/list", 175), ms("read/read", 4400)),
 		},
-		"scenarios-linux-noisy": {
-			dated("a", 1, ms("read/read", 4300)),
-			dated("b", 3, ms("read/read", 4400)),
-		},
-		"scenarios-windows-steady": {dated("a", 1, ms("list-folder/list", 220))},
+		// The names bench-data had until #582 aren't read.
+		"scenarios-linux-steady": {dated("c", 4, ms("read/read", 9999))},
+		"scenarios-linux-noisy":  {dated("c", 4, ms("read/read", 9999))},
+		"scenarios-windows":      {dated("a", 1, ms("list-folder/list", 220))},
 	}}
 	got := collect(h, "linux", []string{"list-folder/list", "read/read", "gone/gone"})
 	want := []line{
@@ -98,7 +97,7 @@ func TestLabel(t *testing.T) {
 func TestRunChart(t *testing.T) {
 	dir := t.TempDir()
 	data := filepath.Join(dir, "data.js")
-	js := `window.BENCHMARK_DATA = {"entries": {"scenarios-linux-steady": [
+	js := `window.BENCHMARK_DATA = {"entries": {"scenarios-linux": [
   {"commit": {"id": "a"}, "date": 1797300000000, "benches": [{"name": "list-folder/list", "unit": "ms", "value": 164}]}
 ]}}`
 	if err := os.WriteFile(data, []byte(js), 0o644); err != nil {
