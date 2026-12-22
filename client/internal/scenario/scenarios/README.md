@@ -21,7 +21,7 @@ The header comes first, with these lines, all optional:
 
 Then `setup`, on a line of its own, followed by the operations that make the starting files. Then one or more `action NAME` lines, each followed by the operations measured together as that action. The setup isn't counted or timed.
 
-A `noisy` line in an action marks one whose time varies widely between runs of the same code, such as a cold read of a large file. CI's comparison of times allows it a larger change before flagging it (`client/README.md`). Mark an action only from the times of several runs, put in commit order, as a step at one commit is a change in the code and not noise. Say in a comment how much it varies. Adding or removing the mark moves the action's recorded times to its new set on the next `main` run, so its history isn't lost.
+A `noisy` line in an action still parses, but don't add one. CI's report of times measures each action's noise from its own runs on `main` instead (#576, `client/README.md`), so no action carries the mark, and #582 removes it.
 
 Each run works in a new folder of its own, `run1`, `run2` and so on, inside the folder the suite is given. Paths are relative to it, with `/` between names. Handles are named, and the name is reused once the Handle is closed. Handles still open after the last action are closed, unmeasured.
 

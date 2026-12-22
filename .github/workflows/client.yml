@@ -507,8 +507,9 @@ jobs:
   scenarios-compare:
     name: scenarios (compare)
     needs: [changes, integration, integration-windows]
-    # Compares a pull request's scenario times with the latest main run's,
-    # in the job summary (#390). It reports and doesn't gate: client-ok
+    # Judges a pull request's scenario times against main's last 10 runs,
+    # at the top of the job summary (#390, #576), and uploads the comment
+    # for scenarios-comment to post. It reports and doesn't gate: client-ok
     # doesn't need it, and the counts' budgets already fail a check. It
     # builds the pull request's code, so it can only read.
     if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.code == 'true' }}
@@ -521,13 +522,76 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/scenario-times
+        id: times
+      - name: Upload the comment
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: scenario-report
+          path: ${{ steps.times.outputs.report-dir }}/comment.md
+          if-no-files-found: ignore
+
+  scenarios-comment:
+    name: scenarios (comment)
+    needs: scenarios-compare
+    # Posts the times that changed as one comment on the pull request, and
+    # keeps it up to date: it says so when a later run finds no change
+    # (#576). It never posts a comment that would say only that. It checks
+    # nothing out and runs none of the pull request's code, only reading
+    # the comment scenarios-compare wrote, so it can write to the pull
+    # request. A pull request from a fork gets no token that could.
+    if: ${{ !cancelled() && needs.scenarios-compare.result == 'success' && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Download the comment
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          # A pattern, so no artifact is no change rather than an error:
+          # comment.md is empty then, and an empty file may not upload.
+          pattern: scenario-report
+          merge-multiple: true
+          path: ${{ runner.temp }}/report
+      - name: Post or update the comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          COMMENT: ${{ runner.temp }}/report/comment.md
+          # As flarefs-bench compare starts the comment.
+          MARKER: "<!-- flarefs-bench compare -->"
+        run: |
+          set -euo pipefail
+          # The comment this job posted before, found by the marker that
+          # starts it.
+          id=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith(env.MARKER))) | .id' | tail -n 1)
+          body="$RUNNER_TEMP/body.md"
+          if [ -s "$COMMENT" ]; then
+            { cat "$COMMENT"; echo; echo "At ${SHA:0:7}. Every action is in the [job summary]($RUN)."; } > "$body"
+          elif [ -n "$id" ]; then
+            { echo "$MARKER"; echo "## Scenario time changes"; echo; echo "No action's time changed at ${SHA:0:7}. Every action is in the [job summary]($RUN)."; } > "$body"
+          else
+            echo "No time changed, and there's no comment to update."
+            exit 0
+          fi
+          if [ -n "$id" ]; then
+            method=PATCH path="repos/$REPO/issues/comments/$id"
+          else
+            method=POST path="repos/$REPO/issues/$PR/comments"
+          fi
+          jq -n --rawfile body "$body" '{body: $body}' | gh api --method "$method" "$path" --input - --jq .html_url
 
   scenarios-record:
     name: scenarios (record)
     needs: [changes, integration, integration-windows]
     # Records main's scenario times on bench-data, which Workers Builds
     # deploys as the dashboard at https://flarefs-bench.hebswebdesign.workers.dev/
-    # (#390), and compares them with the run before, in the job summary.
+    # (#390), and judges them against main's 10 runs before, in the job
+    # summary (#576).
     # One push per run, so one build. Runs queue rather than reject each
     # other's push; GitHub keeps one waiting, so a third run that comes
     # while one runs and one waits replaces the waiting one, leaving a gap.

@@ -10,17 +10,17 @@ import (
 	"testing"
 )
 
-// regroupHistory has list-folder/list, which is steady, recorded as noisy
-// for commits a and b, and read-large-file-cold/read, which is noisy, as
-// steady for b. b's steady run is there already; a's isn't.
+// regroupHistory has list-folder/list recorded as noisy for commits a and
+// b, and read-large-file-cold/read as noisy for b, as bench-data has it
+// until #579's first run on main. No scenario marks either noisy now, so
+// both move to steady. b's steady run is there already; a's isn't.
 const regroupHistory = `window.BENCHMARK_DATA = {
   "lastUpdate": 7,
   "repoUrl": "https://github.com/x/y",
   "entries": {
     "scenarios-windows-steady": [
       {"commit": {"id": "b", "message": "x <y> & z"}, "date": 2, "tool": "t", "benches": [
-        {"name": "create-rename-delete/rename", "value": 220, "range": "p90 +1.0", "unit": "ms", "extra": "9 runs, warm cache"},
-        {"name": "read-large-file-cold/read", "value": 5000, "unit": "ms"}
+        {"name": "create-rename-delete/rename", "value": 220, "range": "p90 +1.0", "unit": "ms", "extra": "9 runs, warm cache"}
       ]}
     ],
     "scenarios-windows-noisy": [
@@ -29,7 +29,8 @@ const regroupHistory = `window.BENCHMARK_DATA = {
         {"name": "gone/gone", "value": 9, "unit": "ms"}
       ]},
       {"commit": {"id": "b", "message": "x <y> & z"}, "date": 3, "tool": "t", "benches": [
-        {"name": "list-folder/list", "value": 110, "unit": "ms"}
+        {"name": "list-folder/list", "value": 110, "unit": "ms"},
+        {"name": "read-large-file-cold/read", "value": 5000, "unit": "ms"}
       ]}
     ]
   }
@@ -50,8 +51,8 @@ func TestRunRegroup(t *testing.T) {
 	if err := run(t.Context(), []string{"regroup", data}, &stdout, &stderr); err != nil {
 		t.Fatalf("regroup = %v\n%s", err, stderr.String())
 	}
-	if want := "read-large-file-cold/read: 1 runs from scenarios-windows-steady to scenarios-windows-noisy\n" +
-		"list-folder/list: 2 runs from scenarios-windows-noisy to scenarios-windows-steady\n"; stdout.String() != want {
+	if want := "list-folder/list: 2 runs from scenarios-windows-noisy to scenarios-windows-steady\n" +
+		"read-large-file-cold/read: 1 runs from scenarios-windows-noisy to scenarios-windows-steady\n"; stdout.String() != want {
 		t.Errorf("moved %q\nwant %q", stdout.String(), want)
 	}
 	b, err := os.ReadFile(data)
@@ -72,11 +73,11 @@ func TestRunRegroup(t *testing.T) {
 		}
 		return strings.Join(got, " ")
 	}
-	if got, want := lines("scenarios-windows-steady"), "a:list-folder/list=56 ms b:create-rename-delete/rename=220 ms b:list-folder/list=110 ms"; got != want {
+	if got, want := lines("scenarios-windows-steady"), "a:list-folder/list=56 ms b:create-rename-delete/rename=220 ms b:list-folder/list=110 ms b:read-large-file-cold/read=5.0 s"; got != want {
 		t.Errorf("steady = %s\nwant %s", got, want)
 	}
 	// An action no scenario has stays where it is.
-	if got, want := lines("scenarios-windows-noisy"), "a:gone/gone=9 ms b:read-large-file-cold/read=5.0 s"; got != want {
+	if got, want := lines("scenarios-windows-noisy"), "a:gone/gone=9 ms"; got != want {
 		t.Errorf("noisy = %s\nwant %s", got, want)
 	}
 	// github-action-benchmark cuts the prefix by its length, the dashboard

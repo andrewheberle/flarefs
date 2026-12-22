@@ -43,8 +43,8 @@ func runSeries(ctx context.Context, args []string, stdout, stderr io.Writer) err
 Turns a results file, from the integration harness or from flarefs-bench
 -results, into github-action-benchmark's customSmallerIsBetter JSON: each
 action's median time, named SCENARIO/ACTION. -set picks the actions marked
-noisy in their scenario, or the others, so each set can have a threshold of
-its own. A time under `+fmt.Sprint(floorMS)+` ms is given as `+fmt.Sprint(floorMS)+` ms.
+noisy in their scenario, or the others, for bench-data's two sets. No action
+is marked now (#576). A time under `+fmt.Sprint(floorMS)+` ms is given as `+fmt.Sprint(floorMS)+` ms.
 
 `)
 		fs.PrintDefaults()

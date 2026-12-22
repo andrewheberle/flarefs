@@ -63,8 +63,9 @@ func (c Cache) String() string {
 // Action is a named list of operations, measured together.
 type Action struct {
 	Name string
-	// Noisy marks an action whose time varies widely between runs of the
-	// same code, so a comparison of its times allows a larger change.
+	// Noisy puts an action's times in bench-data's noisy set. No action
+	// has it: CI's report measures each action's noise instead (#576), and
+	// #582 removes it.
 	Noisy bool
 	Ops   []Op
 }

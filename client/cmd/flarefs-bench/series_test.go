@@ -59,18 +59,22 @@ func TestSeriesEmptyIsAnArray(t *testing.T) {
 }
 
 func TestNoisyActionsComeFromTheScenarios(t *testing.T) {
+	all := []*scenario.Scenario{{Name: "s", Actions: []scenario.Action{{Name: "a", Noisy: true}, {Name: "b"}}}}
+	if got, want := noisyActions(all), map[string]bool{"s/a": true}; !reflect.DeepEqual(got, want) {
+		t.Errorf("noisy = %v, want %v", got, want)
+	}
+}
+
+// TestNoActionIsNoisy checks that no scenario marks an action noisy: CI's
+// report measures each action's noise instead (#576), so every action's
+// history moves to the steady set, and #582 removes the sets.
+func TestNoActionIsNoisy(t *testing.T) {
 	all, err := scenario.All()
 	if err != nil {
 		t.Fatal(err)
 	}
-	noisy := noisyActions(all)
-	for _, name := range []string{"read-large-file-cold/read", "write-large-file/flush-middle"} {
-		if !noisy[name] {
-			t.Errorf("%s isn't noisy", name)
-		}
-	}
-	if noisy["create-rename-delete/rename"] {
-		t.Error("create-rename-delete/rename is noisy")
+	if noisy := noisyActions(all); len(noisy) > 0 {
+		t.Errorf("noisy actions: %v", noisy)
 	}
 }
 
@@ -97,7 +101,8 @@ func TestRunSeries(t *testing.T) {
 	if err := json.Unmarshal(b, &got); err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 1 || got[0].Name != "read-large-file-cold/read" || got[0].Value != 5000 {
+	// No action is noisy now.
+	if len(got) != 0 {
 		t.Errorf("noisy = %+v", got)
 	}
 
@@ -105,7 +110,7 @@ func TestRunSeries(t *testing.T) {
 	if err := run(t.Context(), []string{"series", "-set", "steady", in}, &stdout, &stderr); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(stdout.String(), `"name": "list-folder/list"`) || strings.Contains(stdout.String(), "read-large-file-cold") {
+	if !strings.Contains(stdout.String(), `"name": "list-folder/list"`) || !strings.Contains(stdout.String(), `"name": "read-large-file-cold/read"`) {
 		t.Errorf("steady = %s", stdout.String())
 	}
 }
