@@ -71,6 +71,18 @@ func mountServer(t *testing.T, addr, cache string) string {
 	return p.addr()
 }
 
+// proxyHops returns the proxies mounts' traffic passes: env.proxy, and the
+// passthroughs in front of it, or of another server.
+func proxyHops() []*proxy {
+	signIns.mu.Lock()
+	defer signIns.mu.Unlock()
+	hops := []*proxy{env.proxy}
+	for _, p := range signIns.passthroughs {
+		hops = append(hops, p)
+	}
+	return hops
+}
+
 // storeSignIn stores signIn for the server at addr where a mount reads it,
 // as flarefs login would: in Credential Manager, under the entry for addr,
 // which mountServer makes the Device's own. The entries stay until

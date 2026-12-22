@@ -106,7 +106,12 @@ const stallAfter = 5 * time.Minute
 // its mounts and wrangler dev were doing. Without it, go test's own
 // timeout ends the binary first, and neither log is shown (#564).
 type stallWatch struct {
-	t    *testing.T
+	t stallLog
+	// after is stallAfter, and every how often it checks, except in tests.
+	after, every time.Duration
+	// hops returns the proxies the mounts' traffic passes.
+	hops func() []*proxy
+
 	mu   sync.Mutex
 	last time.Time
 	done chan struct{}
@@ -114,12 +119,26 @@ type stallWatch struct {
 	wg   sync.WaitGroup
 }
 
+// stallLog is what a stallWatch needs of a *testing.T.
+type stallLog interface {
+	Helper()
+	Logf(format string, args ...any)
+	Errorf(format string, args ...any)
+}
+
 // watchForStall watches the scenario that t runs on tgt until stop.
 func watchForStall(t *testing.T, tgt *mountsTarget) *stallWatch {
-	w := &stallWatch{t: t, last: time.Now(), done: make(chan struct{})}
-	w.wg.Go(func() { w.watch(tgt) })
+	w := newStallWatch(t, tgt, proxyHops, stallAfter, 10*time.Second)
 	// Also on a Fatal, before the test ends, as the watch logs to t.
 	t.Cleanup(w.stop)
+	return w
+}
+
+// newStallWatch watches tgt, whose mounts' traffic passes hops, until stop: every
+// so often, for a run that hasn't finished after so long.
+func newStallWatch(t stallLog, tgt *mountsTarget, hops func() []*proxy, after, every time.Duration) *stallWatch {
+	w := &stallWatch{t: t, after: after, every: every, hops: hops, last: time.Now(), done: make(chan struct{})}
+	w.wg.Go(func() { w.watch(tgt) })
 	return w
 }
 
@@ -139,7 +158,7 @@ func (w *stallWatch) stop() {
 }
 
 func (w *stallWatch) watch(tgt *mountsTarget) {
-	tick := time.NewTicker(10 * time.Second)
+	tick := time.NewTicker(w.every)
 	defer tick.Stop()
 	for {
 		select {
@@ -150,10 +169,13 @@ func (w *stallWatch) watch(tgt *mountsTarget) {
 		w.mu.Lock()
 		idle := time.Since(w.last)
 		w.mu.Unlock()
-		if idle < stallAfter {
+		if idle < w.after {
 			continue
 		}
 		w.t.Errorf("no run finished for %s: the scenario has stalled", idle.Round(time.Second))
+		// First, as the calls below take time, and killing the mounts ends
+		// their requests.
+		w.t.Logf("--- the proxies' unfinished requests, as it stalled:\n%s", hopsReport(w.hops()))
 		for _, m := range tgt.all() {
 			w.t.Logf("--- the end of the log of the mount on %s, as it stalled:\n%s", m.dir, lastLines(m.logText(), 300))
 			w.t.Logf("--- the metrics of the mount on %s, as it stalled:\n%s", m.dir, mountMetrics(tgt, m))
