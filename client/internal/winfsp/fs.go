@@ -330,7 +330,9 @@ func (f *FS) open(ctx context.Context, req vfs.OpenRequest, describe func(vfs.En
 	if !e.Folder {
 		if err := f.awaitDetachedLocked(ctx, req.Path, key, e.ID); err != nil {
 			f.mu.Unlock()
-			f.abandon(ctx, req, e, h)
+			if err := h.Close(); err != nil {
+				f.log.DebugContext(ctx, "releasing a Handle", slog.Uint64("id", e.ID), slog.Any("err", err))
+			}
 			f.mu.Lock()
 			return 0, Info{}, err
 		}
@@ -498,7 +500,6 @@ func (f *FS) Close(fc uintptr) {
 	ctx, span := tracing.Start(f.ctx, "Close")
 	var err error
 	defer f.end(ctx, span, "Close", time.Now(), &err)
-	defer f.closing(fc)()
 	f.mu.Lock()
 	fl := f.files[fc]
 	delete(f.files, fc)
@@ -516,6 +517,9 @@ func (f *FS) Close(fc uintptr) {
 	if fl == nil {
 		return
 	}
+	// Once the file is gone from f.files, so that hurry can't add it to
+	// those that linger afterwards.
+	defer f.closing(fc)()
 	if al, ok := f.fsys.(allocator); ok && deallocate {
 		al.Deallocate(fl.id)
 	}

@@ -206,22 +206,30 @@ func TestCreateAtAnAttachedName(t *testing.T) {
 		}
 	})
 	t.Run("a name that's taken", func(t *testing.T) {
+		f, _ := newTestFS(t)
+		openToRead(t, f, `\Docs\a.txt`)
+		if err := create(f, 0); Status(err) != fserr.StatusObjectNameCollision {
+			t.Errorf("Create = %v, want a name collision", err)
+		}
+	})
+	t.Run("a name that's Delete pending", func(t *testing.T) {
 		f, fake := newTestFS(t)
 		openToRead(t, f, `\Docs\a.txt`)
-		fake.openErr = &session.RefusalError{Code: flarefsv1.Code_CODE_EXISTS}
-		if err := create(f, 0); Status(err) != fserr.StatusObjectNameCollision {
-			t.Errorf("Create = %v, want the server's refusal", err)
+		fake.set(vfs.Entry{ID: 3, Parent: 2, Name: "a.txt", DeletePending: true})
+		if err := create(f, 0); Status(err) != fserr.StatusDeletePending {
+			t.Errorf("Create = %v, want Delete pending", err)
 		}
 	})
 	t.Run("a name the cache still thinks is taken", func(t *testing.T) {
 		f, fake := newTestFS(t)
 		openToRead(t, f, `\Docs\a.txt`)
-		fake.replaceA() // the fake opens 4 where the server would create it
-		if err := create(f, 0); Status(err) != fserr.StatusSharingViolation {
-			t.Errorf("Create = %v, want a Sharing violation", err)
+		if err := create(f, 0); Status(err) != fserr.StatusObjectNameCollision {
+			t.Errorf("Create = %v, want a name collision", err)
 		}
-		if got := fake.calls(); !slices.Equal(got, []string{"cleanup true", "close"}) {
-			t.Errorf("calls %q, want the new file deleted again", got)
+		// The server, where the name may be free, would make a file that
+		// then has to be refused.
+		if len(fake.opens) != 1 {
+			t.Errorf("asked the server for %d opens, want only the first", len(fake.opens))
 		}
 	})
 }
@@ -293,6 +301,56 @@ func TestOpensTriedOverAndOver(t *testing.T) {
 		}
 		if at, _ := p.sent(); len(at) < 2 || len(at) > tries+10 {
 			t.Errorf("prompted %d times in %v of tries, want about one a try at most", len(at), tries*closeWait)
+		}
+		f.Close(fc)
+	})
+}
+
+// TestHurryAfterClose checks that an open waiting for a file whose Close
+// comes just before it prompts for it leaves nothing lingering, which would
+// be prompted for ever and hold up the unmount.
+func TestHurryAfterClose(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := &prompts{mapped: true}
+		f, _ := lingerFS(t, p)
+		fc := openToRead(t, f, `\Docs\a.txt`)
+		f.Cleanup(fc, `\Docs\a.txt`, 0)
+		f.Close(fc)
+		f.hurry(fc)
+		if n := len(f.linger.files); n != 0 {
+			t.Errorf("%d files linger, want none", n)
+		}
+		f.finishLingering()
+		if took := time.Since(p.start); took != 0 {
+			t.Errorf("the unmount took %v, want no wait", took)
+		}
+	})
+}
+
+// TestHurryDuringAPrompt checks that a prompt being sent when an open
+// starts to wait leaves the timer to the prompt made for that open. If both
+// set it, the later prompts come further apart, and the open's own is put
+// off if it's still due.
+func TestHurryDuringAPrompt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		var at []time.Duration
+		var fc uintptr
+		f := NewFS(t.Context(), newFakeFS(), nil, nil)
+		f.promptWith(func([]Notification) error {
+			at = append(at, time.Since(start))
+			if len(at) == 1 {
+				f.hurry(fc)
+			}
+			return nil
+		})
+		fc = openToRead(t, f, `\Docs\a.txt`)
+		f.Cleanup(fc, `\Docs\a.txt`, 0)
+		f.lingers(fc)
+		time.Sleep(3 * firstPrompt)
+		synctest.Wait()
+		if want := []time.Duration{firstPrompt, firstPrompt, 3 * firstPrompt}; !slices.Equal(at, want) {
+			t.Errorf("prompted at %v, want %v", at, want)
 		}
 		f.Close(fc)
 	})

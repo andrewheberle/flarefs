@@ -5,14 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log/slog"
 	"slices"
 	"strings"
 	"time"
 	"unicode"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
-	"github.com/andrewheberle/flarefs/client/internal/logattr"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
@@ -124,10 +122,16 @@ func (f *FS) renamed(fl *file, target []string) {
 	}
 }
 
-// checkVacant refuses to create a file at a name that's still attached to
-// another, before the server is asked to: refusing it afterwards would
-// leave the new file behind. If the name isn't free, the server's refusal
-// stands instead.
+// checkVacant answers a create at a name that's still attached to a file
+// without asking the server, unless the name is let go of in time. The
+// server might make the file, and refusing it afterwards would leave it
+// behind: deleting it again needs access the create may not have asked for,
+// and could take what another Session had saved to it meanwhile. So a name
+// that's taken is refused as the server would refuse it, going by the
+// cache, and one that's free gets a Sharing violation.
+//
+// An open that attaches the name while the server is making the file isn't
+// caught here. The create is still refused then, and leaves an empty file.
 func (f *FS) checkVacant(ctx context.Context, path []string) error {
 	key := nameKey(path)
 	f.mu.Lock()
@@ -136,8 +140,15 @@ func (f *FS) checkVacant(ctx context.Context, path []string) error {
 	if !attached {
 		return nil
 	}
-	if _, err := f.fsys.Resolve(ctx, path); !errors.Is(err, fs.ErrNotExist) || errors.Is(err, vfs.ErrPathNotFound) {
-		return nil //nolint:nilerr // the create meets the same error
+	e, err := f.fsys.Resolve(ctx, path)
+	switch {
+	case err == nil && e.DeletePending:
+		return fmt.Errorf("creating %s: %w", tracing.Quote(strings.Join(path, `\`)), vfs.ErrDeletePending)
+	case err == nil:
+		return fmt.Errorf("creating %s: %w", tracing.Quote(strings.Join(path, `\`)),
+			&session.RefusalError{Code: flarefsv1.Code_CODE_EXISTS, Detail: "the name is taken"})
+	case !errors.Is(err, fs.ErrNotExist) || errors.Is(err, vfs.ErrPathNotFound):
+		return err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -187,19 +198,5 @@ func (f *FS) awaitDetachedLocked(ctx context.Context, path []string, key string,
 				Detail: "this machine still has the file that was here before open or mapped (#580)",
 			})
 		}
-	}
-}
-
-// abandon lets go of an open that was made and is now refused. A file it
-// created is deleted again: checkVacant catches all but one whose name the
-// cache still gave to another file.
-func (f *FS) abandon(ctx context.Context, req vfs.OpenRequest, e vfs.Entry, h vfs.Handle) {
-	if req.Disposition == vfs.DispositionCreate {
-		if err := h.Cleanup(ctx, true); err != nil {
-			f.log.WarnContext(ctx, "deleting a file whose create was refused", slog.Uint64("id", e.ID), logattr.Local("err", err))
-		}
-	}
-	if err := h.Close(); err != nil {
-		f.log.DebugContext(ctx, "releasing a Handle", slog.Uint64("id", e.ID), slog.Any("err", err))
 	}
 }

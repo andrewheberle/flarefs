@@ -53,8 +53,8 @@ type lingering struct {
 type lingerer struct {
 	timer *time.Timer
 	gap   time.Duration // until the prompt after the next
-	// hurried is set once an open has waited for the file's Close.
-	hurried bool
+	// hurries counts the times hurry took over the prompts.
+	hurries int
 }
 
 // promptWith has files that linger after Cleanup prompted through send.
@@ -67,9 +67,14 @@ func (f *FS) promptWith(send func([]Notification) error) {
 }
 
 // lingers notes that fc has been cleaned up, and prompts for its Close
-// until it comes.
+// until it comes. It does nothing if the Close has come already.
 func (f *FS) lingers(fc uintptr) {
 	l := &f.linger
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.files[fc] == nil {
+		return
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.send == nil || l.finished || l.files[fc] != nil {
@@ -91,10 +96,11 @@ func (f *FS) hurry(fc uintptr) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	file := l.files[fc]
-	if l.finished || file == nil || file.gap == 0 || file.hurried && file.gap <= 2*firstPrompt {
+	if l.finished || file == nil || file.gap == 0 || file.hurries > 0 && file.gap <= 2*firstPrompt {
 		return
 	}
-	file.hurried, file.gap = true, 2*firstPrompt
+	file.hurries++
+	file.gap = 2 * firstPrompt
 	file.timer.Reset(0)
 }
 
@@ -130,6 +136,7 @@ func (f *FS) prompt(fc uintptr) {
 		l.mu.Unlock()
 		return
 	}
+	hurries := file.hurries
 	l.sending.Add(1)
 	l.mu.Unlock()
 	f.sendPrompt(fc)
@@ -137,7 +144,9 @@ func (f *FS) prompt(fc uintptr) {
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.finished || file.gap == 0 {
+	// If hurry came while this was being sent, its own prompt sets the
+	// timer for the next.
+	if l.finished || file.gap == 0 || file.hurries != hurries {
 		return
 	}
 	file.timer.Reset(file.gap)
