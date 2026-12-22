@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -76,15 +77,17 @@ func TestScenarios(t *testing.T) {
 			if err := tgt.noteRetries(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			if err := tgt.retries.Err(); err != nil {
-				t.Error(err)
-			}
 			if lost := lostConnection(tgt.all()...); lost != "" {
 				t.Fatalf("the counts mean nothing: %s", lost)
 			}
 			var report bytes.Buffer
 			_ = scenario.Report(&report, r)
 			t.Logf("\n%s", report.String())
+			// Before the result is kept or a budget written, as its times
+			// and counts aren't those of a sound run.
+			if err := tgt.retries.Err(); err != nil {
+				t.Fatal(err)
+			}
 			mu.Lock()
 			results.Scenarios = append(results.Scenarios, r)
 			mu.Unlock()
@@ -276,8 +279,13 @@ func (m *mountsTarget) mount(session string, mnt *mount) {
 // called once for each mount, as it's replaced or the scenario ends.
 func (m *mountsTarget) noteRetries(ctx context.Context) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	for s, addr := range m.addrs {
+	addrs := maps.Clone(m.addrs)
+	m.mu.Unlock()
+	// The stall watchdog needs the lock to kill a mount that doesn't answer,
+	// and has stopped by the scenario's end.
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	for s, addr := range addrs {
 		if err := m.retries.Add(ctx, http.DefaultClient, s, "http://"+addr+"/metrics"); err != nil {
 			return err
 		}

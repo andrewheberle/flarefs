@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -26,8 +27,9 @@ type pipeListener struct {
 	closed chan struct{}
 	// dials counts the connections made.
 	dials atomic.Int32
-	// wrap, if set, wraps the server's end of each connection.
-	wrap func(net.Conn) net.Conn
+	// wrap and wrapClient, if set, wrap the server's and the client's end
+	// of each connection.
+	wrap, wrapClient func(net.Conn) net.Conn
 }
 
 func (l *pipeListener) dial(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -38,6 +40,9 @@ func (l *pipeListener) dial(ctx context.Context, _, _ string) (net.Conn, error) 
 	select {
 	case l.conns <- server:
 		l.dials.Add(1)
+		if l.wrapClient != nil {
+			return l.wrapClient(client), nil
+		}
 		return client, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -367,4 +372,132 @@ func TestCancelEndsAStalledTransfer(t *testing.T) {
 			}
 		}
 	})
+}
+
+// deadUplink is a client's end of a connection that takes no more writes
+// once dead is closed, as when the network drops everything sent. They
+// return only once the connection is given up, at gone.
+type deadUplink struct {
+	net.Conn
+	dead, gone chan struct{}
+}
+
+func (c *deadUplink) Write(b []byte) (int, error) {
+	select {
+	case <-c.dead:
+		<-c.gone
+		return 0, net.ErrClosed
+	default:
+		return c.Conn.Write(b)
+	}
+}
+
+// TestStallWithABlockedWrite checks that a transfer settles when its HTTP/2
+// connection no longer takes writes. Reading and closing a response's body
+// both write to the connection, holding or waiting for a mutex, and
+// cancelling the request ends neither. It runs in real time for the reason
+// TestSlowTransfersArentStalled does.
+func TestStallWithABlockedWrite(t *testing.T) {
+	chunk := bytes.Repeat([]byte("chunk"), 40_000)
+	const stallAfter = 300 * time.Millisecond
+	tests := []struct {
+		name string
+		// dead is how many connections die; the rest work.
+		dead    int32
+		cancel  bool
+		wantErr error
+	}{
+		{"the retry works", 1, false, nil},
+		{"the retry stalls too", 2, false, ErrTransferFailed},
+		{"cancelled by the caller", 1, true, context.Canceled},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			gone := make(chan struct{})
+			var mu sync.Mutex
+			var links []chan struct{}
+			var tries atomic.Int32
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			f, l := stallServer(t, true, func(w http.ResponseWriter, r *http.Request) {
+				n := tries.Add(1)
+				if n > tt.dead {
+					serveChunk(w, r, chunk)
+					return
+				}
+				w.Header().Set("Content-Length", fmt.Sprint(len(chunk)))
+				_ = http.NewResponseController(w).Flush()
+				mu.Lock()
+				close(links[n-1])
+				mu.Unlock()
+				_, _ = w.Write(chunk[:len(chunk)/2])
+				_ = http.NewResponseController(w).Flush()
+				if tt.cancel {
+					time.AfterFunc(stallAfter/3, cancel)
+				}
+				<-r.Context().Done()
+			})
+			// Before stallServer's cleanup, which closes the connections.
+			t.Cleanup(func() { close(gone) })
+			l.wrapClient = func(c net.Conn) net.Conn {
+				mu.Lock()
+				defer mu.Unlock()
+				links = append(links, make(chan struct{}))
+				return &deadUplink{Conn: c, dead: links[len(links)-1], gone: gone}
+			}
+			f.StallAfter, f.RetryFor = stallAfter, stallAfter
+			if tt.cancel {
+				f.StallAfter = time.Minute
+			}
+			done := make(chan error, 1)
+			go func() { done <- transfer(ctx, f, false, chunk) }()
+			select {
+			case err := <-done:
+				if !errors.Is(err, tt.wantErr) {
+					t.Errorf("err = %v, want %v", err, tt.wantErr)
+				}
+			case <-time.After(10 * time.Second):
+				t.Error("the transfer is still waiting for the connection")
+			}
+		})
+	}
+}
+
+// TestCorruptChunkWhoseAnswerStalls checks that the server's mark of a
+// corrupt chunk, or its answer that it has none, stands though the rest of
+// the answer never arrives.
+func TestCorruptChunkWhoseAnswerStalls(t *testing.T) {
+	tests := []struct {
+		name string
+		code int
+		mark string
+		want error
+	}{
+		{"corrupt", http.StatusInternalServerError, "corrupt", ErrCorruptChunk},
+		{"missing", http.StatusNotFound, "", ErrNoChunk},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			eachProtocol(t, func(t *testing.T, http2 bool) {
+				var tries atomic.Int32
+				f, _ := stallServer(t, http2, func(w http.ResponseWriter, r *http.Request) {
+					tries.Add(1)
+					if tt.mark != "" {
+						w.Header().Set(chunkStatusHeader, tt.mark)
+					}
+					w.WriteHeader(tt.code)
+					_ = http.NewResponseController(w).Flush()
+					<-r.Context().Done()
+				})
+				start := time.Now()
+				if err := transfer(t.Context(), f, false, []byte("chunk")); !errors.Is(err, tt.want) {
+					t.Errorf("err = %v, want %v", err, tt.want)
+				}
+				if took := time.Since(start); took != 0 || tries.Load() != 1 {
+					t.Errorf("took %s and %d tries, want one that doesn't wait", took, tries.Load())
+				}
+			})
+		})
+	}
 }

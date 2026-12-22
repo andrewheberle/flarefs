@@ -323,9 +323,33 @@ func (f HTTPFetcher) try(ctx context.Context, method string, hash [32]byte, body
 			req.Header.Set(chunkPassHeader, pass)
 		}
 	}
+	// Cancelling the request doesn't always end it: over HTTP/2, reading and
+	// closing the response's body can wait to write to a connection that no
+	// longer takes writes, for as long as the system keeps it open. So a
+	// try that's cancelled leaves send behind, to end with the connection.
+	type result struct {
+		a   answer
+		err error
+	}
+	sent := make(chan result, 1)
+	go func() {
+		a, err := send(req, conns, progress)
+		sent <- result{a, err}
+	}()
+	select {
+	case r := <-sent:
+		return r.a, r.err
+	case <-ctx.Done():
+		return answer{}, context.Cause(ctx) //nolint:wrapcheck // do says what failed.
+	}
+}
+
+// send makes the request with conns and reads the answer, calling progress
+// as it sends and receives. See try, which may stop waiting for it.
+func send(req *http.Request, conns *http.Transport, progress func()) (answer, error) {
 	client := &http.Client{Transport: conns}
 	if req.Header.Get(chunkPassHeader) != "" {
-		client = keepPassOn(client, u.Host)
+		client = keepPassOn(client, req.URL.Host)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -333,21 +357,25 @@ func (f HTTPFetcher) try(ctx context.Context, method string, hash [32]byte, body
 	}
 	defer func() { _ = resp.Body.Close() }()
 	progress()
-	if span.IsRecording() {
+	if span := trace.SpanFromContext(req.Context()); span.IsRecording() {
 		setRay(span, resp.Header.Get("CF-Ray"))
 	}
 	a := answer{code: resp.StatusCode, status: resp.Status}
 	a.corrupt = a.code == http.StatusInternalServerError && resp.Header.Get(chunkStatusHeader) == "corrupt"
 	received := progressReader{resp.Body, progress}
-	if method == http.MethodGet && a.code == http.StatusOK {
+	if req.Method == http.MethodGet && a.code == http.StatusOK {
 		if a.body, err = io.ReadAll(io.LimitReader(received, MaxChunkLength+1)); err != nil {
 			return answer{}, fmt.Errorf("reading the chunk: %w", err)
 		}
 		return a, nil
 	}
+	// These are final, so they don't wait for the rest, which could stall.
+	if a.corrupt || a.code == http.StatusNotFound {
+		return a, nil
+	}
 	// The rest says nothing more, and is read so the connection can be used
 	// again. Failing to matters only if it stalled.
-	if _, err := io.Copy(io.Discard, io.LimitReader(received, 4096)); err != nil && context.Cause(ctx) != nil {
+	if _, err := io.Copy(io.Discard, io.LimitReader(received, 4096)); err != nil && context.Cause(req.Context()) != nil {
 		return answer{}, fmt.Errorf("reading the answer: %w", err)
 	}
 	return a, nil
