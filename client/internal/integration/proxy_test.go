@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -216,8 +217,10 @@ type proxy struct {
 	// tracked are the open connections, and how far each one's request has
 	// got.
 	tracked map[*proxied]struct{}
-	down    bool
-	stalled bool
+	// accepted counts the connections accepted.
+	accepted int
+	down     bool
+	stalled  bool
 	// onUpload runs once, the next time a chunk upload starts.
 	onUpload func()
 	// served are the chunks the edge cache has, which answers their GETs:
@@ -286,11 +289,22 @@ func (p *proxy) close() {
 }
 
 func (p *proxy) serve() {
+	// On Windows, an accept can stay pending, with connections waiting,
+	// while the thread that started it is blocked in a call on a mount. Go
+	// lends a waiting goroutine's thread to others, such as a test's file
+	// calls on a mount whose traffic comes through here. Then they wait for
+	// the mount, the mount for its uploads, and the uploads for this accept
+	// (#575). So the accepts get a thread nothing else uses, which ends with
+	// this goroutine.
+	runtime.LockOSThread()
 	for {
 		c, err := p.ln.Accept()
 		if err != nil {
 			return
 		}
+		p.mu.Lock()
+		p.accepted++
+		p.mu.Unlock()
 		go p.handle(c)
 	}
 }

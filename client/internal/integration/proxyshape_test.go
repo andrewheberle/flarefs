@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"runtime/pprof"
 	"slices"
 	"strings"
 	"sync"
@@ -288,6 +289,43 @@ func TestProxyUnfinished(t *testing.T) {
 		}
 		line(t, stageHeaders, stageAccepted)
 	})
+}
+
+// TestProxyAcceptsOnItsOwnThread checks that a proxy's accepts have a thread
+// nothing else uses. Without one, on Windows, this process's file calls on a
+// mount could block the thread an accept needs to complete, and wait for that
+// accept in turn (#575). That depends on which threads Go picks, so this
+// checks the goroutine rather than the deadlock, which list-folder's seeding
+// hit in about 1 run in 6 of its CI job.
+func TestProxyAcceptsOnItsOwnThread(t *testing.T) {
+	p, err := newProxy("127.0.0.1:1", profile{name: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.close()
+	// accepting has the first line of each goroutine in serve, such as
+	// "goroutine 7 [IO wait, locked to thread]:".
+	accepting := func() []string {
+		var dump strings.Builder
+		if err := pprof.Lookup("goroutine").WriteTo(&dump, 2); err != nil {
+			t.Fatal(err)
+		}
+		var found []string
+		for g := range strings.SplitSeq(dump.String(), "\n\n") {
+			if strings.Contains(g, "(*proxy).serve(") && strings.Contains(g, ".Accept(") {
+				first, _, _ := strings.Cut(g, "\n")
+				found = append(found, first)
+			}
+		}
+		return found
+	}
+	// The harness's proxy, and this one.
+	eventually(t, 5*time.Second, "two proxies accepting", func() bool { return len(accepting()) >= 2 })
+	for _, g := range accepting() {
+		if !strings.Contains(g, "locked to thread") {
+			t.Errorf("a proxy accepts on a thread it shares: %s", g)
+		}
+	}
 }
 
 // TestProxyProfile checks how FLAREFS_PROXY_PROFILE and the overrides pick

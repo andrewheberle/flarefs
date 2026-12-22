@@ -42,7 +42,7 @@ func TestScenariosStallWatch(t *testing.T) {
 	<-arrived
 
 	var log stallRecorder
-	w := newStallWatch(&log, &mountsTarget{}, p, 50*time.Millisecond, 10*time.Millisecond)
+	w := newStallWatch(&log, &mountsTarget{}, func() []*proxy { return []*proxy{p} }, 50*time.Millisecond, 10*time.Millisecond)
 	defer w.stop()
 	eventually(t, 5*time.Second, "the watch to end", func() bool {
 		return strings.Contains(log.text(), "wrangler dev's log")
@@ -50,6 +50,7 @@ func TestScenariosStallWatch(t *testing.T) {
 	got := log.text()
 	for _, want := range []string{
 		"FAIL: no run finished for ",
+		"1 connections accepted",
 		"PUT /v1/volumes/dev/chunks/held for host ",
 		stageForwarded,
 	} {

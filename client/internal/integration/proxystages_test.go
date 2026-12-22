@@ -86,6 +86,24 @@ func (p *proxy) finish(x *proxied) {
 	x.finished = true
 }
 
+// hopsReport says, for each proxy, how many connections it has accepted and
+// which requests it hasn't finished. A request its client has sent that no
+// proxy lists hasn't been accepted. It leaves out proxies whose connections
+// have all closed, such as those of mounts since replaced.
+func hopsReport(hops []*proxy) string {
+	var b strings.Builder
+	for _, p := range hops {
+		p.mu.Lock()
+		accepted, open := p.accepted, len(p.tracked)
+		p.mu.Unlock()
+		if accepted > 0 && open == 0 {
+			continue
+		}
+		fmt.Fprintf(&b, "%s to %s, %d connections accepted, unfinished:\n%s\n", p.addr(), p.target, accepted, p.unfinished())
+	}
+	return b.String()
+}
+
 // unfinished describes each request the proxy hasn't answered in full, and
 // each connection that has yet to send one, oldest first, a line each: the
 // stages it has reached, and how long it has been at the last.

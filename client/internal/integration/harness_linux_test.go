@@ -28,6 +28,9 @@ func mountServer(_ *testing.T, addr, _ string) string {
 	return addr
 }
 
+// proxyHops returns the proxies mounts' traffic passes: only env.proxy.
+func proxyHops() []*proxy { return []*proxy{env.proxy} }
+
 // tearDownSignIns removes what storeSignIn stored: nothing, as each mount's
 // credentials file is in a temporary folder of the test's.
 func tearDownSignIns() {}
