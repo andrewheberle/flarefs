@@ -1,0 +1,88 @@
+name: AB test (temporary)
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  ab:
+    name: ab ${{ matrix.n }}
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3]
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      # The commit before #590, and #590.
+      A: 3f37ba4
+      B: dc6127b
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: server/.node-version
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: client/go.mod
+          cache-dependency-path: client/go.sum
+      - name: Install WinFsp
+        shell: pwsh
+        run: |
+          winget install --id=WinFsp.WinFsp --source=winget --exact --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+          if (-not (Test-Path 'C:\Program Files (x86)\WinFsp\bin\winfsp-x64.dll')) { choco install winfsp -y --no-progress }
+          if (-not (Test-Path 'C:\Program Files (x86)\WinFsp\bin\winfsp-x64.dll')) { throw 'WinFsp is not installed' }
+      - name: Make a Dev Drive
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_Processor | Format-List Name, NumberOfLogicalProcessors, MaxClockSpeed
+          $vhd = Join-Path $env:RUNNER_TEMP 'devdrive.vhdx'
+          $script = Join-Path $env:RUNNER_TEMP 'devdrive.txt'
+          @("create vdisk file=`"$vhd`" maximum=65536 type=expandable", "select vdisk file=`"$vhd`"", 'attach vdisk', 'convert gpt', 'create partition primary', 'assign letter=R') | Set-Content -Encoding ascii $script
+          diskpart /s $script
+          if ($LASTEXITCODE -ne 0) { throw "diskpart exited with $LASTEXITCODE" }
+          Format-Volume -DriveLetter R -DevDrive -FileSystem ReFS -Confirm:$false -Force -ErrorAction Stop | Out-Null
+          New-Item -ItemType Directory -Path 'R:\tmp' | Out-Null
+          "FLAREFS_INTEGRATION_TMP=R:\tmp" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          exit 0
+      - name: Keep Defender off the mounts
+        shell: pwsh
+        run: |
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+            Add-MpPreference -ExclusionPath 'W:\', 'X:\', 'Y:\', 'Z:\' -ErrorAction Stop
+          } catch { Write-Host "Couldn't change Defender's settings: $_" }
+          exit 0
+      - name: Check out both versions
+        run: |
+          for v in A B; do
+            git worktree add --detach "../$v" "${!v}"
+            (cd "../$v/server" && npm ci)
+            sed -i 's|startMount(t, "", "--metrics-addr", "127.0.0.1:0")|startMount(t, "", "--metrics-addr", "127.0.0.1:0", "--trace-file", os.Getenv("AB_TRACE"), "--trace-min-duration", "0")|' "../$v/client/internal/integration/bench_test.go"
+            grep -c AB_TRACE "../$v/client/internal/integration/bench_test.go"
+          done
+      - name: Alternate them
+        env:
+          FLAREFS_BENCH_REPEAT: "9"
+        run: |
+          mkdir -p out
+          out=$(cygpath -m "$PWD/out")
+          i=0
+          for v in A B B A A B B A; do
+            i=$((i + 1))
+            (cd "../$v/client" && AB_TRACE="$out/$i-$v.trace" FLAREFS_BENCH_RESULTS="$out/$i-$v.json" \
+              go test -tags integration,bench -count=1 -v -timeout 8m -run 'TestScenarios/write-large-file-warm$' ./internal/integration/) > "out/$i-$v.log" 2>&1 || echo "$i-$v failed"
+            grep -A3 'write-large-file-warm (' "out/$i-$v.log" || tail -30 "out/$i-$v.log"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: ${{ !cancelled() }}
+        with:
+          name: ab-${{ matrix.n }}
+          path: out
