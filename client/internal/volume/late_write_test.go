@@ -101,6 +101,22 @@ func TestWritesAfterCleanupAreCommitted(t *testing.T) {
 			opens: 2, content: "lateinal",
 		},
 		{
+			// It shares writing, so it stands in the way of the open the
+			// application made, which didn't, but not of the late save's.
+			name: "reconnected during the Commit, with another Session reading it", before: "mine",
+			during: func(_ *testing.T, s *server, fsys *FS) {
+				s.setOnOpen(func(o *flarefsv1.Open) error {
+					if o.GetDisposition() == flarefsv1.Disposition_DISPOSITION_OPEN && !sameAccess(o.GetShare(), vfs.ShareAll) {
+						return refusal(flarefsv1.Code_CODE_SHARING_VIOLATION)
+					}
+					return nil
+				})
+				s.dropSession()
+				fsys.Reconnected(false)
+			},
+			opens: 2, content: "lateinal",
+		},
+		{
 			name: "the open doesn't reach the server", before: "mine",
 			since: func(_ *testing.T, s *server, _ *FS) {
 				s.setOnOpen(func(*flarefsv1.Open) error { return fmt.Errorf("sending: %w", session.ErrDisconnected) })

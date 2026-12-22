@@ -1,6 +1,7 @@
 package winfsp
 
 import (
+	"context"
 	"log/slog"
 	"strings"
 	"sync"
@@ -16,7 +17,7 @@ const (
 	// once its view is unmapped.
 	maxPrompt = 30 * time.Second
 	// lingerAtUnmount is how long an unmount waits for prompted files to
-	// close.
+	// close, the prompts included.
 	lingerAtUnmount = 2 * time.Second
 )
 
@@ -34,8 +35,11 @@ type lingering struct {
 	mu sync.Mutex
 	// send sends notifications to the driver; nil to prompt for nothing.
 	// It's set once, before any file lingers.
-	send  func([]Notification) error
-	files map[uintptr]*lingerer
+	send func([]Notification) error
+	// ctx is the prompts', which cancel ends at an unmount.
+	ctx    context.Context
+	cancel context.CancelFunc
+	files  map[uintptr]*lingerer
 	// finished is set once nothing more is to be prompted, and sending
 	// counts the prompts being sent.
 	finished bool
@@ -56,6 +60,7 @@ func (f *FS) promptWith(send func([]Notification) error) {
 	f.linger.mu.Lock()
 	defer f.linger.mu.Unlock()
 	f.linger.send = send
+	f.linger.ctx, f.linger.cancel = context.WithCancel(f.ctx)
 }
 
 // lingers notes that fc has been cleaned up, and prompts for its Close
@@ -123,7 +128,9 @@ func (f *FS) prompt(fc uintptr) {
 // name it knows it by: the one it was opened under, or that this machine
 // last renamed it to. That isn't where the file is if another Session has
 // moved it, and where it is isn't that name if a folder it's in was renamed
-// here, so it's sent both.
+// here, so it's sent both. Finding where it is can wait on the server, so
+// nothing is sent once the prompts' context has ended: the file system may
+// be gone soon after.
 func (f *FS) sendPrompt(fc uintptr) {
 	fl, err := f.file(fc)
 	if err != nil {
@@ -133,9 +140,12 @@ func (f *FS) sendPrompt(fc uintptr) {
 	names := []Notification{{Path: fl.name}}
 	fl.mu.Unlock()
 	if paths, ok := f.fsys.(pathFinder); ok {
-		if path, err := paths.Path(f.ctx, fl.id); err == nil && !strings.EqualFold(winPath(path), names[0].Path) {
+		if path, err := paths.Path(f.linger.ctx, fl.id); err == nil && !strings.EqualFold(winPath(path), names[0].Path) {
 			names = append(names, Notification{Path: winPath(path)})
 		}
+	}
+	if f.linger.ctx.Err() != nil {
+		return
 	}
 	if err := f.linger.send(names); err != nil {
 		f.log.DebugContext(f.ctx, "prompting for a file's close", slog.Uint64("id", fl.id), slog.Any("err", err))
@@ -145,7 +155,9 @@ func (f *FS) sendPrompt(fc uintptr) {
 // finishLingering prompts for every file that lingers, for an unmount, and
 // waits a little for them to close. What's still mapped then isn't saved to
 // the file, as its program may be half way through a change: it's recovered
-// at the next start (ADR 0014). Nothing is prompted for once it returns.
+// at the next start (ADR 0014). Nothing is prompted for once it returns. The
+// wait covers sending the prompts, but for one already with the driver,
+// which gives up by itself soon after (promptWait).
 func (f *FS) finishLingering() {
 	l := &f.linger
 	l.mu.Lock()
@@ -163,13 +175,18 @@ func (f *FS) finishLingering() {
 	}
 	l.mu.Unlock()
 	if empty != nil {
-		for _, fc := range fcs {
-			f.sendPrompt(fc)
-		}
+		l.sending.Go(func() {
+			for _, fc := range fcs {
+				f.sendPrompt(fc)
+			}
+		})
 		select {
 		case <-empty:
 		case <-time.After(lingerAtUnmount):
 		}
+	}
+	if l.cancel != nil {
+		l.cancel()
 	}
 	l.sending.Wait()
 }

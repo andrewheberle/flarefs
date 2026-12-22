@@ -32,7 +32,8 @@ type handle struct {
 	id uint64
 	// reopen is the Open that registers the Handle again after a
 	// reconnect, without its path: the open's access and Share mode,
-	// opening only what's there.
+	// opening only what's there. openToSave replaces it, under mu, with its
+	// own open.
 	reopen   *flarefsv1.Open
 	folder   bool
 	writable bool

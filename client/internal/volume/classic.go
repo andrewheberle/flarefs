@@ -298,7 +298,8 @@ func (h *handle) Cleanup(ctx context.Context, del bool) error {
 // openToSave opens the file again after Cleanup released its Handle, to
 // commit what was written since: a view of a mapped file outlives the
 // close (ADR 0047). The Handle is the open's own until it's released again,
-// so a reconnect meanwhile registers it like any other. If the server
+// so a reconnect meanwhile registers it like any other, on the terms it was
+// opened with here. If the server
 // refuses the open, or the file has gone from its path, the Handle is lost,
 // so the changes go to a Conflicted copy. Any other error is returned, and
 // leaves the changes in the Working copy.
@@ -309,13 +310,16 @@ func (h *handle) Cleanup(ctx context.Context, del bool) error {
 func (h *handle) openToSave(ctx context.Context) error {
 	opened := h.fs.beginOpen()
 	defer h.fs.endOpen()
+	reopen := &flarefsv1.Open{
+		Disposition: flarefsv1.Disposition_DISPOSITION_OPEN, Want: flarefsv1.Want_WANT_FILE,
+		Access: &flarefsv1.Access{Write: true}, Share: protoAccess(vfs.ShareAll),
+	}
 	path, err := h.fs.Path(ctx, h.id)
 	var r *flarefsv1.OpenResult
 	if err == nil {
-		r, err = h.fs.open(ctx, &flarefsv1.Open{
-			Path: path, Disposition: flarefsv1.Disposition_DISPOSITION_OPEN, Want: flarefsv1.Want_WANT_FILE,
-			Access: &flarefsv1.Access{Write: true}, Share: protoAccess(vfs.ShareAll),
-		})
+		o := proto.CloneOf(reopen)
+		o.Path = path
+		r, err = h.fs.open(ctx, o)
 	}
 	if err == nil && meta.EntryOf(r.GetEntry()).ID != h.id {
 		h.fs.releaseQuietly(ctx, r.GetHandle())
@@ -326,6 +330,7 @@ func (h *handle) openToSave(ctx context.Context) error {
 	}
 	h.mu.Lock()
 	h.cleaned = false
+	h.reopen = reopen
 	h.reg = registration{handle: r.GetHandle()}
 	if err != nil {
 		h.reg.state = lost

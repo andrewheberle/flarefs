@@ -1,6 +1,7 @@
 package winfsp
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"sync"
@@ -244,4 +245,45 @@ func TestFinishLingering(t *testing.T) {
 			}
 		})
 	})
+}
+
+// slowPathFS is a fakeFS whose Path waits for ctx to end, as a lookup does
+// that needs the server while the connection is down.
+type slowPathFS struct{ *fakeFS }
+
+func (s slowPathFS) Path(ctx context.Context, _ uint64) ([]string, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// TestFinishLingeringIsBounded checks that an unmount waits no longer than
+// it says for prompts that are stuck, whether one was already being sent or
+// it sends them itself, and that none is sent once it returns, as the file
+// system is gone by then.
+func TestFinishLingeringIsBounded(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		after time.Duration // from Cleanup to the unmount
+	}{{"its own prompts", 0}, {"a prompt under way", firstPrompt + time.Millisecond}} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := &prompts{mapped: true}
+				fake := newFakeFS()
+				f := NewFS(t.Context(), slowPathFS{fake}, nil, nil)
+				f.promptWith(p.send)
+				fc, _ := openA(t, f, fake)
+				f.Cleanup(fc, `\Docs\a.txt`, 0)
+				time.Sleep(tt.after)
+				start := time.Now()
+				f.finishLingering()
+				if took := time.Since(start); took != lingerAtUnmount {
+					t.Errorf("took %v, want %v", took, lingerAtUnmount)
+				}
+				time.Sleep(time.Hour)
+				if at, _ := p.sent(); len(at) != 0 {
+					t.Errorf("prompted at %v, want no prompt once the unmount gave up", at)
+				}
+			})
+		})
+	}
 }
