@@ -149,6 +149,10 @@ func TestNewHoldersConfig(t *testing.T) {
 		{name: "the Volume's root", args: []string{server, "home", "/"}, signedIn: true, wantErr: "names no file"},
 		{name: "a bad volume ID", args: []string{server, "Home", "a"}, signedIn: true, wantErr: "volume ID"},
 		{name: "a bad server URL", args: []string{"ftp://flarefs.example.com", "home", "a"}, signedIn: true, wantErr: "server"},
+		{name: "plain HTTP to another machine", args: []string{"http://flarefs.example.com", "home", "a"}, signedIn: true, wantErr: "must start with https://, or the credentials"},
+		// Refused before the credentials are read, so not for lacking them.
+		{name: "plain HTTP, not signed in", args: []string{"http://192.0.2.1:8787", "home", "a"}, wantErr: "must start with https://, or the credentials"},
+		{name: "plain HTTP to this machine", args: []string{"http://127.0.0.1:8787", "home", "a"}, signedIn: true, wantPath: []string{"a"}},
 		{name: "not signed in", args: []string{server, "home", "a"}, wantErr: "flarefs login"},
 	}
 	for _, tt := range tests {
@@ -163,8 +167,8 @@ func TestNewHoldersConfig(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.server.String() != server || got.volume != "home" || !slices.Equal(got.path, tt.wantPath) || got.creds.signIn == nil {
-				t.Errorf("got %+v, want %v on home at %s, with the sign-in", got, tt.wantPath, server)
+			if got.server.String() != tt.args[0] || got.volume != "home" || !slices.Equal(got.path, tt.wantPath) || got.creds.signIn == nil {
+				t.Errorf("got %+v, want %v on home at %s, with the sign-in", got, tt.wantPath, tt.args[0])
 			}
 		})
 	}

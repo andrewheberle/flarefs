@@ -157,7 +157,7 @@ bob@example.com    laptop   reading
 - A machine that lost its connection stays listed for 90 s, while the server keeps its files locked: see "When the connection drops" below.
 - It can't close the file for you: ask the person to close it there.
 
-`holders` signs in the same way `mount` does.
+`holders` signs in the same way `mount` does. It needs an `https://` server, except on this machine, so your credentials can't be read on the way.
 
 ## History and restoring files
 

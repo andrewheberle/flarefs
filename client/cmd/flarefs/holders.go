@@ -96,6 +96,9 @@ func newHoldersConfig(args []string, flags holdersFlags, env environment) (holde
 	if err != nil {
 		return holdersConfig{}, err
 	}
+	if server.Scheme != "https" && !isLoopback(server.Hostname()) {
+		return holdersConfig{}, fmt.Errorf("the server URL %s must start with https://, or the credentials could be read on the way", server)
+	}
 	if !volumeID.MatchString(args[1]) {
 		return holdersConfig{}, fmt.Errorf("volume ID %q must be 1-63 lower-case letters, digits or dashes, starting with a letter or digit", args[1])
 	}
