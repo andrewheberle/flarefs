@@ -211,8 +211,11 @@ type proxy struct {
 	// up and down are the links every connection shares.
 	upLink, downLink *link
 
-	mu      sync.Mutex
-	conns   map[net.Conn]struct{}
+	mu    sync.Mutex
+	conns map[net.Conn]struct{}
+	// tracked are the open connections, and how far each one's request has
+	// got.
+	tracked map[*proxied]struct{}
 	down    bool
 	stalled bool
 	// onUpload runs once, the next time a chunk upload starts.
@@ -241,7 +244,7 @@ func newProxy(target string, prof profile) (*proxy, error) {
 	p := &proxy{
 		ln: ln, target: target, prof: prof,
 		upLink: &link{rate: prof.up}, downLink: &link{rate: prof.down},
-		conns: map[net.Conn]struct{}{}, served: map[string]bool{},
+		conns: map[net.Conn]struct{}{}, tracked: map[*proxied]struct{}{}, served: map[string]bool{},
 	}
 	go p.serve()
 	return p, nil
@@ -300,15 +303,19 @@ func (p *proxy) handle(c net.Conn) {
 		_ = c.Close()
 		return
 	}
+	x := p.track(c)
+	defer p.untrack(x)
 	s, err := net.Dial("tcp", p.target)
 	if err != nil {
 		_ = c.Close()
 		return
 	}
+	p.reach(x, stageDialled)
 	p.mu.Lock()
+	x.to = s.LocalAddr().String()
 	p.conns[c], p.conns[s] = struct{}{}, struct{}{}
 	p.mu.Unlock()
-	p.exchange(c, s)
+	p.exchange(c, s, x)
 	_ = c.Close()
 	_ = s.Close()
 	p.mu.Lock()
@@ -319,8 +326,8 @@ func (p *proxy) handle(c net.Conn) {
 
 // exchange forwards c's requests to s and s's responses to c, a request at
 // a time, until either side closes or a WebSocket upgrade hands the
-// connection to pump.
-func (p *proxy) exchange(c, s net.Conn) {
+// connection to pump. It records in x how far each request gets.
+func (p *proxy) exchange(c, s net.Conn, x *proxied) {
 	cr, sr := bufio.NewReader(c), bufio.NewReader(s)
 	toClient := p.writer(c, p.downLink)
 	for {
@@ -336,6 +343,7 @@ func (p *proxy) exchange(c, s net.Conn) {
 		if host := p.edgeHost(); host != "" && (kind == "put" || kind == "get") {
 			req.Host = host
 		}
+		p.begin(x, req)
 		if kind == "get" && p.isServed(key) {
 			kind = "cached"
 		}
@@ -345,6 +353,7 @@ func (p *proxy) exchange(c, s net.Conn) {
 		if err := req.Write(p.writer(&held, p.upLink)); err != nil {
 			return
 		}
+		p.reach(x, stageBody)
 		cost := p.cost(kind)
 		due := time.Now().Add(cost)
 		back := min(p.delay(p.prof.oneWay), cost)
@@ -352,10 +361,12 @@ func (p *proxy) exchange(c, s net.Conn) {
 		if _, err := p.writer(s, &link{}).Write(held.Bytes()); err != nil {
 			return
 		}
+		p.reach(x, stageForwarded)
 		resp, err := http.ReadResponse(sr, req)
 		if err != nil {
 			return
 		}
+		p.reach(x, stageAnswered)
 		time.Sleep(time.Until(due))
 		if resp.StatusCode == http.StatusSwitchingProtocols {
 			// Written by hand: Response.Write would frame a body the
@@ -370,6 +381,7 @@ func (p *proxy) exchange(c, s net.Conn) {
 			if _, err := io.WriteString(toClient, "\r\n"); err != nil {
 				return
 			}
+			p.finish(x)
 			// Either reader may already hold the first messages.
 			done := make(chan struct{}, 2)
 			go func() { p.pump(c, sr, s, p.downLink); done <- struct{}{} }()
@@ -388,6 +400,7 @@ func (p *proxy) exchange(c, s net.Conn) {
 		if err != nil || resp.Close || req.Close {
 			return
 		}
+		p.finish(x)
 	}
 }
 

@@ -210,6 +210,86 @@ func TestProxyShapes(t *testing.T) {
 	})
 }
 
+// TestProxyUnfinished checks that the proxy says how far each unfinished
+// request has got, and leaves out idle connections and WebSockets.
+func TestProxyUnfinished(t *testing.T) {
+	arrived, release := make(chan struct{}, 1), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			_, _ = io.Copy(io.Discard, r.Body)
+			arrived <- struct{}{}
+			<-release
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	p, err := newProxy(srv.Listener.Addr().String(), profile{name: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.close()
+	const path = "/v1/volumes/dev/chunks/a"
+	dial := func(t *testing.T, send string) net.Conn {
+		t.Helper()
+		c, err := net.Dial("tcp", p.addr())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		if _, err := io.WriteString(c, send); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	// line waits until the one unfinished request's line has want, and
+	// checks that it doesn't have not.
+	line := func(t *testing.T, want, not string) {
+		t.Helper()
+		eventually(t, 5*time.Second, "a line with "+want, func() bool { return strings.Contains(p.unfinished(), want) })
+		if got := p.unfinished(); strings.Contains(got, not) || strings.Contains(got, "\n") {
+			t.Errorf("got %q, want one line without %q", got, not)
+		}
+	}
+	none := func(t *testing.T) {
+		t.Helper()
+		eventually(t, 5*time.Second, "nothing unfinished", func() bool { return p.unfinished() == "none" })
+	}
+
+	none(t)
+	t.Run("a connection without a request", func(t *testing.T) {
+		c := dial(t, "")
+		line(t, stageDialled, stageHeaders)
+		_ = c.Close()
+		none(t)
+	})
+	t.Run("a request whose body is on the way", func(t *testing.T) {
+		c := dial(t, "PUT "+path+" HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nab")
+		line(t, stageHeaders, stageBody)
+		_ = c.Close()
+		none(t)
+	})
+	t.Run("a request the server holds, then answers", func(t *testing.T) {
+		p.forgetCache()
+		c := dial(t, "PUT "+path+" HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nabcd")
+		<-arrived
+		line(t, stageForwarded, stageAnswered)
+		if got, want := p.unfinished(), "PUT "+path+" for host edge-1.flarefs.test: "; !strings.HasPrefix(got, want) {
+			t.Errorf("got %q, want it to start with %q", got, want)
+		}
+		close(release)
+		br := bufio.NewReader(c)
+		if _, err := http.ReadResponse(br, nil); err != nil {
+			t.Fatal(err)
+		}
+		none(t)
+		// The connection's next request starts afresh.
+		if _, err := io.WriteString(c, "PUT "+path+" HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nab"); err != nil {
+			t.Fatal(err)
+		}
+		line(t, stageHeaders, stageAccepted)
+	})
+}
+
 // TestProxyProfile checks how FLAREFS_PROXY_PROFILE and the overrides pick
 // the proxy's figures.
 func TestProxyProfile(t *testing.T) {
