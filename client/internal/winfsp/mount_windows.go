@@ -93,6 +93,9 @@ func New(ctx context.Context, mountpoint string, fsys vfs.Classic, opts Options)
 // to Windows. It doesn't block.
 func (m *Mount) Observer() vfs.ChangeObserver { return m.notifier }
 
+// Stats returns the mount's counts.
+func (m *Mount) Stats() Stats { return m.b.core.Stats() }
+
 // notify reports changes to Windows: watchers of their folders are told,
 // and WinFsp drops what it cached of them. While a rename is in progress,
 // WinFsp retries for up to 5 s.

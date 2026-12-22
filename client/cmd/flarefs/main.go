@@ -73,9 +73,11 @@ type environment struct {
 }
 
 // opObserver is told how long each file system callback took, as the
-// adapters' Observer interfaces are.
+// adapters' Observer interfaces are, and where to read the Windows
+// adapter's count of refused opens of replaced files.
 type opObserver interface {
 	ObserveOp(ctx context.Context, op string, d time.Duration, err error)
+	WatchReplacedFiles(refusals func() uint64)
 }
 
 // chunkClient downloads and uploads chunks.

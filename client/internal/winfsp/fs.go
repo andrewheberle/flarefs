@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/fserr"
@@ -102,6 +103,8 @@ type FS struct {
 	allocs map[uint64]*allocation
 
 	linger lingering
+
+	replacedRefusals atomic.Uint64
 }
 
 // allocation is a file's opens on this machine, and the largest size
@@ -128,10 +131,19 @@ type file struct {
 	// writes is set for an open that can write.
 	writes bool
 
+	// The rest, up to mu, is guarded by FS.mu.
+
+	// name is what WinFsp's driver knows the file by, and key is it as the
+	// driver compares names.
+	name, key string
+	// cleaned is set once Cleanup has come.
+	cleaned bool
+	// detached is set, and gone closed, once the driver has let go of the
+	// file's name (attach.go).
+	detached bool
+	gone     chan struct{}
+
 	mu sync.Mutex
-	// name is what WinFsp's driver knows the file by, unless a folder it's
-	// in was renamed.
-	name string
 	// unsaved is set when the commit at Cleanup failed, or something was
 	// written since Cleanup, so Close commits.
 	unsaved bool
@@ -253,6 +265,11 @@ func (f *FS) Create(name string, createOptions, grantedAccess, attributes, share
 	if err := f.roomFor(allocationSize, 0); err != nil {
 		return 0, Info{}, err
 	}
+	if want == vfs.WantFile {
+		if err := f.checkVacant(ctx, path); err != nil {
+			return 0, Info{}, err
+		}
+	}
 	var created vfs.Entry
 	if len(path) > 0 {
 		created.Name = path[len(path)-1]
@@ -300,16 +317,29 @@ func (f *FS) allocateAfterOpen(ctx context.Context, fc uintptr, info Info, alloc
 }
 
 // open makes req, and returns its file context and what describe makes of
-// the entry.
+// the entry. It refuses a file whose name the driver still has attached to
+// another (attach.go).
 func (f *FS) open(ctx context.Context, req vfs.OpenRequest, describe func(vfs.Entry) Info) (uintptr, Info, error) {
 	e, h, err := f.fsys.Open(ctx, req)
 	if err != nil {
 		return 0, Info{}, err
 	}
+	key := nameKey(req.Path)
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if !e.Folder {
+		if err := f.awaitDetachedLocked(ctx, req.Path, key, e.ID); err != nil {
+			f.mu.Unlock()
+			if err := h.Close(); err != nil {
+				f.log.DebugContext(ctx, "releasing a Handle", slog.Uint64("id", e.ID), slog.Any("err", err))
+			}
+			f.mu.Lock()
+			return 0, Info{}, err
+		}
+	}
 	f.next++
-	f.files[f.next] = &file{id: e.ID, folder: e.Folder, h: h, writes: req.Access.Write, name: winPath(req.Path)}
+	f.files[f.next] = &file{id: e.ID, folder: e.Folder, h: h, writes: req.Access.Write,
+		name: winPath(req.Path), key: key, gone: make(chan struct{})}
 	if !e.Folder {
 		a := f.allocs[e.ID]
 		if a == nil {
@@ -432,6 +462,14 @@ func (f *FS) Cleanup(fc uintptr, name string, flags uint32) {
 	}
 	tracing.SetID(span, fl.id)
 	del := flags&cleanupDelete != 0
+	f.mu.Lock()
+	fl.cleaned = true
+	if del {
+		// Before the file is deleted, so a create that follows finds the
+		// name free.
+		f.deletedLocked(fl)
+	}
+	f.mu.Unlock()
 	// Cleared before the commit, not after: a write that comes during it
 	// may miss it.
 	fl.mu.Lock()
@@ -462,12 +500,12 @@ func (f *FS) Close(fc uintptr) {
 	ctx, span := tracing.Start(f.ctx, "Close")
 	var err error
 	defer f.end(ctx, span, "Close", time.Now(), &err)
-	defer f.closing(fc)()
 	f.mu.Lock()
 	fl := f.files[fc]
 	delete(f.files, fc)
 	var deallocate bool
 	if fl != nil {
+		detachLocked(fl)
 		if a := f.allocs[fl.id]; a != nil && !fl.folder {
 			if a.opens--; a.opens == 0 {
 				delete(f.allocs, fl.id)
@@ -479,6 +517,9 @@ func (f *FS) Close(fc uintptr) {
 	if fl == nil {
 		return
 	}
+	// Once the file is gone from f.files, so that hurry can't add it to
+	// those that linger afterwards.
+	defer f.closing(fc)()
 	if al, ok := f.fsys.(allocator); ok && deallocate {
 		al.Deallocate(fl.id)
 	}
@@ -731,9 +772,7 @@ func (f *FS) Rename(fc uintptr, target string, replace bool) (err error) {
 	if _, err = fl.h.Rename(ctx, split(target), replace); err != nil {
 		return err
 	}
-	fl.mu.Lock()
-	fl.name = winPath(split(target))
-	fl.mu.Unlock()
+	f.renamed(fl, split(target))
 	return nil
 }
 

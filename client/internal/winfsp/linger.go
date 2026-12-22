@@ -21,8 +21,9 @@ const (
 	lingerAtUnmount = 2 * time.Second
 )
 
-// lingering keeps the files open for writing that WinFsp has cleaned up
-// but not closed, and prompts it to close them.
+// lingering keeps the files that WinFsp has cleaned up but not closed, and
+// prompts it to close them: those open for writing, and those that keep a
+// file another Session put at their name from being opened (attach.go).
 //
 // Windows holds a file open while a view of it is mapped, and afterwards
 // for as long as it keeps the file's pages cached, which has no limit. The
@@ -52,6 +53,8 @@ type lingering struct {
 type lingerer struct {
 	timer *time.Timer
 	gap   time.Duration // until the prompt after the next
+	// hurries counts the times hurry took over the prompts.
+	hurries int
 }
 
 // promptWith has files that linger after Cleanup prompted through send.
@@ -64,9 +67,14 @@ func (f *FS) promptWith(send func([]Notification) error) {
 }
 
 // lingers notes that fc has been cleaned up, and prompts for its Close
-// until it comes.
+// until it comes. It does nothing if the Close has come already.
 func (f *FS) lingers(fc uintptr) {
 	l := &f.linger
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.files[fc] == nil {
+		return
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.send == nil || l.finished || l.files[fc] != nil {
@@ -76,6 +84,24 @@ func (f *FS) lingers(fc uintptr) {
 		l.files = map[uintptr]*lingerer{}
 	}
 	l.files[fc] = &lingerer{gap: 2 * firstPrompt, timer: time.AfterFunc(firstPrompt, func() { f.prompt(fc) })}
+}
+
+// hurry prompts for fc's Close at once, as an open waits for it, and then
+// again as for any file that lingers. It leaves prompts that are already
+// close together as they are, so that opens tried over and over don't put
+// them off.
+func (f *FS) hurry(fc uintptr) {
+	l := &f.linger
+	f.lingers(fc)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	file := l.files[fc]
+	if l.finished || file == nil || file.gap == 0 || file.hurries > 0 && file.gap <= 2*firstPrompt {
+		return
+	}
+	file.hurries++
+	file.gap = 2 * firstPrompt
+	file.timer.Reset(0)
 }
 
 // closing stops the prompts for fc, as its Close has come. The file counts
@@ -110,6 +136,7 @@ func (f *FS) prompt(fc uintptr) {
 		l.mu.Unlock()
 		return
 	}
+	hurries := file.hurries
 	l.sending.Add(1)
 	l.mu.Unlock()
 	f.sendPrompt(fc)
@@ -117,7 +144,9 @@ func (f *FS) prompt(fc uintptr) {
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.finished || file.gap == 0 {
+	// If hurry came while this was being sent, its own prompt sets the
+	// timer for the next.
+	if l.finished || file.gap == 0 || file.hurries != hurries {
 		return
 	}
 	file.timer.Reset(file.gap)
@@ -127,8 +156,7 @@ func (f *FS) prompt(fc uintptr) {
 // sendPrompt names fc's file to the driver. The driver finds it by the
 // name it knows it by: the one it was opened under, or that this machine
 // last renamed it to. That isn't where the file is if another Session has
-// moved it, and where it is isn't that name if a folder it's in was renamed
-// here, so it's sent both. Finding where it is can wait on the server, so
+// moved it, so it's sent both. Finding where it is can wait on the server, so
 // nothing is sent once the prompts' context has ended: the file system may
 // be gone soon after.
 func (f *FS) sendPrompt(fc uintptr) {
@@ -136,9 +164,9 @@ func (f *FS) sendPrompt(fc uintptr) {
 	if err != nil {
 		return
 	}
-	fl.mu.Lock()
+	f.mu.Lock()
 	names := []Notification{{Path: fl.name}}
-	fl.mu.Unlock()
+	f.mu.Unlock()
 	if paths, ok := f.fsys.(pathFinder); ok {
 		if path, err := paths.Path(f.linger.ctx, fl.id); err == nil && !strings.EqualFold(winPath(path), names[0].Path) {
 			names = append(names, Notification{Path: winPath(path)})

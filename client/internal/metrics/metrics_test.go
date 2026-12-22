@@ -249,7 +249,9 @@ func TestWatch(t *testing.T) {
 	m.WatchWork(wd.Len)
 	m.WatchMetadata(meta.New(fakeCaller{}).Stats)
 	m.WatchVolume(volume.NewVolume(fakeCaller{}, volume.Options{}))
+	m.WatchReplacedFiles(func() uint64 { return 3 })
 
+	wantValue(t, m, "flarefs_replaced_file_refusals_total", nil, 3)
 	wantValue(t, m, "flarefs_mount_info", map[string]string{"volume": "home"}, 1)
 	wantValue(t, m, "flarefs_chunk_cache_limit_bytes", nil, 1<<20)
 	wantValue(t, m, "flarefs_chunk_cache_bytes", nil, 0)
