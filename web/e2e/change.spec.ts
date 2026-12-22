@@ -86,8 +86,8 @@ test("creates, renames, moves and deletes", async ({ context, page }) => {
   await expect(page.locator("tbody tr")).toHaveText(["This folder is empty."]);
 });
 
-test("a dialog gives focus back when it closes, and one closed early leaves the next alone", async ({ context, page }) => {
-  // Replies are held back while `held`, as on a slow connection.
+/** Replies to the page's Session, held back between {@link hold} and {@link release}, as on a slow connection. */
+async function slowReplies(page: Page): Promise<{ readonly hold: () => void; readonly release: () => Promise<void> }> {
   let held = false;
   const late: (() => void)[] = [];
   await page.routeWebSocket(/\/session$/, (ws) => {
@@ -101,6 +101,23 @@ test("a dialog gives focus back when it closes, and one closed early leaves the 
       }
     });
   });
+  return {
+    hold: () => {
+      held = true;
+    },
+    /** Waits for a reply to have been held back, and lets it through. */
+    release: async () => {
+      await expect.poll(() => late.length).toBeGreaterThan(0);
+      held = false;
+      for (const send of late.splice(0)) {
+        send();
+      }
+    },
+  };
+}
+
+test("a dialog gives focus back when it closes, and one closed early leaves the next alone", async ({ context, page }) => {
+  const replies = await slowReplies(page);
   const writer = await start(context, page);
   await writer.mkdir(["Slow"]);
   await page.goto("/v/dev/Slow/");
@@ -114,20 +131,51 @@ test("a dialog gives focus back when it closes, and one closed early leaves the 
     await expect(newFolder).toBeFocused();
   }
 
-  held = true;
+  replies.hold();
   await newFolder.click();
   await dialog.getByLabel("Name").fill("First");
   await page.keyboard.press("Enter");
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await newFolder.click();
   await dialog.getByLabel("Name").fill("Second");
-  await expect.poll(() => late.length).toBeGreaterThan(0);
-  held = false;
-  for (const send of late) {
-    send();
-  }
+  await replies.release();
   await expect(page.locator("tbody")).toContainText("First");
   await expect(dialog.getByLabel("Name")).toHaveValue("Second");
+});
+
+test("a stopped move starts no more items, even before the page next paints", async ({ context, page }) => {
+  const replies = await slowReplies(page);
+  const writer = await start(context, page);
+  await writer.mkdir(["Stopped"]);
+  await writer.mkdir(["Stopped", "Target"]);
+  await writer.writeFile(["Stopped", "a.txt"], "a");
+  await writer.writeFile(["Stopped", "b.txt"], "b");
+  // Refused, so nothing in the listing changes between the two.
+  await writer.hold(["Stopped", "a.txt"]);
+  await page.goto("/v/dev/Stopped/");
+  await select(page, "a.txt");
+  await select(page, "b.txt");
+  await toolbar(page, "Move").click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Target" }).click();
+  await expect(dialog.getByText("No folders in here.")).toBeVisible();
+  replies.hold();
+  await dialog.getByRole("button", { name: "Move here" }).click();
+  // From here nothing in the page that waits for a frame or a timer runs,
+  // as Preact's passive effects and their cleanups do, so that what stops
+  // the move is what happens as the dialog closes.
+  await dialog.getByRole("button", { name: "Stop", exact: true }).evaluate((stop: HTMLElement) => {
+    window.requestAnimationFrame = () => 0;
+    Reflect.set(window, "setTimeout", () => 0);
+    stop.click();
+  });
+  await replies.release();
+  // Another Session's changes take as long as moving b.txt would have.
+  for (const name of ["One", "Two", "Three"]) {
+    await writer.mkdir(["Stopped", name]);
+    await expect(link(page, name)).toBeVisible();
+  }
+  await expect(link(page, "b.txt")).toBeVisible();
 });
 
 test("says a folder being deleted holds hidden items, though listings leave them out", async ({ context, page }) => {

@@ -17,7 +17,9 @@ const LISTED = 10;
  */
 function useClosedSignal(): AbortSignal {
   const abort = useMemo(() => new AbortController(), []);
-  useEffect(
+  // A layout effect, as Preact runs the cleanup of others only after the next
+  // paint, by when a move could have started another item.
+  useLayoutEffect(
     () => () => {
       abort.abort();
     },
