@@ -1,0 +1,197 @@
+import { describe, expect, it } from "vitest";
+import { Folder } from "../src/folder";
+import { Code, Kind, type Entry } from "../src/gen/flarefs/v1/flarefs_pb";
+import { changeProblem, createProblem, itemsIn, moveItems, planDelete, runDelete, type Item } from "../src/operations";
+import { Disconnected, Refused } from "../src/session";
+import { FakeSession, entry } from "./fake";
+
+const HIDDEN = 0x2;
+const READONLY = 0x1;
+
+const tree = (): FakeSession =>
+  new FakeSession([
+    entry(2, 1, "Docs", Kind.FOLDER),
+    entry(3, 2, "a.txt"),
+    entry(4, 2, "b.txt"),
+    entry(5, 2, "Inner", Kind.FOLDER),
+    entry(6, 5, ".secret"),
+    entry(7, 5, "system.ini", Kind.FILE, { attributes: HIDDEN }),
+    entry(8, 5, "deep.txt"),
+    entry(9, 1, "Other", Kind.FOLDER),
+    entry(10, 9, "b.txt"),
+    entry(11, 1, "readme.txt"),
+  ]);
+
+/** The items with these names in the folder `path`, whose ID is `folder`. */
+function pick(session: FakeSession, path: readonly string[], folder: bigint, ...names: string[]): Item[] {
+  const entries = names.map((name) => [...session.entries.values()].find((e) => e.parent === folder && e.name === name));
+  return itemsIn(
+    path,
+    entries.filter((e): e is Entry => e !== undefined),
+  );
+}
+
+const never = new AbortController().signal;
+
+describe("a listing over the Session that changes it", () => {
+  it("shows a folder created, a file renamed, one moved out, and one deleted", async () => {
+    const session = tree();
+    const folder = new Folder(session, ["Docs"], () => undefined);
+    await folder.start();
+    const names = (): string[] => (folder.current.status === "ready" ? folder.current.entries.map((e) => e.name).sort() : []);
+    await session.createFolder(["Docs", "New"]);
+    expect(names()).toEqual(["Inner", "New", "a.txt", "b.txt"]);
+    const [a, b] = pick(session, ["Docs"], 2n, "a.txt", "b.txt");
+    if (a === undefined || b === undefined) {
+      throw new Error("missing items");
+    }
+    await session.rename(a.path, a.entry, ["Docs", "c.txt"]);
+    expect(names()).toEqual(["Inner", "New", "b.txt", "c.txt"]);
+    await session.rename(b.path, b.entry, ["b.txt"]);
+    expect(names()).toEqual(["Inner", "New", "c.txt"]);
+    // Open elsewhere, sharing delete: it's Delete pending, and shows as gone.
+    session.shared.add(3n);
+    await runDelete(session, await planDelete(session, pick(session, ["Docs"], 2n, "c.txt"), never), never);
+    expect(session.entries.get(3n)?.deletePending).toBe(true);
+    expect(names()).toEqual(["Inner", "New"]);
+  });
+});
+
+describe("moveItems", () => {
+  it("moves each item into the folder, keeping its name", async () => {
+    const session = tree();
+    expect(await moveItems(session, pick(session, ["Docs"], 2n, "a.txt", "Inner"), ["Other"])).toEqual([]);
+    expect(session.paths).toEqual(expect.arrayContaining(["Other/a.txt", "Other/Inner", "Other/Inner/deep.txt"]));
+  });
+
+  it("says what stayed and why, and moves the rest", async () => {
+    const session = tree();
+    session.locked.add(3n);
+    session.shared.add(8n);
+    session.entries.set(12n, entry(12, 2, "c.txt"));
+    const failures = await moveItems(session, pick(session, ["Docs"], 2n, "a.txt", "b.txt", "Inner", "c.txt"), ["Other"]);
+    expect(failures.map((f) => f.message)).toEqual([
+      'Locked: "a.txt" can\'t be moved, as it\'s open elsewhere.',
+      '"b.txt" can\'t be moved, as "b.txt" already exists there.',
+      'Locked: "Inner" can\'t be moved, as something in it is open elsewhere.',
+    ]);
+    expect(session.paths).toContain("Other/c.txt");
+  });
+});
+
+describe("planDelete", () => {
+  it("counts what's inside the folders picked, at any depth, and what's hidden", async () => {
+    const session = tree();
+    const plan = await planDelete(session, pick(session, [], 1n, "Docs", "readme.txt"), never);
+    expect(plan).toMatchObject({ inside: 6, hidden: 2 });
+    expect(plan.items.map((i) => i.path.join("/"))).toEqual([
+      "Docs",
+      "readme.txt",
+      "Docs/a.txt",
+      "Docs/b.txt",
+      "Docs/Inner",
+      "Docs/Inner/.secret",
+      "Docs/Inner/system.ini",
+      "Docs/Inner/deep.txt",
+    ]);
+  });
+
+  it("doesn't count a hidden item that was picked itself, or one that's Delete pending", async () => {
+    const session = new FakeSession([
+      entry(2, 1, ".cache", Kind.FOLDER),
+      entry(3, 2, ".going", Kind.FILE, { deletePending: true }),
+    ]);
+    expect(await planDelete(session, pick(session, [], 1n, ".cache"), never)).toMatchObject({ inside: 0, hidden: 0 });
+  });
+
+  it("finds nothing in a folder that has gone, and fails if one can't be read", async () => {
+    const session = tree();
+    const docs = pick(session, [], 1n, "Docs");
+    session.readDir = () => Promise.reject(new Refused(Code.NOT_FOUND, ""));
+    expect(await planDelete(session, docs, never)).toMatchObject({ inside: 0 });
+    session.readDir = () => Promise.reject(new Disconnected("dropped"));
+    await expect(planDelete(session, docs, never)).rejects.toBeInstanceOf(Disconnected);
+  });
+});
+
+describe("runDelete", () => {
+  it("deletes files and whole folders", async () => {
+    const session = tree();
+    const plan = await planDelete(session, pick(session, [], 1n, "Docs", "readme.txt"), never);
+    const progress: number[] = [];
+    expect(await runDelete(session, plan, never, (done) => progress.push(done))).toEqual([]);
+    expect(session.paths).toEqual(["Other", "Other/b.txt"]);
+    expect(progress).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+  });
+
+  it("keeps a Locked file and the folders holding it, and reports only the file", async () => {
+    const session = tree();
+    session.locked.add(8n);
+    const failures = await runDelete(session, await planDelete(session, pick(session, [], 1n, "Docs"), never), never);
+    expect(failures).toEqual([{ path: ["Docs", "Inner", "deep.txt"], message: 'Locked: "deep.txt" can\'t be deleted, as it\'s open elsewhere.' }]);
+    expect(session.paths).toEqual(["Docs", "Docs/Inner", "Docs/Inner/deep.txt", "Other", "Other/b.txt", "readme.txt"]);
+    // The folders weren't asked for, as they can't go.
+    expect(session.calls).not.toContain("delete Docs/Inner");
+    expect(session.calls).not.toContain("delete Docs");
+  });
+
+  it("keeps a read-only file", async () => {
+    const session = new FakeSession([entry(2, 1, "fixed.txt", Kind.FILE, { attributes: READONLY })]);
+    const failures = await runDelete(session, await planDelete(session, pick(session, [], 1n, "fixed.txt"), never), never);
+    expect(failures.map((f) => f.message)).toEqual(['"fixed.txt" can\'t be deleted, as it\'s read-only.']);
+  });
+
+  it("leaves what was added after the user confirmed, and its folder", async () => {
+    const session = tree();
+    const plan = await planDelete(session, pick(session, [], 1n, "Docs"), never);
+    session.entries.set(20n, entry(20, 2, "late.txt"));
+    const failures = await runDelete(session, plan, never);
+    expect(failures.map((f) => f.message)).toEqual([
+      '"Docs" can\'t be deleted, as something is still in it: added since, or open elsewhere until it\'s closed.',
+    ]);
+    expect(session.paths).toContain("Docs/late.txt");
+  });
+
+  it("counts what someone else deleted first as done, but not a file that was replaced", async () => {
+    const session = tree();
+    const plan = await planDelete(session, pick(session, ["Docs"], 2n, "a.txt", "b.txt"), never);
+    session.entries.delete(3n);
+    session.entries.delete(4n);
+    session.entries.set(21n, entry(21, 2, "b.txt"));
+    const failures = await runDelete(session, plan, never);
+    expect(failures.map((f) => f.path)).toEqual([["Docs", "b.txt"]]);
+    expect(session.paths).toContain("Docs/b.txt");
+  });
+
+  it("stops once its signal aborts", async () => {
+    const session = tree();
+    const plan = await planDelete(session, pick(session, [], 1n, "Docs"), never);
+    const abort = new AbortController();
+    abort.abort();
+    await runDelete(session, plan, abort.signal);
+    expect(session.calls.filter((c) => c.startsWith("delete"))).toEqual([]);
+  });
+});
+
+describe("what a refusal says", () => {
+  it.each([
+    { code: Code.EXISTS, want: '"New" already exists here.' },
+    { code: Code.PATH_NOT_FOUND, want: "This folder has been moved or deleted." },
+    { code: Code.DELETE_PENDING, want: '"New" can\'t be created, as something of that name, or this folder, is being deleted.' },
+    { code: Code.INVALID_NAME, want: '"New" can\'t be created: why.' },
+  ])("creating a folder: $want", ({ code, want }) => {
+    expect(createProblem("New", new Refused(code, "why"))).toBe(want);
+  });
+
+  it.each([
+    { code: Code.SHARING_VIOLATION, want: 'Locked: "a" can\'t be renamed, as it\'s open elsewhere.' },
+    { code: Code.EXISTS, want: '"a" can\'t be renamed, as "b" already exists there.' },
+    { code: Code.NOT_FOUND, want: '"a" can\'t be renamed, as it\'s no longer there.' },
+    { code: Code.PATH_NOT_FOUND, want: '"a" can\'t be renamed, as a folder on the way has been moved or deleted.' },
+    { code: Code.DELETE_PENDING, want: '"a" can\'t be renamed, as it or its folder is being deleted.' },
+    { code: Code.ACCESS_DENIED, want: '"a" can\'t be renamed: why.' },
+    { code: Code.INVALID_NAME, want: '"a" can\'t be renamed: why.' },
+  ])("renaming a file: $want", ({ code, want }) => {
+    expect(changeProblem("renamed", entry(2, 1, "a"), new Refused(code, "why"), "b")).toBe(want);
+  });
+});

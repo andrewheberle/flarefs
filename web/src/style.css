@@ -6,6 +6,7 @@
   --line: #e5e5ea;
   --hover: #f2f2f7;
   --link: #0a66c2;
+  --danger: #c0271d;
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   font-size: 15px;
   line-height: 1.4;
@@ -21,6 +22,7 @@
     --line: #38383a;
     --hover: #2c2c2e;
     --link: #64a8f0;
+    --danger: #ff7a70;
   }
 }
 
@@ -65,7 +67,9 @@ h1 {
   margin: 0;
 }
 
-.signout button {
+.signout button,
+.toolbar button,
+dialog button {
   font: inherit;
   color: inherit;
   background: none;
@@ -100,6 +104,129 @@ h1 {
 
 .crumbs [aria-current] {
   font-weight: 600;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  min-height: 2.25rem;
+  margin-bottom: 0.25rem;
+}
+
+.toolbar .buttons {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.toolbar .count {
+  padding: 0 0.5rem;
+}
+
+.toolbar button.danger,
+dialog button.danger {
+  color: var(--danger);
+}
+
+.toolbar button:disabled,
+dialog button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+dialog {
+  box-sizing: border-box;
+  width: min(30rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem);
+  overflow: auto;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 1.25rem;
+}
+
+dialog::backdrop {
+  background: rgb(0 0 0 / 40%);
+}
+
+dialog h2 {
+  font-size: 1.15rem;
+  margin: 0 0 1rem;
+  word-break: break-word;
+}
+
+dialog label {
+  display: block;
+}
+
+dialog input[type="text"] {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  margin-top: 0.25rem;
+  padding: 0.5rem;
+  /* 16px, as iOS zooms the page into a smaller field. */
+  font: inherit;
+  font-size: 16px;
+  color: inherit;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+dialog ul {
+  margin: 0.75rem 0;
+  padding-left: 1.25rem;
+  word-break: break-word;
+}
+
+dialog .choices {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-top: 1.25rem;
+}
+
+dialog .crumbs button,
+dialog .folders button {
+  border: 0;
+  padding: 0;
+  color: var(--link);
+  text-align: left;
+  word-break: break-word;
+}
+
+dialog .folders {
+  height: 14rem;
+  overflow: auto;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+dialog .folders li {
+  padding: 0;
+}
+
+dialog .folders button {
+  width: 100%;
+  border-radius: 0;
+  padding: 0.6rem 0.75rem;
+}
+
+dialog .folders button:hover {
+  background: var(--hover);
+}
+
+dialog .folders .note {
+  color: var(--muted);
+  padding: 0.6rem 0.75rem;
 }
 
 .show-hidden {
@@ -144,6 +271,11 @@ h1 {
 
 .listing tbody tr:hover {
   background: var(--hover);
+}
+
+.listing .select {
+  width: 1.5rem;
+  padding: 0.5rem;
 }
 
 .listing .name {

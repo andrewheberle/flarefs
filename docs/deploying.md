@@ -197,10 +197,10 @@ Save a file on the mount, then run the master key report from step 9 again. The 
 
 ## 11. Optional: the web app
 
-Browsers can use a read-only file manager on a hostname of its own, signed in through the same provider (ADRs 0025 and 0026). It needs no more at the provider.
+Browsers can use a file manager on a hostname of its own, signed in through the same provider (ADRs 0025 and 0026). It needs no more at the provider.
 
 1. Choose the hostname, in a zone on the same account: `WEB_HOST=flarefs-web.example.com`.
-2. In `wrangler.production.jsonc`, add back the web app's parts from the example: `WEB_HOST` as the second route, `FLAREFS_WEB` as `{ "hostname": "<WEB_HOST>" }`, and the `assets` block. Each **Volume** with a `users` list is on the web for those users.
+2. In `wrangler.production.jsonc`, add back the web app's parts from the example: `WEB_HOST` as the second route, `FLAREFS_WEB` as `{ "hostname": "<WEB_HOST>" }`, and the `assets` block. Each **Volume** with a `users` list is on the web for those users, who can rename, move and delete there as well as download.
 3. Build the app from the same tag, then deploy:
    ```sh
    (cd ../web && npm ci && npm run build)
