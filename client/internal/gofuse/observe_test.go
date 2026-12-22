@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/andrewheberle/flarefs/client/internal/vfs"
 	"github.com/hanwen/go-fuse/v2/fuse"
 )
 
@@ -43,7 +42,7 @@ func TestRequestsAreObserved(t *testing.T) {
 		fsys:          newFakeFS(),
 		opts:          Options{Timeout: time.Second, Logger: slog.New(slog.DiscardHandler), Observer: obs},
 		dirs:          map[uint64]*dir{},
-		files:         map[uint64]vfs.File{},
+		files:         map[uint64]*openFile{},
 	}
 	var out fuse.EntryOut
 	r.Lookup(nil, &fuse.InHeader{NodeId: 1}, "Report.docx", &out)

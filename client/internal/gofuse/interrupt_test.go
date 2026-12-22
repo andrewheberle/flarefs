@@ -41,7 +41,7 @@ func TestInterruptsAreIgnored(t *testing.T) {
 		fsys:          cancelCheckingFS{newFakeFS()},
 		opts:          Options{Timeout: time.Second, Logger: slog.New(slog.DiscardHandler)},
 		dirs:          map[uint64]*dir{},
-		files:         map[uint64]vfs.File{},
+		files:         map[uint64]*openFile{},
 	}
 	interrupted := make(chan struct{})
 	close(interrupted)

@@ -228,6 +228,11 @@ func (r *rawFS) Write(cancel <-chan struct{}, in *fuse.WriteIn, data []byte) (ui
 		return 0, fuse.EBADF
 	}
 	n, err := f.WriteAt(ctx, data, int64(in.Offset))
+	if n > 0 {
+		// Set after the write, not before: a flush beginning in between
+		// would clear it without committing the write.
+		f.unflushed.Store(true)
+	}
 	if err != nil {
 		return uint32(n), o.fail(err)
 	}
@@ -244,7 +249,7 @@ func (r *rawFS) Flush(_ <-chan struct{}, in *fuse.FlushIn) fuse.Status {
 	if !ok {
 		return fuse.EBADF
 	}
-	return o.fail(f.Flush(ctx))
+	return o.fail(f.flush(ctx))
 }
 
 func (r *rawFS) Fsync(_ <-chan struct{}, in *fuse.FsyncIn) fuse.Status {
@@ -254,11 +259,19 @@ func (r *rawFS) Fsync(_ <-chan struct{}, in *fuse.FsyncIn) fuse.Status {
 	if !ok {
 		return fuse.EBADF
 	}
-	return o.fail(f.Flush(ctx))
+	return o.fail(f.flush(ctx))
+}
+
+// flush commits what's been written to the file. Even if it fails, only a
+// later write gives Release something to commit: the application has been
+// told, and may have acted on it.
+func (f *openFile) flush(ctx context.Context) error {
+	f.unflushed.Store(false)
+	return f.Flush(ctx)
 }
 
 // file returns the open file with the file handle.
-func (r *rawFS) file(fh uint64) (vfs.File, bool) {
+func (r *rawFS) file(fh uint64) (*openFile, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	f, ok := r.files[fh]
@@ -293,6 +306,6 @@ func (r *rawFS) addFile(f vfs.File) uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.nextFh++
-	r.files[r.nextFh] = f
+	r.files[r.nextFh] = &openFile{File: f}
 	return r.nextFh
 }

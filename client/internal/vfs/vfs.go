@@ -245,7 +245,8 @@ type File interface {
 	// Truncate changes the file's size.
 	Truncate(ctx context.Context, size int64) error
 	// Flush commits what's been written, if anything has (ADR 0009). It's
-	// called at each close, and for fsync.
+	// called at each close, for fsync, and on Linux at the release of an
+	// open written through a mapping since its last close (ADR 0047).
 	Flush(ctx context.Context) error
 	// Close releases the File.
 	Close() error
