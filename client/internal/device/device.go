@@ -1,7 +1,8 @@
 // Package device keeps the Device's ID: random, made once, and kept beside
 // the client's caches. The client sends it at every Hello, and the Volume
-// answers with the Device's cache key (ADR 0024). The ID isn't secret: only
-// a client with valid credentials is given the key.
+// answers with the Device's cache key (ADR 0024). The ID isn't secret: it
+// names the Device, and doesn't prove it. The key is of use only to someone
+// who also has the caches, and the ID is beside them.
 package device
 
 import (

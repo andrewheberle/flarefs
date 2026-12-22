@@ -35,7 +35,7 @@ To offboard someone:
 
 1. Disable them at the provider.
 2. Take them off every **Volume**'s `users` list, and deploy.
-3. Revoke their **Grants** by their email, which closes all their **Sessions** at once. Without step 1, they could sign in again. If they signed in within the last few minutes, list their **Grants** again a few minutes later, and revoke any that appear, as KV can take a minute or more to show a new one.
+3. Revoke their **Grants** by their email, which closes all their **Sessions** at once. Don't rely on revoking by `device` for this, as they may have signed in under other **Device** IDs. Without step 1, they could sign in again. If they signed in within the last few minutes, list their **Grants** again a few minutes later, and revoke any that appear, as KV can take a minute or more to show a new one.
 
 The operator lists and revokes **Grants** with the admin token:
 
@@ -241,7 +241,7 @@ curl -X DELETE -H "$ADMIN" "https://$API_HOST/v1/admin/volumes/<volume ID>/devic
 - **Header values are never shown.** Each `GET` and `PUT` answer gives every header's name, with `"<set>"` for its value. To change one, `PUT` the whole set again.
 - **The endpoint and its headers go together.** Headers go only to the endpoint they were set with: a **Device**'s set that gives an endpoint gets none of the **Volume**'s headers, and a machine that sets its own endpoint or headers uses neither from the settings.
 - **The Devices listed** are those that have said `Hello` to the **Volume**, with when each first did, and those you've given a set of their own. You can set a **Device**'s before its first mount. Its ID is in the `device-id` file in its cache folder (`--cache-dir`), and the admin route that lists **Grants** shows the **Device** of each sign-in.
-- **Anyone who can mount the Volume can read the headers,** as each `Hello` carries them. Give the endpoint a token that can only write telemetry.
+- **Anyone who can mount the Volume can read the headers,** as each `Hello` carries them. A **Device**'s own set isn't private to it either: a sign-in claims its **Device** ID without proving it, so anyone who can use the **Volume** and knows the ID can read that set's headers. Give the endpoint a token that can only write telemetry.
 - **A Rollback takes them back too** (Rolling a Volume back, above), and **Backups** don't hold them, so a **Volume** brought back from a **Backup** starts with none.
 
 Each change logs `changed Device settings`, with the **Volume**, the **Device** (`null` for the **Volume**'s set) and the fields that changed, never a header's value. When a set is created or removed, `set` says which, as for an empty set, which changes no field. While a **Rollback** is under way, a `PUT` or `DELETE` fails, as the restore would undo it: try again once it's done.
