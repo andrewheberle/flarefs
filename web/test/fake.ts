@@ -1,15 +1,15 @@
 import { create } from "@bufbuild/protobuf";
 import {
+  ChangeKind,
   ChangeSchema,
   Code,
   EntrySchema,
   Kind,
   type Change,
-  type ChangeKind,
   type Entry,
   type LookupResult,
 } from "../src/gen/flarefs/v1/flarefs_pb";
-import { Refused, type VolumeSession } from "../src/session";
+import { Refused, Replaced, type VolumeSession } from "../src/session";
 
 /** An entry, with the fields a listing uses. */
 export function entry(
@@ -30,12 +30,18 @@ export function change(kind: ChangeKind, id: number, parent: number, e?: Entry):
 /**
  * A fake **Session** over a tree of entries: Lookup resolves names, ReadDir
  * lists a folder, and {@link FakeSession.push} pushes changes as the server
- * would. A call can be held until the test releases it.
+ * would. Changes follow the server's rules for a classic rename and delete
+ * (ADR 0007). A call can be held until the test releases it.
  */
 export class FakeSession implements VolumeSession {
   /** Every entry, by ID. The root is 1. */
   readonly entries = new Map<bigint, Entry>([[1n, entry(1, 0, "", Kind.FOLDER)]]);
   readonly calls: string[] = [];
+  /** The files another **Session** has open without sharing delete. */
+  readonly locked = new Set<bigint>();
+  /** The files another **Session** has open, sharing delete. */
+  readonly shared = new Set<bigint>();
+  private nextId = 1000;
   private readonly listeners = new Set<(changes: readonly Change[]) => void>();
   private held: Promise<void> | null = null;
 
@@ -80,6 +86,124 @@ export class FakeSession implements VolumeSession {
     this.calls.push(`readDir ${folder.toString()}`);
     await this.held;
     return [...this.entries.values()].filter((e) => e.parent === folder && e.id !== 1n);
+  }
+
+  async createFolder(path: readonly string[]): Promise<Entry> {
+    this.calls.push(`createFolder ${path.join("/")}`);
+    await this.held;
+    const parent = this.at(path.slice(0, -1));
+    const name = path.at(-1) ?? "";
+    this.checkName(name);
+    this.checkFree(parent.id, name);
+    const made = entry(this.nextId++, Number(parent.id), name, Kind.FOLDER);
+    this.entries.set(made.id, made);
+    this.push(change(ChangeKind.CREATED, Number(made.id), Number(made.parent), made));
+    return made;
+  }
+
+  async rename(path: readonly string[], e: Entry, to: readonly string[]): Promise<Entry> {
+    this.calls.push(`rename ${path.join("/")} ${to.join("/")}`);
+    await this.held;
+    const stored = this.openToDelete(path, e);
+    const parent = this.at(to.slice(0, -1));
+    const name = to.at(-1) ?? "";
+    this.checkName(name);
+    this.checkFree(parent.id, name, e.id);
+    if (this.inside(e.id).some((id) => this.locked.has(id) || this.shared.has(id))) {
+      throw new Refused(Code.ACCESS_DENIED, "");
+    }
+    const moved = create(EntrySchema, { ...stored, parent: parent.id, name });
+    this.entries.set(e.id, moved);
+    this.push(change(ChangeKind.RENAMED_TO, Number(e.id), Number(parent.id), moved));
+    return moved;
+  }
+
+  async delete(path: readonly string[], e: Entry): Promise<void> {
+    this.calls.push(`delete ${path.join("/")}`);
+    await this.held;
+    const stored = this.openToDelete(path, e);
+    if ((stored.attributes & 0x1) !== 0) {
+      throw new Refused(Code.CANNOT_DELETE, "");
+    }
+    if (this.inside(e.id).length > 0) {
+      throw new Refused(Code.NOT_EMPTY, "");
+    }
+    const pending = create(EntrySchema, { ...stored, deletePending: true });
+    if (this.shared.has(e.id)) {
+      this.entries.set(e.id, pending);
+    } else {
+      this.entries.delete(e.id);
+    }
+    this.push(change(ChangeKind.INFO, Number(e.id), Number(e.parent), pending));
+  }
+
+  /** The names left in the tree, as paths, sorted, without any **Delete pending**. */
+  get paths(): string[] {
+    const path = (e: Entry): string => {
+      const parent = this.entries.get(e.parent);
+      return parent === undefined || parent.id === 1n ? e.name : `${path(parent)}/${e.name}`;
+    };
+    return [...this.entries.values()]
+      .filter((e) => e.id !== 1n && !e.deletePending)
+      .map(path)
+      .sort();
+  }
+
+  private child(parent: bigint, name: string): Entry | undefined {
+    return [...this.entries.values()].find((e) => e.parent === parent && e.name.toLowerCase() === name.toLowerCase());
+  }
+
+  /** The folder at `path`. */
+  private at(path: readonly string[]): Entry {
+    let id = 1n;
+    for (const name of path) {
+      const next = this.child(id, name);
+      if (next?.kind !== Kind.FOLDER) {
+        throw new Refused(Code.PATH_NOT_FOUND, "");
+      }
+      id = next.id;
+    }
+    const found = this.entries.get(id);
+    if (found === undefined) {
+      throw new Refused(Code.PATH_NOT_FOUND, "");
+    }
+    return found;
+  }
+
+  /** The IDs of everything inside `folder`, at any depth. */
+  private inside(folder: bigint): bigint[] {
+    return [...this.entries.values()].filter((e) => e.parent === folder && e.id !== folder).flatMap((e) => [e.id, ...this.inside(e.id)]);
+  }
+
+  /** Checks `e` can be opened to delete at `path`, and returns it as it's stored. */
+  private openToDelete(path: readonly string[], e: Entry): Entry {
+    const found = this.child(this.at(path.slice(0, -1)).id, path.at(-1) ?? "");
+    if (found === undefined) {
+      throw new Refused(Code.NOT_FOUND, "");
+    }
+    if (found.deletePending) {
+      throw new Refused(Code.DELETE_PENDING, "");
+    }
+    if (this.locked.has(found.id)) {
+      throw new Refused(Code.SHARING_VIOLATION, "");
+    }
+    if (found.id !== e.id) {
+      throw new Replaced("another has taken its name");
+    }
+    return found;
+  }
+
+  private checkName(name: string): void {
+    if (name.includes(":")) {
+      throw new Refused(Code.INVALID_NAME, "a name can't contain :");
+    }
+  }
+
+  private checkFree(parent: bigint, name: string, except?: bigint): void {
+    const taken = this.child(parent, name);
+    if (taken !== undefined && taken.id !== except) {
+      throw new Refused(Code.EXISTS, "");
+    }
   }
 
   subscribe(listener: (changes: readonly Change[]) => void): () => void {

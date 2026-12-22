@@ -1,0 +1,500 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import type { ComponentChildren, JSX } from "preact";
+import { Folder, type FolderState } from "./folder";
+import { Kind, type Entry } from "./gen/flarefs/v1/flarefs_pb";
+import { isHidden } from "./hidden";
+import { changeProblem, createProblem, moveItems, planDelete, runDelete, type DeletePlan, type Failure, type Item } from "./operations";
+import type { VolumeSession } from "./session";
+import { sortEntries } from "./sort";
+
+/** How many names or failures a dialog lists before it only counts the rest. */
+const LISTED = 10;
+
+/**
+ * A signal that aborts once the component is no longer rendered, for work
+ * that outlives its dialog: it starts nothing more, and doesn't call
+ * `onClose`, which would close whatever dialog is open by then.
+ */
+function useClosedSignal(): AbortSignal {
+  const abort = useMemo(() => new AbortController(), []);
+  // A layout effect, as Preact runs the cleanup of others only after the next
+  // paint, by when a move could have started another item.
+  useLayoutEffect(
+    () => () => {
+      abort.abort();
+    },
+    [],
+  );
+  return abort.signal;
+}
+
+/**
+ * A modal dialog, open for as long as it's rendered. Escape closes it.
+ * However it closes, focus goes back to what had it before.
+ */
+function Dialog({
+  title,
+  onClose,
+  children,
+}: {
+  readonly title: string;
+  readonly onClose: () => void;
+  readonly children: ComponentChildren;
+}): JSX.Element {
+  const ref = useRef<HTMLDialogElement>(null);
+  const removed = useRef(false);
+  // As it's rendered, not after the next paint, so that keys typed straight
+  // after the click that opened it reach it.
+  useLayoutEffect(() => {
+    const dialog = ref.current;
+    dialog?.showModal();
+    return () => {
+      // Closed before it's removed, as only closing gives focus back. Its
+      // close event comes later, and isn't the user closing it.
+      removed.current = true;
+      dialog?.close();
+    };
+  }, []);
+  return (
+    <dialog
+      ref={ref}
+      aria-label={title}
+      onClose={() => {
+        if (!removed.current) {
+          onClose();
+        }
+      }}
+    >
+      <h2>{title}</h2>
+      {children}
+    </dialog>
+  );
+}
+
+/** A dialog that asks for a name, and stays open with the reason if it's refused. */
+function NameDialog({
+  title,
+  initial,
+  submitLabel,
+  submit,
+  onClose,
+}: {
+  readonly title: string;
+  readonly initial: string;
+  readonly submitLabel: string;
+  /** Uses the name, and returns why it couldn't, or `null` once it's done. */
+  readonly submit: (name: string) => Promise<string | null>;
+  readonly onClose: () => void;
+}): JSX.Element {
+  const input = useRef<HTMLInputElement>(null);
+  const [name, setName] = useState(initial);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const closed = useClosedSignal();
+  // After the dialog's own, which opens it.
+  useLayoutEffect(() => {
+    // The name without its extension, which a rename usually keeps.
+    const dot = initial.lastIndexOf(".");
+    input.current?.focus();
+    input.current?.setSelectionRange(0, dot > 0 ? dot : initial.length);
+  }, [initial]);
+  // Never valid at the end of a name (ADR 0011), and phone keyboards add them.
+  const wanted = name.trimEnd();
+  return (
+    <Dialog title={title} onClose={onClose}>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (busy || wanted === "") {
+            return;
+          }
+          setBusy(true);
+          setProblem(null);
+          void submit(wanted).then((why) => {
+            if (closed.aborted) {
+              return;
+            }
+            if (why === null) {
+              onClose();
+              return;
+            }
+            setBusy(false);
+            setProblem(why);
+          });
+        }}
+      >
+        <label>
+          Name
+          <input
+            ref={input}
+            type="text"
+            value={name}
+            autocomplete="off"
+            spellcheck={false}
+            onInput={(event) => {
+              setName(event.currentTarget.value);
+            }}
+          />
+        </label>
+        {problem === null ? null : <p role="alert">{problem}</p>}
+        <div class="choices">
+          <button type="button" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" disabled={busy || wanted === ""}>
+            {submitLabel}
+          </button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
+/** Asks for a new folder's name, and creates it in the folder `path`. */
+export function NewFolderDialog({
+  session,
+  path,
+  onClose,
+}: {
+  readonly session: VolumeSession;
+  readonly path: readonly string[];
+  readonly onClose: () => void;
+}): JSX.Element {
+  return (
+    <NameDialog
+      title="New folder"
+      initial=""
+      submitLabel="Create"
+      submit={(name) =>
+        session.createFolder([...path, name]).then(
+          () => null,
+          (err: unknown) => createProblem(name, err),
+        )
+      }
+      onClose={onClose}
+    />
+  );
+}
+
+/** Asks for a new name for `item`, and renames it. */
+export function RenameDialog({
+  session,
+  item,
+  onClose,
+}: {
+  readonly session: VolumeSession;
+  readonly item: Item;
+  readonly onClose: () => void;
+}): JSX.Element {
+  const { path, entry } = item;
+  return (
+    <NameDialog
+      title={`Rename "${entry.name}"`}
+      initial={entry.name}
+      submitLabel="Rename"
+      submit={async (name) => {
+        if (name === entry.name) {
+          return null;
+        }
+        try {
+          await session.rename(path, entry, [...path.slice(0, -1), name]);
+          return null;
+        } catch (err) {
+          return changeProblem("renamed", entry, err, name);
+        }
+      }}
+      onClose={onClose}
+    />
+  );
+}
+
+/**
+ * Asks which folder to move `items` to, from the folder `from` that holds
+ * them, and moves them. Closing it stops the move before the next item.
+ */
+export function MoveDialog({
+  session,
+  label,
+  from,
+  items,
+  showHidden,
+  onClose,
+}: {
+  readonly session: VolumeSession;
+  /** The Volume's label, for its top folder. */
+  readonly label: string;
+  readonly from: readonly string[];
+  readonly items: readonly Item[];
+  readonly showHidden: boolean;
+  readonly onClose: () => void;
+}): JSX.Element {
+  const [to, setTo] = useState(from);
+  const [state, setState] = useState<FolderState>({ status: "loading" });
+  const [busy, setBusy] = useState(false);
+  const [failures, setFailures] = useState<readonly Failure[] | null>(null);
+  const closed = useClosedSignal();
+  useEffect(() => {
+    const folder = new Folder(session, to, setState);
+    setState(folder.current);
+    void folder.start();
+    return () => {
+      folder.stop();
+    };
+  }, [session, to]);
+  const folders = useMemo(() => {
+    // A folder can't move inside itself.
+    const moving = new Set(items.map((item) => item.entry.id));
+    const offered = (e: Entry): boolean => e.kind === Kind.FOLDER && !moving.has(e.id) && (showHidden || !isHidden(e));
+    return state.status === "ready" ? sortEntries(state.entries.filter(offered), { key: "name", descending: false }) : [];
+  }, [state, items, showHidden]);
+
+  if (failures !== null) {
+    return <FailuresDialog title={`${count(failures.length, "item")} not moved`} failures={failures} onClose={onClose} />;
+  }
+  const crumb = (name: string, path: readonly string[], here: boolean): JSX.Element =>
+    here ? (
+      <span aria-current="true">{name}</span>
+    ) : (
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() => {
+          setTo(path);
+        }}
+      >
+        {name}
+      </button>
+    );
+  return (
+    <Dialog title={`Move ${named(items)}`} onClose={onClose}>
+      <nav class="crumbs" aria-label="Move to">
+        {crumb(label, [], to.length === 0)}
+        {to.map((name, i) => (
+          <span key={i}>
+            <span aria-hidden="true">› </span>
+            {crumb(name, to.slice(0, i + 1), i === to.length - 1)}
+          </span>
+        ))}
+      </nav>
+      <ul class="folders" aria-label="Folders here">
+        {folders.map((e) => (
+          <li key={e.id.toString()}>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setTo([...to, e.name]);
+              }}
+            >
+              <span aria-hidden="true">📁 </span>
+              {e.name}
+            </button>
+          </li>
+        ))}
+        {folders.length === 0 ? <li class="note">{pickerNote(state)}</li> : null}
+      </ul>
+      <div class="choices">
+        <button type="button" onClick={onClose}>
+          {busy ? "Stop" : "Cancel"}
+        </button>
+        <button
+          type="button"
+          disabled={busy || state.status !== "ready" || to.join("/") === from.join("/")}
+          onClick={() => {
+            setBusy(true);
+            void moveItems(session, items, to, closed).then((left) => {
+              if (closed.aborted) {
+                return;
+              }
+              if (left.length === 0) {
+                onClose();
+              } else {
+                setFailures(left);
+              }
+            });
+          }}
+        >
+          {busy ? "Moving…" : "Move here"}
+        </button>
+      </div>
+    </Dialog>
+  );
+}
+
+/** What the picker says of a folder with no folders to offer. */
+function pickerNote(state: FolderState): string {
+  switch (state.status) {
+    case "loading":
+      return "Loading…";
+    case "ready":
+      return "No folders in here.";
+    case "missing":
+      return "This folder has been moved or deleted.";
+    case "failed":
+      return `Couldn't list this folder: ${state.error}`;
+    default: {
+      const unhandled: never = state;
+      throw new Error(`unhandled state ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
+/** How far a deletion has got. */
+type DeleteStep =
+  | { readonly step: "checking" }
+  | { readonly step: "uncheckable"; readonly error: string }
+  | { readonly step: "asking"; readonly plan: DeletePlan }
+  | { readonly step: "deleting"; readonly plan: DeletePlan; readonly done: number }
+  | { readonly step: "failed"; readonly failures: readonly Failure[] };
+
+/**
+ * Asks to confirm deleting `items`, saying how much the folders among them
+ * hold, hidden files included, and deletes them. Closing it stops the
+ * deletion before the next item.
+ */
+export function DeleteDialog({
+  session,
+  items,
+  onClose,
+}: {
+  readonly session: VolumeSession;
+  readonly items: readonly Item[];
+  readonly onClose: () => void;
+}): JSX.Element {
+  const [state, setState] = useState<DeleteStep>({ step: "checking" });
+  const closed = useClosedSignal();
+  useEffect(() => {
+    planDelete(session, items, closed).then(
+      (plan) => {
+        setState({ step: "asking", plan });
+      },
+      (err: unknown) => {
+        setState({ step: "uncheckable", error: err instanceof Error ? err.message : String(err) });
+      },
+    );
+    // Once: the dialog is opened afresh for each deletion.
+  }, []);
+
+  if (state.step === "failed") {
+    return <FailuresDialog title={`${count(state.failures.length, "item")} not deleted`} failures={state.failures} onClose={onClose} />;
+  }
+  const confirm = (plan: DeletePlan): void => {
+    setState({ step: "deleting", plan, done: 0 });
+    void runDelete(session, plan, closed, (done) => {
+      setState({ step: "deleting", plan, done });
+    }).then((failures) => {
+      if (closed.aborted) {
+        return;
+      }
+      if (failures.length === 0) {
+        onClose();
+      } else {
+        setState({ step: "failed", failures });
+      }
+    });
+  };
+  return (
+    <Dialog title={`Delete ${named(items)}?`} onClose={onClose}>
+      {items.length === 1 ? null : <Some items={items.map((item) => item.entry.name)} />}
+      <DeleteDetails state={state} />
+      <div class="choices">
+        <button type="button" onClick={onClose}>
+          {state.step === "deleting" ? "Stop" : "Cancel"}
+        </button>
+        <button
+          type="button"
+          class="danger"
+          disabled={state.step !== "asking"}
+          onClick={() => {
+            if (state.step === "asking") {
+              confirm(state.plan);
+            }
+          }}
+        >
+          Delete
+        </button>
+      </div>
+    </Dialog>
+  );
+}
+
+function DeleteDetails({ state }: { readonly state: Exclude<DeleteStep, { step: "failed" }> }): JSX.Element {
+  switch (state.step) {
+    case "checking":
+      return <p role="status">Checking what's inside…</p>;
+    case "uncheckable":
+      return <p role="alert">Couldn't check what's inside: {state.error}</p>;
+    case "asking":
+      return (
+        <>
+          {state.plan.inside === 0 ? null : <p>{insideText(state.plan)}</p>}
+          <p>There's no trash here. For 30 days, the FlareFS client can restore deleted files that had content.</p>
+        </>
+      );
+    case "deleting":
+      return (
+        <p role="status">
+          Deleting: {state.done} of {state.plan.items.length} done.
+        </p>
+      );
+    default: {
+      const unhandled: never = state;
+      throw new Error(`unhandled step ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
+/** Says what's inside the folders a deletion takes with it. */
+function insideText({ inside, hidden }: DeletePlan): string {
+  const also = `This also deletes ${count(inside, "item")} inside`;
+  if (hidden === 0) {
+    return `${also}.`;
+  }
+  return hidden === inside ? `${also}, all hidden.` : `${also}, ${String(hidden)} of them hidden.`;
+}
+
+/** Says what a move or a deletion of several items left as it was, and why. */
+function FailuresDialog({
+  title,
+  failures,
+  onClose,
+}: {
+  readonly title: string;
+  readonly failures: readonly Failure[];
+  readonly onClose: () => void;
+}): JSX.Element {
+  return (
+    <Dialog title={title} onClose={onClose}>
+      <div role="alert">
+        <Some items={failures.map((f) => f.message)} />
+      </div>
+      <div class="choices">
+        <button type="button" onClick={onClose}>
+          Close
+        </button>
+      </div>
+    </Dialog>
+  );
+}
+
+/** A list of the first few of `items`, and how many more there are. */
+function Some({ items }: { readonly items: readonly string[] }): JSX.Element {
+  return (
+    <ul>
+      {items.slice(0, LISTED).map((text, i) => (
+        <li key={i}>{text}</li>
+      ))}
+      {items.length > LISTED ? <li>and {items.length - LISTED} more</li> : null}
+    </ul>
+  );
+}
+
+/** The one item's name, or how many there are. */
+function named(items: readonly Item[]): string {
+  const [first] = items;
+  return items.length === 1 && first !== undefined ? `"${first.entry.name}"` : count(items.length, "item");
+}
+
+function count(n: number, what: string): string {
+  return `${String(n)} ${what}${n === 1 ? "" : "s"}`;
+}

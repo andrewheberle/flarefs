@@ -12,7 +12,8 @@ export type FolderState =
 /**
  * One folder's listing, kept up to date from the changes pushed to the
  * **Session**. It reads the folder once, then applies each change to it:
- * entries created in it, changed, moved in or out, or removed. A
+ * entries created in it, changed, moved in or out, or removed, and the new
+ * times of a folder in it whose own names changed. A
  * **Delete pending** file shows as gone. A folder that's removed, renamed
  * or moved, or whose path changes with a folder above it, shows as missing,
  * as the path the page was opened on no longer leads to it.
@@ -116,6 +117,12 @@ export class Folder {
         // Elsewhere now, Delete pending, or without a name: a removal, or a
         // move whose RENAMED_TO puts it back if it's still here.
         this.entries.delete(change.id);
+      }
+      // A folder's times move when a name in it does (#406), and the change
+      // comes with the folder as it is now. Only one listed here is updated.
+      const touched = change.folder;
+      if (touched?.parent === folder && this.entries.has(touched.id)) {
+        this.entries.set(touched.id, touched);
       }
     }
     this.publish(folder);

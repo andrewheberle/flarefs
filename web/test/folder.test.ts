@@ -153,6 +153,32 @@ describe("Folder", () => {
     expect(state.status === "ready" ? state.entries.find((e) => e.id === 3n)?.size : null).toBe(42n);
   });
 
+  it.each([
+    { name: "a file created in it", pushed: change(ChangeKind.CREATED, 10, 8, entry(10, 8, "new.txt")) },
+    { name: "a file moved out of it", pushed: change(ChangeKind.RENAMED_FROM, 9, 8) },
+    { name: "a file removed from it", pushed: change(ChangeKind.UNLINKED, 9, 8) },
+  ])("shows a listed folder's new times after $name", async ({ pushed }) => {
+    const session = tree();
+    const { folder } = await open(session, ["Docs"]);
+    session.push({ ...pushed, folder: entry(8, 2, "Inner", Kind.FOLDER, { writtenNs: 42n }) });
+    const state = folder.current;
+    expect(names(state)).toEqual(["Inner", "a.txt", "b.txt"]);
+    expect(state.status === "ready" ? state.entries.find((e) => e.id === 8n)?.writtenNs : null).toBe(42n);
+  });
+
+  it.each([
+    { name: "one listed elsewhere", folder: entry(7, 1, "Other", Kind.FOLDER) },
+    { name: "one that has moved away since", folder: entry(8, 7, "Inner", Kind.FOLDER) },
+    { name: "the folder itself", folder: entry(2, 1, "Docs", Kind.FOLDER) },
+  ])("doesn't list the folder a change came with when it's $name", async ({ folder: touched }) => {
+    const session = tree();
+    const { folder } = await open(session, ["Docs"]);
+    session.push({ ...change(ChangeKind.UNLINKED, 99, Number(touched.id)), folder: touched });
+    const state = folder.current;
+    expect(state.status === "ready" ? state.entries.filter((e) => e.parent !== 2n) : null).toEqual([]);
+    expect(names(state)).toEqual(["Inner", "a.txt", "b.txt"]);
+  });
+
   it("applies changes pushed while the listing is read, after it", async () => {
     const session = tree();
     const release = session.hold();

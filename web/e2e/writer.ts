@@ -113,11 +113,11 @@ export class Writer {
       ws.send(new Uint8Array(bytes));
       return reply;
     }, bytes);
-    // The writer's Session makes the only changes, so it's pushed none, and
-    // the next message is the reply. A change to the Volume's Used space is
-    // pushed to every Session, the writer's too, after the reply (ADR 0037).
+    // Pushes can come before the reply: the changes the app under test makes,
+    // and the Volume's Used space, which every Session is told of, after a
+    // reply of the writer's own too (ADR 0037).
     let message = fromBinary(ServerMessageSchema, new Uint8Array(answer));
-    while (message.kind.case === "usage") {
+    while (message.kind.case === "usage" || message.kind.case === "changes") {
       message = fromBinary(ServerMessageSchema, new Uint8Array(await this.next()));
     }
     if (message.kind.case !== "reply" || message.kind.value.id !== id) {
@@ -200,6 +200,34 @@ export class Writer {
       throw new Error("Commit answered with something else");
     }
     return committed.value;
+  }
+
+  /**
+   * Opens the file `path` to read, as an application that lets others only
+   * read it does, or with `shareDelete`, delete it too.
+   *
+   * @returns The Handle, for {@link release}.
+   */
+  async hold(path: readonly string[], shareDelete = false): Promise<bigint> {
+    const opened = await this.call({
+      case: "open",
+      value: {
+        path: [...path],
+        disposition: Disposition.OPEN,
+        want: Want.FILE,
+        access: { read: true },
+        share: { read: true, delete: shareDelete },
+      },
+    });
+    if (opened.case !== "open") {
+      throw new Error("Open answered with something else");
+    }
+    return opened.value.handle;
+  }
+
+  /** Releases a Handle. */
+  async release(handle: bigint): Promise<void> {
+    await this.call({ case: "release", value: { handle } });
   }
 
   /** Sets the Windows attributes of the file or folder `id`. */

@@ -6,13 +6,20 @@ import {
   ChangesSchema,
   ClientMessageSchema,
   LostChunksSchema,
+  OpenResultSchema,
   Code,
+  Disposition,
+  Kind,
   ReplySchema,
   ServerMessageSchema,
+  Want,
+  type Change,
   type ClientMessage,
+  type Entry,
+  type Reply,
   type ServerMessage,
 } from "../src/gen/flarefs/v1/flarefs_pb";
-import { Disconnected, RENEW_MARGIN_MS, Refused, WebSocketSession, machineName, type Renewal, type Socket } from "../src/session";
+import { Disconnected, RENEW_MARGIN_MS, Refused, Replaced, WebSocketSession, machineName, type Renewal, type Socket } from "../src/session";
 import { change, entry } from "./fake";
 
 /** A fake browser WebSocket: the test answers each message the Session sends. */
@@ -166,6 +173,131 @@ describe("WebSocketSession", () => {
     const session = WebSocketSession.open(socket, "x");
     socket.emit("error");
     await expect(session).rejects.toBeInstanceOf(Disconnected);
+  });
+});
+
+/** Answers each call by its case, with a result or a refusal's code and the folders it changed, and Release always. */
+function answering(answers: Partial<Record<string, Reply["result"] | Code>>, folders: Partial<Record<string, Entry[]>> = {}): (message: ClientMessage) => ServerMessage["kind"] | null {
+  return server((m) => {
+    const answer = m.call.case === "release" ? { case: "release" as const, value: {} } : answers[m.call.case ?? ""];
+    if (answer === undefined) {
+      return null;
+    }
+    const result = typeof answer === "number" ? { case: "error" as const, value: { code: answer, detail: "" } } : answer;
+    return { case: "reply", value: create(ReplySchema, { id: m.id, result, folders: folders[m.call.case ?? ""] ?? [] }) };
+  });
+}
+
+/** An Open's answer: `e`, through Handle 7. */
+const openedAs = (e: Entry): Reply["result"] => ({ case: "open", value: create(OpenResultSchema, { entry: e, handle: 7n }) });
+
+/** The changes a Session hands its listeners, as they come. */
+function changesOf(session: WebSocketSession): Change[] {
+  const seen: Change[] = [];
+  session.subscribe((changes) => seen.push(...changes));
+  return seen;
+}
+
+describe("a WebSocketSession's changes", () => {
+  const file = entry(3, 2, "a.txt");
+  const openToDelete = {
+    case: "open",
+    value: {
+      path: ["Docs", "a.txt"],
+      disposition: Disposition.OPEN,
+      want: Want.FILE,
+      access: { read: false, write: false, delete: true },
+      share: { read: true, write: true, delete: true },
+    },
+  };
+  const released = { case: "release", value: { handle: 7n } };
+
+  it("creates a folder, and tells its listeners, as the server doesn't push it", async () => {
+    const made = entry(9, 2, "New", Kind.FOLDER);
+    const socket = new FakeSocket(answering({ open: { case: "open", value: create(OpenResultSchema, { entry: made, created: true }) } }));
+    const session = await opened(socket);
+    const seen = changesOf(session);
+    expect((await session.createFolder(["Docs", "New"])).id).toBe(9n);
+    expect(socket.sent.slice(1).map((m) => m.call)).toMatchObject([
+      { case: "open", value: { path: ["Docs", "New"], disposition: Disposition.CREATE, want: Want.FOLDER } },
+    ]);
+    expect(seen).toMatchObject([{ kind: ChangeKind.CREATED, id: 9n, parent: 2n, entry: { name: "New" } }]);
+  });
+
+  it("renames through a Handle with delete access, never replacing, and releases it", async () => {
+    const socket = new FakeSocket(answering({ open: openedAs(file), rename: { case: "rename", value: entry(3, 5, "b.txt") } }));
+    const session = await opened(socket);
+    const seen = changesOf(session);
+    await session.rename(["Docs", "a.txt"], file, ["Other", "b.txt"]);
+    expect(socket.sent.slice(1).map((m) => m.call)).toMatchObject([
+      openToDelete,
+      { case: "rename", value: { id: 3n, handle: 7n, to: ["Other", "b.txt"], replace: false } },
+      released,
+    ]);
+    expect(seen).toMatchObject([{ kind: ChangeKind.RENAMED_TO, id: 3n, parent: 5n, entry: { name: "b.txt" } }]);
+  });
+
+  it("deletes by marking the file Delete pending through a Handle, and releases it", async () => {
+    const marked = entry(3, 2, "a.txt", Kind.FILE, { deletePending: true });
+    const socket = new FakeSocket(answering({ open: openedAs(file), setDelete: { case: "setDelete", value: marked } }));
+    const session = await opened(socket);
+    const seen = changesOf(session);
+    await session.delete(["Docs", "a.txt"], file);
+    expect(socket.sent.slice(1).map((m) => m.call)).toMatchObject([
+      openToDelete,
+      { case: "setDelete", value: { id: 3n, handle: 7n, deletePending: true } },
+      released,
+    ]);
+    expect(seen).toMatchObject([{ kind: ChangeKind.INFO, id: 3n, entry: { deletePending: true } }]);
+  });
+
+  it("tells its listeners of the folders its calls changed names in, whose times moved", async () => {
+    const folder = (writtenNs: bigint): Entry => entry(5, 2, "Done", Kind.FOLDER, { writtenNs });
+    const socket = new FakeSocket(
+      answering(
+        {
+          open: openedAs(file),
+          rename: { case: "rename", value: entry(3, 5, "a.txt") },
+          setDelete: { case: "setDelete", value: entry(3, 2, "a.txt", Kind.FILE, { deletePending: true }) },
+        },
+        { rename: [folder(7n)], release: [folder(8n)] },
+      ),
+    );
+    const session = await opened(socket);
+    const seen = changesOf(session);
+    await session.rename(["Docs", "a.txt"], file, ["Docs", "Done", "a.txt"]);
+    expect(seen.filter((c) => c.id === 5n)).toMatchObject([
+      { kind: ChangeKind.INFO, parent: 2n, entry: { writtenNs: 7n } },
+      { kind: ChangeKind.INFO, parent: 2n, entry: { writtenNs: 8n } },
+    ]);
+  });
+
+  it("registers no Handle to release when the open is refused", async () => {
+    const socket = new FakeSocket(answering({ open: Code.SHARING_VIOLATION }));
+    const session = await opened(socket);
+    const seen = changesOf(session);
+    await expect(session.delete(["Docs", "a.txt"], file)).rejects.toEqual(new Refused(Code.SHARING_VIOLATION, ""));
+    expect(socket.sent.map((m) => m.call.case)).toEqual(["hello", "open"]);
+    expect(seen).toEqual([]);
+  });
+
+  it.each([
+    { name: "a rename", code: Code.EXISTS, run: (s: WebSocketSession) => s.rename(["Docs", "a.txt"], file, ["Docs", "b.txt"]) },
+    { name: "a delete", code: Code.CANNOT_DELETE, run: (s: WebSocketSession) => s.delete(["Docs", "a.txt"], file) },
+  ])("releases its Handle after $name is refused, and tells its listeners nothing", async ({ code, run }) => {
+    const socket = new FakeSocket(answering({ open: openedAs(file), rename: code, setDelete: code }));
+    const session = await opened(socket);
+    const seen = changesOf(session);
+    await expect(run(session)).rejects.toEqual(new Refused(code, ""));
+    expect(socket.sent.at(-1)?.call).toMatchObject(released);
+    expect(seen).toEqual([]);
+  });
+
+  it("leaves alone another file that has taken the name, and releases its Handle", async () => {
+    const socket = new FakeSocket(answering({ open: openedAs(entry(4, 2, "a.txt")) }));
+    const session = await opened(socket);
+    await expect(session.delete(["Docs", "a.txt"], file)).rejects.toBeInstanceOf(Replaced);
+    expect(socket.sent.map((m) => m.call.case)).toEqual(["hello", "open", "release"]);
   });
 });
 

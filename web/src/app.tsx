@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { Fragment, type JSX } from "preact";
 import { SignedOut, fetchAccount, renewSession, signIn, type Account } from "./api";
+import { DeleteDialog, MoveDialog, NewFolderDialog, RenameDialog } from "./dialogs";
 import { Folder, type FolderState } from "./folder";
 import { formatSize, formatTime } from "./format";
 import { Kind, type Entry } from "./gen/flarefs/v1/flarefs_pb";
 import { isHidden, loadShowHidden, saveShowHidden } from "./hidden";
+import { itemsIn, type Item } from "./operations";
 import { fileHref, folderHref, routeOf, sessionUrl, type Route } from "./routes";
 import { browserPage, keepRenewed } from "./renew";
 import { WebSocketSession, machineName } from "./session";
@@ -278,7 +280,15 @@ function VolumePage({
         ))}
       </nav>
       {connection.status === "connected" ? (
-        <FolderView key={reloads} session={connection.session} volume={volume} path={path} navigate={navigate} hiddenFiles={hiddenFiles} />
+        <FolderView
+          session={connection.session}
+          reloads={reloads}
+          label={label}
+          volume={volume}
+          path={path}
+          navigate={navigate}
+          hiddenFiles={hiddenFiles}
+        />
       ) : connection.status === "unavailable" ? (
         <p role="alert">This Volume doesn't exist, or isn't on the web for you.</p>
       ) : connection.status === "connecting" ? (
@@ -290,18 +300,31 @@ function VolumePage({
   );
 }
 
+/** The dialog open over a listing, with what it changes, as picked when it opened. */
+type OpenDialog =
+  | { readonly kind: "new-folder" }
+  | { readonly kind: "rename"; readonly item: Item }
+  | { readonly kind: "move"; readonly items: readonly Item[] }
+  | { readonly kind: "delete"; readonly items: readonly Item[] };
+
 /**
  * A folder's listing, sorted as the user picks and kept up to date, without
- * its hidden files unless the user asks for them.
+ * its hidden files unless the user asks for them. The user picks items to
+ * rename, move or delete, each through a dialog.
  */
 function FolderView({
   session,
+  reloads,
+  label,
   volume,
   path,
   navigate,
   hiddenFiles,
 }: {
   readonly session: WebSocketSession;
+  /** Changes when the folder may have missed changes, and is to be read again. */
+  readonly reloads: number;
+  readonly label: string;
   readonly volume: string;
   readonly path: readonly string[];
   readonly navigate: Navigate;
@@ -309,7 +332,13 @@ function FolderView({
 }): JSX.Element {
   const [state, setState] = useState<FolderState>({ status: "loading" });
   const [sort, setSort] = useState<Sort>({ key: "name", descending: false });
+  const [selected, setSelected] = useState<ReadonlySet<bigint>>(new Set());
+  const [dialog, setDialog] = useState<OpenDialog | null>(null);
   const key = path.join("/");
+  useEffect(() => {
+    setSelected(new Set());
+    setDialog(null);
+  }, [session, key]);
   useEffect(() => {
     const folder = new Folder(session, path, setState);
     setState(folder.current);
@@ -319,20 +348,43 @@ function FolderView({
     };
     // The path's joined form stands for the path, which is a new array on
     // each render.
-  }, [session, key]);
+  }, [session, key, reloads]);
   const { shown, show } = hiddenFiles;
   const entries = useMemo(
     () => (state.status === "ready" ? sortEntries(shown ? state.entries : state.entries.filter((e) => !isHidden(e)), sort) : []),
     [state, sort, shown],
   );
+  // Only what's listed counts as selected, so nothing out of sight is changed.
+  const picked = entries.filter((e) => selected.has(e.id));
+  const close = (): void => {
+    setDialog(null);
+  };
+  // Shown whatever the listing's state, so that a dialog outlives a reload.
+  const open =
+    dialog === null ? null : <Fragment key="dialog">{dialogOver(dialog, { session, label, path, showHidden: shown, onClose: close })}</Fragment>;
 
   switch (state.status) {
     case "loading":
-      return <p>Loading…</p>;
+      return (
+        <>
+          <p>Loading…</p>
+          {open}
+        </>
+      );
     case "missing":
-      return <p role="alert">This folder doesn't exist, or has been moved or deleted.</p>;
+      return (
+        <>
+          <p role="alert">This folder doesn't exist, or has been moved or deleted.</p>
+          {open}
+        </>
+      );
     case "failed":
-      return <p role="alert">Couldn't list this folder: {state.error}</p>;
+      return (
+        <>
+          <p role="alert">Couldn't list this folder: {state.error}</p>
+          {open}
+        </>
+      );
     case "ready":
       break;
     default: {
@@ -356,19 +408,79 @@ function FolderView({
   );
   return (
     <>
-      <label class="show-hidden">
-        <input
-          type="checkbox"
-          checked={shown}
-          onChange={(event) => {
-            show(event.currentTarget.checked);
-          }}
-        />
-        Show hidden files
-      </label>
+      <div class="toolbar">
+        <div role="toolbar" aria-label="Changes" class="buttons">
+          {picked.length === 0 ? (
+            <button
+              type="button"
+              onClick={() => {
+                setDialog({ kind: "new-folder" });
+              }}
+            >
+              New folder
+            </button>
+          ) : (
+            <>
+              <span class="count">{picked.length} selected</span>
+              {picked.length === 1
+                ? itemsIn(path, picked).map((item) => (
+                    <button
+                      key="rename"
+                      type="button"
+                      onClick={() => {
+                        setDialog({ kind: "rename", item });
+                      }}
+                    >
+                      Rename
+                    </button>
+                  ))
+                : null}
+              <button
+                type="button"
+                onClick={() => {
+                  setDialog({ kind: "move", items: itemsIn(path, picked) });
+                }}
+              >
+                Move
+              </button>
+              <button
+                type="button"
+                class="danger"
+                onClick={() => {
+                  setDialog({ kind: "delete", items: itemsIn(path, picked) });
+                }}
+              >
+                Delete
+              </button>
+            </>
+          )}
+        </div>
+        <label class="show-hidden">
+          <input
+            type="checkbox"
+            checked={shown}
+            onChange={(event) => {
+              show(event.currentTarget.checked);
+            }}
+          />
+          Show hidden files
+        </label>
+      </div>
       <table class="listing">
         <thead>
           <tr>
+            <th class="select">
+              <input
+                type="checkbox"
+                aria-label="Select all"
+                disabled={entries.length === 0}
+                checked={entries.length > 0 && picked.length === entries.length}
+                indeterminate={picked.length > 0 && picked.length < entries.length}
+                onChange={(event) => {
+                  setSelected(new Set(event.currentTarget.checked ? entries.map((e) => e.id) : []));
+                }}
+              />
+            </th>
             {header("name", "Name", "name")}
             {header("date", "Modified", "date")}
             {header("size", "Size", "size")}
@@ -380,17 +492,66 @@ function FolderView({
         <tbody>
           {entries.length === 0 ? (
             <tr>
-              <td colSpan={4} class="empty">
+              <td colSpan={5} class="empty">
                 {state.entries.length === 0 ? "This folder is empty." : "This folder has only hidden items."}
               </td>
             </tr>
           ) : (
-            entries.map((e) => <Row key={e.id.toString()} entry={e} volume={volume} path={path} navigate={navigate} />)
+            entries.map((e) => (
+              <Row
+                key={e.id.toString()}
+                entry={e}
+                volume={volume}
+                path={path}
+                navigate={navigate}
+                selected={selected.has(e.id)}
+                select={(on) => {
+                  setSelected((before) => {
+                    const next = new Set(before);
+                    if (on) {
+                      next.add(e.id);
+                    } else {
+                      next.delete(e.id);
+                    }
+                    return next;
+                  });
+                }}
+              />
+            ))
           )}
         </tbody>
       </table>
+      {open}
     </>
   );
+}
+
+/** The dialog that `dialog` says is open. */
+function dialogOver(
+  dialog: OpenDialog,
+  over: {
+    readonly session: WebSocketSession;
+    readonly label: string;
+    readonly path: readonly string[];
+    readonly showHidden: boolean;
+    readonly onClose: () => void;
+  },
+): JSX.Element {
+  const { session, label, path, showHidden, onClose } = over;
+  switch (dialog.kind) {
+    case "new-folder":
+      return <NewFolderDialog session={session} path={path} onClose={onClose} />;
+    case "rename":
+      return <RenameDialog session={session} item={dialog.item} onClose={onClose} />;
+    case "move":
+      return <MoveDialog session={session} label={label} from={path} items={dialog.items} showHidden={showHidden} onClose={onClose} />;
+    case "delete":
+      return <DeleteDialog session={session} items={dialog.items} onClose={onClose} />;
+    default: {
+      const unhandled: never = dialog;
+      throw new Error(`unhandled dialog ${JSON.stringify(unhandled)}`);
+    }
+  }
 }
 
 /** One file or folder in a listing. */
@@ -399,11 +560,15 @@ function Row({
   volume,
   path,
   navigate,
+  selected,
+  select,
 }: {
   readonly entry: Entry;
   readonly volume: string;
   readonly path: readonly string[];
   readonly navigate: Navigate;
+  readonly selected: boolean;
+  readonly select: (selected: boolean) => void;
 }): JSX.Element {
   const folder = entry.kind === Kind.FOLDER;
   const href = folder ? folderHref(volume, [...path, entry.name]) : fileHref(volume, entry.id);
@@ -411,6 +576,16 @@ function Row({
   const size = folder ? "" : formatSize(entry.size);
   return (
     <tr class={folder ? "folder" : "file"}>
+      <td class="select">
+        <input
+          type="checkbox"
+          aria-label={`Select ${entry.name}`}
+          checked={selected}
+          onChange={(event) => {
+            select(event.currentTarget.checked);
+          }}
+        />
+      </td>
       <td class="name">
         {folder ? (
           <Link href={href} navigate={navigate}>
