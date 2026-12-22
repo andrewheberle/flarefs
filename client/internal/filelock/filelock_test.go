@@ -109,3 +109,15 @@ func TestTryLockReleasedByKill(t *testing.T) {
 		t.Errorf("a lock once the other process was killed: %v", err)
 	}
 }
+
+// TestTryLockFails checks that a lock that can't be tried isn't reported as
+// one another process holds.
+func TestTryLockFails(t *testing.T) {
+	f := open(t, filepath.Join(t.TempDir(), "lock"))
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := TryLock(f); err == nil || errors.Is(err, ErrLocked) {
+		t.Errorf("locking a closed file = %v, want an error other than ErrLocked", err)
+	}
+}

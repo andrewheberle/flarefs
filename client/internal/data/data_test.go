@@ -1634,3 +1634,98 @@ func TestForgetSeen(t *testing.T) {
 		})
 	}
 }
+
+// heldFetcher holds each fetch until its context ends, then takes a moment
+// to return.
+type heldFetcher struct {
+	started chan struct{}
+	ended   atomic.Bool
+}
+
+func (h *heldFetcher) Fetch(ctx context.Context, _ [32]byte) ([]byte, error) {
+	h.started <- struct{}{}
+	<-ctx.Done()
+	time.Sleep(50 * time.Millisecond)
+	h.ended.Store(true)
+	return nil, ctx.Err()
+}
+
+// TestStoreCloseStopsFetches checks that Close ends a fetch its reader has
+// given up on, and returns only once it has stopped, that nothing is
+// fetched afterwards, and that cached chunks stay for the next Store.
+func TestStoreCloseStopsFetches(t *testing.T) {
+	tests := []struct {
+		name  string
+		start func(ctx context.Context, s *Store, e Extent)
+	}{
+		{"a read's", func(ctx context.Context, s *Store, e Extent) { _, _ = s.ReadAt(ctx, e, make([]byte, 1), 0) }},
+		{"readahead's", func(ctx context.Context, s *Store, e Extent) { s.Prefetch(ctx, e) }},
+		{"a wanted chunk's", func(ctx context.Context, s *Store, e Extent) { s.Want(ctx, e) }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			h := &heldFetcher{started: make(chan struct{}, 10)}
+			s := openStore(t, dir, 1<<20, h)
+			kept := []byte("cached before")
+			if err := s.Put(sha256.Sum256(kept), kept); err != nil {
+				t.Fatal(err)
+			}
+			missing := Extent{Hash: sha256.Sum256([]byte("missing")), Length: 7}
+			ctx, giveUp := context.WithCancel(t.Context())
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				tt.start(ctx, s, missing)
+			}()
+			<-h.started
+			giveUp()
+			<-done
+			if h.ended.Load() {
+				t.Fatal("the fetch ended with its reader")
+			}
+
+			s.Close()
+			if !h.ended.Load() {
+				t.Error("Close returned with the fetch still running")
+			}
+			s.Prefetch(t.Context(), missing)
+			s.Want(t.Context(), missing)
+			if _, err := s.ReadAt(t.Context(), missing, make([]byte, 1), 0); !errors.Is(err, ErrClosed) {
+				t.Errorf("a read after Close: err = %v, want ErrClosed", err)
+			}
+			if n := len(h.started); n != 0 {
+				t.Errorf("%d fetches started after Close", n)
+			}
+
+			next := openStore(t, dir, 1<<20, h)
+			got := make([]byte, len(kept))
+			if _, err := next.ReadAt(t.Context(), Extent{Hash: sha256.Sum256(kept), Length: uint32(len(kept))}, got, 0); err != nil || string(got) != string(kept) {
+				t.Errorf("the next Store read %q, %v; want %q", got, err, kept)
+			}
+		})
+	}
+}
+
+// TestStoreCheckCutShortKeepsTheChunk checks that a check of a cached chunk
+// that Close cancels doesn't drop the chunk as damaged.
+func TestStoreCheckCutShortKeepsTheChunk(t *testing.T) {
+	s := openStore(t, t.TempDir(), 1<<20, &heldFetcher{started: make(chan struct{}, 1)})
+	b := []byte("cached")
+	hash := sha256.Sum256(b)
+	if err := s.Put(hash, b); err != nil {
+		t.Fatal(err)
+	}
+	k, err := s.key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := s.check(ctx, k, k.name(hash), Extent{Hash: hash, Length: uint32(len(b))}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if !s.Has(hash) || s.Stats().Damaged != 0 {
+		t.Errorf("Has = %t, Damaged = %d; want the chunk kept", s.Has(hash), s.Stats().Damaged)
+	}
+}

@@ -67,9 +67,11 @@ type Store struct {
 	// ReadaheadTransfers.
 	ahead chan struct{}
 	// background tracks the goroutines that prefetch and download chunks,
-	// so tests can wait for them to finish writing before their TempDir is
-	// removed.
+	// for Close to wait for. Start one with goBackground.
 	background sync.WaitGroup
+	// life ends at Close, and with it what runs in the background.
+	life context.Context
+	end  context.CancelFunc
 
 	hits, misses, evictions, damaged, missing, readaheads atomic.Uint64
 
@@ -85,6 +87,8 @@ type Store struct {
 	opened       *list.List // of *openedChunk
 	openedByName map[[32]byte]*list.Element
 	openedUsed   int
+	// closed is set by Close: nothing more starts in the background.
+	closed bool
 }
 
 // chunk is a chunk on disk.
@@ -178,6 +182,7 @@ func OpenStore(ctx context.Context, dir string, limit int64, f Fetcher, logger *
 		opened:       list.New(),
 		openedByName: map[[32]byte]*list.Element{},
 	}
+	s.life, s.end = context.WithCancel(context.Background())
 	if n, err := removeDir(ctx, filepath.Join(dir, "chunks")); err != nil {
 		return nil, fmt.Errorf("removing the chunks cached in plaintext: %w", err)
 	} else if n >= 0 {
@@ -197,6 +202,37 @@ func OpenStore(ctx context.Context, dir string, limit int64, f Fetcher, logger *
 	s.evict()
 	s.mu.Unlock()
 	return s, nil
+}
+
+// ErrClosed is a fetch asked of a Store after Close.
+var ErrClosed = errors.New("the chunk cache is closed")
+
+// Close cancels the fetches running in the background, and returns once
+// they've stopped, so the Store writes nothing more to its folder and
+// another can open it. Call it once nothing reads or puts chunks.
+func (s *Store) Close() {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+	s.end()
+	s.background.Wait()
+}
+
+// goBackground runs f in the background, with a context that carries ctx's
+// values and ends at Close, not with ctx. It reports false, without running
+// f, once the Store is closed. The caller holds s.mu.
+func (s *Store) goBackground(ctx context.Context, f func(context.Context)) bool {
+	if s.closed {
+		return false
+	}
+	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(s.life, cancel)
+	s.background.Go(func() {
+		defer cancel()
+		defer stop()
+		f(ctx)
+	})
+	return true
 }
 
 // removeDir removes dir and returns the bytes of the files it held, or -1
@@ -602,19 +638,24 @@ func (s *Store) Put(hash [32]byte, b []byte) error {
 
 // Prefetch fetches the extent's chunk in the background, if it isn't cached,
 // once one of the ReadaheadTransfers places is free. The fetch carries on
-// after ctx ends, but is traced as part of its span.
+// after ctx ends, until Close, but is traced as part of its span.
 func (s *Store) Prefetch(ctx context.Context, e Extent) {
 	k, err := s.key()
 	if err != nil {
 		return
 	}
 	name := k.name(e.Hash)
-	ctx = context.WithoutCancel(ctx)
-	s.background.Go(func() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.goBackground(ctx, func(ctx context.Context) {
 		if s.cached(name) {
 			return
 		}
-		s.ahead <- struct{}{}
+		select {
+		case s.ahead <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
 		defer func() { <-s.ahead }()
 		if _, err := s.ensure(ctx, k, name, e, true); err != nil {
 			s.log.DebugContext(ctx, "prefetching a chunk", logattr.Local("chunk", hex.EncodeToString(e.Hash[:])), logattr.Local("err", err))
@@ -626,16 +667,17 @@ func (s *Store) Prefetch(ctx context.Context, e Extent) {
 // for a reader that will wait on it soon, such as a Commit that knows what
 // its cut reads (#506). Unlike Prefetch it takes no readahead place, so its
 // fetches may use every one of the MaxTransfers, and they aren't counted
-// as readahead. The fetch carries on after ctx ends, but is traced as part
-// of its span.
+// as readahead. The fetch carries on after ctx ends, until Close, but is
+// traced as part of its span.
 func (s *Store) Want(ctx context.Context, e Extent) {
 	k, err := s.key()
 	if err != nil {
 		return
 	}
 	name := k.name(e.Hash)
-	ctx = context.WithoutCancel(ctx)
-	s.background.Go(func() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.goBackground(ctx, func(ctx context.Context) {
 		if s.cached(name) {
 			return
 		}
@@ -677,9 +719,11 @@ func (s *Store) ensure(ctx context.Context, k *sealer, name [32]byte, e Extent, 
 	fl, ok := s.flights[name]
 	if !ok {
 		fl = &flight{done: make(chan struct{}), readahead: readahead}
+		if !s.goBackground(ctx, func(ctx context.Context) { s.run(ctx, k, name, e, fl) }) {
+			s.mu.Unlock()
+			return false, ErrClosed
+		}
 		s.flights[name] = fl
-		runCtx := context.WithoutCancel(ctx)
-		s.background.Go(func() { s.run(runCtx, k, name, e, fl) })
 	}
 	s.mu.Unlock()
 	select {
@@ -732,6 +776,9 @@ func (s *Store) check(ctx context.Context, k *sealer, name [32]byte, e Extent) e
 		}
 		s.mu.Unlock()
 		return nil
+	}
+	if ctx.Err() != nil {
+		return err // Cut short by Close, which says nothing about the file.
 	}
 	s.drop(el, err)
 	return err

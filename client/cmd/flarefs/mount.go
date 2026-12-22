@@ -429,6 +429,9 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 	if err != nil {
 		return fmt.Errorf("opening the chunk cache: %w", err)
 	}
+	// Before the lock's release, so no fetch still running touches the
+	// folder once another mount can have it.
+	defer chunks.Close()
 	m.WatchChunks(chunks)
 	wd, err := work.OpenDir(filepath.Join(cfg.cacheDir, "work", cfg.volume))
 	if err != nil {

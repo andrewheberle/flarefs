@@ -995,6 +995,35 @@ func TestRunMountRefusesSharedCache(t *testing.T) {
 	}
 }
 
+// TestLockVolumeCacheFails checks that a cache folder that can't be locked
+// is refused, without blaming another mount.
+func TestLockVolumeCacheFails(t *testing.T) {
+	tests := []struct {
+		name    string
+		prepare func(cache string) error
+		want    string
+	}{
+		{"volumes is a file", func(cache string) error {
+			return os.WriteFile(filepath.Join(cache, "volumes"), nil, 0o600)
+		}, "making the Volume's cache folder"},
+		{"the lock is a folder", func(cache string) error {
+			return os.MkdirAll(filepath.Join(cache, "volumes", "home", volumeLockFile), 0o700)
+		}, "opening the lock"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cache := t.TempDir()
+			if err := tt.prepare(cache); err != nil {
+				t.Fatal(err)
+			}
+			_, err := lockVolumeCache(cache, "home")
+			if err == nil || !strings.Contains(err.Error(), tt.want) || strings.Contains(err.Error(), "another mount") {
+				t.Errorf("err = %v, want one containing %q", err, tt.want)
+			}
+		})
+	}
+}
+
 func TestRemoveSharedChunks(t *testing.T) {
 	tests := []struct {
 		name  string
