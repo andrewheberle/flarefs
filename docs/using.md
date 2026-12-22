@@ -143,7 +143,7 @@ When a program says only that a file is in use, find who to ask with:
 flarefs holders <server-url> <volume ID> <path>
 ```
 
-It lists each open of the file, oldest first: who has it open, by email, on which machine, and whether for reading or writing. One open for both shows as writing. The path starts from the **Volume**'s root, with `/` or `\` between names. For example:
+It lists each open of the file, oldest first: who has it open, on which machine, and whether for reading, writing or deleting. A person shows by email, and a **Service account** as `svc:<name>`. One open for reading and writing shows as writing. The path starts from the **Volume**'s root, with `/` or `\` between names. For example:
 
 ```
 WHO                MACHINE  OPEN FOR

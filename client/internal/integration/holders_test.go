@@ -101,7 +101,7 @@ func TestTwoMountsHolders(t *testing.T) {
 		}
 	}
 
-	if out, err := holders(name); err == nil || !strings.Contains(out, "there's no file "+name) {
+	if out, err := holders(name); err == nil || !strings.Contains(out, "there's no file \""+name+"\"") {
 		t.Errorf("holders of a path that doesn't exist = %v, want it refused:\n%s", err, out)
 	}
 

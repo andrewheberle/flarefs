@@ -130,6 +130,8 @@ type helloDialer struct {
 	device  atomic.Value
 	// settings are the Device settings each Hello is answered with.
 	settings *flarefsv1.DeviceSettings
+	// incarnation is the Volume's Incarnation, a string, if it's set.
+	incarnation atomic.Value
 }
 
 func (d *helloDialer) Dial(context.Context) (session.Transport, error) {
@@ -170,6 +172,9 @@ func (t *helloTransport) Write(_ context.Context, b []byte) error {
 		t.d.device.Store(m.GetHello().GetDeviceId())
 	}
 	result := &flarefsv1.HelloResult{Session: "s1", VolumeLabel: "Home", DeviceSettings: t.d.settings}
+	if i, ok := t.d.incarnation.Load().(string); ok {
+		result.Incarnation = []byte(i)
+	}
 	if !t.d.noCacheKey {
 		result.CacheKey = bytes.Repeat([]byte{7}, session.CacheKeyLength)
 	}

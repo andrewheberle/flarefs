@@ -6,7 +6,7 @@ This replaces ADR 0009's rule for two machines. Applications such as Access and 
 
 The check is one indexed read of the file's **Handles**, beside the **Share mode** check an open already makes, so it adds no requests and no rows written. When the client is refused an open for writing, it logs who holds the file, with the **Principal** and machine, from the server's list of the file's **Handles**, at most once a minute per file.
 
-Everyone on a **Volume**'s `users` list can look up who has any file on it open, with `flarefs holders` (#436): the **Principal**, the machine, and whether for reading or writing. They can already read, change and delete the file, and someone it blocks needs to know who to ask. A **Service account** that can mount the **Volume** can too. When roles come, whoever can read a file can look up its holders, as a **Share mode** can block a reader as well. Any limit belongs in the server's `ListHolders`, which the command, the client's log and the MCP server all use: a check in one client would hide nothing.
+Everyone on a **Volume**'s `users` list can look up who has any file on it open, with `flarefs holders` (#436): the **Principal**, the machine, and whether for reading, writing or deleting. They can already read, change and delete the file, and someone it blocks needs to know who to ask. A **Service account** that can mount the **Volume** can too. When roles come, whoever can read a file can look up its holders, as a **Share mode** can block a reader as well. Any limit belongs in the server's `ListHolders`, which the command, the client's log and the MCP server all use: a check in one client would hide nothing.
 
 ## Considered Options
 

@@ -46,8 +46,8 @@ func newHoldersCommand(env environment) *holdersCommand {
 		Command: simplecommand.New("holders", "Lists who has a file open",
 			simplecommand.WithLong("Lists who has the file at <path> open on the Volume <volume-id> served at <server-url>, "+
 				"to find who to ask when a program says the file is in use. "+
-				"Each line is one open of the file: who has it open, on which machine, and whether for reading or writing. "+
-				"One open for both shows as writing.\n\n"+
+				"Each line is one open of the file: who has it open, on which machine, and whether for reading, writing or deleting. "+
+				"One open for reading and writing shows as writing.\n\n"+
 				"An open that only reads the file, and lets others read, write and delete it, isn't listed: it can't stop anyone else using the file. "+
 				"A machine that lost its connection is listed until the server gives up its open files, 90 seconds later.\n\n"+
 				"<path> is from the Volume's root, with / or \\ between names. "+
@@ -76,12 +76,14 @@ func (c *holdersCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, arg
 	}
 	// The person asking knows the file's name, so refusals may quote it.
 	tracing.SetNames(true)
-	s, err := openSession(ctx, cfg.server, cfg.volume, cfg.creds, c.env)
+	ctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	s, err := openSession(ctx, stop, cfg.server, cfg.volume, cfg.creds, c.env)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = s.Close() }()
-	return runHolders(ctx, s, cfg.path, c.env.stdout)
+	return rolledBack(ctx, runHolders(ctx, s, cfg.path, c.env.stdout))
 }
 
 // newHoldersConfig validates the holders command's arguments and flags, and
@@ -111,24 +113,25 @@ func newHoldersConfig(args []string, flags holdersFlags, env environment) (holde
 // runHolders lists to out who has the file at path open.
 func runHolders(ctx context.Context, c caller, path []string, out io.Writer) error {
 	name := strings.Join(path, "/")
+	quoted := tracing.Quote(name)
 	reply, err := c.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Lookup{Lookup: &flarefsv1.Lookup{Path: path}}})
 	if err != nil {
 		if isMissing(err) {
-			return fmt.Errorf("there's no file %s on the Volume: %w", name, err)
+			return fmt.Errorf("there's no file %s on the Volume: %w", quoted, err)
 		}
-		return fmt.Errorf("looking up %s: %w", name, err)
+		return fmt.Errorf("looking up %s: %w", quoted, err)
 	}
 	file := reply.GetLookup().GetEntry()
 	// A folder's own Handles don't say who has the files in it open.
 	if file.GetKind() != flarefsv1.Kind_KIND_FILE {
-		return fmt.Errorf("%s is a folder: give the path of a file in it", name)
+		return fmt.Errorf("%s is a folder: give the path of a file in it", quoted)
 	}
 	reply, err = c.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_ListHolders{ListHolders: &flarefsv1.ListHolders{Id: file.GetId()}}})
 	if err != nil {
 		if isMissing(err) {
-			return fmt.Errorf("%s was deleted or replaced just now: %w", name, err)
+			return fmt.Errorf("%s was deleted or replaced just now: %w", quoted, err)
 		}
-		return fmt.Errorf("listing who has %s open: %w", name, err)
+		return fmt.Errorf("listing who has %s open: %w", quoted, err)
 	}
 	return printHolders(out, name, reply.GetListHolders().GetHolders())
 }

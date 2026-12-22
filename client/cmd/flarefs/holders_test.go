@@ -5,12 +5,14 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/session"
+	"github.com/andrewheberle/flarefs/client/internal/tracing"
 )
 
 // holdersServer answers the calls the holders command makes, for the entry
@@ -96,13 +98,17 @@ func TestRunHoldersFails(t *testing.T) {
 		server  holdersServer
 		wantErr string
 	}{
-		{name: "no such file", server: holdersServer{lookupErr: refused(flarefsv1.Code_CODE_NOT_FOUND)}, wantErr: "there's no file Docs/books.db on the Volume"},
-		{name: "no such folder on the path", server: holdersServer{lookupErr: refused(flarefsv1.Code_CODE_PATH_NOT_FOUND)}, wantErr: "there's no file Docs/books.db on the Volume"},
-		{name: "a lookup that fails otherwise", server: holdersServer{lookupErr: session.ErrConnectionLost}, wantErr: "looking up Docs/books.db"},
-		{name: "a folder", server: holdersServer{kind: flarefsv1.Kind_KIND_FOLDER}, wantErr: "Docs/books.db is a folder"},
+		{name: "no such file", server: holdersServer{lookupErr: refused(flarefsv1.Code_CODE_NOT_FOUND)}, wantErr: "there's no file \"Docs/books.db\" on the Volume"},
+		{name: "no such folder on the path", server: holdersServer{lookupErr: refused(flarefsv1.Code_CODE_PATH_NOT_FOUND)}, wantErr: "there's no file \"Docs/books.db\" on the Volume"},
+		{name: "a lookup that fails otherwise", server: holdersServer{lookupErr: session.ErrConnectionLost}, wantErr: `looking up "Docs/books.db"`},
+		{name: "a folder", server: holdersServer{kind: flarefsv1.Kind_KIND_FOLDER}, wantErr: `"Docs/books.db" is a folder`},
 		{name: "gone since the lookup", server: holdersServer{kind: flarefsv1.Kind_KIND_FILE, listErr: refused(flarefsv1.Code_CODE_NOT_FOUND)}, wantErr: "deleted or replaced just now"},
-		{name: "a listing that fails otherwise", server: holdersServer{kind: flarefsv1.Kind_KIND_FILE, listErr: session.ErrConnectionLost}, wantErr: "listing who has Docs/books.db open"},
+		{name: "a listing that fails otherwise", server: holdersServer{kind: flarefsv1.Kind_KIND_FILE, listErr: session.ErrConnectionLost}, wantErr: "listing who has \"Docs/books.db\" open"},
 	}
+	// As the command does.
+	names := tracing.Names()
+	tracing.SetNames(true)
+	t.Cleanup(func() { tracing.SetNames(names) })
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var out bytes.Buffer
@@ -159,6 +165,56 @@ func TestNewHoldersConfig(t *testing.T) {
 			}
 			if got.server.String() != server || got.volume != "home" || !slices.Equal(got.path, tt.wantPath) || got.creds.signIn == nil {
 				t.Errorf("got %+v, want %v on home at %s, with the sign-in", got, tt.wantPath, server)
+			}
+		})
+	}
+}
+
+// keptDialer is a helloDialer that keeps the connections it makes, so a test
+// can drop them.
+type keptDialer struct {
+	helloDialer
+	made chan session.Transport
+}
+
+func (d *keptDialer) Dial(ctx context.Context) (session.Transport, error) {
+	t, err := d.helloDialer.Dial(ctx)
+	if err == nil {
+		d.made <- t
+	}
+	return t, err
+}
+
+// TestOpenSessionStopsAtARollback checks that a command's calls carry on over
+// a dropped connection, but not once the Volume's Incarnation has changed, as
+// the IDs they carry may then be other files' (ADR 0027).
+func TestOpenSessionStopsAtARollback(t *testing.T) {
+	for _, tt := range []struct {
+		name, after string
+		want        error
+	}{
+		{name: "the same Incarnation", after: "one"},
+		{name: "another Incarnation", after: "two", want: errRolledBack},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d := &keptDialer{made: make(chan session.Transport, 10)}
+			d.incarnation.Store("one")
+			env := fakeEnv(true, &bytes.Buffer{})
+			env.newDialer = func(mountConfig) session.Dialer { return d }
+			ctx, stop := context.WithCancelCause(t.Context())
+			defer stop(nil)
+			s, err := openSession(ctx, stop, &url.URL{Scheme: "https", Host: "flarefs.example.com"}, "home", credentials{}, env)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = s.Close() }()
+
+			d.incarnation.Store(tt.after)
+			_ = (<-d.made).Close()
+			// A lookup is sent again on the next connection if this one's gone.
+			_, err = s.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Lookup{Lookup: &flarefsv1.Lookup{Path: []string{"a.txt"}}}})
+			if err := rolledBack(ctx, err); !errors.Is(err, tt.want) {
+				t.Errorf("after the drop, err = %v, want %v", err, tt.want)
 			}
 		})
 	}
