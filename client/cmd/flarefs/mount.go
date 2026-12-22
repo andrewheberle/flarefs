@@ -20,7 +20,6 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/buildinfo"
 	"github.com/andrewheberle/flarefs/client/internal/credential"
 	"github.com/andrewheberle/flarefs/client/internal/data"
-	"github.com/andrewheberle/flarefs/client/internal/device"
 	"github.com/andrewheberle/flarefs/client/internal/filelock"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/logattr"
@@ -307,10 +306,10 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 	}()
 	// The Device's ID, for the cache key each Hello is answered with (ADR
 	// 0024) and for the telemetry resource: a service account's, which its
-	// key names (ADR 0036), or else the one kept beside the caches. Read
+	// key names (ADR 0036), or else this machine's. Read
 	// before the first line, so a push started here sends it, and returned
 	// after it.
-	deviceID, deviceErr := mountDevice(ctx, cfg)
+	deviceID, deviceErr := mountDevice(ctx, cfg, c.env)
 	machine := machineName(c.env.hostname)
 	// One resource for traces, metrics and logs, so pushed series from
 	// different Devices and mounts don't collide.
@@ -677,14 +676,12 @@ func refusedCredentials(ctx context.Context) error {
 }
 
 // mountDevice returns the Device ID the mount's Hello names: the one its
-// service key names, or else the one kept in its cache folder, made the
-// first time.
-func mountDevice(ctx context.Context, cfg mountConfig) (string, error) {
+// service key names, or else this machine's.
+func mountDevice(ctx context.Context, cfg mountConfig, env environment) (string, error) {
 	if cfg.service != nil {
 		return cfg.service.device, nil
 	}
-	// device.ID's errors say what it was doing, as when this was inline.
-	return device.ID(ctx, cfg.cacheDir)
+	return machineDevice(ctx, env)
 }
 
 // credentials returns what the mount calls the server with.

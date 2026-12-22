@@ -152,7 +152,7 @@ func startOwnServer(t *testing.T, name string, vars ...string) (addr, key string
 }
 
 // mountSignedInAt mounts the dev Volume from the server at addr, with a
-// new cache, and so a new Device, signed in there as flarefs login does.
+// new cache, as a new Device, signed in there as flarefs login does.
 func mountSignedInAt(t *testing.T, addr string, flags ...string) *mount {
 	t.Helper()
 	cache, err := os.MkdirTemp(env.tmp, "cache-")
@@ -160,8 +160,11 @@ func mountSignedInAt(t *testing.T, addr string, flags ...string) *mount {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(cache) })
+	// A Device of its own: signing in for another's would revoke the sign-in
+	// its mounts use.
+	state := t.TempDir()
 	ctx := t.Context()
-	id, err := device.ID(ctx, cache)
+	id, err := device.ID(ctx, filepath.Join(state, "flarefs"), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +181,8 @@ func mountSignedInAt(t *testing.T, addr string, flags ...string) *mount {
 		t.Fatalf("signing in: %v", err)
 	}
 	dir, point, extra := newMountpoint(t)
-	environ := append(os.Environ(), storeSignIn(t, addr, cred.Encode())...)
+	environ := append(os.Environ(), "XDG_STATE_HOME="+state)
+	environ = append(environ, storeSignIn(t, addr, cred.Encode())...)
 	return mountVolumeOn(t, volume, addr, cache, dir, point, extra, environ, flags)
 }
 

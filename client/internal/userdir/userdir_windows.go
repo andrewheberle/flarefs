@@ -4,6 +4,7 @@ package userdir
 
 import (
 	"fmt"
+	"path/filepath"
 
 	"golang.org/x/sys/windows"
 )
@@ -18,6 +19,18 @@ func CacheDir() (string, error) {
 // FOLDERID_RoamingAppData, which is %AppData% for a user's own process.
 func ConfigDir() (string, error) {
 	return knownFolder(windows.FOLDERID_RoamingAppData, "RoamingAppData")
+}
+
+// StateDir returns the folder the client keeps this machine's own state in,
+// apart from its caches: %LocalAppData%\flarefs\state. The default cache
+// folder is %LocalAppData%\flarefs, so caches keep out of state in it. It
+// isn't under ConfigDir, which can roam to another machine.
+func StateDir() (string, error) {
+	base, err := CacheDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(base, "flarefs", "state"), nil
 }
 
 // knownFolder resolves id for the user the process runs as. It passes the

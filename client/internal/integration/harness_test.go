@@ -28,6 +28,7 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/device"
 	"github.com/andrewheberle/flarefs/client/internal/oauth"
 	"github.com/andrewheberle/flarefs/client/internal/oauth/oauthtest"
+	"github.com/andrewheberle/flarefs/client/internal/userdir"
 )
 
 // volume is the Volume wrangler.jsonc serves locally.
@@ -50,9 +51,9 @@ var env struct {
 	// provider is the identity provider the server signs users in through
 	// (ADR 0034).
 	provider *provider
-	// signIns are the sign-ins the mounts use, by Device ID.
-	mu      sync.Mutex
-	signIns map[string]*harnessSignIn
+	// signIn is the sign-in the mounts use, made the first time one is needed.
+	mu     sync.Mutex
+	signIn *harnessSignIn
 	// server is wrangler dev's address, and proxy is in front of it, adding
 	// latency and injecting faults.
 	server string
@@ -116,6 +117,9 @@ func tearDown() {
 // setUp builds the client, starts wrangler dev, and puts the proxy in
 // front of it.
 func setUp(tmp string) error {
+	if err := isolateState(tmp); err != nil {
+		return err
+	}
 	env.bin = filepath.Join(tmp, "flarefs"+exeSuffix)
 	build := exec.Command("go", "build", "-o", env.bin, "./cmd/flarefs")
 	build.Dir = "../.."
@@ -276,22 +280,34 @@ type harnessSignIn struct {
 	store *memStore
 }
 
-// signedIn returns the sign-in for the Device whose ID is kept in cache,
-// as flarefs login stores it, signing in for it the first time, as flarefs
-// login does, through the stand-in provider, and renewing it if it has less
-// than signInMargin left. A sign-in works only on its Device (ADR 0034), so
-// each cache has its own.
-func signedIn(t *testing.T, cache string) string {
+// machineDevice returns the ID of the Device the mounts are, made as they
+// make it: one for them all, whatever their caches.
+func machineDevice(ctx context.Context) (string, error) {
+	dir, err := userdir.StateDir()
+	if err != nil {
+		return "", err
+	}
+	cache, err := userdir.CacheDir()
+	if err != nil {
+		return "", err
+	}
+	return device.ID(ctx, dir, filepath.Join(cache, "flarefs"))
+}
+
+// signedIn returns the mounts' sign-in, as flarefs login stores it, signing
+// in the first time, as flarefs login does, through the stand-in provider,
+// and renewing it if it has less than signInMargin left. A sign-in works
+// only on its Device (ADR 0034), and every mount is the same one.
+func signedIn(t *testing.T) string {
 	t.Helper()
 	ctx := t.Context()
-	id, err := device.ID(ctx, cache)
-	if err != nil {
-		t.Fatal(err)
-	}
 	env.mu.Lock()
 	defer env.mu.Unlock()
-	si, ok := env.signIns[id]
-	if !ok {
+	if env.signIn == nil {
+		id, err := machineDevice(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
 		server, err := url.Parse("http://" + env.server)
 		if err != nil {
 			t.Fatal(err)
@@ -305,12 +321,9 @@ func signedIn(t *testing.T, cache string) string {
 			t.Fatalf("signing in: %v", err)
 		}
 		store := &memStore{value: cred.Encode()}
-		si = &harnessSignIn{src: oauth.NewSource(cred, store, oauth.SourceOptions{}), store: store}
-		if env.signIns == nil {
-			env.signIns = map[string]*harnessSignIn{}
-		}
-		env.signIns[id] = si
+		env.signIn = &harnessSignIn{src: oauth.NewSource(cred, store, oauth.SourceOptions{}), store: store}
 	}
+	si := env.signIn
 	token, err := si.src.Token(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -333,6 +346,9 @@ func signedIn(t *testing.T, cache string) string {
 	}
 	return stored
 }
+
+// proxyHops returns the proxies mounts' traffic passes.
+func proxyHops() []*proxy { return []*proxy{env.proxy} }
 
 // memStore keeps a sign-in in memory.
 type memStore struct {
@@ -450,7 +466,7 @@ func (m *mount) remount(keep bool) *mount {
 
 // mountOn mounts the Volume on dir, which flarefs mount is given as point
 // with the flags extra that newMountpoint returned. With environ nil, it
-// mounts with a sign-in of the harness's for the cache's Device.
+// mounts with the harness's sign-in.
 func mountOn(t *testing.T, addr, cache, dir, point string, extra, environ, flags []string) *mount {
 	t.Helper()
 	return mountVolumeOn(t, volume, addr, cache, dir, point, extra, environ, flags)
@@ -476,17 +492,11 @@ func mountVolumeOn(t *testing.T, vol, addr, cache, dir, point string, extra, env
 	m.log = logFile.Name()
 	args := append([]string{"mount", "--cache-dir", cache, "--log-level", "debug"}, extra...)
 	args = append(args, flags...)
-	// With a sign-in of the harness's, the mount dials the server where
-	// its Device's sign-in is stored for it.
-	dial := addr
-	if environ == nil {
-		dial = mountServer(t, addr, cache)
-	}
-	args = append(args, "http://"+dial, vol, m.point)
+	args = append(args, "http://"+addr, vol, m.point)
 	m.cmd = exec.Command(env.bin, args...)
 	m.cmd.Env = environ
 	if environ == nil {
-		m.cmd.Env = append(os.Environ(), storeSignIn(t, dial, signedIn(t, cache))...)
+		m.cmd.Env = append(os.Environ(), storeSignIn(t, addr, signedIn(t))...)
 	}
 	m.cmd.Stdout, m.cmd.Stderr = logFile, logFile
 	// Its own process group, so unmount can signal it alone.

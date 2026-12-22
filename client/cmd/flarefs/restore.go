@@ -94,7 +94,6 @@ func (c *restoreCommand) Init(cd *simplecobra.Commandeer) error {
 	flags.StringVar(&c.flags.server, "server", "", "with --to-volume, the server's URL (default: the one the Backup was first taken from); needed with a service key")
 	flags.StringVar(&c.flags.volume, "volume", "", "with --to-volume, the ID of the Volume to restore to (default: the one the Backup is of); needed with a service key")
 	flags.StringVar(&c.flags.serviceKeyFile, "service-key-file", "", "with --to-volume, read a service account's key from this file instead of "+serviceKeyEnv)
-	flags.StringVar(&c.flags.cacheDir, "cache-dir", "", "with --to-volume, the cache folder of the mounts the sign-in was made for, which holds the Device's ID (default: the user cache directory); unused with a service key, which names its Device")
 	flags.IntVar(&c.flags.concurrency, "concurrency", data.MaxTransfers, "with --to-volume, how many files to restore at once, and how many chunks to upload at once for all of them")
 	flags.BoolVar(&c.flags.dryRun, "dry-run", false, "list what would be restored, and the files that lack chunks, and write nothing; it doesn't read the chunks, so it can't find every damaged one")
 	flags.StringVar(&c.flags.masterKeyFile, "master-key-file", "", "read the master key from this file instead of "+masterKeyEnv)
@@ -157,7 +156,7 @@ func newRestoreConfig(args []string, flags restoreFlags, env environment) (resto
 	case flags.toFolder != "" && flags.toVolume:
 		return restoreConfig{}, errors.New("give only one of --to-folder and --to-volume")
 	case !flags.toVolume && flags.volumeRestoreFlags != volumeRestoreFlags{}:
-		return restoreConfig{}, errors.New("--beside, --into-existing, --server, --volume, --service-key-file and --cache-dir are only for --to-volume")
+		return restoreConfig{}, errors.New("--beside, --into-existing, --server, --volume and --service-key-file are only for --to-volume")
 	case !flags.toVolume && flags.concurrency != data.MaxTransfers:
 		return restoreConfig{}, errors.New("--concurrency is only for --to-volume")
 	case flags.concurrency < 1 || flags.concurrency > maxConcurrency:

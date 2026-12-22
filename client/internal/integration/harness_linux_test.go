@@ -21,15 +21,11 @@ func wranglerCommand(server string, args ...string) *exec.Cmd {
 	return exec.Command(filepath.Join(server, "node_modules", ".bin", "wrangler"), args...)
 }
 
-// mountServer returns the address a mount of the Device whose ID is kept
-// in cache dials for the server at addr: addr itself, as each mount on
-// Linux has a credentials file of its own.
-func mountServer(_ *testing.T, addr, _ string) string {
-	return addr
+// isolateState has every client the tests run keep the Device's ID under
+// tmp, so they leave the user's own alone.
+func isolateState(tmp string) error {
+	return os.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "device-state"))
 }
-
-// proxyHops returns the proxies mounts' traffic passes: only env.proxy.
-func proxyHops() []*proxy { return []*proxy{env.proxy} }
 
 // tearDownSignIns removes what storeSignIn stored: nothing, as each mount's
 // credentials file is in a temporary folder of the test's.
@@ -108,4 +104,15 @@ func saveAgain(path string) bool {
 // of a file another Session has open for writing (ADR 0043): EBUSY.
 func isBusy(err error) bool {
 	return errors.Is(err, syscall.EBUSY)
+}
+
+// ownSignIns returns an environment whose clients are a Device of their own,
+// with nothing signed in, and the store flarefs login keeps its sign-ins in.
+func ownSignIns(t *testing.T, _ string) ([]string, signInStore) {
+	t.Helper()
+	config := t.TempDir()
+	// The cache folder too, or an ID an earlier version left in the user's
+	// would be carried over.
+	return append(os.Environ(), "XDG_CONFIG_HOME="+config, "XDG_STATE_HOME="+t.TempDir(), "XDG_CACHE_HOME="+t.TempDir()),
+		credential.FileStore{Path: filepath.Join(config, "flarefs", "credentials.json")}
 }

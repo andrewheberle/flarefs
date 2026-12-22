@@ -4,6 +4,7 @@ package userdir
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -46,5 +47,19 @@ func TestKnownFolders(t *testing.T) {
 				t.Fatalf("after changing %%%s%% and %%USERPROFILE%% got %q, want %q", tt.env, again, got)
 			}
 		})
+	}
+}
+
+// TestStateDir checks that the state folder is on this machine, under local
+// application data rather than the roaming folder, and is one the default
+// cache folder keeps nothing in.
+func TestStateDir(t *testing.T) {
+	cache, err := CacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(cache, "flarefs", "state")
+	if got, err := StateDir(); err != nil || got != want {
+		t.Errorf("StateDir() = %q, %v; want %q", got, err, want)
 	}
 }

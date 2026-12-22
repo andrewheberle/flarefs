@@ -25,7 +25,7 @@ Use the server's address, not the web app's hostname, which only browsers sign i
 
 - **No browser on this machine** (on Linux, no `DISPLAY` or `WAYLAND_DISPLAY`), or with `--no-browser`: `login` prints an address. Open it in a browser elsewhere, sign in, and paste back the address the browser ends on, even if that page says it can't connect. The same works if no browser appeared when one should have.
 - **Where it's kept:** in Windows Credential Manager, as `flarefs:<server-url>`. On Linux, it's in `credentials.json` in the config folder, readable only by you.
-- **It belongs to this machine:** a sign-in works only for mounts with the same `--cache-dir`. If your mounts set one, give `login` the same `--cache-dir`.
+- **It belongs to you on this machine:** sign in once for each server, and all your mounts of it use that sign-in, whatever their `--cache-dir`. It doesn't work if it's copied to another machine.
 
 Mounts renew the sign-in by themselves while you have access. If the server stops renewing it, because the operator revoked it or your account was disabled, the mount unmounts and exits with an error saying to run `flarefs login` again.
 
@@ -46,7 +46,7 @@ On **Windows**, the mountpoint is a free drive letter, such as `X:`. The **Volum
 
 To map **Volumes** with "Map network drive" instead, and have them come back at each sign-in, see [client/contrib/windows](../client/contrib/windows/README.md). The MSI already registers the client for it. Such a mount logs to `logs\<volume ID>.log` under the cache folder. Each mount on a machine needs its own UNC name, so a second mount of the same **Volume** takes `--unc-name <name>` and shows as `\\flarefs\<name>`. It needs a cache folder of its own too, as below.
 
-On either system, **a second mount of the same Volume on one machine needs its own `--cache-dir`**, as two can't share its cache and **Working copies**: without one, it fails to start. That cache folder is a **Device** of its own, and your account on a machine keeps one sign-in for each server, for one **Device**: signing in for the second cache folder replaces the first's sign-in, and the first mount stops working. So give the second mount a [service key](#scripts-ci-and-servers-a-service-key), or on Linux a config folder of its own as well, by setting `XDG_CONFIG_HOME` for both its `flarefs login --cache-dir <folder>` and its `mount`. Mounts of different **Volumes** can share a cache folder.
+On either system, **a second mount of the same Volume on one machine needs its own `--cache-dir`**, as two can't share its cache and **Working copies**: without one, it fails to start. Both use the same sign-in. Mounts of different **Volumes** can share a cache folder.
 
 Changes made on other machines show within about a second.
 
@@ -96,7 +96,7 @@ To keep a **Volume** mounted on a server, use the `flarefs-service@` system unit
 
 | Option | What it does |
 |---|---|
-| `--cache-dir` | Where the cache, **Working copies** and the machine's device ID live. The default is `flarefs` under your user cache folder. Two mounts of the same **Volume** can't share one. |
+| `--cache-dir` | Where the cache and **Working copies** live. The default is `flarefs` under your user cache folder. Two mounts of the same **Volume** can't share one. |
 | `--cache-size` | The most file content kept on disk for each **Volume**. The default is `10Gi`. The least recently read content goes first. |
 | `--log-level` | How much to log. |
 | `--log-file <path>` | Append the log to a file instead of standard error. At 10 MiB, the file moves to `<path>.1`, replacing any older one. |
@@ -161,7 +161,7 @@ flarefs history <server-url> <volume ID> --deleted <folder>
 
 lists the deleted files at or under that folder (`/` for the whole **Volume**) whose history is still kept, newest first. `--restore <id>` as well restores a file's newest kept version to the path it had, recreating any folders that have gone, and is refused if that name is taken. The file gets its history back. With `--beside` too, it goes into a new file beside that path instead.
 
-`history` signs in the same way `mount` does, and takes `--cache-dir` for the machine's sign-in.
+`history` signs in the same way `mount` does.
 
 ## Files FlareFS isn't suited for
 
@@ -193,7 +193,14 @@ An operator can give a **Volume** a size (ADR 0037). It counts the bytes of the 
 
 The client keeps file content it has read in `--cache-dir`, so it survives restarts, and **Working copies** of files being written. Both are encrypted with a key the server gives this machine for each **Volume** at each connection, so they can't be read without access to the **Volume** (ADR 0024).
 
-The machine's identity is `device-id` in `--cache-dir`. It isn't secret, but keep it. Deleting it gives the machine a new identity: what's cached can no longer be opened, and every sign-in on the machine has to be made again.
+The machine's identity is its device ID, one for your account on the machine. It's in a file named `device-id`, apart from any cache folder, so you can delete a cache without losing it or your sign-ins:
+
+- on Linux, in `~/.local/state/flarefs`, or `$XDG_STATE_HOME/flarefs` if that's set;
+- on Windows, in `%LocalAppData%\flarefs\state`. The default cache folder is `%LocalAppData%\flarefs` itself, so to clear that by hand, leave `state` in it.
+
+Unmount before you delete a cache folder, and make sure your changes are saved: its **Working copies** go too. The ID isn't secret, but keep it. Deleting it gives the machine a new identity: what's cached can no longer be opened, unsaved changes included, and you have to sign in again to each server.
+
+Earlier versions kept the ID in the cache folder, so each cache folder had an identity of its own. The first command you run after upgrading copies the one in the default cache folder, and mounts there carry on as before. A mount with another `--cache-dir` takes the machine's identity instead: it downloads what it had cached again, and can't open unsaved changes left there, so unmount it cleanly before you upgrade.
 
 ## Diagnostics
 
@@ -202,7 +209,7 @@ The machine's identity is `device-id` in `--cache-dir`. It isn't secret, but kee
 - **Metrics:** `--metrics-addr <host:port>` serves Prometheus metrics at `--metrics-path` (default `/metrics`), without authentication. Use `127.0.0.1:<port>` unless other machines should reach them. They cover how long calls and transfers take, the caches, the connection and the process. With tracing on as well, they carry trace IDs as exemplars, under the label `trace_id`, or the one `--metrics-exemplar-label` names (Grafana Cloud's data source looks for `traceID`), with the span's ID beside it as `span_id`.
 - **Pushing metrics:** `--metrics` pushes the same metrics over OTLP/HTTP, so nothing has to scrape the machine. Like `--trace`, it's configured by the standard `OTEL_EXPORTER_OTLP_*` variables, with `OTEL_METRIC_EXPORT_INTERVAL` for how often, in milliseconds: by default, to `localhost:4318` every 60 s. Every series keeps its Prometheus name and labels, counters and histograms are running totals since the mount started, and the mount sends them a last time as it unmounts. Exemplars pushed over OTLP carry the trace and span IDs whatever `--metrics-exemplar-label` names. `--metrics` and `--metrics-addr` are separate switches: use either, both or neither.
 - **Pushing logs:** `--logs` pushes the log over OTLP/HTTP as well, as `--trace` and `--metrics` do, configured by the standard `OTEL_EXPORTER_OTLP_*` variables, with their `_LOGS_` forms: by default, to `localhost:4318`. The local log, on standard error or in `--log-file`, stays exactly as it is, and `--log-level` applies to both. A line logged inside a traced call carries its trace and span IDs in the record's own fields, so a log line leads to its trace. Delivery is best-effort: lines are sent in batches each second, dropped once 2,048 are waiting, such as while the endpoint can't be reached, and sent a last time as the mount unmounts. The local log stays the complete record. A failure to send telemetry is logged locally only.
-- **Resource attributes:** traces, pushed metrics and pushed logs carry the same resource attributes: `service.name` (`flarefs`), `service.instance.id` (`<device ID>/<volume ID>`), `host.name` and `service.version`. `OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES` override them. So series and log lines stay apart for each **Device** and **Volume**, not for each mount. Each cache folder (`--cache-dir`) is a **Device** of its own, unless the mount uses a service key, which names its **Device**: two mounts of one **Volume** with one service key send the same `service.instance.id`. That's rarely a concern, as one mount of a **Volume** on each **Device** is the usual case, so setting your own is optional. If two such mounts do run at once, such as to compare them side by side, their series collide and running totals look wrong, so give each its own, as with `OTEL_RESOURCE_ATTRIBUTES=service.instance.id=<name>`.
+- **Resource attributes:** traces, pushed metrics and pushed logs carry the same resource attributes: `service.name` (`flarefs`), `service.instance.id` (`<device ID>/<volume ID>`), `host.name` and `service.version`. `OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES` override them. So series and log lines stay apart for each **Device** and **Volume**, not for each mount. All your mounts on a machine are one **Device**, whatever their `--cache-dir`, and those with a service key are the one it names: two mounts of one **Volume** with your sign-in, or with one service key, send the same `service.instance.id`. That's rarely a concern, as one mount of a **Volume** on each **Device** is the usual case, so setting your own is optional. If two such mounts do run at once, such as to compare them side by side, their series collide and running totals look wrong, so give each its own, as with `OTEL_RESOURCE_ATTRIBUTES=service.instance.id=<name>`.
 - **The `OTEL_*` variables for the `flarefs@` unit:** set them with `systemctl --user edit flarefs@.service`, which applies to every instance, and turn on `"metrics": true`, `"logs": true` or `"trace": true` in the **Volume**'s section of the config file:
 
   ```ini
@@ -225,11 +232,11 @@ The machine's identity is `device-id` in `--cache-dir`. It isn't secret, but kee
 | What you see | What it means |
 |---|---|
 | A mount or `history` exits with status 77, saying the service key was refused | The key was revoked or has expired, or its account lacks the `client` scope. Ask your operator for a new key. |
-| A mount or `history` says to run `flarefs login` | There's no sign-in for that server on this machine, or the server stopped renewing it. Run `flarefs login <server-url>`, with the mounts' `--cache-dir` if they set one. |
+| A mount or `history` says to run `flarefs login` | There's no sign-in for that server on this machine, or the server stopped renewing it. Run `flarefs login <server-url>`. |
 | The mount fails saying access is refused (403) or the **Volume** isn't found (404) | Your email isn't on that **Volume**'s list, or the ID is wrong. Ask your operator. |
 | The mount fails saying the server needs upgrading | The server is older than the client. Ask your operator. |
-| The mount fails saying another mount of the **Volume** is using the cache folder | The **Volume** is already mounted on this machine with the same `--cache-dir`. Use that mount, unmount it, or give the second its own `--cache-dir`, which needs [credentials of its own](#mounting). |
-| A sign-in stopped working after `device-id` was deleted, or `--cache-dir` changed | Sign-ins belong to the machine's identity. Sign in again. |
+| The mount fails saying another mount of the **Volume** is using the cache folder | The **Volume** is already mounted on this machine with the same `--cache-dir`. Use that mount, unmount it, or give the second its own `--cache-dir`. |
+| A sign-in stopped working after `device-id` was deleted | Sign-ins belong to the machine's identity. Sign in again. |
 | The log warns that a **Working copy** was kept unread | It couldn't be opened, often because it was sealed with another machine identity's key. It's tried again at each mount. If its file was written meanwhile, it's set aside as `kept-<id>-<time>` and `kept-<id>-<time>.json` in `work/<volume ID>/` under `--cache-dir`, with `kept-<id>-<time>.base` for a copy of a file that had content (ADR 0038). To try one again, stop the client and rename them back to `<id>`, `<id>.json` and `<id>.base`, if no files have those names. Do it soon: a `.base` copy reads what wasn't written from the file's chunks, which can be deleted 31 days after the file last held them (ADR 0022). |
 | Saving fails saying the disk is full, or the log says the **Volume** is full | The **Volume** has reached the size its operator gave it. Delete or shrink files, or ask your operator for a bigger size. See [When the Volume is full](#when-the-volume-is-full). |
 | A **Recovered copy**'s log line says blocks were lost | A crash tore part of the **Working copy**, or a chunk it reads from is gone from the **Volume** (ADR 0038). Those blocks are recovered as zeros, or the copy ends early if the last block was cut short. |

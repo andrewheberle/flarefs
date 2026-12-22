@@ -53,7 +53,7 @@ Point-in-time recovery exists only on a deployed Worker, so the tests fake it (`
    ./flarefs login "https://$API_HOST"
    ADMIN="Authorization: Bearer $(cat "$SECRETS_DIR/admin-token")"
    ROLLBACK="https://$API_HOST/v1/admin/volumes/rollback-test/rollback"
-   A=$(mktemp -d) B=$(mktemp -d) CACHE_B=$(mktemp -d) CONFIG_B=$(mktemp -d)
+   A=$(mktemp -d) B=$(mktemp -d) CACHE_B=$(mktemp -d) CONFIG_B=$(mktemp -d) STATE_B=$(mktemp -d)
    ./flarefs mount "https://$API_HOST" rollback-test "$A" 2> a.log &
    ```
 2. Once it's mounted, save two files, then write the time to a third every second for four minutes, and choose a time in the middle. A new **Volume** can't go back to its first minute or so:
@@ -63,10 +63,10 @@ Point-in-time recovery exists only on a deployed Worker, so the tests fake it (`
    sleep 150; THEN=$(date -u +%Y-%m-%dT%H:%M:%SZ); sleep 90; kill "$CLOCK"
    echo two > "$A/kept.txt"; rm "$A/big.bin"; echo new > "$A/later.txt"
    ```
-3. Mount as a **Device** first seen after that time, by giving it cache and config folders of its own, and kill it with a change unsaved. It signs in separately, as a sign-in belongs to one **Device**:
+3. Mount as a **Device** first seen after that time, by giving it cache, config and state folders of its own, and kill it with a change unsaved. It signs in separately, as a sign-in belongs to one **Device**:
    ```sh
-   XDG_CONFIG_HOME="$CONFIG_B" ./flarefs login --cache-dir "$CACHE_B" "https://$API_HOST"
-   XDG_CONFIG_HOME="$CONFIG_B" ./flarefs mount "https://$API_HOST" rollback-test "$B" --cache-dir "$CACHE_B" 2> b.log & PID_B=$!
+   XDG_CONFIG_HOME="$CONFIG_B" XDG_STATE_HOME="$STATE_B" XDG_CACHE_HOME="$CACHE_B" ./flarefs login "https://$API_HOST"
+   XDG_CONFIG_HOME="$CONFIG_B" XDG_STATE_HOME="$STATE_B" XDG_CACHE_HOME="$CACHE_B" ./flarefs mount "https://$API_HOST" rollback-test "$B" 2> b.log & PID_B=$!
    # Once it's mounted. The writer never closes the file, as a close would save it:
    (echo "only on this machine"; exec sleep 60) > "$B/unsaved.txt" & WRITER=$!
    sleep 2; kill -9 "$PID_B"; kill "$WRITER"; fusermount3 -u "$B"

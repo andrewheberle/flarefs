@@ -140,6 +140,8 @@ func TestRunMountWithServiceKey(t *testing.T) {
 	env := keyEnv(map[string]string{serviceKeyEnv: testKey}, nil, &stderr)
 	cacheRoot := t.TempDir()
 	env.userCacheDir = func() (string, error) { return cacheRoot, nil }
+	state := t.TempDir()
+	env.stateDir = func() (string, error) { return state, nil }
 	d := &helloDialer{}
 	var got mountConfig
 	env.newDialer = func(cfg mountConfig) session.Dialer {
@@ -162,7 +164,7 @@ func TestRunMountWithServiceKey(t *testing.T) {
 	if want := filepath.Join(cacheRoot, "flarefs", "service", testDevice); got.cacheDir != want {
 		t.Errorf("cache folder = %q, want %q", got.cacheDir, want)
 	}
-	for _, dir := range []string{filepath.Join(cacheRoot, "flarefs"), got.cacheDir} {
+	for _, dir := range []string{state, filepath.Join(cacheRoot, "flarefs"), got.cacheDir} {
 		if _, err := os.Stat(filepath.Join(dir, device.FileName)); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("a Device ID was made in %s: %v", dir, err)
 		}
@@ -301,6 +303,8 @@ func TestRunHistoryWithServiceKey(t *testing.T) {
 	env := keyEnv(map[string]string{serviceKeyEnv: testKey}, nil, &bytes.Buffer{})
 	cacheRoot := t.TempDir()
 	env.userCacheDir = func() (string, error) { return cacheRoot, nil }
+	state := t.TempDir()
+	env.stateDir = func() (string, error) { return state, nil }
 	d := &helloDialer{}
 	var got mountConfig
 	env.newDialer = func(cfg mountConfig) session.Dialer {
@@ -315,7 +319,7 @@ func TestRunHistoryWithServiceKey(t *testing.T) {
 	if device, _ := d.device.Load().(string); device != testDevice {
 		t.Errorf("Hello's device ID = %q, want the key's %q", device, testDevice)
 	}
-	if _, err := os.Stat(filepath.Join(cacheRoot, "flarefs", device.FileName)); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(state, device.FileName)); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("a Device ID was made: %v", err)
 	}
 }

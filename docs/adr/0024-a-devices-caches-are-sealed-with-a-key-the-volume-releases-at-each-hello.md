@@ -4,7 +4,11 @@ A **Device** keeps a **Volume**'s content on its disk: up to 10 GiB of cached ch
 
 - **Each Device has a cache key per Volume.**
   - The key is random, created at the **Device**'s first `Hello` and stored in the **Volume**'s object, wrapped by the **Volume**'s key (ADR 0023). It's separate from the key that encrypts chunks in R2.
-  - The client keeps a random device ID on disk. The ID isn't secret: it names a **Device**, and doesn't prove it. The cache key it's given is of use only to someone who also has that **Device**'s cache folder, which holds the ID too, so hiding the ID would protect nothing there. What the ID alone does give, to someone who can already use the **Volume**, is the **Device**'s own settings (ADR 0029).
+  - The client keeps a random device ID on disk. The ID isn't secret: it names a **Device**, and doesn't prove it. The cache key it's given is of use only to someone who also has that **Device**'s cache folder, so hiding the ID would add little there. What the ID alone does give, to someone who can already use the **Volume**, is the **Device**'s own settings (ADR 0029).
+  - *Amended by #597:* the ID is one for each user account on a machine, kept apart from every cache folder, in `~/.local/state/flarefs` on Linux and `%LocalAppData%\flarefs\state` on Windows. It's the machine's identity, not cache, so deleting a cache doesn't lose it.
+    - It was first kept in the cache folder, so each `--cache-dir` was a **Device** of its own. That cost nothing while every client shared one token. Once a sign-in was tied to its **Device** (ADR 0034), a person had to sign in to one server again for each cache folder, and each sign-in replaced the one before.
+    - Cache folders of one **Device** are sealed with the same key for each **Volume**, as those of a **Service account** already were. Nonces are random, and each **Working copy** has a key of its own, so sharing it is safe.
+    - It isn't kept in the config folder, which on Windows can roam to another machine.
   - Nothing may rely on the ID being unknown. If a **Device** ever has to prove itself, that takes a separate credential.
   - The key is released at every `Hello`, and the client holds it in memory only.
   - There's no offline lease, as Microsoft's Rights Management offers, because mounting already needs the server.
@@ -38,7 +42,7 @@ A **Device** keeps a **Volume**'s content on its disk: up to 10 GiB of cached ch
 - **An offline lease,** with the key stored on disk for a few days. Nothing works offline to need it, and it would delay revocation by the length of the lease.
 - **A key protected by the operating system** (DPAPI, the Keychain or a TPM). The departed person still knows their password and owns the machine.
 - **A cache key for each Principal on a Device,** so that claiming another **Device**'s ID gives a different key (#532). The server could do it alone, but a user whose email changes, or who switches accounts, could no longer open their unsaved **Working copies**, and existing keys would need migrating.
-- **A key pair that proves the Device** (#532). Kept beside the ID, it's copied with the caches. Kept in the operating system's credential store or a TPM, it needs a protocol change, storage for each platform, and rules for lost keys and existing IDs, and still doesn't stop whoever controls the user's account on the machine.
+- **A key pair that proves the Device** (#532). Kept beside the ID, it's copied with it. Kept in the operating system's credential store or a TPM, it needs a protocol change, storage for each platform, and rules for lost keys and existing IDs, and still doesn't stop whoever controls the user's account on the machine.
 - **A secret device ID** (#532). It would protect only the **Device**'s own settings. The ID is a name in the `mounted` log line, telemetry's `service.instance.id`, the Worker's logs, the admin routes and the sign-in URL, so each would need a second, public ID.
 - **Wiping the caches when the server refuses the client.** Encryption makes the wipe unnecessary, and a wrong refusal would lose work.
 - **Encrypting log files.** The system's own logs (the systemd journal and the Windows event log) and ordinary tools couldn't read them.
