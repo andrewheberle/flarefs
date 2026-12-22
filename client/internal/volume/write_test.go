@@ -11,11 +11,15 @@ import (
 	"io"
 	"maps"
 	"math/rand/v2"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -792,6 +796,64 @@ func newWriteFS(t *testing.T, s *server, workRoot string, opts ...func(*Options)
 		t.Fatal(err)
 	}
 	return fsys
+}
+
+// serviceToken is a data.TokenSource with one token.
+type serviceToken string
+
+func (s serviceToken) Token(context.Context) (string, error)           { return string(s), nil }
+func (s serviceToken) Refresh(context.Context, string) (string, error) { return string(s), nil }
+
+// TestCommitRefusedWhileItsUploadIsStalled checks that a save returns once
+// the server has refused its Commit for a chunk whose upload is never
+// answered, rather than waiting for the upload forever (#589).
+func TestCommitRefusedWhileItsUploadIsStalled(t *testing.T) {
+	var puts atomic.Int32
+	release := make(chan struct{})
+	chunks := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		puts.Add(1)
+		_, _ = io.Copy(io.Discard, r.Body)
+		<-release
+	}))
+	t.Cleanup(chunks.Close)
+	t.Cleanup(func() { close(release) })
+	u, err := url.Parse(chunks.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newServer()
+	s.holdFor = 50 * time.Millisecond
+	fsys := newWriteFS(t, s, t.TempDir(), func(o *Options) {
+		holding(o)
+		o.Uploader = data.HTTPFetcher{
+			Server: u, Volume: "vol", Tokens: serviceToken("secret"),
+			RetryFor: 200 * time.Millisecond, StallAfter: 200 * time.Millisecond,
+		}
+	})
+	f, err := fsys.OpenWrite(t.Context(), 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, f, "new", 0)
+	flushed := make(chan error, 1)
+	go func() { flushed <- f.Flush(t.Context()) }()
+	select {
+	case err := <-flushed:
+		if !errors.Is(err, data.ErrTransferFailed) {
+			t.Errorf("Flush = %v, want ErrTransferFailed", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the save is still waiting for its upload")
+	}
+	if n := puts.Load(); n != 2 {
+		t.Errorf("%d uploads, want the first and its retry", n)
+	}
+	if got := readAll(t, f); got != "newginal" {
+		t.Errorf("the Working copy holds %q, want the change kept", got)
+	}
+	if got, _ := s.content(3); got != "original" {
+		t.Errorf("the Volume holds %q", got)
+	}
 }
 
 func readAll(t *testing.T, f vfs.File) string {

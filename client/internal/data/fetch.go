@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptrace"
@@ -45,6 +46,14 @@ const (
 	defaultBackoff = 250 * time.Millisecond
 	maxBackoff     = 5 * time.Second
 )
+
+// defaultStallAfter is how long a try of a transfer may go without sending
+// or receiving anything before it's given up. Without it, a request that's
+// accepted and never answered would hold a save forever.
+const defaultStallAfter = 30 * time.Second
+
+// errStalled is why a try that stalled was cancelled.
+var errStalled = errors.New("nothing was sent or received")
 
 // Fetcher downloads chunks.
 type Fetcher interface {
@@ -85,12 +94,20 @@ type HTTPFetcher struct {
 	Tokens TokenSource
 	// Passes, if set, hands out the Chunk pass each request carries.
 	Passes PassSource
-	// Client makes the requests; nil means http.DefaultClient.
-	Client *http.Client
+	// Transport makes the connections; nil means one shared by every
+	// HTTPFetcher without its own.
+	Transport *Transport
 	// RetryFor is how long a request that fails from the network, or with
 	// a 429 or 5xx, is tried again, as a dropped Session waits to
-	// reconnect. Zero means it isn't.
+	// reconnect. Zero means it isn't. A transfer's first stall is tried
+	// again however long it took, and its second ends it.
 	RetryFor time.Duration
+	// StallAfter is how long a try may go without sending or receiving
+	// anything before it's cancelled as stalled; zero means 30 s. Only
+	// tests set it.
+	StallAfter time.Duration
+	// Logger, if set, is warned of each try that stalls.
+	Logger *slog.Logger
 	// OnRetry, if set, is told of each request tried again.
 	OnRetry func(upload bool)
 	// backoff is the first wait between tries; zero means defaultBackoff.
@@ -106,30 +123,22 @@ func (f HTTPFetcher) Fetch(ctx context.Context, hash [32]byte) (b []byte, err er
 			span.SetAttributes(attribute.Int("flarefs.bytes", len(b)))
 		}
 	}()
-	resp, err := f.do(ctx, http.MethodGet, hash, nil)
+	a, err := f.do(ctx, http.MethodGet, hash, nil)
 	if err != nil {
 		return nil, fmt.Errorf("fetching a chunk: %w", err)
 	}
-	defer func() { _ = resp.Body.Close() }()
-	switch resp.StatusCode {
-	case http.StatusOK:
-	case http.StatusNotFound:
+	switch {
+	case a.code == http.StatusOK:
+		return a.body, nil
+	case a.code == http.StatusNotFound:
 		return nil, fmt.Errorf("%x: %w", hash, ErrNoChunk)
-	case http.StatusInternalServerError:
-		if corrupt(resp) {
-			// No hash: the error may reach a log, and a hash would
-			// confirm a known file.
-			return nil, fmt.Errorf("fetching a chunk: %w", ErrCorruptChunk)
-		}
-		return nil, fmt.Errorf("fetching chunk %x: %s", hash, resp.Status)
+	case a.corrupt:
+		// No hash: the error may reach a log, and a hash would confirm a
+		// known file.
+		return nil, fmt.Errorf("fetching a chunk: %w", ErrCorruptChunk)
 	default:
-		return nil, fmt.Errorf("fetching chunk %x: %s", hash, resp.Status)
+		return nil, fmt.Errorf("fetching chunk %x: %s", hash, a.status)
 	}
-	b, err = io.ReadAll(io.LimitReader(resp.Body, MaxChunkLength+1))
-	if err != nil {
-		return nil, fmt.Errorf("reading chunk %x: %w", hash, err)
-	}
-	return b, nil
 }
 
 // Upload implements Uploader. The server checks the chunk against its hash.
@@ -139,30 +148,43 @@ func (f HTTPFetcher) Upload(ctx context.Context, hash [32]byte, chunk []byte) (e
 	if span.IsRecording() {
 		span.SetAttributes(attribute.Int("flarefs.bytes", len(chunk)))
 	}
-	resp, err := f.do(ctx, http.MethodPut, hash, chunk)
+	a, err := f.do(ctx, http.MethodPut, hash, chunk)
 	if err != nil {
 		return fmt.Errorf("uploading a chunk: %w", err)
 	}
-	defer func() { _ = resp.Body.Close() }()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	if span.IsRecording() {
 		// 201 if the chunk is new to the Volume, 200 if it was there.
-		span.SetAttributes(attribute.Int("http.response.status_code", resp.StatusCode))
+		span.SetAttributes(attribute.Int("http.response.status_code", a.code))
 	}
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		return fmt.Errorf("uploading chunk %x: %s", hash, resp.Status)
+	if a.code != http.StatusOK && a.code != http.StatusCreated {
+		return fmt.Errorf("uploading chunk %x: %s", hash, a.status)
 	}
 	return nil
 }
 
+// answer is a response that was read whole.
+type answer struct {
+	code   int
+	status string
+	// corrupt says the server marked the chunk as one that failed its
+	// integrity check.
+	corrupt bool
+	// body is a downloaded chunk, up to a byte over the longest there can
+	// be. It's nil for any other answer.
+	body []byte
+}
+
 // do sends a request for the chunk, with body as its content if it isn't
-// nil, trying again with backoff for up to RetryFor if it fails from the
-// network or the server. A chunk the server marks corrupt isn't tried
-// again, as asking again won't mend it. A token refused with a 401 is
-// renewed through Tokens, and the request sent once more at once. When it
-// gives up, the error wraps ErrTransferFailed and keeps the cause only as
-// text, so an adapter maps it to EIO rather than to the cause's errno.
-func (f HTTPFetcher) do(ctx context.Context, method string, hash [32]byte, body []byte) (*http.Response, error) {
+// nil, and reads the answer, trying again with backoff for up to RetryFor if
+// it fails from the network, partway through a download too, or the server.
+// The first try to stall is followed by another even if that's past
+// RetryFor, and a second stall ends the transfer. A chunk the server marks
+// corrupt isn't tried again, as asking again won't mend it. A token refused
+// with a 401 is renewed through Tokens, and the request sent once more at
+// once. When it gives up, the error wraps ErrTransferFailed and keeps the
+// cause only as text, so an adapter maps it to EIO rather than to the
+// cause's errno.
+func (f HTTPFetcher) do(ctx context.Context, method string, hash [32]byte, body []byte) (answer, error) {
 	wait := f.backoff
 	if wait <= 0 {
 		wait = defaultBackoff
@@ -171,43 +193,45 @@ func (f HTTPFetcher) do(ctx context.Context, method string, hash [32]byte, body 
 	span := trace.SpanFromContext(ctx)
 	token, err := f.Tokens.Token(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("%w: getting the token: %v", ErrTransferFailed, err)
+		return answer{}, fmt.Errorf("%w: getting the token: %v", ErrTransferFailed, err)
 	}
-	renewed := false
+	renewed, stalled := false, false
 	for attempt := 1; ; attempt++ {
 		if attempt > 1 && span.IsRecording() {
 			span.SetAttributes(attribute.Int("flarefs.attempts", attempt))
 		}
-		resp, err := f.try(ctx, method, hash, body, token)
+		a, err := f.try(ctx, method, hash, body, token)
 		var cause error
+		giveUp := time.Now().Add(wait).After(deadline)
 		switch {
 		case err != nil:
 			if ctx.Err() != nil {
-				return nil, ctx.Err()
+				return answer{}, ctx.Err()
 			}
 			cause = err
-		case corrupt(resp):
-			return resp, nil
-		case resp.StatusCode == http.StatusUnauthorized && f.Tokens != nil && !renewed:
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-			_ = resp.Body.Close()
+			if errors.Is(err, errStalled) {
+				f.warnStalled(ctx, method)
+				giveUp = stalled
+				stalled = true
+			}
+		case a.corrupt:
+			return a, nil
+		case a.code == http.StatusUnauthorized && f.Tokens != nil && !renewed:
 			renewed = true
 			if token, err = f.Tokens.Refresh(ctx, token); err != nil {
 				if ctx.Err() != nil {
-					return nil, ctx.Err()
+					return answer{}, ctx.Err()
 				}
-				return nil, fmt.Errorf("%w: renewing the refused token: %v", ErrTransferFailed, err)
+				return answer{}, fmt.Errorf("%w: renewing the refused token: %v", ErrTransferFailed, err)
 			}
 			continue
-		case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
-			cause = errors.New(resp.Status)
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-			_ = resp.Body.Close()
+		case a.code == http.StatusTooManyRequests || a.code >= 500:
+			cause = errors.New(a.status)
 		default:
-			return resp, nil
+			return a, nil
 		}
-		if time.Now().Add(wait).After(deadline) {
-			return nil, fmt.Errorf("%w, after %d tries: %v", ErrTransferFailed, attempt, cause)
+		if giveUp {
+			return answer{}, fmt.Errorf("%w, after %d tries: %v", ErrTransferFailed, attempt, cause)
 		}
 		// Up to 20% less, so many clients don't retry in step.
 		timer := time.NewTimer(wait - time.Duration(rand.Int64N(int64(wait)/5+1)))
@@ -215,7 +239,7 @@ func (f HTTPFetcher) do(ctx context.Context, method string, hash [32]byte, body 
 		case <-timer.C:
 		case <-ctx.Done():
 			timer.Stop()
-			return nil, ctx.Err()
+			return answer{}, ctx.Err()
 		}
 		wait = min(wait*2, maxBackoff)
 		if f.OnRetry != nil {
@@ -224,16 +248,32 @@ func (f HTTPFetcher) do(ctx context.Context, method string, hash [32]byte, body 
 	}
 }
 
-// corrupt reports whether resp is the server's answer for a chunk that
-// failed its integrity check.
-func corrupt(resp *http.Response) bool {
-	return resp.StatusCode == http.StatusInternalServerError && resp.Header.Get(chunkStatusHeader) == "corrupt"
+// warnStalled logs that a try stalled. It names no chunk, as a hash would
+// confirm a known file.
+func (f HTTPFetcher) warnStalled(ctx context.Context, method string) {
+	if f.Logger == nil {
+		return
+	}
+	direction := "download"
+	if method == http.MethodPut {
+		direction = "upload"
+	}
+	f.Logger.WarnContext(ctx, "a chunk transfer stalled", slog.String("direction", direction), slog.Duration("waited", f.stallAfter()))
 }
 
-// try sends one request for the chunk. On a recording span it notes
-// whether the connection was reused and the Cloudflare Ray ID of the reply,
-// which names the request in the Worker's traces (#156).
-func (f HTTPFetcher) try(ctx context.Context, method string, hash [32]byte, body []byte, token string) (*http.Response, error) {
+func (f HTTPFetcher) stallAfter() time.Duration {
+	if f.StallAfter > 0 {
+		return f.StallAfter
+	}
+	return defaultStallAfter
+}
+
+// try sends one request for the chunk and reads the answer. If nothing is
+// sent or received for the stall timeout, it cancels the request, and
+// returns errStalled. On a recording span it notes whether the connection
+// was reused and the Cloudflare Ray ID of the reply, which names the request
+// in the Worker's traces (#156).
+func (f HTTPFetcher) try(ctx context.Context, method string, hash [32]byte, body []byte, token string) (_ answer, err error) {
 	span := trace.SpanFromContext(ctx)
 	if span.IsRecording() {
 		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
@@ -242,17 +282,40 @@ func (f HTTPFetcher) try(ctx context.Context, method string, hash [32]byte, body
 			},
 		})
 	}
+	transport := f.Transport
+	if transport == nil {
+		transport = sharedTransport()
+	}
+	conns := transport.connections()
+
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	after := f.stallAfter()
+	stall := time.AfterFunc(after, func() { cancel(errStalled) })
+	defer stall.Stop()
+	progress := func() { stall.Reset(after) }
+	defer func() {
+		if err != nil && errors.Is(context.Cause(ctx), errStalled) {
+			transport.leave(conns)
+			err = fmt.Errorf("%w for %s", errStalled, after)
+		}
+	}()
+
 	u := *f.Server
 	u.Path = "/v1/volumes/" + url.PathEscape(f.Volume) + "/chunks/" + hex.EncodeToString(hash[:])
-	var r io.Reader
-	if body != nil {
-		// A bytes.Reader gives the request its Content-Length, which the
-		// server requires.
-		r = bytes.NewReader(body)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, u.String(), r)
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), nil)
 	if err != nil {
-		return nil, fmt.Errorf("building the request: %w", err)
+		return answer{}, fmt.Errorf("building the request: %w", err)
+	}
+	if len(body) > 0 {
+		// The transport reads more of the body once it has sent what it
+		// read before.
+		req.GetBody = func() (io.ReadCloser, error) {
+			return io.NopCloser(progressReader{bytes.NewReader(body), progress}), nil
+		}
+		req.Body, _ = req.GetBody()
+		// The server requires it.
+		req.ContentLength = int64(len(body))
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	if f.Passes != nil {
@@ -260,18 +323,85 @@ func (f HTTPFetcher) try(ctx context.Context, method string, hash [32]byte, body
 			req.Header.Set(chunkPassHeader, pass)
 		}
 	}
-	client := f.Client
-	if client == nil {
-		client = http.DefaultClient
+	// Cancelling the request doesn't always end it: over HTTP/2, reading and
+	// closing the response's body can wait to write to a connection that no
+	// longer takes writes, for as long as the system keeps it open. So a
+	// try that's cancelled leaves send behind, to end with the connection.
+	type result struct {
+		a   answer
+		err error
 	}
+	sent := make(chan result, 1)
+	go func() {
+		a, err := send(req, conns, progress)
+		sent <- result{a, err}
+	}()
+	select {
+	case r := <-sent:
+		return r.a, r.err
+	case <-ctx.Done():
+		return answer{}, context.Cause(ctx) //nolint:wrapcheck // do says what failed.
+	}
+}
+
+// send makes the request with conns and reads the answer, calling progress
+// as it sends and receives. See try, which may stop waiting for it.
+func send(req *http.Request, conns *http.Transport, progress func()) (answer, error) {
+	client := &http.Client{Transport: conns}
 	if req.Header.Get(chunkPassHeader) != "" {
-		client = keepPassOn(client, u.Host)
+		client = keepPassOn(client, req.URL.Host)
 	}
 	resp, err := client.Do(req)
-	if err == nil && span.IsRecording() {
+	if err != nil {
+		return answer{}, err //nolint:wrapcheck // do says what failed.
+	}
+	defer func() { _ = resp.Body.Close() }()
+	progress()
+	if span := trace.SpanFromContext(req.Context()); span.IsRecording() {
 		setRay(span, resp.Header.Get("CF-Ray"))
 	}
-	return resp, err
+	a := answer{code: resp.StatusCode, status: resp.Status}
+	a.corrupt = a.code == http.StatusInternalServerError && resp.Header.Get(chunkStatusHeader) == "corrupt"
+	received := progressReader{resp.Body, progress}
+	if req.Method == http.MethodGet && a.code == http.StatusOK {
+		if a.body, err = io.ReadAll(io.LimitReader(received, MaxChunkLength+1)); err != nil {
+			return answer{}, fmt.Errorf("reading the chunk: %w", err)
+		}
+		return a, nil
+	}
+	// These are final, so they don't wait for the rest, which could stall.
+	if a.corrupt || a.code == http.StatusNotFound {
+		return a, nil
+	}
+	// The rest says nothing more, and is read so the connection can be used
+	// again. Failing to matters only if it stalled.
+	if _, err := io.Copy(io.Discard, io.LimitReader(received, 4096)); err != nil && context.Cause(req.Context()) != nil {
+		return answer{}, fmt.Errorf("reading the answer: %w", err)
+	}
+	return a, nil
+}
+
+// maxProgressRead is the most a progressReader reads at once. Over HTTP/2 the
+// transport would otherwise read up to a whole chunk, and show nothing while
+// it sends it, which takes more than the stall timeout on a slow link with
+// several uploads under way.
+const maxProgressRead = 16 << 10
+
+// progressReader calls progress before and after each read of r: before, as
+// what an upload read last has been handed to the connection, and after, as a
+// download received something.
+type progressReader struct {
+	r        io.Reader
+	progress func()
+}
+
+func (p progressReader) Read(b []byte) (int, error) {
+	p.progress()
+	n, err := p.r.Read(b[:min(len(b), maxProgressRead)])
+	if n > 0 {
+		p.progress()
+	}
+	return n, err //nolint:wrapcheck // a Reader's EOF has to be returned as it is.
 }
 
 // keepPassOn returns a copy of client that drops the Chunk pass from a

@@ -409,7 +409,7 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 	// calls on the Session, and the Session hands it pushes and reconnects.
 	// The chunk client takes its Chunk pass from it too.
 	caller := &lazyCaller{}
-	transfer := m.Transfers(c.env.newFetcher(cfg, m.RetryHook(), caller))
+	transfer := m.Transfers(c.env.newFetcher(cfg, m.RetryHook(), caller, logger))
 	if n, err := removeSharedChunks(cfg.cacheDir); err != nil {
 		logger.Warn("removing the chunk cache shared by every Volume", slog.Any("err", err))
 	} else if n >= 0 {
@@ -786,10 +786,10 @@ func sessionTokenSource(cfg mountConfig) session.TokenSource {
 
 // httpFetcher downloads and uploads chunks at the server the configuration
 // names.
-func httpFetcher(cfg mountConfig, onRetry func(upload bool), passes data.PassSource) chunkClient {
+func httpFetcher(cfg mountConfig, onRetry func(upload bool), passes data.PassSource, logger *slog.Logger) chunkClient {
 	// A transfer is retried for as long as a call waits for the Session to
 	// reconnect.
-	f := data.HTTPFetcher{Server: cfg.server, Volume: cfg.volume, RetryFor: cfg.reconnectTimeout, OnRetry: onRetry, Passes: passes}
+	f := data.HTTPFetcher{Server: cfg.server, Volume: cfg.volume, RetryFor: cfg.reconnectTimeout, OnRetry: onRetry, Passes: passes, Logger: logger}
 	switch {
 	case cfg.keys != nil:
 		f.Tokens = cfg.keys
