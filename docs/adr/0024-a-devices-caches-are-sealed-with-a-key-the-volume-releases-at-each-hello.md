@@ -4,7 +4,8 @@ A **Device** keeps a **Volume**'s content on its disk: up to 10 GiB of cached ch
 
 - **Each Device has a cache key per Volume.**
   - The key is random, created at the **Device**'s first `Hello` and stored in the **Volume**'s object, wrapped by the **Volume**'s key (ADR 0023). It's separate from the key that encrypts chunks in R2.
-  - The client keeps a random device ID on disk. The ID isn't secret, because only a client with valid credentials is given the key. (Note: any sign-in with access to the **Volume** counts as valid here. `flarefs login` ties a sign-in to the ID the client gives, unproven, so one could claim another **Device**'s ID and be given its key (#532). A sign-in tied to no **Device**, such as the web app's, can't name one.)
+  - The client keeps a random device ID on disk. The ID isn't secret: it names a **Device**, and doesn't prove it. The cache key it's given is of use only to someone who also has that **Device**'s cache folder, which holds the ID too, so hiding the ID would protect nothing there. What the ID alone does give, to someone who can already use the **Volume**, is the **Device**'s own settings (ADR 0029).
+  - Nothing may rely on the ID being unknown. If a **Device** ever has to prove itself, that takes a separate credential.
   - The key is released at every `Hello`, and the client holds it in memory only.
   - There's no offline lease, as Microsoft's Rights Management offers, because mounting already needs the server.
 - **Revoking access stops the key being released.**
@@ -36,6 +37,9 @@ A **Device** keeps a **Volume**'s content on its disk: up to 10 GiB of cached ch
 - **Deriving each Device's key** from the **Volume**'s key and the device ID. Anyone with valid credentials could derive any **Device**'s key, and no one **Device**'s key could be withdrawn.
 - **An offline lease,** with the key stored on disk for a few days. Nothing works offline to need it, and it would delay revocation by the length of the lease.
 - **A key protected by the operating system** (DPAPI, the Keychain or a TPM). The departed person still knows their password and owns the machine.
+- **A cache key for each Principal on a Device,** so that claiming another **Device**'s ID gives a different key (#532). The server could do it alone, but a user whose email changes, or who switches accounts, could no longer open their unsaved **Working copies**, and existing keys would need migrating.
+- **A key pair that proves the Device** (#532). Kept beside the ID, it's copied with the caches. Kept in the operating system's credential store or a TPM, it needs a protocol change, storage for each platform, and rules for lost keys and existing IDs, and still doesn't stop whoever controls the user's account on the machine.
+- **A secret device ID** (#532). It would protect only the **Device**'s own settings. The ID is a name in the `mounted` log line, telemetry's `service.instance.id`, the Worker's logs, the admin routes and the sign-in URL, so each would need a second, public ID.
 - **Wiping the caches when the server refuses the client.** Encryption makes the wipe unnecessary, and a wrong refusal would lose work.
 - **Encrypting log files.** The system's own logs (the systemd journal and the Windows event log) and ordinary tools couldn't read them.
 
@@ -46,6 +50,10 @@ A **Device** keeps a **Volume**'s content on its disk: up to 10 GiB of cached ch
   - a memory dump, or a hibernation or swap file, taken before revocation, which holds the cache key;
   - the number and sizes of cached chunks, as in R2;
   - Cloudflare, and code running in the Worker, since this isn't end-to-end encryption.
+- **A sign-in can claim another Device's ID, which is accepted** (#532). `flarefs login` ties a **Grant** to the ID the client gives, unproven, so a **Principal** with access to the **Volume** can be given another **Device**'s cache key.
+  - With a copy of that **Device**'s cache folder too, they could read its unsaved **Working copies**. They can already read everything else in the **Volume**.
+  - Someone whose access is revoked is given no key, whichever ID they claim. A **Service account**'s key works only as its own **Device** (ADR 0036), and a sign-in tied to no **Device**, such as the web app's, can't name one.
+  - Two changes would reopen this: **Device settings** holding a secret that can do more than write telemetry, or permissions within a **Volume** finer than reading all of it, such as per folder. A borrowed cache key could then open committed content its borrower can't otherwise read.
 - **A client that can't reach the server can't read its own caches,** which matches today: it can't mount without the server.
 - **Working copies cost a little more to write,** since a small write re-seals a 4 KiB block.
 - **Rotating the shared token cuts off every Device that isn't given the new token,** including any that hold unsaved work. (Note: #338 retired the shared token; revoking a sign-in or a key now cuts off only its own Device.)
