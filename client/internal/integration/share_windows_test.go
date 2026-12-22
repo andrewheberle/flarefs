@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -674,4 +675,470 @@ func TestPlainDeleteOfAFileOpenForWriting(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The file names a replaced file's cases use, each in a folder of its own.
+const (
+	replacedName = "doc"     // opened, then replaced from the other side
+	movedName    = "doc.old" // where the replaced file goes
+	newName      = "doc.tmp" // the new file, before it's moved to replacedName
+)
+
+// heldMapping is what the first open did with a view of the file before
+// the file was replaced.
+type heldMapping int
+
+const (
+	neverMapped heldMapping = iota
+	mappedThenUnmapped
+	stillMapped
+)
+
+func (m heldMapping) String() string {
+	return [...]string{"never mapped", "mapped then unmapped", "still mapped"}[m]
+}
+
+// replacedFile is a file side a holds open that side b has replaced.
+type replacedFile struct {
+	old          windows.Handle // side a's open of the replaced file
+	closeOld     func()         // closes old and any view of it, once
+	docB, movedB string         // the same two files, through side b
+	doc, moved   string         // the new and the replaced file, through side a
+	oldID, newID uint64
+	oldSize      int
+	newSize      int
+	s            sides
+}
+
+// TestShareModesOfAReplacedFile holds a file open through one Session
+// while the other replaces it as Word saves: it renames the file away and
+// renames a new one to its name. WinFsp's kernel matches open files by
+// name, so an open of the new file joins the old one's in the kernel
+// (#573). The cases compare what the two then share with NTFS, where
+// they're separate files. The differences allowed are ADR 0006's, each
+// with the exact result the Volume gives.
+func TestShareModesOfAReplacedFile(t *testing.T) {
+	ntfs, vol := shareSetUp(t)
+	makeFiles(t, ntfs, []string{syncFile})
+	makeFiles(t, vol, []string{syncFile})
+	readAll := open{access: bitRead, share: shareAll, disposition: windows.FILE_OPEN}
+	// A reader that lets the file be moved, and Word's edit open.
+	reader := open{access: bitRead, share: bitRead | bitDelete, disposition: windows.FILE_OPEN}
+	edit := open{access: bitRead | bitWrite, share: bitRead, disposition: windows.FILE_OPEN}
+	// A read-only open that clashes with reader, which shares read.
+	denyRead := open{access: bitRead, share: bitDelete, disposition: windows.FILE_OPEN}
+
+	type replacedCase struct {
+		name             string
+		first            open
+		mapping          heldMapping
+		oldSize, newSize int
+		// deviation is the Volume's result where it isn't NTFS's.
+		deviation string
+		run       func(t *testing.T, r replacedFile) string
+	}
+	sharing := status(uint32(windows.STATUS_SHARING_VIOLATION))
+	// Longer than the second WinFsp keeps a file's information for.
+	const infoExpired = 1500 * time.Millisecond
+	cases := []replacedCase{
+		{"an edit open of the new file", reader, neverMapped, 5000, 20000, sharing + ", after the old open closes ok", func(_ *testing.T, r replacedFile) string {
+			result := openAndClose(r.doc, edit)
+			r.closeOld()
+			return result + ", after the old open closes " + openAndClose(r.doc, edit)
+		}},
+		{"an edit open of the old file at its new name", reader, neverMapped, 5000, 20000, "ok", func(_ *testing.T, r replacedFile) string {
+			return openAndClose(r.moved, edit)
+		}},
+		{"a clashing read-only open of the old file at its new name", reader, neverMapped, 5000, 20000, "", func(_ *testing.T, r replacedFile) string {
+			return openAndClose(r.moved, denyRead)
+		}},
+		{"a read of a range locked in the old file", readAll, neverMapped, 5000, 20000, "read: " + windows.ERROR_LOCK_VIOLATION.Error(), func(t *testing.T, r replacedFile) string {
+			if err := windows.LockFileEx(r.old, windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 10, 0, new(windows.Overlapped)); err != nil {
+				t.Fatalf("locking the old file: %v", err)
+			}
+			return withOpen(r.doc, readAll, readPlain)
+		}},
+		{"size and ID", readAll, neverMapped, 5000, 20000, "size the new file's, ID the old file's", func(_ *testing.T, r replacedFile) string {
+			return withOpen(r.doc, readAll, func(h windows.Handle) string {
+				time.Sleep(infoExpired)
+				return r.info(h)
+			})
+		}},
+		{"size and ID just after the old file's are read", readAll, neverMapped, 5000, 20000,
+			"old open: size the old file's, ID the old file's; new open: size the old file's, ID the old file's", func(_ *testing.T, r replacedFile) string {
+				return withOpen(r.doc, readAll, func(h windows.Handle) string {
+					// Past anything a filter driver asked of the new open.
+					time.Sleep(infoExpired)
+					old := r.info(r.old)
+					return "old open: " + old + "; new open: " + r.info(h)
+				})
+			}},
+	}
+	for _, m := range []heldMapping{neverMapped, mappedThenUnmapped, stillMapped} {
+		for _, size := range []struct {
+			name     string
+			old, new int
+		}{{"longer", 5000, 20000}, {"shorter", 20000, 5000}} {
+			for _, read := range []struct {
+				name string
+				read func(h windows.Handle) string
+			}{{"plain", readPlain}, {"mapped", readMapped}} {
+				// A mapped file's pages can't be purged, so the new file's
+				// view is of the old one's, with NULs past its end (#580).
+				var deviation string
+				if m == stillMapped && read.name == "mapped" {
+					deviation = fmt.Sprintf("%d o", min(size.old, size.new))
+					if size.new > size.old {
+						deviation += fmt.Sprintf(", %d NUL", size.new-size.old)
+					}
+				}
+				cases = append(cases, replacedCase{
+					fmt.Sprintf("a %s read of a %s file, the old one %s", read.name, size.name, m),
+					readAll, m, size.old, size.new, deviation, func(_ *testing.T, r replacedFile) string {
+						return withOpen(r.doc, readAll, read.read)
+					}})
+			}
+		}
+	}
+
+	// Each write goes through the new file's open, with the old file's open
+	// only reading, or writing too.
+	readWriteAll := open{access: bitRead | bitWrite, share: shareAll, disposition: windows.FILE_OPEN}
+	for _, first := range []struct {
+		name string
+		open open
+	}{{"open to read", readAll}, {"open to write", readWriteAll}} {
+		for _, m := range []heldMapping{neverMapped, mappedThenUnmapped, stillMapped} {
+			for _, size := range []struct {
+				name     string
+				old, new int
+			}{{"longer", 5000, 20000}, {"shorter", 20000, 5000}} {
+				for _, write := range []struct {
+					name  string
+					write func(h windows.Handle) string
+				}{{"plain", writePlain}, {"mapped", writeMapped}} {
+					// The kernel sends a write through the shared view to the
+					// old file's open: it's lost if that open only reads,
+					// and lands in the old file if it writes (#580).
+					var deviation string
+					if m == stillMapped && write.name == "mapped" {
+						if first.open.access&bitWrite == 0 {
+							deviation = fmt.Sprintf("write FlushViewOfFile: %v; new file: %d n; old file: %d o",
+								windows.ERROR_ACCESS_DENIED, size.new, size.old)
+						} else {
+							deviation = fmt.Sprintf("write ok; new file: %d n; old file: %d w, %d o",
+								size.new, len(written), size.old-len(written))
+						}
+					}
+					cases = append(cases, replacedCase{
+						fmt.Sprintf("a %s write to a %s file, the old one %s and %s", write.name, size.name, first.name, m),
+						first.open, m, size.old, size.new, deviation, func(t *testing.T, r replacedFile) string {
+							return r.afterWrite(t, withOpen(r.doc, readWriteAll, write.write))
+						}})
+				}
+			}
+		}
+	}
+
+	names := make([]string, len(cases))
+	ntfsResults := make([]string, len(cases))
+	volResults := make([]string, len(cases))
+	for i, c := range cases {
+		names[i] = c.name
+		t.Run(c.name, func(t *testing.T) {
+			dir := fmt.Sprintf("replaced-%d", i)
+			held := replaceHeld(t, ntfs, dir, c.first, c.mapping, c.oldSize, c.newSize)
+			ntfsResults[i] = c.run(t, held)
+			held = replaceHeld(t, vol, dir, c.first, c.mapping, c.oldSize, c.newSize)
+			volResults[i] = c.run(t, held)
+			t.Logf("NTFS: %s", ntfsResults[i])
+			t.Logf("Volume: %s", volResults[i])
+		})
+	}
+	requireConnected(t, vol)
+	compare(t, names, ntfsResults, volResults, func(i int) bool { return cases[i].deviation != "" && volResults[i] == cases[i].deviation })
+}
+
+// replaceHeld makes a file of oldSize 'o's in dir, opens it with first
+// through side a, and replaces it through side b with one of newSize 'n's,
+// as Word saves. It returns once side a, and on the Volume its kernel, has
+// heard of the change.
+func replaceHeld(t *testing.T, s sides, dir string, first open, mapping heldMapping, oldSize, newSize int) replacedFile {
+	t.Helper()
+	docA, docB := s.paths(filepath.Join(dir, replacedName))
+	movedA, movedB := s.paths(filepath.Join(dir, movedName))
+	_, newB := s.paths(filepath.Join(dir, newName))
+	makeFiles(t, s, []string{filepath.Join(dir, replacedName)})
+	if err := os.WriteFile(docA, bytes.Repeat([]byte("o"), oldSize), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(newB, bytes.Repeat([]byte("n"), newSize), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	requireCaughtUp(t, s.a, s.b, s.a)
+
+	r := replacedFile{doc: docA, moved: movedA, docB: docB, movedB: movedB, oldSize: oldSize, newSize: newSize, s: s}
+	var st uint32
+	if r.old, st = openFile(docA, first); st != 0 {
+		t.Fatalf("opening the file to hold: %s", status(st))
+	}
+	var held *view
+	r.closeOld = sync.OnceFunc(func() {
+		if held != nil {
+			held.close()
+		}
+		_ = windows.CloseHandle(r.old)
+	})
+	t.Cleanup(r.closeOld)
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(r.old, &info); err != nil {
+		t.Fatal(err)
+	}
+	r.oldID = fileID(info)
+	if mapping != neverMapped {
+		v, err := mapFile(r.old, false)
+		if err != nil {
+			t.Fatalf("mapping the file to hold: %v", err)
+		}
+		if got, want := v.runs(oldSize), fmt.Sprintf("%d o", oldSize); got != want {
+			t.Fatalf("the held file's view has %s, want %s", got, want)
+		}
+		if mapping == stillMapped {
+			held = &v
+		} else {
+			v.close()
+		}
+	}
+
+	var w *folderWatch
+	if len(s.mounts) > 0 {
+		w = watchFolder(t, filepath.Dir(docA))
+	}
+	for _, move := range [][2]string{{docB, movedB}, {newB, docB}} {
+		h, st := ntCreate(move[0], windows.DELETE|windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE, shareAll, windows.FILE_OPEN, windows.FILE_NON_DIRECTORY_FILE)
+		if st != 0 {
+			t.Fatalf("opening %s to rename it: %s", move[0], status(st))
+		}
+		st = renameTo(h, move[1], false)
+		if st == 0 && move[1] == docB {
+			if err := windows.GetFileInformationByHandle(h, &info); err != nil {
+				t.Error(err)
+			}
+			r.newID = fileID(info)
+		}
+		_ = windows.CloseHandle(h)
+		if st != 0 {
+			t.Fatalf("renaming %s: %s", move[0], status(st))
+		}
+	}
+	requireCaughtUp(t, s.b, s.a)
+	if w != nil {
+		// WinFsp drops what it cached of a file before it tells watchers.
+		w.wait(t, change{windows.FILE_ACTION_REMOVED, replacedName}, change{windows.FILE_ACTION_ADDED, replacedName})
+	}
+	return r
+}
+
+// requireCaughtUp makes catchUp's round trip through each of dirs in turn.
+// Taking turns, one Session's open can reach the server before the other's
+// Release, and be refused as a second writer (ADR 0043). The server has
+// answered it all the same, in order, so that's a round trip too.
+func requireCaughtUp(t *testing.T, dirs ...string) {
+	t.Helper()
+	for _, dir := range dirs {
+		if c := catchUp(dir); c != "ok" && c != status(uint32(windows.STATUS_SHARING_VIOLATION)) {
+			t.Fatalf("catching up through %s: %s", dir, c)
+		}
+	}
+}
+
+// afterWrite closes the old file, and returns how a write to the new one
+// went, with what each file then holds. It reads them through side b, which
+// has neither open, so its kernel shares nothing between them.
+func (r replacedFile) afterWrite(t *testing.T, wrote string) string {
+	t.Helper()
+	r.closeOld()
+	requireCaughtUp(t, r.s.a, r.s.b)
+	readAll := open{access: bitRead, share: shareAll, disposition: windows.FILE_OPEN}
+	result := fmt.Sprintf("write %s; new file: %s; old file: %s", wrote,
+		withOpen(r.docB, readAll, readPlain), withOpen(r.movedB, readAll, readPlain))
+	entries, err := os.ReadDir(filepath.Dir(r.docB))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.Name() != replacedName && e.Name() != movedName {
+			result += "; also " + e.Name()
+		}
+	}
+	return result
+}
+
+// info says whose size and file ID the open h reports.
+func (r replacedFile) info(h windows.Handle) string {
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
+		return err.Error()
+	}
+	size, id := "neither's", "neither's"
+	switch int64(info.FileSizeHigh)<<32 | int64(info.FileSizeLow) {
+	case int64(r.oldSize):
+		size = "the old file's"
+	case int64(r.newSize):
+		size = "the new file's"
+	}
+	switch fileID(info) {
+	case r.oldID:
+		id = "the old file's"
+	case r.newID:
+		id = "the new file's"
+	}
+	return "size " + size + ", ID " + id
+}
+
+func fileID(info windows.ByHandleFileInformation) uint64 {
+	return uint64(info.FileIndexHigh)<<32 | uint64(info.FileIndexLow)
+}
+
+// openAndClose makes o on path, closes it, and returns how it went.
+func openAndClose(path string, o open) string {
+	return withOpen(path, o, func(windows.Handle) string { return "ok" })
+}
+
+// withOpen makes o on path and returns what f makes of it, or the status
+// that refused it.
+func withOpen(path string, o open, f func(h windows.Handle) string) string {
+	h, st := openFile(path, o)
+	if st != 0 {
+		return status(st)
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+	return f(h)
+}
+
+// readPlain reads the file open as h to its end with ReadFile, and
+// describes its content.
+func readPlain(h windows.Handle) string {
+	var content []byte
+	buf := make([]byte, 64<<10)
+	for {
+		var n uint32
+		err := windows.ReadFile(h, buf, &n, nil)
+		if err != nil && !errors.Is(err, windows.ERROR_HANDLE_EOF) {
+			return "read: " + err.Error()
+		}
+		if n == 0 {
+			return runs(content)
+		}
+		content = append(content, buf[:n]...)
+	}
+}
+
+// readMapped maps the file open as h, and describes the content of the
+// view, up to the size the open reports.
+func readMapped(h windows.Handle) string {
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
+		return "size: " + err.Error()
+	}
+	v, err := mapFile(h, false)
+	if err != nil {
+		return "map: " + err.Error()
+	}
+	defer v.close()
+	return v.runs(int(info.FileSizeLow))
+}
+
+// written is what the write cases write at the start of the new file.
+var written = bytes.Repeat([]byte("w"), 1000)
+
+// writePlain writes to the file open as h with WriteFile.
+func writePlain(h windows.Handle) string {
+	var n uint32
+	if err := windows.WriteFile(h, written, &n, nil); err != nil {
+		return "WriteFile: " + err.Error()
+	}
+	return "ok"
+}
+
+// writeMapped writes to the file open as h through a view, and flushes it.
+func writeMapped(h windows.Handle) string {
+	v, err := mapFile(h, true)
+	if err != nil {
+		return err.Error()
+	}
+	defer v.close()
+	var n uintptr
+	if err := windows.WriteProcessMemory(windows.CurrentProcess(), v.addr, &written[0], uintptr(len(written)), &n); err != nil {
+		return "writing the view: " + err.Error()
+	}
+	if err := windows.FlushViewOfFile(v.addr, 0); err != nil {
+		return "FlushViewOfFile: " + err.Error()
+	}
+	return "ok"
+}
+
+// view is a view of a whole file.
+type view struct {
+	mapping windows.Handle
+	addr    uintptr
+}
+
+// mapFile maps the whole of the file open as h, to read it, or to write it
+// too.
+func mapFile(h windows.Handle, write bool) (view, error) {
+	protect, access := uint32(windows.PAGE_READONLY), uint32(windows.FILE_MAP_READ)
+	if write {
+		protect, access = windows.PAGE_READWRITE, windows.FILE_MAP_READ|windows.FILE_MAP_WRITE
+	}
+	m, err := windows.CreateFileMapping(h, nil, protect, 0, 0, nil)
+	if err != nil {
+		return view{}, fmt.Errorf("CreateFileMapping: %w", err)
+	}
+	addr, err := windows.MapViewOfFile(m, access, 0, 0, 0)
+	if err != nil {
+		_ = windows.CloseHandle(m)
+		return view{}, fmt.Errorf("MapViewOfFile: %w", err)
+	}
+	return view{mapping: m, addr: addr}, nil
+}
+
+func (v view) close() {
+	_ = windows.UnmapViewOfFile(v.addr)
+	_ = windows.CloseHandle(v.mapping)
+}
+
+// runs describes the view's first size bytes. It reads them with
+// ReadProcessMemory, which returns an error for a page that can't be read,
+// where reading it directly would end the test.
+func (v view) runs(size int) string {
+	buf := make([]byte, size)
+	var n uintptr
+	err := windows.ReadProcessMemory(windows.CurrentProcess(), v.addr, &buf[0], uintptr(size), &n)
+	if err != nil {
+		return fmt.Sprintf("%s, then %v", runs(buf[:n]), err)
+	}
+	return runs(buf)
+}
+
+// runs describes content as its runs of one byte, such as "5000 o, 3192
+// NUL, 11808 n".
+func runs(content []byte) string {
+	var out []string
+	for len(content) > 0 {
+		n := len(content) - len(bytes.TrimLeft(content, string(content[:1])))
+		name := string(content[:1])
+		if content[0] == 0 {
+			name = "NUL"
+		}
+		out = append(out, fmt.Sprintf("%d %s", n, name))
+		if len(out) == 10 {
+			return strings.Join(out, ", ") + ", …"
+		}
+		content = content[n:]
+	}
+	if out == nil {
+		return "empty"
+	}
+	return strings.Join(out, ", ")
 }
