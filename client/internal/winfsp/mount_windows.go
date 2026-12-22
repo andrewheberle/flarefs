@@ -44,6 +44,10 @@ const DefaultFileInfoTimeout = time.Second
 // when it's infinite.
 const MaxFileInfoTimeout = 24 * time.Hour
 
+// promptWait is how long a prompt for a file's Close waits for a rename in
+// progress. The next prompt makes up for one that's given up on.
+const promptWait = 500 * time.Millisecond
+
 // Mount is a mounted Volume.
 type Mount struct {
 	fs       *winfsp.FileSystem
@@ -80,6 +84,7 @@ func New(ctx context.Context, mountpoint string, fsys vfs.Classic, opts Options)
 		return nil, fmt.Errorf("mounting with WinFsp at %s: %w", mountpoint, err)
 	}
 	m := &Mount{fs: fs, b: b}
+	b.core.promptWith(func(ns []Notification) error { return m.notifyWithin(ns, promptWait) })
 	m.notifier = NewNotifier(ctx, fsys, m.notify, opts.Logger)
 	return m, nil
 }
@@ -91,8 +96,11 @@ func (m *Mount) Observer() vfs.ChangeObserver { return m.notifier }
 // notify reports changes to Windows: watchers of their folders are told,
 // and WinFsp drops what it cached of them. While a rename is in progress,
 // WinFsp retries for up to 5 s.
-func (m *Mount) notify(ns []Notification) error {
-	if err := m.fs.NotifyBegin(5 * time.Second); err != nil {
+func (m *Mount) notify(ns []Notification) error { return m.notifyWithin(ns, 5*time.Second) }
+
+// notifyWithin is notify, retrying for up to wait.
+func (m *Mount) notifyWithin(ns []Notification, wait time.Duration) error {
+	if err := m.fs.NotifyBegin(wait); err != nil {
 		return fmt.Errorf("beginning change notifications: %w", err)
 	}
 	infos := make([]winfsp.NotifyInfo, len(ns))
@@ -113,8 +121,10 @@ func (m *Mount) notify(ns []Notification) error {
 	return nil
 }
 
-// Unmount stops serving the mount, and lets another be made.
+// Unmount stops serving the mount, and lets another be made. Files a view
+// was written through are saved first, if nothing maps them any more.
 func (m *Mount) Unmount() {
+	m.b.core.finishLingering()
 	if m.notifier != nil {
 		m.notifier.Close()
 	}

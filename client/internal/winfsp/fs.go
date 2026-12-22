@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/fserr"
+	"github.com/andrewheberle/flarefs/client/internal/logattr"
 	"github.com/andrewheberle/flarefs/client/internal/names"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
@@ -99,6 +100,8 @@ type FS struct {
 	// allocs are the open files by ID, with the size allocated to each
 	// (#411).
 	allocs map[uint64]*allocation
+
+	linger lingering
 }
 
 // allocation is a file's opens on this machine, and the largest size
@@ -122,11 +125,19 @@ type file struct {
 	id     uint64
 	folder bool
 	h      vfs.Handle
+	// writes is set for an open that can write.
+	writes bool
 
 	mu sync.Mutex
-	// unsaved is set when the commit at Cleanup failed, so Close tries
-	// again.
+	// name is what WinFsp's driver knows the file by, unless a folder it's
+	// in was renamed.
+	name string
+	// unsaved is set when the commit at Cleanup failed, or something was
+	// written since Cleanup, so Close commits.
 	unsaved bool
+	// deleted is set once Cleanup was asked to delete the file, so nothing
+	// written since is to be saved.
+	deleted bool
 }
 
 // Observer is told how long each callback took, by its name, such as
@@ -298,7 +309,7 @@ func (f *FS) open(ctx context.Context, req vfs.OpenRequest, describe func(vfs.En
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.next++
-	f.files[f.next] = &file{id: e.ID, folder: e.Folder, h: h}
+	f.files[f.next] = &file{id: e.ID, folder: e.Folder, h: h, writes: req.Access.Write, name: winPath(req.Path)}
 	if !e.Folder {
 		a := f.allocs[e.ID]
 		if a == nil {
@@ -421,22 +432,37 @@ func (f *FS) Cleanup(fc uintptr, name string, flags uint32) {
 	}
 	tracing.SetID(span, fl.id)
 	del := flags&cleanupDelete != 0
-	err = fl.h.Cleanup(ctx, del)
+	// Cleared before the commit, not after: a write that comes during it
+	// may miss it.
 	fl.mu.Lock()
-	fl.unsaved = err != nil && !del
+	fl.unsaved, fl.deleted = false, del
 	fl.mu.Unlock()
+	err = fl.h.Cleanup(ctx, del)
+	if err != nil && !del {
+		fl.mu.Lock()
+		fl.unsaved = true
+		fl.mu.Unlock()
+	}
 	if err != nil {
-		f.log.WarnContext(ctx, "closing a file", tracing.LogName("file", name), slog.Bool("delete", del), slog.Any("err", err))
+		f.log.WarnContext(ctx, "closing a file", tracing.LogName("file", name), slog.Bool("delete", del), logattr.Local("err", err))
+	}
+	if fl.writes && !fl.folder && !del {
+		f.lingers(fc)
 	}
 }
 
-// Close lets go of a file context. A commit that failed at Cleanup is tried
-// once more; if it fails again, the changes stay in the Working copy, for
-// the next save or the next start.
+// Close lets go of a file context, once nothing uses it any more, neither a
+// handle nor a view. Windows can put it off long after that, so it's
+// prompted (lingering). A commit that failed at Cleanup is tried once more,
+// and writes made since through a view that outlived the close are
+// committed (ADR 0047). No application is left to tell if that fails, so
+// it's logged, and the changes stay in the Working copy, for the next save
+// or the next start.
 func (f *FS) Close(fc uintptr) {
 	ctx, span := tracing.Start(f.ctx, "Close")
 	var err error
 	defer f.end(ctx, span, "Close", time.Now(), &err)
+	defer f.closing(fc)()
 	f.mu.Lock()
 	fl := f.files[fc]
 	delete(f.files, fc)
@@ -460,10 +486,14 @@ func (f *FS) Close(fc uintptr) {
 	unsaved := fl.unsaved
 	fl.mu.Unlock()
 	if unsaved {
-		// A full Volume's refusal has been logged as that already.
-		if err = fl.h.Flush(ctx); err != nil && !errors.Is(err, vfs.ErrNoSpace) {
-			f.log.ErrorContext(ctx, "can't save a file's changes: they're kept on this machine, for its next save or the next start",
-				slog.Uint64("id", fl.id), slog.Any("err", err))
+		// The commit has logged a full Volume and a Conflicted copy, which
+		// holds the changes. Any other error may come after the server took
+		// the changes, from saving the Working copy's state, so the message
+		// doesn't say they're unsaved. It may also name a file in the cache
+		// folder.
+		if err = fl.h.Flush(ctx); err != nil && !errors.Is(err, vfs.ErrNoSpace) && !errors.Is(err, vfs.ErrChangedElsewhere) {
+			f.log.ErrorContext(ctx, "committing a file's changes at its final close: any not committed are kept on this machine, for its next save or the next start",
+				slog.Uint64("id", fl.id), logattr.Local("err", err))
 		}
 	}
 	if err := fl.h.Close(); err != nil {
@@ -519,6 +549,12 @@ func (f *FS) Write(fc uintptr, buf []byte, off uint64, toEnd, constrained bool) 
 		span.SetAttributes(attribute.Int64("flarefs.offset", int64(off)), attribute.Int("flarefs.length", len(buf)))
 	}
 	n, err := fl.h.WriteAt(ctx, buf, int64(off))
+	if n > 0 {
+		// Cleanup clears it, so by Close it's set only by a write since.
+		fl.mu.Lock()
+		fl.unsaved = !fl.deleted
+		fl.mu.Unlock()
+	}
 	if err != nil {
 		return n, Info{}, err
 	}
@@ -692,8 +728,13 @@ func (f *FS) Rename(fc uintptr, target string, replace bool) (err error) {
 	if err := checkNames(split(target)); err != nil {
 		return err
 	}
-	_, err = fl.h.Rename(ctx, split(target), replace)
-	return err
+	if _, err = fl.h.Rename(ctx, split(target), replace); err != nil {
+		return err
+	}
+	fl.mu.Lock()
+	fl.name = winPath(split(target))
+	fl.mu.Unlock()
+	return nil
 }
 
 // ReadDir lists a folder, with "." and ".." first in any but the root.

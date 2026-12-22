@@ -32,7 +32,8 @@ type handle struct {
 	id uint64
 	// reopen is the Open that registers the Handle again after a
 	// reconnect, without its path: the open's access and Share mode,
-	// opening only what's there.
+	// opening only what's there. openToSave replaces it, under mu, with its
+	// own open.
 	reopen   *flarefsv1.Open
 	folder   bool
 	writable bool
@@ -61,9 +62,12 @@ type handle struct {
 	// Session's own changes: other Sessions' pushes, or a reconnect.
 	foreign uint64
 	closed  bool
-	// cleaned is set once Cleanup has released the Handle.
+	// cleaned is set once Cleanup has released the Handle. A view can still
+	// write to the file, until Close (openToSave).
 	cleaned bool
-	reg     registration
+	// lateLogged is set once a write refused after Cleanup is logged.
+	lateLogged bool
+	reg        registration
 }
 
 // newHandle returns the open file or folder for a Handle h on e, made by
@@ -288,8 +292,35 @@ func (h *handle) serverContent(ctx context.Context) (*data.File, error) {
 	return content, nil
 }
 
-// WriteAt implements vfs.File.
+// WriteAt implements vfs.File. A write refused after Cleanup because
+// another Session changed the file is logged, once: it came through a view,
+// and a program that doesn't flush the view isn't told (ADR 0047).
 func (h *handle) WriteAt(ctx context.Context, p []byte, off int64) (int, error) {
+	n, err := h.writeAt(ctx, p, off)
+	if errors.Is(err, vfs.ErrChangedElsewhere) {
+		h.logLateWrite(ctx)
+	}
+	return n, err
+}
+
+// logLateWrite logs that a write made after Cleanup is lost, the first
+// time it's called after Cleanup.
+func (h *handle) logLateWrite(ctx context.Context) {
+	h.mu.Lock()
+	log := h.cleaned && !h.lateLogged
+	h.lateLogged = h.lateLogged || log
+	h.mu.Unlock()
+	if !log {
+		return
+	}
+	attrs := []any{slog.Uint64("id", h.id)}
+	if path, err := h.fs.Path(ctx, h.id); err == nil {
+		attrs = append(attrs, tracing.LogPath("file", path))
+	}
+	h.fs.log.WarnContext(ctx, "another machine changed a file mapped into memory here: what a program wrote through its view of the file after its close is lost", attrs...)
+}
+
+func (h *handle) writeAt(ctx context.Context, p []byte, off int64) (int, error) {
 	if err := h.canWrite(); err != nil {
 		return 0, err
 	}
@@ -444,7 +475,9 @@ func (h *handle) sameGeneration(gen uint64) error {
 // that can't write commits nothing, even if another has written. Neither
 // does one of a file this machine has deleted. A save that goes to a
 // Conflicted copy fails with vfs.ErrChangedElsewhere, and so do this
-// Session's opens for writing of the file from then on (#434).
+// Session's opens for writing of the file from then on (#434). After
+// Cleanup has released the Handle, what was written since goes through one
+// opened for it (openToSave).
 func (h *handle) Flush(ctx context.Context) error {
 	if !h.writable || h.folder || h.copy.Abandoned() {
 		return nil
@@ -452,6 +485,15 @@ func (h *handle) Flush(ctx context.Context) error {
 	st := h.copy.State()
 	if !st.Dirty {
 		return nil
+	}
+	h.mu.Lock()
+	cleaned := h.cleaned
+	h.mu.Unlock()
+	if cleaned {
+		if err := h.openToSave(ctx); err != nil {
+			return err
+		}
+		defer h.releaseAtCleanup(ctx, func() { h.fs.StaleIfDeletePending(h.id) })
 	}
 	var err error
 	for prev := uint64(0); ; {
@@ -674,7 +716,7 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 			}
 			msg := "another machine changed the file first: saved this machine's changes as a Conflicted copy"
 			if lost {
-				msg = "the file's Handle couldn't be registered again after a reconnect: saved this machine's changes as a Conflicted copy"
+				msg = "the file couldn't be opened again to save it, after a reconnect or for writes made after its close: saved this machine's changes as a Conflicted copy"
 			}
 			f.log.WarnContext(ctx, msg, tracing.LogPath("file", st.Path), tracing.LogPath("conflicted_copy", where))
 			// The changes are saved, in the Conflicted copy, but not in the

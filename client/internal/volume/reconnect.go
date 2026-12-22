@@ -209,7 +209,9 @@ func (f *FS) registerOne(ctx context.Context, round uint64, h *handle) error {
 	path, err := f.Path(ctx, h.id)
 	var r *flarefsv1.OpenResult
 	if err == nil {
+		h.mu.Lock()
 		o := proto.CloneOf(h.reopen)
+		h.mu.Unlock()
 		o.Path = path
 		r, err = f.open(ctx, o)
 	}
