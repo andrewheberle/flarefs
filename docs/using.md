@@ -44,7 +44,9 @@ To keep a **Volume** mounted as a systemd user service, use the `flarefs@` user 
 
 On **Windows**, the mountpoint is a free drive letter, such as `X:`. The **Volume** shows there and as `\\flarefs\<volume ID>`. The mount runs until Ctrl-C, which unmounts it even while files are open. Each process mounts one **Volume**, so run the client again for another.
 
-To map **Volumes** with "Map network drive" instead, and have them come back at each sign-in, see [client/contrib/windows](../client/contrib/windows/README.md). The MSI already registers the client for it. Such a mount logs to `logs\<volume ID>.log` under the cache folder. Each mount on a machine needs its own UNC name, so a second mount of the same **Volume** takes `--unc-name <name>` and shows as `\\flarefs\<name>`.
+To map **Volumes** with "Map network drive" instead, and have them come back at each sign-in, see [client/contrib/windows](../client/contrib/windows/README.md). The MSI already registers the client for it. Such a mount logs to `logs\<volume ID>.log` under the cache folder. Each mount on a machine needs its own UNC name, so a second mount of the same **Volume** takes `--unc-name <name>` and shows as `\\flarefs\<name>`. It needs a cache folder of its own too, as below.
+
+On either system, **a second mount of the same Volume on one machine needs its own `--cache-dir`**, as two can't share its cache and **Working copies**: without one, it fails to start. That cache folder is a **Device** of its own, and your account on a machine keeps one sign-in for each server, for one **Device**: signing in for the second cache folder replaces the first's sign-in, and the first mount stops working. So give the second mount a [service key](#scripts-ci-and-servers-a-service-key), or on Linux a config folder of its own as well, by setting `XDG_CONFIG_HOME` for both its `flarefs login --cache-dir <folder>` and its `mount`. Mounts of different **Volumes** can share a cache folder.
 
 Changes made on other machines show within about a second.
 
@@ -94,7 +96,7 @@ To keep a **Volume** mounted on a server, use the `flarefs-service@` system unit
 
 | Option | What it does |
 |---|---|
-| `--cache-dir` | Where the cache, **Working copies** and the machine's device ID live. The default is `flarefs` under your user cache folder. |
+| `--cache-dir` | Where the cache, **Working copies** and the machine's device ID live. The default is `flarefs` under your user cache folder. Two mounts of the same **Volume** can't share one. |
 | `--cache-size` | The most file content kept on disk for each **Volume**. The default is `10Gi`. The least recently read content goes first. |
 | `--log-level` | How much to log. |
 | `--log-file <path>` | Append the log to a file instead of standard error. At 10 MiB, the file moves to `<path>.1`, replacing any older one. |
@@ -226,6 +228,7 @@ The machine's identity is `device-id` in `--cache-dir`. It isn't secret, but kee
 | A mount or `history` says to run `flarefs login` | There's no sign-in for that server on this machine, or the server stopped renewing it. Run `flarefs login <server-url>`, with the mounts' `--cache-dir` if they set one. |
 | The mount fails saying access is refused (403) or the **Volume** isn't found (404) | Your email isn't on that **Volume**'s list, or the ID is wrong. Ask your operator. |
 | The mount fails saying the server needs upgrading | The server is older than the client. Ask your operator. |
+| The mount fails saying another mount of the **Volume** is using the cache folder | The **Volume** is already mounted on this machine with the same `--cache-dir`. Use that mount, unmount it, or give the second its own `--cache-dir`, which needs [credentials of its own](#mounting). |
 | A sign-in stopped working after `device-id` was deleted, or `--cache-dir` changed | Sign-ins belong to the machine's identity. Sign in again. |
 | The log warns that a **Working copy** was kept unread | It couldn't be opened, often because it was sealed with another machine identity's key. It's tried again at each mount. If its file was written meanwhile, it's set aside as `kept-<id>-<time>` and `kept-<id>-<time>.json` in `work/<volume ID>/` under `--cache-dir`, with `kept-<id>-<time>.base` for a copy of a file that had content (ADR 0038). To try one again, stop the client and rename them back to `<id>`, `<id>.json` and `<id>.base`, if no files have those names. Do it soon: a `.base` copy reads what wasn't written from the file's chunks, which can be deleted 31 days after the file last held them (ADR 0022). |
 | Saving fails saying the disk is full, or the log says the **Volume** is full | The **Volume** has reached the size its operator gave it. Delete or shrink files, or ask your operator for a bigger size. See [When the Volume is full](#when-the-volume-is-full). |
