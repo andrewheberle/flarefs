@@ -100,6 +100,8 @@ type FS struct {
 	// allocs are the open files by ID, with the size allocated to each
 	// (#411).
 	allocs map[uint64]*allocation
+
+	linger lingering
 }
 
 // allocation is a file's opens on this machine, and the largest size
@@ -123,8 +125,13 @@ type file struct {
 	id     uint64
 	folder bool
 	h      vfs.Handle
+	// writes is set for an open that can write.
+	writes bool
 
 	mu sync.Mutex
+	// name is what WinFsp's driver knows the file by, unless a folder it's
+	// in was renamed.
+	name string
 	// unsaved is set when the commit at Cleanup failed, or something was
 	// written since Cleanup, so Close commits.
 	unsaved bool
@@ -302,7 +309,7 @@ func (f *FS) open(ctx context.Context, req vfs.OpenRequest, describe func(vfs.En
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.next++
-	f.files[f.next] = &file{id: e.ID, folder: e.Folder, h: h}
+	f.files[f.next] = &file{id: e.ID, folder: e.Folder, h: h, writes: req.Access.Write, name: winPath(req.Path)}
 	if !e.Folder {
 		a := f.allocs[e.ID]
 		if a == nil {
@@ -439,10 +446,14 @@ func (f *FS) Cleanup(fc uintptr, name string, flags uint32) {
 	if err != nil {
 		f.log.WarnContext(ctx, "closing a file", tracing.LogName("file", name), slog.Bool("delete", del), logattr.Local("err", err))
 	}
+	if fl.writes && !fl.folder && !del {
+		f.lingers(fc)
+	}
 }
 
 // Close lets go of a file context, once nothing uses it any more, neither a
-// handle nor a view. A commit that failed at Cleanup is tried once more,
+// handle nor a view. Windows can put it off long after that, so it's
+// prompted (lingering). A commit that failed at Cleanup is tried once more,
 // and writes made since through a view that outlived the close are
 // committed (ADR 0047). No application is left to tell if that fails, so
 // it's logged, and the changes stay in the Working copy, for the next save
@@ -451,6 +462,7 @@ func (f *FS) Close(fc uintptr) {
 	ctx, span := tracing.Start(f.ctx, "Close")
 	var err error
 	defer f.end(ctx, span, "Close", time.Now(), &err)
+	defer f.closing(fc)()
 	f.mu.Lock()
 	fl := f.files[fc]
 	delete(f.files, fc)
@@ -716,8 +728,13 @@ func (f *FS) Rename(fc uintptr, target string, replace bool) (err error) {
 	if err := checkNames(split(target)); err != nil {
 		return err
 	}
-	_, err = fl.h.Rename(ctx, split(target), replace)
-	return err
+	if _, err = fl.h.Rename(ctx, split(target), replace); err != nil {
+		return err
+	}
+	fl.mu.Lock()
+	fl.name = winPath(split(target))
+	fl.mu.Unlock()
+	return nil
 }
 
 // ReadDir lists a folder, with "." and ".." first in any but the root.

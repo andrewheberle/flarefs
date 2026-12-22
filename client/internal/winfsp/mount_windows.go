@@ -80,6 +80,7 @@ func New(ctx context.Context, mountpoint string, fsys vfs.Classic, opts Options)
 		return nil, fmt.Errorf("mounting with WinFsp at %s: %w", mountpoint, err)
 	}
 	m := &Mount{fs: fs, b: b}
+	b.core.promptWith(m.notify)
 	m.notifier = NewNotifier(ctx, fsys, m.notify, opts.Logger)
 	return m, nil
 }
@@ -113,8 +114,10 @@ func (m *Mount) notify(ns []Notification) error {
 	return nil
 }
 
-// Unmount stops serving the mount, and lets another be made.
+// Unmount stops serving the mount, and lets another be made. Files a view
+// was written through are saved first, if nothing maps them any more.
 func (m *Mount) Unmount() {
+	m.b.core.finishLingering()
 	if m.notifier != nil {
 		m.notifier.Close()
 	}
