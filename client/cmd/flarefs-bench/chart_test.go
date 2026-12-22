@@ -21,14 +21,12 @@ func TestCollect(t *testing.T) {
 	h := &history{Entries: map[string][]entry{
 		"scenarios-linux-steady": {
 			dated("b", 2, ms("list-folder/list", 170)),
-			dated("a", 1, ms("list-folder/list", 160)),
+			dated("a", 1, ms("list-folder/list", 160), ms("read/read", 4300)),
 			// A re-run of b: its latest counts.
-			dated("b", 3, ms("list-folder/list", 175)),
+			dated("b", 3, ms("list-folder/list", 175), ms("read/read", 4400)),
 		},
-		"scenarios-linux-noisy": {
-			dated("a", 1, ms("read/read", 4300)),
-			dated("b", 3, ms("read/read", 4400)),
-		},
+		// The noisy sets bench-data had until #582 aren't read.
+		"scenarios-linux-noisy":    {dated("c", 4, ms("read/read", 9999))},
 		"scenarios-windows-steady": {dated("a", 1, ms("list-folder/list", 220))},
 	}}
 	got := collect(h, "linux", []string{"list-folder/list", "read/read", "gone/gone"})

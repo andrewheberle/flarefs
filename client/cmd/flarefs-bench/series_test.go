@@ -24,57 +24,24 @@ func TestSeries(t *testing.T) {
 			{Name: "read", MedianMS: 4344, P90MS: 4400},
 		}},
 	}}
-	noisy := map[string]bool{"read/read": true}
-	tests := []struct {
-		name  string
-		noisy bool
-		want  []point
-	}{
-		{"steady", false, []point{
-			{Name: "save/save", Unit: "ms", Value: 492.3, Range: "p90 +18.2", Extra: "9 runs, warm cache"},
-			// Under the floor: the cache answered it.
-			{Name: "save/look", Unit: "ms", Value: floorMS, Range: "p90 +0.1", Extra: "9 runs, warm cache"},
-		}},
-		{"noisy", true, []point{
-			{Name: "read/read", Unit: "ms", Value: 4344, Range: "p90 +56.0", Extra: "3 runs, cold cache"},
-		}},
+	want := []point{
+		{Name: "save/save", Unit: "ms", Value: 492.3, Range: "p90 +18.2", Extra: "9 runs, warm cache"},
+		// Under the floor: the cache answered it.
+		{Name: "save/look", Unit: "ms", Value: floorMS, Range: "p90 +0.1", Extra: "9 runs, warm cache"},
+		{Name: "read/read", Unit: "ms", Value: 4344, Range: "p90 +56.0", Extra: "3 runs, cold cache"},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := series(res, noisy, tt.noisy); !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("series = %+v\nwant %+v", got, tt.want)
-			}
-		})
+	if got := series(res); !reflect.DeepEqual(got, want) {
+		t.Errorf("series = %+v\nwant %+v", got, want)
 	}
 }
 
 func TestSeriesEmptyIsAnArray(t *testing.T) {
-	b, err := json.Marshal(series(&scenario.Results{}, nil, true))
+	b, err := json.Marshal(series(&scenario.Results{}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if string(b) != "[]" {
-		t.Errorf("an empty set = %s, want []", b)
-	}
-}
-
-func TestNoisyActionsComeFromTheScenarios(t *testing.T) {
-	all := []*scenario.Scenario{{Name: "s", Actions: []scenario.Action{{Name: "a", Noisy: true}, {Name: "b"}}}}
-	if got, want := noisyActions(all), map[string]bool{"s/a": true}; !reflect.DeepEqual(got, want) {
-		t.Errorf("noisy = %v, want %v", got, want)
-	}
-}
-
-// TestNoActionIsNoisy checks that no scenario marks an action noisy: CI's
-// report measures each action's noise instead (#576), so every action's
-// history moves to the steady set, and #582 removes the sets.
-func TestNoActionIsNoisy(t *testing.T) {
-	all, err := scenario.All()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if noisy := noisyActions(all); len(noisy) > 0 {
-		t.Errorf("noisy actions: %v", noisy)
+		t.Errorf("no points = %s, want []", b)
 	}
 }
 
@@ -88,9 +55,9 @@ func TestRunSeries(t *testing.T) {
 	if err := res.WriteFile(in); err != nil {
 		t.Fatal(err)
 	}
-	out := filepath.Join(dir, "noisy.json")
+	out := filepath.Join(dir, "windows.json")
 	var stdout, stderr bytes.Buffer
-	if err := run(t.Context(), []string{"series", "-set", "noisy", "-o", out, in}, &stdout, &stderr); err != nil {
+	if err := run(t.Context(), []string{"series", "-o", out, in}, &stdout, &stderr); err != nil {
 		t.Fatalf("series = %v\n%s", err, stderr.String())
 	}
 	b, err := os.ReadFile(out)
@@ -101,17 +68,16 @@ func TestRunSeries(t *testing.T) {
 	if err := json.Unmarshal(b, &got); err != nil {
 		t.Fatal(err)
 	}
-	// No action is noisy now.
-	if len(got) != 0 {
-		t.Errorf("noisy = %+v", got)
+	if len(got) != 2 || got[0].Name != "read-large-file-cold/read" || got[0].Value != 5000 || got[1].Name != "list-folder/list" {
+		t.Errorf("series = %+v", got)
 	}
 
-	stdout.Reset()
-	if err := run(t.Context(), []string{"series", "-set", "steady", in}, &stdout, &stderr); err != nil {
+	// Without -o, to standard output.
+	if err := run(t.Context(), []string{"series", in}, &stdout, &stderr); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(stdout.String(), `"name": "list-folder/list"`) || !strings.Contains(stdout.String(), `"name": "read-large-file-cold/read"`) {
-		t.Errorf("steady = %s", stdout.String())
+	if !strings.Contains(stdout.String(), `"name": "list-folder/list"`) {
+		t.Errorf("stdout = %s", stdout.String())
 	}
 }
 
@@ -124,7 +90,7 @@ func TestRunSeriesNamesMissingScenarios(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
-	if err := run(t.Context(), []string{"series", "-set", "steady", in}, &stdout, &stderr); err != nil {
+	if err := run(t.Context(), []string{"series", in}, &stdout, &stderr); err != nil {
 		t.Fatal(err)
 	}
 	// sharing-violation runs on Windows only, so Linux doesn't miss it.
@@ -146,7 +112,7 @@ func TestRunSeriesCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	var stdout, stderr bytes.Buffer
-	if err := run(ctx, []string{"series", "-set", "steady", "-o", out, in}, &stdout, &stderr); !errors.Is(err, context.Canceled) {
+	if err := run(ctx, []string{"series", "-o", out, in}, &stdout, &stderr); !errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v, want context.Canceled", err)
 	}
 	if b, _ := os.ReadFile(out); string(b) != "before" {
@@ -164,11 +130,11 @@ func TestRunSeriesRefuses(t *testing.T) {
 		args []string
 		want string
 	}{
-		{"no set", []string{"series", "x.json"}, "-set must be steady or noisy"},
-		{"bad set", []string{"series", "-set", "all", "x.json"}, "-set must be steady or noisy"},
-		{"no file", []string{"series", "-set", "steady"}, "one results file"},
-		{"missing file", []string{"series", "-set", "steady", filepath.Join(t.TempDir(), "none.json")}, "reading the results"},
-		{"not JSON", []string{"series", "-set", "steady", notJSON}, "reading the results"},
+		// The sets are gone (#582).
+		{"a set", []string{"series", "-set", "steady", "x.json"}, "flag provided but not defined: -set"},
+		{"no file", []string{"series"}, "one results file"},
+		{"missing file", []string{"series", filepath.Join(t.TempDir(), "none.json")}, "reading the results"},
+		{"not JSON", []string{"series", notJSON}, "reading the results"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -122,8 +122,7 @@ func jumps(times []float64, share float64) int {
 func (r row) ratio() float64 { return r.Now / r.Last }
 
 // pastTimes returns each action's times on main for platform, oldest
-// first, from both its sets, so an action that changed set keeps its
-// history: one time a commit, the latest recorded for it, leaving out the
+// first: one time a commit, the latest recorded for it, leaving out the
 // commit skip, so a run is never judged against itself. It also returns
 // the latest commit.
 func pastTimes(h *history, platform, skip string) (map[string][]float64, string) {
@@ -134,23 +133,21 @@ func pastTimes(h *history, platform, skip string) (map[string][]float64, string)
 	byAction := map[string]map[string]at{}
 	var last string
 	var lastDate int64
-	for _, set := range []string{"steady", "noisy"} {
-		for _, e := range h.Entries["scenarios-"+platform+"-"+set] {
-			if e.Commit.ID == skip {
-				continue
+	for _, e := range h.Entries[seriesName(platform)] {
+		if e.Commit.ID == skip {
+			continue
+		}
+		if last == "" || e.Date >= lastDate {
+			last, lastDate = e.Commit.ID, e.Date
+		}
+		for _, p := range e.Benches {
+			commits := byAction[p.Name]
+			if commits == nil {
+				commits = map[string]at{}
+				byAction[p.Name] = commits
 			}
-			if last == "" || e.Date >= lastDate {
-				last, lastDate = e.Commit.ID, e.Date
-			}
-			for _, p := range e.Benches {
-				commits := byAction[p.Name]
-				if commits == nil {
-					commits = map[string]at{}
-					byAction[p.Name] = commits
-				}
-				if old, ok := commits[e.Commit.ID]; !ok || e.Date >= old.date {
-					commits[e.Commit.ID] = at{e.Date, p.Value}
-				}
+			if old, ok := commits[e.Commit.ID]; !ok || e.Date >= old.date {
+				commits[e.Commit.ID] = at{e.Date, p.Value}
 			}
 		}
 	}
@@ -197,9 +194,7 @@ func compare(h *history, results map[string]*scenario.Results, all []*scenario.S
 		}
 		past, last := pastTimes(h, platform, skip)
 		rep.last[platform] = last
-		// Every action, whatever its set on bench-data: the noise is
-		// measured from each action's history, not marked (#576).
-		for _, p := range series(res, nil, false) {
+		for _, p := range series(res) {
 			row := r.judge(p.Value, past[p.Name])
 			row.Platform, row.Action = platform, p.Name
 			rep.rows = append(rep.rows, row)
