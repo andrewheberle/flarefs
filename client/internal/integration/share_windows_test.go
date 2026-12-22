@@ -701,6 +701,7 @@ func (m heldMapping) String() string {
 // replacedFile is a file side a holds open that side b has replaced.
 type replacedFile struct {
 	old          windows.Handle // side a's open of the replaced file
+	closeHandle  func()         // closes old, once, but not a view of it
 	closeOld     func()         // closes old and any view of it, once
 	docB, movedB string         // the same two files, through side b
 	doc, moved   string         // the new and the replaced file, through side a
@@ -713,10 +714,12 @@ type replacedFile struct {
 // TestShareModesOfAReplacedFile holds a file open through one Session
 // while the other replaces it as Word saves: it renames the file away and
 // renames a new one to its name. WinFsp's kernel matches open files by
-// name, so an open of the new file joins the old one's in the kernel
-// (#573). The cases compare what the two then share with NTFS, where
-// they're separate files. The differences allowed are ADR 0006's, each
-// with the exact result the Volume gives.
+// name, so an open of the new file would join the old one's in the kernel
+// (#573), and a view of it would show and change the old file (#580). So
+// the client refuses the new file's opens with a Sharing violation until
+// the old one is closed and unmapped. The cases compare that with NTFS,
+// where they're separate files. The differences allowed are ADR 0006's,
+// each with the exact result the Volume gives.
 func TestShareModesOfAReplacedFile(t *testing.T) {
 	ntfs, vol := shareSetUp(t)
 	makeFiles(t, ntfs, []string{syncFile})
@@ -738,8 +741,6 @@ func TestShareModesOfAReplacedFile(t *testing.T) {
 		run       func(t *testing.T, r replacedFile) string
 	}
 	sharing := status(uint32(windows.STATUS_SHARING_VIOLATION))
-	// Longer than the second WinFsp keeps a file's information for.
-	const infoExpired = 1500 * time.Millisecond
 	cases := []replacedCase{
 		{"an edit open of the new file", reader, neverMapped, 5000, 20000, sharing + ", after the old open closes ok", func(_ *testing.T, r replacedFile) string {
 			result := openAndClose(r.doc, edit)
@@ -752,27 +753,27 @@ func TestShareModesOfAReplacedFile(t *testing.T) {
 		{"a clashing read-only open of the old file at its new name", reader, neverMapped, 5000, 20000, "", func(_ *testing.T, r replacedFile) string {
 			return openAndClose(r.moved, denyRead)
 		}},
-		{"a read of a range locked in the old file", readAll, neverMapped, 5000, 20000, "read: " + windows.ERROR_LOCK_VIOLATION.Error(), func(t *testing.T, r replacedFile) string {
+		{"an open of the new file for its attributes", readAll, neverMapped, 5000, 20000, sharing, func(_ *testing.T, r replacedFile) string {
+			return probe(r.doc)
+		}},
+		{"a read of a range locked in the old file", readAll, neverMapped, 5000, 20000, sharing, func(t *testing.T, r replacedFile) string {
 			if err := windows.LockFileEx(r.old, windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 10, 0, new(windows.Overlapped)); err != nil {
 				t.Fatalf("locking the old file: %v", err)
 			}
 			return withOpen(r.doc, readAll, readPlain)
 		}},
-		{"size and ID", readAll, neverMapped, 5000, 20000, "size the new file's, ID the old file's", func(_ *testing.T, r replacedFile) string {
-			return withOpen(r.doc, readAll, func(h windows.Handle) string {
-				time.Sleep(infoExpired)
-				return r.info(h)
-			})
+		{"size and ID once the old open closes", readAll, neverMapped, 5000, 20000, "", func(_ *testing.T, r replacedFile) string {
+			r.closeOld()
+			return withOpenOnceFree(r.doc, readAll, r.info)
 		}},
-		{"size and ID just after the old file's are read", readAll, neverMapped, 5000, 20000,
-			"old open: size the old file's, ID the old file's; new open: size the old file's, ID the old file's", func(_ *testing.T, r replacedFile) string {
-				return withOpen(r.doc, readAll, func(h windows.Handle) string {
-					// Past anything a filter driver asked of the new open.
-					time.Sleep(infoExpired)
-					old := r.info(r.old)
-					return "old open: " + old + "; new open: " + r.info(h)
-				})
-			}},
+		// A view outlives the handle it was made through, and the kernel
+		// keeps the old file at the name for as long.
+		{"a mapped read while only a view of the old file is left", readAll, stillMapped, 5000, 20000, sharing + ", once unmapped 20000 n", func(_ *testing.T, r replacedFile) string {
+			r.closeHandle()
+			result := withOpen(r.doc, readAll, readMapped)
+			r.closeOld()
+			return result + ", once unmapped " + withOpenOnceFree(r.doc, readAll, readMapped)
+		}},
 	}
 	for _, m := range []heldMapping{neverMapped, mappedThenUnmapped, stillMapped} {
 		for _, size := range []struct {
@@ -783,26 +784,24 @@ func TestShareModesOfAReplacedFile(t *testing.T) {
 				name string
 				read func(h windows.Handle) string
 			}{{"plain", readPlain}, {"mapped", readMapped}} {
-				// A mapped file's pages can't be purged, so the new file's
-				// view is of the old one's, with NULs past its end (#580).
-				var deviation string
-				if m == stillMapped && read.name == "mapped" {
-					deviation = fmt.Sprintf("%d o", min(size.old, size.new))
-					if size.new > size.old {
-						deviation += fmt.Sprintf(", %d NUL", size.new-size.old)
-					}
-				}
-				cases = append(cases, replacedCase{
-					fmt.Sprintf("a %s read of a %s file, the old one %s", read.name, size.name, m),
-					readAll, m, size.old, size.new, deviation, func(_ *testing.T, r replacedFile) string {
-						return withOpen(r.doc, readAll, read.read)
-					}})
+				cases = append(cases,
+					replacedCase{
+						fmt.Sprintf("a %s read of a %s file, the old one %s", read.name, size.name, m),
+						readAll, m, size.old, size.new, sharing, func(_ *testing.T, r replacedFile) string {
+							return withOpen(r.doc, readAll, read.read)
+						}},
+					replacedCase{
+						fmt.Sprintf("a %s read of a %s file, the old one %s, then closed", read.name, size.name, m),
+						readAll, m, size.old, size.new, "", func(_ *testing.T, r replacedFile) string {
+							r.closeOld()
+							return withOpenOnceFree(r.doc, readAll, read.read)
+						}})
 			}
 		}
 	}
 
 	// Each write goes through the new file's open, with the old file's open
-	// only reading, or writing too.
+	// only reading, or writing too. Refused, it changes neither file.
 	readWriteAll := open{access: bitRead | bitWrite, share: shareAll, disposition: windows.FILE_OPEN}
 	for _, first := range []struct {
 		name string
@@ -816,20 +815,8 @@ func TestShareModesOfAReplacedFile(t *testing.T) {
 				for _, write := range []struct {
 					name  string
 					write func(h windows.Handle) string
-				}{{"plain", writePlain}, {"mapped", writeMapped}} {
-					// The kernel sends a write through the shared view to the
-					// old file's open: it's lost if that open only reads,
-					// and lands in the old file if it writes (#580).
-					var deviation string
-					if m == stillMapped && write.name == "mapped" {
-						if first.open.access&bitWrite == 0 {
-							deviation = fmt.Sprintf("write FlushViewOfFile: %v; new file: %d n; old file: %d o",
-								windows.ERROR_ACCESS_DENIED, size.new, size.old)
-						} else {
-							deviation = fmt.Sprintf("write ok; new file: %d n; old file: %d w, %d o",
-								size.new, len(written), size.old-len(written))
-						}
-					}
+				}{{"plain", writePlain}, {"mapped", writeMapped}, {"mapped but never flushed", writeUnflushed}} {
+					deviation := fmt.Sprintf("write %s; new file: %d n; old file: %d o", sharing, size.new, size.old)
 					cases = append(cases, replacedCase{
 						fmt.Sprintf("a %s write to a %s file, the old one %s and %s", write.name, size.name, first.name, m),
 						first.open, m, size.old, size.new, deviation, func(t *testing.T, r replacedFile) string {
@@ -883,11 +870,12 @@ func replaceHeld(t *testing.T, s sides, dir string, first open, mapping heldMapp
 		t.Fatalf("opening the file to hold: %s", status(st))
 	}
 	var held *view
+	r.closeHandle = sync.OnceFunc(func() { _ = windows.CloseHandle(r.old) })
 	r.closeOld = sync.OnceFunc(func() {
 		if held != nil {
 			held.close()
 		}
-		_ = windows.CloseHandle(r.old)
+		r.closeHandle()
 	})
 	t.Cleanup(r.closeOld)
 	var info windows.ByHandleFileInformation
@@ -1016,6 +1004,25 @@ func withOpen(path string, o open, f func(h windows.Handle) string) string {
 	return f(h)
 }
 
+// withOpenOnceFree is withOpen, but tries again for a while if the open is
+// refused with a Sharing violation: Windows closes a file that was mapped
+// some time after the last handle and view of it have gone.
+func withOpenOnceFree(path string, o open, f func(h windows.Handle) string) string {
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		h, st := openFile(path, o)
+		if st == uint32(windows.STATUS_SHARING_VIOLATION) && time.Now().Before(deadline) {
+			time.Sleep(50 * time.Millisecond)
+			continue
+		}
+		if st != 0 {
+			return status(st)
+		}
+		defer func() { _ = windows.CloseHandle(h) }()
+		return f(h)
+	}
+}
+
 // readPlain reads the file open as h to its end with ReadFile, and
 // describes its content.
 func readPlain(h windows.Handle) string {
@@ -1062,7 +1069,13 @@ func writePlain(h windows.Handle) string {
 }
 
 // writeMapped writes to the file open as h through a view, and flushes it.
-func writeMapped(h windows.Handle) string {
+func writeMapped(h windows.Handle) string { return writeView(h, true) }
+
+// writeUnflushed writes to the file open as h through a view, and leaves
+// Windows to write it back.
+func writeUnflushed(h windows.Handle) string { return writeView(h, false) }
+
+func writeView(h windows.Handle, flush bool) string {
 	v, err := mapFile(h, true)
 	if err != nil {
 		return err.Error()
@@ -1072,8 +1085,10 @@ func writeMapped(h windows.Handle) string {
 	if err := windows.WriteProcessMemory(windows.CurrentProcess(), v.addr, &written[0], uintptr(len(written)), &n); err != nil {
 		return "writing the view: " + err.Error()
 	}
-	if err := windows.FlushViewOfFile(v.addr, 0); err != nil {
-		return "FlushViewOfFile: " + err.Error()
+	if flush {
+		if err := windows.FlushViewOfFile(v.addr, 0); err != nil {
+			return "FlushViewOfFile: " + err.Error()
+		}
 	}
 	return "ok"
 }
