@@ -2,7 +2,7 @@ window.BENCHMARK_DATA = {
   "lastUpdate": 1797901189507,
   "repoUrl": "https://github.com/andrewheberle/flarefs",
   "entries": {
-    "scenarios-linux-steady": [
+    "scenarios-linux": [
       {
         "commit": {
           "author": {
@@ -18160,8 +18160,7 @@ window.BENCHMARK_DATA = {
         ]
       }
     ],
-    "scenarios-linux-noisy": [],
-    "scenarios-windows-steady": [
+    "scenarios-windows": [
       {
         "commit": {
           "author": {
@@ -40485,7 +40484,6 @@ window.BENCHMARK_DATA = {
           }
         ]
       }
-    ],
-    "scenarios-windows-noisy": []
+    ]
   }
 }
