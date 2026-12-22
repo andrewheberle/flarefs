@@ -41,7 +41,7 @@ func TestFullVolumeSaveLogsOnce(t *testing.T) {
 			h.cleanupErr, h.flushErr = tt.err, tt.err
 			f.Cleanup(fc, "a.txt", 0)
 			f.Close(fc)
-			if got := strings.Contains(logs.String(), "can't save a file's changes"); got != tt.wantLog {
+			if got := strings.Contains(logs.String(), "committing a file's changes at its final close"); got != tt.wantLog {
 				t.Errorf("logged the failure to save: %v, want %v:\n%s", got, tt.wantLog, logs.String())
 			}
 		})

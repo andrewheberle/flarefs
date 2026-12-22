@@ -8,10 +8,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// mappedWritesCommit is whether a write through a view is committed once
-// the open it was mapped through is closed (ADR 0047).
-const mappedWritesCommit = true
-
 // mapWriteAfterClose opens path to read and write, maps it shared, and
 // closes the file, leaving the mapping. Then it writes data at the start
 // of the mapping, syncs it with msync if flush is set, and unmaps it. It

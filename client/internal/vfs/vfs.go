@@ -209,7 +209,9 @@ type Handle interface {
 	// Cleanup is for the application closing the open: it commits what's
 	// been written (ADR 0009), and releases the Handle, so other Sessions
 	// can open the file at once. If the commit fails, the Handle stays, so
-	// a Flush can try again before Close. With delete set, the file or
+	// a Flush can try again before Close. A view can still write to the
+	// file after Cleanup, and a Flush then opens it again to commit that
+	// (ADR 0047). With delete set, the file or
 	// folder is deleted instead: what's been written is dropped, and it's
 	// removed once no Session has it open. Close after Cleanup only lets
 	// go; Close with no Cleanup also releases the Handle (ADR 0006).
@@ -245,7 +247,7 @@ type File interface {
 	// Truncate changes the file's size.
 	Truncate(ctx context.Context, size int64) error
 	// Flush commits what's been written, if anything has (ADR 0009). It's
-	// called at each close, for fsync, and on Linux at the release of an
+	// called at each close, for fsync, and when the system lets go of an
 	// open written through a mapping since its last close (ADR 0047).
 	Flush(ctx context.Context) error
 	// Close releases the File.

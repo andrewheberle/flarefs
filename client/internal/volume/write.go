@@ -61,7 +61,8 @@ type handle struct {
 	// Session's own changes: other Sessions' pushes, or a reconnect.
 	foreign uint64
 	closed  bool
-	// cleaned is set once Cleanup has released the Handle.
+	// cleaned is set once Cleanup has released the Handle. A view can still
+	// write to the file, until Close (openToSave).
 	cleaned bool
 	reg     registration
 }
@@ -444,7 +445,9 @@ func (h *handle) sameGeneration(gen uint64) error {
 // that can't write commits nothing, even if another has written. Neither
 // does one of a file this machine has deleted. A save that goes to a
 // Conflicted copy fails with vfs.ErrChangedElsewhere, and so do this
-// Session's opens for writing of the file from then on (#434).
+// Session's opens for writing of the file from then on (#434). After
+// Cleanup has released the Handle, what was written since goes through one
+// opened for it (openToSave).
 func (h *handle) Flush(ctx context.Context) error {
 	if !h.writable || h.folder || h.copy.Abandoned() {
 		return nil
@@ -452,6 +455,15 @@ func (h *handle) Flush(ctx context.Context) error {
 	st := h.copy.State()
 	if !st.Dirty {
 		return nil
+	}
+	h.mu.Lock()
+	cleaned := h.cleaned
+	h.mu.Unlock()
+	if cleaned {
+		if err := h.openToSave(ctx); err != nil {
+			return err
+		}
+		defer h.releaseAtCleanup(ctx, func() { h.fs.StaleIfDeletePending(h.id) })
 	}
 	var err error
 	for prev := uint64(0); ; {
@@ -674,7 +686,7 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 			}
 			msg := "another machine changed the file first: saved this machine's changes as a Conflicted copy"
 			if lost {
-				msg = "the file's Handle couldn't be registered again after a reconnect: saved this machine's changes as a Conflicted copy"
+				msg = "the file couldn't be opened again to save it, after a reconnect or for writes made after its close: saved this machine's changes as a Conflicted copy"
 			}
 			f.log.WarnContext(ctx, msg, tracing.LogPath("file", st.Path), tracing.LogPath("conflicted_copy", where))
 			// The changes are saved, in the Conflicted copy, but not in the
