@@ -19,6 +19,7 @@ import (
 
 	"github.com/andrewheberle/flarefs/client/internal/data"
 	"github.com/andrewheberle/flarefs/client/internal/fserr"
+	"github.com/andrewheberle/flarefs/client/internal/logattr"
 	"github.com/andrewheberle/flarefs/client/internal/names"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
@@ -319,10 +320,13 @@ func (r *rawFS) Release(_ <-chan struct{}, in *fuse.ReleaseIn) {
 			if err := f.Flush(ctx); err != nil {
 				o.record(err)
 				// The commit has logged a full Volume and a Conflicted
-				// copy, which holds the changes.
+				// copy, which holds the changes. Any other error may come
+				// after the server took the changes, from saving the
+				// Working copy's state, so the message doesn't say they're
+				// unsaved. It may also name a file in the cache folder.
 				if !errors.Is(err, vfs.ErrNoSpace) && !errors.Is(err, vfs.ErrChangedElsewhere) {
-					r.opts.Logger.Error("can't save changes made through a mapping after the file was closed: they're kept on this machine, for its next save or the next start",
-						slog.Uint64("id", in.NodeId), slog.Any("err", err))
+					r.opts.Logger.Error("committing changes made through a mapping after the file was closed: any not committed are kept on this machine, for the file's next save or the next start",
+						slog.Uint64("id", in.NodeId), logattr.Local("err", err))
 				}
 			}
 		}

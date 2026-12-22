@@ -7,11 +7,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/andrewheberle/flarefs/client/internal/logattr"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
 	"github.com/hanwen/go-fuse/v2/fuse"
 )
@@ -30,6 +33,45 @@ func (f *flushCountingFile) Flush(ctx context.Context) error {
 		return f.errs[f.flushes-1]
 	}
 	return f.File.Flush(ctx)
+}
+
+// TestReleaseKeepsLocalPathsOutOfAPushedLog fails the commit at Release
+// with an error that names the cache folder, as one from the Working copy's
+// files can. The local log shows it, and a push the Device settings started
+// doesn't (ADR 0029).
+func TestReleaseKeepsLocalPathsOutOfAPushedLog(t *testing.T) {
+	const path = "/home/someone/.cache/flarefs/work/snapshot-1"
+	failure := fmt.Errorf("creating a snapshot of Working copy 3: %w", &fs.PathError{Op: "open", Path: path, Err: syscall.EMFILE})
+	for _, pushed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("pushed=%t", pushed), func(t *testing.T) {
+			var log bytes.Buffer
+			var h slog.Handler = slog.NewTextHandler(&log, nil)
+			if pushed {
+				h = logattr.Redacting(h)
+			}
+			fsys := newFakeFS()
+			r := &rawFS{
+				RawFileSystem: fuse.NewDefaultRawFileSystem(),
+				fsys:          fsys,
+				opts:          Options{Timeout: time.Second, Logger: slog.New(h)},
+				dirs:          map[uint64]*dir{},
+				files:         map[uint64]*openFile{},
+			}
+			fh := r.addFile(&flushCountingFile{File: fsys.newFile(3, true), errs: []error{failure}})
+			in := fuse.InHeader{NodeId: 3}
+			if _, st := r.Write(nil, &fuse.WriteIn{InHeader: in, Fh: fh}, []byte("X")); st != fuse.OK {
+				t.Fatalf("Write = %v", st)
+			}
+			r.Release(nil, &fuse.ReleaseIn{InHeader: in, Fh: fh})
+			got := log.String()
+			if !strings.Contains(got, "level=ERROR") {
+				t.Errorf("the failure wasn't logged; the log: %s", got)
+			}
+			if shown := strings.Contains(got, path); shown == pushed {
+				t.Errorf("the log shows the path: %t, want %t; the log: %s", shown, !pushed, got)
+			}
+		})
+	}
 }
 
 // TestReleaseCommitsWritesAfterTheLastFlush sends the requests the kernel
