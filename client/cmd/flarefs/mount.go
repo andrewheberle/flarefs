@@ -21,6 +21,7 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/credential"
 	"github.com/andrewheberle/flarefs/client/internal/data"
 	"github.com/andrewheberle/flarefs/client/internal/device"
+	"github.com/andrewheberle/flarefs/client/internal/filelock"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/logattr"
 	"github.com/andrewheberle/flarefs/client/internal/logfile"
@@ -216,13 +217,13 @@ func (c *mountCommand) Init(cd *simplecobra.Commandeer) error {
 	cd.CobraCommand.Use = "mount [<server-url>] <volume-id> <mountpoint> [flags]"
 	flags := cd.CobraCommand.Flags()
 	flags.StringVar(&c.flags.serviceKeyFile, "service-key-file", "", "read a service account's key from this file instead of "+serviceKeyEnv)
-	flags.StringVar(&c.flags.cacheDir, "cache-dir", "", "where to keep cached chunks and Working copies (default: the user cache directory, or a folder in it for a service key's Device)")
+	flags.StringVar(&c.flags.cacheDir, "cache-dir", "", "where to keep cached chunks and Working copies; two mounts of a Volume can't share one (default: the user cache directory, or a folder in it for a service key's Device)")
 	c.flags.cacheSize = iecbyte.NewFlag(defaultCacheSize)
 	flags.Var(&c.flags.cacheSize, "cache-size", "the most cached file content to keep on disk for each Volume, in bytes or with a Ki, Mi, Gi or Ti suffix")
 	flags.StringVar(&c.flags.logLevel, "log-level", "info", "debug, info, warn or error")
 	flags.StringVar(&c.flags.logFile, "log-file", "", "append the log to this file instead of standard error, moving it to <file>.1 at 10Mi")
 	flags.DurationVar(&c.flags.reconnectTimeout, "reconnect-timeout", defaultReconnectTimeout, "how long calls wait for a dropped connection to come back before failing")
-	flags.StringVar(&c.flags.uncName, "unc-name", "", `on Windows, serve the Volume as \\flarefs\<name> (default: the volume ID); a second mount of a Volume on one machine needs its own`)
+	flags.StringVar(&c.flags.uncName, "unc-name", "", `on Windows, serve the Volume as \\flarefs\<name> (default: the volume ID); a second mount of a Volume on one machine needs its own, and its own --cache-dir`)
 	flags.DurationVar(&c.flags.fileInfoTimeout, "file-info-timeout", 0, "on Windows, how long WinFsp may cache file metadata (default 1s); for tests, which lengthen it to show that change notifications drop what's cached")
 	if err := flags.MarkHidden("file-info-timeout"); err != nil {
 		return fmt.Errorf("hiding --file-info-timeout: %w", err)
@@ -410,6 +411,13 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 	// The chunk client takes its Chunk pass from it too.
 	caller := &lazyCaller{}
 	transfer := m.Transfers(c.env.newFetcher(cfg, m.RetryHook(), caller, logger))
+	// Before anything in the Volume's folders is opened, and released once
+	// everything that uses them has stopped.
+	unlock, err := lockVolumeCache(cfg.cacheDir, cfg.volume)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if n, err := removeSharedChunks(cfg.cacheDir); err != nil {
 		logger.Warn("removing the chunk cache shared by every Volume", slog.Any("err", err))
 	} else if n >= 0 {
@@ -979,6 +987,35 @@ func resolveCacheDir(dir string, env environment) (string, error) {
 		return "", fmt.Errorf("finding the user cache directory (use --cache-dir): %w", err)
 	}
 	return filepath.Join(base, "flarefs"), nil
+}
+
+// volumeLockFile is locked by a Volume's mount, in the Volume's folder under
+// volumes/ in the cache folder. It stays, as removing it would let two
+// mounts each hold a lock on a file of that name.
+const volumeLockFile = "lock"
+
+// lockVolumeCache keeps the Volume's folders in cacheDir, its chunk cache
+// and its Working copies, to one mount (#570): a second would take the
+// first's open Working copies for a crash's leftovers, and delete them. It
+// fails at once if another mount holds them. The system releases the lock if
+// the process ends without calling unlock.
+func lockVolumeCache(cacheDir, volume string) (unlock func(), err error) {
+	dir := filepath.Join(cacheDir, "volumes", volume)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("making the Volume's cache folder: %w", err)
+	}
+	f, err := os.OpenFile(filepath.Join(dir, volumeLockFile), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("opening the lock on the Volume's cache folder: %w", err)
+	}
+	if err := filelock.TryLock(f); err != nil {
+		_ = f.Close()
+		if errors.Is(err, filelock.ErrLocked) {
+			return nil, fmt.Errorf("another mount of the Volume %q is using the cache folder %s: unmount it, or give this mount a cache folder of its own with --cache-dir", volume, cacheDir)
+		}
+		return nil, fmt.Errorf("locking the Volume's cache folder: %w", err)
+	}
+	return func() { _ = f.Close() }, nil
 }
 
 // removeSharedChunks removes the chunk cache that every Volume shared, in

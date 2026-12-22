@@ -42,7 +42,7 @@ The client logs to `%LocalAppData%\flarefs\logs\<volume-id>.log`, moving it to `
 ## Things to know
 
 - **A save has 5 s at shutdown.** When the drive is disconnected, or Windows signs out or shuts down, the Launcher asks the client to stop, then ends it 5 s later. A save still running then doesn't reach the **Volume**, and the changes become a **Recovered copy** at the next mount (ADR 0014). The systemd unit gives a save 30 s.
-- **One mount of a Volume per machine.** The Launcher keeps one instance of `\\flarefs\<volume-id>` for the whole machine. A second mount of the same **Volume** needs `flarefs mount --unc-name`, run by hand.
+- **One mount of a Volume per machine.** The Launcher keeps one instance of `\\flarefs\<volume-id>` for the whole machine. A second mount of the same **Volume** needs `flarefs mount` run by hand, with its own `--unc-name` and its own `--cache-dir`, which signs in separately (`flarefs login --cache-dir`).
 - **Only you can stop your mount.** Any user may start a mount, and only the user who started one can stop it. Its files open only to that user, SYSTEM and Administrators.
 
 ## Removing it

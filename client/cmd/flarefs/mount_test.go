@@ -924,6 +924,77 @@ func TestRunMountLogFile(t *testing.T) {
 	}
 }
 
+// TestRunMountRefusesSharedCache checks that a second mount of a Volume
+// fails while another uses its cache folder, leaving what the first is
+// writing alone, that a mount of another Volume there doesn't, and that the
+// Volume mounts again once the first has ended (#570).
+func TestRunMountRefusesSharedCache(t *testing.T) {
+	cache := t.TempDir()
+	// mount runs a mount of the Volume, calling serve once it's mounted.
+	mount := func(ctx context.Context, vol string, serve func(context.Context)) error {
+		env := fakeEnv(true, &bytes.Buffer{})
+		env.serve = func(ctx context.Context, _ mountConfig, _ *volume.Volume, _ *slog.Logger, _ opObserver) error {
+			serve(ctx)
+			return nil
+		}
+		return run(ctx, []string{"mount", "https://flarefs.example.com", vol, "/mnt", "--cache-dir", cache}, env)
+	}
+
+	ctx, unmount := context.WithCancel(t.Context())
+	defer unmount()
+	mounted, ended := make(chan struct{}), make(chan error, 1)
+	go func() {
+		ended <- mount(ctx, "home", func(ctx context.Context) {
+			close(mounted)
+			<-ctx.Done()
+		})
+	}()
+	select {
+	case <-mounted:
+	case err := <-ended:
+		t.Fatalf("the first mount ended: %v", err)
+	}
+
+	// What opening each folder would clear, as a crash's.
+	inUse := []string{
+		filepath.Join(cache, "volumes", "home", "sealed", "tmp", "download"),
+		filepath.Join(cache, "work", "home", "snapshot-1"),
+	}
+	for _, path := range inUse {
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := mount(t.Context(), "home", func(context.Context) { t.Error("the second mount started") })
+	if err == nil {
+		t.Fatal("the second mount didn't fail")
+	}
+	for _, want := range []string{"another mount", cache, "--cache-dir"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("err = %v, want one containing %q", err, want)
+		}
+	}
+	for _, path := range inUse {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("the second mount touched the first's files: %v", err)
+		}
+	}
+
+	other := false
+	if err := mount(t.Context(), "work", func(context.Context) { other = true }); err != nil || !other {
+		t.Errorf("a mount of another Volume: mounted = %t, err = %v", other, err)
+	}
+
+	unmount()
+	if err := <-ended; err != nil {
+		t.Fatalf("the first mount: %v", err)
+	}
+	again := false
+	if err := mount(t.Context(), "home", func(context.Context) { again = true }); err != nil || !again {
+		t.Errorf("a mount once the first ended: mounted = %t, err = %v", again, err)
+	}
+}
+
 func TestRemoveSharedChunks(t *testing.T) {
 	tests := []struct {
 		name  string

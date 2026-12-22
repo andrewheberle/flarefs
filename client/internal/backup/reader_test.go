@@ -21,6 +21,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/andrewheberle/flarefs/client/internal/filelock"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
 	"google.golang.org/protobuf/proto"
@@ -385,7 +386,7 @@ func (f *fixture) lockReadOnly() {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = lock.Close() })
-	if err := tryLock(lock); err != nil {
+	if err := filelock.TryLock(lock); err != nil {
 		t.Fatal(err)
 	}
 	setModes := func(mode os.FileMode) {

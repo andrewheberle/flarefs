@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/andrewheberle/flarefs/client/internal/filelock"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 )
 
@@ -148,8 +149,10 @@ func openFolder(dir, volume string, log *slog.Logger) (_ *folder, err error) {
 			f.close()
 		}
 	}()
-	if err := tryLock(f.lock); err != nil {
-		return nil, err
+	if err := filelock.TryLock(f.lock); errors.Is(err, filelock.ErrLocked) {
+		return nil, errInUse
+	} else if err != nil {
+		return nil, fmt.Errorf("locking the folder: %w", err)
 	}
 	if err := f.identify(volume); err != nil {
 		return nil, err
