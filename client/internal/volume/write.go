@@ -64,7 +64,9 @@ type handle struct {
 	// cleaned is set once Cleanup has released the Handle. A view can still
 	// write to the file, until Close (openToSave).
 	cleaned bool
-	reg     registration
+	// lateLogged is set once a write refused after Cleanup is logged.
+	lateLogged bool
+	reg        registration
 }
 
 // newHandle returns the open file or folder for a Handle h on e, made by
@@ -289,8 +291,35 @@ func (h *handle) serverContent(ctx context.Context) (*data.File, error) {
 	return content, nil
 }
 
-// WriteAt implements vfs.File.
+// WriteAt implements vfs.File. A write refused after Cleanup because
+// another Session changed the file is logged, once: it came through a view,
+// and a program that doesn't flush the view isn't told (ADR 0047).
 func (h *handle) WriteAt(ctx context.Context, p []byte, off int64) (int, error) {
+	n, err := h.writeAt(ctx, p, off)
+	if errors.Is(err, vfs.ErrChangedElsewhere) {
+		h.logLateWrite(ctx)
+	}
+	return n, err
+}
+
+// logLateWrite logs that a write made after Cleanup is lost, the first
+// time it's called after Cleanup.
+func (h *handle) logLateWrite(ctx context.Context) {
+	h.mu.Lock()
+	log := h.cleaned && !h.lateLogged
+	h.lateLogged = h.lateLogged || log
+	h.mu.Unlock()
+	if !log {
+		return
+	}
+	attrs := []any{slog.Uint64("id", h.id)}
+	if path, err := h.fs.Path(ctx, h.id); err == nil {
+		attrs = append(attrs, tracing.LogPath("file", path))
+	}
+	h.fs.log.WarnContext(ctx, "another machine changed a file mapped into memory here: what a program wrote through its view of the file after its close is lost", attrs...)
+}
+
+func (h *handle) writeAt(ctx context.Context, p []byte, off int64) (int, error) {
 	if err := h.canWrite(); err != nil {
 		return 0, err
 	}

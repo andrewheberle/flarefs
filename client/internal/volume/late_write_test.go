@@ -221,14 +221,22 @@ func TestWritesAfterCleanupRefusedNamesTheWriter(t *testing.T) {
 // has changed it: its content isn't what the view shows (#434).
 func TestFirstWriteAfterCleanupAndAnotherSessionsChange(t *testing.T) {
 	s := newServer()
-	fsys := newWriteFS(t, s, t.TempDir())
+	var logged logBuffer
+	fsys := newWriteFS(t, s, t.TempDir(), func(o *Options) { o.Logger = slog.New(slog.NewTextHandler(&logged, nil)) })
 	_, h := mustOpen(t, fsys, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: vfs.Access{Read: true, Write: true}, Share: shareRead})
 	if err := h.Cleanup(t.Context(), false); err != nil {
 		t.Fatal(err)
 	}
 	s.commitElsewhere(3, []byte("theirs"))
-	if _, err := h.WriteAt(t.Context(), []byte("late"), 0); !errors.Is(err, vfs.ErrChangedElsewhere) {
-		t.Errorf("WriteAt = %v, want vfs.ErrChangedElsewhere", err)
+	// The kernel writes a view back in pieces, each of which is refused.
+	for range 3 {
+		if _, err := h.WriteAt(t.Context(), []byte("late"), 0); !errors.Is(err, vfs.ErrChangedElsewhere) {
+			t.Errorf("WriteAt = %v, want vfs.ErrChangedElsewhere", err)
+		}
+	}
+	// A program that doesn't flush its view isn't told, so the log is.
+	if n := strings.Count(logged.String(), "level=WARN"); n != 1 || !strings.Contains(logged.String(), "after its close is lost") {
+		t.Errorf("logged %d warnings, want one that the write is lost: %s", n, logged.String())
 	}
 	if err := errors.Join(h.Flush(t.Context()), h.Close()); err != nil {
 		t.Error(err)
