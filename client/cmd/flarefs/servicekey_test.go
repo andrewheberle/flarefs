@@ -276,51 +276,62 @@ func TestRunMountServiceKeyIgnoresConfigCacheDir(t *testing.T) {
 	}
 }
 
-// TestRunHistoryServiceKeyRefused checks that history exits with
+// fileCommands are the commands that ask the server about one file.
+var fileCommands = []string{"history", "holders"}
+
+// TestFileCommandsServiceKeyRefused checks that each command exits with
 // exitKeyRefused when the server refuses its service key.
-func TestRunHistoryServiceKeyRefused(t *testing.T) {
+func TestFileCommandsServiceKeyRefused(t *testing.T) {
 	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "The sign-in was revoked", http.StatusUnauthorized)
 	}))
 	defer refusing.Close()
-	env := keyEnv(map[string]string{serviceKeyEnv: testKey}, nil, &bytes.Buffer{})
-	env.newDialer = func(cfg mountConfig) session.Dialer {
-		cfg.server, _ = url.Parse(refusing.URL)
-		return webSocketDialer(cfg)
-	}
-	err := run(t.Context(), []string{"history", "https://flarefs.example.com", "home", "a.txt"}, env)
-	if !errors.Is(err, errServiceKeyRefused) {
-		t.Fatalf("err = %v, want errServiceKeyRefused", err)
-	}
-	if got := exitStatus(err); got != exitKeyRefused {
-		t.Errorf("exit status = %d, want %d", got, exitKeyRefused)
+	for _, command := range fileCommands {
+		t.Run(command, func(t *testing.T) {
+			env := keyEnv(map[string]string{serviceKeyEnv: testKey}, nil, &bytes.Buffer{})
+			env.newDialer = func(cfg mountConfig) session.Dialer {
+				cfg.server, _ = url.Parse(refusing.URL)
+				return webSocketDialer(cfg)
+			}
+			err := run(t.Context(), []string{command, "https://flarefs.example.com", "home", "a.txt"}, env)
+			if !errors.Is(err, errServiceKeyRefused) {
+				t.Fatalf("err = %v, want errServiceKeyRefused", err)
+			}
+			if got := exitStatus(err); got != exitKeyRefused {
+				t.Errorf("exit status = %d, want %d", got, exitKeyRefused)
+			}
+		})
 	}
 }
 
-// TestRunHistoryWithServiceKey checks that history sends a service key as
-// its bearer token and names the key's Device in its Hello.
-func TestRunHistoryWithServiceKey(t *testing.T) {
-	env := keyEnv(map[string]string{serviceKeyEnv: testKey}, nil, &bytes.Buffer{})
-	cacheRoot := t.TempDir()
-	env.userCacheDir = func() (string, error) { return cacheRoot, nil }
-	state := t.TempDir()
-	env.stateDir = func() (string, error) { return state, nil }
-	d := &helloDialer{}
-	var got mountConfig
-	env.newDialer = func(cfg mountConfig) session.Dialer {
-		got = cfg
-		return d
-	}
-	// The stand-in server answers only Hello, so the listing itself fails.
-	_ = run(t.Context(), []string{"history", "https://flarefs.example.com", "home", "a.txt"}, env)
-	if got.keys == nil || got.tokens != nil {
-		t.Fatalf("dialled with keys %v, sign-in %v; want the service key alone", got.keys, got.tokens)
-	}
-	if device, _ := d.device.Load().(string); device != testDevice {
-		t.Errorf("Hello's device ID = %q, want the key's %q", device, testDevice)
-	}
-	if _, err := os.Stat(filepath.Join(state, device.FileName)); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("a Device ID was made: %v", err)
+// TestFileCommandsWithServiceKey checks that each command sends a service
+// key as its bearer token and names the key's Device in its Hello.
+func TestFileCommandsWithServiceKey(t *testing.T) {
+	for _, command := range fileCommands {
+		t.Run(command, func(t *testing.T) {
+			env := keyEnv(map[string]string{serviceKeyEnv: testKey}, nil, &bytes.Buffer{})
+			cacheRoot := t.TempDir()
+			env.userCacheDir = func() (string, error) { return cacheRoot, nil }
+			state := t.TempDir()
+			env.stateDir = func() (string, error) { return state, nil }
+			d := &helloDialer{}
+			var got mountConfig
+			env.newDialer = func(cfg mountConfig) session.Dialer {
+				got = cfg
+				return d
+			}
+			// The stand-in server answers only Hello, so the listing itself fails.
+			_ = run(t.Context(), []string{command, "https://flarefs.example.com", "home", "a.txt"}, env)
+			if got.keys == nil || got.tokens != nil {
+				t.Fatalf("dialled with keys %v, sign-in %v; want the service key alone", got.keys, got.tokens)
+			}
+			if device, _ := d.device.Load().(string); device != testDevice {
+				t.Errorf("Hello's device ID = %q, want the key's %q", device, testDevice)
+			}
+			if _, err := os.Stat(filepath.Join(state, device.FileName)); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("a Device ID was made: %v", err)
+			}
+		})
 	}
 }
 

@@ -55,7 +55,7 @@ Changes made on other machines show within about a second.
 A job with no person to sign in, such as a CI run or a script, mounts with a **Service account**'s key instead, which your operator issues ([operating.md](operating.md#service-accounts)). The key starts `flarefs_sa_` and names the account's **Device**, so every run, on any machine, is that **Device**, and a fresh CI runner doesn't make a new one each time.
 
 - Give the key in the `FLAREFS_SERVICE_KEY` environment variable, or in a file with `--service-key-file`. Never give it as an option's value on the command line, where other users can see it. `flarefs login` doesn't store keys.
-- `mount` and `history` both take it, before a sign-in `flarefs login` stored.
+- `mount`, `history` and `holders` all take it, before a sign-in `flarefs login` stored.
 - Its cache goes in `flarefs/service/<device ID>` under the user cache folder, apart from a person's, unless `--cache-dir` on the command line names another. A `cache-dir` in the config file, which is a person's, doesn't apply.
 - When the server refuses the key, because it was revoked or has expired, or the account lacks the `client` scope, the command exits with status 77 and says to ask for a new key. A running mount unmounts within seconds of its key being revoked, unless files on it are in use on Linux: then, as when a sign-in ends, it keeps running until they're closed and `fusermount3 -u` unmounts it, and only then exits.
 - A key just issued can be refused for a minute or so in other parts of Cloudflare's network, until they see it. A mount that starts in that time exits with status 77: start it again a minute later.
@@ -126,7 +126,7 @@ Options on the command line override the file. A key the client doesn't know, or
 A file you write is kept on this machine, in a **Working copy**, until it's closed or flushed (`fsync`, or `FlushFileBuffers` on Windows). Each close or flush is a **Commit**, which uploads the changes and makes them the file's new version for everyone.
 
 - **Conflicted copy:** if another machine saved the file first, your changes go to `<name> (<host>'s conflicted copy <YYYY-MM-DD HHMMSS>).<ext>` in the same folder, and the log warns about it. Compare the two and keep what you need. The same happens if the connection dropped while you had the file open, and the file was renamed, deleted or opened on another machine before it came back.
-- **In use on another machine:** while a file is open for writing on one machine, another can read it, but can't open it for writing, delete it or replace it (ADR 0043). A program that keeps the file open for reading sees it as it was when it opened it, even after the other machine saves and closes it: close it and open it again to see the changes. Programs see it as in use: `EBUSY` ("Device or resource busy") on Linux, and a sharing violation on Windows, which Office shows as "locked for editing". When an open for writing is refused, the log names who has the file open, by email and machine, if the client can look it up; a refused delete or rename doesn't. Give each machine its own log file, as a log several machines keep open would block all but the first. A Windows program that deletes a file by opening it with delete-on-close isn't told the delete was refused: the file stays, and the log says so.
+- **In use on another machine:** while a file is open for writing on one machine, another can read it, but can't open it for writing, delete it or replace it (ADR 0043). A program that keeps the file open for reading sees it as it was when it opened it, even after the other machine saves and closes it: close it and open it again to see the changes. Programs see it as in use: `EBUSY` ("Device or resource busy") on Linux, and a sharing violation on Windows, which Office shows as "locked for editing". When an open for writing is refused, the log names who has the file open, by email and machine, if the client can look it up; a refused delete or rename doesn't. To look it up yourself, use `flarefs holders`: see "Who has a file open" below. Give each machine its own log file, as a log several machines keep open would block all but the first. A Windows program that deletes a file by opening it with delete-on-close isn't told the delete was refused: the file stays, and the log says so.
 - **Replaced while open, on Windows:** many programs, Word among them, save by putting a new file in the old one's place. If another machine does that while a program here has the old file open, opening the file again here is refused with a sharing violation, even just to read it, until every program here that has the old one open closes it. A program can also keep a file mapped into memory after closing it, which has the same effect until it lets go: if closing the document isn't enough, close the program, then try again. Windows would otherwise mix up the two files' content.
 - **Failed saves:** a save that goes to a **Conflicted copy** is reported to the program as failed, as your changes aren't in the file: on Linux as an I/O error when it saves or closes the file, and on Windows as a network error when it flushes the file, as databases do. Windows can't report an error when a program closes a file, so a program that saves by closing it, as most document editors do, isn't told: check the log and the folder for a **Conflicted copy**. From then on, reading and writing the open file fail too, until the program closes it and opens it again, which reads the other machine's version once every other open of the file on this machine with unsaved changes has closed. Closing them saves those changes, to a **Conflicted copy**. If that save fails too, say because the connection is down, the changes stay on this machine and opening the file for writing keeps failing: reconnect, then close and open the file again, and the next save goes to a **Conflicted copy**, or restart the client, which saves them beside the file as a **Recovered copy**. A file open for writing fails the same way as soon as another machine saves it, even before you've written anything, so the program can't build on content that's no longer there. Files open only for reading carry on.
 - **Recovered copy:** if the client stopped before saving your changes, as after a crash or `kill -9`, the next mount saves them beside the file as `<name> (<host>'s unsaved changes <YYYY-MM-DD HHMMSS>).<ext>`. The file itself keeps its last complete save (ADR 0014).
@@ -134,6 +134,30 @@ A file you write is kept on this machine, in a **Working copy**, until it's clos
 - **Deleted while open:** on Linux, a program can go on using a file after it's deleted or replaced, as many do with scratch files. If that happened on this machine, changes the file hadn't saved by then aren't uploaded, and never become a **Conflicted copy** or a **Recovered copy**. If another machine deleted it, your changes are still saved, and the deleted file's history keeps them. But if the connection dropped before they were saved, they go to a **Conflicted copy** instead.
 
 On Windows, files are locked between machines as Office expects: a document open on one machine shows as locked for editing on another (**Share modes**).
+
+### Who has a file open
+
+When a program says only that a file is in use, find who to ask with:
+
+```sh
+flarefs holders <server-url> <volume ID> <path>
+```
+
+It lists each open of the file, oldest first: who has it open, on which machine, and whether for reading, writing or deleting. A person shows by email, and a **Service account** as `svc:<name>`. One open for reading and writing shows as writing. The path starts from the **Volume**'s root, with `/` or `\` between names. For example:
+
+```
+WHO                MACHINE  OPEN FOR
+alice@example.com  desk-1   writing
+bob@example.com    laptop   reading
+```
+
+- It says so when no one has the file open in a way that stops others using it. A program that only reads the file, and lets others read, write and delete it, isn't listed, as it's in no one's way.
+- Your own machine's opens are listed too.
+- Everyone who can use the **Volume** can look this up for any file on it, so others can see your email, your machine's name and which files you have open.
+- A machine that lost its connection stays listed for 90 s, while the server keeps its files locked: see "When the connection drops" below.
+- It can't close the file for you: ask the person to close it there.
+
+`holders` signs in the same way `mount` does. It needs an `https://` server, except on this machine, so your credentials can't be read on the way.
 
 ## History and restoring files
 

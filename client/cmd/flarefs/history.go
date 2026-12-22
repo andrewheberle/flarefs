@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -126,25 +127,60 @@ func (c *historyCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, ar
 	}
 	// The person asking knows the file's name, so refusals may quote it.
 	tracing.SetNames(true)
-	dialCfg := mountConfig{server: cfg.server, volume: cfg.volume}
-	deviceID, err := dialCfg.signInWith(ctx, cfg.creds, nil, c.env)
+	ctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	s, err := openSession(ctx, stop, cfg.server, cfg.volume, cfg.creds, c.env)
 	if err != nil {
 		return err
 	}
+	defer func() { _ = s.Close() }()
+	return rolledBack(ctx, runHistory(ctx, s, cfg, c.env.stdout))
+}
+
+// errRolledBack ends a command whose Volume was rolled back while it ran.
+var errRolledBack = errors.New("the Volume was rolled back while this ran, so what it found may be out of date: run it again")
+
+// rolledBack returns errRolledBack in place of err, if err came of
+// openSession stopping ctx for a Rollback.
+func rolledBack(ctx context.Context, err error) error {
+	if err != nil && errors.Is(context.Cause(ctx), errRolledBack) {
+		return errRolledBack
+	}
+	return err
+}
+
+// openSession opens a Session on the Volume at server with creds, for a
+// command that makes a few calls and closes it. It calls stop, which has to
+// end the context of those calls, if a reconnect finds that the Volume's
+// Incarnation has changed: a file ID from before the Rollback may now be
+// another file's (ADR 0027).
+func openSession(ctx context.Context, stop context.CancelCauseFunc, server *url.URL, volume string, creds credentials, env environment) (*session.Session, error) {
+	dialCfg := mountConfig{server: server, volume: volume}
+	deviceID, err := dialCfg.signInWith(ctx, creds, nil, env)
+	if err != nil {
+		return nil, err
+	}
+	// Only OnHello uses these, and it's called for one Hello at a time.
+	connected, incarnation := false, []byte(nil)
 	s, err := session.Open(ctx, session.Config{
-		Dialer:           c.env.newDialer(dialCfg),
-		Machine:          machineName(c.env.hostname),
+		Dialer:           env.newDialer(dialCfg),
+		Machine:          machineName(env.hostname),
 		DeviceID:         deviceID,
 		ReconnectTimeout: defaultReconnectTimeout,
+		OnHello: func(info session.Info) {
+			if connected && !bytes.Equal(info.Incarnation, incarnation) {
+				stop(errRolledBack)
+			}
+			connected, incarnation = true, info.Incarnation
+		},
 	})
 	if err != nil {
 		if errors.Is(err, oauth.ErrRefused) {
-			return signInAgain(cfg.server, err)
+			return nil, signInAgain(server, err)
 		}
-		return fmt.Errorf("opening a session: %w", err)
+		return nil, fmt.Errorf("opening a session: %w", err)
 	}
-	defer func() { _ = s.Close() }()
-	return runHistory(ctx, s, cfg, c.env.stdout)
+	return s, nil
 }
 
 // signInWith has the configuration call the server with creds, and returns
