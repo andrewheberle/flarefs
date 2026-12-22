@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -103,6 +104,44 @@ func TestScenarios(t *testing.T) {
 				t.Error(m)
 			}
 		})
+	}
+}
+
+// TestScenariosRetryScrapeEnds checks that a mount whose metrics never
+// arrive fails noteRetries within its time limit, and that the watchdog can
+// list the mounts to kill meanwhile. Its name has CI run it with
+// TestScenarios.
+func TestScenariosRetryScrapeEnds(t *testing.T) {
+	asked := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = http.NewResponseController(w).Flush()
+		close(asked)
+		<-r.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+	m := &mountsTarget{t: t, mounts: map[string]*mount{"a": {}}, addrs: map[string]string{"a": srv.Listener.Addr().String()}}
+	// Without the limit, this ends the scrape, so the test can too.
+	ctx, cancel := context.WithTimeout(t.Context(), 3*scrapeWithin)
+	defer cancel()
+	start := time.Now()
+	noted := make(chan error, 1)
+	go func() { noted <- m.noteRetries(ctx) }()
+	<-asked
+	listed := make(chan int, 1)
+	go func() { listed <- len(m.all()) }()
+	select {
+	case n := <-listed:
+		if n != 1 {
+			t.Errorf("listed %d mounts, want 1", n)
+		}
+	case <-time.After(scrapeWithin / 2):
+		t.Error("the watchdog can't list the mounts during a scrape")
+	}
+	if err := <-noted; err == nil {
+		t.Error("noteRetries took metrics that never arrived")
+	}
+	if took := time.Since(start); took > 2*scrapeWithin {
+		t.Errorf("noteRetries took %s, want about %s", took, scrapeWithin)
 	}
 }
 
@@ -275,6 +314,9 @@ func (m *mountsTarget) mount(session string, mnt *mount) {
 	m.mounts[session], m.addrs[session] = mnt, found[1]
 }
 
+// scrapeWithin is how long noteRetries may take.
+const scrapeWithin = 5 * time.Second
+
 // noteRetries adds what the present mounts tried again to retries. It's
 // called once for each mount, as it's replaced or the scenario ends.
 func (m *mountsTarget) noteRetries(ctx context.Context) error {
@@ -283,7 +325,7 @@ func (m *mountsTarget) noteRetries(ctx context.Context) error {
 	m.mu.Unlock()
 	// The stall watchdog needs the lock to kill a mount that doesn't answer,
 	// and has stopped by the scenario's end.
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, scrapeWithin)
 	defer cancel()
 	for s, addr := range addrs {
 		if err := m.retries.Add(ctx, http.DefaultClient, s, "http://"+addr+"/metrics"); err != nil {
