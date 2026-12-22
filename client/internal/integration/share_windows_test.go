@@ -1120,25 +1120,3 @@ func (v view) runs(size int) string {
 	}
 	return runs(buf)
 }
-
-// runs describes content as its runs of one byte, such as "5000 o, 3192
-// NUL, 11808 n".
-func runs(content []byte) string {
-	var out []string
-	for len(content) > 0 {
-		n := len(content) - len(bytes.TrimLeft(content, string(content[:1])))
-		name := string(content[:1])
-		if content[0] == 0 {
-			name = "NUL"
-		}
-		out = append(out, fmt.Sprintf("%d %s", n, name))
-		if len(out) == 10 {
-			return strings.Join(out, ", ") + ", …"
-		}
-		content = content[n:]
-	}
-	if out == nil {
-		return "empty"
-	}
-	return strings.Join(out, ", ")
-}
