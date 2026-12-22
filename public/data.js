@@ -150,6 +150,34 @@ window.BENCHMARK_DATA = {
             "value": 5,
             "range": "p90 +0.0",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4327.8,
+            "range": "p90 +2.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1190.4,
+            "range": "p90 +16.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 222.5,
+            "range": "p90 +1.6",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 78,
+            "range": "p90 +5.2",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -300,6 +328,34 @@ window.BENCHMARK_DATA = {
             "value": 5,
             "range": "p90 +0.0",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4340.4,
+            "range": "p90 +40.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1216.4,
+            "range": "p90 +127.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 227.2,
+            "range": "p90 +0.4",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 85.3,
+            "range": "p90 +0.3",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -450,6 +506,34 @@ window.BENCHMARK_DATA = {
             "value": 5,
             "range": "p90 +0.1",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4341.1,
+            "range": "p90 +1.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1335.3,
+            "range": "p90 +25.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 223.8,
+            "range": "p90 +3.6",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 87.3,
+            "range": "p90 +1.0",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -600,6 +684,34 @@ window.BENCHMARK_DATA = {
             "value": 5,
             "range": "p90 +0.0",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4350.4,
+            "range": "p90 +43.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1226.2,
+            "range": "p90 +160.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 225.2,
+            "range": "p90 +15.3",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 80.8,
+            "range": "p90 +0.7",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -750,6 +862,34 @@ window.BENCHMARK_DATA = {
             "value": 5,
             "range": "p90 +0.0",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4341.2,
+            "range": "p90 +6.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1201.6,
+            "range": "p90 +2.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 225.3,
+            "range": "p90 +0.1",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 84.5,
+            "range": "p90 +1.0",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -900,6 +1040,34 @@ window.BENCHMARK_DATA = {
             "value": 5,
             "range": "p90 +0.0",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4340.6,
+            "range": "p90 +196.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1217.6,
+            "range": "p90 +159.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 226,
+            "range": "p90 +2.7",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 82.2,
+            "range": "p90 +2.5",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -1050,6 +1218,34 @@ window.BENCHMARK_DATA = {
             "value": 5,
             "range": "p90 +0.0",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4335.3,
+            "range": "p90 +0.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1206.8,
+            "range": "p90 +9.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 225.3,
+            "range": "p90 +100.3",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 80.8,
+            "range": "p90 +0.8",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -1200,6 +1396,34 @@ window.BENCHMARK_DATA = {
             "value": 5,
             "range": "p90 +0.0",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4440.9,
+            "range": "p90 +2.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1179.9,
+            "range": "p90 +26.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 227,
+            "range": "p90 +1.6",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 141.7,
+            "range": "p90 +139.7",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -1350,6 +1574,34 @@ window.BENCHMARK_DATA = {
             "value": 5,
             "range": "p90 +0.0",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4337.9,
+            "range": "p90 +16.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1193.7,
+            "range": "p90 +2.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 224.7,
+            "range": "p90 +2.6",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 85.1,
+            "range": "p90 +0.1",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -1500,6 +1752,34 @@ window.BENCHMARK_DATA = {
             "value": 5,
             "range": "p90 +0.0",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4337.5,
+            "range": "p90 +0.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1207.4,
+            "range": "p90 +109.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 225.5,
+            "range": "p90 +3.2",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 83.7,
+            "range": "p90 +2.2",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -1650,6 +1930,34 @@ window.BENCHMARK_DATA = {
             "value": 5,
             "range": "p90 +0.1",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4335.1,
+            "range": "p90 +2.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1197.6,
+            "range": "p90 +161.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 222.3,
+            "range": "p90 +0.1",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 78.5,
+            "range": "p90 +0.8",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -1800,6 +2108,34 @@ window.BENCHMARK_DATA = {
             "value": 5,
             "range": "p90 +0.1",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4526.7,
+            "range": "p90 +96.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1192.6,
+            "range": "p90 +6.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 225.9,
+            "range": "p90 +1.2",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 81.1,
+            "range": "p90 +0.3",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -1950,6 +2286,34 @@ window.BENCHMARK_DATA = {
             "value": 5,
             "range": "p90 +0.1",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4323.4,
+            "range": "p90 +6.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1207.7,
+            "range": "p90 +3.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 222.5,
+            "range": "p90 +1.7",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 77.5,
+            "range": "p90 +0.2",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -2100,6 +2464,34 @@ window.BENCHMARK_DATA = {
             "value": 5,
             "range": "p90 +0.0",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4351.6,
+            "range": "p90 +7.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1202.9,
+            "range": "p90 +156.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 226.8,
+            "range": "p90 +0.5",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 84.5,
+            "range": "p90 +1.1",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -2250,6 +2642,34 @@ window.BENCHMARK_DATA = {
             "value": 5,
             "range": "p90 +0.2",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4333.7,
+            "range": "p90 +2.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1194,
+            "range": "p90 +7.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 227.5,
+            "range": "p90 +0.6",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 85,
+            "range": "p90 +0.4",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -2400,6 +2820,34 @@ window.BENCHMARK_DATA = {
             "value": 5,
             "range": "p90 +0.0",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4359.4,
+            "range": "p90 +0.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1205.5,
+            "range": "p90 +23.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 225.2,
+            "range": "p90 +1.5",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 86.7,
+            "range": "p90 +5.8",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -2550,6 +2998,34 @@ window.BENCHMARK_DATA = {
             "value": 5,
             "range": "p90 +0.0",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4346,
+            "range": "p90 +8.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1208.9,
+            "range": "p90 +4.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 225.2,
+            "range": "p90 +3.3",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 85,
+            "range": "p90 +1.6",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -2700,6 +3176,34 @@ window.BENCHMARK_DATA = {
             "value": 5,
             "range": "p90 +0.0",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4336.9,
+            "range": "p90 +13.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1181.5,
+            "range": "p90 +12.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 228.7,
+            "range": "p90 +0.1",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 86.3,
+            "range": "p90 +0.0",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -2850,6 +3354,34 @@ window.BENCHMARK_DATA = {
             "value": 5,
             "range": "p90 +0.2",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4337.1,
+            "range": "p90 +9.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1200.5,
+            "range": "p90 +7.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 222.7,
+            "range": "p90 +0.3",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 78.4,
+            "range": "p90 +0.3",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -3000,6 +3532,34 @@ window.BENCHMARK_DATA = {
             "value": 5,
             "range": "p90 +0.0",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4331.7,
+            "range": "p90 +9.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1201.8,
+            "range": "p90 +1.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 225,
+            "range": "p90 +2.2",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 84.1,
+            "range": "p90 +0.9",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -3150,6 +3710,34 @@ window.BENCHMARK_DATA = {
             "value": 5,
             "range": "p90 +0.0",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4327.8,
+            "range": "p90 +3.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1200.7,
+            "range": "p90 +16.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 222.4,
+            "range": "p90 +1.6",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 78,
+            "range": "p90 +0.4",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -3300,6 +3888,34 @@ window.BENCHMARK_DATA = {
             "value": 5,
             "range": "p90 +0.0",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4324.7,
+            "range": "p90 +14.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1201.4,
+            "range": "p90 +5.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 224.1,
+            "range": "p90 +2.2",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 78.6,
+            "range": "p90 +0.4",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -3450,6 +4066,34 @@ window.BENCHMARK_DATA = {
             "value": 5,
             "range": "p90 +0.0",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4332.9,
+            "range": "p90 +5.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1204,
+            "range": "p90 +11.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 225.5,
+            "range": "p90 +0.7",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 79.2,
+            "range": "p90 +0.1",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -3600,6 +4244,34 @@ window.BENCHMARK_DATA = {
             "value": 5,
             "range": "p90 +0.0",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4325.5,
+            "range": "p90 +5.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1199.1,
+            "range": "p90 +5.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 220.5,
+            "range": "p90 +3.2",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 71.3,
+            "range": "p90 +0.7",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -3750,6 +4422,34 @@ window.BENCHMARK_DATA = {
             "value": 5,
             "range": "p90 +0.1",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4339.1,
+            "range": "p90 +15.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1204.2,
+            "range": "p90 +5.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 228.2,
+            "range": "p90 +0.1",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 77.2,
+            "range": "p90 +2.0",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -3900,6 +4600,34 @@ window.BENCHMARK_DATA = {
             "value": 5,
             "range": "p90 +0.1",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4344.1,
+            "range": "p90 +2.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1212.7,
+            "range": "p90 +19.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 226.7,
+            "range": "p90 +1.1",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 78.3,
+            "range": "p90 +0.7",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -4050,6 +4778,34 @@ window.BENCHMARK_DATA = {
             "value": 5,
             "range": "p90 +0.0",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4336.1,
+            "range": "p90 +2.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1208.2,
+            "range": "p90 +153.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 226.4,
+            "range": "p90 +0.8",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 73,
+            "range": "p90 +1.5",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -4200,6 +4956,34 @@ window.BENCHMARK_DATA = {
             "value": 5,
             "range": "p90 +0.0",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4350.1,
+            "range": "p90 +26.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1191.3,
+            "range": "p90 +190.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 225.3,
+            "range": "p90 +7.7",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 73.7,
+            "range": "p90 +1.0",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -4350,6 +5134,34 @@ window.BENCHMARK_DATA = {
             "value": 5,
             "range": "p90 +0.1",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4329.1,
+            "range": "p90 +11.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1201.4,
+            "range": "p90 +8.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 223.4,
+            "range": "p90 +3.6",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 74.5,
+            "range": "p90 +0.1",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -4500,6 +5312,34 @@ window.BENCHMARK_DATA = {
             "value": 5,
             "range": "p90 +0.1",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4332.2,
+            "range": "p90 +1.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1209.9,
+            "range": "p90 +13.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 223,
+            "range": "p90 +0.2",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 72.1,
+            "range": "p90 +0.7",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -4650,6 +5490,34 @@ window.BENCHMARK_DATA = {
             "value": 5,
             "range": "p90 +0.0",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4521.3,
+            "range": "p90 +0.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1193.7,
+            "range": "p90 +157.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 224.9,
+            "range": "p90 +11.8",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 98.9,
+            "range": "p90 +49.5",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -4800,6 +5668,34 @@ window.BENCHMARK_DATA = {
             "value": 5,
             "range": "p90 +0.1",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4789.8,
+            "range": "p90 +318.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1325.4,
+            "range": "p90 +173.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 226,
+            "range": "p90 +352.8",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 81.6,
+            "range": "p90 +134.1",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -4950,6 +5846,34 @@ window.BENCHMARK_DATA = {
             "value": 5,
             "range": "p90 +0.0",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4507.5,
+            "range": "p90 +208.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1204.8,
+            "range": "p90 +66.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 225.8,
+            "range": "p90 +6.4",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 75,
+            "range": "p90 +13.6",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -5100,6 +6024,34 @@ window.BENCHMARK_DATA = {
             "value": 5,
             "range": "p90 +0.0",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4465.1,
+            "range": "p90 +102.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1200.4,
+            "range": "p90 +44.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 302.4,
+            "range": "p90 +4.1",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 74.9,
+            "range": "p90 +1.6",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -5250,6 +6202,34 @@ window.BENCHMARK_DATA = {
             "value": 5,
             "range": "p90 +0.1",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4327.5,
+            "range": "p90 +3.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1210.4,
+            "range": "p90 +1.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 223.8,
+            "range": "p90 +0.7",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 75.4,
+            "range": "p90 +0.4",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -5400,6 +6380,34 @@ window.BENCHMARK_DATA = {
             "value": 5,
             "range": "p90 +0.0",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4332,
+            "range": "p90 +133.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1198.1,
+            "range": "p90 +171.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 225.6,
+            "range": "p90 +2.1",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 73.1,
+            "range": "p90 +3.2",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -5550,6 +6558,34 @@ window.BENCHMARK_DATA = {
             "value": 5,
             "range": "p90 +0.1",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4318.7,
+            "range": "p90 +57.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1348.2,
+            "range": "p90 +2.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 219.3,
+            "range": "p90 +1.5",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 71.7,
+            "range": "p90 +1.1",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -5700,6 +6736,34 @@ window.BENCHMARK_DATA = {
             "value": 5,
             "range": "p90 +0.1",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4331.5,
+            "range": "p90 +1.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1203.5,
+            "range": "p90 +20.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 224.6,
+            "range": "p90 +0.1",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 74.3,
+            "range": "p90 +1.4",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -5850,6 +6914,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4318.5,
+            "range": "p90 +0.0",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1199.6,
+            "range": "p90 +1.0",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 219.3,
+            "range": "p90 +2.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 71.6,
+            "range": "p90 +0.5",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -6000,6 +7092,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4345.7,
+            "range": "p90 +4.9",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1205.6,
+            "range": "p90 +3.8",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 223.7,
+            "range": "p90 +1.3",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 76.4,
+            "range": "p90 +1.0",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -6150,6 +7270,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4321.4,
+            "range": "p90 +4.0",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1210.9,
+            "range": "p90 +3.4",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 223.9,
+            "range": "p90 +2.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 76.5,
+            "range": "p90 +1.0",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -6300,6 +7448,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4345.9,
+            "range": "p90 +5.9",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1208.4,
+            "range": "p90 +148.0",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 225.4,
+            "range": "p90 +1.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 72.4,
+            "range": "p90 +0.9",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -6450,6 +7626,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4339,
+            "range": "p90 +5.6",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1196.4,
+            "range": "p90 +7.7",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 279.5,
+            "range": "p90 +109.7",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 73.5,
+            "range": "p90 +1.9",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -6600,6 +7804,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.1",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4429.3,
+            "range": "p90 +40.9",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1207.5,
+            "range": "p90 +6.8",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 225,
+            "range": "p90 +0.4",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 69.5,
+            "range": "p90 +1.2",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -6750,6 +7982,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4340.9,
+            "range": "p90 +25.9",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1204,
+            "range": "p90 +25.4",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 226.9,
+            "range": "p90 +0.7",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 72,
+            "range": "p90 +1.5",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -6900,6 +8160,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4339.1,
+            "range": "p90 +4.5",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1199.9,
+            "range": "p90 +149.2",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 223.3,
+            "range": "p90 +0.3",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 68.6,
+            "range": "p90 +0.8",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -7050,6 +8338,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4334.3,
+            "range": "p90 +20.4",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1208.4,
+            "range": "p90 +10.5",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 225.8,
+            "range": "p90 +1.0",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 68.8,
+            "range": "p90 +0.5",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -7200,6 +8516,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4424.5,
+            "range": "p90 +151.0",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1200.9,
+            "range": "p90 +20.9",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 224.8,
+            "range": "p90 +2.0",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 69.4,
+            "range": "p90 +0.4",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -7350,6 +8694,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.1",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4340.8,
+            "range": "p90 +51.1",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1215.5,
+            "range": "p90 +146.0",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 225.3,
+            "range": "p90 +1.5",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 71.2,
+            "range": "p90 +0.2",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -7500,6 +8872,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4325.3,
+            "range": "p90 +3.6",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1191.2,
+            "range": "p90 +165.8",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 218.2,
+            "range": "p90 +3.5",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 69.2,
+            "range": "p90 +0.2",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -7650,6 +9050,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.1",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4345.6,
+            "range": "p90 +3.5",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1192.9,
+            "range": "p90 +5.6",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 224.6,
+            "range": "p90 +4.0",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 73,
+            "range": "p90 +0.0",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -7800,6 +9228,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4345.5,
+            "range": "p90 +18.9",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1205.6,
+            "range": "p90 +8.1",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 225.8,
+            "range": "p90 +2.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 72.4,
+            "range": "p90 +0.2",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -7950,6 +9406,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4337,
+            "range": "p90 +1.3",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1199.7,
+            "range": "p90 +179.4",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 227,
+            "range": "p90 +0.5",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 61.4,
+            "range": "p90 +0.4",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -8100,6 +9584,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4334.2,
+            "range": "p90 +6.2",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1213.9,
+            "range": "p90 +103.3",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 223.4,
+            "range": "p90 +0.8",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 63.6,
+            "range": "p90 +0.0",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -8250,6 +9762,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4338.1,
+            "range": "p90 +5.3",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1212.6,
+            "range": "p90 +157.0",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 226.4,
+            "range": "p90 +0.3",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 62.1,
+            "range": "p90 +0.1",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -8400,6 +9940,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4334.5,
+            "range": "p90 +69.7",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1190.9,
+            "range": "p90 +163.5",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 222.7,
+            "range": "p90 +0.5",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 59.9,
+            "range": "p90 +1.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -8550,6 +10118,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4341.7,
+            "range": "p90 +6.6",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1194.7,
+            "range": "p90 +20.1",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 224.8,
+            "range": "p90 +1.1",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 61.6,
+            "range": "p90 +7.0",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -8700,6 +10296,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4338.2,
+            "range": "p90 +14.2",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1194.3,
+            "range": "p90 +14.4",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 226,
+            "range": "p90 +0.5",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 62,
+            "range": "p90 +3.0",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -8850,6 +10474,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4343.2,
+            "range": "p90 +7.8",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1196.8,
+            "range": "p90 +0.8",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 222.9,
+            "range": "p90 +0.9",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 60.1,
+            "range": "p90 +0.0",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -9000,6 +10652,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4376.5,
+            "range": "p90 +326.5",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1197.2,
+            "range": "p90 +37.1",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 225.8,
+            "range": "p90 +0.2",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 60.1,
+            "range": "p90 +0.3",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -9150,6 +10830,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.2",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4336.6,
+            "range": "p90 +2.7",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1199.3,
+            "range": "p90 +151.8",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 221.7,
+            "range": "p90 +1.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 60.3,
+            "range": "p90 +0.3",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -9300,6 +11008,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4346.1,
+            "range": "p90 +15.8",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1199.1,
+            "range": "p90 +10.2",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 224.8,
+            "range": "p90 +1.7",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 62.2,
+            "range": "p90 +0.5",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -9450,6 +11186,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.1",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4320.9,
+            "range": "p90 +11.8",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1185.3,
+            "range": "p90 +11.3",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 220.2,
+            "range": "p90 +0.5",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 58.9,
+            "range": "p90 +0.4",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -9600,6 +11364,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4330.3,
+            "range": "p90 +8.1",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1204.7,
+            "range": "p90 +120.4",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 224.7,
+            "range": "p90 +2.2",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 60.9,
+            "range": "p90 +0.8",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -9750,6 +11542,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.1",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4338.6,
+            "range": "p90 +1.3",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1185,
+            "range": "p90 +22.2",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 221.2,
+            "range": "p90 +3.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 60.4,
+            "range": "p90 +0.9",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -9900,6 +11720,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4335,
+            "range": "p90 +238.1",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1212.8,
+            "range": "p90 +5.4",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 225.9,
+            "range": "p90 +0.2",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 61.4,
+            "range": "p90 +3.5",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -10050,6 +11898,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.1",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4335.7,
+            "range": "p90 +34.3",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1207.5,
+            "range": "p90 +4.4",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 230,
+            "range": "p90 +0.7",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 59.3,
+            "range": "p90 +1.5",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -10200,6 +12076,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4332.5,
+            "range": "p90 +11.1",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1000.9,
+            "range": "p90 +131.2",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 225.6,
+            "range": "p90 +0.5",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 62.6,
+            "range": "p90 +1.4",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -10350,6 +12254,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.1",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4337.6,
+            "range": "p90 +13.0",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 996,
+            "range": "p90 +20.3",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 226.5,
+            "range": "p90 +1.7",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 63.1,
+            "range": "p90 +1.0",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -10500,6 +12432,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4331.6,
+            "range": "p90 +1.9",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1003.7,
+            "range": "p90 +143.6",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 221.6,
+            "range": "p90 +1.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 60,
+            "range": "p90 +1.0",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -10650,6 +12610,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.1",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4332.4,
+            "range": "p90 +9.5",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1003.8,
+            "range": "p90 +153.8",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 221.2,
+            "range": "p90 +3.2",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 60.5,
+            "range": "p90 +1.5",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -10800,6 +12788,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.1",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4329.8,
+            "range": "p90 +6.9",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1003.9,
+            "range": "p90 +176.3",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 225.1,
+            "range": "p90 +1.3",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 62.8,
+            "range": "p90 +0.5",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -10950,6 +12966,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4334.8,
+            "range": "p90 +5.6",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1002.1,
+            "range": "p90 +39.5",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 224,
+            "range": "p90 +0.8",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 61.4,
+            "range": "p90 +1.3",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -11100,6 +13144,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4359.9,
+            "range": "p90 +53.2",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1017,
+            "range": "p90 +90.2",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 296.7,
+            "range": "p90 +87.2",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 68.2,
+            "range": "p90 +20.4",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -11250,6 +13322,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4333.5,
+            "range": "p90 +13.0",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1020.3,
+            "range": "p90 +121.8",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 224.8,
+            "range": "p90 +0.2",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 61.3,
+            "range": "p90 +0.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -11400,6 +13500,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4330.8,
+            "range": "p90 +22.9",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1021.9,
+            "range": "p90 +131.6",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 226,
+            "range": "p90 +1.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 62.7,
+            "range": "p90 +2.1",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -11550,6 +13678,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.1",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4342.3,
+            "range": "p90 +1.2",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 990.6,
+            "range": "p90 +33.9",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 227.4,
+            "range": "p90 +1.4",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 61.6,
+            "range": "p90 +1.0",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -11700,6 +13856,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4339.1,
+            "range": "p90 +16.8",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1021.4,
+            "range": "p90 +12.5",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 222.8,
+            "range": "p90 +1.2",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 62.4,
+            "range": "p90 +0.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -11850,6 +14034,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4338.6,
+            "range": "p90 +19.2",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1007.5,
+            "range": "p90 +54.4",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 224.8,
+            "range": "p90 +1.0",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 61.2,
+            "range": "p90 +167.8",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -12000,6 +14212,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4326.7,
+            "range": "p90 +2.7",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 990,
+            "range": "p90 +5.6",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 222.7,
+            "range": "p90 +1.2",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 59.4,
+            "range": "p90 +2.5",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -12150,6 +14390,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4346.6,
+            "range": "p90 +12.2",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1032.1,
+            "range": "p90 +106.1",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 227.2,
+            "range": "p90 +0.4",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 62.7,
+            "range": "p90 +0.4",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -12300,6 +14568,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4362.7,
+            "range": "p90 +1275.3",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1121.6,
+            "range": "p90 +65.9",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 371.1,
+            "range": "p90 +37.2",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 60.3,
+            "range": "p90 +1.1",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -12450,6 +14746,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5203.3,
+            "range": "p90 +130.5",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1127.6,
+            "range": "p90 +142.4",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 224.6,
+            "range": "p90 +0.1",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 85.2,
+            "range": "p90 +6.8",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -12600,6 +14924,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4329.1,
+            "range": "p90 +38.8",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 982.2,
+            "range": "p90 +31.8",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 226.3,
+            "range": "p90 +0.2",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 60.3,
+            "range": "p90 +0.4",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -12750,6 +15102,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4338.1,
+            "range": "p90 +12.3",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 996,
+            "range": "p90 +258.5",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 224.1,
+            "range": "p90 +1.1",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 61.2,
+            "range": "p90 +35.8",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -12900,6 +15280,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.1",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4344.9,
+            "range": "p90 +57.0",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1023.6,
+            "range": "p90 +55.6",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 225.7,
+            "range": "p90 +0.8",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 60.6,
+            "range": "p90 +0.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -13050,6 +15458,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4344.5,
+            "range": "p90 +3.1",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1026,
+            "range": "p90 +139.2",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 224.2,
+            "range": "p90 +2.8",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 61.9,
+            "range": "p90 +0.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -13200,6 +15636,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5207.7,
+            "range": "p90 +1426.8",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1085.2,
+            "range": "p90 +352.8",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 225.5,
+            "range": "p90 +0.1",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 60.9,
+            "range": "p90 +0.7",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -13350,6 +15814,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4320.4,
+            "range": "p90 +16.2",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1006.1,
+            "range": "p90 +10.0",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 226.1,
+            "range": "p90 +0.4",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 60.2,
+            "range": "p90 +5.0",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -13500,6 +15992,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4329.2,
+            "range": "p90 +7.3",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1018.1,
+            "range": "p90 +126.1",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 223.8,
+            "range": "p90 +1.3",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 61,
+            "range": "p90 +0.3",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -13650,6 +16170,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.1",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4327.8,
+            "range": "p90 +7.0",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1025.4,
+            "range": "p90 +157.1",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 225.8,
+            "range": "p90 +0.5",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 60.7,
+            "range": "p90 +0.2",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -13800,6 +16348,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4326.8,
+            "range": "p90 +15.4",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 829.9,
+            "range": "p90 +7.1",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 225.4,
+            "range": "p90 +0.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 61,
+            "range": "p90 +3.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -13950,6 +16526,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4377.8,
+            "range": "p90 +3.4",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 849.5,
+            "range": "p90 +26.0",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 225.7,
+            "range": "p90 +6.2",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 63.6,
+            "range": "p90 +3.5",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -14100,6 +16704,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.1",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4331.3,
+            "range": "p90 +31.9",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 590.6,
+            "range": "p90 +28.6",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 224.8,
+            "range": "p90 +3.4",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 60.7,
+            "range": "p90 +0.2",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -14250,6 +16882,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.1",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4347.7,
+            "range": "p90 +11.0",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 585.9,
+            "range": "p90 +32.1",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 226.9,
+            "range": "p90 +1.5",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 59.1,
+            "range": "p90 +1.0",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -14400,6 +17060,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4332.8,
+            "range": "p90 +7.5",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 585.3,
+            "range": "p90 +172.0",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 224.2,
+            "range": "p90 +1.5",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 59.2,
+            "range": "p90 +5.3",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -14550,6 +17238,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4342.1,
+            "range": "p90 +24.2",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 599.2,
+            "range": "p90 +16.1",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 227,
+            "range": "p90 +0.7",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 59.1,
+            "range": "p90 +0.2",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -14700,6 +17416,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4425.1,
+            "range": "p90 +202.2",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 595.3,
+            "range": "p90 +57.0",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 224.4,
+            "range": "p90 +1.2",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 59.3,
+            "range": "p90 +21.8",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -14850,6 +17594,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.1",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4324.4,
+            "range": "p90 +18.2",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 590,
+            "range": "p90 +8.2",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 222.3,
+            "range": "p90 +1.0",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 57.2,
+            "range": "p90 +0.0",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -15000,5181 +17772,7 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
-          }
-        ]
-      }
-    ],
-    "scenarios-linux-noisy": [
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
           },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "b237787cde0f79b195a373f50bd388bf0139725b",
-          "message": "test(client): draw the integration proxy's delays with jitter (#397)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-15T03:04:14Z",
-          "tree_id": "d3feadd641fe2d5ab251e51be90f4cb9ea43c911",
-          "url": "https://github.com/andrewheberle/flarefs/commit/b237787cde0f79b195a373f50bd388bf0139725b"
-        },
-        "date": 1797303859000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4327.8,
-            "range": "p90 +2.6",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1190.4,
-            "range": "p90 +16.9",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 222.5,
-            "range": "p90 +1.6",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 78,
-            "range": "p90 +5.2",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "72304b12a9139e49e1c210574929d7c0e1711bf1",
-          "message": "docs: describe FlareFS as a beta in the README's status (#398)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-15T03:09:19Z",
-          "tree_id": "501138a303d4a4f471859238f61c69145ff5e25c",
-          "url": "https://github.com/andrewheberle/flarefs/commit/72304b12a9139e49e1c210574929d7c0e1711bf1"
-        },
-        "date": 1797304162000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4340.4,
-            "range": "p90 +40.1",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1216.4,
-            "range": "p90 +127.1",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 227.2,
-            "range": "p90 +0.4",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 85.3,
-            "range": "p90 +0.3",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "29139614+renovate[bot]@users.noreply.github.com",
-            "name": "renovate[bot]",
-            "username": "renovate[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "753265d9557dab7104c9a2ced686fef24ad81eee",
-          "message": "chore(deps): update dependency typescript-eslint to v8.76.0 (#392)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-15T04:00:13Z",
-          "tree_id": "b8bdfcb3737d9c637715182d87024c3b2e5ae5e4",
-          "url": "https://github.com/andrewheberle/flarefs/commit/753265d9557dab7104c9a2ced686fef24ad81eee"
-        },
-        "date": 1797307217000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4341.1,
-            "range": "p90 +1.4",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1335.3,
-            "range": "p90 +25.0",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 223.8,
-            "range": "p90 +3.6",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 87.3,
-            "range": "p90 +1.0",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "460c13a20e71d4403dceb8d3d2286b30f5972368",
-          "message": "feat(server): give a Volume a size, and count and push its Used space (#399)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-15T04:33:58Z",
-          "tree_id": "70975ac6573ee5edce1012722ca0e16eb6a5cfe0",
-          "url": "https://github.com/andrewheberle/flarefs/commit/460c13a20e71d4403dceb8d3d2286b30f5972368"
-        },
-        "date": 1797309242000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4350.4,
-            "range": "p90 +43.1",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1226.2,
-            "range": "p90 +160.8",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 225.2,
-            "range": "p90 +15.3",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 80.8,
-            "range": "p90 +0.7",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "22bd00f245a2b756fa21ceb746b05a56843d6eb8",
-          "message": "docs: describe FlareFS as a multi-user file system on Workers, Durable Objects and R2 (#401)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-15T07:29:45Z",
-          "tree_id": "0c6323aa6667e351de384a4bbb13fc9a42cb04ed",
-          "url": "https://github.com/andrewheberle/flarefs/commit/22bd00f245a2b756fa21ceb746b05a56843d6eb8"
-        },
-        "date": 1797319788000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4341.2,
-            "range": "p90 +6.4",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1201.6,
-            "range": "p90 +2.5",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 225.3,
-            "range": "p90 +0.1",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 84.5,
-            "range": "p90 +1.0",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "a6efffd082a061836aa4e95ee6915d5455e349b4",
-          "message": "feat(client): show a Volume's free space and refuse growth past its size (#400)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-15T07:32:07Z",
-          "tree_id": "7bac39b315f60bb1f35a668bd5ada4081a51d203",
-          "url": "https://github.com/andrewheberle/flarefs/commit/a6efffd082a061836aa4e95ee6915d5455e349b4"
-        },
-        "date": 1797319931000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4340.6,
-            "range": "p90 +196.5",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1217.6,
-            "range": "p90 +159.8",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 226,
-            "range": "p90 +2.7",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 82.2,
-            "range": "p90 +2.5",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "339930010+shrew-releaser[bot]@users.noreply.github.com",
-            "name": "shrew-releaser[bot]",
-            "username": "shrew-releaser[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "bc41022d97b3cbcaa454b60b32f2ed7072ee926d",
-          "message": "chore(release): v0.6.0 (#374)\n\nCo-authored-by: shrew-releaser[bot] <339930010+shrew-releaser[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-15T08:14:10Z",
-          "tree_id": "bc8a3196aa51485102b87e22a52bf36892cf2516",
-          "url": "https://github.com/andrewheberle/flarefs/commit/bc41022d97b3cbcaa454b60b32f2ed7072ee926d"
-        },
-        "date": 1797322453000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4335.3,
-            "range": "p90 +0.2",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1206.8,
-            "range": "p90 +9.9",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 225.3,
-            "range": "p90 +100.3",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 80.8,
-            "range": "p90 +0.8",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "8770812b7444766152687ecfbc710dff39fffe82",
-          "message": "test(client): run pjdfstest against a mount in the posix job (#408)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-15T12:03:54Z",
-          "tree_id": "08ee0f862d3cf20bd705bd11d76ae165e869c62e",
-          "url": "https://github.com/andrewheberle/flarefs/commit/8770812b7444766152687ecfbc710dff39fffe82"
-        },
-        "date": 1797336238000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4440.9,
-            "range": "p90 +2.8",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1179.9,
-            "range": "p90 +26.3",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 227,
-            "range": "p90 +1.6",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 141.7,
-            "range": "p90 +139.7",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "29139614+renovate[bot]@users.noreply.github.com",
-            "name": "renovate[bot]",
-            "username": "renovate[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "b48fed8fcb641ad95cf9e754fee65d3e8c184c06",
-          "message": "chore(deps): update dependency vite to v8.4.4 (#410)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-15T13:20:42Z",
-          "tree_id": "6df2db25b478b0d914cd20594bcac4f3b121ce2b",
-          "url": "https://github.com/andrewheberle/flarefs/commit/b48fed8fcb641ad95cf9e754fee65d3e8c184c06"
-        },
-        "date": 1797340845000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4337.9,
-            "range": "p90 +16.4",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1193.7,
-            "range": "p90 +2.2",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 224.7,
-            "range": "p90 +2.6",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 85.1,
-            "range": "p90 +0.1",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "a21165430d252adce853b53c710b5197043d392d",
-          "message": "fix(client): keep an allocation size asked for on Windows (#412)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-15T14:27:56Z",
-          "tree_id": "358dd9199b4b6753d0f91c1384d7aa6ea89583dd",
-          "url": "https://github.com/andrewheberle/flarefs/commit/a21165430d252adce853b53c710b5197043d392d"
-        },
-        "date": 1797344880000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4337.5,
-            "range": "p90 +0.7",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1207.4,
-            "range": "p90 +109.3",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 225.5,
-            "range": "p90 +3.2",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 83.7,
-            "range": "p90 +2.2",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "2c1b23b2d113b5844f8df97f1b63734cd0300739",
-          "message": "docs: a Session renews its sign-in in place (ADR 0041) (#415)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-16T00:40:21Z",
-          "tree_id": "e4c3a8c1c64f8968fe7e3ea189c007ca8294c130",
-          "url": "https://github.com/andrewheberle/flarefs/commit/2c1b23b2d113b5844f8df97f1b63734cd0300739"
-        },
-        "date": 1797381624000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4335.1,
-            "range": "p90 +2.3",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1197.6,
-            "range": "p90 +161.5",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 222.3,
-            "range": "p90 +0.1",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 78.5,
-            "range": "p90 +0.8",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "f96115ab0c82c03ff4f37fa8272c3627295a9e5f",
-          "message": "chore(docs): change whats allowed for PR descriptions (#419)",
-          "timestamp": "2026-12-16T01:20:18Z",
-          "tree_id": "4039c1f1d063e3d7a84dd3b518944acc57a59ab5",
-          "url": "https://github.com/andrewheberle/flarefs/commit/f96115ab0c82c03ff4f37fa8272c3627295a9e5f"
-        },
-        "date": 1797384021000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4526.7,
-            "range": "p90 +96.1",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1192.6,
-            "range": "p90 +6.7",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 225.9,
-            "range": "p90 +1.2",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 81.1,
-            "range": "p90 +0.3",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "0649cb7328026a578928d809cba41e1ab08f151c",
-          "message": "docs: a file has one name (ADR 0042) (#422)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-16T01:58:10Z",
-          "tree_id": "e08b4aaa48d2ea98bb086f848afd8004c4a5e22b",
-          "url": "https://github.com/andrewheberle/flarefs/commit/0649cb7328026a578928d809cba41e1ab08f151c"
-        },
-        "date": 1797386293000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4323.4,
-            "range": "p90 +6.2",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1207.7,
-            "range": "p90 +3.2",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 222.5,
-            "range": "p90 +1.7",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 77.5,
-            "range": "p90 +0.2",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "8e404fff2cfbf6bb964e9956d459e8d0b9e3723e",
-          "message": "chore: add runing file (#418)",
-          "timestamp": "2026-12-16T02:19:28Z",
-          "tree_id": "e3d861dd1026550b2b964f60a1e2680540fd7bc5",
-          "url": "https://github.com/andrewheberle/flarefs/commit/8e404fff2cfbf6bb964e9956d459e8d0b9e3723e"
-        },
-        "date": 1797387574000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4351.6,
-            "range": "p90 +7.8",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1202.9,
-            "range": "p90 +156.9",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 226.8,
-            "range": "p90 +0.5",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 84.5,
-            "range": "p90 +1.1",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "466ec088c93793e6c29e35e13b5fa0f350d69aab",
-          "message": "feat(web): leave hidden files and dotfiles out of listings (#423)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-16T02:27:00Z",
-          "tree_id": "c8e78756345caea618d86ed27f8b77eef04751d0",
-          "url": "https://github.com/andrewheberle/flarefs/commit/466ec088c93793e6c29e35e13b5fa0f350d69aab"
-        },
-        "date": 1797388024000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4333.7,
-            "range": "p90 +2.4",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1194,
-            "range": "p90 +7.0",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 227.5,
-            "range": "p90 +0.6",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 85,
-            "range": "p90 +0.4",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "2e5d71c4df2f8547b37e602ff5e9bc1d13ee41ab",
-          "message": "feat(client): show dotfiles as hidden on Windows (#424)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-16T05:55:01Z",
-          "tree_id": "87b593db0ae59cde4ffc7efb043e1e07ccc2c3f6",
-          "url": "https://github.com/andrewheberle/flarefs/commit/2e5d71c4df2f8547b37e602ff5e9bc1d13ee41ab"
-        },
-        "date": 1797400504000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4359.4,
-            "range": "p90 +0.3",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1205.5,
-            "range": "p90 +23.7",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 225.2,
-            "range": "p90 +1.5",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 86.7,
-            "range": "p90 +5.8",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "6f69748054fcdc37a0ac1a3ec43294c533a8427e",
-          "message": "ci: save a core dump when stress-ng crashes (#425)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-16T06:37:48Z",
-          "tree_id": "f1eef79f829d9af4a08a13c550db81e185a7a3e0",
-          "url": "https://github.com/andrewheberle/flarefs/commit/6f69748054fcdc37a0ac1a3ec43294c533a8427e"
-        },
-        "date": 1797403072000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4346,
-            "range": "p90 +8.6",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1208.9,
-            "range": "p90 +4.3",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 225.2,
-            "range": "p90 +3.3",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 85,
-            "range": "p90 +1.6",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "1dfd1c22add721526cb1c3c379e376fb6aa8085c",
-          "message": "test(client): run stress-ng's fstat and fpunch against a mount (#426)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-16T07:11:16Z",
-          "tree_id": "faf0e94c5a5900557795cbcf8a81864ef18ece2f",
-          "url": "https://github.com/andrewheberle/flarefs/commit/1dfd1c22add721526cb1c3c379e376fb6aa8085c"
-        },
-        "date": 1797405080000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4336.9,
-            "range": "p90 +13.1",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1181.5,
-            "range": "p90 +12.0",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 228.7,
-            "range": "p90 +0.1",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 86.3,
-            "range": "p90 +0.0",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "59a9473b7d3d066034e30c693d09edcbc453159c",
-          "message": "fix(client): keep a file usable on Linux after it's unlinked while open (#427)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-16T09:17:21Z",
-          "tree_id": "f0b71ea1de44334ed8f1964a675d670432f4adb7",
-          "url": "https://github.com/andrewheberle/flarefs/commit/59a9473b7d3d066034e30c693d09edcbc453159c"
-        },
-        "date": 1797412645000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4337.1,
-            "range": "p90 +9.9",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1200.5,
-            "range": "p90 +7.9",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 222.7,
-            "range": "p90 +0.3",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 78.4,
-            "range": "p90 +0.3",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "982f7e4bf8233549f778f580e3ce5fe4b9a3ad82",
-          "message": "test(server): budget what a large file's Commit costs (#430)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-16T10:44:34Z",
-          "tree_id": "267801b41ce33f9ecc97712eb3d8799a3504a914",
-          "url": "https://github.com/andrewheberle/flarefs/commit/982f7e4bf8233549f778f580e3ce5fe4b9a3ad82"
-        },
-        "date": 1797417878000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4331.7,
-            "range": "p90 +9.5",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1201.8,
-            "range": "p90 +1.1",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 225,
-            "range": "p90 +2.2",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 84.1,
-            "range": "p90 +0.9",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "28958e0ee19afed1320686ccfed06d9245981026",
-          "message": "ci: stop the chown stressor and the scenario suite failing on timing (#431)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-16T11:14:23Z",
-          "tree_id": "0806a42dc8c0b685858f9e503884def51f3a6138",
-          "url": "https://github.com/andrewheberle/flarefs/commit/28958e0ee19afed1320686ccfed06d9245981026"
-        },
-        "date": 1797419667000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4327.8,
-            "range": "p90 +3.8",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1200.7,
-            "range": "p90 +16.9",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 222.4,
-            "range": "p90 +1.6",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 78,
-            "range": "p90 +0.4",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "29139614+renovate[bot]@users.noreply.github.com",
-            "name": "renovate[bot]",
-            "username": "renovate[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "773bebd944f8240f45da811316f5b53b0d093ee0",
-          "message": "chore(deps): update dependency @cloudflare/vitest-plugin to v1.12.0 (#428)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-16T11:52:56Z",
-          "tree_id": "26526d613f3e8a1b0814e07e1cdd16eab4f551a2",
-          "url": "https://github.com/andrewheberle/flarefs/commit/773bebd944f8240f45da811316f5b53b0d093ee0"
-        },
-        "date": 1797421980000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4324.7,
-            "range": "p90 +14.3",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1201.4,
-            "range": "p90 +5.8",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 224.1,
-            "range": "p90 +2.2",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 78.6,
-            "range": "p90 +0.4",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "7781a2543126c4bfb97645ec26c4bb4660ca6c34",
-          "message": "chore: enhance README with additional badges (#432)",
-          "timestamp": "2026-12-16T12:05:10Z",
-          "tree_id": "1e846233a79c80deee7168e6157d8e3433d6be09",
-          "url": "https://github.com/andrewheberle/flarefs/commit/7781a2543126c4bfb97645ec26c4bb4660ca6c34"
-        },
-        "date": 1797422713000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4332.9,
-            "range": "p90 +5.3",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1204,
-            "range": "p90 +11.5",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 225.5,
-            "range": "p90 +0.7",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 79.2,
-            "range": "p90 +0.1",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "29139614+renovate[bot]@users.noreply.github.com",
-            "name": "renovate[bot]",
-            "username": "renovate[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "55f1b0fc75902bb961a03c0f0719af6facc70d69",
-          "message": "chore(deps): update dependency wrangler to v4.174.0 (#429)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-16T12:05:33Z",
-          "tree_id": "e124d8f3c0f125728fb05a89584416e360cd4b15",
-          "url": "https://github.com/andrewheberle/flarefs/commit/55f1b0fc75902bb961a03c0f0719af6facc70d69"
-        },
-        "date": 1797422737000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4325.5,
-            "range": "p90 +5.9",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1199.1,
-            "range": "p90 +5.4",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 220.5,
-            "range": "p90 +3.2",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 71.3,
-            "range": "p90 +0.7",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "35becb5fd1540c2afc48724d9e1dc8ed9178a76b",
-          "message": "docs: warn that writing a database from two machines can lose data (#437)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-16T14:15:48Z",
-          "tree_id": "16d1cc654a6c8be79778d3701a1e94ab8e373503",
-          "url": "https://github.com/andrewheberle/flarefs/commit/35becb5fd1540c2afc48724d9e1dc8ed9178a76b"
-        },
-        "date": 1797430552000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4339.1,
-            "range": "p90 +15.2",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1204.2,
-            "range": "p90 +5.2",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 228.2,
-            "range": "p90 +0.1",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 77.2,
-            "range": "p90 +2.0",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "009d5c3f2c644182127f8673b5a2214e51085894",
-          "message": "feat(server): take service keys with the mcp scope at /mcp (#438)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-17T02:45:33Z",
-          "tree_id": "8af2d7c72ae3949592a538b2e98f18ee5038d7c5",
-          "url": "https://github.com/andrewheberle/flarefs/commit/009d5c3f2c644182127f8673b5a2214e51085894"
-        },
-        "date": 1797475537000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4344.1,
-            "range": "p90 +2.5",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1212.7,
-            "range": "p90 +19.9",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 226.7,
-            "range": "p90 +1.1",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 78.3,
-            "range": "p90 +0.7",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "f55ec31b0279f4874c5c11f710ccac516e05fe09",
-          "message": "fix(client): fail an open file whose content another machine changed (#441)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-17T04:16:56Z",
-          "tree_id": "d742a7bac397da648ddb3c016c3aeb89fdd63ab6",
-          "url": "https://github.com/andrewheberle/flarefs/commit/f55ec31b0279f4874c5c11f710ccac516e05fe09"
-        },
-        "date": 1797481020000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4336.1,
-            "range": "p90 +2.9",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1208.2,
-            "range": "p90 +153.0",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 226.4,
-            "range": "p90 +0.8",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 73,
-            "range": "p90 +1.5",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "21ab407d855a3383e4b8dc8658097028033196c5",
-          "message": "fix(server)!: let only one Session at a time have a file open for writing (#442)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-17T06:01:40Z",
-          "tree_id": "81a1bb1d1a6c5693e2d9a5458d5cab202f955da2",
-          "url": "https://github.com/andrewheberle/flarefs/commit/21ab407d855a3383e4b8dc8658097028033196c5"
-        },
-        "date": 1797487304000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4350.1,
-            "range": "p90 +26.1",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1191.3,
-            "range": "p90 +190.2",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 225.3,
-            "range": "p90 +7.7",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 73.7,
-            "range": "p90 +1.0",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "3b60b94f622b8e17248d53871a3633e5da1d014e",
-          "message": "docs: record ADR 0044, a tray app that shows each mount and signs the user back in (#452)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-17T07:28:10Z",
-          "tree_id": "09ac04ee6ed7cbfcd1f9394e21f556c1dd2f36ff",
-          "url": "https://github.com/andrewheberle/flarefs/commit/3b60b94f622b8e17248d53871a3633e5da1d014e"
-        },
-        "date": 1797492493000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4329.1,
-            "range": "p90 +11.3",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1201.4,
-            "range": "p90 +8.7",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 223.4,
-            "range": "p90 +3.6",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 74.5,
-            "range": "p90 +0.1",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "248c8bb82e52c22e9c880d314ed563509a91278b",
-          "message": "feat(server): renew a Session's sign-in over its WebSocket (#443)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-17T07:43:51Z",
-          "tree_id": "879d075cb590e54d1bbd27c47ac6deb16bae31ee",
-          "url": "https://github.com/andrewheberle/flarefs/commit/248c8bb82e52c22e9c880d314ed563509a91278b"
-        },
-        "date": 1797493435000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4332.2,
-            "range": "p90 +1.3",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1209.9,
-            "range": "p90 +13.9",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 223,
-            "range": "p90 +0.2",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 72.1,
-            "range": "p90 +0.7",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "86420a7797e89f82bb36073ba5353fcaf597140b",
-          "message": "fix(client): fail a flush waiting on a Commit that went to a Conflicted copy (#455)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-17T09:10:55Z",
-          "tree_id": "307cb773dc5459fc49bdc50cd8fd86be746393c9",
-          "url": "https://github.com/andrewheberle/flarefs/commit/86420a7797e89f82bb36073ba5353fcaf597140b"
-        },
-        "date": 1797498659000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4521.3,
-            "range": "p90 +0.7",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1193.7,
-            "range": "p90 +157.0",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 224.9,
-            "range": "p90 +11.8",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 98.9,
-            "range": "p90 +49.5",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "4f6088fc5fc79b74868b01d2f5a86fb54675db46",
-          "message": "feat(client): renew a Session's sign-in in place (#454)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-17T09:37:59Z",
-          "tree_id": "f3bfac4bf50c57b2f45009d9bdf3b6a196b44d9d",
-          "url": "https://github.com/andrewheberle/flarefs/commit/4f6088fc5fc79b74868b01d2f5a86fb54675db46"
-        },
-        "date": 1797500283000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4789.8,
-            "range": "p90 +318.6",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1325.4,
-            "range": "p90 +173.2",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 226,
-            "range": "p90 +352.8",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 81.6,
-            "range": "p90 +134.1",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "ebd447310dd7aa6853877afd9a02921f1c1a8e69",
-          "message": "feat(web): renew a Session's sign-in through a Worker route (#456)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-17T10:42:01Z",
-          "tree_id": "4a7a775b2523bbd41c70f169418afb6a4963b5b5",
-          "url": "https://github.com/andrewheberle/flarefs/commit/ebd447310dd7aa6853877afd9a02921f1c1a8e69"
-        },
-        "date": 1797504126000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4507.5,
-            "range": "p90 +208.6",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1204.8,
-            "range": "p90 +66.6",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 225.8,
-            "range": "p90 +6.4",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 75,
-            "range": "p90 +13.6",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "737b08b4782226a47a5efa73e137eac94684666c",
-          "message": "feat(server): keep a dropped Session's Handles for 90 s, and resume it on reconnect (#458)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-17T14:15:16Z",
-          "tree_id": "667af49ba410c89f118347016579d19885d5b6d4",
-          "url": "https://github.com/andrewheberle/flarefs/commit/737b08b4782226a47a5efa73e137eac94684666c"
-        },
-        "date": 1797516921000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4465.1,
-            "range": "p90 +102.4",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1200.4,
-            "range": "p90 +44.7",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 302.4,
-            "range": "p90 +4.1",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 74.9,
-            "range": "p90 +1.6",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "f92286b67a9912504e0e50a83d70f7c00c88b868",
-          "message": "fix(client): rewinddir, long names and truncation times on Linux (#460)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-18T00:12:49Z",
-          "tree_id": "dcca053e714b363d33d08bc3858ab874074120d1",
-          "url": "https://github.com/andrewheberle/flarefs/commit/f92286b67a9912504e0e50a83d70f7c00c88b868"
-        },
-        "date": 1797552773000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4327.5,
-            "range": "p90 +3.6",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1210.4,
-            "range": "p90 +1.5",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 223.8,
-            "range": "p90 +0.7",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 75.4,
-            "range": "p90 +0.4",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "b907bc4ba3e94486efbe3825dabf42d3049de73d",
-          "message": "fix: show a folder's new times after a name in it changes (#464)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-18T02:49:55Z",
-          "tree_id": "0c71147a849fdf77544669d118d0970c8e0d634c",
-          "url": "https://github.com/andrewheberle/flarefs/commit/b907bc4ba3e94486efbe3825dabf42d3049de73d"
-        },
-        "date": 1797562198000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4332,
-            "range": "p90 +133.1",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1198.1,
-            "range": "p90 +171.7",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 225.6,
-            "range": "p90 +2.1",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 73.1,
-            "range": "p90 +3.2",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "d03d48454dc4411cfce0847aa444dcaad7d701fe",
-          "message": "test(client): record Renews in the order they were written (#467)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-18T03:49:14Z",
-          "tree_id": "61510fc1e3bf131d3d00d59a85d71b013cd4e6ca",
-          "url": "https://github.com/andrewheberle/flarefs/commit/d03d48454dc4411cfce0847aa444dcaad7d701fe"
-        },
-        "date": 1797565757000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4318.7,
-            "range": "p90 +57.6",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1348.2,
-            "range": "p90 +2.2",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 219.3,
-            "range": "p90 +1.5",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 71.7,
-            "range": "p90 +1.1",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "339930010+shrew-releaser[bot]@users.noreply.github.com",
-            "name": "shrew-releaser[bot]",
-            "username": "shrew-releaser[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "52873fb61f24bf6b08b557089e801ae141768cb9",
-          "message": "chore(release): v0.7.0 (#413)\n\nCo-authored-by: shrew-releaser[bot] <339930010+shrew-releaser[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-18T04:15:40Z",
-          "tree_id": "f7c75f4adbcb2638734c96e7257619a6ed7eb078",
-          "url": "https://github.com/andrewheberle/flarefs/commit/52873fb61f24bf6b08b557089e801ae141768cb9"
-        },
-        "date": 1797567343000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4331.5,
-            "range": "p90 +1.9",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1203.5,
-            "range": "p90 +20.4",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 224.6,
-            "range": "p90 +0.1",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 74.3,
-            "range": "p90 +1.4",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "fa761596ed0d94b2dc3fcced1d9fcfb1730078ef",
-          "message": "ci(client): compare scenario times with the latest main run (#473)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-18T13:57:11+08:00",
-          "tree_id": "23220aea0b33ebb31f3afaeb9f00becb86f77753",
-          "url": "https://github.com/andrewheberle/flarefs/commit/fa761596ed0d94b2dc3fcced1d9fcfb1730078ef"
-        },
-        "date": 1797574802334,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4318.5,
-            "range": "p90 +0.0",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1199.6,
-            "range": "p90 +1.0",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 219.3,
-            "range": "p90 +2.6",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 71.6,
-            "range": "p90 +0.5",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "1727695dfc715f3eeae7abcb992572f8a5b1c407",
-          "message": "ci(client): chart headline scenario times for the README (#474)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-18T06:54:28Z",
-          "tree_id": "c7817bba565b44a6fb9c9381dcefbfa984adb794",
-          "url": "https://github.com/andrewheberle/flarefs/commit/1727695dfc715f3eeae7abcb992572f8a5b1c407"
-        },
-        "date": 1797578248675,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4345.7,
-            "range": "p90 +4.9",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1205.6,
-            "range": "p90 +3.8",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 223.7,
-            "range": "p90 +1.3",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 76.4,
-            "range": "p90 +1.0",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "abc4ef519698665194b44ab915a11b354fa96923",
-          "message": "ci(client): keep an action's history when its noisy mark changes (#476)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-18T08:29:42Z",
-          "tree_id": "5123c5ef86d503217ad9561c8ee744b74f5eeffd",
-          "url": "https://github.com/andrewheberle/flarefs/commit/abc4ef519698665194b44ab915a11b354fa96923"
-        },
-        "date": 1797583975378,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4321.4,
-            "range": "p90 +4.0",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1210.9,
-            "range": "p90 +3.4",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 223.9,
-            "range": "p90 +2.6",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 76.5,
-            "range": "p90 +1.0",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "b1f7d08a01bf0541228a7c4a8f43cb6bd2e151e1",
-          "message": "chore(deps): group the MCP SDK's packages in Renovate (#477)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-18T08:36:33Z",
-          "tree_id": "9e40643ada137dd713a1ed951fb8dacbe7bc3aed",
-          "url": "https://github.com/andrewheberle/flarefs/commit/b1f7d08a01bf0541228a7c4a8f43cb6bd2e151e1"
-        },
-        "date": 1797584432116,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4345.9,
-            "range": "p90 +5.9",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1208.4,
-            "range": "p90 +148.0",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 225.4,
-            "range": "p90 +1.6",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 72.4,
-            "range": "p90 +0.9",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "258078a6d27020a57758df9a2da21ef3003667bd",
-          "message": "fix(client): refuse an open for writing without waiting to log who has the file open (#475)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-18T16:57:44+08:00",
-          "tree_id": "93ae40709a830a58ad7325a7005ff13121004c3a",
-          "url": "https://github.com/andrewheberle/flarefs/commit/258078a6d27020a57758df9a2da21ef3003667bd"
-        },
-        "date": 1797585645287,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4339,
-            "range": "p90 +5.6",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1196.4,
-            "range": "p90 +7.7",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 279.5,
-            "range": "p90 +109.7",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 73.5,
-            "range": "p90 +1.9",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "cdce6cc91e58a2c9174ae68b1a6749b24b725c04",
-          "message": "perf(server): check only the chunks a Commit's base Generation lacks (#481)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-18T10:17:34Z",
-          "tree_id": "759ce4f63debe12b8ba4181e8e11067da3d47503",
-          "url": "https://github.com/andrewheberle/flarefs/commit/cdce6cc91e58a2c9174ae68b1a6749b24b725c04"
-        },
-        "date": 1797590598728,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4429.3,
-            "range": "p90 +40.9",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1207.5,
-            "range": "p90 +6.8",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 225,
-            "range": "p90 +0.4",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 69.5,
-            "range": "p90 +1.2",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "a029a2de154fb996300352f755eaed2f68a8100a",
-          "message": "perf(server): share extent pages between Generations (#482)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-18T11:57:40Z",
-          "tree_id": "e8fa40165e77e4ab7262bf992c2ac40a7308ca29",
-          "url": "https://github.com/andrewheberle/flarefs/commit/a029a2de154fb996300352f755eaed2f68a8100a"
-        },
-        "date": 1797596439661,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4340.9,
-            "range": "p90 +25.9",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1204,
-            "range": "p90 +25.4",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 226.9,
-            "range": "p90 +0.7",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 72,
-            "range": "p90 +1.5",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "3c1e81a475d4bb93c2979071ff1876b45019494b",
-          "message": "perf(server): move stored extent lists to shared pages (#485)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-18T13:01:25Z",
-          "tree_id": "20c1112d797c81fee273cb969066c8c849915dbf",
-          "url": "https://github.com/andrewheberle/flarefs/commit/3c1e81a475d4bb93c2979071ff1876b45019494b"
-        },
-        "date": 1797600292597,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4339.1,
-            "range": "p90 +4.5",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1199.9,
-            "range": "p90 +149.2",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 223.3,
-            "range": "p90 +0.3",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 68.6,
-            "range": "p90 +0.8",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "29139614+renovate[bot]@users.noreply.github.com",
-            "name": "renovate[bot]",
-            "username": "renovate[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "35e0643b136ed22f73c826cb72c5345e40096d0a",
-          "message": "fix(deps): update module github.com/coder/websocket to v1.8.17 (#483)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-18T22:03:53+08:00",
-          "tree_id": "cd28a8c588d203323c7522c67fb185b00baf3d52",
-          "url": "https://github.com/andrewheberle/flarefs/commit/35e0643b136ed22f73c826cb72c5345e40096d0a"
-        },
-        "date": 1797605314210,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4334.3,
-            "range": "p90 +20.4",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1208.4,
-            "range": "p90 +10.5",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 225.8,
-            "range": "p90 +1.0",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 68.8,
-            "range": "p90 +0.5",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "29139614+renovate[bot]@users.noreply.github.com",
-            "name": "renovate[bot]",
-            "username": "renovate[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "e655d22764a9b37712b6904ab478916c46f3e05a",
-          "message": "fix(deps): update mcp typescript sdk to v2.6.0 (#479)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-18T22:04:13+08:00",
-          "tree_id": "cdfabcec296fc2df71c2a4cf50d0d41a8919694c",
-          "url": "https://github.com/andrewheberle/flarefs/commit/e655d22764a9b37712b6904ab478916c46f3e05a"
-        },
-        "date": 1797605947326,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4424.5,
-            "range": "p90 +151.0",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1200.9,
-            "range": "p90 +20.9",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 224.8,
-            "range": "p90 +2.0",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 69.4,
-            "range": "p90 +0.4",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "29139614+renovate[bot]@users.noreply.github.com",
-            "name": "renovate[bot]",
-            "username": "renovate[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "1e1253841e6221b00187e0647d16b68afb68db12",
-          "message": "chore(deps): update dependency @playwright/test to v1.66.1 (#465)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-18T22:04:33+08:00",
-          "tree_id": "062574b62118e9728a74d1284760bad684d7edfa",
-          "url": "https://github.com/andrewheberle/flarefs/commit/1e1253841e6221b00187e0647d16b68afb68db12"
-        },
-        "date": 1797606146750,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4340.8,
-            "range": "p90 +51.1",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1215.5,
-            "range": "p90 +146.0",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 225.3,
-            "range": "p90 +1.5",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 71.2,
-            "range": "p90 +0.2",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "242d73e10c5e8429ef3469bec9718e360d21cd9b",
-          "message": "feat(server): accept Commits that send only the extents that changed (#487)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-18T14:28:18Z",
-          "tree_id": "4cdd34f6f379e47bccc8b843c5905889e3e0bf46",
-          "url": "https://github.com/andrewheberle/flarefs/commit/242d73e10c5e8429ef3469bec9718e360d21cd9b"
-        },
-        "date": 1797607278575,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4325.3,
-            "range": "p90 +3.6",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1191.2,
-            "range": "p90 +165.8",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 218.2,
-            "range": "p90 +3.5",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 69.2,
-            "range": "p90 +0.2",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "29139614+renovate[bot]@users.noreply.github.com",
-            "name": "renovate[bot]",
-            "username": "renovate[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "5f946ef84dc7651f94cebfb1ba97e2aa28e51bb0",
-          "message": "fix(deps): update dependency @cloudflare/workers-oauth-provider to v1.5.0 (#463)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-18T23:10:39+08:00",
-          "tree_id": "987509860acac9c7ab7dd838ceb22e7b3d859665",
-          "url": "https://github.com/andrewheberle/flarefs/commit/5f946ef84dc7651f94cebfb1ba97e2aa28e51bb0"
-        },
-        "date": 1797608350494,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4345.6,
-            "range": "p90 +3.5",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1192.9,
-            "range": "p90 +5.6",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 224.6,
-            "range": "p90 +4.0",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 73,
-            "range": "p90 +0.0",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "29139614+renovate[bot]@users.noreply.github.com",
-            "name": "renovate[bot]",
-            "username": "renovate[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "574a8a72c96007859107c841e2353e6da696c9e7",
-          "message": "chore(deps): update dependency @cloudflare/vitest-plugin to v1.13.0 (#439)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-18T23:14:30+08:00",
-          "tree_id": "15e2e5773f48635d572d925e6262efab4c12d4bb",
-          "url": "https://github.com/andrewheberle/flarefs/commit/574a8a72c96007859107c841e2353e6da696c9e7"
-        },
-        "date": 1797608926974,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4345.5,
-            "range": "p90 +18.9",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1205.6,
-            "range": "p90 +8.1",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 225.8,
-            "range": "p90 +2.6",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 72.4,
-            "range": "p90 +0.2",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "2d8362ff4b6259c354a44b036d20adbc6ece5e58",
-          "message": "perf(client): send only the extents that changed in a Commit (#489)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-18T15:55:31Z",
-          "tree_id": "4f08b2b1e4b32d112841f266d46efd62d8a0a383",
-          "url": "https://github.com/andrewheberle/flarefs/commit/2d8362ff4b6259c354a44b036d20adbc6ece5e58"
-        },
-        "date": 1797610815037,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4337,
-            "range": "p90 +1.3",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1199.7,
-            "range": "p90 +179.4",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 227,
-            "range": "p90 +0.5",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 61.4,
-            "range": "p90 +0.4",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "7a4434bd9a1ba04a6f0cf44c7a4229ac9af84f70",
-          "message": "perf: read only what changed in a file's extents since the client's copy (#490)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-19T01:12:09Z",
-          "tree_id": "b6ae7ff44bd519eadeb3929cbfaa060a6f7f1f93",
-          "url": "https://github.com/andrewheberle/flarefs/commit/7a4434bd9a1ba04a6f0cf44c7a4229ac9af84f70"
-        },
-        "date": 1797644175924,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4334.2,
-            "range": "p90 +6.2",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1213.9,
-            "range": "p90 +103.3",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 223.4,
-            "range": "p90 +0.8",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 63.6,
-            "range": "p90 +0.0",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "392b27a7c94155a03922f6ce4b1cea12cf704ec0",
-          "message": "feat: give a Volume an Incarnation, and react in the client when a Rollback changes it (#493)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-19T04:01:46Z",
-          "tree_id": "8c928901849de66cef2ede02c3544c3304cb1768",
-          "url": "https://github.com/andrewheberle/flarefs/commit/392b27a7c94155a03922f6ce4b1cea12cf704ec0"
-        },
-        "date": 1797654371421,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4338.1,
-            "range": "p90 +5.3",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1212.6,
-            "range": "p90 +157.0",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 226.4,
-            "range": "p90 +0.3",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 62.1,
-            "range": "p90 +0.1",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "fc3b3b2c081c0e0895e67458d02b3b90244381b3",
-          "message": "feat(server): let the operator roll a Volume back to a moment in the last 30 days (#495)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-19T05:50:20Z",
-          "tree_id": "039bb779cd3446b0322e1a5de915ccf44ed4c372",
-          "url": "https://github.com/andrewheberle/flarefs/commit/fc3b3b2c081c0e0895e67458d02b3b90244381b3"
-        },
-        "date": 1797660848001,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4334.5,
-            "range": "p90 +69.7",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1190.9,
-            "range": "p90 +163.5",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 222.7,
-            "range": "p90 +0.5",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 59.9,
-            "range": "p90 +1.6",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "0ade5c4ba7383e89fbcd123affaf44ec18f8bdba",
-          "message": "feat(server): export a Volume, sealed, for Backups (#497)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-19T07:48:07Z",
-          "tree_id": "42ec23ffadc46e09ae131b32292801083e582121",
-          "url": "https://github.com/andrewheberle/flarefs/commit/0ade5c4ba7383e89fbcd123affaf44ec18f8bdba"
-        },
-        "date": 1797667945961,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4341.7,
-            "range": "p90 +6.6",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1194.7,
-            "range": "p90 +20.1",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 224.8,
-            "range": "p90 +1.1",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 61.6,
-            "range": "p90 +7.0",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "29139614+renovate[bot]@users.noreply.github.com",
-            "name": "renovate[bot]",
-            "username": "renovate[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "058b71e60d517407309203c05a2fc4461641f758",
-          "message": "chore(deps): update debian:trixie docker digest to a6a49c7 (#494)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-19T16:16:59+08:00",
-          "tree_id": "17dc5edee46017ed31f734738af1e288fd4c2fc3",
-          "url": "https://github.com/andrewheberle/flarefs/commit/058b71e60d517407309203c05a2fc4461641f758"
-        },
-        "date": 1797669960626,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4338.2,
-            "range": "p90 +14.2",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1194.3,
-            "range": "p90 +14.4",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 226,
-            "range": "p90 +0.5",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 62,
-            "range": "p90 +3.0",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "29139614+renovate[bot]@users.noreply.github.com",
-            "name": "renovate[bot]",
-            "username": "renovate[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "c20a882f291a6dfb291725c588c781df29349c5d",
-          "message": "chore(deps): update actions/create-github-app-token action to v3.5.0 (#492)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-19T16:17:26+08:00",
-          "tree_id": "91def05078617b68aeb5c9f8b8f3c48e5c2ccab2",
-          "url": "https://github.com/andrewheberle/flarefs/commit/c20a882f291a6dfb291725c588c781df29349c5d"
-        },
-        "date": 1797669989835,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4343.2,
-            "range": "p90 +7.8",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1196.8,
-            "range": "p90 +0.8",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 222.9,
-            "range": "p90 +0.9",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 60.1,
-            "range": "p90 +0.0",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "29139614+renovate[bot]@users.noreply.github.com",
-            "name": "renovate[bot]",
-            "username": "renovate[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "5018104982655bfde9cdd3a81b93e1d7c4407474",
-          "message": "chore(deps): update googleapis/release-please-action action to v5.0.4 (#491)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-19T16:17:58+08:00",
-          "tree_id": "4bab545e9fc03a1980fda40427992182a1841a42",
-          "url": "https://github.com/andrewheberle/flarefs/commit/5018104982655bfde9cdd3a81b93e1d7c4407474"
-        },
-        "date": 1797670168784,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4376.5,
-            "range": "p90 +326.5",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1197.2,
-            "range": "p90 +37.1",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 225.8,
-            "range": "p90 +0.2",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 60.1,
-            "range": "p90 +0.3",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "89f63bdc65b20fd3a4491f56fab8499a83f0dd4e",
-          "message": "feat(client): take Backups of a Volume into a local folder (#498)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-19T09:17:07Z",
-          "tree_id": "ba3df52e072678c36319d435e1da3cd15577877b",
-          "url": "https://github.com/andrewheberle/flarefs/commit/89f63bdc65b20fd3a4491f56fab8499a83f0dd4e"
-        },
-        "date": 1797673297471,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4336.6,
-            "range": "p90 +2.7",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1199.3,
-            "range": "p90 +151.8",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 221.7,
-            "range": "p90 +1.6",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 60.3,
-            "range": "p90 +0.3",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "4a7536a25251958ee4ef9c7506e3ba6679973d64",
-          "message": "feat(client): schedule Backups with systemd units and a container image (#500)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-19T09:56:28Z",
-          "tree_id": "0d24f788b364c35182aefda7053e2766621397e2",
-          "url": "https://github.com/andrewheberle/flarefs/commit/4a7536a25251958ee4ef9c7506e3ba6679973d64"
-        },
-        "date": 1797675660042,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4346.1,
-            "range": "p90 +15.8",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1199.1,
-            "range": "p90 +10.2",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 224.8,
-            "range": "p90 +1.7",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 62.2,
-            "range": "p90 +0.5",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "bfa61c9631e4ceee04520b8fc8e1b551674a75a9",
-          "message": "docs: settle restoring files from a Backup, and repairing lost chunks (#502)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-19T18:03:58+08:00",
-          "tree_id": "68f1d5a15359f92c0c3dc4cfc9169304440720e6",
-          "url": "https://github.com/andrewheberle/flarefs/commit/bfa61c9631e4ceee04520b8fc8e1b551674a75a9"
-        },
-        "date": 1797676087162,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4320.9,
-            "range": "p90 +11.8",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1185.3,
-            "range": "p90 +11.3",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 220.2,
-            "range": "p90 +0.5",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 58.9,
-            "range": "p90 +0.4",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "2bac1addd38fe162dbfd2d619776309a234da4a0",
-          "message": "feat(client): list the snapshots and files in a Backup (#503)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-19T11:05:38Z",
-          "tree_id": "81ba609364b517bfeb447a9fb6dd885b05ba5ada",
-          "url": "https://github.com/andrewheberle/flarefs/commit/2bac1addd38fe162dbfd2d619776309a234da4a0"
-        },
-        "date": 1797679779275,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4330.3,
-            "range": "p90 +8.1",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1204.7,
-            "range": "p90 +120.4",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 224.7,
-            "range": "p90 +2.2",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 60.9,
-            "range": "p90 +0.8",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "71afd0a0cf7ccf29b344486b1ee50692b6b568a3",
-          "message": "test(client): hold a chunk request from the server until its cost has nearly passed (#518)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-19T12:03:19Z",
-          "tree_id": "1ba62589bb55c2a75cf522e353cc84edc42758f9",
-          "url": "https://github.com/andrewheberle/flarefs/commit/71afd0a0cf7ccf29b344486b1ee50692b6b568a3"
-        },
-        "date": 1797683269465,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4338.6,
-            "range": "p90 +1.3",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1185,
-            "range": "p90 +22.2",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 221.2,
-            "range": "p90 +3.6",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 60.4,
-            "range": "p90 +0.9",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "bef7f8505286fd835e99fcbf704d3100cfe2ae84",
-          "message": "feat(client): restore files from a Backup to a local folder (#517)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-19T12:20:36Z",
-          "tree_id": "ee723e5ee04326cd09dd767719162dc27f68bac6",
-          "url": "https://github.com/andrewheberle/flarefs/commit/bef7f8505286fd835e99fcbf704d3100cfe2ae84"
-        },
-        "date": 1797684408625,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4335,
-            "range": "p90 +238.1",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1212.8,
-            "range": "p90 +5.4",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 225.9,
-            "range": "p90 +0.2",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 61.4,
-            "range": "p90 +3.5",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "b0447658ff28227f6ade20fa170da25ed6f653b1",
-          "message": "docs: settle Chunk passes for chunk requests (ADR 0046) (#522)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-19T20:30:10+08:00",
-          "tree_id": "77d7e4aeb949564a597a7bb99aefef66af8b5cad",
-          "url": "https://github.com/andrewheberle/flarefs/commit/b0447658ff28227f6ade20fa170da25ed6f653b1"
-        },
-        "date": 1797684951278,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4335.7,
-            "range": "p90 +34.3",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1207.5,
-            "range": "p90 +4.4",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 230,
-            "range": "p90 +0.7",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 59.3,
-            "range": "p90 +1.5",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "98ae883759fad2c03da1ba342c40a177a2e09c87",
-          "message": "test(client): recalibrate the common proxy profile's upload cost (#521)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-19T12:36:43Z",
-          "tree_id": "10d365f88647bab27c51888fe00fd81821bf5b17",
-          "url": "https://github.com/andrewheberle/flarefs/commit/98ae883759fad2c03da1ba342c40a177a2e09c87"
-        },
-        "date": 1797685226713,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4332.5,
-            "range": "p90 +11.1",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1000.9,
-            "range": "p90 +131.2",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 225.6,
-            "range": "p90 +0.5",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 62.6,
-            "range": "p90 +1.4",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "29139614+renovate[bot]@users.noreply.github.com",
-            "name": "renovate[bot]",
-            "username": "renovate[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "3e2140b51baa6c456d50359a94ff7b4dcd592768",
-          "message": "chore(deps): update golangci/golangci-lint-action action to v10 (#520)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-19T21:20:01+08:00",
-          "tree_id": "af31372cb09d639e8575e1d2b2d90723a1fd9695",
-          "url": "https://github.com/andrewheberle/flarefs/commit/3e2140b51baa6c456d50359a94ff7b4dcd592768"
-        },
-        "date": 1797687867106,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4337.6,
-            "range": "p90 +13.0",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 996,
-            "range": "p90 +20.3",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 226.5,
-            "range": "p90 +1.7",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 63.1,
-            "range": "p90 +1.0",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "c582eb2fe80f754fce735d5606f8345d185a47e3",
-          "message": "fix(server): answer a client's WebSocket close (#525)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-19T14:39:59Z",
-          "tree_id": "aa6f1c958e104a5e349ea6bebb6afe36e29d7232",
-          "url": "https://github.com/andrewheberle/flarefs/commit/c582eb2fe80f754fce735d5606f8345d185a47e3"
-        },
-        "date": 1797692252228,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4331.6,
-            "range": "p90 +1.9",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1003.7,
-            "range": "p90 +143.6",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 221.6,
-            "range": "p90 +1.6",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 60,
-            "range": "p90 +1.0",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "2601888364c436567729a3331df377eabce55fe6",
-          "message": "feat(server): authorize chunk requests by a Chunk pass, without KV (#524)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-19T15:06:54Z",
-          "tree_id": "3200cbe1db0f89d0bcb4b361e94ba8b66d58f95c",
-          "url": "https://github.com/andrewheberle/flarefs/commit/2601888364c436567729a3331df377eabce55fe6"
-        },
-        "date": 1797693932503,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4332.4,
-            "range": "p90 +9.5",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1003.8,
-            "range": "p90 +153.8",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 221.2,
-            "range": "p90 +3.2",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 60.5,
-            "range": "p90 +1.5",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "f0046d0368b68bd19ad1426df8944c4b37ef5ab8",
-          "message": "feat(client): restore a whole Volume with flarefs restore --to-volume (#526)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-20T05:41:01+08:00",
-          "tree_id": "b77fc7ac363067886d2da74c30ea87567dfcdef2",
-          "url": "https://github.com/andrewheberle/flarefs/commit/f0046d0368b68bd19ad1426df8944c4b37ef5ab8"
-        },
-        "date": 1797717499349,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4329.8,
-            "range": "p90 +6.9",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1003.9,
-            "range": "p90 +176.3",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 225.1,
-            "range": "p90 +1.3",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 62.8,
-            "range": "p90 +0.5",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "03a0d81d6120c50ffe26ee4a42d84310f5510ceb",
-          "message": "feat(client): send the Session's Chunk pass on chunk requests (#527)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-20T07:22:00+08:00",
-          "tree_id": "8f029e05b74ba8c72afbfff8946d0b41577afa27",
-          "url": "https://github.com/andrewheberle/flarefs/commit/03a0d81d6120c50ffe26ee4a42d84310f5510ceb"
-        },
-        "date": 1797723503124,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4334.8,
-            "range": "p90 +5.6",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1002.1,
-            "range": "p90 +39.5",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 224,
-            "range": "p90 +0.8",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 61.4,
-            "range": "p90 +1.3",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "8a6daa1219f003bea9324a7aeb1b93cacd806552",
-          "message": "fix(client): renew a sign-in in turn with other processes on the Device (#529)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-20T09:28:01+08:00",
-          "tree_id": "d6814b328256cbda23d1b214eaecf6ecd3faad5d",
-          "url": "https://github.com/andrewheberle/flarefs/commit/8a6daa1219f003bea9324a7aeb1b93cacd806552"
-        },
-        "date": 1797731133432,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4359.9,
-            "range": "p90 +53.2",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1017,
-            "range": "p90 +90.2",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 296.7,
-            "range": "p90 +87.2",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 68.2,
-            "range": "p90 +20.4",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "d4ef93a1433bc4099051f6a3e44c7a0cd288b8df",
-          "message": "feat(client): restore several files at once to a Volume (#530)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-20T10:05:13+08:00",
-          "tree_id": "1aa8927c1df18819b67629f1a2110e820ce42d2c",
-          "url": "https://github.com/andrewheberle/flarefs/commit/d4ef93a1433bc4099051f6a3e44c7a0cd288b8df"
-        },
-        "date": 1797733293376,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4333.5,
-            "range": "p90 +13.0",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1020.3,
-            "range": "p90 +121.8",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 224.8,
-            "range": "p90 +0.2",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 61.3,
-            "range": "p90 +0.6",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "98079ba4461ced370a441fe477243837b9693a8f",
-          "message": "feat: repair a Volume's lost chunks from a Backup (#531)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-20T11:18:33+08:00",
-          "tree_id": "cc6532cd8573b4f6d5aef1bf1e92cfbb025132a0",
-          "url": "https://github.com/andrewheberle/flarefs/commit/98079ba4461ced370a441fe477243837b9693a8f"
-        },
-        "date": 1797737699459,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4330.8,
-            "range": "p90 +22.9",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1021.9,
-            "range": "p90 +131.6",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 226,
-            "range": "p90 +1.6",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 62.7,
-            "range": "p90 +2.1",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "29821dced09a1f24ad34e8e022bb21e5ca64f03c",
-          "message": "feat: send Device settings in HelloResult (#533)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-20T04:35:05Z",
-          "tree_id": "514c18d277b32d4d835888a8e7f15aeefe94d994",
-          "url": "https://github.com/andrewheberle/flarefs/commit/29821dced09a1f24ad34e8e022bb21e5ca64f03c"
-        },
-        "date": 1797742280983,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4342.3,
-            "range": "p90 +1.2",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 990.6,
-            "range": "p90 +33.9",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 227.4,
-            "range": "p90 +1.4",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 61.6,
-            "range": "p90 +1.0",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "8a88b03171025607c7e6c03ee0cf30ad2fb5ad96",
-          "message": "feat(client): check that a Backup is whole and can be opened (#534)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-20T05:38:25Z",
-          "tree_id": "79c32ac2b7d586ea9b2d2200adf95312a61ddfba",
-          "url": "https://github.com/andrewheberle/flarefs/commit/8a88b03171025607c7e6c03ee0cf30ad2fb5ad96"
-        },
-        "date": 1797746099404,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4339.1,
-            "range": "p90 +16.8",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1021.4,
-            "range": "p90 +12.5",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 222.8,
-            "range": "p90 +1.2",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 62.4,
-            "range": "p90 +0.6",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "d6b28625f61ddd44048ca3e18bcf8615d0af31cb",
-          "message": "feat(server): admin routes to set Device settings (#535)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-20T14:52:25+08:00",
-          "tree_id": "4d8f50c2b9d3cfee9c848e6f4e53de3d1fa5f49a",
-          "url": "https://github.com/andrewheberle/flarefs/commit/d6b28625f61ddd44048ca3e18bcf8615d0af31cb"
-        },
-        "date": 1797750706218,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4338.6,
-            "range": "p90 +19.2",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1007.5,
-            "range": "p90 +54.4",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 224.8,
-            "range": "p90 +1.0",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 61.2,
-            "range": "p90 +167.8",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "836b545dce5d8faccac0c2928ea91d376e6333c0",
-          "message": "feat(client): apply Device settings from the first Hello (#536)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-20T16:00:19+08:00",
-          "tree_id": "e200d0b049d92ccd1d2fdc35668a0baaf07b84c9",
-          "url": "https://github.com/andrewheberle/flarefs/commit/836b545dce5d8faccac0c2928ea91d376e6333c0"
-        },
-        "date": 1797754607193,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4326.7,
-            "range": "p90 +2.7",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 990,
-            "range": "p90 +5.6",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 222.7,
-            "range": "p90 +1.2",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 59.4,
-            "range": "p90 +2.5",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "ab5ad1b57d0645155713ae0ac25c12666d9ec734",
-          "message": "feat(client): prune a Backup's old snapshots (#537)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-20T16:40:44+08:00",
-          "tree_id": "d1b0d459f6bda93b25f54423ca166ca648826a2b",
-          "url": "https://github.com/andrewheberle/flarefs/commit/ab5ad1b57d0645155713ae0ac25c12666d9ec734"
-        },
-        "date": 1797757045079,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4346.6,
-            "range": "p90 +12.2",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1032.1,
-            "range": "p90 +106.1",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 227.2,
-            "range": "p90 +0.4",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 62.7,
-            "range": "p90 +0.4",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "a2bd7ae78558f0d5313b52e60378c264c1dab8ea",
-          "message": "feat(client): push metrics over OTLP with --metrics (#538)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-20T10:25:05Z",
-          "tree_id": "461d6632c044738b90d9eae74c89f32e01dbbac7",
-          "url": "https://github.com/andrewheberle/flarefs/commit/a2bd7ae78558f0d5313b52e60378c264c1dab8ea"
-        },
-        "date": 1797763398602,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4362.7,
-            "range": "p90 +1275.3",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1121.6,
-            "range": "p90 +65.9",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 371.1,
-            "range": "p90 +37.2",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 60.3,
-            "range": "p90 +1.1",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "1817155945b562b52a3785de76a5342497f3ba00",
-          "message": "fix(server): close Sessions whose Grant has expired when revoking (#539)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-20T10:59:11Z",
-          "tree_id": "88fdd6c0c61aff413dd10fb2c85daa25f3ae04d2",
-          "url": "https://github.com/andrewheberle/flarefs/commit/1817155945b562b52a3785de76a5342497f3ba00"
-        },
-        "date": 1797765425602,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5203.3,
-            "range": "p90 +130.5",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1127.6,
-            "range": "p90 +142.4",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 224.6,
-            "range": "p90 +0.1",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 85.2,
-            "range": "p90 +6.8",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "1c16e062827f9d0326fe517dd4eff18aa8aff303",
-          "message": "feat(client): push logs over OTLP with --logs (#541)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-20T12:29:13Z",
-          "tree_id": "4ab1ddf275871bc21d7b341bf315586f9db7717f",
-          "url": "https://github.com/andrewheberle/flarefs/commit/1c16e062827f9d0326fe517dd4eff18aa8aff303"
-        },
-        "date": 1797770747194,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4329.1,
-            "range": "p90 +38.8",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 982.2,
-            "range": "p90 +31.8",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 226.3,
-            "range": "p90 +0.2",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 60.3,
-            "range": "p90 +0.4",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "29139614+renovate[bot]@users.noreply.github.com",
-            "name": "renovate[bot]",
-            "username": "renovate[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "baa332f9ec7aab7e8361320c4998bd6a68de1a8a",
-          "message": "fix(deps): update module go.opentelemetry.io/proto/otlp to v1.12.0 (#540)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-20T20:38:21+08:00",
-          "tree_id": "aa623c0b60db1e9dc7e04ce1bf26670756ece617",
-          "url": "https://github.com/andrewheberle/flarefs/commit/baa332f9ec7aab7e8361320c4998bd6a68de1a8a"
-        },
-        "date": 1797771385698,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4338.1,
-            "range": "p90 +12.3",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 996,
-            "range": "p90 +258.5",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 224.1,
-            "range": "p90 +1.1",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 61.2,
-            "range": "p90 +35.8",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "339930010+shrew-releaser[bot]@users.noreply.github.com",
-            "name": "shrew-releaser[bot]",
-            "username": "shrew-releaser[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "a55a9b47a53fc5795a9a7b25e07115205b2504ed",
-          "message": "chore(release): v0.8.0 (#480)\n\nCo-authored-by: shrew-releaser[bot] <339930010+shrew-releaser[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-20T12:58:29Z",
-          "tree_id": "c5cdb7b5bab4f5cd81fbf1e2e09666f9924b1744",
-          "url": "https://github.com/andrewheberle/flarefs/commit/a55a9b47a53fc5795a9a7b25e07115205b2504ed"
-        },
-        "date": 1797772474090,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4344.9,
-            "range": "p90 +57.0",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1023.6,
-            "range": "p90 +55.6",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 225.7,
-            "range": "p90 +0.8",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 60.6,
-            "range": "p90 +0.6",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "c9ead748b67be8473fff92b038a5333886960617",
-          "message": "docs: bring the README's features, what works and roadmap up to date (#543)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-20T21:16:46+08:00",
-          "tree_id": "b972d85e33479dedc2c7bda5f082d295004c96ac",
-          "url": "https://github.com/andrewheberle/flarefs/commit/c9ead748b67be8473fff92b038a5333886960617"
-        },
-        "date": 1797773585126,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4344.5,
-            "range": "p90 +3.1",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1026,
-            "range": "p90 +139.2",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 224.2,
-            "range": "p90 +2.8",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 61.9,
-            "range": "p90 +0.6",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "297e5238d5efb8fb1530a1b3d566818d8b370df4",
-          "message": "fix: send the Chunk pass in a header Workers Logs redact (#549)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-20T14:51:46Z",
-          "tree_id": "5c0306e969f8393f9163273eaffb3e854e4731b9",
-          "url": "https://github.com/andrewheberle/flarefs/commit/297e5238d5efb8fb1530a1b3d566818d8b370df4"
-        },
-        "date": 1797779320174,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5207.7,
-            "range": "p90 +1426.8",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1085.2,
-            "range": "p90 +352.8",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 225.5,
-            "range": "p90 +0.1",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 60.9,
-            "range": "p90 +0.7",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "339930010+shrew-releaser[bot]@users.noreply.github.com",
-            "name": "shrew-releaser[bot]",
-            "username": "shrew-releaser[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "de3e497209ba1b10da8334bd927ee251f14e6160",
-          "message": "chore(release): v0.8.1 (#550)\n\nCo-authored-by: shrew-releaser[bot] <339930010+shrew-releaser[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-21T08:56:32+08:00",
-          "tree_id": "de7e9fa1a851cb54ec2022fe57ec3f4f54ebd216",
-          "url": "https://github.com/andrewheberle/flarefs/commit/de3e497209ba1b10da8334bd927ee251f14e6160"
-        },
-        "date": 1797815543895,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4320.4,
-            "range": "p90 +16.2",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1006.1,
-            "range": "p90 +10.0",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 226.1,
-            "range": "p90 +0.4",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 60.2,
-            "range": "p90 +5.0",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "aaba667d0ce748bf2aa80f8d2939680b56ba3837",
-          "message": "docs: enable traces as well as logs in the example Worker observability config (#551)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-21T01:08:59Z",
-          "tree_id": "7037bf5a61a76329134f3b2f53b4560e4e0ce7d7",
-          "url": "https://github.com/andrewheberle/flarefs/commit/aaba667d0ce748bf2aa80f8d2939680b56ba3837"
-        },
-        "date": 1797816305271,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4329.2,
-            "range": "p90 +7.3",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1018.1,
-            "range": "p90 +126.1",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 223.8,
-            "range": "p90 +1.3",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 61,
-            "range": "p90 +0.3",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "88a78ec5bdfb454a6e5cb06ec917bdfce1a8f282",
-          "message": "feat(server): describe calls and chunk requests in the Worker's traces (#553)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-21T02:12:58Z",
-          "tree_id": "f589ef0a876a378602fc395a0c8b2bcd8ad58b98",
-          "url": "https://github.com/andrewheberle/flarefs/commit/88a78ec5bdfb454a6e5cb06ec917bdfce1a8f282"
-        },
-        "date": 1797820164952,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4327.8,
-            "range": "p90 +7.0",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1025.4,
-            "range": "p90 +157.1",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 225.8,
-            "range": "p90 +0.5",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 60.7,
-            "range": "p90 +0.2",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "f0ebf04ed68db08afbfaa642c5ca340ee74447f2",
-          "message": "perf(client): let a Commit's chunk fetches use every transfer slot (#560)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-21T10:44:03+08:00",
-          "tree_id": "171d699da06ed775af6f05bbf9fad49b3f7859ee",
-          "url": "https://github.com/andrewheberle/flarefs/commit/f0ebf04ed68db08afbfaa642c5ca340ee74447f2"
-        },
-        "date": 1797821998190,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4326.8,
-            "range": "p90 +15.4",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 829.9,
-            "range": "p90 +7.1",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 225.4,
-            "range": "p90 +0.6",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 61,
-            "range": "p90 +3.6",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "6152ecfaf0cf68584dc8aec3c44e352fd60c1865",
-          "message": "fix(server): record a held Commit's wait on its own span (#561)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-21T11:42:09+08:00",
-          "tree_id": "deca229c9d96e13b29c9d6a6f62470ef93b5e978",
-          "url": "https://github.com/andrewheberle/flarefs/commit/6152ecfaf0cf68584dc8aec3c44e352fd60c1865"
-        },
-        "date": 1797825729171,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4377.8,
-            "range": "p90 +3.4",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 849.5,
-            "range": "p90 +26.0",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 225.7,
-            "range": "p90 +6.2",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 63.6,
-            "range": "p90 +3.5",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "abb99939d7cb83b36cde31fe970345bdd960afc6",
-          "message": "perf(client): fetch only the chunks a re-cut needs around a change (#562)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-21T04:17:35Z",
-          "tree_id": "9918f8500503803069fa5f6f33197c3b57cffa13",
-          "url": "https://github.com/andrewheberle/flarefs/commit/abb99939d7cb83b36cde31fe970345bdd960afc6"
-        },
-        "date": 1797827673652,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4331.3,
-            "range": "p90 +31.9",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 590.6,
-            "range": "p90 +28.6",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 224.8,
-            "range": "p90 +3.4",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 60.7,
-            "range": "p90 +0.2",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "a4754e7544a6b2f8c35321ab036f54ad2ba867d9",
-          "message": "perf(client): give a folder this Session just created an empty listing (#565)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-21T14:06:03+08:00",
-          "tree_id": "618c9493856bbffc7fc40080baa4a2e68cf0e240",
-          "url": "https://github.com/andrewheberle/flarefs/commit/a4754e7544a6b2f8c35321ab036f54ad2ba867d9"
-        },
-        "date": 1797834118196,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4347.7,
-            "range": "p90 +11.0",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 585.9,
-            "range": "p90 +32.1",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 226.9,
-            "range": "p90 +1.5",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 59.1,
-            "range": "p90 +1.0",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "29139614+renovate[bot]@users.noreply.github.com",
-            "name": "renovate[bot]",
-            "username": "renovate[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "e3adcaaf5fb1b45727d5cf7f5a73d58cd73aaf3b",
-          "message": "chore(deps): update azure/login action to v3.1.1 (#567)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-21T14:34:59+08:00",
-          "tree_id": "30bb2a378e5d68dc5dab7aef98f04f6980a39614",
-          "url": "https://github.com/andrewheberle/flarefs/commit/e3adcaaf5fb1b45727d5cf7f5a73d58cd73aaf3b"
-        },
-        "date": 1797835833108,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4332.8,
-            "range": "p90 +7.5",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 585.3,
-            "range": "p90 +172.0",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 224.2,
-            "range": "p90 +1.5",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 59.2,
-            "range": "p90 +5.3",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "89c782582ac4fe23a92b8a78a1059db659fc1c65",
-          "message": "perf(server): put an uploaded chunk in the edge cache (#564)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-21T18:27:19+08:00",
-          "tree_id": "5b984953dc91a40bdfc3450b80601a8cb378c982",
-          "url": "https://github.com/andrewheberle/flarefs/commit/89c782582ac4fe23a92b8a78a1059db659fc1c65"
-        },
-        "date": 1797850024927,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4342.1,
-            "range": "p90 +24.2",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 599.2,
-            "range": "p90 +16.1",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 227,
-            "range": "p90 +0.7",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 59.1,
-            "range": "p90 +0.2",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "ac1350389f9a90426e59055c8092b3073538ac79",
-          "message": "fix(client): download a cached chunk again when its file is missing (#568)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-21T19:22:59+08:00",
-          "tree_id": "cb1e34d3cd57a0a7cb15cfefb2fe287893ec665f",
-          "url": "https://github.com/andrewheberle/flarefs/commit/ac1350389f9a90426e59055c8092b3073538ac79"
-        },
-        "date": 1797853169611,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4425.1,
-            "range": "p90 +202.2",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 595.3,
-            "range": "p90 +57.0",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 224.4,
-            "range": "p90 +1.2",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 59.3,
-            "range": "p90 +21.8",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "29139614+renovate[bot]@users.noreply.github.com",
-            "name": "renovate[bot]",
-            "username": "renovate[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "23141c3a38c447478766636d8fe4091ce63d4530",
-          "message": "chore(deps): update debian:trixie docker digest to db311a2 (#552)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-21T22:18:19+08:00",
-          "tree_id": "b24c2914c992eb16e48eac7072920963a10a146c",
-          "url": "https://github.com/andrewheberle/flarefs/commit/23141c3a38c447478766636d8fe4091ce63d4530"
-        },
-        "date": 1797863651630,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4324.4,
-            "range": "p90 +18.2",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 590,
-            "range": "p90 +8.2",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 222.3,
-            "range": "p90 +1.0",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 57.2,
-            "range": "p90 +0.0",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "5d5f7a81d9eb111d618e5d74edf08d74862ee7b5",
-          "message": "perf(client): refuse a clash with this Session's own Share modes before asking the server (#571)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-21T22:54:45+08:00",
-          "tree_id": "bd68b61f16d017d9a88541c08524525f01e3b45f",
-          "url": "https://github.com/andrewheberle/flarefs/commit/5d5f7a81d9eb111d618e5d74edf08d74862ee7b5"
-        },
-        "date": 1797865843876,
-        "tool": "customSmallerIsBetter",
-        "benches": [
           {
             "name": "read-large-file-cold/read",
             "value": 4344,
@@ -20206,6 +17804,7 @@ window.BENCHMARK_DATA = {
         ]
       }
     ],
+    "scenarios-linux-noisy": [],
     "scenarios-windows-steady": [
       {
         "commit": {
@@ -20389,6 +17988,34 @@ window.BENCHMARK_DATA = {
             "value": 54.5,
             "range": "p90 +2.1",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5121.2,
+            "range": "p90 +120.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1216.3,
+            "range": "p90 +59.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 338.1,
+            "range": "p90 +52.1",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 138.9,
+            "range": "p90 +31.0",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -20574,6 +18201,34 @@ window.BENCHMARK_DATA = {
             "value": 56,
             "range": "p90 +0.4",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5040.7,
+            "range": "p90 +41.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1207.9,
+            "range": "p90 +23.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 225.4,
+            "range": "p90 +1.2",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 92.9,
+            "range": "p90 +0.1",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -20759,6 +18414,34 @@ window.BENCHMARK_DATA = {
             "value": 56,
             "range": "p90 +0.8",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5066,
+            "range": "p90 +18.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1221.6,
+            "range": "p90 +0.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 226.5,
+            "range": "p90 +1.4",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 96,
+            "range": "p90 +0.1",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -20944,6 +18627,34 @@ window.BENCHMARK_DATA = {
             "value": 55.5,
             "range": "p90 +0.6",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4956.8,
+            "range": "p90 +223.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1231.3,
+            "range": "p90 +146.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 296.1,
+            "range": "p90 +60.1",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 91.7,
+            "range": "p90 +48.4",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -21101,6 +18812,34 @@ window.BENCHMARK_DATA = {
             "value": 56,
             "range": "p90 +0.1",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5023.1,
+            "range": "p90 +111.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1193.1,
+            "range": "p90 +12.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 275.8,
+            "range": "p90 +164.4",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 228.3,
+            "range": "p90 +61.0",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -21286,6 +19025,34 @@ window.BENCHMARK_DATA = {
             "value": 55.3,
             "range": "p90 +0.8",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5045.1,
+            "range": "p90 +43.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1229.3,
+            "range": "p90 +7.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 338.4,
+            "range": "p90 +7.8",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 115.1,
+            "range": "p90 +44.6",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -21471,6 +19238,34 @@ window.BENCHMARK_DATA = {
             "value": 55.9,
             "range": "p90 +0.7",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5103.3,
+            "range": "p90 +77.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1206.8,
+            "range": "p90 +48.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 263.3,
+            "range": "p90 +52.9",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 175.3,
+            "range": "p90 +98.4",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -21656,6 +19451,34 @@ window.BENCHMARK_DATA = {
             "value": 56.3,
             "range": "p90 +0.9",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4993.7,
+            "range": "p90 +7.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1214.2,
+            "range": "p90 +2.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 230.5,
+            "range": "p90 +2.0",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 92.3,
+            "range": "p90 +2.0",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -21841,6 +19664,34 @@ window.BENCHMARK_DATA = {
             "value": 56.6,
             "range": "p90 +0.3",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5073.4,
+            "range": "p90 +29.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1222.3,
+            "range": "p90 +7.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 227.7,
+            "range": "p90 +2.9",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 101.1,
+            "range": "p90 +0.4",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -22026,6 +19877,34 @@ window.BENCHMARK_DATA = {
             "value": 55.2,
             "range": "p90 +0.5",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4992.4,
+            "range": "p90 +7.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1243.9,
+            "range": "p90 +139.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 334.4,
+            "range": "p90 +177.9",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 88.8,
+            "range": "p90 +35.3",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -22211,6 +20090,34 @@ window.BENCHMARK_DATA = {
             "value": 56.5,
             "range": "p90 +0.4",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4983,
+            "range": "p90 +80.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1213.8,
+            "range": "p90 +13.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 229.2,
+            "range": "p90 +2.6",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 96.7,
+            "range": "p90 +0.5",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -22396,6 +20303,34 @@ window.BENCHMARK_DATA = {
             "value": 57.6,
             "range": "p90 +0.6",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5005.6,
+            "range": "p90 +124.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1230.7,
+            "range": "p90 +80.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 229.2,
+            "range": "p90 +1.1",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 96.2,
+            "range": "p90 +5.6",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -22581,6 +20516,34 @@ window.BENCHMARK_DATA = {
             "value": 55.7,
             "range": "p90 +3.4",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5016.8,
+            "range": "p90 +240.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1203.3,
+            "range": "p90 +8.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 226,
+            "range": "p90 +151.3",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 84.1,
+            "range": "p90 +3.1",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -22766,6 +20729,34 @@ window.BENCHMARK_DATA = {
             "value": 56.1,
             "range": "p90 +0.2",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5052.8,
+            "range": "p90 +6.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1200.4,
+            "range": "p90 +16.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 352.6,
+            "range": "p90 +43.5",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 91.1,
+            "range": "p90 +49.3",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -22951,6 +20942,34 @@ window.BENCHMARK_DATA = {
             "value": 55.5,
             "range": "p90 +2.5",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5077.2,
+            "range": "p90 +15.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1340.2,
+            "range": "p90 +13.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 226.4,
+            "range": "p90 +71.0",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 83.4,
+            "range": "p90 +1.6",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -23136,6 +21155,34 @@ window.BENCHMARK_DATA = {
             "value": 55.8,
             "range": "p90 +0.5",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5066.5,
+            "range": "p90 +121.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1224.2,
+            "range": "p90 +11.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 225.8,
+            "range": "p90 +2.1",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 93.6,
+            "range": "p90 +1.5",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -23321,6 +21368,34 @@ window.BENCHMARK_DATA = {
             "value": 56.3,
             "range": "p90 +1.8",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4990.7,
+            "range": "p90 +114.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1213.8,
+            "range": "p90 +21.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 227.6,
+            "range": "p90 +1.0",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 92.5,
+            "range": "p90 +0.2",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -23506,6 +21581,34 @@ window.BENCHMARK_DATA = {
             "value": 55.5,
             "range": "p90 +0.4",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5052.4,
+            "range": "p90 +62.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1222.7,
+            "range": "p90 +136.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 356.9,
+            "range": "p90 +46.3",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 100.8,
+            "range": "p90 +182.5",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -23691,6 +21794,34 @@ window.BENCHMARK_DATA = {
             "value": 55.3,
             "range": "p90 +0.6",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5050.7,
+            "range": "p90 +135.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1200.3,
+            "range": "p90 +48.6",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 271,
+            "range": "p90 +279.6",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 82,
+            "range": "p90 +16.7",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -23876,6 +22007,34 @@ window.BENCHMARK_DATA = {
             "value": 56.5,
             "range": "p90 +1.3",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5050.5,
+            "range": "p90 +82.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1199.4,
+            "range": "p90 +13.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 227,
+            "range": "p90 +0.7",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 94.4,
+            "range": "p90 +3.0",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -24061,6 +22220,34 @@ window.BENCHMARK_DATA = {
             "value": 56.8,
             "range": "p90 +0.9",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5053.1,
+            "range": "p90 +43.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1228,
+            "range": "p90 +15.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 228.2,
+            "range": "p90 +1.9",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 99.9,
+            "range": "p90 +1.7",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -24246,6 +22433,34 @@ window.BENCHMARK_DATA = {
             "value": 55.5,
             "range": "p90 +0.5",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5215.4,
+            "range": "p90 +98.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1210.6,
+            "range": "p90 +10.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 362.1,
+            "range": "p90 +168.0",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 98.6,
+            "range": "p90 +33.8",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -24431,6 +22646,34 @@ window.BENCHMARK_DATA = {
             "value": 55.8,
             "range": "p90 +0.6",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5061.1,
+            "range": "p90 +4.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1208.4,
+            "range": "p90 +74.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 280.2,
+            "range": "p90 +128.1",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 84.3,
+            "range": "p90 +0.1",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -24616,6 +22859,34 @@ window.BENCHMARK_DATA = {
             "value": 56,
             "range": "p90 +1.4",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5085.3,
+            "range": "p90 +73.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1205.5,
+            "range": "p90 +8.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 310,
+            "range": "p90 +99.0",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 99.7,
+            "range": "p90 +46.1",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -24801,6 +23072,34 @@ window.BENCHMARK_DATA = {
             "value": 55.4,
             "range": "p90 +0.4",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5071.7,
+            "range": "p90 +99.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1214.2,
+            "range": "p90 +1.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 296.3,
+            "range": "p90 +39.2",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 156.4,
+            "range": "p90 +0.4",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -24986,6 +23285,34 @@ window.BENCHMARK_DATA = {
             "value": 55.1,
             "range": "p90 +1.6",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4999.8,
+            "range": "p90 +115.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1192.6,
+            "range": "p90 +16.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 359,
+            "range": "p90 +103.6",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 74.5,
+            "range": "p90 +0.6",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -25171,6 +23498,34 @@ window.BENCHMARK_DATA = {
             "value": 55.8,
             "range": "p90 +0.4",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5184.6,
+            "range": "p90 +134.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1209.5,
+            "range": "p90 +10.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 431.7,
+            "range": "p90 +5.1",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 73.9,
+            "range": "p90 +4.8",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -25356,6 +23711,34 @@ window.BENCHMARK_DATA = {
             "value": 55.7,
             "range": "p90 +0.9",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5111.4,
+            "range": "p90 +127.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1211.8,
+            "range": "p90 +127.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 328.7,
+            "range": "p90 +32.7",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 147.9,
+            "range": "p90 +30.6",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -25541,6 +23924,34 @@ window.BENCHMARK_DATA = {
             "value": 55.7,
             "range": "p90 +0.1",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5170.8,
+            "range": "p90 +147.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1220,
+            "range": "p90 +23.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 301.4,
+            "range": "p90 +140.4",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 76.6,
+            "range": "p90 +10.0",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -25726,6 +24137,34 @@ window.BENCHMARK_DATA = {
             "value": 109.3,
             "range": "p90 +0.5",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5071.5,
+            "range": "p90 +46.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1213.7,
+            "range": "p90 +7.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 316.9,
+            "range": "p90 +205.8",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 73.9,
+            "range": "p90 +10.8",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -25911,6 +24350,34 @@ window.BENCHMARK_DATA = {
             "value": 108.9,
             "range": "p90 +0.9",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5036.1,
+            "range": "p90 +108.0",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1207.1,
+            "range": "p90 +1.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 429.7,
+            "range": "p90 +27.8",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 75.9,
+            "range": "p90 +22.2",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -26096,6 +24563,34 @@ window.BENCHMARK_DATA = {
             "value": 109.4,
             "range": "p90 +0.9",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5021.5,
+            "range": "p90 +66.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1203.9,
+            "range": "p90 +16.7",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 223.7,
+            "range": "p90 +26.6",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 75.6,
+            "range": "p90 +1.2",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -26281,6 +24776,34 @@ window.BENCHMARK_DATA = {
             "value": 111.2,
             "range": "p90 +1.7",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5058,
+            "range": "p90 +54.9",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1218.6,
+            "range": "p90 +11.3",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 378.1,
+            "range": "p90 +38.0",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 191.8,
+            "range": "p90 +1.0",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -26466,6 +24989,34 @@ window.BENCHMARK_DATA = {
             "value": 109.9,
             "range": "p90 +1.7",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5014.6,
+            "range": "p90 +76.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1227.7,
+            "range": "p90 +136.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 224.7,
+            "range": "p90 +0.1",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 81.2,
+            "range": "p90 +0.4",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -26651,6 +25202,34 @@ window.BENCHMARK_DATA = {
             "value": 109.9,
             "range": "p90 +1.4",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5099.5,
+            "range": "p90 +67.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1213.5,
+            "range": "p90 +67.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 255,
+            "range": "p90 +157.7",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 76.7,
+            "range": "p90 +14.2",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -26836,6 +25415,34 @@ window.BENCHMARK_DATA = {
             "value": 110.7,
             "range": "p90 +0.8",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5064.7,
+            "range": "p90 +12.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1203.7,
+            "range": "p90 +7.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 228.3,
+            "range": "p90 +2.1",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 81.4,
+            "range": "p90 +14.9",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -27021,6 +25628,34 @@ window.BENCHMARK_DATA = {
             "value": 110.4,
             "range": "p90 +0.8",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5054.8,
+            "range": "p90 +34.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1239.1,
+            "range": "p90 +138.4",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 225.2,
+            "range": "p90 +1.5",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 80.2,
+            "range": "p90 +0.6",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -27206,6 +25841,34 @@ window.BENCHMARK_DATA = {
             "value": 111,
             "range": "p90 +0.9",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5088.5,
+            "range": "p90 +6.1",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1244.8,
+            "range": "p90 +130.5",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 344.8,
+            "range": "p90 +190.0",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 78.6,
+            "range": "p90 +165.5",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -27391,6 +26054,34 @@ window.BENCHMARK_DATA = {
             "value": 110.1,
             "range": "p90 +0.8",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 5059.4,
+            "range": "p90 +33.8",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1218.8,
+            "range": "p90 +16.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 227.3,
+            "range": "p90 +0.3",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 80.9,
+            "range": "p90 +3.4",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -27576,6 +26267,34 @@ window.BENCHMARK_DATA = {
             "value": 111,
             "range": "p90 +0.6",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "unit": "ms",
+            "value": 4977.3,
+            "range": "p90 +99.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "unit": "ms",
+            "value": 1227.4,
+            "range": "p90 +161.2",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "unit": "ms",
+            "value": 228.4,
+            "range": "p90 +2.4",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "unit": "ms",
+            "value": 83.6,
+            "range": "p90 +10.7",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -27761,6 +26480,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +1.7",
             "unit": "ms",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5095.4,
+            "range": "p90 +62.4",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1220.4,
+            "range": "p90 +1.4",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 346.5,
+            "range": "p90 +183.9",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 137.6,
+            "range": "p90 +114.2",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -27946,6 +26693,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.2",
             "unit": "ms",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4977.2,
+            "range": "p90 +124.9",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1216,
+            "range": "p90 +557.7",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 432.2,
+            "range": "p90 +14.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 75.4,
+            "range": "p90 +0.7",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -28131,6 +26906,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +1.9",
             "unit": "ms",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5195.9,
+            "range": "p90 +12.6",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1213,
+            "range": "p90 +866.9",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 430.7,
+            "range": "p90 +5.9",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 75.5,
+            "range": "p90 +13.2",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -28316,6 +27119,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.7",
             "unit": "ms",
             "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5048.9,
+            "range": "p90 +109.6",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1200.6,
+            "range": "p90 +478.1",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 397.8,
+            "range": "p90 +37.1",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 77.6,
+            "range": "p90 +20.5",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -28501,6 +27332,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.1",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5062.8,
+            "range": "p90 +103.6",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1356.6,
+            "range": "p90 +158.6",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 446.6,
+            "range": "p90 +49.2",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 75.2,
+            "range": "p90 +0.1",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -28686,6 +27545,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4983.8,
+            "range": "p90 +122.9",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1248.5,
+            "range": "p90 +491.7",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 298,
+            "range": "p90 +57.5",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 121.9,
+            "range": "p90 +3.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -28871,6 +27758,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5018.3,
+            "range": "p90 +7.4",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1222.1,
+            "range": "p90 +247.8",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 364.7,
+            "range": "p90 +153.4",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 69.9,
+            "range": "p90 +3.2",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -29056,6 +27971,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5097.2,
+            "range": "p90 +98.9",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1304.3,
+            "range": "p90 +66.2",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 267.1,
+            "range": "p90 +50.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 110.2,
+            "range": "p90 +4.7",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -29241,6 +28184,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.5",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5081.8,
+            "range": "p90 +1.0",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1188.8,
+            "range": "p90 +30.7",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 356,
+            "range": "p90 +95.8",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 70.2,
+            "range": "p90 +36.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -29426,6 +28397,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5048.3,
+            "range": "p90 +48.8",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1219.2,
+            "range": "p90 +1.3",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 225.5,
+            "range": "p90 +0.8",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 72.5,
+            "range": "p90 +1.2",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -29611,6 +28610,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.1",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5097.7,
+            "range": "p90 +24.5",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1215.5,
+            "range": "p90 +7.7",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 225.8,
+            "range": "p90 +0.5",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 72.4,
+            "range": "p90 +3.2",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -29796,6 +28823,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4956.7,
+            "range": "p90 +4.6",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1215.5,
+            "range": "p90 +144.4",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 227.5,
+            "range": "p90 +0.2",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 71.4,
+            "range": "p90 +21.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -29981,6 +29036,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.3",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5087.4,
+            "range": "p90 +17.5",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1238.2,
+            "range": "p90 +151.2",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 229.3,
+            "range": "p90 +19.7",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 74.3,
+            "range": "p90 +0.1",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -30166,6 +29249,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4971.2,
+            "range": "p90 +19.5",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1220.2,
+            "range": "p90 +16.3",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 229.3,
+            "range": "p90 +0.9",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 73.6,
+            "range": "p90 +0.9",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -30351,6 +29462,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.2",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5088,
+            "range": "p90 +84.7",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1208.8,
+            "range": "p90 +554.3",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 341.8,
+            "range": "p90 +46.8",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 62.7,
+            "range": "p90 +177.1",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -30536,6 +29675,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4984.4,
+            "range": "p90 +183.6",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1218.9,
+            "range": "p90 +381.3",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 342.6,
+            "range": "p90 +114.3",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 62.5,
+            "range": "p90 +1.0",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -30721,6 +29888,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.2",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5186.2,
+            "range": "p90 +214.2",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1231.4,
+            "range": "p90 +451.6",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 384.2,
+            "range": "p90 +7.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 66,
+            "range": "p90 +0.8",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -30906,6 +30101,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.2",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4939.9,
+            "range": "p90 +53.1",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1348.4,
+            "range": "p90 +626.3",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 449.2,
+            "range": "p90 +56.7",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 61.2,
+            "range": "p90 +0.5",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -31091,6 +30314,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.1",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5128.1,
+            "range": "p90 +45.4",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1224.5,
+            "range": "p90 +129.4",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 328.4,
+            "range": "p90 +108.4",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 63.6,
+            "range": "p90 +8.3",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -31276,6 +30527,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5039.8,
+            "range": "p90 +1.6",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1215.6,
+            "range": "p90 +20.7",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 225.8,
+            "range": "p90 +23.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 64.9,
+            "range": "p90 +1.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -31461,6 +30740,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.4",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5039.2,
+            "range": "p90 +71.5",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1197.9,
+            "range": "p90 +5.9",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 351.2,
+            "range": "p90 +94.3",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 62.4,
+            "range": "p90 +0.2",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -31646,6 +30953,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.1",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5038.6,
+            "range": "p90 +52.8",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1206,
+            "range": "p90 +148.8",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 229,
+            "range": "p90 +1.3",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 67.8,
+            "range": "p90 +4.9",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -31831,6 +31166,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.1",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5084.8,
+            "range": "p90 +218.0",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1219.1,
+            "range": "p90 +126.7",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 355,
+            "range": "p90 +43.4",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 62.7,
+            "range": "p90 +1.0",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -32016,6 +31379,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 4981.8,
+            "range": "p90 +114.3",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1232,
+            "range": "p90 +137.3",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 226.3,
+            "range": "p90 +0.8",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 64.9,
+            "range": "p90 +12.7",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -32201,6 +31592,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.2",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5167.1,
+            "range": "p90 +30.2",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1395.5,
+            "range": "p90 +107.3",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 302,
+            "range": "p90 +80.8",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 159.1,
+            "range": "p90 +88.7",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -32386,6 +31805,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5035.3,
+            "range": "p90 +57.9",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1216.4,
+            "range": "p90 +421.6",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 228,
+            "range": "p90 +1.1",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 65.5,
+            "range": "p90 +1.5",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -32571,6 +32018,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.1",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5248.9,
+            "range": "p90 +104.9",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1259.4,
+            "range": "p90 +78.8",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 371.9,
+            "range": "p90 +67.8",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 63.4,
+            "range": "p90 +87.7",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -32756,6 +32231,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5365.6,
+            "range": "p90 +215.4",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1322.2,
+            "range": "p90 +24.0",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 227.8,
+            "range": "p90 +0.7",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 66.7,
+            "range": "p90 +1.0",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -32941,6 +32444,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5461.7,
+            "range": "p90 +58.4",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1385.6,
+            "range": "p90 +707.9",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 304.8,
+            "range": "p90 +97.7",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 62.3,
+            "range": "p90 +0.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -33126,6 +32657,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.1",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5133.7,
+            "range": "p90 +86.3",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1174.2,
+            "range": "p90 +14.5",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 228.5,
+            "range": "p90 +3.8",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 65.7,
+            "range": "p90 +0.9",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -33311,6 +32870,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.1",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5358.3,
+            "range": "p90 +20.8",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1049.3,
+            "range": "p90 +30.5",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 316.2,
+            "range": "p90 +216.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 62.4,
+            "range": "p90 +1.1",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -33496,6 +33083,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5121.2,
+            "range": "p90 +44.0",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1118.8,
+            "range": "p90 +64.1",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 224.9,
+            "range": "p90 +1.4",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 64.3,
+            "range": "p90 +0.7",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -33681,6 +33296,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5140.5,
+            "range": "p90 +37.5",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1194.3,
+            "range": "p90 +43.7",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 226.1,
+            "range": "p90 +2.8",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 65.6,
+            "range": "p90 +0.5",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -33866,6 +33509,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.6",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5664.4,
+            "range": "p90 +966.5",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1105.8,
+            "range": "p90 +269.2",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 224.8,
+            "range": "p90 +0.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 67.2,
+            "range": "p90 +1.0",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -34051,6 +33722,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.1",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5522.8,
+            "range": "p90 +118.2",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1095.4,
+            "range": "p90 +2.3",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 228.3,
+            "range": "p90 +1.2",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 66.2,
+            "range": "p90 +1.2",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -34236,6 +33935,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5165.5,
+            "range": "p90 +8.3",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1060.6,
+            "range": "p90 +35.8",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 221.8,
+            "range": "p90 +120.7",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 60.6,
+            "range": "p90 +18.7",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -34421,6 +34148,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.1",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5403.1,
+            "range": "p90 +48.2",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1085,
+            "range": "p90 +3.2",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 227.4,
+            "range": "p90 +1.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 67.7,
+            "range": "p90 +0.3",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -34606,6 +34361,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.2",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5182.2,
+            "range": "p90 +47.7",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1217.8,
+            "range": "p90 +9.6",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 228.8,
+            "range": "p90 +3.3",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 64.9,
+            "range": "p90 +4.2",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -34791,6 +34574,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.1",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5359.6,
+            "range": "p90 +21.0",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1303,
+            "range": "p90 +808.8",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 321.7,
+            "range": "p90 +112.1",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 73.9,
+            "range": "p90 +5.4",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -34976,6 +34787,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.2",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5678.5,
+            "range": "p90 +32.4",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1115,
+            "range": "p90 +38.0",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 224.9,
+            "range": "p90 +1.8",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 65.8,
+            "range": "p90 +1.2",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -35161,6 +35000,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.5",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5288.1,
+            "range": "p90 +275.6",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1058.8,
+            "range": "p90 +63.3",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 409.5,
+            "range": "p90 +93.0",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 62.3,
+            "range": "p90 +21.0",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -35346,6 +35213,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.1",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5124,
+            "range": "p90 +40.9",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1160.1,
+            "range": "p90 +60.6",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 227.3,
+            "range": "p90 +2.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 67,
+            "range": "p90 +0.1",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -35531,6 +35426,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.1",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5290.6,
+            "range": "p90 +1036.4",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1521.6,
+            "range": "p90 +81.8",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 372.5,
+            "range": "p90 +25.1",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 63.3,
+            "range": "p90 +6.4",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -35716,6 +35639,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.1",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5098.7,
+            "range": "p90 +30.3",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1083.8,
+            "range": "p90 +34.2",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 224.5,
+            "range": "p90 +2.2",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 64.9,
+            "range": "p90 +0.9",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -35901,6 +35852,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5205.6,
+            "range": "p90 +309.3",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1047.9,
+            "range": "p90 +17.9",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 411.3,
+            "range": "p90 +39.7",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 71.8,
+            "range": "p90 +7.1",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -36086,6 +36065,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.6",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5470.4,
+            "range": "p90 +58.6",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1048.7,
+            "range": "p90 +199.1",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 351.7,
+            "range": "p90 +34.0",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 62.7,
+            "range": "p90 +111.1",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -36271,6 +36278,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.1",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5307.3,
+            "range": "p90 +425.1",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1126.4,
+            "range": "p90 +45.7",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 227.9,
+            "range": "p90 +2.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 66.7,
+            "range": "p90 +1.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -36456,6 +36491,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5161.5,
+            "range": "p90 +33.9",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1202.7,
+            "range": "p90 +27.6",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 228.6,
+            "range": "p90 +1.1",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 65.6,
+            "range": "p90 +0.3",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -36641,6 +36704,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.5",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5339.6,
+            "range": "p90 +69.9",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1082.6,
+            "range": "p90 +29.0",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 321.3,
+            "range": "p90 +100.1",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 80.2,
+            "range": "p90 +14.1",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -36826,6 +36917,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5408.1,
+            "range": "p90 +36.7",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1058,
+            "range": "p90 +1095.5",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 229.3,
+            "range": "p90 +130.9",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 62.7,
+            "range": "p90 +0.2",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -37011,6 +37130,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5591.6,
+            "range": "p90 +2.5",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1126.8,
+            "range": "p90 +1.2",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 316.1,
+            "range": "p90 +17.3",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 132.4,
+            "range": "p90 +237.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -37196,6 +37343,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5509.1,
+            "range": "p90 +47.3",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1032.7,
+            "range": "p90 +679.8",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 327.9,
+            "range": "p90 +94.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 60.9,
+            "range": "p90 +46.8",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -37381,6 +37556,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.1",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5159.2,
+            "range": "p90 +40.5",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1136.1,
+            "range": "p90 +50.1",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 226.3,
+            "range": "p90 +1.3",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 64.3,
+            "range": "p90 +0.9",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -37566,6 +37769,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5150.5,
+            "range": "p90 +94.0",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1192.9,
+            "range": "p90 +0.7",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 228.4,
+            "range": "p90 +2.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 65.6,
+            "range": "p90 +0.1",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -37751,6 +37982,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5318.3,
+            "range": "p90 +221.5",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 1032.7,
+            "range": "p90 +6.8",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 307.3,
+            "range": "p90 +207.8",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 61.8,
+            "range": "p90 +74.0",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -37936,6 +38195,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5740.7,
+            "range": "p90 +112.6",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 961.2,
+            "range": "p90 +117.8",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 230.9,
+            "range": "p90 +0.7",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 68.3,
+            "range": "p90 +1.5",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -38121,6 +38408,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.1",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5400.8,
+            "range": "p90 +82.1",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 656.8,
+            "range": "p90 +100.5",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 227,
+            "range": "p90 +1.5",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 62.5,
+            "range": "p90 +0.3",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -38306,6 +38621,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.1",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5581,
+            "range": "p90 +210.4",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 657.7,
+            "range": "p90 +14.7",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 227.1,
+            "range": "p90 +0.3",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 63.9,
+            "range": "p90 +4.1",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -38491,6 +38834,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.1",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5186.4,
+            "range": "p90 +9.6",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 694.1,
+            "range": "p90 +308.0",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 230,
+            "range": "p90 +2.0",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 63,
+            "range": "p90 +2.1",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -38662,6 +39033,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5453.8,
+            "range": "p90 +82.9",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 664.7,
+            "range": "p90 +1034.5",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 347.1,
+            "range": "p90 +124.4",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 62.4,
+            "range": "p90 +0.1",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -38847,6 +39246,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.1",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5177.9,
+            "range": "p90 +1.2",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 690,
+            "range": "p90 +22.9",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 227.1,
+            "range": "p90 +1.2",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 63.7,
+            "range": "p90 +0.1",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -39032,6 +39459,34 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.1",
             "unit": "ms",
             "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 5311.3,
+            "range": "p90 +127.2",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 610.3,
+            "range": "p90 +18.3",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 429.6,
+            "range": "p90 +41.9",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 61.6,
+            "range": "p90 +0.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
           }
         ]
       },
@@ -39217,5337 +39672,7 @@ window.BENCHMARK_DATA = {
             "range": "p90 +0.0",
             "unit": "ms",
             "extra": "3 runs, cold cache"
-          }
-        ]
-      }
-    ],
-    "scenarios-windows-noisy": [
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
           },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "b237787cde0f79b195a373f50bd388bf0139725b",
-          "message": "test(client): draw the integration proxy's delays with jitter (#397)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-15T03:04:14Z",
-          "tree_id": "d3feadd641fe2d5ab251e51be90f4cb9ea43c911",
-          "url": "https://github.com/andrewheberle/flarefs/commit/b237787cde0f79b195a373f50bd388bf0139725b"
-        },
-        "date": 1797303859000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 5121.2,
-            "range": "p90 +120.0",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1216.3,
-            "range": "p90 +59.1",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 338.1,
-            "range": "p90 +52.1",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 138.9,
-            "range": "p90 +31.0",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "72304b12a9139e49e1c210574929d7c0e1711bf1",
-          "message": "docs: describe FlareFS as a beta in the README's status (#398)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-15T03:09:19Z",
-          "tree_id": "501138a303d4a4f471859238f61c69145ff5e25c",
-          "url": "https://github.com/andrewheberle/flarefs/commit/72304b12a9139e49e1c210574929d7c0e1711bf1"
-        },
-        "date": 1797304162000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 5040.7,
-            "range": "p90 +41.1",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1207.9,
-            "range": "p90 +23.6",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 225.4,
-            "range": "p90 +1.2",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 92.9,
-            "range": "p90 +0.1",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "29139614+renovate[bot]@users.noreply.github.com",
-            "name": "renovate[bot]",
-            "username": "renovate[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "753265d9557dab7104c9a2ced686fef24ad81eee",
-          "message": "chore(deps): update dependency typescript-eslint to v8.76.0 (#392)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-15T04:00:13Z",
-          "tree_id": "b8bdfcb3737d9c637715182d87024c3b2e5ae5e4",
-          "url": "https://github.com/andrewheberle/flarefs/commit/753265d9557dab7104c9a2ced686fef24ad81eee"
-        },
-        "date": 1797307217000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 5066,
-            "range": "p90 +18.1",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1221.6,
-            "range": "p90 +0.8",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 226.5,
-            "range": "p90 +1.4",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 96,
-            "range": "p90 +0.1",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "460c13a20e71d4403dceb8d3d2286b30f5972368",
-          "message": "feat(server): give a Volume a size, and count and push its Used space (#399)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-15T04:33:58Z",
-          "tree_id": "70975ac6573ee5edce1012722ca0e16eb6a5cfe0",
-          "url": "https://github.com/andrewheberle/flarefs/commit/460c13a20e71d4403dceb8d3d2286b30f5972368"
-        },
-        "date": 1797309242000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4956.8,
-            "range": "p90 +223.9",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1231.3,
-            "range": "p90 +146.3",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 296.1,
-            "range": "p90 +60.1",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 91.7,
-            "range": "p90 +48.4",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "22bd00f245a2b756fa21ceb746b05a56843d6eb8",
-          "message": "docs: describe FlareFS as a multi-user file system on Workers, Durable Objects and R2 (#401)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-15T07:29:45Z",
-          "tree_id": "0c6323aa6667e351de384a4bbb13fc9a42cb04ed",
-          "url": "https://github.com/andrewheberle/flarefs/commit/22bd00f245a2b756fa21ceb746b05a56843d6eb8"
-        },
-        "date": 1797319788000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 5023.1,
-            "range": "p90 +111.1",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1193.1,
-            "range": "p90 +12.4",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 275.8,
-            "range": "p90 +164.4",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 228.3,
-            "range": "p90 +61.0",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "a6efffd082a061836aa4e95ee6915d5455e349b4",
-          "message": "feat(client): show a Volume's free space and refuse growth past its size (#400)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-15T07:32:07Z",
-          "tree_id": "7bac39b315f60bb1f35a668bd5ada4081a51d203",
-          "url": "https://github.com/andrewheberle/flarefs/commit/a6efffd082a061836aa4e95ee6915d5455e349b4"
-        },
-        "date": 1797319931000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 5045.1,
-            "range": "p90 +43.1",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1229.3,
-            "range": "p90 +7.9",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 338.4,
-            "range": "p90 +7.8",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 115.1,
-            "range": "p90 +44.6",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "339930010+shrew-releaser[bot]@users.noreply.github.com",
-            "name": "shrew-releaser[bot]",
-            "username": "shrew-releaser[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "bc41022d97b3cbcaa454b60b32f2ed7072ee926d",
-          "message": "chore(release): v0.6.0 (#374)\n\nCo-authored-by: shrew-releaser[bot] <339930010+shrew-releaser[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-15T08:14:10Z",
-          "tree_id": "bc8a3196aa51485102b87e22a52bf36892cf2516",
-          "url": "https://github.com/andrewheberle/flarefs/commit/bc41022d97b3cbcaa454b60b32f2ed7072ee926d"
-        },
-        "date": 1797322453000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 5103.3,
-            "range": "p90 +77.7",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1206.8,
-            "range": "p90 +48.7",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 263.3,
-            "range": "p90 +52.9",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 175.3,
-            "range": "p90 +98.4",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "b6959fcc0b09f85270b6ffb8c724c54a0e03d2b1",
-          "message": "test(client): run stress-ng against a mount in a non-gating posix job (#405)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-15T10:56:44Z",
-          "tree_id": "b6d6875fc5e4dd536a0864e7dc63b5fa0d52b8b9",
-          "url": "https://github.com/andrewheberle/flarefs/commit/b6959fcc0b09f85270b6ffb8c724c54a0e03d2b1"
-        },
-        "date": 1797332208000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4993.7,
-            "range": "p90 +7.2",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1214.2,
-            "range": "p90 +2.0",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 230.5,
-            "range": "p90 +2.0",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 92.3,
-            "range": "p90 +2.0",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "8770812b7444766152687ecfbc710dff39fffe82",
-          "message": "test(client): run pjdfstest against a mount in the posix job (#408)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-15T12:03:54Z",
-          "tree_id": "08ee0f862d3cf20bd705bd11d76ae165e869c62e",
-          "url": "https://github.com/andrewheberle/flarefs/commit/8770812b7444766152687ecfbc710dff39fffe82"
-        },
-        "date": 1797336238000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 5073.4,
-            "range": "p90 +29.3",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1222.3,
-            "range": "p90 +7.4",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 227.7,
-            "range": "p90 +2.9",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 101.1,
-            "range": "p90 +0.4",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "45c5eea12dfd4c2d9587504ad4288a348d66ffc5",
-          "message": "test(client): run winfsp-tests against a mount in a posix (windows) job (#409)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-15T13:09:56Z",
-          "tree_id": "67676db112900898b3dc074b1d9b1cd69e73c0f6",
-          "url": "https://github.com/andrewheberle/flarefs/commit/45c5eea12dfd4c2d9587504ad4288a348d66ffc5"
-        },
-        "date": 1797340200000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4992.4,
-            "range": "p90 +7.8",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1243.9,
-            "range": "p90 +139.6",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 334.4,
-            "range": "p90 +177.9",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 88.8,
-            "range": "p90 +35.3",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "29139614+renovate[bot]@users.noreply.github.com",
-            "name": "renovate[bot]",
-            "username": "renovate[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "b48fed8fcb641ad95cf9e754fee65d3e8c184c06",
-          "message": "chore(deps): update dependency vite to v8.4.4 (#410)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-15T13:20:42Z",
-          "tree_id": "6df2db25b478b0d914cd20594bcac4f3b121ce2b",
-          "url": "https://github.com/andrewheberle/flarefs/commit/b48fed8fcb641ad95cf9e754fee65d3e8c184c06"
-        },
-        "date": 1797340845000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4983,
-            "range": "p90 +80.4",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1213.8,
-            "range": "p90 +13.1",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 229.2,
-            "range": "p90 +2.6",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 96.7,
-            "range": "p90 +0.5",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "a21165430d252adce853b53c710b5197043d392d",
-          "message": "fix(client): keep an allocation size asked for on Windows (#412)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-15T14:27:56Z",
-          "tree_id": "358dd9199b4b6753d0f91c1384d7aa6ea89583dd",
-          "url": "https://github.com/andrewheberle/flarefs/commit/a21165430d252adce853b53c710b5197043d392d"
-        },
-        "date": 1797344880000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 5005.6,
-            "range": "p90 +124.5",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1230.7,
-            "range": "p90 +80.5",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 229.2,
-            "range": "p90 +1.1",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 96.2,
-            "range": "p90 +5.6",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "2c1b23b2d113b5844f8df97f1b63734cd0300739",
-          "message": "docs: a Session renews its sign-in in place (ADR 0041) (#415)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-16T00:40:21Z",
-          "tree_id": "e4c3a8c1c64f8968fe7e3ea189c007ca8294c130",
-          "url": "https://github.com/andrewheberle/flarefs/commit/2c1b23b2d113b5844f8df97f1b63734cd0300739"
-        },
-        "date": 1797381624000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 5016.8,
-            "range": "p90 +240.4",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1203.3,
-            "range": "p90 +8.4",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 226,
-            "range": "p90 +151.3",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 84.1,
-            "range": "p90 +3.1",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "f96115ab0c82c03ff4f37fa8272c3627295a9e5f",
-          "message": "chore(docs): change whats allowed for PR descriptions (#419)",
-          "timestamp": "2026-12-16T01:20:18Z",
-          "tree_id": "4039c1f1d063e3d7a84dd3b518944acc57a59ab5",
-          "url": "https://github.com/andrewheberle/flarefs/commit/f96115ab0c82c03ff4f37fa8272c3627295a9e5f"
-        },
-        "date": 1797384021000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 5052.8,
-            "range": "p90 +6.8",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1200.4,
-            "range": "p90 +16.6",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 352.6,
-            "range": "p90 +43.5",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 91.1,
-            "range": "p90 +49.3",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "0649cb7328026a578928d809cba41e1ab08f151c",
-          "message": "docs: a file has one name (ADR 0042) (#422)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-16T01:58:10Z",
-          "tree_id": "e08b4aaa48d2ea98bb086f848afd8004c4a5e22b",
-          "url": "https://github.com/andrewheberle/flarefs/commit/0649cb7328026a578928d809cba41e1ab08f151c"
-        },
-        "date": 1797386293000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 5077.2,
-            "range": "p90 +15.9",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1340.2,
-            "range": "p90 +13.1",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 226.4,
-            "range": "p90 +71.0",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 83.4,
-            "range": "p90 +1.6",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "8e404fff2cfbf6bb964e9956d459e8d0b9e3723e",
-          "message": "chore: add runing file (#418)",
-          "timestamp": "2026-12-16T02:19:28Z",
-          "tree_id": "e3d861dd1026550b2b964f60a1e2680540fd7bc5",
-          "url": "https://github.com/andrewheberle/flarefs/commit/8e404fff2cfbf6bb964e9956d459e8d0b9e3723e"
-        },
-        "date": 1797387574000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 5066.5,
-            "range": "p90 +121.6",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1224.2,
-            "range": "p90 +11.3",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 225.8,
-            "range": "p90 +2.1",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 93.6,
-            "range": "p90 +1.5",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "466ec088c93793e6c29e35e13b5fa0f350d69aab",
-          "message": "feat(web): leave hidden files and dotfiles out of listings (#423)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-16T02:27:00Z",
-          "tree_id": "c8e78756345caea618d86ed27f8b77eef04751d0",
-          "url": "https://github.com/andrewheberle/flarefs/commit/466ec088c93793e6c29e35e13b5fa0f350d69aab"
-        },
-        "date": 1797388024000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4990.7,
-            "range": "p90 +114.1",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1213.8,
-            "range": "p90 +21.5",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 227.6,
-            "range": "p90 +1.0",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 92.5,
-            "range": "p90 +0.2",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "2e5d71c4df2f8547b37e602ff5e9bc1d13ee41ab",
-          "message": "feat(client): show dotfiles as hidden on Windows (#424)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-16T05:55:01Z",
-          "tree_id": "87b593db0ae59cde4ffc7efb043e1e07ccc2c3f6",
-          "url": "https://github.com/andrewheberle/flarefs/commit/2e5d71c4df2f8547b37e602ff5e9bc1d13ee41ab"
-        },
-        "date": 1797400504000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 5052.4,
-            "range": "p90 +62.9",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1222.7,
-            "range": "p90 +136.4",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 356.9,
-            "range": "p90 +46.3",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 100.8,
-            "range": "p90 +182.5",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "6f69748054fcdc37a0ac1a3ec43294c533a8427e",
-          "message": "ci: save a core dump when stress-ng crashes (#425)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-16T06:37:48Z",
-          "tree_id": "f1eef79f829d9af4a08a13c550db81e185a7a3e0",
-          "url": "https://github.com/andrewheberle/flarefs/commit/6f69748054fcdc37a0ac1a3ec43294c533a8427e"
-        },
-        "date": 1797403072000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 5050.7,
-            "range": "p90 +135.9",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1200.3,
-            "range": "p90 +48.6",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 271,
-            "range": "p90 +279.6",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 82,
-            "range": "p90 +16.7",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "1dfd1c22add721526cb1c3c379e376fb6aa8085c",
-          "message": "test(client): run stress-ng's fstat and fpunch against a mount (#426)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-16T07:11:16Z",
-          "tree_id": "faf0e94c5a5900557795cbcf8a81864ef18ece2f",
-          "url": "https://github.com/andrewheberle/flarefs/commit/1dfd1c22add721526cb1c3c379e376fb6aa8085c"
-        },
-        "date": 1797405080000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 5050.5,
-            "range": "p90 +82.0",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1199.4,
-            "range": "p90 +13.0",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 227,
-            "range": "p90 +0.7",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 94.4,
-            "range": "p90 +3.0",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "59a9473b7d3d066034e30c693d09edcbc453159c",
-          "message": "fix(client): keep a file usable on Linux after it's unlinked while open (#427)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-16T09:17:21Z",
-          "tree_id": "f0b71ea1de44334ed8f1964a675d670432f4adb7",
-          "url": "https://github.com/andrewheberle/flarefs/commit/59a9473b7d3d066034e30c693d09edcbc453159c"
-        },
-        "date": 1797412645000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 5053.1,
-            "range": "p90 +43.5",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1228,
-            "range": "p90 +15.2",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 228.2,
-            "range": "p90 +1.9",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 99.9,
-            "range": "p90 +1.7",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "982f7e4bf8233549f778f580e3ce5fe4b9a3ad82",
-          "message": "test(server): budget what a large file's Commit costs (#430)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-16T10:44:34Z",
-          "tree_id": "267801b41ce33f9ecc97712eb3d8799a3504a914",
-          "url": "https://github.com/andrewheberle/flarefs/commit/982f7e4bf8233549f778f580e3ce5fe4b9a3ad82"
-        },
-        "date": 1797417878000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 5215.4,
-            "range": "p90 +98.8",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1210.6,
-            "range": "p90 +10.2",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 362.1,
-            "range": "p90 +168.0",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 98.6,
-            "range": "p90 +33.8",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "28958e0ee19afed1320686ccfed06d9245981026",
-          "message": "ci: stop the chown stressor and the scenario suite failing on timing (#431)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-16T11:14:23Z",
-          "tree_id": "0806a42dc8c0b685858f9e503884def51f3a6138",
-          "url": "https://github.com/andrewheberle/flarefs/commit/28958e0ee19afed1320686ccfed06d9245981026"
-        },
-        "date": 1797419667000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 5061.1,
-            "range": "p90 +4.8",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1208.4,
-            "range": "p90 +74.4",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 280.2,
-            "range": "p90 +128.1",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 84.3,
-            "range": "p90 +0.1",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "29139614+renovate[bot]@users.noreply.github.com",
-            "name": "renovate[bot]",
-            "username": "renovate[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "773bebd944f8240f45da811316f5b53b0d093ee0",
-          "message": "chore(deps): update dependency @cloudflare/vitest-plugin to v1.12.0 (#428)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-16T11:52:56Z",
-          "tree_id": "26526d613f3e8a1b0814e07e1cdd16eab4f551a2",
-          "url": "https://github.com/andrewheberle/flarefs/commit/773bebd944f8240f45da811316f5b53b0d093ee0"
-        },
-        "date": 1797421980000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 5085.3,
-            "range": "p90 +73.1",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1205.5,
-            "range": "p90 +8.4",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 310,
-            "range": "p90 +99.0",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 99.7,
-            "range": "p90 +46.1",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "7781a2543126c4bfb97645ec26c4bb4660ca6c34",
-          "message": "chore: enhance README with additional badges (#432)",
-          "timestamp": "2026-12-16T12:05:10Z",
-          "tree_id": "1e846233a79c80deee7168e6157d8e3433d6be09",
-          "url": "https://github.com/andrewheberle/flarefs/commit/7781a2543126c4bfb97645ec26c4bb4660ca6c34"
-        },
-        "date": 1797422713000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 5071.7,
-            "range": "p90 +99.1",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1214.2,
-            "range": "p90 +1.7",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 296.3,
-            "range": "p90 +39.2",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 156.4,
-            "range": "p90 +0.4",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "29139614+renovate[bot]@users.noreply.github.com",
-            "name": "renovate[bot]",
-            "username": "renovate[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "55f1b0fc75902bb961a03c0f0719af6facc70d69",
-          "message": "chore(deps): update dependency wrangler to v4.174.0 (#429)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-16T12:05:33Z",
-          "tree_id": "e124d8f3c0f125728fb05a89584416e360cd4b15",
-          "url": "https://github.com/andrewheberle/flarefs/commit/55f1b0fc75902bb961a03c0f0719af6facc70d69"
-        },
-        "date": 1797422737000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4999.8,
-            "range": "p90 +115.1",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1192.6,
-            "range": "p90 +16.8",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 359,
-            "range": "p90 +103.6",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 74.5,
-            "range": "p90 +0.6",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "35becb5fd1540c2afc48724d9e1dc8ed9178a76b",
-          "message": "docs: warn that writing a database from two machines can lose data (#437)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-16T14:15:48Z",
-          "tree_id": "16d1cc654a6c8be79778d3701a1e94ab8e373503",
-          "url": "https://github.com/andrewheberle/flarefs/commit/35becb5fd1540c2afc48724d9e1dc8ed9178a76b"
-        },
-        "date": 1797430552000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 5184.6,
-            "range": "p90 +134.3",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1209.5,
-            "range": "p90 +10.7",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 431.7,
-            "range": "p90 +5.1",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 73.9,
-            "range": "p90 +4.8",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "009d5c3f2c644182127f8673b5a2214e51085894",
-          "message": "feat(server): take service keys with the mcp scope at /mcp (#438)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-17T02:45:33Z",
-          "tree_id": "8af2d7c72ae3949592a538b2e98f18ee5038d7c5",
-          "url": "https://github.com/andrewheberle/flarefs/commit/009d5c3f2c644182127f8673b5a2214e51085894"
-        },
-        "date": 1797475537000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 5111.4,
-            "range": "p90 +127.5",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1211.8,
-            "range": "p90 +127.2",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 328.7,
-            "range": "p90 +32.7",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 147.9,
-            "range": "p90 +30.6",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "f55ec31b0279f4874c5c11f710ccac516e05fe09",
-          "message": "fix(client): fail an open file whose content another machine changed (#441)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-17T04:16:56Z",
-          "tree_id": "d742a7bac397da648ddb3c016c3aeb89fdd63ab6",
-          "url": "https://github.com/andrewheberle/flarefs/commit/f55ec31b0279f4874c5c11f710ccac516e05fe09"
-        },
-        "date": 1797481020000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 5170.8,
-            "range": "p90 +147.1",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1220,
-            "range": "p90 +23.2",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 301.4,
-            "range": "p90 +140.4",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 76.6,
-            "range": "p90 +10.0",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "21ab407d855a3383e4b8dc8658097028033196c5",
-          "message": "fix(server)!: let only one Session at a time have a file open for writing (#442)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-17T06:01:40Z",
-          "tree_id": "81a1bb1d1a6c5693e2d9a5458d5cab202f955da2",
-          "url": "https://github.com/andrewheberle/flarefs/commit/21ab407d855a3383e4b8dc8658097028033196c5"
-        },
-        "date": 1797487304000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 5071.5,
-            "range": "p90 +46.7",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1213.7,
-            "range": "p90 +7.4",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 316.9,
-            "range": "p90 +205.8",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 73.9,
-            "range": "p90 +10.8",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "3b60b94f622b8e17248d53871a3633e5da1d014e",
-          "message": "docs: record ADR 0044, a tray app that shows each mount and signs the user back in (#452)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-17T07:28:10Z",
-          "tree_id": "09ac04ee6ed7cbfcd1f9394e21f556c1dd2f36ff",
-          "url": "https://github.com/andrewheberle/flarefs/commit/3b60b94f622b8e17248d53871a3633e5da1d014e"
-        },
-        "date": 1797492493000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 5036.1,
-            "range": "p90 +108.0",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1207.1,
-            "range": "p90 +1.8",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 429.7,
-            "range": "p90 +27.8",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 75.9,
-            "range": "p90 +22.2",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "248c8bb82e52c22e9c880d314ed563509a91278b",
-          "message": "feat(server): renew a Session's sign-in over its WebSocket (#443)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-17T07:43:51Z",
-          "tree_id": "879d075cb590e54d1bbd27c47ac6deb16bae31ee",
-          "url": "https://github.com/andrewheberle/flarefs/commit/248c8bb82e52c22e9c880d314ed563509a91278b"
-        },
-        "date": 1797493435000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 5021.5,
-            "range": "p90 +66.7",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1203.9,
-            "range": "p90 +16.7",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 223.7,
-            "range": "p90 +26.6",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 75.6,
-            "range": "p90 +1.2",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "86420a7797e89f82bb36073ba5353fcaf597140b",
-          "message": "fix(client): fail a flush waiting on a Commit that went to a Conflicted copy (#455)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-17T09:10:55Z",
-          "tree_id": "307cb773dc5459fc49bdc50cd8fd86be746393c9",
-          "url": "https://github.com/andrewheberle/flarefs/commit/86420a7797e89f82bb36073ba5353fcaf597140b"
-        },
-        "date": 1797498659000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 5058,
-            "range": "p90 +54.9",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1218.6,
-            "range": "p90 +11.3",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 378.1,
-            "range": "p90 +38.0",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 191.8,
-            "range": "p90 +1.0",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "4f6088fc5fc79b74868b01d2f5a86fb54675db46",
-          "message": "feat(client): renew a Session's sign-in in place (#454)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-17T09:37:59Z",
-          "tree_id": "f3bfac4bf50c57b2f45009d9bdf3b6a196b44d9d",
-          "url": "https://github.com/andrewheberle/flarefs/commit/4f6088fc5fc79b74868b01d2f5a86fb54675db46"
-        },
-        "date": 1797500283000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 5014.6,
-            "range": "p90 +76.8",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1227.7,
-            "range": "p90 +136.1",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 224.7,
-            "range": "p90 +0.1",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 81.2,
-            "range": "p90 +0.4",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "ebd447310dd7aa6853877afd9a02921f1c1a8e69",
-          "message": "feat(web): renew a Session's sign-in through a Worker route (#456)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-17T10:42:01Z",
-          "tree_id": "4a7a775b2523bbd41c70f169418afb6a4963b5b5",
-          "url": "https://github.com/andrewheberle/flarefs/commit/ebd447310dd7aa6853877afd9a02921f1c1a8e69"
-        },
-        "date": 1797504126000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 5099.5,
-            "range": "p90 +67.2",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1213.5,
-            "range": "p90 +67.5",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 255,
-            "range": "p90 +157.7",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 76.7,
-            "range": "p90 +14.2",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "737b08b4782226a47a5efa73e137eac94684666c",
-          "message": "feat(server): keep a dropped Session's Handles for 90 s, and resume it on reconnect (#458)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-17T14:15:16Z",
-          "tree_id": "667af49ba410c89f118347016579d19885d5b6d4",
-          "url": "https://github.com/andrewheberle/flarefs/commit/737b08b4782226a47a5efa73e137eac94684666c"
-        },
-        "date": 1797516921000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 5064.7,
-            "range": "p90 +12.5",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1203.7,
-            "range": "p90 +7.1",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 228.3,
-            "range": "p90 +2.1",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 81.4,
-            "range": "p90 +14.9",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "f92286b67a9912504e0e50a83d70f7c00c88b868",
-          "message": "fix(client): rewinddir, long names and truncation times on Linux (#460)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-18T00:12:49Z",
-          "tree_id": "dcca053e714b363d33d08bc3858ab874074120d1",
-          "url": "https://github.com/andrewheberle/flarefs/commit/f92286b67a9912504e0e50a83d70f7c00c88b868"
-        },
-        "date": 1797552773000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 5054.8,
-            "range": "p90 +34.4",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1239.1,
-            "range": "p90 +138.4",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 225.2,
-            "range": "p90 +1.5",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 80.2,
-            "range": "p90 +0.6",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "b907bc4ba3e94486efbe3825dabf42d3049de73d",
-          "message": "fix: show a folder's new times after a name in it changes (#464)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-18T02:49:55Z",
-          "tree_id": "0c71147a849fdf77544669d118d0970c8e0d634c",
-          "url": "https://github.com/andrewheberle/flarefs/commit/b907bc4ba3e94486efbe3825dabf42d3049de73d"
-        },
-        "date": 1797562198000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 5088.5,
-            "range": "p90 +6.1",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1244.8,
-            "range": "p90 +130.5",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 344.8,
-            "range": "p90 +190.0",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 78.6,
-            "range": "p90 +165.5",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "d03d48454dc4411cfce0847aa444dcaad7d701fe",
-          "message": "test(client): record Renews in the order they were written (#467)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-18T03:49:14Z",
-          "tree_id": "61510fc1e3bf131d3d00d59a85d71b013cd4e6ca",
-          "url": "https://github.com/andrewheberle/flarefs/commit/d03d48454dc4411cfce0847aa444dcaad7d701fe"
-        },
-        "date": 1797565757000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 5059.4,
-            "range": "p90 +33.8",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1218.8,
-            "range": "p90 +16.2",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 227.3,
-            "range": "p90 +0.3",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 80.9,
-            "range": "p90 +3.4",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "339930010+shrew-releaser[bot]@users.noreply.github.com",
-            "name": "shrew-releaser[bot]",
-            "username": "shrew-releaser[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "52873fb61f24bf6b08b557089e801ae141768cb9",
-          "message": "chore(release): v0.7.0 (#413)\n\nCo-authored-by: shrew-releaser[bot] <339930010+shrew-releaser[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-18T04:15:40Z",
-          "tree_id": "f7c75f4adbcb2638734c96e7257619a6ed7eb078",
-          "url": "https://github.com/andrewheberle/flarefs/commit/52873fb61f24bf6b08b557089e801ae141768cb9"
-        },
-        "date": 1797567343000,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "unit": "ms",
-            "value": 4977.3,
-            "range": "p90 +99.2",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "unit": "ms",
-            "value": 1227.4,
-            "range": "p90 +161.2",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "unit": "ms",
-            "value": 228.4,
-            "range": "p90 +2.4",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "unit": "ms",
-            "value": 83.6,
-            "range": "p90 +10.7",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "fa761596ed0d94b2dc3fcced1d9fcfb1730078ef",
-          "message": "ci(client): compare scenario times with the latest main run (#473)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-18T13:57:11+08:00",
-          "tree_id": "23220aea0b33ebb31f3afaeb9f00becb86f77753",
-          "url": "https://github.com/andrewheberle/flarefs/commit/fa761596ed0d94b2dc3fcced1d9fcfb1730078ef"
-        },
-        "date": 1797574802837,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5095.4,
-            "range": "p90 +62.4",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1220.4,
-            "range": "p90 +1.4",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 346.5,
-            "range": "p90 +183.9",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 137.6,
-            "range": "p90 +114.2",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "1727695dfc715f3eeae7abcb992572f8a5b1c407",
-          "message": "ci(client): chart headline scenario times for the README (#474)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-18T06:54:28Z",
-          "tree_id": "c7817bba565b44a6fb9c9381dcefbfa984adb794",
-          "url": "https://github.com/andrewheberle/flarefs/commit/1727695dfc715f3eeae7abcb992572f8a5b1c407"
-        },
-        "date": 1797578249227,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4977.2,
-            "range": "p90 +124.9",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1216,
-            "range": "p90 +557.7",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 432.2,
-            "range": "p90 +14.6",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 75.4,
-            "range": "p90 +0.7",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "abc4ef519698665194b44ab915a11b354fa96923",
-          "message": "ci(client): keep an action's history when its noisy mark changes (#476)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-18T08:29:42Z",
-          "tree_id": "5123c5ef86d503217ad9561c8ee744b74f5eeffd",
-          "url": "https://github.com/andrewheberle/flarefs/commit/abc4ef519698665194b44ab915a11b354fa96923"
-        },
-        "date": 1797583976339,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5195.9,
-            "range": "p90 +12.6",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1213,
-            "range": "p90 +866.9",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 430.7,
-            "range": "p90 +5.9",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 75.5,
-            "range": "p90 +13.2",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "b1f7d08a01bf0541228a7c4a8f43cb6bd2e151e1",
-          "message": "chore(deps): group the MCP SDK's packages in Renovate (#477)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-18T08:36:33Z",
-          "tree_id": "9e40643ada137dd713a1ed951fb8dacbe7bc3aed",
-          "url": "https://github.com/andrewheberle/flarefs/commit/b1f7d08a01bf0541228a7c4a8f43cb6bd2e151e1"
-        },
-        "date": 1797584432627,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5048.9,
-            "range": "p90 +109.6",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1200.6,
-            "range": "p90 +478.1",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 397.8,
-            "range": "p90 +37.1",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 77.6,
-            "range": "p90 +20.5",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "258078a6d27020a57758df9a2da21ef3003667bd",
-          "message": "fix(client): refuse an open for writing without waiting to log who has the file open (#475)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-18T16:57:44+08:00",
-          "tree_id": "93ae40709a830a58ad7325a7005ff13121004c3a",
-          "url": "https://github.com/andrewheberle/flarefs/commit/258078a6d27020a57758df9a2da21ef3003667bd"
-        },
-        "date": 1797585645693,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5062.8,
-            "range": "p90 +103.6",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1356.6,
-            "range": "p90 +158.6",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 446.6,
-            "range": "p90 +49.2",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 75.2,
-            "range": "p90 +0.1",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "cdce6cc91e58a2c9174ae68b1a6749b24b725c04",
-          "message": "perf(server): check only the chunks a Commit's base Generation lacks (#481)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-18T10:17:34Z",
-          "tree_id": "759ce4f63debe12b8ba4181e8e11067da3d47503",
-          "url": "https://github.com/andrewheberle/flarefs/commit/cdce6cc91e58a2c9174ae68b1a6749b24b725c04"
-        },
-        "date": 1797590599282,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4983.8,
-            "range": "p90 +122.9",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1248.5,
-            "range": "p90 +491.7",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 298,
-            "range": "p90 +57.5",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 121.9,
-            "range": "p90 +3.6",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "a029a2de154fb996300352f755eaed2f68a8100a",
-          "message": "perf(server): share extent pages between Generations (#482)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-18T11:57:40Z",
-          "tree_id": "e8fa40165e77e4ab7262bf992c2ac40a7308ca29",
-          "url": "https://github.com/andrewheberle/flarefs/commit/a029a2de154fb996300352f755eaed2f68a8100a"
-        },
-        "date": 1797596440161,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5018.3,
-            "range": "p90 +7.4",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1222.1,
-            "range": "p90 +247.8",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 364.7,
-            "range": "p90 +153.4",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 69.9,
-            "range": "p90 +3.2",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "3c1e81a475d4bb93c2979071ff1876b45019494b",
-          "message": "perf(server): move stored extent lists to shared pages (#485)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-18T13:01:25Z",
-          "tree_id": "20c1112d797c81fee273cb969066c8c849915dbf",
-          "url": "https://github.com/andrewheberle/flarefs/commit/3c1e81a475d4bb93c2979071ff1876b45019494b"
-        },
-        "date": 1797600293023,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5097.2,
-            "range": "p90 +98.9",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1304.3,
-            "range": "p90 +66.2",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 267.1,
-            "range": "p90 +50.6",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 110.2,
-            "range": "p90 +4.7",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "29139614+renovate[bot]@users.noreply.github.com",
-            "name": "renovate[bot]",
-            "username": "renovate[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "35e0643b136ed22f73c826cb72c5345e40096d0a",
-          "message": "fix(deps): update module github.com/coder/websocket to v1.8.17 (#483)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-18T22:03:53+08:00",
-          "tree_id": "cd28a8c588d203323c7522c67fb185b00baf3d52",
-          "url": "https://github.com/andrewheberle/flarefs/commit/35e0643b136ed22f73c826cb72c5345e40096d0a"
-        },
-        "date": 1797605314778,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5081.8,
-            "range": "p90 +1.0",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1188.8,
-            "range": "p90 +30.7",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 356,
-            "range": "p90 +95.8",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 70.2,
-            "range": "p90 +36.6",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "29139614+renovate[bot]@users.noreply.github.com",
-            "name": "renovate[bot]",
-            "username": "renovate[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "e655d22764a9b37712b6904ab478916c46f3e05a",
-          "message": "fix(deps): update mcp typescript sdk to v2.6.0 (#479)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-18T22:04:13+08:00",
-          "tree_id": "cdfabcec296fc2df71c2a4cf50d0d41a8919694c",
-          "url": "https://github.com/andrewheberle/flarefs/commit/e655d22764a9b37712b6904ab478916c46f3e05a"
-        },
-        "date": 1797605947712,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5048.3,
-            "range": "p90 +48.8",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1219.2,
-            "range": "p90 +1.3",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 225.5,
-            "range": "p90 +0.8",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 72.5,
-            "range": "p90 +1.2",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "29139614+renovate[bot]@users.noreply.github.com",
-            "name": "renovate[bot]",
-            "username": "renovate[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "1e1253841e6221b00187e0647d16b68afb68db12",
-          "message": "chore(deps): update dependency @playwright/test to v1.66.1 (#465)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-18T22:04:33+08:00",
-          "tree_id": "062574b62118e9728a74d1284760bad684d7edfa",
-          "url": "https://github.com/andrewheberle/flarefs/commit/1e1253841e6221b00187e0647d16b68afb68db12"
-        },
-        "date": 1797606147266,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5097.7,
-            "range": "p90 +24.5",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1215.5,
-            "range": "p90 +7.7",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 225.8,
-            "range": "p90 +0.5",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 72.4,
-            "range": "p90 +3.2",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "242d73e10c5e8429ef3469bec9718e360d21cd9b",
-          "message": "feat(server): accept Commits that send only the extents that changed (#487)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-18T14:28:18Z",
-          "tree_id": "4cdd34f6f379e47bccc8b843c5905889e3e0bf46",
-          "url": "https://github.com/andrewheberle/flarefs/commit/242d73e10c5e8429ef3469bec9718e360d21cd9b"
-        },
-        "date": 1797607278941,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4956.7,
-            "range": "p90 +4.6",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1215.5,
-            "range": "p90 +144.4",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 227.5,
-            "range": "p90 +0.2",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 71.4,
-            "range": "p90 +21.6",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "29139614+renovate[bot]@users.noreply.github.com",
-            "name": "renovate[bot]",
-            "username": "renovate[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "5f946ef84dc7651f94cebfb1ba97e2aa28e51bb0",
-          "message": "fix(deps): update dependency @cloudflare/workers-oauth-provider to v1.5.0 (#463)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-18T23:10:39+08:00",
-          "tree_id": "987509860acac9c7ab7dd838ceb22e7b3d859665",
-          "url": "https://github.com/andrewheberle/flarefs/commit/5f946ef84dc7651f94cebfb1ba97e2aa28e51bb0"
-        },
-        "date": 1797608351018,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5087.4,
-            "range": "p90 +17.5",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1238.2,
-            "range": "p90 +151.2",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 229.3,
-            "range": "p90 +19.7",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 74.3,
-            "range": "p90 +0.1",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "29139614+renovate[bot]@users.noreply.github.com",
-            "name": "renovate[bot]",
-            "username": "renovate[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "574a8a72c96007859107c841e2353e6da696c9e7",
-          "message": "chore(deps): update dependency @cloudflare/vitest-plugin to v1.13.0 (#439)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-18T23:14:30+08:00",
-          "tree_id": "15e2e5773f48635d572d925e6262efab4c12d4bb",
-          "url": "https://github.com/andrewheberle/flarefs/commit/574a8a72c96007859107c841e2353e6da696c9e7"
-        },
-        "date": 1797608927449,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4971.2,
-            "range": "p90 +19.5",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1220.2,
-            "range": "p90 +16.3",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 229.3,
-            "range": "p90 +0.9",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 73.6,
-            "range": "p90 +0.9",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "2d8362ff4b6259c354a44b036d20adbc6ece5e58",
-          "message": "perf(client): send only the extents that changed in a Commit (#489)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-18T15:55:31Z",
-          "tree_id": "4f08b2b1e4b32d112841f266d46efd62d8a0a383",
-          "url": "https://github.com/andrewheberle/flarefs/commit/2d8362ff4b6259c354a44b036d20adbc6ece5e58"
-        },
-        "date": 1797610815517,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5088,
-            "range": "p90 +84.7",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1208.8,
-            "range": "p90 +554.3",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 341.8,
-            "range": "p90 +46.8",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 62.7,
-            "range": "p90 +177.1",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "7a4434bd9a1ba04a6f0cf44c7a4229ac9af84f70",
-          "message": "perf: read only what changed in a file's extents since the client's copy (#490)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-19T01:12:09Z",
-          "tree_id": "b6ae7ff44bd519eadeb3929cbfaa060a6f7f1f93",
-          "url": "https://github.com/andrewheberle/flarefs/commit/7a4434bd9a1ba04a6f0cf44c7a4229ac9af84f70"
-        },
-        "date": 1797644176503,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4984.4,
-            "range": "p90 +183.6",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1218.9,
-            "range": "p90 +381.3",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 342.6,
-            "range": "p90 +114.3",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 62.5,
-            "range": "p90 +1.0",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "392b27a7c94155a03922f6ce4b1cea12cf704ec0",
-          "message": "feat: give a Volume an Incarnation, and react in the client when a Rollback changes it (#493)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-19T04:01:46Z",
-          "tree_id": "8c928901849de66cef2ede02c3544c3304cb1768",
-          "url": "https://github.com/andrewheberle/flarefs/commit/392b27a7c94155a03922f6ce4b1cea12cf704ec0"
-        },
-        "date": 1797654372005,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5186.2,
-            "range": "p90 +214.2",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1231.4,
-            "range": "p90 +451.6",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 384.2,
-            "range": "p90 +7.6",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 66,
-            "range": "p90 +0.8",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "fc3b3b2c081c0e0895e67458d02b3b90244381b3",
-          "message": "feat(server): let the operator roll a Volume back to a moment in the last 30 days (#495)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-19T05:50:20Z",
-          "tree_id": "039bb779cd3446b0322e1a5de915ccf44ed4c372",
-          "url": "https://github.com/andrewheberle/flarefs/commit/fc3b3b2c081c0e0895e67458d02b3b90244381b3"
-        },
-        "date": 1797660848397,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4939.9,
-            "range": "p90 +53.1",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1348.4,
-            "range": "p90 +626.3",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 449.2,
-            "range": "p90 +56.7",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 61.2,
-            "range": "p90 +0.5",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "0ade5c4ba7383e89fbcd123affaf44ec18f8bdba",
-          "message": "feat(server): export a Volume, sealed, for Backups (#497)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-19T07:48:07Z",
-          "tree_id": "42ec23ffadc46e09ae131b32292801083e582121",
-          "url": "https://github.com/andrewheberle/flarefs/commit/0ade5c4ba7383e89fbcd123affaf44ec18f8bdba"
-        },
-        "date": 1797667946501,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5128.1,
-            "range": "p90 +45.4",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1224.5,
-            "range": "p90 +129.4",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 328.4,
-            "range": "p90 +108.4",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 63.6,
-            "range": "p90 +8.3",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "29139614+renovate[bot]@users.noreply.github.com",
-            "name": "renovate[bot]",
-            "username": "renovate[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "058b71e60d517407309203c05a2fc4461641f758",
-          "message": "chore(deps): update debian:trixie docker digest to a6a49c7 (#494)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-19T16:16:59+08:00",
-          "tree_id": "17dc5edee46017ed31f734738af1e288fd4c2fc3",
-          "url": "https://github.com/andrewheberle/flarefs/commit/058b71e60d517407309203c05a2fc4461641f758"
-        },
-        "date": 1797669961208,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5039.8,
-            "range": "p90 +1.6",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1215.6,
-            "range": "p90 +20.7",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 225.8,
-            "range": "p90 +23.6",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 64.9,
-            "range": "p90 +1.6",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "29139614+renovate[bot]@users.noreply.github.com",
-            "name": "renovate[bot]",
-            "username": "renovate[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "c20a882f291a6dfb291725c588c781df29349c5d",
-          "message": "chore(deps): update actions/create-github-app-token action to v3.5.0 (#492)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-19T16:17:26+08:00",
-          "tree_id": "91def05078617b68aeb5c9f8b8f3c48e5c2ccab2",
-          "url": "https://github.com/andrewheberle/flarefs/commit/c20a882f291a6dfb291725c588c781df29349c5d"
-        },
-        "date": 1797669990239,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5039.2,
-            "range": "p90 +71.5",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1197.9,
-            "range": "p90 +5.9",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 351.2,
-            "range": "p90 +94.3",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 62.4,
-            "range": "p90 +0.2",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "29139614+renovate[bot]@users.noreply.github.com",
-            "name": "renovate[bot]",
-            "username": "renovate[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "5018104982655bfde9cdd3a81b93e1d7c4407474",
-          "message": "chore(deps): update googleapis/release-please-action action to v5.0.4 (#491)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-19T16:17:58+08:00",
-          "tree_id": "4bab545e9fc03a1980fda40427992182a1841a42",
-          "url": "https://github.com/andrewheberle/flarefs/commit/5018104982655bfde9cdd3a81b93e1d7c4407474"
-        },
-        "date": 1797670169249,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5038.6,
-            "range": "p90 +52.8",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1206,
-            "range": "p90 +148.8",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 229,
-            "range": "p90 +1.3",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 67.8,
-            "range": "p90 +4.9",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "89f63bdc65b20fd3a4491f56fab8499a83f0dd4e",
-          "message": "feat(client): take Backups of a Volume into a local folder (#498)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-19T09:17:07Z",
-          "tree_id": "ba3df52e072678c36319d435e1da3cd15577877b",
-          "url": "https://github.com/andrewheberle/flarefs/commit/89f63bdc65b20fd3a4491f56fab8499a83f0dd4e"
-        },
-        "date": 1797673297993,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5084.8,
-            "range": "p90 +218.0",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1219.1,
-            "range": "p90 +126.7",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 355,
-            "range": "p90 +43.4",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 62.7,
-            "range": "p90 +1.0",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "4a7536a25251958ee4ef9c7506e3ba6679973d64",
-          "message": "feat(client): schedule Backups with systemd units and a container image (#500)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-19T09:56:28Z",
-          "tree_id": "0d24f788b364c35182aefda7053e2766621397e2",
-          "url": "https://github.com/andrewheberle/flarefs/commit/4a7536a25251958ee4ef9c7506e3ba6679973d64"
-        },
-        "date": 1797675660422,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 4981.8,
-            "range": "p90 +114.3",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1232,
-            "range": "p90 +137.3",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 226.3,
-            "range": "p90 +0.8",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 64.9,
-            "range": "p90 +12.7",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "bfa61c9631e4ceee04520b8fc8e1b551674a75a9",
-          "message": "docs: settle restoring files from a Backup, and repairing lost chunks (#502)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-19T18:03:58+08:00",
-          "tree_id": "68f1d5a15359f92c0c3dc4cfc9169304440720e6",
-          "url": "https://github.com/andrewheberle/flarefs/commit/bfa61c9631e4ceee04520b8fc8e1b551674a75a9"
-        },
-        "date": 1797676087743,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5167.1,
-            "range": "p90 +30.2",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1395.5,
-            "range": "p90 +107.3",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 302,
-            "range": "p90 +80.8",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 159.1,
-            "range": "p90 +88.7",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "2bac1addd38fe162dbfd2d619776309a234da4a0",
-          "message": "feat(client): list the snapshots and files in a Backup (#503)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-19T11:05:38Z",
-          "tree_id": "81ba609364b517bfeb447a9fb6dd885b05ba5ada",
-          "url": "https://github.com/andrewheberle/flarefs/commit/2bac1addd38fe162dbfd2d619776309a234da4a0"
-        },
-        "date": 1797679779763,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5035.3,
-            "range": "p90 +57.9",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1216.4,
-            "range": "p90 +421.6",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 228,
-            "range": "p90 +1.1",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 65.5,
-            "range": "p90 +1.5",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "71afd0a0cf7ccf29b344486b1ee50692b6b568a3",
-          "message": "test(client): hold a chunk request from the server until its cost has nearly passed (#518)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-19T12:03:19Z",
-          "tree_id": "1ba62589bb55c2a75cf522e353cc84edc42758f9",
-          "url": "https://github.com/andrewheberle/flarefs/commit/71afd0a0cf7ccf29b344486b1ee50692b6b568a3"
-        },
-        "date": 1797683269961,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5248.9,
-            "range": "p90 +104.9",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1259.4,
-            "range": "p90 +78.8",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 371.9,
-            "range": "p90 +67.8",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 63.4,
-            "range": "p90 +87.7",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "bef7f8505286fd835e99fcbf704d3100cfe2ae84",
-          "message": "feat(client): restore files from a Backup to a local folder (#517)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-19T12:20:36Z",
-          "tree_id": "ee723e5ee04326cd09dd767719162dc27f68bac6",
-          "url": "https://github.com/andrewheberle/flarefs/commit/bef7f8505286fd835e99fcbf704d3100cfe2ae84"
-        },
-        "date": 1797684409227,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5365.6,
-            "range": "p90 +215.4",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1322.2,
-            "range": "p90 +24.0",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 227.8,
-            "range": "p90 +0.7",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 66.7,
-            "range": "p90 +1.0",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "b0447658ff28227f6ade20fa170da25ed6f653b1",
-          "message": "docs: settle Chunk passes for chunk requests (ADR 0046) (#522)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-19T20:30:10+08:00",
-          "tree_id": "77d7e4aeb949564a597a7bb99aefef66af8b5cad",
-          "url": "https://github.com/andrewheberle/flarefs/commit/b0447658ff28227f6ade20fa170da25ed6f653b1"
-        },
-        "date": 1797684951773,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5461.7,
-            "range": "p90 +58.4",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1385.6,
-            "range": "p90 +707.9",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 304.8,
-            "range": "p90 +97.7",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 62.3,
-            "range": "p90 +0.6",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "98ae883759fad2c03da1ba342c40a177a2e09c87",
-          "message": "test(client): recalibrate the common proxy profile's upload cost (#521)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-19T12:36:43Z",
-          "tree_id": "10d365f88647bab27c51888fe00fd81821bf5b17",
-          "url": "https://github.com/andrewheberle/flarefs/commit/98ae883759fad2c03da1ba342c40a177a2e09c87"
-        },
-        "date": 1797685227335,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5133.7,
-            "range": "p90 +86.3",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1174.2,
-            "range": "p90 +14.5",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 228.5,
-            "range": "p90 +3.8",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 65.7,
-            "range": "p90 +0.9",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "29139614+renovate[bot]@users.noreply.github.com",
-            "name": "renovate[bot]",
-            "username": "renovate[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "3e2140b51baa6c456d50359a94ff7b4dcd592768",
-          "message": "chore(deps): update golangci/golangci-lint-action action to v10 (#520)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-19T21:20:01+08:00",
-          "tree_id": "af31372cb09d639e8575e1d2b2d90723a1fd9695",
-          "url": "https://github.com/andrewheberle/flarefs/commit/3e2140b51baa6c456d50359a94ff7b4dcd592768"
-        },
-        "date": 1797687867497,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5358.3,
-            "range": "p90 +20.8",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1049.3,
-            "range": "p90 +30.5",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 316.2,
-            "range": "p90 +216.6",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 62.4,
-            "range": "p90 +1.1",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "96b2d371001b28cf5549aeeae35ac42d8243b9cf",
-          "message": "feat(client): restore files from a Backup into the Volume (#523)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-19T22:31:21+08:00",
-          "tree_id": "30695d386d6ab97842a325785052cfcd4b891610",
-          "url": "https://github.com/andrewheberle/flarefs/commit/96b2d371001b28cf5549aeeae35ac42d8243b9cf"
-        },
-        "date": 1797691929432,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5121.2,
-            "range": "p90 +44.0",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1118.8,
-            "range": "p90 +64.1",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 224.9,
-            "range": "p90 +1.4",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 64.3,
-            "range": "p90 +0.7",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "c582eb2fe80f754fce735d5606f8345d185a47e3",
-          "message": "fix(server): answer a client's WebSocket close (#525)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-19T14:39:59Z",
-          "tree_id": "aa6f1c958e104a5e349ea6bebb6afe36e29d7232",
-          "url": "https://github.com/andrewheberle/flarefs/commit/c582eb2fe80f754fce735d5606f8345d185a47e3"
-        },
-        "date": 1797692252636,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5140.5,
-            "range": "p90 +37.5",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1194.3,
-            "range": "p90 +43.7",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 226.1,
-            "range": "p90 +2.8",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 65.6,
-            "range": "p90 +0.5",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "2601888364c436567729a3331df377eabce55fe6",
-          "message": "feat(server): authorize chunk requests by a Chunk pass, without KV (#524)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-19T15:06:54Z",
-          "tree_id": "3200cbe1db0f89d0bcb4b361e94ba8b66d58f95c",
-          "url": "https://github.com/andrewheberle/flarefs/commit/2601888364c436567729a3331df377eabce55fe6"
-        },
-        "date": 1797693933007,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5664.4,
-            "range": "p90 +966.5",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1105.8,
-            "range": "p90 +269.2",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 224.8,
-            "range": "p90 +0.6",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 67.2,
-            "range": "p90 +1.0",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "f0046d0368b68bd19ad1426df8944c4b37ef5ab8",
-          "message": "feat(client): restore a whole Volume with flarefs restore --to-volume (#526)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-20T05:41:01+08:00",
-          "tree_id": "b77fc7ac363067886d2da74c30ea87567dfcdef2",
-          "url": "https://github.com/andrewheberle/flarefs/commit/f0046d0368b68bd19ad1426df8944c4b37ef5ab8"
-        },
-        "date": 1797717499867,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5522.8,
-            "range": "p90 +118.2",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1095.4,
-            "range": "p90 +2.3",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 228.3,
-            "range": "p90 +1.2",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 66.2,
-            "range": "p90 +1.2",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "03a0d81d6120c50ffe26ee4a42d84310f5510ceb",
-          "message": "feat(client): send the Session's Chunk pass on chunk requests (#527)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-20T07:22:00+08:00",
-          "tree_id": "8f029e05b74ba8c72afbfff8946d0b41577afa27",
-          "url": "https://github.com/andrewheberle/flarefs/commit/03a0d81d6120c50ffe26ee4a42d84310f5510ceb"
-        },
-        "date": 1797723503654,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5165.5,
-            "range": "p90 +8.3",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1060.6,
-            "range": "p90 +35.8",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 221.8,
-            "range": "p90 +120.7",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 60.6,
-            "range": "p90 +18.7",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "8a6daa1219f003bea9324a7aeb1b93cacd806552",
-          "message": "fix(client): renew a sign-in in turn with other processes on the Device (#529)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-20T09:28:01+08:00",
-          "tree_id": "d6814b328256cbda23d1b214eaecf6ecd3faad5d",
-          "url": "https://github.com/andrewheberle/flarefs/commit/8a6daa1219f003bea9324a7aeb1b93cacd806552"
-        },
-        "date": 1797731133823,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5403.1,
-            "range": "p90 +48.2",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1085,
-            "range": "p90 +3.2",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 227.4,
-            "range": "p90 +1.6",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 67.7,
-            "range": "p90 +0.3",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "d4ef93a1433bc4099051f6a3e44c7a0cd288b8df",
-          "message": "feat(client): restore several files at once to a Volume (#530)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-20T10:05:13+08:00",
-          "tree_id": "1aa8927c1df18819b67629f1a2110e820ce42d2c",
-          "url": "https://github.com/andrewheberle/flarefs/commit/d4ef93a1433bc4099051f6a3e44c7a0cd288b8df"
-        },
-        "date": 1797733293995,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5182.2,
-            "range": "p90 +47.7",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1217.8,
-            "range": "p90 +9.6",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 228.8,
-            "range": "p90 +3.3",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 64.9,
-            "range": "p90 +4.2",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "98079ba4461ced370a441fe477243837b9693a8f",
-          "message": "feat: repair a Volume's lost chunks from a Backup (#531)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-20T11:18:33+08:00",
-          "tree_id": "cc6532cd8573b4f6d5aef1bf1e92cfbb025132a0",
-          "url": "https://github.com/andrewheberle/flarefs/commit/98079ba4461ced370a441fe477243837b9693a8f"
-        },
-        "date": 1797737700119,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5359.6,
-            "range": "p90 +21.0",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1303,
-            "range": "p90 +808.8",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 321.7,
-            "range": "p90 +112.1",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 73.9,
-            "range": "p90 +5.4",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "29821dced09a1f24ad34e8e022bb21e5ca64f03c",
-          "message": "feat: send Device settings in HelloResult (#533)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-20T04:35:05Z",
-          "tree_id": "514c18d277b32d4d835888a8e7f15aeefe94d994",
-          "url": "https://github.com/andrewheberle/flarefs/commit/29821dced09a1f24ad34e8e022bb21e5ca64f03c"
-        },
-        "date": 1797742281525,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5678.5,
-            "range": "p90 +32.4",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1115,
-            "range": "p90 +38.0",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 224.9,
-            "range": "p90 +1.8",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 65.8,
-            "range": "p90 +1.2",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "8a88b03171025607c7e6c03ee0cf30ad2fb5ad96",
-          "message": "feat(client): check that a Backup is whole and can be opened (#534)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-20T05:38:25Z",
-          "tree_id": "79c32ac2b7d586ea9b2d2200adf95312a61ddfba",
-          "url": "https://github.com/andrewheberle/flarefs/commit/8a88b03171025607c7e6c03ee0cf30ad2fb5ad96"
-        },
-        "date": 1797746099827,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5288.1,
-            "range": "p90 +275.6",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1058.8,
-            "range": "p90 +63.3",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 409.5,
-            "range": "p90 +93.0",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 62.3,
-            "range": "p90 +21.0",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "d6b28625f61ddd44048ca3e18bcf8615d0af31cb",
-          "message": "feat(server): admin routes to set Device settings (#535)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-20T14:52:25+08:00",
-          "tree_id": "4d8f50c2b9d3cfee9c848e6f4e53de3d1fa5f49a",
-          "url": "https://github.com/andrewheberle/flarefs/commit/d6b28625f61ddd44048ca3e18bcf8615d0af31cb"
-        },
-        "date": 1797750706837,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5124,
-            "range": "p90 +40.9",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1160.1,
-            "range": "p90 +60.6",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 227.3,
-            "range": "p90 +2.6",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 67,
-            "range": "p90 +0.1",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "836b545dce5d8faccac0c2928ea91d376e6333c0",
-          "message": "feat(client): apply Device settings from the first Hello (#536)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-20T16:00:19+08:00",
-          "tree_id": "e200d0b049d92ccd1d2fdc35668a0baaf07b84c9",
-          "url": "https://github.com/andrewheberle/flarefs/commit/836b545dce5d8faccac0c2928ea91d376e6333c0"
-        },
-        "date": 1797754607608,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5290.6,
-            "range": "p90 +1036.4",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1521.6,
-            "range": "p90 +81.8",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 372.5,
-            "range": "p90 +25.1",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 63.3,
-            "range": "p90 +6.4",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "ab5ad1b57d0645155713ae0ac25c12666d9ec734",
-          "message": "feat(client): prune a Backup's old snapshots (#537)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-20T16:40:44+08:00",
-          "tree_id": "d1b0d459f6bda93b25f54423ca166ca648826a2b",
-          "url": "https://github.com/andrewheberle/flarefs/commit/ab5ad1b57d0645155713ae0ac25c12666d9ec734"
-        },
-        "date": 1797757045571,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5098.7,
-            "range": "p90 +30.3",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1083.8,
-            "range": "p90 +34.2",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 224.5,
-            "range": "p90 +2.2",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 64.9,
-            "range": "p90 +0.9",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "a2bd7ae78558f0d5313b52e60378c264c1dab8ea",
-          "message": "feat(client): push metrics over OTLP with --metrics (#538)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-20T10:25:05Z",
-          "tree_id": "461d6632c044738b90d9eae74c89f32e01dbbac7",
-          "url": "https://github.com/andrewheberle/flarefs/commit/a2bd7ae78558f0d5313b52e60378c264c1dab8ea"
-        },
-        "date": 1797763399082,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5205.6,
-            "range": "p90 +309.3",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1047.9,
-            "range": "p90 +17.9",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 411.3,
-            "range": "p90 +39.7",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 71.8,
-            "range": "p90 +7.1",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "1817155945b562b52a3785de76a5342497f3ba00",
-          "message": "fix(server): close Sessions whose Grant has expired when revoking (#539)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-20T10:59:11Z",
-          "tree_id": "88fdd6c0c61aff413dd10fb2c85daa25f3ae04d2",
-          "url": "https://github.com/andrewheberle/flarefs/commit/1817155945b562b52a3785de76a5342497f3ba00"
-        },
-        "date": 1797765426009,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5470.4,
-            "range": "p90 +58.6",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1048.7,
-            "range": "p90 +199.1",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 351.7,
-            "range": "p90 +34.0",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 62.7,
-            "range": "p90 +111.1",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "1c16e062827f9d0326fe517dd4eff18aa8aff303",
-          "message": "feat(client): push logs over OTLP with --logs (#541)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-20T12:29:13Z",
-          "tree_id": "4ab1ddf275871bc21d7b341bf315586f9db7717f",
-          "url": "https://github.com/andrewheberle/flarefs/commit/1c16e062827f9d0326fe517dd4eff18aa8aff303"
-        },
-        "date": 1797770747607,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5307.3,
-            "range": "p90 +425.1",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1126.4,
-            "range": "p90 +45.7",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 227.9,
-            "range": "p90 +2.6",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 66.7,
-            "range": "p90 +1.6",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "29139614+renovate[bot]@users.noreply.github.com",
-            "name": "renovate[bot]",
-            "username": "renovate[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "baa332f9ec7aab7e8361320c4998bd6a68de1a8a",
-          "message": "fix(deps): update module go.opentelemetry.io/proto/otlp to v1.12.0 (#540)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-20T20:38:21+08:00",
-          "tree_id": "aa623c0b60db1e9dc7e04ce1bf26670756ece617",
-          "url": "https://github.com/andrewheberle/flarefs/commit/baa332f9ec7aab7e8361320c4998bd6a68de1a8a"
-        },
-        "date": 1797771386206,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5161.5,
-            "range": "p90 +33.9",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1202.7,
-            "range": "p90 +27.6",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 228.6,
-            "range": "p90 +1.1",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 65.6,
-            "range": "p90 +0.3",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "339930010+shrew-releaser[bot]@users.noreply.github.com",
-            "name": "shrew-releaser[bot]",
-            "username": "shrew-releaser[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "a55a9b47a53fc5795a9a7b25e07115205b2504ed",
-          "message": "chore(release): v0.8.0 (#480)\n\nCo-authored-by: shrew-releaser[bot] <339930010+shrew-releaser[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-20T12:58:29Z",
-          "tree_id": "c5cdb7b5bab4f5cd81fbf1e2e09666f9924b1744",
-          "url": "https://github.com/andrewheberle/flarefs/commit/a55a9b47a53fc5795a9a7b25e07115205b2504ed"
-        },
-        "date": 1797772474477,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5339.6,
-            "range": "p90 +69.9",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1082.6,
-            "range": "p90 +29.0",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 321.3,
-            "range": "p90 +100.1",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 80.2,
-            "range": "p90 +14.1",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "c9ead748b67be8473fff92b038a5333886960617",
-          "message": "docs: bring the README's features, what works and roadmap up to date (#543)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-20T21:16:46+08:00",
-          "tree_id": "b972d85e33479dedc2c7bda5f082d295004c96ac",
-          "url": "https://github.com/andrewheberle/flarefs/commit/c9ead748b67be8473fff92b038a5333886960617"
-        },
-        "date": 1797773585754,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5408.1,
-            "range": "p90 +36.7",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1058,
-            "range": "p90 +1095.5",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 229.3,
-            "range": "p90 +130.9",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 62.7,
-            "range": "p90 +0.2",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "297e5238d5efb8fb1530a1b3d566818d8b370df4",
-          "message": "fix: send the Chunk pass in a header Workers Logs redact (#549)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-20T14:51:46Z",
-          "tree_id": "5c0306e969f8393f9163273eaffb3e854e4731b9",
-          "url": "https://github.com/andrewheberle/flarefs/commit/297e5238d5efb8fb1530a1b3d566818d8b370df4"
-        },
-        "date": 1797779320730,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5591.6,
-            "range": "p90 +2.5",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1126.8,
-            "range": "p90 +1.2",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 316.1,
-            "range": "p90 +17.3",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 132.4,
-            "range": "p90 +237.6",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "339930010+shrew-releaser[bot]@users.noreply.github.com",
-            "name": "shrew-releaser[bot]",
-            "username": "shrew-releaser[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "de3e497209ba1b10da8334bd927ee251f14e6160",
-          "message": "chore(release): v0.8.1 (#550)\n\nCo-authored-by: shrew-releaser[bot] <339930010+shrew-releaser[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-21T08:56:32+08:00",
-          "tree_id": "de7e9fa1a851cb54ec2022fe57ec3f4f54ebd216",
-          "url": "https://github.com/andrewheberle/flarefs/commit/de3e497209ba1b10da8334bd927ee251f14e6160"
-        },
-        "date": 1797815544334,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5509.1,
-            "range": "p90 +47.3",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1032.7,
-            "range": "p90 +679.8",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 327.9,
-            "range": "p90 +94.6",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 60.9,
-            "range": "p90 +46.8",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "aaba667d0ce748bf2aa80f8d2939680b56ba3837",
-          "message": "docs: enable traces as well as logs in the example Worker observability config (#551)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-21T01:08:59Z",
-          "tree_id": "7037bf5a61a76329134f3b2f53b4560e4e0ce7d7",
-          "url": "https://github.com/andrewheberle/flarefs/commit/aaba667d0ce748bf2aa80f8d2939680b56ba3837"
-        },
-        "date": 1797816305806,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5159.2,
-            "range": "p90 +40.5",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1136.1,
-            "range": "p90 +50.1",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 226.3,
-            "range": "p90 +1.3",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 64.3,
-            "range": "p90 +0.9",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "88a78ec5bdfb454a6e5cb06ec917bdfce1a8f282",
-          "message": "feat(server): describe calls and chunk requests in the Worker's traces (#553)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-21T02:12:58Z",
-          "tree_id": "f589ef0a876a378602fc395a0c8b2bcd8ad58b98",
-          "url": "https://github.com/andrewheberle/flarefs/commit/88a78ec5bdfb454a6e5cb06ec917bdfce1a8f282"
-        },
-        "date": 1797820165368,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5150.5,
-            "range": "p90 +94.0",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1192.9,
-            "range": "p90 +0.7",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 228.4,
-            "range": "p90 +2.6",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 65.6,
-            "range": "p90 +0.1",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "f0ebf04ed68db08afbfaa642c5ca340ee74447f2",
-          "message": "perf(client): let a Commit's chunk fetches use every transfer slot (#560)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-21T10:44:03+08:00",
-          "tree_id": "171d699da06ed775af6f05bbf9fad49b3f7859ee",
-          "url": "https://github.com/andrewheberle/flarefs/commit/f0ebf04ed68db08afbfaa642c5ca340ee74447f2"
-        },
-        "date": 1797821998814,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5318.3,
-            "range": "p90 +221.5",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 1032.7,
-            "range": "p90 +6.8",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 307.3,
-            "range": "p90 +207.8",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 61.8,
-            "range": "p90 +74.0",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "6152ecfaf0cf68584dc8aec3c44e352fd60c1865",
-          "message": "fix(server): record a held Commit's wait on its own span (#561)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-21T11:42:09+08:00",
-          "tree_id": "deca229c9d96e13b29c9d6a6f62470ef93b5e978",
-          "url": "https://github.com/andrewheberle/flarefs/commit/6152ecfaf0cf68584dc8aec3c44e352fd60c1865"
-        },
-        "date": 1797825729643,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5740.7,
-            "range": "p90 +112.6",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 961.2,
-            "range": "p90 +117.8",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 230.9,
-            "range": "p90 +0.7",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 68.3,
-            "range": "p90 +1.5",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "abb99939d7cb83b36cde31fe970345bdd960afc6",
-          "message": "perf(client): fetch only the chunks a re-cut needs around a change (#562)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-21T04:17:35Z",
-          "tree_id": "9918f8500503803069fa5f6f33197c3b57cffa13",
-          "url": "https://github.com/andrewheberle/flarefs/commit/abb99939d7cb83b36cde31fe970345bdd960afc6"
-        },
-        "date": 1797827674171,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5400.8,
-            "range": "p90 +82.1",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 656.8,
-            "range": "p90 +100.5",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 227,
-            "range": "p90 +1.5",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 62.5,
-            "range": "p90 +0.3",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "a4754e7544a6b2f8c35321ab036f54ad2ba867d9",
-          "message": "perf(client): give a folder this Session just created an empty listing (#565)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-21T14:06:03+08:00",
-          "tree_id": "618c9493856bbffc7fc40080baa4a2e68cf0e240",
-          "url": "https://github.com/andrewheberle/flarefs/commit/a4754e7544a6b2f8c35321ab036f54ad2ba867d9"
-        },
-        "date": 1797834118716,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5581,
-            "range": "p90 +210.4",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 657.7,
-            "range": "p90 +14.7",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 227.1,
-            "range": "p90 +0.3",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 63.9,
-            "range": "p90 +4.1",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "29139614+renovate[bot]@users.noreply.github.com",
-            "name": "renovate[bot]",
-            "username": "renovate[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "e3adcaaf5fb1b45727d5cf7f5a73d58cd73aaf3b",
-          "message": "chore(deps): update azure/login action to v3.1.1 (#567)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-21T14:34:59+08:00",
-          "tree_id": "30bb2a378e5d68dc5dab7aef98f04f6980a39614",
-          "url": "https://github.com/andrewheberle/flarefs/commit/e3adcaaf5fb1b45727d5cf7f5a73d58cd73aaf3b"
-        },
-        "date": 1797835833633,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5186.4,
-            "range": "p90 +9.6",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 694.1,
-            "range": "p90 +308.0",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 230,
-            "range": "p90 +2.0",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 63,
-            "range": "p90 +2.1",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "89c782582ac4fe23a92b8a78a1059db659fc1c65",
-          "message": "perf(server): put an uploaded chunk in the edge cache (#564)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-21T18:27:19+08:00",
-          "tree_id": "5b984953dc91a40bdfc3450b80601a8cb378c982",
-          "url": "https://github.com/andrewheberle/flarefs/commit/89c782582ac4fe23a92b8a78a1059db659fc1c65"
-        },
-        "date": 1797850025365,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5453.8,
-            "range": "p90 +82.9",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 664.7,
-            "range": "p90 +1034.5",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 347.1,
-            "range": "p90 +124.4",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 62.4,
-            "range": "p90 +0.1",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "ac1350389f9a90426e59055c8092b3073538ac79",
-          "message": "fix(client): download a cached chunk again when its file is missing (#568)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-21T19:22:59+08:00",
-          "tree_id": "cb1e34d3cd57a0a7cb15cfefb2fe287893ec665f",
-          "url": "https://github.com/andrewheberle/flarefs/commit/ac1350389f9a90426e59055c8092b3073538ac79"
-        },
-        "date": 1797853170258,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5177.9,
-            "range": "p90 +1.2",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 690,
-            "range": "p90 +22.9",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 227.1,
-            "range": "p90 +1.2",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 63.7,
-            "range": "p90 +0.1",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "29139614+renovate[bot]@users.noreply.github.com",
-            "name": "renovate[bot]",
-            "username": "renovate[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "23141c3a38c447478766636d8fe4091ce63d4530",
-          "message": "chore(deps): update debian:trixie docker digest to db311a2 (#552)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-21T22:18:19+08:00",
-          "tree_id": "b24c2914c992eb16e48eac7072920963a10a146c",
-          "url": "https://github.com/andrewheberle/flarefs/commit/23141c3a38c447478766636d8fe4091ce63d4530"
-        },
-        "date": 1797863652228,
-        "tool": "customSmallerIsBetter",
-        "benches": [
-          {
-            "name": "read-large-file-cold/read",
-            "value": 5311.3,
-            "range": "p90 +127.2",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file/flush-middle",
-            "value": 610.3,
-            "range": "p90 +18.3",
-            "unit": "ms",
-            "extra": "3 runs, cold cache"
-          },
-          {
-            "name": "write-large-file-warm/fill",
-            "value": 429.6,
-            "range": "p90 +41.9",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          },
-          {
-            "name": "write-large-file-warm/close",
-            "value": 61.6,
-            "range": "p90 +0.6",
-            "unit": "ms",
-            "extra": "3 runs, kept cache"
-          }
-        ]
-      },
-      {
-        "commit": {
-          "author": {
-            "email": "andrewheberle@users.noreply.github.com",
-            "name": "Andrew Heberle",
-            "username": "andrewheberle"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "5d5f7a81d9eb111d618e5d74edf08d74862ee7b5",
-          "message": "perf(client): refuse a clash with this Session's own Share modes before asking the server (#571)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-21T22:54:45+08:00",
-          "tree_id": "bd68b61f16d017d9a88541c08524525f01e3b45f",
-          "url": "https://github.com/andrewheberle/flarefs/commit/5d5f7a81d9eb111d618e5d74edf08d74862ee7b5"
-        },
-        "date": 1797865844310,
-        "tool": "customSmallerIsBetter",
-        "benches": [
           {
             "name": "read-large-file-cold/read",
             "value": 5356.2,
@@ -44578,6 +39703,7 @@ window.BENCHMARK_DATA = {
           }
         ]
       }
-    ]
+    ],
+    "scenarios-windows-noisy": []
   }
 }
