@@ -36,7 +36,7 @@ A **Session**'s **Handles** are released as soon as its WebSocket closes, and th
 - A Wi-Fi drop or a deploy shorter than 90 s keeps a client's documents locked, and its edits land on the files themselves.
 - A machine that loses its network for good, or is shut with a document open, holds its files for 90 s more before another machine can write them.
 - A client restarted within the grace, whose secret has gone with it, is refused its own files for the rest of the grace, as another **Session** would be.
-- Pushes made while a **Session** was disconnected are missed, so a resumed client clears its caches, as after any reconnect. Catching up with `ChangesSince` is left for later.
+- Pushes made while a **Session** was disconnected are missed, so a resumed client clears its caches, as after any reconnect. Catching up with `ChangesSince` is left for later. (Note: ADR 0048 has since decided how a client catches up, in its `Hello`, and keeps its caches.)
 - A revoked sign-in's graced **Session** waits out its 90 s, holding its files, though it can't resume.
 
 ## Cost
