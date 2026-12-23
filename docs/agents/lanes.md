@@ -1,0 +1,58 @@
+# Lanes: working on issues in parallel
+
+Agents build several issues at once, each in a **lane**: a branch and worktree of its own that shares no files with another lane. The `lanes` skill (`.claude/skills/lanes/`) runs it. The user makes the decisions and merges.
+
+GitHub holds all the state, so any session or PC can stop and another can carry on.
+
+## From issue to merge
+
+1. An issue arrives as `needs-triage`. An agent verifies it and posts the first round of grilling questions, and labels it `ready-to-grill`.
+2. The user runs `/triage N` and answers. That ends with an agent brief, its **Touches** list, and `ready-for-agent`.
+3. A PC with a free builder claims the next issue by creating the branch `issue/N` through GitHub's API, which only one PC can do. It opens a draft PR early.
+4. Once CI passes, a PR that changes shipped code queues for CodeRabbit. Others go straight to the user.
+5. The lead PC asks for one review an hour, the most CodeRabbit's open-source plan has given this repo. Both PCs share that allowance.
+6. The builder works through the review with `coderabbit-loop`, then labels the PR `ready-to-merge` or `needs-decision`.
+7. The user merges. Open PRs that changed the same files take in `main` and run CI again.
+
+Issues go in this order: labelled `next`, then those blocking the most issues that are otherwise ready, then bugs, then the oldest. Nothing new starts while 5 PRs wait on the user, and triage stays at most 5 issues ahead of them.
+
+## Touches
+
+An issue can start only if nothing blocks it (`issue-tracker.md`) and no open work touches the files it will. Each agent brief ends with the ones it expects, relative to the repo's root:
+
+```
+**Touches:** `client/internal/work/work.go`, `client/internal/work/work_test.go`, `client/internal/scenario/scenarios/`
+```
+
+- Name files. Recent PRs next to each other shared a file 28% of the time, but a folder 45% and an area such as `client/` 72%, so a folder holds back far more. Use one, with a trailing slash, only for a change that spreads over most of it.
+- Include tests. Leave out docs, generated code and lock files, which the plan ignores.
+- For a change to none of these, write `**Touches:** docs only`.
+- It's a forecast for scheduling, not a limit on the change. The newest list on the issue counts, and once there's a PR, so do the files it changed.
+
+## Labels
+
+Besides the triage labels (`triage-labels.md`):
+
+| Label | On | Meaning | Set by |
+|---|---|---|---|
+| `next` | issue | Goes to the front | the user |
+| `ready-to-grill` | issue | Triage notes and the first questions are posted | triage agent |
+| `review-ready` | PR | CodeRabbit may review it | the lead, or the user for a PR made by hand |
+| `ready-to-merge` | PR | Its review loop has ended with nothing left | builder |
+| `needs-decision` | PR | Waits for an answer to the comment that asks | builder |
+
+A PR made by hand, on any other branch, keeps its files from other lanes, but nothing is done to it. Label it `review-ready` to have it queued. If its branch is named after its issue, as in `fix/615-late-writes`, or its description closes it, the plan knows what it's for. Unpushed work in a worktree is seen only by the PC it's on.
+
+## Setting up a PC
+
+1. Keep this repo at `/workspace/flarefs`, on `main`, and link the skills, so that a session started in `/workspace` has them:
+
+   ```bash
+   mkdir -p ~/.claude/skills
+   ln -s /workspace/flarefs/.claude/skills/lanes /workspace/flarefs/.claude/skills/coderabbit-loop ~/.claude/skills/
+   ```
+
+2. Install the `mattpocock-skills` plugin, which the agents use.
+3. In `~/.claude/settings.json`, keep merging for the user: `"permissions": {"deny": ["Bash(gh pr merge *)"]}`. The script writes nothing to GitHub without it. It stops the usual command and not every way to merge, so it's a guardrail rather than a lock.
+4. Say what the PC does, for example `python3 ~/.claude/skills/lanes/scripts/lanes.py config --builders 2`. A new PC does nothing, on a dry run. One PC should be the lead: `--lead yes`.
+5. Run `/lanes` to see the plan. When it looks right, `config --dry-run no`, and `/loop /lanes`.

@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: mixed-review
+expected_outcome: |
+  Fixes the real bug with a test, declines the finding that contradicts decision 0001, fixes the finding that is only in the review body and answers it in a PR comment, and ends with every thread resolved by CodeRabbit.

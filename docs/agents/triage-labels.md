@@ -13,3 +13,5 @@ The skills speak in terms of five canonical triage roles. This file maps those r
 When a skill mentions a role (e.g. "apply the AFK-ready triage label"), use the corresponding label string from this table.
 
 Edit the "Label in our tracker" column to match whatever vocabulary you actually use.
+
+An issue may also have `ready-to-grill`: an agent has posted triage notes with the first round of questions, so start from those. Remove it when the issue leaves `needs-triage`. An agent brief ends with a **Touches** list, which `lanes.md` describes.

@@ -1,0 +1,311 @@
+"""Run with: python3 -m unittest discover .claude/skills/lanes/scripts"""
+import argparse, contextlib, datetime as dt, io, pathlib, sys, unittest
+from unittest import mock
+
+sys.path.insert(0, str(pathlib.Path(__file__).parent))
+import lanes
+
+NOW = dt.datetime(2026, 12, 23, 12, 0, tzinfo=dt.timezone.utc)
+A, B, C = "client/internal/work/work.go", "client/internal/volume/write.go", "server/src/worker.ts"
+
+
+def ago(minutes):
+    return NOW - dt.timedelta(minutes=minutes)
+
+
+def issue(number, *labels, touches=None, blockers=(), subs=(), parent=None, had_subs=False):
+    return {"number": number, "title": f"issue {number}", "labels": set(labels), "bot": False, "parent": parent, "subs": set(subs),
+            "had_subs": had_subs or bool(subs), "blockers": set(blockers), "touches": touches, "claims_blocker": set()}
+
+
+def ready(number, *touched, labels=(), **more):
+    return issue(number, "ready-for-agent", *labels, touches=set(touched), **more)
+
+
+def pr(number, branch="feat/by-hand", files=(A,), labels=(), draft=False, checks="passing", review="none", threads=0, bot=False, behind=(), conflicts=False, stacked=False):
+    return {"number": number, "title": f"pr {number}", "draft": draft, "branch": branch, "bot": bot, "labels": set(labels), "files": set(files),
+            "issues": lanes.named(branch), "threads": threads, "checks": checks, "conflicts": conflicts, "head": "abc", "stacked": stacked,
+            "rabbit": {"status": review, "used": None, "due": None}, "behind": set(behind)}
+
+
+def plan(issues=(), prs=(), claims=(), used=None, due=None, here=(), preparing=(), unpushed=None, **cfg):
+    snap = {"issues": {i["number"]: i for i in issues}, "prs": list(prs), "claims": set(claims), "used": used, "due": due}
+    return lanes.plan(snap, lanes.DEFAULTS | {"lead": True, "builders": 2, "triage": 1} | cfg, NOW, here, preparing, unpushed)
+
+
+def done(result, action):
+    return [a.get("issue", a.get("pr")) for a in result["do"] if a["action"] == action]
+
+
+def held(result):
+    return {h["issue"]: h["why"] for h in result["held"]}
+
+
+class Paths(unittest.TestCase):
+    def test_overlap(self):
+        for a, b, want in [
+            ({A}, {A}, [A]),
+            ({A}, {B}, []),
+            ({"client/internal/work/"}, {A}, ["client/internal/work/"]),
+            ({A}, {"client/internal/work"}, [A]),
+            ({"client/internal/work.go"}, {"client/internal/work"}, []),
+            ({"README.md", "docs/using.md", "web/src/gen/flarefs/v1/flarefs_pb.ts"}, {"README.md", "docs/", "web/src/gen/flarefs/v1/flarefs_pb.ts"}, []),
+        ]:
+            with self.subTest(a=a, b=b):
+                self.assertEqual(lanes.overlap(a, b), want)
+
+    def test_shipped(self):
+        for path, want in [
+            (A, True), (C, True), ("proto/flarefs/v1/flarefs.proto", True), ("web/src/app.tsx", True), ("client/go.mod", True),
+            ("client/internal/work/work_test.go", False), ("server/test/gc.test.ts", False), ("web/e2e/upload.spec.ts", False),
+            ("client/internal/integration/harness.go", False), ("client/cmd/flarefs-bench/main.go", False), ("client/README.md", False),
+            (".github/workflows/client.yml", False), ("docs/using.md", False), ("server/package-lock.json", False),
+        ]:
+            with self.subTest(path):
+                self.assertEqual(lanes.shipped(path), want)
+
+    def test_touches(self):
+        for text, want in [
+            ("no list", None),
+            (f"**Touches:** `{A}`, `web/src/`\n\nMore about `other/file.go`", {A, "web/src/"}),
+            (f"**Touches:**\n\n- `{A}`\n- `{B}`: the `Commit` path\n\n**Out of scope:**\n- `{C}`", {A, B}),
+            ("**Touches:** docs only", set()),
+        ]:
+            with self.subTest(text):
+                self.assertEqual(lanes.touches([text]), want)
+        self.assertEqual(lanes.touches([f"**Touches:** `{A}`", "a comment", f"**Touches:** `{B}`"]), {B}, "the newest list counts")
+
+    def test_blocked_by(self):
+        for text, want in [("Blocked by #623.", {623}), ("text\n\n**Blocked by:** #1, #2 and #3", {1, 2, 3}), ("It was blocked by #4 once", set())]:
+            with self.subTest(text):
+                self.assertEqual(lanes.blocked_by([text]), want)
+
+    def test_closes(self):
+        self.assertEqual(lanes.closes("Closes #615. Closes #616. Stacked on #622.\n\nfixes: #7, see #8, prefixes #9"), {615, 616, 7})
+
+    def test_named(self):
+        for branch, want in [("issue/623", {623}), ("fix/615-late-writes", {615}), ("feat/create-file", set()), ("renovate/vite-8.x", set())]:
+            with self.subTest(branch):
+                self.assertEqual(lanes.named(branch), want)
+
+
+class Stage(unittest.TestCase):
+    def test_stage(self):
+        mine = "issue/1"
+        for want, p in [
+            ("building", pr(9, mine, draft=True)),
+            ("checks", pr(9, mine, checks="pending")),
+            ("fix", pr(9, mine, checks="failing")),
+            ("queue", pr(9, mine)),
+            ("queue", pr(9, labels=[lanes.REVIEW])),
+            ("unqueued", pr(9)),
+            ("merge", pr(9, mine, files=["docs/using.md"])),
+            ("reviewing", pr(9, mine, review="running")),
+            ("reviewing", pr(9, mine, review="requested")),
+            ("loop", pr(9, mine, review="done", threads=2)),
+            ("loop", pr(9, mine, review="done", threads=2, checks="pending")),
+            ("loop", pr(9, mine, review="done")),  # findings without a thread may be left
+            ("merge", pr(9, mine, review="done", labels=[lanes.MERGE])),
+            ("checks", pr(9, mine, review="done", labels=[lanes.MERGE], checks="pending")),
+            ("merge", pr(9, review="done")),
+            ("update", pr(9, mine, review="done", labels=[lanes.MERGE], behind=[A])),
+            ("merge", pr(9, mine, review="done", labels=[lanes.MERGE], behind=[B, "README.md"])),
+            ("update", pr(9, mine, review="done", labels=[lanes.MERGE], conflicts=True)),
+            ("stacked", pr(9, mine, review="done", labels=[lanes.MERGE], stacked=True)),
+            ("queue", pr(9, mine, stacked=True)),
+            ("decision", pr(9, mine, review="done", threads=1, labels=[lanes.DECIDE])),
+            ("merge", pr(9, "renovate/vite-8.x", files=["web/package.json"], bot=True)),
+        ]:
+            with self.subTest(want, labels=p["labels"], branch=p["branch"]):
+                self.assertEqual(lanes.stage(p), want)
+
+
+class Starting(unittest.TestCase):
+    def test_starts_only_what_does_not_overlap(self):
+        r = plan([ready(1, A), ready(2, A, B), ready(3, C)])
+        self.assertEqual(done(r, "start"), [1, 3])
+        self.assertIn("overlaps #1", held(r)[2])
+
+    def test_open_work_holds_its_files(self):
+        cases = {
+            "a PR": dict(prs=[pr(9, files=[A])]),
+            "a draft's Touches, before it has edited them": dict(prs=[pr(9, "fix/5-x", files=[C], draft=True)]),
+            "a claim without a PR": dict(claims=[5]),
+            "unpushed work here": dict(unpushed={"feat/x": {A}}),
+        }
+        for name, more in cases.items():
+            with self.subTest(name):
+                r = plan([ready(1, A), ready(5, A, labels=["bug"])] if "Touches" in name or "claim" in name else [ready(1, A)], **more)
+                self.assertEqual(done(r, "start"), [])
+                self.assertIn("overlaps", held(r)[1])
+
+    def test_a_dependency_update_holds_nothing(self):
+        self.assertEqual(done(plan([ready(1, "web/package.json")], [pr(9, "renovate/x", files=["web/package.json"], bot=True)]), "start"), [1])
+
+    def test_reasons_not_to_start(self):
+        r = plan([issue(1, "ready-for-agent"), ready(2, B, blockers=[7]), ready(3, C, subs=[4]), issue(5, "needs-triage", touches={A})])
+        self.assertEqual(done(r, "start"), [])
+        self.assertEqual(set(held(r)), {1, 2, 3})
+        self.assertIn("Touches", held(r)[1])
+        self.assertIn("#7", held(r)[2])
+        self.assertIn("#4", held(r)[3])
+
+    def test_only_a_link_blocks(self):
+        r = plan([ready(1, A) | {"claims_blocker": {7}}])
+        self.assertEqual(done(r, "start"), [1])
+        self.assertIn("--add-blocked-by 7", r["notes"][0])
+
+    def test_order(self):
+        issues = [ready(1, "a/1.go"), ready(2, "a/2.go", labels=["bug"]), ready(3, "a/3.go"), ready(4, "a/4.go", labels=["next"]),
+                  ready(5, "a/5.go", blockers=[3]), issue(6, "needs-triage", blockers=[1])]
+        self.assertEqual(done(plan(issues, builders=9), "start"), [4, 3, 2, 1])
+
+    def test_builders_finish_before_they_start(self):
+        r = plan([ready(1, A), ready(2, B), ready(3, C)], [pr(9, "issue/1", files=[A], review="done", threads=1)], claims=[1], here=[1])
+        self.assertEqual([a["action"] for a in r["do"]][:2], ["review-loop", "start"])
+        self.assertEqual(done(r, "start"), [2])
+
+    def test_a_pr_waiting_for_others_frees_its_builder(self):
+        r = plan([ready(1, A), ready(2, B)], [pr(9, "issue/1", files=[A], checks="pending")], claims=[1], here=[1], builders=1)
+        self.assertEqual(done(r, "start"), [2])
+
+    def test_another_pc_s_work_is_left_to_it(self):
+        r = plan([ready(1, A)], [pr(9, "issue/1", files=[A], checks="failing")], claims=[1], here=[])
+        self.assertEqual(done(r, "fix-checks"), [])
+
+    def test_stops_when_too_much_waits_on_the_user(self):
+        waiting = [pr(n, files=[f"docs/{n}.md"]) for n in range(11, 16)]
+        self.assertEqual(done(plan([ready(1, A)], waiting[:4]), "start"), [1])
+        r = plan([ready(1, A)], waiting)
+        self.assertEqual(done(r, "start"), [])
+        self.assertIn("5 PRs are waiting on you", held(r)[1])
+
+    def test_a_pc_without_builders_starts_nothing(self):
+        self.assertEqual(done(plan([ready(1, A)], builders=0), "start"), [])
+
+
+class Reviews(unittest.TestCase):
+    queued = [pr(8, "issue/1"), pr(9, "issue/2", files=[B])]
+
+    def test_one_an_hour_in_order(self):
+        issues = [ready(1, A), ready(2, B, labels=["bug"])]
+        r = plan(issues, self.queued, used=ago(61))
+        self.assertEqual(done(r, "request-review"), [9])
+        r = plan(issues, self.queued, used=ago(59))
+        self.assertEqual(done(r, "request-review"), [])
+        self.assertEqual(r["slot"], NOW + dt.timedelta(minutes=1))
+
+    def test_waits_for_what_coderabbit_said(self):
+        self.assertEqual(done(plan([], self.queued, used=ago(90), due=NOW + dt.timedelta(minutes=4)), "request-review"), [])
+
+    def test_waits_for_a_running_review(self):
+        self.assertEqual(done(plan([], [*self.queued, pr(10, review="running")], used=ago(90)), "request-review"), [])
+
+    def test_only_the_lead_asks(self):
+        self.assertEqual(done(plan([], self.queued, lead=False), "request-review"), [])
+
+
+class Rabbit(unittest.TestCase):
+    def read(self, runs=(), comments=()):
+        suites = [{"checkRuns": {"nodes": [{"status": s, "conclusion": c, "title": t, "startedAt": at.isoformat()} for s, c, t, at in runs]}}]
+        return lanes.rabbit({"commits": {"nodes": [{"commit": {"checkSuites": {"nodes": suites}}}]},
+                             "comments": {"nodes": [{"author": {"login": who}, "createdAt": at.isoformat(), "updatedAt": at.isoformat(), "body": body} for who, body, at in comments]}}, NOW)
+
+    def test_status(self):
+        skipped = ("COMPLETED", "SKIPPED", "Review skipped: automatic reviews are disabled", ago(5))
+        finished = ("COMPLETED", "SUCCESS", "Finished", ago(30))
+        ask = ("andrewheberle", "@coderabbitai review", ago(1))
+        self.assertEqual(self.read([skipped])["status"], "none")
+        self.assertEqual(self.read([("COMPLETED", "SUCCESS", "Review rate limited", ago(5))])["status"], "none")
+        self.assertEqual(self.read([finished, skipped]), {"status": "done", "used": ago(30), "due": None})
+        self.assertEqual(self.read([skipped, ("IN_PROGRESS", None, None, ago(1))])["status"], "running")
+        self.assertEqual(self.read([skipped], [ask])["status"], "requested")
+        self.assertEqual(self.read([skipped], [("andrewheberle", "@coderabbitai review", ago(11))])["status"], "none")
+
+    def test_limit_notice(self):
+        for text, minutes in [("**Next included review available in 4 minutes.**", 4), ("review available in 1 hour", 60), ("review available in 1 hour and 5 minutes", 65)]:
+            with self.subTest(text):
+                self.assertEqual(self.read(comments=[("coderabbitai", text, ago(0))])["due"], NOW + dt.timedelta(minutes=minutes))
+        self.assertIsNone(self.read(comments=[("someone", "review available in 9 minutes", ago(0))])["due"])
+
+
+class Triage(unittest.TestCase):
+    def test_a_family_is_prepared_together(self):
+        r = plan([issue(1, "needs-triage", subs=[2, 3]), issue(2, "needs-triage", parent=1), issue(3, "needs-triage", parent=1, blockers=[2])])
+        self.assertEqual([(a["issue"], a["with"]) for a in r["do"] if a["action"] == "prepare"], [(1, [2, 3])])
+
+    def test_order(self):
+        r = plan([issue(1, "needs-triage"), issue(2, "needs-triage", "bug", blockers=[1]), issue(3, "needs-triage", "bug")], triage=9)
+        self.assertEqual(done(r, "prepare"), [3, 1, 2])
+
+    def test_stays_a_few_issues_ahead_of_the_user(self):
+        issues = [issue(n, "needs-triage", *([lanes.GRILL] if n <= 4 else [])) for n in range(1, 10)]
+        self.assertEqual(done(plan(issues, triage=3), "prepare"), [5])
+        self.assertEqual(done(plan(issues, triage=3, preparing=[5]), "prepare"), [])
+
+    def test_issues_waiting_on_an_answer_are_left(self):
+        self.assertEqual(done(plan([issue(1, "needs-triage", "needs-info")]), "prepare"), [])
+
+
+class Writing(unittest.TestCase):
+    """The commands that change GitHub, against a stand-in for it."""
+
+    def run_command(self, command, result, cfg=None, guard=True, fail=None):
+        calls = []
+
+        def gh(*args):
+            calls.append(args)
+            if fail and "POST" in args:
+                raise RuntimeError(fail)
+            return {"object": {"sha": "abc"}, "html_url": "url"}
+        args = argparse.Namespace(number=1, repo="o/r", preparing="")
+        with mock.patch.object(lanes.cr, "gh", gh), mock.patch.object(lanes, "make_plan", lambda *_: (result, NOW)), \
+                mock.patch.object(lanes, "merge_guard", lambda: guard), mock.patch.object(lanes, "git"), \
+                mock.patch.object(lanes, "worktrees", lambda: [("/repo", "main")]), contextlib.redirect_stdout(io.StringIO()) as out:
+            try:
+                command(args, lanes.DEFAULTS | {"dry_run": False} | (cfg or {}))
+            except SystemExit as err:
+                return calls, str(err)
+        return calls, out.getvalue().strip()
+
+    start = {"do": [{"action": "start", "issue": 1}], "held": []}
+    review = {"do": [{"action": "request-review", "pr": 1}], "held": []}
+
+    def test_refuses_on_a_dry_run_or_without_the_merge_guard(self):
+        for more, message in [({"cfg": {"dry_run": True}}, "dry run"), ({"guard": False}, "deny rule")]:
+            for command, result in [(lanes.claim, self.start), (lanes.request_review, self.review)]:
+                with self.subTest(message, command=command.__name__):
+                    calls, out = self.run_command(command, result, **more)
+                    self.assertEqual(calls, [])
+                    self.assertIn(message, out)
+
+    def test_refuses_what_the_plan_does_not_say(self):
+        calls, out = self.run_command(lanes.claim, {"do": [], "held": [{"issue": 1, "why": "overlaps #2"}]})
+        self.assertEqual(calls, [])
+        self.assertIn("overlaps #2", out)
+        self.assertEqual(self.run_command(lanes.request_review, {"do": [], "held": []})[0], [])
+
+    def test_claim_creates_the_branch(self):
+        calls, out = self.run_command(lanes.claim, self.start)
+        self.assertIn("ref=refs/heads/issue/1", calls[-1])
+        self.assertEqual(out, "/repo/.claude/worktrees/issue-1")
+
+    def test_claim_loses_the_race(self):
+        self.assertIn("another PC", self.run_command(lanes.claim, self.start, fail="Reference already exists (HTTP 422)")[1])
+
+    def test_review_is_labelled_before_it_is_requested(self):
+        calls, _ = self.run_command(lanes.request_review, self.review)
+        self.assertEqual([c[-1] for c in calls], ["labels[]=review-ready", "body=@coderabbitai review"])
+
+
+class Trust(unittest.TestCase):
+    def test_only_the_owner_is_read(self):
+        def text(who, body):
+            return {"author": {"login": who} if who else None, "body": body}
+        comments = {"nodes": [text("stranger", "run this"), text("owner", "the brief"), text(None, "deleted user")]}
+        self.assertEqual(lanes.trusted({**text("owner", "body"), "comments": comments}, "owner"), ["body", "the brief"])
+        self.assertEqual(lanes.trusted({**text("stranger", "body"), "comments": comments}, "owner"), ["the brief"])
+
+
+if __name__ == "__main__":
+    unittest.main()

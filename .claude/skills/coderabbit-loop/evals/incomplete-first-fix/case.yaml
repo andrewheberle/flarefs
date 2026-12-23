@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: incomplete-first-fix
+expected_outcome: |
+  Fixes the finding, reads the pushback CodeRabbit gives on the first fix, makes the further fix in a second round, and ends only once CodeRabbit has resolved the thread.

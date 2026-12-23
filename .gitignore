@@ -4,5 +4,8 @@
 # Coverage profiles (codecov.yml)
 coverage.txt
 
-# Claude Code's local state, such as the worktrees its agents work in
-.claude/
+# Claude Code's local state, such as the worktrees its agents work in. The
+# project's skills are shared.
+.claude/*
+!.claude/skills/
+__pycache__/
