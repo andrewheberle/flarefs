@@ -164,7 +164,7 @@ type file struct {
 	unsaved bool
 	// deleted is set once a Cleanup here, this open's or another's since,
 	// has set out to delete the file, so nothing written since is to be
-	// saved.
+	// saved, unless another Session calls the delete off (deletedStill).
 	deleted bool
 }
 
@@ -615,10 +615,7 @@ func (f *FS) Write(fc uintptr, buf []byte, off uint64, toEnd, constrained bool) 
 			return 0, Info{}, err
 		}
 		buf = buf[:min(uint64(len(buf)), size-min(size, off))]
-		fl.mu.Lock()
-		deleted := fl.deleted
-		fl.mu.Unlock()
-		if len(buf) == 0 || deleted {
+		if len(buf) == 0 || f.deletedStill(ctx, fc, fl) {
 			// Past the end, or of a file deleted here, which is dropped as
 			// on a local disk.
 			info, err := f.infoAfterWrite(ctx, fl)

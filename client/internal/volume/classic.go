@@ -122,15 +122,12 @@ func (f *FS) Open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Hand
 		// keep theirs, and what they haven't saved.
 		empty = true
 		f.work.Leave(e.ID, e.Generation-1)
-		if c := f.work.Peek(e.ID); c != nil {
-			c.Discard()
-			f.work.Release(c)
-		}
+		c, _ := f.work.AcquireAt(e.ID, e.Generation-1)
+		c.Overwritten(e.Generation)
 		f.dropped(e.ID)
 		// This Session's own change: its other opens of the file go on.
-		if c := f.work.Current(e.ID); c != nil {
-			f.advanced(e.ID, e.Generation, true, c)
-		}
+		f.advanced(e.ID, e.Generation, true, c)
+		f.work.Release(c)
 	}
 	h := f.newHandle(e, r.GetHandle(), empty, o, opened, keptShareMode(req))
 	h.path = req.Path
@@ -271,9 +268,7 @@ func (h *handle) Overwrite(ctx context.Context, supersede bool, attributes uint3
 	h.copy = c
 	h.mu.Unlock()
 	h.fs.work.Release(old)
-	if c.HasContent() {
-		c.Discard()
-	}
+	c.Overwritten(e.Generation)
 	h.fs.dropped(h.id)
 
 	h.fs.advanced(h.id, e.Generation, true, c)
@@ -314,11 +309,11 @@ func (h *handle) through(ctx context.Context) (uint64, error) {
 }
 
 // Keep implements vfs.Handle.
-func (h *handle) Keep() { h.cleaning.Store(true) }
+func (h *handle) Keep() { h.closing() }
 
 // Cleanup implements vfs.Handle.
 func (h *handle) Cleanup(ctx context.Context, del bool) error {
-	h.cleaning.Store(true)
+	h.closing()
 	if del {
 		h.cleanupDelete(ctx)
 		return nil

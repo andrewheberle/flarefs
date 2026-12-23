@@ -459,7 +459,7 @@ func TestCloseDuringAFillKeepsOlderChanges(t *testing.T) {
 // which the view's open saves.
 func TestLateWritesArentForTheNextWriter(t *testing.T) {
 	late := func(t *testing.T, c *Copy) {
-		if _, err := c.WriteLateAt(t.Context(), []byte("L"), 1); err != nil {
+		if _, err := c.WriteLateAt(t.Context(), []byte("L"), 1, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -506,5 +506,44 @@ func TestLateWritesArentForTheNextWriter(t *testing.T) {
 			d.Release(next)
 			d.Release(c)
 		})
+	}
+}
+
+// TestLateWriteDuringACommit makes a late write while earlier changes are
+// being committed. Once they are, it's all that's unsaved, so the file's next
+// open at a newer Generation isn't given it to save. An ordinary write is.
+func TestLateWriteDuringACommit(t *testing.T) {
+	for _, late := range []bool{true, false} {
+		for _, saved := range []error{nil, ErrSavedElsewhere} {
+			t.Run(fmt.Sprintf("late=%t, %v", late, saved), func(t *testing.T) {
+				d, err := openKeyed(t.TempDir())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer d.Close()
+				c, _ := d.AcquireAt(7, 1)
+				defer d.Release(c)
+				fillWith(t, c, 1, "mine")
+				mustWriteAt(t, c, "E", 0)
+				err = c.Commit(t.Context(), nil, func(io.ReaderAt, int64, []Piece, State) (uint64, error) {
+					var err error
+					if late {
+						_, err = c.WriteLateAt(t.Context(), []byte("L"), 1, 0)
+					} else {
+						_, err = c.WriteAt(t.Context(), []byte("L"), 1)
+					}
+					return 2, errors.Join(err, saved)
+				})
+				if !errors.Is(err, saved) {
+					t.Fatalf("Commit = %v, want %v", err, saved)
+				}
+				if v, ok := c.View(); !ok || !v.Dirty || v.Late != late {
+					t.Errorf("the View is %+v, %t; want dirty, and late: %t", v, ok, late)
+				}
+				if got := d.Behind(c, 3); got != late {
+					t.Errorf("Behind = %t, want %t", got, late)
+				}
+			})
+		}
 	}
 }

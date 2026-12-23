@@ -61,6 +61,9 @@ type handle struct {
 	// path is where the application opened the file, or has moved it since,
 	// for a Classic open.
 	path []string
+	// overwrites is the Working copy's Overwrites when the application closed
+	// the file (closing).
+	overwrites uint64
 	// gen is the file's Generation when it was opened, or overwritten: the
 	// base for a Working copy that starts empty.
 	gen     uint64
@@ -172,6 +175,17 @@ func (h *handle) checkStale() error {
 // file has moved on, so h isn't stale while it has that version.
 func (h *handle) late() bool { return h.cleaning.Load() }
 
+// closing notes that the application is closing the file.
+func (h *handle) closing() {
+	if h.copy != nil && !h.late() {
+		n := h.copy.Overwrites()
+		h.mu.Lock()
+		h.overwrites = n
+		h.mu.Unlock()
+	}
+	h.cleaning.Store(true)
+}
+
 // beginCommit and endCommit bracket a Commit of the file id by this
 // Session. When the file's last one ends, an open that learned of a newer
 // Generation meanwhile, which its Commit didn't make, goes stale.
@@ -226,11 +240,19 @@ func (h *handle) isStale() bool {
 
 // changedElsewhere marks stale the opens for writing of the file id that
 // were opened before Generation gen: another Session's, or one that a
-// conflicted Commit was refused on top of. It returns how many it marked.
-func (f *FS) changedElsewhere(id, gen uint64) int {
+// conflicted Commit was refused on top of. With sharing, it marks only those
+// that share that Working copy. It returns how many it marked.
+func (f *FS) changedElsewhere(id, gen uint64, sharing *work.Copy) int {
 	f.hmu.Lock()
 	hs := slices.Clone(f.handles[id])
 	f.hmu.Unlock()
+	if sharing != nil {
+		hs = slices.DeleteFunc(hs, func(h *handle) bool {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			return h.copy != sharing
+		})
+	}
 	return markStale(hs, gen)
 }
 
@@ -439,10 +461,8 @@ func (h *handle) writeAt(ctx context.Context, p []byte, off int64) (int, error) 
 	if err := h.canWrite(); err != nil {
 		return 0, err
 	}
-	write := h.copy.WriteAt
 	if h.late() {
-		h.leaveIfMovedOn(ctx)
-		write = h.copy.WriteLateAt
+		return h.writeLate(ctx, p, off)
 	}
 	if err := h.fill(ctx, false); err != nil {
 		return 0, err
@@ -456,7 +476,29 @@ func (h *handle) writeAt(ctx context.Context, p []byte, off int64) (int, error) 
 		return 0, err
 	}
 	defer done()
-	return write(ctx, p, off)
+	return h.copy.WriteAt(ctx, p, off)
+}
+
+// writeLate is writeAt for a view that has outlived the file's close. It
+// doesn't extend the file (winfsp.FS.Write).
+func (h *handle) writeLate(ctx context.Context, p []byte, off int64) (int, error) {
+	if h.copy.Abandoned() {
+		// A program here deleted the file, and another Session has called that
+		// off since. What the view showed besides this went with the delete.
+		return 0, fmt.Errorf("file %d: the version in view was deleted here: %w", h.id, fs.ErrNotExist)
+	}
+	h.mu.Lock()
+	overwrites := h.overwrites
+	h.mu.Unlock()
+	h.leaveIfMovedOn(ctx)
+	if err := h.fill(ctx, false); err != nil {
+		return 0, err
+	}
+	n, err := h.copy.WriteLateAt(ctx, p, off, overwrites)
+	if errors.Is(err, work.ErrOverwritten) {
+		return n, h.errStale()
+	}
+	return n, err
 }
 
 // leaveIfMovedOn leaves the Working copy to the opens of its version if
@@ -912,7 +954,14 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 			// Working copy; one opened since, at a later Generation, carries
 			// on. Marked before the Working copy is let go, so a flush of the
 			// same changes waiting on it finds its open stale.
-			f.changedElsewhere(id, base+1)
+			//
+			// Without the server's word that there's a newer Generation, only
+			// the opens that share the Working copy are on what was saved.
+			var sharing *work.Copy
+			if lost {
+				sharing = c
+			}
+			f.changedElsewhere(id, base+1, sharing)
 			return 0, errConflicted
 		}
 		if err != nil {

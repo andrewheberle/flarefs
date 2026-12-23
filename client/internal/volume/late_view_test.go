@@ -360,26 +360,160 @@ func TestLateWriteDuringASaveHere(t *testing.T) {
 }
 
 // TestLateWriteAfterAnOverwriteHere has a program here overwrite the file
-// while a view of it lasts. The two share a Working copy, which is empty
-// then: the view's version mustn't go back into it.
+// while a view of it lasts. The two share a Working copy, which starts again
+// empty: the view's version mustn't go back into it, nor its writes into what
+// the program has written since.
 func TestLateWriteAfterAnOverwriteHere(t *testing.T) {
-	v := newViewed(t, false)
-	req := classicWrite
-	req.Disposition = vfs.DispositionOverwrite
-	_, h := mustOpen(t, v.fsys, req)
-	if _, _, err := v.w.Write(v.fc, []byte("LATE"), 0, false, true); err == nil {
-		t.Error("a write through the view of what was overwritten succeeded")
+	for _, first := range []string{"the view", "the program"} {
+		for _, wrote := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s writes first, wrote=%t", first, wrote), func(t *testing.T) {
+				v := newViewed(t, wrote)
+				req := classicWrite
+				req.Disposition = vfs.DispositionOverwrite
+				_, h := mustOpen(t, v.fsys, req)
+				if first == "the program" {
+					mustWrite(t, h, "over", 0)
+				}
+				if _, _, err := v.w.Write(v.fc, []byte("LATE"), 0, false, true); err == nil {
+					t.Error("a write through the view of what was overwritten succeeded")
+				}
+				if first == "the view" {
+					mustWrite(t, h, "over", 0)
+				}
+				if err := errors.Join(h.Cleanup(t.Context(), false), h.Close()); err != nil {
+					t.Fatal(err)
+				}
+				v.w.Close(v.fc)
+				if got, _ := v.s.content(3); got != "over" {
+					t.Errorf("the file has %s, want over", brief(got))
+				}
+				if n := strings.Count(v.logged.String(), "that's lost"); n != 1 {
+					t.Errorf("logged %d times that the write is lost, want once: %s", n, v.logged.String())
+				}
+			})
+		}
 	}
-	mustWrite(t, h, "over", 0)
-	if err := errors.Join(h.Cleanup(t.Context(), false), h.Close()); err != nil {
+}
+
+// TestLateWriteAfterASaveHere has another program here open the file, change
+// it and save it while a view of it lasts. That's the view's version still,
+// so what's written through the view is saved to the file too.
+func TestLateWriteAfterASaveHere(t *testing.T) {
+	for _, wrote := range []bool{false, true} {
+		t.Run(fmt.Sprintf("wrote=%t", wrote), func(t *testing.T) {
+			v := newViewed(t, wrote)
+			w := v.open(ntRead | ntWrite)
+			v.write(w, "SAVE")
+			copy(v.shows, "SAVE")
+			v.w.Cleanup(w, viewPath, 0)
+			v.w.Close(w)
+			v.late(1)
+			v.w.Close(v.fc)
+			if got, _ := v.s.content(3); got != string(v.shows) {
+				t.Errorf("the file has %s, want %s", brief(got), brief(string(v.shows)))
+			}
+			if got, ok := v.s.named(2, conflictedA); ok {
+				t.Errorf("a Conflicted copy has %s", brief(got))
+			}
+		})
+	}
+}
+
+// TestLateWriteAfterADeleteIsCalledOff has another program here delete the
+// file while the view lasts, and another Session, which has it open, call
+// that off. The file is there after all, so what's written through the view
+// from then on is kept, or logged as lost if it can't be, but never dropped
+// without a word.
+func TestLateWriteAfterADeleteIsCalledOff(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("changed first=%t", changed), func(t *testing.T) {
+			v := newViewed(t, false)
+			file := string(v.shows)
+			if changed {
+				file = "ttt"
+				v.changed(file)
+				v.late(0) // so that the view has a version of its own by now
+			}
+			v.s.mu.Lock()
+			v.s.handles[999] = 3 // the other Session's
+			v.s.mu.Unlock()
+			d := v.open(ntDelete)
+			if err := v.w.SetDelete(d, true); err != nil {
+				t.Fatal(err)
+			}
+			v.w.Cleanup(d, viewPath, ntCleanupDelete)
+			v.w.Close(d)
+			if !changed {
+				before := bytes.Clone(v.shows)
+				v.late(0) // dropped, as the file is on its way out
+				v.shows = before
+			}
+			v.apply(flarefsv1.ChangeKind_CHANGE_KIND_INFO, 3, func() { v.s.files[3].deletePending = false })
+
+			if changed {
+				// What it wrote before went with the delete, so there's nothing
+				// whole to add this to.
+				if _, _, err := v.w.Write(v.fc, []byte("LATE"), pageSize, false, true); err == nil {
+					t.Error("a write to the version that was given up succeeded")
+				}
+				if !strings.Contains(v.logged.String(), "that's lost") {
+					t.Errorf("not logged that it's lost: %s", v.logged.String())
+				}
+			} else {
+				v.late(1)
+				file = string(v.shows)
+			}
+			v.w.Close(v.fc)
+			if got, _ := v.s.content(3); got != file {
+				t.Errorf("the file has %s, want %s", brief(got), brief(file))
+			}
+			if n := v.fsys.work.Len(); n != 0 {
+				t.Errorf("%d Working copies left", n)
+			}
+		})
+	}
+}
+
+// TestSavingAViewsVersionLeavesOthersAlone saves a view's version to a
+// Conflicted copy twice, as the file can't be opened to save it. A program
+// here that opened the file in between shares nothing with the view, and the
+// file hasn't changed, so its writes go on.
+func TestSavingAViewsVersionLeavesOthersAlone(t *testing.T) {
+	v := newViewed(t, false)
+	h := func() vfs.Handle {
+		_, h := mustOpen(t, v.fsys, classicWrite)
+		return h
+	}
+	view := h()
+	_ = half(t, view, 0)
+	if err := view.Cleanup(t.Context(), false); err != nil {
 		t.Fatal(err)
 	}
-	v.w.Close(v.fc)
-	if got, _ := v.s.content(3); got != "over" {
-		t.Errorf("the file has %s, want over", brief(got))
+	mustWrite(t, view, "LATE", 0)
+	v.s.setOnOpen(func(o *flarefsv1.Open) error {
+		if o.GetDisposition() == flarefsv1.Disposition_DISPOSITION_OPEN {
+			return refusal(flarefsv1.Code_CODE_SHARING_VIOLATION)
+		}
+		return nil
+	})
+	if err := view.Flush(t.Context()); !errors.Is(err, vfs.ErrChangedElsewhere) {
+		t.Fatalf("Flush = %v, want vfs.ErrChangedElsewhere", err)
 	}
-	if n := strings.Count(v.logged.String(), "that's lost"); n != 1 {
-		t.Errorf("logged %d times that the write is lost, want once: %s", n, v.logged.String())
+	v.s.setOnOpen(nil)
+	other := h()
+	mustWrite(t, other, "mine", 0)
+	mustWrite(t, view, "MORE", 4)
+	if err := view.Flush(t.Context()); !errors.Is(err, vfs.ErrChangedElsewhere) {
+		t.Fatalf("the second Flush = %v, want vfs.ErrChangedElsewhere", err)
+	}
+	if _, err := other.WriteAt(t.Context(), []byte("more"), 4); err != nil {
+		t.Errorf("the other program's write = %v", err)
+	}
+	if err := errors.Join(other.Cleanup(t.Context(), false), other.Close(), view.Close()); err != nil {
+		t.Error(err)
+	}
+	if got, _ := v.s.content(3); !strings.HasPrefix(got, "minemoreo") {
+		t.Errorf("the file has %s, want the other program's changes", brief(got))
 	}
 }
 

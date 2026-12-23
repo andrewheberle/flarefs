@@ -2734,7 +2734,7 @@ func TestOverwriteKeepsANewerChangeElsewhere(t *testing.T) {
 	_, h := mustOpen(t, fsys, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen,
 		Access: vfs.Access{Read: true, Write: true}, Share: shareRead})
 	// A push that names a Generation past the one the overwrite makes.
-	fsys.changedElsewhere(3, 10)
+	fsys.changedElsewhere(3, 10, nil)
 	if _, err := h.Overwrite(ctx, false, 0); err != nil {
 		t.Fatal(err)
 	}

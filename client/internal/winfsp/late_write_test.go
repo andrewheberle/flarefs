@@ -2,6 +2,7 @@ package winfsp
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -66,6 +67,64 @@ func TestCloseSavesWritesAfterCleanup(t *testing.T) {
 			}
 			if got := fake.calls(); !slices.Equal(got, tt.want) {
 				t.Errorf("calls %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// infoErrFS is a fakeFS whose GetInfo fails with err, if it's set.
+type infoErrFS struct {
+	*fakeFS
+	err error
+}
+
+func (f *infoErrFS) GetInfo(ctx context.Context, id uint64) (vfs.Entry, error) {
+	if f.err != nil {
+		return vfs.Entry{}, f.err
+	}
+	return f.fakeFS.GetInfo(ctx, id)
+}
+
+// TestLateWriteToADeletedFileIsDropped writes to a file after this open's
+// Cleanup has deleted it. The write is dropped for as long as the file is, as
+// far as can be told. If the Volume has been rolled back, or the delete called
+// off, it goes to the open, to fail there or to be saved at the Close.
+func TestLateWriteToADeletedFileIsDropped(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		pending       bool
+		err           error
+		reaches, save bool
+	}{
+		{name: "Delete pending", pending: true},
+		{name: "gone", err: fs.ErrNotExist},
+		{name: "offline", err: errors.New("offline")},
+		{name: "rolled back", err: fmt.Errorf("x: %w", vfs.ErrRolledBack), reaches: true},
+		{name: "called off", reaches: true, save: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := &infoErrFS{fakeFS: newFakeFS()}
+			f := NewFS(t.Context(), fake, nil, nil)
+			fc, _ := openA(t, f, fake.fakeFS)
+			if err := f.SetDelete(fc, true); err != nil {
+				t.Fatal(err)
+			}
+			f.Cleanup(fc, `\Docs\a.txt`, cleanupDelete)
+			fake.mu.Lock()
+			e := fake.entries[3]
+			e.DeletePending = tt.pending
+			fake.entries[3] = e
+			fake.mu.Unlock()
+			fl, err := f.file(fc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fake.err = tt.err
+			if got := f.deletedStill(t.Context(), fc, fl); got == tt.reaches {
+				t.Errorf("deletedStill = %t, want %t", got, !tt.reaches)
+			}
+			if fl.deleted == tt.save {
+				t.Errorf("the open has the file as deleted: %t, want %t", fl.deleted, !tt.save)
 			}
 		})
 	}

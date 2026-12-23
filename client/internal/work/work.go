@@ -941,8 +941,14 @@ type Copy struct {
 	based   *base
 	unsaved bool
 	state   State
-	// late is set if the changes are all late writes (WriteLateAt).
-	late bool
+	// late is set if the changes are all late writes (WriteLateAt), and early
+	// counts the writes and truncations that weren't, so that a Commit can
+	// tell which came during it.
+	late  bool
+	early uint64
+	// overwrites counts the times the file was overwritten under the Copy
+	// (Overwritten).
+	overwrites uint64
 	// written is when the content was last written or truncated.
 	written time.Time
 	// view is what View returns, replaced under mu by publishLocked
@@ -1182,29 +1188,64 @@ func (c *Copy) FillFrom(st State, pieces []Piece, fill func(w io.Writer) error) 
 // WriteAt writes p at off, and marks the Copy dirty. ctx is for reading
 // what a sparse Copy's partly written blocks held.
 func (c *Copy) WriteAt(ctx context.Context, p []byte, off int64) (int, error) {
-	return c.write(ctx, p, off, false)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.writeLocked(ctx, p, off, false)
 }
+
+// ErrOverwritten is a late write to a file that this machine has overwritten
+// since the close.
+var ErrOverwritten = errors.New("the file was overwritten since the view's version")
 
 // WriteLateAt is WriteAt for a write through a view of the file that has
 // outlived its close (ADR 0047). If all the changes are such writes, they're
 // for the view's open to save, at its final Close, and not for the file's
-// next writer.
-func (c *Copy) WriteLateAt(ctx context.Context, p []byte, off int64) (int, error) {
-	return c.write(ctx, p, off, true)
-}
-
-func (c *Copy) write(ctx context.Context, p []byte, off int64, late bool) (int, error) {
+// next writer. overwrites is what Overwrites was at the close: if it isn't
+// that now, the view shows what was replaced, and it returns ErrOverwritten.
+func (c *Copy) WriteLateAt(ctx context.Context, p []byte, off int64, overwrites uint64) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.overwrites != overwrites {
+		return 0, ErrOverwritten
+	}
+	return c.writeLocked(ctx, p, off, true)
+}
+
+// Overwrites returns how many times the file was overwritten under the Copy.
+func (c *Copy) Overwrites() uint64 {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.overwrites
+}
+
+// Overwritten is Discard for a file this machine has overwritten, making
+// Generation gen of it, which the opens that share the Copy go on to.
+func (c *Copy) Overwritten(gen uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.overwrites++
+	c.Advance(gen)
+	if c.content == nil || c.dir.closed.Load() {
+		return
+	}
+	defer c.publishLocked()
+	c.discardLocked()
+}
+
+// writeLocked is WriteAt, or WriteLateAt if late is set. c.mu is held.
+func (c *Copy) writeLocked(ctx context.Context, p []byte, off int64, late bool) (int, error) {
 	defer c.publishLocked()
 	if c.content == nil {
 		return 0, ErrNoContent
 	}
-	late = late && (c.late || !c.state.Dirty)
+	clean := !c.state.Dirty
 	if err := c.dirtyLocked(); err != nil {
 		return 0, err
 	}
-	c.late = late
+	c.late = late && (c.late || clean)
+	if !late {
+		c.early++
+	}
 	c.writes++
 	size := c.content.Size()
 	if err := c.growingLocked(ctx, off+int64(len(p))); err != nil {
@@ -1239,6 +1280,7 @@ func (c *Copy) Truncate(ctx context.Context, size int64) error {
 		return err
 	}
 	c.late = false
+	c.early++
 	c.writes++
 	old := c.content.Size()
 	if err := c.growingLocked(ctx, size); err != nil {
@@ -1488,7 +1530,10 @@ func (c *Copy) Commit(ctx context.Context, obs Observer, commit func(content io.
 	case errors.Is(err, ErrSavedElsewhere):
 		if c.writes == snap.writes {
 			c.savedElsewhereLocked()
-		} else if c.holds == snap.holds {
+			return err
+		}
+		c.late = c.early == snap.early
+		if c.holds == snap.holds {
 			c.state.Times = Times{}
 		}
 		return err
@@ -1500,6 +1545,7 @@ func (c *Copy) Commit(ctx context.Context, obs Observer, commit func(content io.
 	}
 	c.state.Generation = gen
 	c.state.Dirty = c.writes != snap.writes
+	c.late = c.early == snap.early
 	c.rebaseLocked(ctx, gen, snap.size, pieces)
 	return c.saveLocked()
 }
@@ -1573,7 +1619,7 @@ type snapshot struct {
 	part    *partial
 	copied  int64
 
-	writes, replaced, holds, forgets uint64
+	writes, early, replaced, holds, forgets uint64
 }
 
 // close closes and deletes the snapshot's file.
@@ -1657,7 +1703,7 @@ func (c *Copy) snapshot(ctx context.Context, whole bool, replaced *uint64) (s *s
 		return nil, err
 	}
 	size := c.content.Size()
-	s = &snapshot{size: size, st: c.state, writes: c.writes, replaced: c.replaced, holds: c.holds}
+	s = &snapshot{size: size, st: c.state, writes: c.writes, early: c.early, replaced: c.replaced, holds: c.holds}
 	c.dmu.Lock()
 	if base := c.base; base != nil && !whole {
 		if changed := base.changed(size, c.dirty); base.partly(size, changed) {
