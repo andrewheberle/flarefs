@@ -28,7 +28,7 @@ concurrency:
 env:
   # The same version as client.yml's snapshot.
   # renovate: datasource=github-releases depName=goreleaser/goreleaser
-  GORELEASER_VERSION: v2.20.6
+  GORELEASER_VERSION: v2.20.7
   # jsign's jar and its SHA-256, from the release's asset digest. Update
   # both together, by hand.
   JSIGN_VERSION: "7.6"
