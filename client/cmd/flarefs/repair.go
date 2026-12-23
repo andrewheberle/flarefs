@@ -62,7 +62,7 @@ func newRepairCommand(env environment) *repairCommand {
 				"It prints how many chunks were lost, and how many it repaired. Of the rest, some may be no longer lost, such as those a client that had them healed meanwhile. "+
 				"Some the Backup may lack, or have only damaged. "+
 				"And the bucket lock keeps a damaged object for 7 days after it was written, so one it still keeps can be repaired by a later run.\n\n"+
-				"Exits with 0 if no chunk it found is still lost, 65 if some are, 77 if the server refused the admin token, and 1 for anything else. "+
+				"Exits with 0 if no chunk it found is still lost, 65 if some are, 77 if the server refused the admin token, 78 if the server URL isn't one it can use, and 1 for anything else. "+
 				"A dry run repairs nothing: its status is 0 if every chunk it found looks repairable, and 65 if the Backup can't repair some. "+
 				"It can't tell which chunks the bucket lock keeps, or the server would refuse."),
 			simplecommand.WithArgs(cobra.ExactArgs(1)),
@@ -167,9 +167,6 @@ func newRepairConfig(args []string, flags repairFlags, env environment) (repairC
 	var err error
 	if cfg.server, err = parseServerURL(flags.server); err != nil {
 		return repairConfig{}, err
-	}
-	if cfg.server.Scheme != "https" && !isLoopback(cfg.server.Hostname()) {
-		return repairConfig{}, fmt.Errorf("the server URL %s must start with https://, or the admin token could be read on the way", cfg.server)
 	}
 	if cfg.token, err = readAdminToken(flags.adminTokenFile, env); err != nil {
 		return repairConfig{}, err

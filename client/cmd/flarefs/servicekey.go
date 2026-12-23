@@ -34,6 +34,11 @@ var serviceKeyForm = regexp.MustCompile(`^flarefs_sa_([0-9a-f]{32})_[A-Za-z0-9_-
 // to restart it.
 const exitKeyRefused = 77
 
+// exitBadServer is the status a command exits with for a server URL the
+// client refuses: EX_CONFIG from sysexits.h. The systemd units exit with it
+// too when they have no server set, and don't restart.
+const exitBadServer = 78
+
 // errServiceKeyRefused is the server refusing a service key.
 var errServiceKeyRefused = errors.New("the server refused the service key: it may be revoked or expired, or lack the client scope, so ask the operator for a new one")
 
@@ -154,9 +159,13 @@ func (s *serviceKeySource) Refresh(context.Context, string) (string, error) {
 // exitKeyRefused once the server has refused a service key or the admin
 // token, exitIncomplete for a Backup that lacks chunks or has problems, a
 // prune that left files, a restore that skipped files or a repair that left
-// chunks lost, and 1 otherwise.
+// chunks lost, exitBadServer for a server URL the client refuses, and 1
+// otherwise.
 func exitStatus(err error) int {
+	var badServer serverURLError
 	switch {
+	case errors.As(err, &badServer):
+		return exitBadServer
 	case errors.Is(err, errServiceKeyRefused), errors.Is(err, backup.ErrRefused), errors.Is(err, backup.ErrAdminRefused):
 		return exitKeyRefused
 	case errors.Is(err, backup.ErrIncomplete), errors.Is(err, backup.ErrProblems), errors.Is(err, backup.ErrLeft), errors.Is(err, backup.ErrSkipped), errors.Is(err, backup.ErrUnrepaired):

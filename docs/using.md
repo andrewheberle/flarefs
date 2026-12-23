@@ -27,9 +27,17 @@ Use the server's address, not the web app's hostname, which only browsers sign i
 - **Where it's kept:** in Windows Credential Manager, as `flarefs:<server-url>`. On Linux, it's in `credentials.json` in the config folder, readable only by you.
 - **It belongs to you on this machine:** sign in once for each server, and all your mounts of it use that sign-in, whatever their `--cache-dir`. It doesn't work if it's copied to another machine.
 
+**The address has to start with `https://`,** here and in every other command and the config file. Over `http://`, anyone on the way could read your credentials and files, so the client refuses it, with exit status 78 and nothing sent. The one exception is a server on this machine, at `localhost`, `127.0.0.1` or `[::1]`, for developing FlareFS. To reach a `wrangler dev` on another machine, tunnel to it with `ssh -L 8787:127.0.0.1:8787 <host>`, and use `http://127.0.0.1:8787`.
+
+If you used an `http://` address on another machine with an earlier version, treat that credential as read by someone else:
+
+1. Remove the old sign-in with `flarefs logout http://<server>`. That doesn't revoke it, as it would have to be sent over `http://` again.
+2. Change any `http://` address in the [config file](#options-and-the-config-file), then run `flarefs login https://<server>`.
+3. Ask your operator to revoke the old **Grant**. For a **Service account**, ask for a new key instead, and for the old one to be revoked.
+
 Mounts renew the sign-in by themselves while you have access. If the server stops renewing it, because the operator revoked it or your account was disabled, the mount unmounts and exits with an error saying to run `flarefs login` again.
 
-`flarefs logout <server-url>` revokes the sign-in at the server and removes it. Mounts on this machine that use it stop at once. If the server can't be reached, the sign-in is still removed, with an error saying it wasn't revoked.
+`flarefs logout <server-url>` revokes the sign-in at the server and removes it. Mounts on this machine that use it stop at once. If the server can't be reached, the sign-in is still removed, with an error saying it wasn't revoked: then it lasts until it's unused for 30 days, or your operator revokes it.
 
 ## Mounting
 
@@ -259,6 +267,8 @@ To go back to an earlier version, unmount, then copy `device-id` into the defaul
 | What you see | What it means |
 |---|---|
 | A mount or `history` exits with status 77, saying the service key was refused | The key was revoked or has expired, or its account lacks the `client` scope. Ask your operator for a new key. |
+| A command exits with status 78, saying the server URL must start with `https://` | The address, in the command or the config file, is an `http://` one on another machine. Change it to `https://`: see [Signing in](#signing-in). |
+| A mount or a save fails saying the server redirected | The client follows no redirects, as they'd take your credentials along. Check that the address is the server's own. If it is, ask your operator, as something in front of the server is redirecting. |
 | A mount or `history` says to run `flarefs login` | There's no sign-in for that server on this machine, or the server stopped renewing it. Run `flarefs login <server-url>`. |
 | The mount fails saying access is refused (403) or the **Volume** isn't found (404) | Your email isn't on that **Volume**'s list, or the ID is wrong. Ask your operator. |
 | The mount fails saying the server needs upgrading | The server is older than the client. Ask your operator. |

@@ -31,14 +31,16 @@ type WebSocketDialer struct {
 	Volume string
 	// Tokens hands out the token.
 	Tokens TokenSource
-	// HTTPClient is used for the upgrade; nil means http.DefaultClient.
+	// HTTPClient is used for the upgrade; nil means http.DefaultClient. It
+	// follows no redirects, whatever its CheckRedirect.
 	HTTPClient *http.Client
 }
 
 // Dial implements Dialer. A 4xx answer to the upgrade, other than 408 or
 // 429, wraps ErrRejected, and says what a 401, 403 or 404 means. A token
 // refused with a 401 is renewed through Tokens, and the upgrade tried once
-// more.
+// more. A redirect isn't followed, as it would take the token with it, and
+// fails with an error worth retrying, as it may be brief.
 func (d WebSocketDialer) Dial(ctx context.Context) (Transport, error) {
 	token, err := d.Tokens.Token(ctx)
 	if err != nil {
@@ -58,8 +60,13 @@ func (d WebSocketDialer) Dial(ctx context.Context) (Transport, error) {
 func (d WebSocketDialer) dial(ctx context.Context, token string) (Transport, int, error) {
 	u := *d.Server
 	u.Path = "/v1/volumes/" + url.PathEscape(d.Volume) + "/session"
+	client := http.Client{}
+	if d.HTTPClient != nil {
+		client = *d.HTTPClient
+	}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	c, resp, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{
-		HTTPClient: d.HTTPClient,
+		HTTPClient: &client,
 		HTTPHeader: http.Header{"Authorization": {"Bearer " + token}},
 	})
 	if resp != nil && resp.Body != nil {
@@ -73,6 +80,9 @@ func (d WebSocketDialer) dial(ctx context.Context, token string) (Transport, int
 		if resp != nil && resp.StatusCode >= 400 && resp.StatusCode < 500 &&
 			resp.StatusCode != http.StatusRequestTimeout && resp.StatusCode != http.StatusTooManyRequests {
 			return nil, status, fmt.Errorf("%w: %s", ErrRejected, rejection(resp, d.Volume))
+		}
+		if status >= 300 && status < 400 {
+			return nil, status, fmt.Errorf("dialing %s: the server redirected (%s), so check its URL", u.Redacted(), resp.Status)
 		}
 		return nil, status, fmt.Errorf("dialing %s: %w", u.Redacted(), err)
 	}

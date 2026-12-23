@@ -18,7 +18,8 @@
 #   systemctl enable --now flarefs-service@builds
 #
 # The override, with "systemctl edit". FLAREFS_SERVER has no default: without
-# it, the unit fails at once with exit status 78 and doesn't restart.
+# it, or with one that isn't https://, the unit fails at once with exit status
+# 78 and doesn't restart.
 #   [Service]
 #   Environment=FLAREFS_SERVER=https://flarefs.example.com
 #   # To mount somewhere else:
@@ -68,9 +69,9 @@ ExecStopPost=-/usr/bin/fusermount3 -u -z ${FLAREFS_MOUNTPOINT}
 Restart=on-failure
 RestartSec=15s
 # 77 is a key the server refused: revoked, expired, or without the client
-# scope, and 78 is FLAREFS_SERVER not set. Restarting can't mend either, so
-# the unit stays stopped until the key or the override is fixed and the
-# unit restarted.
+# scope, and 78 is FLAREFS_SERVER not set, or a URL the client refuses, such
+# as an http:// one. Restarting can't mend either, so the unit stays stopped
+# until the key or the override is fixed and the unit restarted.
 RestartPreventExitStatus=77 78
 
 [Install]

@@ -73,7 +73,7 @@ func newRestoreCommand(env environment) *restoreCommand {
 				"It changes nothing in the Backup, and can run during one. "+
 				"flarefs backup list shows which snapshots and files there are to restore. "+
 				"To get back an earlier Generation of a file from the Volume itself, see flarefs history.\n\n"+
-				"Exits with 0 once everything is restored, 65 if some files were skipped, 77 if the server refused the service key, and 1 for anything else. A dry run exits as the restore would, as far as it can tell."),
+				"Exits with 0 once everything is restored, 65 if some files were skipped, 77 if the server refused the service key, 78 if the server URL isn't one it can use, and 1 for anything else. A dry run exits as the restore would, as far as it can tell."),
 			simplecommand.WithArgs(cobra.ExactArgs(2)),
 		),
 		env: env,

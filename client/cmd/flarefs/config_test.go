@@ -188,6 +188,18 @@ func TestMountConfigFile(t *testing.T) {
 			wantErr: `volume ID "Home"`,
 		},
 		{
+			name:    "a default server over plain HTTP",
+			config:  `{"server": "http://flarefs.example.com"}`,
+			args:    []string{given, "home", "/mnt"},
+			wantErr: `the default server: server URL "http://flarefs.example.com" must start with https://`,
+		},
+		{
+			name:    "a Volume's server over plain HTTP, for another Volume",
+			config:  `{"volumes": {"work": {"server": "http://192.168.1.2:8787"}}}`,
+			args:    []string{given, "home", "/mnt"},
+			wantErr: `the Volume "work": server URL "http://192.168.1.2:8787" must start with https://`,
+		},
+		{
 			name:    "a file that isn't JSON",
 			config:  `server = "x"`,
 			args:    []string{given, "home", "/mnt"},
