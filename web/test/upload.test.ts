@@ -1,8 +1,9 @@
+import { create } from "@bufbuild/protobuf";
 import { describe, expect, it } from "vitest";
 import { CHUNK_MAX } from "../src/chunker";
-import { Code, Kind } from "../src/gen/flarefs/v1/flarefs_pb";
+import { Code, EntrySchema, Kind, type Entry } from "../src/gen/flarefs/v1/flarefs_pb";
 import { Disconnected, Refused } from "../src/session";
-import { Content, Unconfirmed, copyName, upload, uploadProblem, type Asked, type UploadAs, type UploadOutcome, type UploadProgress } from "../src/upload";
+import { Content, Unconfirmed, copyName, settle, upload, uploadProblem, type Asked, type Sent, type UploadAs, type UploadOutcome, type UploadProgress } from "../src/upload";
 import { FakeSession, entry } from "./fake";
 
 const READONLY = 0x1;
@@ -34,11 +35,11 @@ function run(
 }
 
 describe("upload", () => {
-  it("creates a new file once its chunks are there, commits them, and releases it", async () => {
+  it("creates a new file with its content, once its chunks are there", async () => {
     const session = tree();
     const outcome = await run(session, "new.bin", "new", contentOf(3));
     expect(outcome).toMatchObject({ kind: "done", entry: { name: "new.bin", size: BigInt(3 * CHUNK_MAX), generation: 1n } });
-    expect(session.calls).toEqual(["lookup Docs/new.bin", "missingChunks 3", "createFile Docs/new.bin", "commit", "release"]);
+    expect(session.calls).toEqual(["lookup Docs/new.bin", "missingChunks 3", "createFile Docs/new.bin"]);
     expect(session.handles.size).toBe(0);
   });
 
@@ -162,15 +163,17 @@ describe("upload", () => {
     expect(new Set(session.store.sent).size).toBe(8);
   });
 
-  it("doesn't say whether it was uploaded when the connection drops during its Commit", async () => {
+  it.each([
+    { as: "new", name: "new.bin", sent: { path: ["Docs", "new.bin"], replacing: null } },
+    { as: "replace", name: "report.txt", sent: { path: ["Docs", "report.txt"], replacing: { id: 3n, generation: 0n } } },
+    // The name it was trying, not the one it's a copy of.
+    { as: "copy", name: "report.txt", sent: { path: ["Docs", "report (2).txt"], replacing: null } },
+  ] as const)("doesn't say whether it was uploaded when the connection drops as it's saved as $as, but what to look for", async ({ as, name, sent }) => {
     const session = tree();
-    const commit = session.commit.bind(session);
-    session.commit = async (file, pieces) => {
-      await commit(file, pieces);
-      throw new Disconnected("dropped");
-    };
-    await expect(run(session, "report.txt", "replace")).rejects.toBeInstanceOf(Unconfirmed);
-    expect(session.entries.get(3n)).toMatchObject({ generation: 1n });
+    loseReplies(session);
+    const err = await run(session, name, as).catch((err: unknown) => err);
+    expect(err).toBeInstanceOf(Unconfirmed);
+    expect(err).toMatchObject({ sent: { ...sent, pieces: [{ length: CHUNK_MAX }] } });
   });
 
   it("stops sending the other chunks once one fails", async () => {
@@ -183,9 +186,9 @@ describe("upload", () => {
     expect(session.paths).not.toContain("Docs/new.bin");
   });
 
-  it("leaves no empty file behind when its Commit is refused", async () => {
+  it("fails when the Volume refuses to create the file", async () => {
     const session = tree();
-    session.commit = () => Promise.reject(new Refused(Code.NO_SPACE, ""));
+    session.createFile = () => Promise.reject(new Refused(Code.NO_SPACE, ""));
     await expect(run(session, "new.bin", "new")).rejects.toEqual(new Refused(Code.NO_SPACE, ""));
     expect(session.paths).not.toContain("Docs/new.bin");
   });
@@ -198,19 +201,146 @@ describe("upload", () => {
     expect(session.handles.size).toBe(0);
   });
 
-  it("sends a chunk again that has gone by its Commit", async () => {
+  it.each([
+    { as: "new", name: "new.bin" },
+    { as: "replace", name: "report.txt" },
+  ] as const)("sends a chunk again that has gone by the time it's saved as $as", async ({ as, name }) => {
     const session = tree();
-    const commit = session.commit.bind(session);
+    const [createFile, commit] = [session.createFile.bind(session), session.commit.bind(session)];
     let first = true;
-    session.commit = (file, pieces) => {
+    const losing = (): void => {
       if (first) {
         first = false;
         session.store.chunks.clear();
       }
+    };
+    session.createFile = (path, pieces) => {
+      losing();
+      return createFile(path, pieces);
+    };
+    session.commit = (file, pieces) => {
+      losing();
       return commit(file, pieces);
     };
-    expect(await run(session, "new.bin", "new")).toMatchObject({ kind: "done" });
+    expect(await run(session, name, as)).toMatchObject({ kind: "done" });
     expect(session.store.sent).toHaveLength(2);
+  });
+});
+
+/** Has `session` save what it's asked to, and its connection drop before it says so. */
+function loseReplies(session: FakeSession): void {
+  const [createFile, commit] = [session.createFile.bind(session), session.commit.bind(session)];
+  session.createFile = async (path, pieces) => {
+    await createFile(path, pieces);
+    throw new Disconnected("dropped");
+  };
+  session.commit = async (file, pieces) => {
+    await commit(file, pieces);
+    throw new Disconnected("dropped");
+  };
+}
+
+describe("settle", () => {
+  /** What was sent by an upload to Docs whose reply was lost, once the Volume had saved it. */
+  async function sentBy(session: FakeSession, name: string, as: UploadAs, content?: Content): Promise<Sent> {
+    loseReplies(session);
+    const err = await run(session, name, as, content).catch((err: unknown) => err);
+    if (!(err instanceof Unconfirmed)) {
+      throw new Error("its reply wasn't lost");
+    }
+    return err.sent;
+  }
+
+  const saved = { new: { name: "new.bin", at: "new.bin" }, replace: { name: "report.txt", at: "report.txt" }, copy: { name: "report.txt", at: "report (2).txt" } } as const;
+
+  /** The entry at `name` in Docs. */
+  const at = (session: FakeSession, name: string): Entry => {
+    const found = [...session.entries.values()].find((e) => e.parent === 2n && e.name === name);
+    if (found === undefined) {
+      throw new Error(`nothing at ${name}`);
+    }
+    return found;
+  };
+
+  it.each(["new", "replace", "copy"] as const)("finds an upload that was saved as %s", async (as) => {
+    const session = tree();
+    const sent = await sentBy(session, saved[as].name, as, contentOf(2));
+    expect(await settle(session, sent)).toMatchObject({ kind: "done", entry: { name: saved[as].at, size: BigInt(2 * CHUNK_MAX) } });
+  });
+
+  it("finds an empty file that was saved", async () => {
+    const session = tree();
+    expect(await settle(session, await sentBy(session, "empty", "new", contentOf(0)))).toMatchObject({ kind: "done" });
+  });
+
+  it.each(["new", "replace", "copy"] as const)("finds an upload never saved as %s, having read no content", async (as) => {
+    const sent = await sentBy(tree(), saved[as].name, as);
+    // As it all was before.
+    const session = tree();
+    expect(await settle(session, sent)).toEqual({ kind: "not-uploaded" });
+    expect(session.calls).toHaveLength(1);
+  });
+
+  it.each(["new", "replace"] as const)("finds an upload never saved as %s when its folder has gone", async (as) => {
+    const session = tree();
+    const sent = await sentBy(session, saved[as].name, as);
+    session.entries.delete(2n);
+    expect(await settle(session, sent)).toEqual({ kind: "not-uploaded" });
+  });
+
+  interface Unknown {
+    readonly why: string;
+    readonly as: "new" | "replace" | "copy";
+    /** What has become of the saved file `e`. */
+    readonly then: (session: FakeSession, e: Entry) => void;
+  }
+  const others = [{ hash: new Uint8Array(32).fill(9), offset: 0, length: CHUNK_MAX }];
+  it.each<Unknown>([
+    ...(["new", "replace", "copy"] as const).flatMap((as): Unknown[] => [
+      {
+        why: "a file with other content of the same size",
+        as,
+        then: (session, e) => {
+          session.entries.set(e.id, create(EntrySchema, { ...e, generation: e.generation + 1n }));
+          session.contents.set(e.id, others);
+        },
+      },
+      {
+        why: "a file of another size",
+        as,
+        then: (session, e) => {
+          session.entries.set(e.id, create(EntrySchema, { ...e, generation: e.generation + 1n, size: 1n }));
+        },
+      },
+      {
+        why: "a file that's being deleted",
+        as,
+        then: (session, e) => {
+          session.entries.set(e.id, create(EntrySchema, { ...e, deletePending: true }));
+        },
+      },
+      {
+        why: "a folder",
+        as,
+        then: (session, e) => {
+          session.entries.set(e.id, create(EntrySchema, { ...e, kind: Kind.FOLDER }));
+        },
+      },
+    ]),
+    {
+      why: "another file with the same content, where one was to be replaced",
+      as: "replace",
+      then: (session, e) => {
+        session.entries.delete(e.id);
+        session.entries.set(99n, create(EntrySchema, { ...e, id: 99n }));
+        session.contents.set(99n, session.contents.get(e.id) ?? []);
+      },
+    },
+  ])("can't tell when there's $why (as $as)", async ({ as, then }) => {
+    const session = tree();
+    const sent = await sentBy(session, saved[as].name, as);
+    then(session, at(session, saved[as].at));
+    expect(await settle(session, sent)).toEqual({ kind: "unknown" });
   });
 });
 
@@ -235,7 +365,7 @@ describe("uploadProblem", () => {
     { err: new Refused(Code.INVALID_NAME, "a name can't end with a dot"), want: '"a" wasn\'t uploaded: a name can\'t end with a dot.' },
     { err: new Disconnected("gone"), want: '"a" wasn\'t uploaded, as the connection dropped. Trying again sends only what\'s left.' },
     {
-      err: new Unconfirmed("gone"),
+      err: new Unconfirmed({ path: ["a"], pieces: [], replacing: null }),
       want: '"a" may not have been uploaded, as the connection dropped before the Volume confirmed it. Check whether it\'s there before trying again.',
     },
     {

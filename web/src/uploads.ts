@@ -1,6 +1,6 @@
 import type { ChunkStore } from "./chunkstore";
 import { Disconnected, type VolumeSession } from "./session";
-import { Content, upload, uploadProblem, type Asked, type Conflict, type UploadAs, type UploadProgress } from "./upload";
+import { Content, Unconfirmed, settle, upload, uploadProblem, type Asked, type Conflict, type UploadAs, type UploadProgress } from "./upload";
 
 /** How many files upload at once. */
 const FILES_IN_FLIGHT = 2;
@@ -10,6 +10,8 @@ export type UploadState =
   /** For others to finish, or for the connection. */
   | { readonly status: "waiting" }
   | { readonly status: "running"; readonly phase: UploadProgress["phase"]; readonly percent: number }
+  /** For the next **Session** to find out whether it was uploaded, as the connection dropped before the Volume said. */
+  | { readonly status: "checking" }
   /** For the user to say what to do. */
   | { readonly status: "asking"; readonly conflict: Conflict }
   /** The name it went in under, which a copy's differs from. */
@@ -37,7 +39,9 @@ interface Job {
   as: UploadAs;
   /** The file the user was last asked about replacing. */
   asked: Asked | null;
-  /** Stops it while it runs. */
+  /** While it's to be checked: what may have been uploaded. */
+  unconfirmed: Unconfirmed | null;
+  /** Stops it while it runs, or is checked. */
   abort: AbortController | null;
 }
 
@@ -45,7 +49,9 @@ interface Job {
  * The page's uploads to a **Volume**, a few at a time. They outlive a move to
  * another folder of the Volume, and a **Session** whose connection drops:
  * those under way then fail, for the user to try again, and those waiting
- * start on the next Session, unless it's another user's.
+ * start on the next Session, unless it's another user's. One the Volume was
+ * asked to save, and hadn't answered, is checked on the next Session, and
+ * then is done, or fails.
  */
 export class Uploads {
   private jobs: readonly Job[] = [];
@@ -79,7 +85,7 @@ export class Uploads {
       ...this.jobs,
       ...files.map((file): Job => {
         const item: UploadItem = { id: this.nextId++, folder, name: file.name, state: { status: "waiting" } };
-        return { item, content: new Content(file), as: "new", asked: null, abort: null };
+        return { item, content: new Content(file), as: "new", asked: null, unconfirmed: null, abort: null };
       }),
     ];
     this.publish();
@@ -104,21 +110,26 @@ export class Uploads {
    */
   changeAccount(email: string): void {
     this.jobs = this.jobs.map((job): Job => {
-      const { item, content, abort } = job;
+      const { item, content, unconfirmed, abort } = job;
       if (item.state.status === "done") {
         return job;
       }
       abort?.abort(new Error("the browser signed in as someone else"));
-      const message = item.state.status === "failed" ? item.state.message : `"${item.name}" wasn't uploaded.`;
+      let message = `"${item.name}" wasn't uploaded.`;
+      if (item.state.status === "failed") {
+        ({ message } = item.state);
+      } else if (unconfirmed !== null) {
+        message = uploadProblem(item.name, unconfirmed);
+      }
       // A job of its own, so that one still stopping doesn't change it.
-      return { item: { ...item, state: { status: "failed", message, nowAs: email } }, content, as: "new", asked: null, abort: null };
+      return { item: { ...item, state: { status: "failed", message, nowAs: email } }, content, as: "new", asked: null, unconfirmed: null, abort: null };
     });
     this.publish();
   }
 
   /**
-   * Takes upload `id` off the list, stopping it if it's under way. One whose
-   * Commit has been sent stays, as it can't be called back.
+   * Takes upload `id` off the list, stopping it if it's under way. One the
+   * Volume has been asked to save stays, as it can't be called back.
    */
   remove(id: number): void {
     const job = this.jobs.find((j) => j.item.id === id);
@@ -147,15 +158,12 @@ export class Uploads {
     if (session === null) {
       return;
     }
-    let free = FILES_IN_FLIGHT - this.jobs.filter((job) => job.abort !== null).length;
-    for (const job of this.jobs) {
-      if (free <= 0) {
-        return;
-      }
-      if (job.abort === null && job.item.state.status === "waiting") {
-        free--;
-        void this.run(job, session);
-      }
+    const free = FILES_IN_FLIGHT - this.jobs.filter((job) => job.abort !== null).length;
+    const idle = this.jobs.filter((job) => job.abort === null);
+    // Checks go first, as they're quick.
+    const next = [...idle.filter((job) => job.unconfirmed !== null), ...idle.filter((job) => job.item.state.status === "waiting")];
+    for (const job of next.slice(0, Math.max(free, 0))) {
+      void (job.unconfirmed === null ? this.run(job, session) : this.check(job, job.unconfirmed, session));
     }
   }
 
@@ -184,8 +192,50 @@ export class Uploads {
         state = { status: "asking", conflict: outcome.conflict };
       }
     } catch (err) {
-      state = { status: "failed", message: uploadProblem(name, err) };
+      if (err instanceof Unconfirmed) {
+        job.unconfirmed = err;
+        state = { status: "checking" };
+      } else {
+        state = { status: "failed", message: uploadProblem(name, err) };
+      }
     }
+    job.abort = null;
+    this.set(job, state);
+    this.start();
+  }
+
+  /**
+   * Finds out through `session` whether the Volume saved `job`'s file before
+   * the connection dropped. If this connection drops too, the next Session
+   * checks again.
+   */
+  private async check(job: Job, unconfirmed: Unconfirmed, session: VolumeSession): Promise<void> {
+    job.abort = new AbortController();
+    const { name } = job.item;
+    let state: UploadState = { status: "failed", message: uploadProblem(name, unconfirmed) };
+    try {
+      const settled = await settle(session, unconfirmed.sent);
+      switch (settled.kind) {
+        case "done":
+          state = { status: "done", name: settled.entry.name };
+          break;
+        case "not-uploaded":
+          state = { status: "failed", message: uploadProblem(name, new Disconnected("the connection dropped")) };
+          break;
+        case "unknown":
+          break;
+        default: {
+          const unhandled: never = settled;
+          throw new Error(`unhandled check ${JSON.stringify(unhandled)}`);
+        }
+      }
+    } catch (err) {
+      // Not while the Session goes on, as it would only fail again.
+      if (err instanceof Disconnected && this.session !== session) {
+        state = { status: "checking" };
+      }
+    }
+    job.unconfirmed = state.status === "checking" ? unconfirmed : null;
     job.abort = null;
     this.set(job, state);
     this.start();
@@ -205,12 +255,12 @@ export class Uploads {
   }
 }
 
-/** Whether an upload can still be stopped, or taken off the list: not while the Volume has its Commit. */
+/** Whether an upload can still be stopped, or taken off the list: not while the Volume is saving it. */
 export function stoppable(state: UploadState): boolean {
   return state.status !== "running" || state.phase !== "saving";
 }
 
 /** Whether any of `items` would be lost by leaving the page. */
 export function unfinished(items: readonly UploadItem[]): boolean {
-  return items.some(({ state }) => state.status === "waiting" || state.status === "running" || state.status === "asking");
+  return items.some(({ state }) => state.status === "waiting" || state.status === "running" || state.status === "checking" || state.status === "asking");
 }

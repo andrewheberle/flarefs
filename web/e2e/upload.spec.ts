@@ -1,6 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { fromBinary } from "@bufbuild/protobuf";
 import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
+import { ClientMessageSchema, ServerMessageSchema } from "../src/gen/flarefs/v1/flarefs_pb";
 import { Writer, writerKey } from "./writer";
 
 /** The native hostname, where the writer uploads chunks with a service account's key. */
@@ -197,6 +199,87 @@ test("an upload cut off by a dropped connection leaves the file as it was, and t
   await upload(page, "video.bin").getByRole("button", { name: "Try again" }).click();
   await expect(upload(page, "video.bin")).toContainText("Uploaded");
   expect((await download(page, "video.bin")).equals(content)).toBe(true);
+});
+
+/**
+ * Drops the connection of the page's Session once, at its first `call`:
+ * before the server hears of it, or once it has answered, before the page
+ * does. The page then can't reconnect until the returned function is called.
+ */
+async function dropAt(page: Page, call: "createFile" | "commit", when: "before" | "after"): Promise<() => Promise<void>> {
+  let dropped = false;
+  await page.routeWebSocket(/\/session$/, (ws) => {
+    const server = ws.connectToServer();
+    let open = true;
+    const drop = async (): Promise<void> => {
+      dropped = true;
+      open = false;
+      await page.route(/\/api\/volumes$/, (route) => route.abort());
+      // Anything but 1000, as a connection that fails has.
+      await server.close({ code: 3001 });
+      await ws.close({ code: 3001 });
+    };
+    ws.onMessage((message) => {
+      if (!dropped && when === "before" && typeof message !== "string" && fromBinary(ClientMessageSchema, message).call.case === call) {
+        void drop();
+      } else if (open) {
+        server.send(message);
+      }
+    });
+    server.onMessage((message) => {
+      const { kind } = typeof message === "string" ? { kind: { case: undefined } } : fromBinary(ServerMessageSchema, message);
+      if (!dropped && when === "after" && kind.case === "reply" && kind.value.result.case === call) {
+        void drop();
+      } else if (open) {
+        ws.send(message);
+      }
+    });
+  });
+  return () => page.unroute(/\/api\/volumes$/);
+}
+
+test("a new file cut off before the Volume hears of it isn't there, not even empty, until it's tried again", async ({ context, page }) => {
+  const reconnect = await dropAt(page, "createFile", "before");
+  const writer = await start(context, page);
+  await writer.mkdir(["Unheard"]);
+  await page.goto("/v/dev/Unheard/");
+  await choose(page, { name: "new.txt", content: Buffer.from("mine") });
+  await expect(upload(page, "new.txt")).toContainText("Checking whether it was uploaded…");
+  await expect(upload(page, "new.txt").getByRole("button")).toHaveText(["Dismiss"]);
+  await reconnect();
+  await expect(upload(page, "new.txt").getByRole("alert")).toHaveText('"new.txt" wasn\'t uploaded, as the connection dropped. Trying again sends only what\'s left.');
+  expect(await writer.list(["Unheard"])).toEqual([]);
+  await upload(page, "new.txt").getByRole("button", { name: "Try again" }).click();
+  await expect(upload(page, "new.txt").getByRole("status")).toHaveText("Uploaded");
+  expect((await writer.list(["Unheard"])).map((e) => [e.name, Number(e.size)])).toEqual([["new.txt", 4]]);
+});
+
+test("a new file whose answer is lost shows as uploaded once the page reconnects, and is there once", async ({ context, page }) => {
+  const reconnect = await dropAt(page, "createFile", "after");
+  const writer = await start(context, page);
+  await writer.mkdir(["Unanswered"]);
+  await page.goto("/v/dev/Unanswered/");
+  await choose(page, { name: "new.txt", content: Buffer.from("mine") });
+  await expect(upload(page, "new.txt")).toContainText("Checking whether it was uploaded…");
+  await reconnect();
+  await expect(upload(page, "new.txt").getByRole("status")).toHaveText("Uploaded");
+  expect((await writer.list(["Unanswered"])).map((e) => e.name)).toEqual(["new.txt"]);
+  expect((await download(page, "new.txt")).toString()).toBe("mine");
+});
+
+test("a replacement whose answer is lost shows as uploaded once the page reconnects, without asking again", async ({ context, page }) => {
+  const reconnect = await dropAt(page, "commit", "after");
+  const writer = await start(context, page);
+  await writer.mkdir(["Replaced"]);
+  const old = await writer.writeFile(["Replaced", "notes.txt"], "old");
+  await page.goto("/v/dev/Replaced/");
+  await choose(page, { name: "notes.txt", content: Buffer.from("mine") });
+  await upload(page, "notes.txt").getByRole("button", { name: "Replace" }).click();
+  await expect(upload(page, "notes.txt")).toContainText("Checking whether it was uploaded…");
+  await reconnect();
+  await expect(upload(page, "notes.txt").getByRole("status")).toHaveText("Uploaded");
+  expect((await writer.list(["Replaced"])).map((e) => [e.name, e.id])).toEqual([["notes.txt", old.id]]);
+  expect((await download(page, "notes.txt")).toString()).toBe("mine");
 });
 
 test("leaving the page mid-upload unlocks the file it was replacing", async ({ context, page }) => {

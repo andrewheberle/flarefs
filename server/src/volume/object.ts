@@ -34,6 +34,7 @@ import {
   carriedBy,
   checkCommit,
   commit,
+  createFile,
   deletedFiles,
   download,
   generations,
@@ -1821,6 +1822,13 @@ export class VolumeObject extends DurableObject<Env> {
             this.gcMark?.note(givenBy(request));
             return create(ReplySchema, { id, result: { case: "commit", value: toMessage(entry) } });
           }
+          case "createFile": {
+            const { path, extents, writtenNs, changedNs, createdNs } = c.value;
+            const request = { session, path, size: toCount(c.value.size, "size"), extents, writtenNs, changedNs, createdNs };
+            const entry = withinSize(sql, attachment.size, () => createFile(sql, request, now));
+            this.gcMark?.note(extents);
+            return create(ReplySchema, { id, result: { case: "createFile", value: toMessage(entry) } });
+          }
           case "listGenerations": {
             const kept = generations(sql, toId(c.value.id));
             return create(ReplySchema, {
@@ -2763,7 +2771,7 @@ function pushedEntry(change: Change, entries: ReadonlyMap<number, Entry>): Entry
  * it: a Release can remove a file Delete pending. Others, such as a
  * Commit, read nothing back for {@link changedFolders}.
  */
-const NAMING_CALLS: ReadonlySet<Reply["result"]["case"]> = new Set(["open", "unlink", "rename", "posixRename", "release"]);
+const NAMING_CALLS: ReadonlySet<Reply["result"]["case"]> = new Set(["open", "createFile", "unlink", "rename", "posixRename", "release"]);
 
 /** The kinds of change that add a name to their folder or take one from it, which moves its times. */
 const IN_FOLDER: ReadonlySet<ChangeKind> = new Set([

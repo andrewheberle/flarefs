@@ -1,6 +1,7 @@
 import { create } from "@bufbuild/protobuf";
 import { describe, expect, it, vi } from "vitest";
 import { EntrySchema, Kind } from "../src/gen/flarefs/v1/flarefs_pb";
+import { Disconnected } from "../src/session";
 import { Uploads, stoppable, unfinished, type UploadItem } from "../src/uploads";
 import { FakeSession, entry } from "./fake";
 
@@ -145,13 +146,13 @@ describe("Uploads", () => {
     expect(session.paths).toEqual(["b", "c"]);
   });
 
-  it("doesn't cancel an upload whose Commit has been sent", async () => {
+  it("doesn't cancel an upload the Volume has been asked to save", async () => {
     const session = new FakeSession();
     const { uploads, item } = page(session);
     uploads.connect(session);
     let release = (): void => undefined;
-    const commit = session.commit.bind(session);
-    session.commit = async (file, pieces) => {
+    const createFile = session.createFile.bind(session);
+    session.createFile = async (path, pieces) => {
       const { id, state } = item("a");
       expect(state).toMatchObject({ status: "running", phase: "saving" });
       expect(stoppable(state)).toBe(false);
@@ -159,7 +160,7 @@ describe("Uploads", () => {
       await new Promise<void>((resolve) => {
         release = resolve;
       });
-      return commit(file, pieces);
+      return createFile(path, pieces);
     };
     uploads.add([], [file("a")]);
     await vi.waitFor(() => {
@@ -218,6 +219,139 @@ describe("Uploads", () => {
     uploads.retry(item("c").id);
     await vi.waitFor(() => {
       expect(states()).toEqual(["done done", "a asking", "b failed", "c done"]);
+    });
+  });
+
+  describe("whose connection drops before the Volume says it was saved", () => {
+    /**
+     * Uploads "a" as a new file, whose connection drops once the Volume has
+     * been asked to save it, and has if `saves`.
+     */
+    async function unanswered(saves: boolean): Promise<ReturnType<typeof page> & { readonly session: FakeSession }> {
+      const session = new FakeSession();
+      const { uploads, states, item } = page(session);
+      const createFile = session.createFile.bind(session);
+      session.createFile = async (path, pieces) => {
+        session.createFile = createFile;
+        if (saves) {
+          await createFile(path, pieces);
+        }
+        uploads.connect(null);
+        throw new Disconnected("dropped");
+      };
+      uploads.connect(session);
+      uploads.add([], [file("a")]);
+      await vi.waitFor(() => {
+        expect(states()).toEqual(["a checking"]);
+      });
+      return { session, uploads, states, item };
+    }
+
+    const notUploaded = '"a" wasn\'t uploaded, as the connection dropped. Trying again sends only what\'s left.';
+    const unknown = '"a" may not have been uploaded, as the connection dropped before the Volume confirmed it. Check whether it\'s there before trying again.';
+
+    it("is done, by itself, if the next Session finds it", async () => {
+      const { session, uploads, item } = await unanswered(true);
+      // Leaving would lose track of it.
+      expect(unfinished(uploads.items)).toBe(true);
+      uploads.retry(item("a").id);
+      expect(item("a").state).toEqual({ status: "checking" });
+      uploads.connect(session);
+      await vi.waitFor(() => {
+        expect(item("a").state).toEqual({ status: "done", name: "a" });
+      });
+      expect(session.paths).toEqual(["a"]);
+      expect(session.calls.filter((c) => c.startsWith("createFile"))).toHaveLength(1);
+    });
+
+    it("fails if the next Session doesn't, and isn't uploaded again until the user says so", async () => {
+      const { session, uploads, item } = await unanswered(false);
+      uploads.connect(session);
+      await vi.waitFor(() => {
+        expect(item("a").state).toEqual({ status: "failed", message: notUploaded });
+      });
+      expect(session.paths).toEqual([]);
+      uploads.retry(item("a").id);
+      await vi.waitFor(() => {
+        expect(item("a").state).toEqual({ status: "done", name: "a" });
+      });
+      expect(session.paths).toEqual(["a"]);
+    });
+
+    it("says so if it can't be told, and asks about what's there when tried again", async () => {
+      const { session, uploads, item } = await unanswered(false);
+      session.entries.set(3n, entry(3, 1, "a", Kind.FILE, { size: 7n }));
+      uploads.connect(session);
+      await vi.waitFor(() => {
+        expect(item("a").state).toEqual({ status: "failed", message: unknown });
+      });
+      uploads.retry(item("a").id);
+      await vi.waitFor(() => {
+        expect(item("a").state).toEqual({ status: "asking", conflict: "exists" });
+      });
+    });
+
+    it("is checked again on the Session after, if its check is cut off", async () => {
+      const { session, uploads, item } = await unanswered(true);
+      const lookup = session.lookup.bind(session);
+      session.lookup = () => {
+        session.lookup = lookup;
+        uploads.connect(null);
+        return Promise.reject(new Disconnected("dropped again"));
+      };
+      uploads.connect(session);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(item("a").state).toEqual({ status: "checking" });
+      uploads.connect(session);
+      await vi.waitFor(() => {
+        expect(item("a").state).toEqual({ status: "done", name: "a" });
+      });
+    });
+
+    it.each([
+      { why: "the Session can't make the call, but goes on", err: new Disconnected("the Session's sign-in couldn't be renewed") },
+      { why: "the check goes wrong", err: new Error("the server answered Lookup with something else") },
+    ])("says it can't be told if $why, rather than check for ever", async ({ err }) => {
+      const { session, uploads, item } = await unanswered(true);
+      const lookup = vi.fn(() => Promise.reject(err));
+      session.lookup = lookup;
+      uploads.connect(session);
+      await vi.waitFor(() => {
+        expect(item("a").state).toEqual({ status: "failed", message: unknown });
+      });
+      expect(lookup).toHaveBeenCalledOnce();
+    });
+
+    it("isn't checked as someone else, and keeps what's known of it", async () => {
+      const { session, uploads, item } = await unanswered(true);
+      const before = session.calls.length;
+      uploads.changeAccount("bob@example.com");
+      uploads.connect(session);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(item("a").state).toEqual({ status: "failed", message: unknown, nowAs: "bob@example.com" });
+      expect(session.calls).toHaveLength(before);
+    });
+
+    it("is checked before those waiting are uploaded", async () => {
+      const { session, uploads, states } = await unanswered(true);
+      uploads.add([], [file("b"), file("c")]);
+      const release = holdChunks(session);
+      const before = session.calls.length;
+      uploads.connect(session);
+      expect(states()).toEqual(["a checking", "b running", "c waiting"]);
+      expect(session.calls[before]).toBe("lookup a");
+      release();
+      await vi.waitFor(() => {
+        expect(states()).toEqual(["a done", "b done", "c done"]);
+      });
+    });
+
+    it("can be dismissed", async () => {
+      const { session, uploads, states } = await unanswered(true);
+      uploads.remove(uploads.items[0]?.id ?? 0);
+      expect(states()).toEqual([]);
+      uploads.connect(session);
+      expect(states()).toEqual([]);
     });
   });
 });

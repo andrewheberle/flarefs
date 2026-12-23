@@ -4,9 +4,11 @@ import {
   ChangeSchema,
   Code,
   EntrySchema,
+  GetExtentsResultSchema,
   Kind,
   type Change,
   type Entry,
+  type GetExtentsResult,
   type LookupResult,
 } from "../src/gen/flarefs/v1/flarefs_pb";
 import type { Piece } from "../src/chunker";
@@ -29,6 +31,8 @@ export function entry(
 export function change(kind: ChangeKind, id: number, parent: number, e?: Entry): Change {
   return create(ChangeSchema, { id: BigInt(id), parent: BigInt(parent), kind, entry: e });
 }
+
+const sizeOf = (pieces: readonly Piece[]): bigint => BigInt(pieces.reduce((sum, p) => sum + p.length, 0));
 
 /** A fake chunk store: the chunks a **Volume** has, by their SHA-256 in hex. */
 export class FakeStore implements ChunkStore {
@@ -66,8 +70,8 @@ export class FakeSession implements VolumeSession {
   readonly locked = new Set<bigint>();
   /** The files another **Session** has open, sharing delete. */
   readonly shared = new Set<bigint>();
-  /** Each file's content, as its chunks' SHA-256s in hex, once it's had a Commit. */
-  readonly contents = new Map<bigint, readonly string[]>();
+  /** Each file's content, once it's had any. */
+  readonly contents = new Map<bigint, readonly Piece[]>();
   /** The **Handles** the Session holds, and their files. */
   readonly handles = new Map<bigint, bigint>();
   private nextId = 1000;
@@ -170,17 +174,30 @@ export class FakeSession implements VolumeSession {
     this.push(change(ChangeKind.INFO, Number(e.id), Number(e.parent), pending));
   }
 
-  async createFile(path: readonly string[]): Promise<OpenFile> {
+  async createFile(path: readonly string[], pieces: readonly Piece[]): Promise<Entry> {
     this.calls.push(`createFile ${path.join("/")}`);
     await this.held;
     const parent = this.at(path.slice(0, -1));
     const name = path.at(-1) ?? "";
     this.checkName(name);
     this.checkFree(parent.id, name);
-    const made = entry(this.nextId++, Number(parent.id), name);
+    this.checkChunks(pieces);
+    const made = create(EntrySchema, { ...entry(this.nextId++, Number(parent.id), name, Kind.FILE, { size: sizeOf(pieces) }), generation: 1n });
     this.entries.set(made.id, made);
+    this.contents.set(made.id, pieces);
     this.push(change(ChangeKind.CREATED, Number(made.id), Number(made.parent), made));
-    return this.handleOn(made);
+    return made;
+  }
+
+  async getExtents(id: bigint): Promise<GetExtentsResult> {
+    this.calls.push(`getExtents ${id.toString()}`);
+    await this.held;
+    const stored = this.entries.get(id);
+    if (stored === undefined) {
+      throw new Refused(Code.NOT_FOUND, "");
+    }
+    const extents = (this.contents.get(id) ?? []).map(({ hash, length }) => ({ sha256: hash, length }));
+    return create(GetExtentsResultSchema, { generation: stored.generation, size: stored.size, extents });
   }
 
   async openToReplace(path: readonly string[]): Promise<OpenFile> {
@@ -218,16 +235,10 @@ export class FakeSession implements VolumeSession {
     if (stored.generation !== file.entry.generation) {
       throw new Refused(Code.STALE_GENERATION, "");
     }
-    if (pieces.some((p) => !this.store.chunks.has(hex(p.hash)))) {
-      throw new Refused(Code.MISSING_CHUNK, "");
-    }
-    const size = BigInt(pieces.reduce((sum, p) => sum + p.length, 0));
-    const committed = create(EntrySchema, { ...stored, size, generation: stored.generation + 1n });
+    this.checkChunks(pieces);
+    const committed = create(EntrySchema, { ...stored, size: sizeOf(pieces), generation: stored.generation + 1n });
     this.entries.set(stored.id, committed);
-    this.contents.set(
-      stored.id,
-      pieces.map((p) => hex(p.hash)),
-    );
+    this.contents.set(stored.id, pieces);
     this.push(change(ChangeKind.CONTENT, Number(stored.id), Number(stored.parent), committed));
     return committed;
   }
@@ -235,13 +246,6 @@ export class FakeSession implements VolumeSession {
   release(file: OpenFile): Promise<void> {
     this.calls.push("release");
     this.handles.delete(file.handle);
-    return Promise.resolve();
-  }
-
-  discard(file: OpenFile): Promise<void> {
-    this.calls.push("discard");
-    this.handles.delete(file.handle);
-    this.entries.delete(file.entry.id);
     return Promise.resolve();
   }
 
@@ -305,6 +309,12 @@ export class FakeSession implements VolumeSession {
       throw new Replaced("another has taken its name");
     }
     return found;
+  }
+
+  private checkChunks(pieces: readonly Piece[]): void {
+    if (pieces.some((p) => !this.store.chunks.has(hex(p.hash)))) {
+      throw new Refused(Code.MISSING_CHUNK, "");
+    }
   }
 
   private checkName(name: string): void {

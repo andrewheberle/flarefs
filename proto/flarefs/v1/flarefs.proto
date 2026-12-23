@@ -30,6 +30,7 @@ message ClientMessage {
     ListDeleted list_deleted = 17;
     ListHolders list_holders = 18;
     Renew renew = 19;
+    CreateFile create_file = 20;
   }
 }
 
@@ -152,6 +153,7 @@ message Reply {
     ListDeletedResult list_deleted = 18;
     ListHoldersResult list_holders = 19;
     RenewResult renew = 21;
+    Entry create_file = 23;
   }
 
   // The file or folder whose name the call took: what Unlink removed, or what
@@ -506,6 +508,29 @@ message OpenResult {
   // because the open asks for none of read, write and delete, or only reads
   // and shares all three (ADR 0006).
   uint64 handle = 3;
+}
+
+// Creates a file with its content, in one transaction (ADR 0050), as an Open
+// that creates it and a Commit would leave it: at Generation 1. It registers
+// no Handle. Refused as those are, leaving nothing behind: with CODE_EXISTS
+// if the name is taken, and with CODE_MISSING_CHUNK unless every extent's
+// chunk is in the Volume (ADR 0013).
+//
+// A client that gets no reply can't tell whether the file was created. It
+// finds out by comparing the content of the file at the path, if there is
+// one, with what it sent.
+message CreateFile {
+  // As in Lookup.
+  repeated string path = 1;
+  // In bytes: must be the sum of the extents' lengths.
+  uint64 size = 2;
+  // The whole content, in order: at most 400,000 extents, as in a Commit.
+  // None for an empty file.
+  repeated Extent extents = 3;
+  // Each set to now unless given.
+  optional int64 written_ns = 4;
+  optional int64 changed_ns = 5;
+  optional int64 created_ns = 6;
 }
 
 // Releases a Handle, when its file is closed. Releasing a Handle that this
