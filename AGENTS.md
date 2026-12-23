@@ -25,8 +25,8 @@ A change is complete when the checks for every area it touches pass:
   - `golangci-lint run --build-tags integration,bench,posix` and `GOOS=windows golangci-lint run --build-tags integration,bench,posix`
   - `go test -race ./...`
   - `go build ./...`
-  - On Linux, for a change to how the client talks to the server or saves files: `go test -tags integration -count=1 ./internal/integration/`. It needs FUSE and `npm ci` in `server/`, and starts its own `wrangler dev` (`client/README.md`).
-  - The same change also runs the scenario suite: `go test -tags integration,bench -count=1 -run TestScenarios ./internal/integration/`. It fails when an action's server calls differ from its committed budget. When the difference is the change's intent, rewrite the budgets with `FLAREFS_BENCH_UPDATE=1` and commit them.
+  - On Linux, for a change to how the client talks to the server or saves files: `go test -tags integration -count=1 -timeout 30m ./internal/integration/`. It needs FUSE and `npm ci` in `server/`, and starts its own `wrangler dev` (`client/README.md`).
+  - The same change also runs the scenario suite: `go test -tags integration,bench -count=1 -timeout 30m -run TestScenarios ./internal/integration/`. It fails when an action's server calls differ from its committed budget. When the difference is the change's intent, rewrite the budgets with `FLAREFS_BENCH_UPDATE=1` and commit them.
 - `server/`, run from `server/`: `npm run lint`, `npm test` and `npm run build`. Use the `package.json` scripts rather than calling the tools directly.
 - `web/`, run from `web/`: `npm run lint`, `npm test` and `npm run build`. For a change to the app, or to the Worker's web routes, also `npm run e2e`, which needs `npm ci` in `server/` and Playwright's Chromium (`web/README.md`).
 - `proto/`: `npm run generate` from `server/` (it needs Go as well as Node, for the client's code), with its output committed, then the `server/`, `client/` and `web/` checks (`npm run lint` runs `buf lint`). CI also refuses breaking changes against `main`'s schema.

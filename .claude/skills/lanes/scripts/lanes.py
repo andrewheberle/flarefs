@@ -406,9 +406,18 @@ def worktrees():
     return found
 
 
-def local_work(prs):
-    """Issues claimed here, and the files of work in this clone that GitHub can't show."""
-    here, unpushed, known = set(), {}, {p["branch"] for p in prs}
+def merged(repo, branch, path):
+    """Whether a worktree holds just what a merged PR did. A squash merge leaves its commits off main."""
+    if git("status", "--porcelain", cwd=path):
+        return False
+    head = git("rev-parse", "HEAD", cwd=path)
+    pulls = cr.gh(f"repos/{repo}/pulls?state=closed&per_page=20&head={repo.split('/')[0]}:{branch}")
+    return any(p["merged_at"] and p["head"]["sha"] == head for p in pulls)
+
+
+def local_work(prs, repo):
+    """Issues claimed here, the files of work in this clone that GitHub can't show, and worktrees to remove."""
+    here, unpushed, finished, known = set(), {}, [], {p["branch"] for p in prs}
     for path, branch in worktrees()[1:]:
         if m := re.fullmatch(CLAIM + r"(\d+)", branch):
             here.add(int(m[1]))
@@ -417,16 +426,20 @@ def local_work(prs):
                 files = set(git("diff", "--name-only", "origin/main...HEAD", cwd=path).split()) | {l[3:] for l in git("status", "--porcelain", "--no-renames", cwd=path).splitlines()}
             except subprocess.CalledProcessError:
                 continue
-            if files:
+            if files and merged(repo, branch, path):
+                finished.append(path)
+            elif files:
                 unpushed[branch] = files
-    return here, unpushed
+    return here, unpushed, finished
 
 
 def make_plan(args, cfg):
     now = dt.datetime.now(dt.timezone.utc)
     snap = read_github(*args.repo.split("/"), now)
-    here, unpushed = local_work(snap["prs"])
-    return plan(snap, cfg, now, here, {int(n) for n in re.findall(r"\d+", args.preparing)}, unpushed), now
+    here, unpushed, finished = local_work(snap["prs"], args.repo)
+    result = plan(snap, cfg, now, here, {int(n) for n in re.findall(r"\d+", args.preparing)}, unpushed)
+    result["notes"] += [f"The worktree {path} is finished with, as its PR has merged." for path in finished]
+    return result, now
 
 
 def show(p, cfg, now):
