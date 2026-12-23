@@ -703,7 +703,8 @@ func TestPlainDeleteWhileOpenHere(t *testing.T) {
 	for _, s := range []sides{ntfs, vol} {
 		makeFiles(t, sides{a: s.b, b: s.a, mounts: s.mounts}, append([]string{syncFile}, names...))
 	}
-	run := func(s sides, name string, options, access uint32) string {
+	run := func(t *testing.T, s sides, name string, options, access uint32) string {
+		t.Helper()
 		here, there := s.paths(name)
 		stays, st := openFile(here, open{access: access, share: shareAll, disposition: windows.FILE_OPEN})
 		if st != 0 {
@@ -723,15 +724,7 @@ func TestPlainDeleteWhileOpenHere(t *testing.T) {
 			fmt.Fprintf(&b, "mark %s, ", status(markDelete(h)))
 		}
 		_ = windows.CloseHandle(h)
-		// Each side has what the other changed (catchUp).
-		settle := func() {
-			for _, dir := range []string{s.a, s.b} {
-				if c := catchUp(dir); c != "ok" {
-					fmt.Fprintf(&b, "catch up %s, ", c)
-				}
-			}
-		}
-		settle()
+		requireCaughtUp(t, s.a, s.b)
 		fmt.Fprintf(&b, "closed: probe there %s, ", probe(there))
 		buf := make([]byte, 100)
 		var n uint32
@@ -744,7 +737,7 @@ func TestPlainDeleteWhileOpenHere(t *testing.T) {
 		}
 		_ = windows.CloseHandle(stays)
 		stays = 0
-		settle()
+		requireCaughtUp(t, s.a, s.b)
 		fmt.Fprintf(&b, "at the end: probe here %s, probe there %s", probe(here), probe(there))
 		return b.String()
 	}
@@ -759,10 +752,10 @@ func TestPlainDeleteWhileOpenHere(t *testing.T) {
 				if w.options == 0 {
 					want = "mark ok, " + want
 				}
-				if got := run(ntfs, name, w.options, r.access); got != want {
+				if got := run(t, ntfs, name, w.options, r.access); got != want {
 					t.Errorf("NTFS: got %q, want %q", got, want)
 				}
-				got := run(vol, name, w.options, r.access)
+				got := run(t, vol, name, w.options, r.access)
 				requireConnected(t, vol)
 				if got != want {
 					t.Errorf("the Volume: got %q, want %q", got, want)
