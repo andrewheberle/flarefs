@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"runtime/debug"
 	"syscall"
 	"testing"
 	"time"
@@ -54,7 +53,7 @@ func TestTwoMountsANodeForEachVersion(t *testing.T) {
 				t.Errorf("%s: version %c has size %d, written %s, inode number %d; want %d, %s, %d",
 					when, v.letter, info.Size(), info.ModTime(), inode(info), v.size, v.written, v.inode)
 			}
-			if got, want := mapping(v.mem), fmt.Sprintf("%d %c", v.size, v.letter); got != want {
+			if got, want := mapping(t, v.mem), fmt.Sprintf("%d %c", v.size, v.letter); got != want {
 				t.Errorf("%s: the mapping of version %c holds %s, want %s", when, v.letter, got, want)
 			}
 			if got, want := whole(t, v.f), fmt.Sprintf("%d %c", v.size, v.letter); got != want {
@@ -141,12 +140,26 @@ func TestTwoMountsANodeForEachVersion(t *testing.T) {
 
 // mapping describes what a mapping holds, or the fault reading it gets, as
 // past the end of a file that got shorter.
-func mapping(mem []byte) (got string) {
-	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
-	defer func() {
-		if err := recover(); err != nil {
-			got = fmt.Sprintf("a fault: %v", err)
-		}
-	}()
-	return runs(mem)
+//
+// The kernel copies it, in a write to a file. Were the test to read it, a
+// page not yet in memory would stop it where Go's runtime can't tell. A
+// garbage collection then waits for it with everything else stopped, and
+// that includes the proxy the client is fetching the page through, so
+// neither ends.
+func mapping(t *testing.T, mem []byte) string {
+	t.Helper()
+	f, err := os.CreateTemp(t.TempDir(), "mapping")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	_, fault := f.Write(mem)
+	b, err := os.ReadFile(f.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fault != nil {
+		return fmt.Sprintf("%s, then a fault: %v", runs(b), fault)
+	}
+	return runs(b)
 }
