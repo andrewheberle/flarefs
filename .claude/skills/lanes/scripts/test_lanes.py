@@ -1,5 +1,5 @@
 """Run with: python3 -m unittest discover .claude/skills/lanes/scripts"""
-import argparse, contextlib, datetime as dt, io, pathlib, sys, unittest
+import argparse, contextlib, datetime as dt, io, json, os, pathlib, subprocess, sys, tempfile, unittest
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
@@ -250,7 +250,7 @@ class Triage(unittest.TestCase):
 class Writing(unittest.TestCase):
     """The commands that change GitHub, against a stand-in for it."""
 
-    def run_command(self, command, result, cfg=None, guard=True, fail=None):
+    def run_command(self, command, result, cfg=None, lacks=(), fail=None):
         calls = []
 
         def gh(*args):
@@ -260,7 +260,7 @@ class Writing(unittest.TestCase):
             return {"object": {"sha": "abc"}, "html_url": "url"}
         args = argparse.Namespace(number=1, repo="o/r", preparing="")
         with mock.patch.object(lanes.cr, "gh", gh), mock.patch.object(lanes, "make_plan", lambda *_: (result, NOW)), \
-                mock.patch.object(lanes, "merge_guard", lambda: guard), mock.patch.object(lanes, "git"), \
+                mock.patch.object(lanes, "missing", lambda: list(lacks)), mock.patch.object(lanes, "git"), \
                 mock.patch.object(lanes, "worktrees", lambda: [("/repo", "main")]), contextlib.redirect_stdout(io.StringIO()) as out:
             try:
                 command(args, lanes.DEFAULTS | {"dry_run": False} | (cfg or {}))
@@ -271,8 +271,8 @@ class Writing(unittest.TestCase):
     start = {"do": [{"action": "start", "issue": 1}], "held": []}
     review = {"do": [{"action": "request-review", "pr": 1}], "held": []}
 
-    def test_refuses_on_a_dry_run_or_without_the_merge_guard(self):
-        for more, message in [({"cfg": {"dry_run": True}}, "dry run"), ({"guard": False}, "deny rule")]:
+    def test_refuses_on_a_dry_run_or_an_unready_pc(self):
+        for more, message in [({"cfg": {"dry_run": True}}, "dry run"), ({"lacks": ["no plugin"]}, "no plugin")]:
             for command, result in [(lanes.claim, self.start), (lanes.request_review, self.review)]:
                 with self.subTest(message, command=command.__name__):
                     calls, out = self.run_command(command, result, **more)
@@ -296,6 +296,67 @@ class Writing(unittest.TestCase):
     def test_review_is_labelled_before_it_is_requested(self):
         calls, _ = self.run_command(lanes.request_review, self.review)
         self.assertEqual([c[-1] for c in calls], ["labels[]=review-ready", "body=@coderabbitai review"])
+
+
+class Ready(unittest.TestCase):
+    """A PC goes live only with the merge guard and the plugin."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.config = pathlib.Path(folder.name) / "lanes.json"
+        env = mock.patch.dict(os.environ, {"LANES_CONFIG": str(self.config)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def run_main(self, *argv, lacks=()):
+        empty = {"do": [], "held": [], "yours": [], "underway": [], "queue": [], "prepared": [], "to_prepare": 0, "notes": [], "slot": NOW}
+        with mock.patch.object(sys, "argv", ["lanes.py", *argv]), mock.patch.object(lanes, "missing", lambda: list(lacks)), \
+                mock.patch.object(lanes, "make_plan", lambda *_: (empty, NOW)), contextlib.redirect_stdout(io.StringIO()) as out:
+            try:
+                lanes.main()
+            except SystemExit as err:
+                return str(err)
+        return out.getvalue()
+
+    def test_going_live(self):
+        self.assertIn("no plugin", self.run_main("config", "--dry-run", "no", lacks=["no plugin"]))
+        self.assertFalse(self.config.exists())
+        self.run_main("config", "--dry-run", "no")
+        self.assertFalse(json.loads(self.config.read_text())["dry_run"])
+
+    def test_an_unready_pc_can_still_be_set_up(self):
+        self.run_main("config", "--builders", "1", lacks=["no plugin"])
+        self.assertEqual(json.loads(self.config.read_text())["builders"], 1)
+
+    def test_a_live_pc_that_loses_something_goes_back_to_a_dry_run(self):
+        self.config.write_text('{"dry_run": false}')
+        self.assertFalse(json.loads(self.run_main("plan", "--json"))["dry_run"])
+        result = json.loads(self.run_main("plan", "--json", lacks=["no plugin"]))
+        self.assertTrue(result["dry_run"])
+        self.assertIn("no plugin", result["notes"][0])
+        self.assertIn("DRY RUN", self.run_main("plan", lacks=["no plugin"]))
+
+    def test_has_plugin(self):
+        def listed(*plugins):
+            return mock.Mock(stdout=json.dumps([{"id": i, "enabled": e} for i, e in plugins]))
+        for want, answer in [
+            (True, listed(("other@x", True), ("mattpocock-skills@claude-plugins-official", True))),
+            (True, listed(("mattpocock-skills@synced", True))),
+            (False, listed(("mattpocock-skills@claude-plugins-official", False))),
+            (False, listed(("mattpocock-skills-extra@x", True))),
+            (False, listed()),
+            (False, mock.Mock(stdout="not JSON")),
+            (False, FileNotFoundError("claude")),
+            (False, subprocess.CalledProcessError(1, "claude")),
+        ]:
+            with self.subTest(want, answer=answer), mock.patch.object(lanes.subprocess, "run", side_effect=[answer]):
+                self.assertEqual(lanes.has_plugin(), want)
+
+    def test_missing_names_each(self):
+        for guard, plugin, want in [(True, True, 0), (False, True, 1), (True, False, 1), (False, False, 2)]:
+            with self.subTest(guard=guard, plugin=plugin), mock.patch.object(lanes, "merge_guard", lambda: guard), mock.patch.object(lanes, "has_plugin", lambda: plugin):
+                self.assertEqual(len(lanes.missing()), want)
 
 
 class Trust(unittest.TestCase):
