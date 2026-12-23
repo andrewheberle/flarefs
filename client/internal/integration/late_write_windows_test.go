@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -181,9 +182,10 @@ func TestTwoMountsLateWriteAfterAChange(t *testing.T) {
 }
 
 // TestTwoMountsNewViewAfterAChange opens and maps a file that the other mount
-// has saved in place, while an older view of it lasts here. It only logs what
-// the new open and its view show: Windows keeps one set of pages for a file,
-// so they may be the older version's, which #615's triage asks about.
+// has saved in place, while an older view of it lasts here, and writes
+// through the new view. It only logs what happens: Windows keeps one set of
+// pages for a file, whichever version an open is on, so the new view shows
+// the older one's (#630).
 func TestTwoMountsNewViewAfterAChange(t *testing.T) {
 	a := startMount(t, "")
 	b := startMount(t, "")
@@ -195,26 +197,45 @@ func TestTwoMountsNewViewAfterAChange(t *testing.T) {
 	}
 	eventually(t, 5*time.Second, "the other mount reads the file", func() bool { return contentIs(b.path(name), original) })
 	old := viewAfterClose(t, a.path(name), nil, size)
-	defer old.close()
-	if err := writeFile(b.path(name), theirs); err != nil {
-		t.Fatal(err)
-	}
+	closeOld := sync.OnceFunc(old.close)
+	defer closeOld()
+	eventually(t, 5*time.Second, "the other mount saves the file", func() bool { return writeFile(b.path(name), theirs) == nil })
 	// Long enough for this mount to hear of it.
 	time.Sleep(2 * time.Second)
-	f, err := os.Open(a.path(name))
+	f, err := os.OpenFile(a.path(name), os.O_RDWR, 0)
 	if err != nil {
 		t.Logf("a new open: %v", err)
 		return
 	}
-	defer func() { _ = f.Close() }()
+	closeFile := sync.OnceValue(f.Close)
+	defer func() { _ = closeFile() }()
 	got := make([]byte, size)
 	n, err := f.ReadAt(got, 0)
 	t.Logf("a new open reads %s, %v; the file has %s", runs(got[:n]), err, runs(theirs))
-	v, err := mapFile(windows.Handle(f.Fd()), false)
+	v, err := mapFile(windows.Handle(f.Fd()), true)
 	if err != nil {
 		t.Logf("mapping it: %v", err)
 		return
 	}
-	defer v.close()
+	closeView := sync.OnceFunc(v.close)
+	defer closeView()
 	t.Logf("its view shows %s, and the older view %s", v.runs(size), old.runs(size))
+
+	v.put(t, 0, []byte("NEW!"))
+	t.Logf("written through the new view, and flushed: %v", windows.FlushViewOfFile(v.addr, 0))
+	closeView()
+	t.Logf("the new open is closed: %v", closeFile())
+	time.Sleep(3 * time.Second)
+	describe := func(when string) {
+		file, err := os.ReadFile(b.path(name))
+		t.Logf("%s, the file has %s, %v", when, runs(file), err)
+		if c := conflictedCopyOf(b.path(""), name); c != "" {
+			content, err := os.ReadFile(b.path(c))
+			t.Logf("%s, the Conflicted copy %q has %s, %v", when, c, runs(content), err)
+		}
+	}
+	describe("with the older view left")
+	closeOld()
+	time.Sleep(5 * time.Second)
+	describe("once that's gone too")
 }
