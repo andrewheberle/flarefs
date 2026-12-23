@@ -39,7 +39,8 @@ message ServerMessage {
     Reply reply = 1;
     // Pushed to every other Session after a change to the Volume, so its
     // client can bring what it has cached up to date. Never in reply to a
-    // call.
+    // call. Before a HelloResult, they catch the client up from its Hello's
+    // since_seq (ADR 0048).
     Changes changes = 2;
     // Pushed to every Session after a garbage collection run that found
     // chunks lost, so a client that still holds any uploads them (ADR 0030).
@@ -76,7 +77,8 @@ message LostChunks {
 }
 
 // The changes one transaction made, in order. The Session whose call made
-// them isn't sent them.
+// them isn't sent them. When catching a client up, the changes many made, its
+// own included.
 message Changes {
   repeated Change changes = 1;
 }
@@ -257,6 +259,15 @@ message Hello {
   // HelloResult's resumed says. Without it, or if the Session can't be
   // resumed, the Hello starts a new Session.
   Resume resume = 5;
+  // The seq of the last change the client's caches reflect (ADR 0048). The
+  // server sends the changes after it, the client's own among them, as
+  // Changes messages before the HelloResult, or sets its caches_stale.
+  // Unset for a client whose caches are empty, or that doesn't keep them.
+  optional uint64 since_seq = 6;
+  // The Volume's Incarnation that since_seq belongs to, as a HelloResult
+  // gave it. If the Volume now has another, the caches are stale. It's apart
+  // from the resume's, as a client can catch up without a Session to resume.
+  bytes incarnation = 7;
 }
 
 // The Session a reconnecting client had, to resume it within its grace
@@ -306,7 +317,7 @@ message HelloResult {
   bytes resume_secret = 8;
   // Whether the Hello resumed the Session its resume named, keeping that
   // Session's ID and the Handles it listed. Pushes made while it was
-  // disconnected were missed, so the client clears its caches.
+  // disconnected were missed: since_seq asks for them.
   bool resumed = 9;
   // The server takes a Commit that carries a delta in place of its extents
   // (ADR 0039). A client sends one only when this is set.
@@ -327,6 +338,16 @@ message HelloResult {
   // none for the Device. A client applies a setting only where its machine
   // hasn't set its own, and only from a mount's first Hello.
   DeviceSettings device_settings = 13;
+  // The seq of the Volume's latest change (ADR 0048), 0 if it has had none.
+  // Every later one is pushed to the Session, unless it's the Session's own.
+  // Unset from a server that can't catch a client up, whose client clears
+  // its caches at every reconnect.
+  optional uint64 seq = 14;
+  // The Hello's since_seq couldn't be caught up from: the Volume's
+  // Incarnation has changed, the changes log no longer reaches back to it or
+  // never reached it, or too many changes were made since. The client clears
+  // its caches, whatever changes it was sent before this.
+  bool caches_stale = 15;
 }
 
 // Settings a Volume gives a Device at Hello (ADR 0029). A client ignores

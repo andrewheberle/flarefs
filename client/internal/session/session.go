@@ -130,6 +130,12 @@ type Config struct {
 	// OnChanges receives each push of changes made by other Sessions, in
 	// order, on one goroutine. It must not block for long or make calls.
 	OnChanges func(changes []*flarefsv1.Change)
+	// OnCatchUp receives the changes made while the Session was
+	// disconnected (ADR 0048), all at once and in order, right after an
+	// OnHello whose Info has CaughtUp set, on the same goroutine. Unlike
+	// OnChanges', they can include the client's own, such as a call's whose
+	// reply was lost. It must not block for long or make calls.
+	OnCatchUp func(changes []*flarefsv1.Change)
 	// OnLostChunks receives each list of the chunks the Volume has lost, as
 	// their SHA-256, which the server pushes after a garbage collection run
 	// (ADR 0030), on the same goroutine as OnChanges. It must not block for
@@ -157,12 +163,12 @@ type Config struct {
 	// If the Volume's Incarnation has changed (ADR 0027), calls made before
 	// must not go out on the new connection, as their IDs may now be other
 	// files': one whose context ends before OnHello returns doesn't, as no
-	// call is sent once its context has ended. It must not block for long
-	// or make calls.
+	// call is sent once its context has ended. Unless the Info has CaughtUp
+	// set, everything cached before may be stale, as pushes were missed. It
+	// must not block for long or make calls.
 	OnHello func(Info)
 	// OnReconnect is called after the Session has connected again, before
-	// any call is sent on the new connection. Everything cached from the
-	// old connection may be stale, as pushes were missed. resumed says the
+	// any call is sent on the new connection. resumed says the
 	// reconnect resumed the Session (ADR 0040), keeping every Handle that
 	// Handles gave; otherwise it's a new Session, and the server released
 	// them all.
@@ -175,9 +181,11 @@ type Config struct {
 	// OnCachesStale is called when a renewal finds the server couldn't send
 	// every change made while the sign-in was expired, before any reply to
 	// a call sent after the renewal is delivered, on the same goroutine as
-	// OnChanges. Everything cached may be stale, as after a reconnect. It
-	// must not block for long or make calls.
+	// OnChanges. Everything cached may be stale, as after a reconnect that
+	// didn't catch up. It must not block for long or make calls.
 	OnCachesStale func()
+	// Now is the clock that says how old the caches are, time.Now if nil.
+	Now func() time.Time
 }
 
 // Info describes the server's side of the current connection.
@@ -198,6 +206,10 @@ type Info struct {
 	// Resumed says the connection's Hello resumed the Session the last one
 	// had (ADR 0040).
 	Resumed bool
+	// CaughtUp says the caches kept from the last connection can be, once
+	// OnCatchUp has any changes made since (ADR 0048). It's never set for
+	// the first connection.
+	CaughtUp bool
 	// Incarnation is the Volume's, which only a Rollback changes (ADR
 	// 0027), or empty from a server that has none.
 	Incarnation []byte
@@ -207,6 +219,8 @@ type Info struct {
 	DeviceSettings *flarefsv1.DeviceSettings
 	// resumeSecret resumes the Session after a drop, held only in memory.
 	resumeSecret []byte
+	// caught is how many changes the connection was caught up on.
+	caught int
 }
 
 // Usage is a Volume's size and Used space (ADR 0037).
@@ -240,6 +254,7 @@ type Session struct {
 
 	reconnects, changes atomic.Uint64
 	renewals            renewals
+	cursor              cursor
 	// chunkPass is the Chunk pass the last Hello or Renew answered with
 	// (ADR 0046), held only in memory.
 	chunkPass atomic.Pointer[string]
@@ -297,6 +312,17 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 	}
 	if s.log == nil {
 		s.log = slog.New(slog.DiscardHandler)
+	}
+	s.cursor.now = cfg.Now
+	if s.cursor.now == nil {
+		s.cursor.now = time.Now
+	}
+	onCachesStale := cfg.OnCachesStale
+	s.cfg.OnCachesStale = func() {
+		if onCachesStale != nil {
+			onCachesStale()
+		}
+		s.cursor.restarted()
 	}
 	onChanges := cfg.OnChanges
 	s.cfg.OnChanges = func(changes []*flarefsv1.Change) {
@@ -592,19 +618,32 @@ func (s *Session) connect(ctx context.Context, prev *Info) (*connection, Info, e
 	if err != nil {
 		return nil, Info{}, fmt.Errorf("connecting: %w", err)
 	}
-	conn := newConnection(t, pushes{hello: s.hello, changes: s.cfg.OnChanges, lost: s.cfg.OnLostChunks, usage: s.cfg.OnUsage, folders: s.cfg.OnFolders, stale: s.cfg.OnCachesStale, pass: s.setChunkPass},
+	since := s.cursor.since()
+	// Set on the connection's reading goroutine, before the Hello's answer
+	// is delivered.
+	var caughtUp bool
+	var caught int
+	greet := func(h *flarefsv1.HelloResult, ahead []*flarefsv1.Change) {
+		if caughtUp = s.hello(h, since, ahead); caughtUp {
+			caught = len(ahead)
+		}
+	}
+	conn := newConnection(t, pushes{hello: greet, changes: s.cfg.OnChanges, applied: s.cursor.applied, unanswered: s.cursor.forget, lost: s.cfg.OnLostChunks, usage: s.cfg.OnUsage, folders: s.cfg.OnFolders, stale: s.cfg.OnCachesStale, pass: s.setChunkPass},
 		s.markDown, s.cfg.ReplyTimeout, s.cfg.SlowReply, s.log)
 	if c, ok := t.(credentialed); ok {
 		conn.sent = c.Credential()
 	}
-	hello := &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Hello{Hello: &flarefsv1.Hello{
+	hello := &flarefsv1.Hello{
 		ProtocolVersion: ProtocolVersion,
 		Machine:         s.cfg.Machine,
 		DeviceId:        s.cfg.DeviceID,
 		RenewsSignIn:    s.cfg.Tokens != nil,
 		Resume:          s.resumeOf(prev),
-	}}}
-	reply, err := s.callOn(ctx, conn, hello)
+	}
+	if since != nil {
+		hello.SinceSeq, hello.Incarnation = &since.seq, since.incarnation
+	}
+	reply, err := s.callOn(ctx, conn, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Hello{Hello: hello}})
 	if err != nil {
 		conn.fail(err)
 		return nil, Info{}, fmt.Errorf("saying hello: %w", err)
@@ -620,6 +659,7 @@ func (s *Session) connect(ctx context.Context, prev *Info) (*connection, Info, e
 		conn.fail(err)
 		return nil, Info{}, err
 	}
+	info.CaughtUp, info.caught = caughtUp, caught
 	if info.Resumed {
 		s.log.Info("session resumed", slog.String("session", info.SessionID))
 	} else {
@@ -653,14 +693,22 @@ func (s *Session) infoOf(h *flarefsv1.HelloResult) (Info, error) {
 }
 
 // hello hands a Hello's answer to Config.OnHello, unless the answer ends
-// the Session.
-func (s *Session) hello(h *flarefsv1.HelloResult) {
-	if s.cfg.OnHello == nil {
-		return
+// the Session, then ahead, the changes sent before it, to Config.OnCatchUp
+// if they catch the caches up from since, which the Hello asked for. It
+// reports whether they do.
+func (s *Session) hello(h *flarefsv1.HelloResult, since *position, ahead []*flarefsv1.Change) bool {
+	info, err := s.infoOf(h)
+	if err != nil {
+		return false
 	}
-	if info, err := s.infoOf(h); err == nil {
+	info.CaughtUp = s.cursor.greeted(h, since)
+	if s.cfg.OnHello != nil {
 		s.cfg.OnHello(info)
 	}
+	if info.CaughtUp && len(ahead) > 0 && s.cfg.OnCatchUp != nil {
+		s.cfg.OnCatchUp(ahead)
+	}
+	return info.CaughtUp
 }
 
 // resumeOf returns the resume for a reconnect's Hello: the Session `prev`
@@ -812,10 +860,13 @@ func (s *Session) reconnect() (*connection, Info, error) {
 			case <-ctx.Done():
 			}
 		}()
+		start := time.Now()
 		conn, info, err := s.connect(ctx, &prev)
 		cancel()
 		if err == nil {
-			s.log.Info("reconnected", slog.Int("attempt", attempt))
+			// took is this attempt's alone, catch-up included.
+			s.log.Info("reconnected", slog.Int("attempt", attempt), slog.Bool("caught_up", info.CaughtUp), slog.Int("changes", info.caught),
+				slog.Duration("took", time.Since(start).Round(time.Millisecond)))
 			return conn, info, nil
 		}
 		select {

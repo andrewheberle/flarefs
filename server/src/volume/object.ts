@@ -2,6 +2,7 @@ import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { DurableObject } from "cloudflare:workers";
 import {
   ChangeKind,
+  type ChangeSchema,
   ClientMessageSchema,
   Code,
   EntrySchema,
@@ -15,6 +16,7 @@ import {
   DeletedFileSchema,
   HistoricGenerationSchema,
   type Hello,
+  Kind,
   type Reply,
   type RenewResultSchema,
 } from "../gen/flarefs/v1/flarefs_pb";
@@ -23,7 +25,7 @@ import type { Principal } from "../auth";
 import { oauthSettings, parseSessionGrace } from "../config";
 import { GRANT_IDLE_TTL_S, authenticateToken } from "../oauth";
 import { holderOf, issueChunkPass, parseChunkPassKey } from "../pass";
-import { changesSince, lastSeq, latestSeq, reachesBack, type Change } from "./changes";
+import { changesBetween, changesSince, lastSeq, latestSeq, reachesBack, type Change } from "./changes";
 import { chunkCipher, type ChunkCipher, type VolumeKey } from "./cipher";
 import { isChunkHash, markLost, repairChunk, storeChunk, type Repaired, type UploadAnswer } from "./chunks";
 import {
@@ -123,8 +125,8 @@ import {
 import {
   entryById,
   lookup,
+  entriesById,
   folderEntry,
-  namedEntry,
   open,
   posixRename,
   readDir,
@@ -218,6 +220,20 @@ export const EXPIRED_CLOSE = 4401;
  * caches, so a Session expired over a busy weekend costs no more rows read.
  */
 export const MAX_CATCH_UP = 10_000;
+
+/**
+ * The most changes a Hello catches its client up on (ADR 0048). Past it, the
+ * HelloResult sets `caches_stale` instead, and the client clears its caches:
+ * listing the few folders in use again is then cheaper.
+ */
+export const MAX_HELLO_CATCH_UP = 50_000;
+
+/**
+ * The most changes read with one query to catch a client up, and at a Hello
+ * the most sent in one message, between which the object takes other calls
+ * (ADR 0048).
+ */
+export const CATCH_UP_SLICE = 1_000;
 
 /**
  * How long a revoked Grant's key is kept: past the hour its last access
@@ -385,6 +401,13 @@ export class VolumeObject extends DurableObject<Env> {
 
   /** How much a pass moving extent lists may do: {@link MOVE_LIMITS}. Tests lower them. */
   moveLimits: MoveLimits = MOVE_LIMITS;
+
+  /**
+   * Waits between the slices of a Hello's catch-up (ADR 0048), so the object
+   * takes other calls. It's a timer, as they'd wait for a microtask. Tests
+   * replace it.
+   */
+  letOthersIn = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
   /** How long a dropped Session keeps its Handles: {@link SESSION_GRACE_MS}, or `FLAREFS_SESSION_GRACE`. Tests shorten it. */
   graceMs = SESSION_GRACE_MS;
@@ -1312,7 +1335,7 @@ export class VolumeObject extends DurableObject<Env> {
     if (changes.length === 0) {
       return;
     }
-    const message = changesMessage(sql, changes);
+    const message = changesMessage(changeMessages(sql, changes));
     for (const ws of this.ctx.getWebSockets()) {
       const attachment = readAttachment(ws);
       const session = attachment?.session;
@@ -1980,7 +2003,13 @@ export class VolumeObject extends DurableObject<Env> {
       if (ws.readyState !== WebSocket.READY_STATE_OPEN) {
         return;
       }
-      const reply = this.startSession(ws, id, hello, readAttachment(ws) ?? current, cacheKey, { secret, secretHash, offered }, chunkPass);
+      const catchUp = await this.catchUpAhead(ws, hello);
+      if (ws.readyState !== WebSocket.READY_STATE_OPEN) {
+        return;
+      }
+      // From here to the reply nothing awaits, so no change falls between
+      // the catch-up's end and the first push (ADR 0048).
+      const reply = this.startSession(ws, id, hello, readAttachment(ws) ?? current, cacheKey, { secret, secretHash, offered }, chunkPass, catchUp);
       annotateRefusal(reply);
       ws.send(toBinary(ServerMessageSchema, create(ServerMessageSchema, { kind: { case: "reply", value: reply } })));
     })();
@@ -2142,24 +2171,101 @@ export class VolumeObject extends DurableObject<Env> {
     if (last - since > MAX_CATCH_UP) {
       return false;
     }
-    if (!reachesBack(sql, since)) {
+    // All read before any is sent, as a trimmed one means none is. One
+    // message, as the Session is already live.
+    const changes: ChangeMessage[] = [];
+    for (let at = since; at < last; at += CATCH_UP_SLICE) {
+      const slice = changesBetween(sql, at, Math.min(at + CATCH_UP_SLICE, last));
+      if (slice === null) {
+        return false;
+      }
+      changes.push(...changeMessages(sql, slice));
+    }
+    sendChanges(ws, changes);
+    return true;
+  }
+
+  /**
+   * Sends `ws` the changes after its Hello's `since_seq` (ADR 0048), but for
+   * the last {@link CATCH_UP_SLICE} at most, which {@link finishCatchUp}
+   * sends as the Session starts. It takes other calls between slices, and
+   * changes they make are in a later slice. Whether the client can catch up
+   * is decided before any is sent, but for the log being trimmed meanwhile.
+   * It stops if the WebSocket closes, or is closed as its token expires
+   * ({@link mayCatchUp}).
+   */
+  private async catchUpAhead(ws: WebSocket, hello: Hello): Promise<HelloCatchUp> {
+    const { sql } = this.ctx.storage;
+    if (hello.sinceSeq === undefined) {
+      return { kind: "none" };
+    }
+    const last = latestSeq(sql);
+    // Past the log's end, it's from a Volume whose storage has gone back.
+    // Up to there, it's a safe integer, as the log's own are.
+    if (hello.sinceSeq > BigInt(last) || !sameIncarnation(hello.incarnation, incarnation(sql))) {
+      return { kind: "stale" };
+    }
+    let at = Number(hello.sinceSeq);
+    if (!this.mayCatchUp(ws)) {
+      return { kind: "sent", seq: at };
+    }
+    if (last - at > MAX_HELLO_CATCH_UP || (last > at && !reachesBack(sql, at))) {
+      return { kind: "stale" };
+    }
+    while (latestSeq(sql) - at > CATCH_UP_SLICE) {
+      if (!sendSlice(sql, ws, at, at + CATCH_UP_SLICE)) {
+        return { kind: "stale" };
+      }
+      at += CATCH_UP_SLICE;
+      await this.letOthersIn();
+      if (!this.mayCatchUp(ws)) {
+        break;
+      }
+    }
+    return { kind: "sent", seq: at };
+  }
+
+  /**
+   * Whether `ws` can be sent changes ahead of its Session: it's still open,
+   * and its sign-in's token hasn't expired since its Hello came. If it has,
+   * the WebSocket is closed as for a Hello that comes after expiry, and the
+   * client reconnects with a renewed token. That goes for a client that
+   * renews too: with no Session yet, there's nothing to withhold changes for.
+   */
+  private mayCatchUp(ws: WebSocket): boolean {
+    const attachment = readAttachment(ws);
+    if (attachment !== null && expired(attachment)) {
+      this.shut(ws, attachment, EXPIRED_CLOSE, "the sign-in's token expired: reconnect with a renewed one");
       return false;
     }
-    const changes = changesSince(sql, since);
-    if (changes.length === 0) {
-      return true;
+    return ws.readyState === WebSocket.READY_STATE_OPEN;
+  }
+
+  /**
+   * Sends `ws` the changes {@link catchUpAhead} left, without awaiting. There
+   * can be more than one slice of them, as resuming the Session can remove
+   * files.
+   *
+   * @returns whether the client has been sent every change, or `false` if its caches are stale.
+   */
+  private finishCatchUp(ws: WebSocket, catchUp: HelloCatchUp): boolean {
+    if (catchUp.kind !== "sent") {
+      return catchUp.kind === "none";
     }
-    try {
-      ws.send(changesMessage(sql, changes));
-    } catch {
-      // The WebSocket is closing; its close handler ends its Session.
+    const { sql } = this.ctx.storage;
+    const last = latestSeq(sql);
+    for (let at = catchUp.seq; at < last; at += CATCH_UP_SLICE) {
+      if (!sendSlice(sql, ws, at, Math.min(at + CATCH_UP_SLICE, last))) {
+        return false;
+      }
     }
     return true;
   }
 
   /**
    * Resumes the Session the Hello offered, or records a new one, attaches it
-   * to the WebSocket, and answers the Hello.
+   * to the WebSocket, sends what's left of its client's catch-up, and answers
+   * the Hello.
    */
   private startSession(
     ws: WebSocket,
@@ -2169,6 +2275,7 @@ export class VolumeObject extends DurableObject<Env> {
     cacheKey: Uint8Array,
     resume: HelloResume,
     chunkPass: string,
+    catchUp: HelloCatchUp,
   ): Reply {
     if (attachment.session !== null) {
       return refusal(id, Code.SESSION_EXISTS, "this WebSocket already has a Session");
@@ -2185,6 +2292,9 @@ export class VolumeObject extends DurableObject<Env> {
       });
     const updated: Attachment = { ...attachment, session, renews: hello.renewsSignIn, unconfirmed: resumed !== null };
     ws.serializeAttachment(updated);
+    // After the resume, as releasing the Handles the client no longer lists
+    // can itself remove files, which the Session isn't pushed.
+    const caughtUp = this.finishCatchUp(ws, catchUp);
     return create(ReplySchema, {
       id,
       result: {
@@ -2202,6 +2312,8 @@ export class VolumeObject extends DurableObject<Env> {
           incarnation: incarnation(this.ctx.storage.sql),
           chunkPass,
           deviceSettings: helloSettings(this.ctx.storage.sql, device),
+          seq: BigInt(latestSeq(this.ctx.storage.sql)),
+          cachesStale: !caughtUp,
         },
       },
     });
@@ -2274,6 +2386,13 @@ interface OfferedResume {
   /** The Handles the client still holds. */
   readonly keep: ReadonlySet<number>;
 }
+
+/**
+ * How far a Hello's catch-up has got before its Session starts (ADR 0048):
+ * `none` if it asked for none, `stale` if the client can't be caught up, or
+ * `sent` with every change up to `seq` sent.
+ */
+type HelloCatchUp = { readonly kind: "none" } | { readonly kind: "stale" } | { readonly kind: "sent"; readonly seq: number };
 
 /** What a Hello gives {@link VolumeObject.startSession} for resuming. */
 interface HelloResume {
@@ -2384,32 +2503,54 @@ function renewRefusal(sql: SqlStorage, attachment: Attachment, principal: Princi
   return null;
 }
 
+/** A change as it's sent. */
+type ChangeMessage = MessageInitShape<typeof ChangeSchema>;
+
 /**
- * The Changes message for `changes`, each with the file's entry as it is
- * now where {@link pushedEntry} gives one, and its folder's where
- * {@link pushedFolder} does.
+ * `changes` as they're sent, each with the file's entry as it is now where
+ * {@link pushedEntry} gives one, and its folder's where {@link pushedFolder}
+ * does. The entries and folders are read with one query.
  */
-function changesMessage(sql: SqlStorage, changes: readonly Change[]): Uint8Array {
-  const entries = new Map<number, Entry | null>();
-  const folders = new Map<number, Entry | null>();
-  return toBinary(
-    ServerMessageSchema,
-    create(ServerMessageSchema, {
-      kind: {
-        case: "changes",
-        value: {
-          changes: changes.map((c) => ({
-            seq: BigInt(c.seq),
-            id: BigInt(c.ino),
-            parent: BigInt(c.parent),
-            kind: c.kind,
-            entry: pushedEntry(sql, c, entries),
-            folder: pushedFolder(sql, c, folders),
-          })),
-        },
-      },
-    }),
+function changeMessages(sql: SqlStorage, changes: readonly Change[]): ChangeMessage[] {
+  const entries = entriesById(
+    sql,
+    changes.flatMap((c) => [...(WITH_ENTRY.has(c.kind) ? [c.ino] : []), ...(IN_FOLDER.has(c.kind) && c.parent !== 0 ? [c.parent] : [])]),
   );
+  return changes.map((c) => ({
+    seq: BigInt(c.seq),
+    id: BigInt(c.ino),
+    parent: BigInt(c.parent),
+    kind: c.kind,
+    entry: pushedEntry(c, entries),
+    folder: pushedFolder(c, entries),
+  }));
+}
+
+/** The Changes message for `changes`. */
+function changesMessage(changes: ChangeMessage[]): Uint8Array {
+  return toBinary(ServerMessageSchema, create(ServerMessageSchema, { kind: { case: "changes", value: { changes } } }));
+}
+
+/** Sends `ws` a Changes message for `changes`, if there are any. */
+function sendChanges(ws: WebSocket, changes: ChangeMessage[]): void {
+  if (changes.length === 0) {
+    return;
+  }
+  try {
+    ws.send(changesMessage(changes));
+  } catch {
+    // The WebSocket is closing; its close handler ends its Session.
+  }
+}
+
+/** Sends `ws` the changes after `seq` up to `to`, or returns `false` if the log no longer holds them all. */
+function sendSlice(sql: SqlStorage, ws: WebSocket, seq: number, to: number): boolean {
+  const changes = changesBetween(sql, seq, to);
+  if (changes === null) {
+    return false;
+  }
+  sendChanges(ws, changeMessages(sql, changes));
+  return true;
 }
 
 /**
@@ -2609,19 +2750,12 @@ const WITH_ENTRY: ReadonlySet<ChangeKind> = new Set([
 /**
  * The entry to push with a change: the file as it is now, so other Sessions
  * can update their caches rather than ask again. There's none for a removal,
- * or for a file without a name by now. `read` holds the entries already read
- * for this push.
+ * or for a file without a name by now. `entries` holds those read for this
+ * push.
  */
-function pushedEntry(sql: SqlStorage, change: Change, read: Map<number, Entry | null>): EntryMessage | undefined {
-  if (!WITH_ENTRY.has(change.kind)) {
-    return undefined;
-  }
-  let entry = read.get(change.ino);
-  if (entry === undefined) {
-    entry = namedEntry(sql, change.ino);
-    read.set(change.ino, entry);
-  }
-  return entry === null ? undefined : toMessage(entry);
+function pushedEntry(change: Change, entries: ReadonlyMap<number, Entry>): EntryMessage | undefined {
+  const entry = WITH_ENTRY.has(change.kind) ? entries.get(change.ino) : undefined;
+  return entry === undefined || entry.name === "" ? undefined : toMessage(entry);
 }
 
 /**
@@ -2641,19 +2775,11 @@ const IN_FOLDER: ReadonlySet<ChangeKind> = new Set([
 
 /**
  * The folder to push with a change that added a name to it or took one
- * from it, as it is now (#406). `read` holds the folders already read for
- * this push.
+ * from it, as it is now (#406). `entries` holds those read for this push.
  */
-function pushedFolder(sql: SqlStorage, change: Change, read: Map<number, Entry | null>): EntryMessage | undefined {
-  if (!IN_FOLDER.has(change.kind) || change.parent === 0) {
-    return undefined;
-  }
-  let folder = read.get(change.parent);
-  if (folder === undefined) {
-    folder = folderEntry(sql, change.parent);
-    read.set(change.parent, folder);
-  }
-  return folder === null ? undefined : toMessage(folder);
+function pushedFolder(change: Change, entries: ReadonlyMap<number, Entry>): EntryMessage | undefined {
+  const folder = IN_FOLDER.has(change.kind) ? entries.get(change.parent) : undefined;
+  return folder?.kind === Kind.FOLDER ? toMessage(folder) : undefined;
 }
 
 /**
@@ -2666,18 +2792,11 @@ function changedFolders(sql: SqlStorage, since: number): EntryMessage[] {
   if (lastSeq(sql) === since) {
     return [];
   }
-  const read = new Map<number, Entry | null>();
-  const folders: EntryMessage[] = [];
-  for (const change of changesSince(sql, since)) {
-    if (read.has(change.parent)) {
-      continue;
-    }
-    const folder = pushedFolder(sql, change, read);
-    if (folder !== undefined) {
-      folders.push(folder);
-    }
-  }
-  return folders;
+  const parents = new Set(changesSince(sql, since).flatMap((c) => (IN_FOLDER.has(c.kind) && c.parent !== 0 ? [c.parent] : [])));
+  return [...parents].flatMap((parent) => {
+    const folder = folderEntry(sql, parent);
+    return folder === null ? [] : [toMessage(folder)];
+  });
 }
 
 function toMessage(entry: Entry): EntryMessage {

@@ -239,8 +239,10 @@ func (x *ExtentCache) Put(id uint64, c Content) {
 	x.byID[id] = cachedContent{Content: c}
 }
 
-// Apply marks stale the extents of files whose content a push changed, and
-// drops those of files that were removed. It doesn't block.
+// Apply marks stale the extents of files whose content a push or a catch-up
+// changed, and drops those of files that were removed. Those already of the
+// Generation the file is now at stay current, as after a catch-up that
+// includes this Session's own Commit (ADR 0048). It doesn't block.
 func (x *ExtentCache) Apply(changes []*flarefsv1.Change) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
@@ -248,7 +250,7 @@ func (x *ExtentCache) Apply(changes []*flarefsv1.Change) {
 	for _, ch := range changes {
 		switch ch.GetKind() {
 		case flarefsv1.ChangeKind_CHANGE_KIND_CONTENT:
-			if c, ok := x.byID[ch.GetId()]; ok {
+			if c, ok := x.byID[ch.GetId()]; ok && (ch.GetEntry() == nil || ch.GetEntry().GetGeneration() != c.Generation) {
 				c.stale = true
 				x.byID[ch.GetId()] = c
 			}
@@ -258,9 +260,9 @@ func (x *ExtentCache) Apply(changes []*flarefsv1.Change) {
 	}
 }
 
-// Reset drops everything, for a reconnect. Nothing is kept as stale: the
-// Volume may have been rolled back meanwhile, and a Generation's number
-// then used again for other content (ADR 0022).
+// Reset drops everything, for a reconnect that couldn't catch up. Nothing
+// is kept as stale: the Volume may have been rolled back meanwhile, and a
+// Generation's number then used again for other content (ADR 0022).
 func (x *ExtentCache) Reset() {
 	x.mu.Lock()
 	defer x.mu.Unlock()

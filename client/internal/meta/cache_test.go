@@ -736,6 +736,23 @@ func TestApplyTellsTheObserver(t *testing.T) {
 	}
 }
 
+// batches records how many changes a ChangeObserver is told of at once.
+type batches []int
+
+func (b *batches) Changed(changes []vfs.Change) { *b = append(*b, len(changes)) }
+
+// TestApplyTellsTheObserverInParts checks that a catch-up of many changes
+// (ADR 0048) isn't handed to an observer whole.
+func TestApplyTellsTheObserverInParts(t *testing.T) {
+	c := New(newFakeVolume())
+	var got batches
+	c.SetObserver(&got)
+	c.Apply(slices.Repeat(change(flarefsv1.ChangeKind_CHANGE_KIND_INFO, 3, 1), 2*maxObserved+1))
+	if want := (batches{maxObserved, maxObserved, 1}); !slices.Equal(got, want) {
+		t.Errorf("told of %v at a time, want %v", got, want)
+	}
+}
+
 func TestSavedInvalidatesAttributes(t *testing.T) {
 	c := New(newFakeVolume())
 	rec := &recorder{}

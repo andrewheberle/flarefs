@@ -346,7 +346,17 @@ func (f *FS) Apply(changes []*flarefsv1.Change) {
 	}
 }
 
-// Reset clears both caches, for a reconnect.
+// CatchUp brings both caches up to date with the changes made while the
+// Session was disconnected (ADR 0048). Unlike Apply, it fails no open for
+// writing: a change may be this Session's own, whose reply was lost. A
+// Handle a resume kept can't have had another writer (ADR 0043), and
+// registering one again finds whether it did. It doesn't block.
+func (f *FS) CatchUp(changes []*flarefsv1.Change) {
+	f.extents.Apply(changes)
+	f.Cache.Apply(changes)
+}
+
+// Reset clears both caches, for a reconnect that couldn't catch up.
 func (f *FS) Reset() {
 	f.extents.Reset()
 	f.Cache.Reset()
