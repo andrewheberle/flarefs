@@ -184,6 +184,32 @@ class Starting(unittest.TestCase):
         self.assertEqual(done(plan([ready(1, A)], builders=0), "start"), [])
 
 
+class LocalWork(unittest.TestCase):
+    """What the worktrees on this PC hold, against a stand-in for git and GitHub."""
+
+    def read(self, branch="feat/x", changed="a.go", status="", head="abc", pulls=(), prs=()):
+        def git(*args, cwd=None):
+            return {"diff": changed, "status": status, "rev-parse": head}[args[0]]
+        with mock.patch.object(lanes, "git", git), mock.patch.object(lanes.cr, "gh", lambda *_: list(pulls)), \
+                mock.patch.object(lanes, "worktrees", lambda: [("/repo", "main"), ("/repo/w", branch)]):
+            return lanes.local_work(list(prs), "o/r")
+
+    def test_local_work(self):
+        done, closed = {"merged_at": "2026-12-23", "head": {"sha": "abc"}}, {"merged_at": None, "head": {"sha": "abc"}}
+        for name, want, more in [
+            ("unpushed", (set(), {"feat/x": {"a.go"}}, []), {}),
+            ("claimed", ({5}, {}, []), {"branch": "issue/5"}),
+            ("in an open PR", (set(), {}, []), {"prs": [pr(9, "feat/x")]}),
+            ("nothing changed", (set(), {}, []), {"changed": ""}),
+            ("merged", (set(), {}, ["/repo/w"]), {"pulls": [done]}),
+            ("closed without merging", (set(), {"feat/x": {"a.go"}}, []), {"pulls": [closed]}),
+            ("committed to since the merge", (set(), {"feat/x": {"a.go"}}, []), {"pulls": [done], "head": "def"}),
+            ("edited since the merge", (set(), {"feat/x": {"a.go", "b.go"}}, []), {"pulls": [done], "status": " M b.go"}),
+        ]:
+            with self.subTest(name):
+                self.assertEqual(self.read(**more), want)
+
+
 class Reviews(unittest.TestCase):
     queued = [pr(8, "issue/1"), pr(9, "issue/2", files=[B])]
 

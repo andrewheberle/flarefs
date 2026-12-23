@@ -12,6 +12,8 @@ Work in the worktree you were given, using absolute paths. It's a fresh checkout
 2. Build it with the Skill tool's `mattpocock-skills:tdd`, at the seams the brief names.
 3. At the first commit, push and open a **draft** PR, with `Closes #<issue>` in its description. Its file list is how other lanes see what you're changing, so push whenever you begin on a file the brief's Touches list doesn't have.
 4. Run every check `AGENTS.md` lists for the areas you touched. For one that can't run here, such as a Windows test, say so in the PR and let CI run it.
+   - On a small PC a scenario can fail at random with "a chunk transfer stalled or failed", with nothing wrong in the change. Run that scenario again by itself. If that's all that ever fails, say so in the PR and let CI decide.
+   - An integration run that's killed or times out leaves its `wrangler dev` and mounts behind. Unmount them with `fusermount3 -u`, and stop the processes under the `/tmp/flarefs-integration-*` folder of your own run.
 5. Run the Skill tool's `mattpocock-skills:code-review` against `origin/main`, and fix what holds up. CodeRabbit reviews are scarce, so it should find nothing you could have.
 6. Bring the title and description up to `AGENTS.md`'s rules for PRs, the cost paragraph included. Then `gh pr ready`, and carry on with **Fix checks** until they pass.
 

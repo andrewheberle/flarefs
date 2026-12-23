@@ -53,7 +53,7 @@ CGO_ENABLED=0 go build ./... && CGO_ENABLED=0 GOOS=windows go build ./...
 
 ```sh
 (cd ../server && npm ci)
-go test -tags integration -count=1 -v ./internal/integration/
+go test -tags integration -count=1 -v -timeout 30m ./internal/integration/
 ```
 
 They mount through a proxy that shapes traffic as S1 and S4 measured it from Perth, and cuts connections on demand. Each chunk request pays its own fixed cost, and reaches the server only once that cost, less the one way its response takes back, has passed, so a **Commit** held for its chunks lands when it would over the network. Every connection shares one bandwidth limit each way, the Session's messages get S1's latency, and a download of a chunk already created by an upload or downloaded within a test, or a run of a scenario, costs what the edge cache does. `FLAREFS_PROXY_PROFILE` picks the figures: `common` (from home, the default and what CI runs), `limited` (from the office, with a 1 MiB/s uplink) or `fixed` (60 ms round trips for everything and no bandwidth limit, as before #395). Any of the profile's figures can be replaced: `FLAREFS_PROXY_RTT` for the Session's round trip, `FLAREFS_PROXY_PUT_COST`, `FLAREFS_PROXY_GET_COST` and `FLAREFS_PROXY_CACHED_COST` for the fixed cost of an upload, a download from R2 and one the edge cache answers (Go durations such as `60ms`), and `FLAREFS_PROXY_UPLINK` and `FLAREFS_PROXY_DOWNLINK` in MiB/s (`0` is unlimited). Overriding a figure keeps its p99's ratio to its median. The harness logs the figures it uses, and the scenario suite's results name the profile "with overrides".
@@ -81,7 +81,7 @@ Without the `integration` tag, `go test ./...` stays off the network. CI runs th
 - its median and p90 time.
 
 ```sh
-go test -tags integration,bench -count=1 -v -run TestScenarios ./internal/integration/
+go test -tags integration,bench -count=1 -v -timeout 30m -run TestScenarios ./internal/integration/
 ```
 
 Each scenario's counts are checked against the budget committed beside it. On Linux and Windows a difference either way fails, so a change that adds or removes server calls updates the budget in the same PR, and the diff shows it. Times are reported, never checked. A scenario also fails if any of its mounts tried a chunk request again, as the counts cover only transfers that finished, so a stall would pass as a slow run.
