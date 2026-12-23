@@ -41,7 +41,7 @@ func testVolumeOn(t *testing.T, c Caller, s *server, root string) *Volume {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Close waits for the prefetches pushes start.
+	// Close stops the prefetches a push starts, before the folder goes.
 	t.Cleanup(store.Close)
 	wd, err := work.OpenDir(filepath.Join(root, "work"))
 	if err != nil {
@@ -496,7 +496,7 @@ func TestIncarnationIsRemembered(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// Close waits for the prefetches pushes start.
+			// Close stops the prefetches a push starts, before the folder goes.
 			t.Cleanup(store.Close)
 			if err := store.SetKey(make([]byte, data.KeyLength)); err != nil {
 				t.Fatal(err)

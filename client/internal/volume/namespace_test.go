@@ -104,7 +104,7 @@ func newNamespaceFS(t *testing.T, s *recordingSession) *FS {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Close waits for the prefetches pushes start.
+	// Close stops the prefetches a push starts, before the folder goes.
 	t.Cleanup(store.Close)
 	if err := store.SetKey(make([]byte, data.KeyLength)); err != nil {
 		t.Fatal(err)

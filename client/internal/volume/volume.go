@@ -433,14 +433,17 @@ func (f *FS) prefetchOpen(changes []*flarefsv1.Change) {
 		if !open {
 			continue
 		}
-		f.refreshes.Go(func() { f.refresh(id) })
+		f.refreshes.Go(func() {
+			// Apply has no context: a push isn't any call's.
+			ctx, cancel := context.WithTimeout(context.Background(), refreshTimeout)
+			defer cancel()
+			f.refresh(ctx, id)
+		})
 	}
 }
 
 // refresh is prefetchOpen's work for the file id.
-func (f *FS) refresh(id uint64) {
-	ctx, cancel := context.WithTimeout(context.Background(), refreshTimeout)
-	defer cancel()
+func (f *FS) refresh(ctx context.Context, id uint64) {
 	ctx, span := tracing.Start(ctx, "refresh pushed extents")
 	tracing.SetID(span, id)
 	var err error
@@ -450,21 +453,26 @@ func (f *FS) refresh(id uint64) {
 		f.log.DebugContext(ctx, "refreshing the extents of a file another Session changed", slog.Uint64("id", id), slog.Any("err", err))
 		return
 	}
-	for _, e := range toPrefetch(fresh) {
+	for _, e := range toPrefetch(fresh, f.chunks.Has) {
 		f.chunks.Prefetch(ctx, e)
 	}
 }
 
-// toPrefetch returns the first of the new extents, up to prefetchLimit
-// bytes.
-func toPrefetch(fresh []data.Extent) []data.Extent {
+// toPrefetch returns the first of the new extents whose chunks aren't
+// cached, up to prefetchLimit bytes.
+func toPrefetch(fresh []data.Extent, cached func([32]byte) bool) []data.Extent {
+	var out []data.Extent
 	var n int64
-	for i, e := range fresh {
-		if n += int64(e.Length); n > prefetchLimit {
-			return fresh[:i]
+	for _, e := range fresh {
+		if cached(e.Hash) {
+			continue
 		}
+		if n += int64(e.Length); n > prefetchLimit {
+			break
+		}
+		out = append(out, e)
 	}
-	return fresh
+	return out
 }
 
 // CatchUp brings both caches up to date with the changes made while the
