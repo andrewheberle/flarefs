@@ -3,12 +3,10 @@ import { annotate } from "./tracing";
 import type { ChunkCipher } from "./volume/cipher";
 import { MAX_UPLOAD_LENGTH, chunkKey, isChunkHash, sealedChunkKey, type UploadAnswer } from "./volume/chunks";
 
-/** What {@link serveChunk} needs from the Worker's environment. */
-export interface ChunkStore {
-  /** The bucket holding every Volume's chunks, which downloads read. */
-  readonly bucket: R2Bucket;
-  /** The edge cache, which uploads that create a chunk fill, and downloads read and fill (design review §3.2.6). */
-  readonly cache: Cache;
+/** What {@link uploadChunk} needs from the Worker's environment. */
+export interface UploadStore {
+  /** The edge cache, which uploads that create a chunk fill (design review §3.2.6), or `null` to fill none. */
+  readonly cache: Cache | null;
   /** The Volume's keys, for sealing and opening its chunks (ADR 0023). */
   readonly keys: Keyring;
   /**
@@ -17,14 +15,22 @@ export interface ChunkStore {
    * did.
    */
   readonly store: (hash: string, sealed: ArrayBuffer, keyId: string) => Promise<UploadAnswer>;
+  /** Keeps the Worker running until `promise` settles, after the response. */
+  readonly waitUntil: (promise: Promise<unknown>) => void;
+}
+
+/** What {@link serveChunk} needs from the Worker's environment. */
+export interface ChunkStore extends UploadStore {
+  /** The bucket holding every Volume's chunks, which downloads read. */
+  readonly bucket: R2Bucket;
+  /** The edge cache, which downloads read and fill, as well as uploads. */
+  readonly cache: Cache;
   /**
    * Tells the Volume's object that a download found the chunk's object
    * missing or damaged, so it marks the chunk lost (ADR 0030). `began` is
    * when the download began, as {@link Date.now} gives it.
    */
   readonly lost: (hash: string, began: number) => Promise<void>;
-  /** Keeps the Worker running until `promise` settles, after the response. */
-  readonly waitUntil: (promise: Promise<unknown>) => void;
 }
 
 /** Tells spike S4, and anyone debugging, whether a download came from the edge cache. */
@@ -67,20 +73,25 @@ export async function serveChunk(
   hash: string,
 ): Promise<Response> {
   if (!isChunkHash(hash)) {
-    return text(400, "A chunk is named by its SHA-256, as 64 lowercase hex characters");
+    return badHash();
   }
   switch (request.method) {
     case "GET":
       return download(request, store, volume, hash);
     case "PUT":
-      return upload(request, store, volume, hash);
+      return uploadChunk(request, store, volume, hash);
     default:
       return new Response("Method not allowed", { status: 405, headers: { Allow: "GET, PUT" } });
   }
 }
 
+function badHash(): Response {
+  return text(400, "A chunk is named by its SHA-256, as 64 lowercase hex characters");
+}
+
 /**
- * Checks a chunk and seals it (ADR 0023), then has the Volume's object store
+ * Answers a `PUT` of the chunk `hash` of Volume `volume`, as
+ * {@link serveChunk} does. It checks the chunk and seals it (ADR 0023), then has the Volume's object store
  * it in R2 unless it's already there and record it (ADR 0020). A sealed
  * chunk it created goes into the edge cache too, after the response, so the
  * first download through the same data centre, such as by a colleague
@@ -89,12 +100,15 @@ export async function serveChunk(
  * 503 when the object couldn't store it or garbage collection is deleting
  * it, both of which the client retries (ADR 0022).
  */
-async function upload(
+export async function uploadChunk(
   request: Request,
-  store: ChunkStore,
+  store: UploadStore,
   volume: string,
   hash: string,
 ): Promise<Response> {
+  if (!isChunkHash(hash)) {
+    return badHash();
+  }
   const declared = request.headers.get("Content-Length");
   if (declared === null) {
     return text(411, "A chunk upload needs a Content-Length");
@@ -149,8 +163,10 @@ async function upload(
     case "created": {
       // R2 has just taken these sealed bytes, checking their SHA-256, so
       // the cached copy is what R2 holds.
-      const key = sealedCacheKey(new URL(request.url).origin, volume, await cipher.name(hash));
-      store.waitUntil(store.cache.put(key, cacheable(sealed)));
+      if (store.cache !== null) {
+        const key = sealedCacheKey(new URL(request.url).origin, volume, await cipher.name(hash));
+        store.waitUntil(store.cache.put(key, cacheable(sealed)));
+      }
       return new Response(null, { status: 201 });
     }
     case "existed":

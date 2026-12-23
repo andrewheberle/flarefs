@@ -9,7 +9,10 @@ import {
   type Entry,
   type LookupResult,
 } from "../src/gen/flarefs/v1/flarefs_pb";
-import { Refused, Replaced, type VolumeSession } from "../src/session";
+import type { Piece } from "../src/chunker";
+import type { ChunkStore } from "../src/chunkstore";
+import { hex } from "../src/hex";
+import { Refused, Replaced, type OpenFile, type VolumeSession } from "../src/session";
 
 /** An entry, with the fields a listing uses. */
 export function entry(
@@ -27,6 +30,28 @@ export function change(kind: ChangeKind, id: number, parent: number, e?: Entry):
   return create(ChangeSchema, { id: BigInt(id), parent: BigInt(parent), kind, entry: e });
 }
 
+/** A fake chunk store: the chunks a **Volume** has, by their SHA-256 in hex. */
+export class FakeStore implements ChunkStore {
+  readonly chunks = new Map<string, Uint8Array>();
+  /** The chunks sent, in order. */
+  readonly sent: string[] = [];
+  /** Called before each chunk is stored, to fail or delay it. */
+  before: (signal: AbortSignal) => Promise<void> | void = () => undefined;
+
+  async put(hash: Uint8Array, bytes: Uint8Array<ArrayBuffer>, signal: AbortSignal): Promise<void> {
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    if (hex(digest) !== hex(hash)) {
+      throw new Error("the server answered 400");
+    }
+    signal.throwIfAborted();
+    await this.before(signal);
+    // As fetch rejects once its signal aborts.
+    signal.throwIfAborted();
+    this.sent.push(hex(hash));
+    this.chunks.set(hex(hash), bytes);
+  }
+}
+
 /**
  * A fake **Session** over a tree of entries: Lookup resolves names, ReadDir
  * lists a folder, and {@link FakeSession.push} pushes changes as the server
@@ -41,11 +66,19 @@ export class FakeSession implements VolumeSession {
   readonly locked = new Set<bigint>();
   /** The files another **Session** has open, sharing delete. */
   readonly shared = new Set<bigint>();
+  /** Each file's content, as its chunks' SHA-256s in hex, once it's had a Commit. */
+  readonly contents = new Map<bigint, readonly string[]>();
+  /** The **Handles** the Session holds, and their files. */
+  readonly handles = new Map<bigint, bigint>();
   private nextId = 1000;
   private readonly listeners = new Set<(changes: readonly Change[]) => void>();
   private held: Promise<void> | null = null;
 
-  constructor(entries: readonly Entry[] = []) {
+  constructor(
+    entries: readonly Entry[] = [],
+    /** Where the chunks a Commit names must be. */
+    readonly store = new FakeStore(),
+  ) {
     for (const e of entries) {
       this.entries.set(e.id, e);
     }
@@ -135,6 +168,87 @@ export class FakeSession implements VolumeSession {
       this.entries.delete(e.id);
     }
     this.push(change(ChangeKind.INFO, Number(e.id), Number(e.parent), pending));
+  }
+
+  async createFile(path: readonly string[]): Promise<OpenFile> {
+    this.calls.push(`createFile ${path.join("/")}`);
+    await this.held;
+    const parent = this.at(path.slice(0, -1));
+    const name = path.at(-1) ?? "";
+    this.checkName(name);
+    this.checkFree(parent.id, name);
+    const made = entry(this.nextId++, Number(parent.id), name);
+    this.entries.set(made.id, made);
+    this.push(change(ChangeKind.CREATED, Number(made.id), Number(made.parent), made));
+    return this.handleOn(made);
+  }
+
+  async openToReplace(path: readonly string[]): Promise<OpenFile> {
+    this.calls.push(`openToReplace ${path.join("/")}`);
+    await this.held;
+    const found = this.child(this.at(path.slice(0, -1)).id, path.at(-1) ?? "");
+    if (found === undefined) {
+      throw new Refused(Code.NOT_FOUND, "");
+    }
+    if (found.kind === Kind.FOLDER) {
+      throw new Refused(Code.IS_A_FOLDER, "");
+    }
+    if ((found.attributes & 0x1) !== 0) {
+      throw new Refused(Code.ACCESS_DENIED, "");
+    }
+    if (this.locked.has(found.id)) {
+      throw new Refused(Code.SHARING_VIOLATION, "");
+    }
+    return this.handleOn(found);
+  }
+
+  async missingChunks(hashes: readonly Uint8Array[]): Promise<readonly Uint8Array[]> {
+    this.calls.push(`missingChunks ${String(hashes.length)}`);
+    await this.held;
+    return hashes.filter((h) => !this.store.chunks.has(hex(h)));
+  }
+
+  async commit(file: OpenFile, pieces: readonly Piece[]): Promise<Entry> {
+    this.calls.push("commit");
+    await this.held;
+    const stored = this.entries.get(file.entry.id);
+    if (stored === undefined || this.handles.get(file.handle) !== stored.id) {
+      throw new Refused(Code.NO_HANDLE, "");
+    }
+    if (stored.generation !== file.entry.generation) {
+      throw new Refused(Code.STALE_GENERATION, "");
+    }
+    if (pieces.some((p) => !this.store.chunks.has(hex(p.hash)))) {
+      throw new Refused(Code.MISSING_CHUNK, "");
+    }
+    const size = BigInt(pieces.reduce((sum, p) => sum + p.length, 0));
+    const committed = create(EntrySchema, { ...stored, size, generation: stored.generation + 1n });
+    this.entries.set(stored.id, committed);
+    this.contents.set(
+      stored.id,
+      pieces.map((p) => hex(p.hash)),
+    );
+    this.push(change(ChangeKind.CONTENT, Number(stored.id), Number(stored.parent), committed));
+    return committed;
+  }
+
+  release(file: OpenFile): Promise<void> {
+    this.calls.push("release");
+    this.handles.delete(file.handle);
+    return Promise.resolve();
+  }
+
+  discard(file: OpenFile): Promise<void> {
+    this.calls.push("discard");
+    this.handles.delete(file.handle);
+    this.entries.delete(file.entry.id);
+    return Promise.resolve();
+  }
+
+  private handleOn(e: Entry): OpenFile {
+    const handle = BigInt(this.nextId++);
+    this.handles.set(handle, e.id);
+    return { entry: e, handle };
   }
 
   /** The names left in the tree, as paths, sorted, without any **Delete pending**. */

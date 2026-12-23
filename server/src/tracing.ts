@@ -31,8 +31,8 @@ export interface SpanFacts {
   readonly bytes?: number;
   /** How many chunks a Commit is held for (ADR 0021), so only a held one has it. */
   readonly chunks?: number;
-  /** What let a chunk request in: a Chunk pass (ADR 0046), or its bearer token, a service account's key included. */
-  readonly auth?: "pass" | "token";
+  /** What let a chunk request in: a Chunk pass (ADR 0046), its bearer token, a service account's key included, or a browser's cookie. */
+  readonly auth?: "pass" | "token" | "cookie";
   /** Whether a chunk came from the edge cache. */
   readonly cache?: "hit" | "miss";
   /** What storing a chunk did. */
