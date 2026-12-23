@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { createExecutionContext, runDurableObjectAlarm, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
+import { createExecutionContext, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { SEAL_OVERHEAD } from "../src/volume/cipher";
 import { ChunkState, chunkKey, markLost, recordChunk, storeChunk } from "../src/volume/chunks";
@@ -9,6 +9,7 @@ import { RUN_INTERVAL_NS } from "../src/volume/gc";
 import type { VolumeObject } from "../src/volume/object";
 import { MAX_LOST_PUSHED } from "../src/volume/sweep";
 import worker from "../src/worker";
+import { runAlarm } from "./alarm";
 import { connect, hello, type TestClient } from "./client";
 import { cipherOf, sealOf, sealedKeyOf, uncache } from "./sealed";
 import { devAuth } from "./key";
@@ -381,7 +382,7 @@ describe("asking Sessions to heal lost chunks", () => {
       );
     });
     await dev().download(1);
-    while (await runDurableObjectAlarm(dev())) {
+    while (await runAlarm(dev())) {
       // Each runs a batch.
     }
     const report: unknown = log.mock.calls.map((call): unknown => call[0]).find(

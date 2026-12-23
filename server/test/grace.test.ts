@@ -1,11 +1,12 @@
 import { env } from "cloudflare:workers";
-import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Code, Disposition, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
 import type { Principal } from "../src/auth";
 import { setSessionHeaders } from "../src/mcp/session";
 import { EXPIRED_CLOSE, MAX_RESUME_HANDLES, RESUME_SECRET_BYTES, SESSION_GRACE_MS, type VolumeObject } from "../src/volume/object";
 import { RUN_INTERVAL_NS } from "../src/volume/gc";
+import { runAlarm } from "./alarm";
 import { TEST_PRINCIPAL, connect, type Call, type TestClient } from "./client";
 
 /** A dropped Session keeps its Handles for a grace, and its client can resume it (ADR 0040). */
@@ -176,7 +177,7 @@ describe("a dropped Session", () => {
     // Only what the alarm pushes counts: the open and the setDelete pushed the file too.
     const pushedBefore = b.client.pushed.length;
     vi.setSystemTime((grace.graceUntil ?? 0) + 1);
-    expect(await runDurableObjectAlarm(v.stub)).toBe(true);
+    expect(await runAlarm(v.stub)).toBe(true);
     expect(await row(v, a.session)).toBeNull();
     expect(await handleCount(v, a.session)).toBe(0);
     expect(codeOf(await b.client.call({ case: "lookup", value: { path: ["doc.docx"] } }))).toBe(Code.NOT_FOUND);
@@ -450,7 +451,7 @@ describe("the object starting", () => {
     expect(grace?.connected).toBe(0);
     expect(await alarm(v)).toBe(grace?.graceUntil);
     vi.setSystemTime((grace?.graceUntil ?? 0) + 1);
-    expect(await runDurableObjectAlarm(v.stub)).toBe(true);
+    expect(await runAlarm(v.stub)).toBe(true);
     expect(await row(v, "gone")).toBeNull();
     expect(await handleCount(v, "gone")).toBe(0);
   });
@@ -486,7 +487,7 @@ describe("the alarm, shared with garbage collection", () => {
     // The grace, then the run's batches. The alarm can also go off by itself,
     // as it's on the real clock, and then there's none to run for a moment.
     await vi.waitFor(async () => {
-      await runDurableObjectAlarm(v.stub);
+      await runAlarm(v.stub);
       expect(await running(v)).toBe(false);
     });
     expect(await row(v, a.session)).toBeNull();
@@ -507,7 +508,7 @@ describe("the alarm, shared with garbage collection", () => {
     b.client.drop();
     const graceB = await inGrace(v, b.session);
     expect(await alarm(v)).toBe(graceA.graceUntil);
-    expect(await runDurableObjectAlarm(v.stub)).toBe(true);
+    expect(await runAlarm(v.stub)).toBe(true);
     expect(await row(v, a.session)).toBeNull();
     expect(await alarm(v)).toBe(graceB.graceUntil);
   });
@@ -523,12 +524,12 @@ describe("the alarm, shared with garbage collection", () => {
     const grace = await inGrace(v, a.session);
     expect(await alarm(v)).toBe(runAt);
     while (await running(v)) {
-      expect(await runDurableObjectAlarm(v.stub)).toBe(true);
+      expect(await runAlarm(v.stub)).toBe(true);
     }
     expect(await row(v, a.session)).toEqual(grace);
     expect(await alarm(v)).toBe(grace.graceUntil);
     vi.setSystemTime((grace.graceUntil ?? 0) + 1);
-    expect(await runDurableObjectAlarm(v.stub)).toBe(true);
+    expect(await runAlarm(v.stub)).toBe(true);
     expect(await row(v, a.session)).toBeNull();
     expect(await alarm(v)).toBeNull();
   });
