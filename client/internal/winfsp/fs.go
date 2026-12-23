@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"strings"
 	"sync"
@@ -134,6 +135,8 @@ type file struct {
 	id     uint64
 	folder bool
 	h      vfs.Handle
+	// entry is the file or folder as it was when it was opened.
+	entry vfs.Entry
 	// writes is set for an open that can write.
 	writes bool
 	// deleteOnClose is set for an open that marks the file for deletion at
@@ -159,8 +162,9 @@ type file struct {
 	// unsaved is set when the commit at Cleanup failed, or something was
 	// written since Cleanup, so Close commits.
 	unsaved bool
-	// deleted is set once Cleanup has set out to delete the file, so nothing
-	// written since is to be saved.
+	// deleted is set once a Cleanup here, this open's or another's since,
+	// has set out to delete the file, so nothing written since is to be
+	// saved, unless another Session calls the delete off (deletedStill).
 	deleted bool
 }
 
@@ -351,7 +355,7 @@ func (f *FS) open(ctx context.Context, req vfs.OpenRequest, createOptions uint32
 		}
 	}
 	f.next++
-	f.files[f.next] = &file{fc: f.next, id: e.ID, folder: e.Folder, h: h, writes: req.Access.Write,
+	f.files[f.next] = &file{fc: f.next, id: e.ID, folder: e.Folder, h: h, entry: e, writes: req.Access.Write,
 		deleteOnClose: createOptions&fileDeleteOnClose != 0,
 		name:          winPath(req.Path), key: key, gone: make(chan struct{})}
 	if !e.Folder {
@@ -587,7 +591,9 @@ func (f *FS) Read(fc uintptr, buf []byte, off uint64) (_ int, err error) {
 }
 
 // Write writes at off, or at the end with toEnd set. A constrained write,
-// from paging I/O, doesn't extend the file.
+// from paging I/O, doesn't extend the file: it's cut to the size of the
+// version the open is on, which is the one a view shows, whatever another
+// Session has made of the file since (ADR 0047).
 func (f *FS) Write(fc uintptr, buf []byte, off uint64, toEnd, constrained bool) (_ int, _ Info, err error) {
 	ctx, span := tracing.Start(f.ctx, "Write")
 	defer f.end(ctx, span, "Write", time.Now(), &err)
@@ -596,19 +602,24 @@ func (f *FS) Write(fc uintptr, buf []byte, off uint64, toEnd, constrained bool) 
 		return 0, Info{}, err
 	}
 	tracing.SetID(span, fl.id)
-	if toEnd || constrained {
+	if toEnd {
 		e, err := f.fsys.GetInfo(ctx, fl.id)
 		if err != nil {
 			return 0, Info{}, err
 		}
-		if toEnd {
-			off = e.Size
+		off = e.Size
+	}
+	if constrained {
+		size, err := f.sizeOf(ctx, fl)
+		if err != nil {
+			return 0, Info{}, err
 		}
-		if constrained {
-			if off >= e.Size {
-				return 0, f.withAllocation(infoOf(e)), nil
-			}
-			buf = buf[:min(uint64(len(buf)), e.Size-off)]
+		buf = buf[:min(uint64(len(buf)), size-min(size, off))]
+		if len(buf) == 0 || f.deletedStill(ctx, fc, fl) {
+			// Past the end, or of a file deleted here, which is dropped as
+			// on a local disk.
+			info, err := f.infoAfterWrite(ctx, fl)
+			return len(buf), info, err
 		}
 	}
 	if span.IsRecording() {
@@ -624,8 +635,27 @@ func (f *FS) Write(fc uintptr, buf []byte, off uint64, toEnd, constrained bool) 
 	if err != nil {
 		return n, Info{}, err
 	}
-	info, err := f.info(ctx, fl)
+	info, err := f.infoAfterWrite(ctx, fl)
 	return n, info, err
+}
+
+// sizeOf returns the size of the version of the file that fl is on.
+func (f *FS) sizeOf(ctx context.Context, fl *file) (uint64, error) {
+	if v, ok := fl.h.(vfs.Versioned); ok {
+		return v.At(fl.entry).Size, nil
+	}
+	e, err := f.fsys.GetInfo(ctx, fl.id)
+	return e.Size, err
+}
+
+// infoAfterWrite is info, but for a file that has gone, which a view can
+// still write to, it's as in the version fl is on.
+func (f *FS) infoAfterWrite(ctx context.Context, fl *file) (Info, error) {
+	info, err := f.info(ctx, fl)
+	if v, ok := fl.h.(vfs.Versioned); ok && errors.Is(err, fs.ErrNotExist) {
+		return f.withAllocation(infoOf(v.At(fl.entry))), nil
+	}
+	return info, err
 }
 
 // Flush commits what's been written to the file (ADR 0009). A flush of the

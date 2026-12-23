@@ -232,9 +232,10 @@ func TestWritesAfterCleanupRefusedNamesTheWriter(t *testing.T) {
 	}, "an error, and the writer's machine, to be logged")
 }
 
-// TestFirstWriteAfterCleanupAndAnotherSessionsChange checks that a view of
-// a file this machine hadn't written can't write to it once another Session
-// has changed it: its content isn't what the view shows (#434).
+// TestFirstWriteAfterCleanupAndAnotherSessionsChange checks that an open that
+// never read or wrote its file can't be written once another Session has
+// changed it: there's no telling which version its view shows (#434). Windows
+// reads a page before it changes part of it, so it shouldn't happen.
 func TestFirstWriteAfterCleanupAndAnotherSessionsChange(t *testing.T) {
 	s := newServer()
 	var logged logBuffer
@@ -251,7 +252,7 @@ func TestFirstWriteAfterCleanupAndAnotherSessionsChange(t *testing.T) {
 		}
 	}
 	// A program that doesn't flush its view isn't told, so the log is.
-	if n := strings.Count(logged.String(), "level=WARN"); n != 1 || !strings.Contains(logged.String(), "after its close is lost") {
+	if n := strings.Count(logged.String(), "level=WARN"); n != 1 || !strings.Contains(logged.String(), "that's lost") {
 		t.Errorf("logged %d warnings, want one that the write is lost: %s", n, logged.String())
 	}
 	if err := errors.Join(h.Flush(t.Context()), h.Close()); err != nil {

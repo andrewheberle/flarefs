@@ -9,6 +9,7 @@ import (
 
 	"github.com/andrewheberle/flarefs/client/internal/logattr"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
+	"github.com/andrewheberle/flarefs/client/internal/vfs"
 )
 
 // WinFsp's driver keeps the mark for deletion on the FileNode, which it
@@ -64,6 +65,49 @@ func (f *FS) unmark(ctx context.Context, id uint64) {
 	f.mu.Unlock()
 	if m != nil {
 		f.closeKept(ctx, m, false)
+	}
+}
+
+// deletedStill reports whether fl's file is one a Cleanup here deleted. If
+// another Session, which had it open, has called that off since, it isn't, and
+// what's written through fl from then on is to be saved again (ADR 0007).
+func (f *FS) deletedStill(ctx context.Context, fc uintptr, fl *file) bool {
+	fl.mu.Lock()
+	deleted := fl.deleted
+	fl.mu.Unlock()
+	if !deleted {
+		return false
+	}
+	switch e, err := f.fsys.GetInfo(ctx, fl.id); {
+	case errors.Is(err, vfs.ErrRolledBack):
+		return false // the write fails, and says so
+	case err != nil || e.DeletePending:
+		return true
+	}
+	fl.mu.Lock()
+	fl.deleted = false
+	fl.mu.Unlock()
+	if fl.writes {
+		f.lingers(fc) // for the Close that saves it
+	}
+	return false
+}
+
+// deletedHere notes that by's Cleanup deletes its file, so that what's written
+// through views of it that other opens here left isn't saved either.
+func (f *FS) deletedHere(by *file) {
+	var views []*file
+	f.mu.Lock()
+	for _, fl := range f.files {
+		if fl.id == by.id && fl != by && fl.cleaned {
+			views = append(views, fl)
+		}
+	}
+	f.mu.Unlock()
+	for _, fl := range views {
+		fl.mu.Lock()
+		fl.deleted = true
+		fl.mu.Unlock()
 	}
 }
 
@@ -210,6 +254,9 @@ func (f *FS) cleanUp(ctx context.Context, fl *file, name string, del bool) error
 	fl.mu.Lock()
 	fl.unsaved, fl.deleted = false, del
 	fl.mu.Unlock()
+	if del {
+		f.deletedHere(fl)
+	}
 	err := fl.h.Cleanup(ctx, del)
 	if err != nil && !del {
 		fl.mu.Lock()

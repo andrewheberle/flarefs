@@ -325,7 +325,7 @@ func TestAViewOfAnOlderVersionStaysOut(t *testing.T) {
 			if got := half(t, view, 4); got != want[4:] {
 				t.Errorf("the view's second half is %q, want %q", got, want[4:])
 			}
-			// Kept for a Conflicted copy or refused, but never the file's.
+			// Kept for a Conflicted copy, and never the file's.
 			_, werr := view.WriteAt(t.Context(), []byte("LATE"), 0)
 			if err := errors.Join(w.Cleanup(t.Context(), false), w.Close()); err != nil {
 				t.Fatal(err)
@@ -337,12 +337,8 @@ func TestAViewOfAnOlderVersionStaysOut(t *testing.T) {
 			if got, _ := s.content(3); got != "theirNEW" {
 				t.Errorf("the file has %q, want %q: the view's write reached it (WriteAt = %v, Flush = %v)", got, "theirNEW", werr, ferr)
 			}
-			if wrote {
-				if got, _ := s.named(2, conflictedA); got != "LATEinal" {
-					t.Errorf("the Conflicted copy has %q, want %q", got, "LATEinal")
-				}
-			} else if !errors.Is(werr, vfs.ErrChangedElsewhere) {
-				t.Errorf("WriteAt = %v, want vfs.ErrChangedElsewhere", werr)
+			if got, _ := s.named(2, conflictedA); got != "LATEinal" {
+				t.Errorf("the Conflicted copy has %q, want %q", got, "LATEinal")
 			}
 		})
 	}
@@ -1060,6 +1056,13 @@ func TestAnOlderVersionsTimes(t *testing.T) {
 			if err := w.Close(); err != nil {
 				t.Fatal(err)
 			}
+			// Times are set without waiting for the reply, which then has the
+			// server's change time for the one noted ahead of it.
+			waitFor(t, func() bool {
+				fsys.times.mu.Lock()
+				defer fsys.times.mu.Unlock()
+				return len(fsys.times.files) == 0
+			}, "the server to answer")
 			before, err := fsys.GetInfo(t.Context(), 3)
 			if err != nil {
 				t.Fatal(err)
