@@ -62,6 +62,18 @@ func TestClassicOpen(t *testing.T) {
 			Share: vfs.ShareAll}, true, true},
 		{"a folder, to delete it", vfs.OpenRequest{Path: []string{"Docs"}, Disposition: vfs.DispositionOpen, Want: vfs.WantFolder,
 			Access: vfs.Access{Delete: true}, Share: vfs.ShareAll}, true, true},
+		{"a folder, to list it, sharing read and write", vfs.OpenRequest{Path: []string{"Docs"}, Disposition: vfs.DispositionOpen,
+			Access: readOnly, Share: vfs.Access{Read: true, Write: true}}, false, false},
+		{"a folder, to add a file to it", vfs.OpenRequest{Path: []string{"Docs"}, Disposition: vfs.DispositionOpen,
+			Access: vfs.Access{Write: true}, Share: vfs.Access{Read: true, Write: true}}, false, false},
+		{"a folder, reading and writing, sharing nothing", vfs.OpenRequest{Path: []string{"Docs"}, Disposition: vfs.DispositionOpen,
+			Want: vfs.WantFolder, Access: vfs.Access{Read: true, Write: true}, Share: shareNone}, false, false},
+		{"open-if an existing folder, writing", vfs.OpenRequest{Path: []string{"Docs"}, Disposition: vfs.DispositionOpenIf,
+			Want: vfs.WantFolder, Access: vfs.Access{Write: true}, Share: shareRead}, false, false},
+		{"the root, writing", vfs.OpenRequest{Disposition: vfs.DispositionOpen, Want: vfs.WantFolder, Access: vfs.Access{Write: true},
+			Share: shareNone}, false, false},
+		{"a folder, reading and deleting", vfs.OpenRequest{Path: []string{"Docs"}, Disposition: vfs.DispositionOpen,
+			Access: vfs.Access{Read: true, Delete: true}, Share: vfs.ShareAll}, true, true},
 		{"open-if a missing file, reading", vfs.OpenRequest{Path: []string{"Docs", "new.txt"}, Disposition: vfs.DispositionOpenIf,
 			Access: readOnly, Share: vfs.ShareAll}, true, false},
 		{"creates", vfs.OpenRequest{Path: []string{"Docs", "new.txt"}, Disposition: vfs.DispositionCreate,
@@ -73,6 +85,8 @@ func TestClassicOpen(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			s := newServer()
 			fsys := newWriteFS(t, s, t.TempDir())
+			// As WinFsp's GetSecurityByName does before every open.
+			_, _ = fsys.Resolve(t.Context(), tt.req.Path)
 			_, before := s.stats()
 			e, h, err := fsys.Open(t.Context(), tt.req)
 			if err != nil {
@@ -95,7 +109,7 @@ func TestClassicOpen(t *testing.T) {
 					t.Errorf("Open = %v: want a classic open as asked", o)
 				}
 			}
-			if want := tt.req.Want == vfs.WantFolder; e.Folder != want {
+			if want := tt.req.Want == vfs.WantFolder || slices.Equal(tt.req.Path, []string{"Docs"}); e.Folder != want {
 				t.Errorf("entry %+v: want a folder: %t", e, want)
 			}
 			if err := h.Close(); err != nil {
@@ -138,6 +152,25 @@ func TestClassicOpenFromTheCacheRefuses(t *testing.T) {
 				t.Error("sent an Open: want it answered from the cache")
 			}
 		})
+	}
+}
+
+// TestClassicOpenOfAFolderTheCacheDoesntHold checks that an open that
+// writes is sent when the cache can't say the path is a folder: only the
+// server knows then whether a file would be opened.
+func TestClassicOpenOfAFolderTheCacheDoesntHold(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	fsys.StaleFolder(nil)
+	_, before := s.stats()
+	_, h := mustOpen(t, fsys, vfs.OpenRequest{
+		Path: []string{"Docs"}, Disposition: vfs.DispositionOpen, Access: vfs.Access{Write: true}, Share: vfs.ShareAll,
+	})
+	if _, opens := s.stats(); len(opens) != len(before)+1 {
+		t.Errorf("sent %d Opens, want 1", len(opens)-len(before))
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 

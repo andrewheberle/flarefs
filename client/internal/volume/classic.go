@@ -45,10 +45,10 @@ func (f *FS) Resolve(ctx context.Context, path []string) (vfs.Entry, error) {
 
 // Open implements vfs.Classic. An open that only finds what's there, and
 // that the server wouldn't register a Handle for, is answered from the
-// cache with no call (ADR 0006), and so is an open that only reads and
+// cache with no call (ADR 0006), and so is one that only finds a folder
+// and asks for no delete access (opensFolder), and one that only reads and
 // clashes with this Session's own opens (clashesWithOwn). The rest are one
-// Open call by path
-// (ADR 0010). The server's Sharing violation drops the cached listing of
+// Open call by path (ADR 0010). The server's Sharing violation drops the cached listing of
 // the folder, since another Session is working in it: Office's next lookup
 // of the owner file then finds who has the document open.
 func (f *FS) Open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Handle, error) {
@@ -68,7 +68,7 @@ func (f *FS) Open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Hand
 		Access:      protoAccess(req.Access),
 		Share:       protoAccess(req.Share),
 	}
-	if skipsServer(req) {
+	if skipsServer(req) || f.opensFolder(req) {
 		e, err := f.Resolve(ctx, req.Path)
 		missing := errors.Is(err, fs.ErrNotExist) && !errors.Is(err, vfs.ErrPathNotFound)
 		switch {
@@ -144,6 +144,22 @@ func skipsServer(req vfs.OpenRequest) bool {
 	}
 	a := req.Access
 	return !a.Write && !a.Delete && (!a.Read || req.Share == vfs.ShareAll)
+}
+
+// opensFolder reports whether an open only finds a folder the cache
+// holds, without asking for delete access, so it's answered from the cache
+// with no Handle registered, whatever else it asks for and shares (ADR
+// 0006). A folder has no content, and renames and deletes of names in it
+// go by their own calls, which the server never checks against the
+// folder's Handles; renaming or deleting the folder itself needs delete
+// access. Windows opens a rename's target folder to add a file, and Go's
+// os.ReadDir lists one without sharing delete.
+func (f *FS) opensFolder(req vfs.OpenRequest) bool {
+	if req.Disposition != vfs.DispositionOpen && req.Disposition != vfs.DispositionOpenIf || req.Access.Delete {
+		return false
+	}
+	e, ok := f.Cached(req.Path)
+	return ok && e.Folder
 }
 
 // check refuses e as the server would for an open wanting want.
