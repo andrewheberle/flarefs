@@ -1,10 +1,13 @@
 // Package work keeps Working copies: the local copy of a file being written,
 // one per file however many Handles write it, from its first write until
-// it's committed and closed (design review §3.2.6, ADR 0009).
+// it's committed and closed (design review §3.2.6, ADR 0009). If another
+// Session saves the file meanwhile, opens of the older Generation keep the
+// Copy they have, and later ones share another (ADR 0043).
 package work
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -13,8 +16,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,6 +45,27 @@ type State struct {
 	// Times are those held for the Commit. They aren't saved, so a copy
 	// left by a crash has none.
 	Times Times `json:"-"`
+	// name is what Name returns, or "" for the ID.
+	name string
+}
+
+// Name names the copy's files in its Dir: the file's ID, with a number
+// after it if the Dir had another of the file's Copies when this one was
+// filled.
+func (s State) Name() string { return cmp.Or(s.name, idName(s.ID)) }
+
+func idName(id uint64) string { return strconv.FormatUint(id, 10) }
+
+// splitName returns the ID in a name State.Name returned.
+func splitName(name string) (id uint64, ok bool) {
+	text, number, numbered := strings.Cut(name, "-")
+	if numbered {
+		if _, err := strconv.ParseUint(number, 10, 64); err != nil {
+			return 0, false
+		}
+	}
+	id, err := strconv.ParseUint(text, 10, 64)
+	return id, err == nil
 }
 
 // Times are times set on a file while it has changes not yet committed,
@@ -76,8 +102,14 @@ type Dir struct {
 	root string
 	keys atomic.Pointer[keys]
 
-	mu     sync.Mutex
+	mu sync.Mutex
+	// copies are the files' current Copies: each is the one that opens at
+	// the file's newest Generation share.
 	copies map[uint64]*Copy
+	// older are the Copies left to opens of a Generation that another
+	// Session has replaced since (AcquireAt), until the last lets go. One
+	// that has unsaved changes by then stays, for recovery at the next start.
+	older map[uint64][]*Copy
 	// subs are the names of the folders NewSub has made.
 	subs map[string]bool
 	// closed is set by Close: no Copy is filled after it.
@@ -163,18 +195,12 @@ func (d *Dir) Leftovers(ctx context.Context) (states []State, unreadable int, er
 		return nil, 0, fmt.Errorf("listing the Working copies: %w", err)
 	}
 	for _, e := range entries {
-		idText, ok := strings.CutSuffix(e.Name(), ".json")
+		name, ok := strings.CutSuffix(e.Name(), ".json")
 		if !ok {
 			continue
 		}
-		id, err := strconv.ParseUint(idText, 10, 64)
-		if err != nil {
-			continue
-		}
-		d.mu.Lock()
-		_, open := d.copies[id]
-		d.mu.Unlock()
-		if open {
+		id, ok := splitName(name)
+		if !ok || d.inUse(id, name) {
 			continue
 		}
 		b, err := os.ReadFile(filepath.Join(d.root, e.Name()))
@@ -194,7 +220,8 @@ func (d *Dir) Leftovers(ctx context.Context) (states []State, unreadable int, er
 			unreadable++
 			continue
 		}
-		if _, err := d.loadBase(ctx, k, id); err != nil {
+		st.name = name
+		if _, err := d.loadBase(ctx, k, st); err != nil {
 			if ctx.Err() != nil {
 				return nil, 0, fmt.Errorf("listing the Working copies: %w", ctx.Err())
 			}
@@ -225,7 +252,7 @@ func (d *Dir) sealLeftover(ctx context.Context, k *keys, st State, plainState bo
 	if !plainState {
 		check = nil
 	}
-	if err := d.sealContent(ctx, k, st.ID, check); err != nil {
+	if err := d.sealContent(ctx, k, st.Name(), check); err != nil {
 		return fmt.Errorf("sealing Working copy %d: %w", st.ID, err)
 	}
 	if plainState {
@@ -239,11 +266,11 @@ func (d *Dir) sealLeftover(ctx context.Context, k *keys, st State, plainState bo
 // errOtherKey is sealed content that no block of opens under the key.
 var errOtherKey = errors.New("sealed under another key")
 
-// sealContent seals Working copy id's plaintext content, through a
-// temporary file, unless there is none, or it's sealed already, in which
-// case check, if not nil, checks it's sealed under k.
-func (d *Dir) sealContent(ctx context.Context, k *keys, id uint64, check func(*os.File, *keys) error) error {
-	plain, err := os.Open(d.contentPath(id))
+// sealContent seals the plaintext content of the Working copy named name,
+// through a temporary file, unless there is none, or it's sealed already,
+// in which case check, if not nil, checks it's sealed under k.
+func (d *Dir) sealContent(ctx context.Context, k *keys, name string, check func(*os.File, *keys) error) error {
+	plain, err := os.Open(d.contentPath(name))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -261,7 +288,7 @@ func (d *Dir) sealContent(ctx context.Context, k *keys, id uint64, check func(*o
 	}
 	ctx, span := tracing.Start(ctx, "working copy seal")
 	defer span.End()
-	tmp := d.contentPath(id) + tmpSuffix
+	tmp := d.contentPath(name) + tmpSuffix
 	f, err := os.OpenFile(tmp, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
@@ -282,7 +309,7 @@ func (d *Dir) sealContent(ctx context.Context, k *keys, id uint64, check func(*o
 	if err == nil {
 		// Windows can't replace a file that's open.
 		_ = plain.Close()
-		err = os.Rename(tmp, d.contentPath(id))
+		err = os.Rename(tmp, d.contentPath(name))
 	}
 	if err != nil {
 		_ = os.Remove(tmp)
@@ -384,30 +411,30 @@ func (l *Leftover) Size() int64 { return l.s.Size() }
 // Close closes the content.
 func (l *Leftover) Close() error { return l.s.Close() }
 
-// OpenLeftover opens the content of a leftover Working copy, which
-// Leftovers has listed. A sparse one reads its blocks never written from
+// OpenLeftover opens the content of a leftover Working copy, with the State
+// Leftovers listed it with. A sparse one reads its blocks never written from
 // its saved base, through ctx.
-func (d *Dir) OpenLeftover(ctx context.Context, id uint64) (*Leftover, error) {
+func (d *Dir) OpenLeftover(ctx context.Context, st State) (*Leftover, error) {
 	k, err := d.key()
 	if err != nil {
 		return nil, err
 	}
-	b, err := d.loadBase(ctx, k, id)
+	b, err := d.loadBase(ctx, k, st)
 	if err != nil {
 		return nil, err
 	}
 	sources, _ := d.sources()
 	if b != nil && sources == nil {
-		return nil, fmt.Errorf("opening Working copy %d: it's sparse, and there's nothing to read its base from", id)
+		return nil, fmt.Errorf("opening Working copy %d: it's sparse, and there's nothing to read its base from", st.ID)
 	}
-	f, err := os.Open(d.contentPath(id))
+	f, err := os.Open(d.contentPath(st.Name()))
 	if err != nil {
-		return nil, fmt.Errorf("opening Working copy %d: %w", id, err)
+		return nil, fmt.Errorf("opening Working copy %d: %w", st.ID, err)
 	}
 	s, torn, err := openTorn(f, k)
 	if err != nil {
 		_ = f.Close()
-		return nil, fmt.Errorf("opening Working copy %d: %w", id, err)
+		return nil, fmt.Errorf("opening Working copy %d: %w", st.ID, err)
 	}
 	if b != nil {
 		s.src, s.horizon = sources(b.pieces, b.size, ForRecovery), min(b.horizon, s.size)
@@ -415,12 +442,14 @@ func (d *Dir) OpenLeftover(ctx context.Context, id uint64) (*Leftover, error) {
 	return &Leftover{ctx: ctx, s: s, lost: map[int64]bool{}, torn: torn}, nil
 }
 
-// RemoveLeftover deletes a leftover Working copy. It deletes the state
-// first, so a copy whose content can't be deleted isn't recovered again.
-func (d *Dir) RemoveLeftover(id uint64) error {
-	for _, p := range []string{d.statePath(id), d.contentPath(id), d.basePath(id)} {
+// RemoveLeftover deletes a leftover Working copy that Leftovers listed. It
+// deletes the state first, so a copy whose content can't be deleted isn't
+// recovered again.
+func (d *Dir) RemoveLeftover(st State) error {
+	name := st.Name()
+	for _, p := range []string{d.statePath(name), d.contentPath(name), d.basePath(name)} {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("removing Working copy %d: %w", id, err)
+			return fmt.Errorf("removing Working copy %d: %w", st.ID, err)
 		}
 	}
 	return nil
@@ -434,8 +463,8 @@ func (d *Dir) RemoveLeftover(id uint64) error {
 func (d *Dir) Close() {
 	d.mu.Lock()
 	d.closed.Store(true)
-	copies := d.copies
-	d.copies = map[uint64]*Copy{}
+	copies := d.allLocked()
+	d.copies, d.older = map[uint64]*Copy{}, nil
 	d.mu.Unlock()
 	// Without d.mu, which is taken after a Copy's own lock. A Copy being
 	// filled meanwhile finds the Dir closed, or is closed here after.
@@ -506,10 +535,7 @@ func (d *Dir) RemoveIfEmpty() { _ = os.Remove(d.root) }
 // it, for recovery. A file path doesn't know keeps the path it has.
 func (d *Dir) SetPaths(path func(id uint64) ([]string, error)) {
 	d.mu.Lock()
-	copies := make([]*Copy, 0, len(d.copies))
-	for _, c := range d.copies {
-		copies = append(copies, c)
-	}
+	copies := d.allLocked()
 	d.mu.Unlock()
 	for _, c := range copies {
 		if v, ok := c.View(); !ok || !v.Dirty {
@@ -521,21 +547,110 @@ func (d *Dir) SetPaths(path func(id uint64) ([]string, error)) {
 	}
 }
 
-func (d *Dir) contentPath(id uint64) string {
-	return filepath.Join(d.root, strconv.FormatUint(id, 10))
+// allLocked returns every Copy the Dir holds. d.mu is held.
+func (d *Dir) allLocked() []*Copy {
+	all := slices.Collect(maps.Values(d.copies))
+	for _, cs := range d.older {
+		all = append(all, cs...)
+	}
+	return all
 }
 
-func (d *Dir) statePath(id uint64) string {
-	return filepath.Join(d.root, strconv.FormatUint(id, 10)+".json")
+// contentPath, statePath and basePath are where the files of the Working
+// copy named name (State.Name) are.
+func (d *Dir) contentPath(name string) string { return filepath.Join(d.root, name) }
+
+func (d *Dir) statePath(name string) string { return filepath.Join(d.root, name+".json") }
+
+// inUse reports whether the file id's leftover named name is to be left
+// alone: a Copy has the name, or it's the ID's own and the file has a
+// current Copy, which sets it aside once it's filled.
+func (d *Dir) inUse(id uint64, name string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.copies[id] != nil && name == idName(id) || d.namedLocked(id, name) != nil
 }
+
+// namedLocked returns the file id's Copy whose files are named name, or
+// nil. d.mu is held.
+func (d *Dir) namedLocked(id uint64, name string) *Copy {
+	if c := d.copies[id]; c != nil && c.name == name {
+		return c
+	}
+	for _, c := range d.older[id] {
+		if c.name == name {
+			return c
+		}
+	}
+	return nil
+}
+
+// claim names the files c is about to be filled into: after the file's ID,
+// or if another of its Copies has files by that name, which can't be moved
+// while they're open on Windows, with a number after it. A leftover by the
+// name is set aside. c.mu is held.
+//
+// It returns ErrClosed once the Dir is closed, even if it wasn't yet when the
+// fill began: Close forgets which names are taken, and what has the name may
+// be another Copy's unsaved changes, which are to be recovered.
+func (d *Dir) claim(c *Copy) (string, error) {
+	d.mu.Lock()
+	if d.closed.Load() {
+		d.mu.Unlock()
+		return "", ErrClosed
+	}
+	name := idName(c.id)
+	for n := 1; d.namedLocked(c.id, name) != nil || n > 1 && d.leftoverAt(name); n++ {
+		name = fmt.Sprintf("%d-%d", c.id, n)
+	}
+	c.name = name
+	d.mu.Unlock()
+	if name != idName(c.id) {
+		return name, nil
+	}
+	if err := d.setAside(c.id); err != nil {
+		// Only the name is let go of: the files are the leftover's, which may
+		// have changes nothing else has.
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		c.name = ""
+		return "", err
+	}
+	return name, nil
+}
+
+// leftoverAt reports whether a crash left a Working copy named name.
+func (d *Dir) leftoverAt(name string) bool {
+	_, err := os.Lstat(d.statePath(name))
+	return !errors.Is(err, os.ErrNotExist)
+}
+
+// unclaim deletes c's files, if it has any, and then frees their name. c.mu
+// is held.
+func (d *Dir) unclaim(c *Copy) {
+	d.mu.Lock()
+	name := c.name
+	d.mu.Unlock()
+	if name == "" {
+		return
+	}
+	d.remove(name)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	c.name = ""
+}
+
+// now is the clock setAside names files by, which a test can replace.
+var now = time.Now
 
 // setAside renames a leftover's files out of the way of a new Working copy
 // of the same file, to keptPrefix, the ID and the time: one that can't be
 // read, or whose recovery failed. They're kept for someone to look at, as
 // the README says; nothing reads them again.
 func (d *Dir) setAside(id uint64) error {
-	kept := filepath.Join(d.root, fmt.Sprintf("%s%d-%d", keptPrefix, id, time.Now().UnixNano()))
-	for _, p := range [][2]string{{d.contentPath(id), kept}, {d.statePath(id), kept + ".json"}, {d.basePath(id), kept + baseSuffix}} {
+	kept := filepath.Join(d.root, fmt.Sprintf("%s%d-%d", keptPrefix, id, now().UnixNano()))
+	name := idName(id)
+	for _, p := range [][2]string{{d.contentPath(name), kept}, {d.statePath(name), kept + ".json"}, {d.basePath(name), kept + baseSuffix}} {
 		if err := os.Rename(p[0], p[1]); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("setting aside the leftover of Working copy %d: %w", id, err)
 		}
@@ -543,29 +658,69 @@ func (d *Dir) setAside(id uint64) error {
 	return nil
 }
 
-func (d *Dir) remove(id uint64) {
-	_ = os.Remove(d.contentPath(id))
-	_ = os.Remove(d.statePath(id))
-	_ = os.Remove(d.basePath(id))
+func (d *Dir) remove(name string) {
+	_ = os.Remove(d.contentPath(name))
+	_ = os.Remove(d.statePath(name))
+	_ = os.Remove(d.basePath(name))
 }
 
 // Len returns how many Working copies the Dir holds: open, or dirty and
-// waiting for the next writer.
+// waiting for the next writer or the next start.
 func (d *Dir) Len() int {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return len(d.copies)
+	return len(d.allLocked())
 }
 
-// Acquire returns the file's Copy, holding a reference to it until Release.
-// The Copy may not have content yet: see Fill. A closed Dir's is never
-// filled, nor kept in d, where it would hide a leftover.
+// Acquire returns the file's current Copy, holding a reference to it until
+// Release. The Copy may not have content yet: see Fill. A closed Dir's is
+// never filled, nor kept in d, where it would hide a leftover.
 func (d *Dir) Acquire(id uint64) *Copy {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	return d.acquireLocked(id, 0)
+}
+
+// AcquireAt is Acquire for an open of the file at Generation gen. Opens
+// share a Copy only with those of the same Generation, and those this
+// machine's own Commits then take to a later one. So if another Session has
+// moved the file on since the current Copy's opens, they keep that Copy, and
+// this open gets another, which is current from then on (#617).
+//
+// A Copy with unsaved changes stays current all the same, for its next
+// writer to save. behind reports that the open got one, from before gen.
+func (d *Dir) AcquireAt(id, gen uint64) (c *Copy, behind bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	behind = d.renewLocked(id, gen)
+	return d.acquireLocked(id, gen), behind
+}
+
+// Renew leaves the file's current Copy, if it's from before Generation gen
+// and has nothing unsaved, to the opens that have it, as AcquireAt does.
+func (d *Dir) Renew(id, gen uint64) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.renewLocked(id, gen)
+}
+
+// Leave is Renew for when the file's content is replaced whole, on top of
+// Generation gen: it leaves the current Copy even with changes unsaved. They
+// were made to an earlier version than the one replaced, so they aren't
+// dropped with it. Their open saves them to a Conflicted copy, or if it has
+// closed, they're recovered at the next start.
+func (d *Dir) Leave(id, gen uint64) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if c := d.copies[id]; c != nil && c.genLocked() < gen {
+		d.leaveLocked(c)
+	}
+}
+
+func (d *Dir) acquireLocked(id, gen uint64) *Copy {
 	c := d.copies[id]
 	if c == nil {
-		c = &Copy{dir: d, id: id}
+		c = &Copy{dir: d, id: id, gen: gen}
 		if !d.closed.Load() {
 			d.copies[id] = c
 		}
@@ -574,8 +729,80 @@ func (d *Dir) Acquire(id uint64) *Copy {
 	return c
 }
 
-// Peek returns the file's Copy if it has content, holding a reference as
-// Acquire does, or nil.
+// renewLocked is Renew, with d.mu held. It reports whether the current Copy
+// is from before gen, and has unsaved changes. It reads the Copy's View, so
+// as not to wait for c.mu, which a read of a sparse Copy holds while it
+// fetches chunks. A write that lands meanwhile isn't lost: the Copy keeps
+// it, for the open that made it to save.
+func (d *Dir) renewLocked(id, gen uint64) (behind bool) {
+	c := d.copies[id]
+	if c == nil || c.genLocked() >= gen {
+		return false
+	}
+	if v, ok := c.View(); ok && v.Dirty {
+		return true
+	}
+	d.leaveLocked(c)
+	return false
+}
+
+// leaveLocked makes c, the file's current Copy, one of its older ones. d.mu
+// is held.
+func (d *Dir) leaveLocked(c *Copy) {
+	delete(d.copies, c.id)
+	if d.older == nil {
+		d.older = map[uint64][]*Copy{}
+	}
+	d.older[c.id] = append(d.older[c.id], c)
+}
+
+// forgetLocked drops c from the Dir, and reports whether it was there. d.mu
+// is held.
+func (d *Dir) forgetLocked(c *Copy) bool {
+	if d.copies[c.id] == c {
+		delete(d.copies, c.id)
+		return true
+	}
+	older := d.older[c.id]
+	i := slices.Index(older, c)
+	if i < 0 {
+		return false
+	}
+	if older = slices.Delete(older, i, i+1); len(older) == 0 {
+		delete(d.older, c.id)
+	} else {
+		d.older[c.id] = older
+	}
+	return true
+}
+
+// Current returns the file's current Copy, or nil, without holding a
+// reference: only to tell which opens have it.
+func (d *Dir) Current(id uint64) *Copy {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.copies[id]
+}
+
+// PeekAt is Peek for an open of the file at Generation gen, which a Copy
+// from before it is no use to, unless it has unsaved changes.
+func (d *Dir) PeekAt(id, gen uint64) *Copy {
+	c := d.Peek(id)
+	if c == nil {
+		return nil
+	}
+	d.mu.Lock()
+	old := c.genLocked() < gen
+	d.mu.Unlock()
+	if v, ok := c.View(); old && (!ok || !v.Dirty) {
+		d.Release(c)
+		return nil
+	}
+	return c
+}
+
+// Peek returns the file's current Copy if it has content, holding a
+// reference as Acquire does, or nil.
 func (d *Dir) Peek(id uint64) *Copy {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -589,7 +816,7 @@ func (d *Dir) Peek(id uint64) *Copy {
 
 // Release drops a reference. When the last goes, a Copy with nothing to
 // commit, or abandoned, is deleted; a dirty one stays, to be committed by
-// the next writer or recovered after a restart. d.mu isn't held while waiting for c.mu,
+// the next writer, if it's current, or recovered after a restart. d.mu isn't held while waiting for c.mu,
 // which a read of a sparse Copy holds while it fetches chunks: every other
 // file's Acquire, Peek and Release would wait too.
 func (d *Dir) Release(c *Copy) {
@@ -604,46 +831,53 @@ func (d *Dir) Release(c *Copy) {
 	defer c.mu.Unlock()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if c.refs > 0 || c.state.Dirty && !c.Abandoned() || d.copies[c.id] != c {
+	if c.refs > 0 || c.state.Dirty && !c.Abandoned() || !d.forgetLocked(c) {
 		return // taken again meanwhile, or already gone
 	}
-	// A Copy never filled made no files: any there are a leftover's, kept.
-	made := c.content != nil
 	c.closeLocked()
-	if made {
-		d.remove(c.id)
+	// A Copy never filled has no name: any files are a leftover's, kept.
+	if c.name != "" {
+		d.remove(c.name)
+		c.name = ""
 	}
-	delete(d.copies, c.id)
 }
 
 // Abandon says the file with the ID is gone, and its changes aren't to be
-// saved. Its Copy, if it has one, still reads and writes for those holding
-// it, but is deleted at the last Release, and a crash leaves nothing of it
-// to recover. The caller mustn't Commit it. Saving that for a crash waits
-// for what's using the Copy, such as a read fetching a chunk. If ctx ends
-// first, Abandon returns its error, and it's saved once that's done.
+// saved. Its Copies, of every version that's open, still read and write for
+// those holding them, but each is deleted at its last Release, and a crash
+// leaves nothing of them to recover. The caller mustn't Commit them. Saving
+// that for a crash waits for what's using a Copy, such as a read fetching a
+// chunk. If ctx ends first, Abandon returns its error, and it's saved once
+// that's done.
 func (d *Dir) Abandon(ctx context.Context, id uint64) error {
 	d.mu.Lock()
-	c := d.copies[id]
-	if c == nil {
-		d.mu.Unlock()
-		return nil
+	copies := slices.Clone(d.older[id])
+	if c := d.copies[id]; c != nil {
+		copies = append(copies, c)
 	}
-	c.refs++
+	for _, c := range copies {
+		c.refs++
+	}
 	d.mu.Unlock()
-	c.abandoned.Store(true)
-	saved := make(chan error, 1)
-	go func() {
-		err := c.saveAbandoned()
-		d.Release(c)
-		saved <- err
-	}()
-	select {
-	case err := <-saved:
-		return err
-	case <-ctx.Done():
-		return fmt.Errorf("waiting to abandon Working copy %d: %w", id, ctx.Err())
+	saved := make(chan error, len(copies))
+	for _, c := range copies {
+		c.abandoned.Store(true)
+		go func() {
+			err := c.saveAbandoned()
+			d.Release(c)
+			saved <- err
+		}()
 	}
+	var errs []error
+	for range copies {
+		select {
+		case err := <-saved:
+			errs = append(errs, err)
+		case <-ctx.Done():
+			return fmt.Errorf("waiting to abandon Working copy %d: %w", id, ctx.Err())
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // saveAbandoned saves the State of a Copy just abandoned, if it has content.
@@ -661,6 +895,11 @@ type Copy struct {
 	dir  *Dir
 	id   uint64
 	refs int // guarded by dir.mu
+	// gen is the Generation of the opens that share it, as far as the
+	// content doesn't say (genLocked), and name what its files are named, or
+	// "" while it has none (State.Name). Both are guarded by dir.mu.
+	gen  uint64
+	name string
 
 	// committing makes one Commit at a time, so a flush during another's
 	// Commit waits, then commits what changed meanwhile.
@@ -734,6 +973,24 @@ var ErrSavedElsewhere = errors.New("the changes were saved elsewhere")
 // ErrNoContent is returned by reads and writes of a Copy with no content.
 var ErrNoContent = errors.New("the Working copy has no content")
 
+// genLocked returns the Generation of the opens that share the Copy: the
+// one the first was made at, or the last this machine's own changes took
+// them to. dir.mu is held.
+func (c *Copy) genLocked() uint64 {
+	if v, ok := c.View(); ok {
+		return max(c.gen, v.Generation)
+	}
+	return c.gen
+}
+
+// Advance records that this machine moved the content of the opens that
+// share the Copy on to Generation gen.
+func (c *Copy) Advance(gen uint64) {
+	c.dir.mu.Lock()
+	defer c.dir.mu.Unlock()
+	c.gen = max(c.gen, gen)
+}
+
 // hasContent says whether the Copy has content, without taking c.mu, so
 // Peek can ask holding d.mu.
 func (c *Copy) hasContent() bool { return c.filled.Load() }
@@ -777,12 +1034,15 @@ func (c *Copy) FillSparse(ctx context.Context, st State, pieces []Piece, size in
 	if err != nil {
 		return err
 	}
-	if err := c.dir.setAside(c.id); err != nil {
+	name, err := c.dir.claim(c)
+	if err != nil {
 		return err
 	}
+	st.ID, st.name = c.id, name
 	b := &base{generation: st.Generation, size: size, horizon: size, pieces: pieces}
-	f, err := os.OpenFile(c.dir.contentPath(c.id), os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
+	f, err := os.OpenFile(c.dir.contentPath(name), os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
+		c.dir.unclaim(c)
 		return fmt.Errorf("creating Working copy %d: %w", c.id, err)
 	}
 	s, err := createSealed(f, k)
@@ -792,16 +1052,15 @@ func (c *Copy) FillSparse(ctx context.Context, st State, pieces []Piece, size in
 			err = f.Truncate(storedSize(size))
 		}
 		if err == nil {
-			err = c.dir.saveBase(ctx, k, c.id, b)
+			err = c.dir.saveBase(ctx, k, st, b)
 		}
 	}
 	if err != nil {
 		_ = f.Close()
-		c.dir.remove(c.id)
+		c.dir.unclaim(c)
 		return fmt.Errorf("filling Working copy %d: %w", c.id, err)
 	}
 	s.size, s.src, s.horizon = size, sources(pieces, size, ForCopy), size
-	st.ID = c.id
 	st.Dirty = false
 	c.content, c.based = s, b
 	c.state = st
@@ -816,7 +1075,7 @@ func (c *Copy) FillSparse(ctx context.Context, st State, pieces []Piece, size in
 		c.closeLocked()
 		c.based = nil
 		c.forget()
-		c.dir.remove(c.id)
+		c.dir.unclaim(c)
 		return err
 	}
 	// Only now: Peek, which doesn't wait for c.mu, mustn't find content
@@ -845,11 +1104,14 @@ func (c *Copy) FillFrom(st State, pieces []Piece, fill func(w io.Writer) error) 
 	if err != nil {
 		return err
 	}
-	if err := c.dir.setAside(c.id); err != nil {
+	name, err := c.dir.claim(c)
+	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(c.dir.contentPath(c.id), os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
+	st.ID, st.name = c.id, name
+	f, err := os.OpenFile(c.dir.contentPath(name), os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
+		c.dir.unclaim(c)
 		return fmt.Errorf("creating Working copy %d: %w", c.id, err)
 	}
 	s, err := createSealed(f, k)
@@ -858,10 +1120,9 @@ func (c *Copy) FillFrom(st State, pieces []Piece, fill func(w io.Writer) error) 
 	}
 	if err != nil {
 		_ = f.Close()
-		c.dir.remove(c.id)
+		c.dir.unclaim(c)
 		return fmt.Errorf("filling Working copy %d: %w", c.id, err)
 	}
-	st.ID = c.id
 	st.Dirty = false
 	c.content, c.based = s, nil
 	c.state = st
@@ -877,7 +1138,7 @@ func (c *Copy) FillFrom(st State, pieces []Piece, fill func(w io.Writer) error) 
 	}
 	if err := c.saveLocked(); err != nil {
 		c.closeLocked()
-		c.dir.remove(c.id)
+		c.dir.unclaim(c)
 		return err
 	}
 	c.filled.Store(true)
@@ -1170,7 +1431,7 @@ func (c *Copy) Commit(ctx context.Context, obs Observer, commit func(content io.
 		return err
 	case errors.Is(err, ErrSavedElsewhere):
 		if c.writes == snap.writes {
-			c.discardLocked()
+			c.savedElsewhereLocked()
 		} else if c.holds == snap.holds {
 			c.state.Times = Times{}
 		}
@@ -1205,7 +1466,7 @@ func (c *Copy) rebaseLocked(ctx context.Context, gen uint64, size int64, pieces 
 	b := &base{generation: gen, size: size, horizon: min(c.content.horizon, size), pieces: pieces}
 	k, err := c.dir.key()
 	if err == nil {
-		err = c.dir.saveBase(ctx, k, c.id, b)
+		err = c.dir.saveBase(ctx, k, c.state, b)
 	}
 	if err != nil {
 		log.WarnContext(ctx, "can't move a Working copy's base to the Generation just committed: it reads from the one before, whose chunks may go 31 days after this Commit",
@@ -1221,7 +1482,7 @@ func (c *Copy) rebaseLocked(ctx context.Context, gen uint64, size int64, pieces 
 func (c *Copy) saveBaseLocked(ctx context.Context) error {
 	k, err := c.dir.key()
 	if err == nil {
-		err = c.dir.saveBase(ctx, k, c.id, c.based)
+		err = c.dir.saveBase(ctx, k, c.state, c.based)
 	}
 	c.unsaved = err != nil
 	return err
@@ -1522,18 +1783,25 @@ func (c *Copy) Discard() {
 	c.discardLocked()
 }
 
-// DiscardIfCleanBefore drops the content if it's clean and based on a
-// Generation before gen, and reports whether it did. It checks and drops
-// under one lock, so a write that finishes meanwhile is never lost.
-func (c *Copy) DiscardIfCleanBefore(gen uint64) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.content == nil || c.state.Dirty || c.state.Generation >= gen {
-		return false
+// savedElsewhereLocked is for a Copy whose changes were all just saved
+// somewhere other than the file. If others than the Commit's caller have it,
+// they keep the content they were reading, and the file's next open gets
+// another Copy. Otherwise the content is dropped. c.mu is held.
+func (c *Copy) savedElsewhereLocked() {
+	c.dir.mu.Lock()
+	shared := c.refs > 1
+	if shared && c.dir.copies[c.id] == c {
+		c.dir.leaveLocked(c)
 	}
-	defer c.publishLocked()
-	c.discardLocked()
-	return true
+	c.dir.mu.Unlock()
+	if !shared {
+		c.discardLocked()
+		return
+	}
+	c.state.Dirty, c.state.Times = false, Times{}
+	// If this fails, a crash would leave the changes to be recovered too:
+	// saved twice, rather than lost.
+	_ = c.saveLocked()
 }
 
 // discardLocked drops the content. c.mu is held.
@@ -1544,7 +1812,7 @@ func (c *Copy) discardLocked() {
 	c.written = time.Time{}
 	c.replaced++
 	c.forget()
-	c.dir.remove(c.id)
+	c.dir.unclaim(c)
 }
 
 // SetPath records where the file is, for recovery.
@@ -1594,11 +1862,11 @@ func (d *Dir) saveState(k *keys, st State) error {
 	if err != nil {
 		return fmt.Errorf("encoding the state: %w", err)
 	}
-	tmp := d.statePath(st.ID) + tmpSuffix
+	tmp := d.statePath(st.Name()) + tmpSuffix
 	if err := os.WriteFile(tmp, k.sealState(st.ID, b), 0o600); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, d.statePath(st.ID)); err != nil {
+	if err := os.Rename(tmp, d.statePath(st.Name())); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}

@@ -37,7 +37,11 @@ type handle struct {
 	reopen   *flarefsv1.Open
 	folder   bool
 	writable bool
-	copy     *work.Copy // nil for a folder
+	// copy is the open's Working copy, or nil for a folder. It's the same
+	// one throughout, but for an Overwrite that finds the file changed since
+	// the open: that comes before the program has the open, and replaces
+	// copy under mu.
+	copy *work.Copy
 	// kept is the access and Share mode the kernel keeps for the open, to
 	// check this machine's later opens against (keptShareMode). A POSIX
 	// open's takes no part.
@@ -88,38 +92,33 @@ func (f *FS) newHandle(e vfs.Entry, h uint64, empty bool, o *flarefsv1.Open, ope
 		reg: registration{handle: h},
 	}
 	if !e.Folder {
-		fh.copy = f.work.Acquire(e.ID)
+		c, behind := f.acquire(e.ID, e.Generation)
+		fh.copy = c
 		if o.GetPosix() {
 			f.Hold(e)
 		}
-		if !empty {
-			fh.stale = f.joinStale(fh.copy, e.ID, e.Generation)
-		}
+		fh.stale = behind && !empty
 	}
 	f.addHandle(fh, opened)
 	return fh
 }
 
-// joinStale decides whether a new open at Generation gen can use the
-// file's shared Working copy. A copy based on an earlier Generation with
-// nothing unsaved is dropped, so the open starts on the Generation it
-// opened. One with unsaved changes is no base for the open, which is stale
-// then; those changes go to a Conflicted copy when their open saves. While
-// this Session commits the file, which moves the copy on, the decision
-// waits for the Commit's outcome.
-func (f *FS) joinStale(c *work.Copy, id, gen uint64) bool {
-	v, ok := c.View()
-	if !ok || v.Generation >= gen {
-		return false
-	}
-	if v.Dirty && f.committing(id) {
+// acquire returns the Working copy for a new open of the file id at
+// Generation gen, which it shares with the opens at that Generation. Those
+// of an earlier one keep theirs, so each open reads one version of the file
+// throughout (ADR 0043). behind reports that there are unsaved changes based
+// on an earlier Generation: the open gets their copy, which is no base for
+// its own writes, so it's stale if it can write; they go to a Conflicted
+// copy when their open saves. While this Session commits the file, which
+// moves the copy on, the decision waits for the Commit's outcome.
+func (f *FS) acquire(id, gen uint64) (c *work.Copy, behind bool) {
+	c, behind = f.work.AcquireAt(id, gen)
+	if behind && f.committing(id) {
 		f.waitCommits(id)
+		f.work.Release(c)
+		c, behind = f.work.AcquireAt(id, gen)
 	}
-	if c.DiscardIfCleanBefore(gen) {
-		return false
-	}
-	v, ok = c.View()
-	return ok && v.Dirty && v.Generation < gen
+	return c, behind
 }
 
 // errStale is the error of a read or write through an open for writing
@@ -224,15 +223,19 @@ func markStale(hs []*handle, gen uint64) int {
 }
 
 // advanced records that this Session moved the file id's content on to
-// gen, through one of its own Handles, so its other opens don't take that
-// for another Session's change. With empty, the content is now empty.
-func (f *FS) advanced(id, gen uint64, empty bool) {
+// gen, through an open that shares the Working copy c, so the others that
+// share it don't take that for another Session's change. Those that don't
+// are reading an earlier version, and stay on it. With empty, the content is
+// now empty.
+func (f *FS) advanced(id, gen uint64, empty bool, c *work.Copy) {
+	c.Advance(gen)
 	f.hmu.Lock()
 	hs := slices.Clone(f.handles[id])
 	f.hmu.Unlock()
 	for _, h := range hs {
 		h.mu.Lock()
 		switch {
+		case h.copy != c:
 		case h.stale || gen <= h.gen:
 		case h.foreign > gen:
 			// Another Session's change came after this one.
@@ -331,12 +334,23 @@ func (h *handle) writeAt(ctx context.Context, p []byte, off int64) (int, error) 
 	if v, ok := h.copy.View(); ok && v.Size > end {
 		end = v.Size
 	}
-	done, err := h.fs.reserve(ctx, h.id, end, h.copy.View, h.committedSize)
+	done, err := h.reserve(ctx, end)
 	if err != nil {
 		return 0, err
 	}
 	defer done()
 	return h.copy.WriteAt(ctx, p, off)
+}
+
+// reserve reserves the growth of the file that taking the Working copy to
+// size bytes may add, as FS.reserve does. An older version's is no growth of
+// the file: its changes go to a Conflicted copy, whose room the server
+// checks.
+func (h *handle) reserve(ctx context.Context, size int64) (done func(), err error) {
+	if h.fs.work.Current(h.id) != h.copy {
+		return func() {}, nil
+	}
+	return h.fs.reserve(ctx, h.id, size, h.fs.growthOf(h.id), h.committedSize)
 }
 
 // committedSize is the file's size as the server has it, which its
@@ -360,7 +374,7 @@ func (h *handle) Truncate(ctx context.Context, size int64) error {
 	if err := h.fill(ctx, size == 0); err != nil {
 		return err
 	}
-	done, err := h.fs.reserve(ctx, h.id, size, h.copy.View, h.committedSize)
+	done, err := h.reserve(ctx, size)
 	if err != nil {
 		return err
 	}
@@ -675,6 +689,9 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 		tracing.End(span, &traced)
 	}()
 	tracing.SetID(span, id)
+	// Only the current Working copy counts as growth of the file. It may not
+	// be current once its changes are saved elsewhere.
+	counted := f.work.Current(id) == c
 	committed := int64(-1)
 	var gen uint64
 	err = c.Commit(ctx, f.obs, func(content io.ReaderAt, size int64, pieces []work.Piece, st work.State) (uint64, error) {
@@ -701,7 +718,7 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 			// Settled as soon as the server has it, so the Usage push
 			// that follows counts it once (ADR 0037).
 			committed = size
-			f.saved(id, uint64(size), c.View)
+			f.savedCopy(id, uint64(size), c)
 		}
 		if lost || code(err) == flarefsv1.Code_CODE_STALE_GENERATION {
 			if path, err := f.Path(ctx, id); err == nil {
@@ -741,14 +758,16 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 		// Its changes are saved in the Conflicted copy, which the server
 		// counts. Writes made during the Commit are kept in the Working
 		// copy: count them against the file's size as it now is.
-		f.keptAfterConflict(ctx, id, c.View)
+		if counted {
+			f.keptAfterConflict(ctx, id, f.growthOf(id))
+		}
 		return base, errConflicted
 	}
 	if committed >= 0 {
 		// Settled again now the Working copy says whether anything
 		// written during the Commit is still unsaved, even if saving its
 		// state failed.
-		f.saved(id, uint64(committed), c.View)
+		f.savedCopy(id, uint64(committed), c)
 	}
 	if err != nil && c.Abandoned() {
 		// This machine deleted the file during the Commit, so however it
@@ -759,7 +778,7 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 		return 0, err
 	}
 	// This Session's own Commit: its other opens of the file go on.
-	f.advanced(id, gen, false)
+	f.advanced(id, gen, false, c)
 	// Times held while another Commit ran, too late for it.
 	if times, ok := c.TakeTimes(); ok {
 		if _, err := f.setInfoCall(ctx, id, vfs.Info{Created: timeOf(times.Created), Written: timeOf(times.Written), Changed: timeOf(times.Changed)}); err != nil {
@@ -1128,26 +1147,18 @@ func (f *FS) saveBeside(ctx context.Context, st work.State, naming func(name, ma
 		return nil, errAbandoned
 	}
 	plan.upload = nil
-	cname := naming(name, f.machine, f.now())
-	// A new slice: folder shares st.Path's array.
-	where := append(append([]string{}, folder...), cname)
-	created := func(e vfs.Entry, _ *flarefsv1.OpenResult) { f.Created(e) }
-	r, err := f.open(ctx, &flarefsv1.Open{
-		Path:        where,
-		Disposition: flarefsv1.Disposition_DISPOSITION_CREATE,
-		Want:        flarefsv1.Want_WANT_FILE,
-		Access:      &flarefsv1.Access{Write: true},
-		Posix:       true,
-	}, created)
-	if c := code(err); len(folder) > 0 && (c == flarefsv1.Code_CODE_PATH_NOT_FOUND || c == flarefsv1.Code_CODE_NOT_FOUND) {
-		where = []string{cname}
-		r, err = f.open(ctx, &flarefsv1.Open{
-			Path:        where,
-			Disposition: flarefsv1.Disposition_DISPOSITION_CREATE,
-			Want:        flarefsv1.Want_WANT_FILE,
-			Access:      &flarefsv1.Access{Write: true},
-			Posix:       true,
-		}, created)
+	var cname string
+	var where []string
+	var r *flarefsv1.OpenResult
+	// The name has the time to the second, and there can be another copy
+	// from the same one, as of another version of the file. This one then
+	// takes the next second no copy has.
+	for t, tries := f.now(), 0; ; t, tries = t.Add(time.Second), tries+1 {
+		cname = naming(name, f.machine, t)
+		where, r, err = f.createBeside(ctx, folder, cname)
+		if code(err) != flarefsv1.Code_CODE_EXISTS || tries == maxBesideTries {
+			break
+		}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("creating %s: %w", tracing.Quote(cname), err)
@@ -1170,6 +1181,32 @@ func (f *FS) saveBeside(ctx context.Context, st work.State, naming func(name, ma
 	return where, nil
 }
 
+// maxBesideTries is how many more names saveBeside tries, a second apart,
+// when the first is taken.
+const maxBesideTries = 10
+
+// createBeside creates the file name in folder, or at the root if that has
+// gone, and returns its path.
+func (f *FS) createBeside(ctx context.Context, folder []string, name string) ([]string, *flarefsv1.OpenResult, error) {
+	create := func(path []string) (*flarefsv1.OpenResult, error) {
+		return f.open(ctx, &flarefsv1.Open{
+			Path:        path,
+			Disposition: flarefsv1.Disposition_DISPOSITION_CREATE,
+			Want:        flarefsv1.Want_WANT_FILE,
+			Access:      &flarefsv1.Access{Write: true},
+			Posix:       true,
+		}, func(e vfs.Entry, _ *flarefsv1.OpenResult) { f.Created(e) })
+	}
+	// A new slice: folder shares the array of the path it's from.
+	where := append(append([]string{}, folder...), name)
+	r, err := create(where)
+	if c := code(err); len(folder) > 0 && (c == flarefsv1.Code_CODE_PATH_NOT_FOUND || c == flarefsv1.Code_CODE_NOT_FOUND) {
+		where = []string{name}
+		r, err = create(where)
+	}
+	return where, r, err
+}
+
 // besideFile is a file saveBeside made, whose content it was to commit on
 // top of base.
 type besideFile struct {
@@ -1187,10 +1224,10 @@ type unsureError struct {
 func (e *unsureError) Error() string { return e.err.Error() }
 func (e *unsureError) Unwrap() error { return e.err }
 
-// leftover is a leftover of dir's, by its file's ID.
+// leftover is a leftover of dir's, by its name there.
 type leftover struct {
-	dir *work.Dir
-	id  uint64
+	dir  *work.Dir
+	name string
 }
 
 // Recover commits the Working copies a crash left with changes, each as a
@@ -1233,14 +1270,14 @@ func (f *FS) recoverOne(ctx context.Context, d *work.Dir, st work.State, why str
 			return err
 		}
 	}
-	if err := d.RemoveLeftover(st.ID); err != nil {
+	if err := d.RemoveLeftover(st); err != nil {
 		f.log.Warn("can't remove a leftover Working copy", tracing.LogPath("file", st.Path), slog.Any("err", err))
 	}
 	return nil
 }
 
 func (f *FS) recover(ctx context.Context, d *work.Dir, st work.State, why string) error {
-	content, err := d.OpenLeftover(ctx, st.ID)
+	content, err := d.OpenLeftover(ctx, st)
 	if err != nil {
 		return err
 	}
@@ -1249,7 +1286,7 @@ func (f *FS) recover(ctx context.Context, d *work.Dir, st work.State, why string
 	if err != nil {
 		return err
 	}
-	key := leftover{d, st.ID}
+	key := leftover{d, st.Name()}
 	where, err := f.recoveredBefore(ctx, key, content.Size(), pieces)
 	if err != nil {
 		return err

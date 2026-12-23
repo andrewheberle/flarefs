@@ -280,7 +280,7 @@ func (f *FS) OpenRead(ctx context.Context, id uint64) (vfs.File, error) {
 	if e.Folder {
 		return nil, fmt.Errorf("opening %d: %w", id, vfs.ErrIsFolder)
 	}
-	if c := f.work.Peek(id); c != nil {
+	if c := f.work.PeekAt(id, e.Generation); c != nil {
 		f.Hold(e)
 		return &copyReader{fs: f, id: id, c: c}, nil
 	}
@@ -455,8 +455,9 @@ type copyReader struct {
 func (r *copyReader) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 	n, err := r.c.ReadAt(ctx, p, off)
 	if errors.Is(err, work.ErrNoContent) {
-		// Its changes went to a Conflicted copy, so there's nothing here to
-		// read now.
+		// This machine overwrote the file, or saved its changes to a
+		// Conflicted copy as this was opened, so there's nothing here to read
+		// now.
 		return 0, io.EOF
 	}
 	return n, err // io.EOF stays bare, as io.ReaderAt says

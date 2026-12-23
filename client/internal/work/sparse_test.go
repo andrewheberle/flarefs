@@ -139,7 +139,7 @@ func TestFillSparse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	saved, err := m.c.dir.loadBase(t.Context(), k, 1)
+	saved, err := m.c.dir.loadBase(t.Context(), k, State{ID: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +243,7 @@ func checkLeftover(t *testing.T, root string, store *chunkStore, want []byte, lo
 	if err != nil || unreadable != 0 || len(states) != 1 || !states[0].Dirty {
 		t.Fatalf("Leftovers = %+v, %d unreadable, %v", states, unreadable, err)
 	}
-	l, err := d.OpenLeftover(t.Context(), 1)
+	l, err := d.OpenLeftover(t.Context(), State{ID: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -415,7 +415,7 @@ func TestSparseCopyRebases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	saved, err := m.c.dir.loadBase(t.Context(), k, 1)
+	saved, err := m.c.dir.loadBase(t.Context(), k, State{ID: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -432,7 +432,7 @@ func TestSparseCopyRemoved(t *testing.T) {
 	root := t.TempDir()
 	m := sparseModelIn(t, root, randomBytes(1<<20, 1))
 	m.c.dir.Release(m.c)
-	if _, err := os.Stat(m.c.dir.basePath(1)); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(m.c.dir.basePath("1")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the base is still there: %v", err)
 	}
 }
@@ -787,7 +787,7 @@ func TestSparseFailedTruncate(t *testing.T) {
 // folder where its temporary file goes, until the returned func is called.
 func blockBaseSaves(t *testing.T, d *Dir) func() {
 	t.Helper()
-	tmp := d.basePath(1) + tmpSuffix
+	tmp := d.basePath("1") + tmpSuffix
 	// Not empty, so the failed save's clean-up can't remove it.
 	if err := os.MkdirAll(filepath.Join(tmp, "x"), 0o700); err != nil {
 		t.Fatal(err)
@@ -837,7 +837,7 @@ func TestSparseRebaseFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if saved, err := m.c.dir.loadBase(t.Context(), k, 1); err != nil || saved.generation != 3 {
+	if saved, err := m.c.dir.loadBase(t.Context(), k, State{ID: 1}); err != nil || saved.generation != 3 {
 		t.Errorf("the saved base is %+v, %v: want the fill's, Generation 3", saved, err)
 	}
 	m.write(randomBytes(10, 3), 5<<20)
@@ -881,7 +881,7 @@ func TestSparseLeftoverNeedsItsBase(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(d.Close)
-		if _, err := d.OpenLeftover(t.Context(), 1); err == nil {
+		if _, err := d.OpenLeftover(t.Context(), State{ID: 1}); err == nil {
 			t.Error("opened a sparse leftover with nothing to read its base from")
 		}
 	})
@@ -890,7 +890,7 @@ func TestSparseLeftoverNeedsItsBase(t *testing.T) {
 		m := sparseModelIn(t, root, randomBytes(1<<20, 1))
 		m.write(randomBytes(10, 2), 5000)
 		m.c.dir.Close()
-		if err := os.WriteFile(m.c.dir.basePath(1), nil, 0o600); err != nil {
+		if err := os.WriteFile(m.c.dir.basePath("1"), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		d := sparseDir(t, root, m.store)
@@ -898,7 +898,7 @@ func TestSparseLeftoverNeedsItsBase(t *testing.T) {
 		if err != nil || len(states) != 0 || unreadable != 1 {
 			t.Errorf("Leftovers = %d, %d unreadable, %v: want it unreadable", len(states), unreadable, err)
 		}
-		if _, err := os.Stat(d.contentPath(1)); err != nil {
+		if _, err := os.Stat(d.contentPath("1")); err != nil {
 			t.Errorf("the leftover isn't kept: %v", err)
 		}
 	})

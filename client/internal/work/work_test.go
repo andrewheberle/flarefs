@@ -213,7 +213,7 @@ func TestCopies(t *testing.T) {
 	// it on disk.
 	d.Release(a)
 	d.Release(b)
-	if _, err := os.Stat(d.contentPath(7)); err != nil {
+	if _, err := os.Stat(d.contentPath("7")); err != nil {
 		t.Fatalf("a dirty copy was removed: %v", err)
 	}
 
@@ -251,7 +251,7 @@ func TestCopies(t *testing.T) {
 		t.Errorf("a clean copy committed: %d calls, %v", calls, err)
 	}
 	d.Release(c)
-	if _, err := os.Stat(d.contentPath(7)); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(d.contentPath("7")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a clean copy survived its last close: %v", err)
 	}
 	if left, _, err := again.Leftovers(t.Context()); err != nil || len(left) != 0 {
@@ -313,7 +313,7 @@ func TestCloseKeepsDirtyCopiesForRecovery(t *testing.T) {
 	if err != nil || len(left) != 1 || !left[0].Dirty {
 		t.Fatalf("leftovers %+v, %v", left, err)
 	}
-	f, err := again.OpenLeftover(t.Context(), 5)
+	f, err := again.OpenLeftover(t.Context(), State{ID: 5})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -323,7 +323,7 @@ func TestCloseKeepsDirtyCopiesForRecovery(t *testing.T) {
 		t.Errorf("leftover content %q, %v", b, err)
 	}
 	// With the files closed, removing them works on every OS.
-	if err := again.RemoveLeftover(5); err != nil {
+	if err := again.RemoveLeftover(State{ID: 5}); err != nil {
 		t.Fatal(err)
 	}
 	if files, err := os.ReadDir(root); err != nil || len(files) != 0 {

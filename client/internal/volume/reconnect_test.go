@@ -382,7 +382,7 @@ func TestReconnectHandsOffToACommit(t *testing.T) {
 			h := w.(*handle)
 			fsys.beginCommit(3)
 			if tt.own > 0 {
-				fsys.advanced(3, tt.own, false)
+				fsys.advanced(3, tt.own, false, h.copy)
 			}
 			s.dropSession()
 			s.mu.Lock()

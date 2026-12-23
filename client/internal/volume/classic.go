@@ -115,15 +115,20 @@ func (f *FS) Open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Hand
 	e := meta.EntryOf(r.GetEntry())
 	empty := r.GetCreated()
 	if replaced(e, r) {
-		// Any content this machine was writing is gone too.
+		// Any content this machine was writing to it is gone too, as on a
+		// local disk. Opens of a version from before the one overwritten
+		// keep theirs, and what they haven't saved.
 		empty = true
+		f.work.Leave(e.ID, e.Generation-1)
 		if c := f.work.Peek(e.ID); c != nil {
 			c.Discard()
 			f.work.Release(c)
 		}
 		f.dropped(e.ID)
 		// This Session's own change: its other opens of the file go on.
-		f.advanced(e.ID, e.Generation, true)
+		if c := f.work.Current(e.ID); c != nil {
+			f.advanced(e.ID, e.Generation, true, c)
+		}
 	}
 	h := f.newHandle(e, r.GetHandle(), empty, o, opened, keptShareMode(req))
 	return f.overlay(e), h, nil
@@ -250,12 +255,22 @@ func (h *handle) Overwrite(ctx context.Context, supersede bool, attributes uint3
 		h.fs.releaseQuietly(ctx, r.GetHandle())
 		return vfs.Entry{}, fmt.Errorf("overwriting %s: another file has its name: %w", tracing.Quote(strings.Join(path, `\`)), fs.ErrNotExist)
 	}
-	if h.copy.HasContent() {
-		h.copy.Discard()
+	// Another Session may have saved the file since it was opened here, as
+	// after a reconnect. Opens of a version from before the one overwritten
+	// keep theirs, as in Open, and this one goes on to the current one.
+	h.fs.work.Leave(h.id, e.Generation-1)
+	c, _ := h.fs.work.AcquireAt(h.id, e.Generation-1)
+	h.mu.Lock()
+	old := h.copy
+	h.copy = c
+	h.mu.Unlock()
+	h.fs.work.Release(old)
+	if c.HasContent() {
+		c.Discard()
 	}
 	h.fs.dropped(h.id)
 
-	h.fs.advanced(h.id, e.Generation, true)
+	h.fs.advanced(h.id, e.Generation, true, c)
 	h.mu.Lock()
 	swapped := h.reg.state == registered && h.reg.handle == first
 	if swapped {
@@ -387,7 +402,11 @@ func (h *handle) cleanupDelete(ctx context.Context) error {
 	case err != nil && !errors.Is(err, fs.ErrNotExist):
 		markErr = err
 	}
-	if h.copy != nil && h.copy.HasContent() && !errors.Is(markErr, vfs.ErrRolledBack) {
+	if err == nil {
+		// Opens of a version from before the one deleted keep theirs.
+		h.fs.work.Renew(h.id, e.Generation)
+	}
+	if h.copy != nil && h.copy.HasContent() && h.fs.work.Current(h.id) == h.copy && !errors.Is(markErr, vfs.ErrRolledBack) {
 		h.copy.Discard()
 	}
 	h.fs.dropped(h.id)
