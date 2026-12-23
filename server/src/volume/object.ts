@@ -2191,6 +2191,8 @@ export class VolumeObject extends DurableObject<Env> {
    * sends as the Session starts. It takes other calls between slices, and
    * changes they make are in a later slice. Whether the client can catch up
    * is decided before any is sent, but for the log being trimmed meanwhile.
+   * It stops if the WebSocket closes, or is closed as its token expires
+   * ({@link mayCatchUp}).
    */
   private async catchUpAhead(ws: WebSocket, hello: Hello): Promise<HelloCatchUp> {
     const { sql } = this.ctx.storage;
@@ -2204,6 +2206,9 @@ export class VolumeObject extends DurableObject<Env> {
       return { kind: "stale" };
     }
     let at = Number(hello.sinceSeq);
+    if (!this.mayCatchUp(ws)) {
+      return { kind: "sent", seq: at };
+    }
     if (last - at > MAX_HELLO_CATCH_UP || (last > at && !reachesBack(sql, at))) {
       return { kind: "stale" };
     }
@@ -2213,11 +2218,27 @@ export class VolumeObject extends DurableObject<Env> {
       }
       at += CATCH_UP_SLICE;
       await this.letOthersIn();
-      if (ws.readyState !== WebSocket.READY_STATE_OPEN) {
+      if (!this.mayCatchUp(ws)) {
         break;
       }
     }
     return { kind: "sent", seq: at };
+  }
+
+  /**
+   * Whether `ws` can be sent changes ahead of its Session: it's still open,
+   * and its sign-in's token hasn't expired since its Hello came. If it has,
+   * the WebSocket is closed as for a Hello that comes after expiry, and the
+   * client reconnects with a renewed token. That goes for a client that
+   * renews too: with no Session yet, there's nothing to withhold changes for.
+   */
+  private mayCatchUp(ws: WebSocket): boolean {
+    const attachment = readAttachment(ws);
+    if (attachment !== null && expired(attachment)) {
+      this.shut(ws, attachment, EXPIRED_CLOSE, "the sign-in's token expired: reconnect with a renewed one");
+      return false;
+    }
+    return ws.readyState === WebSocket.READY_STATE_OPEN;
   }
 
   /**

@@ -3,7 +3,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChangeKind, Disposition, Want, type Change, type HelloResult, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
 import { setSessionHeaders } from "../src/mcp/session";
-import { CATCH_UP_SLICE, MAX_HELLO_CATCH_UP, type VolumeObject } from "../src/volume/object";
+import { CATCH_UP_SLICE, EXPIRED_CLOSE, MAX_HELLO_CATCH_UP, type VolumeObject } from "../src/volume/object";
 import { TEST_PRINCIPAL, connect, type Call, type TestClient } from "./client";
 
 /** A Hello catches its client up from the changes log (ADR 0048). */
@@ -11,6 +11,7 @@ import { TEST_PRINCIPAL, connect, type Call, type TestClient } from "./client";
 type Stub = DurableObjectStub<VolumeObject>;
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -23,13 +24,15 @@ function volume(): Stub {
 interface From {
   readonly sinceSeq?: bigint;
   readonly incarnation?: Uint8Array;
+  readonly renewsSignIn?: boolean;
   readonly resume?: { readonly session: string; readonly secret: Uint8Array; readonly handles: bigint[] };
 }
 
-function open(stub: Stub): Promise<TestClient> {
+/** Opens a WebSocket, whose sign-in expires at `expires`, in milliseconds since the epoch, if given. */
+function open(stub: Stub, expires?: number): Promise<TestClient> {
   return connect({}, (request) => {
     const headers = new Headers(request.headers);
-    setSessionHeaders(headers, { name: TEST_PRINCIPAL }, { label: "Catch-up" }, false);
+    setSessionHeaders(headers, { name: TEST_PRINCIPAL, ...(expires === undefined ? {} : { expires }) }, { label: "Catch-up" }, false);
     return stub.fetch(new Request(request, { headers }));
   });
 }
@@ -245,6 +248,26 @@ describe("a Hello with since_seq", () => {
     expect(client.pushed.filter((c) => c.id === meanwhile)).toHaveLength(1);
     expect(client.pushed.map((c) => c.seq)).toEqual(client.pushed.map((_, i) => BigInt(i + 1)));
     expect(result.seq).toBe(caught.at(-1)?.seq);
+  });
+
+  it.each([true, false])("is closed, and sent nothing more, if its token expires between slices (renews: %s)", async (renewsSignIn) => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    const stub = volume();
+    const a = await start(stub);
+    const id = idOf(await a.client.call(creating(["f.txt"])));
+    await logged(stub, id, 2 * CATCH_UP_SLICE);
+    const waiting = await stepped(stub);
+    const expires = Date.now() + 60_000;
+    const client = await open(stub, expires);
+    const greeted = vi.fn();
+    void greet(client, { ...since(a.result), renewsSignIn }).then(greeted, () => undefined);
+    await atPause(stub, waiting, async () => {
+      vi.setSystemTime(expires);
+      await a.client.call(creating(["secret.txt"]));
+    });
+    expect(await client.closed).toBe(EXPIRED_CLOSE);
+    expect(client.pushed).toHaveLength(CATCH_UP_SLICE);
+    expect(greeted).not.toHaveBeenCalled();
   });
 
   it("has stale caches if the log is trimmed past the next slice partway", async () => {
