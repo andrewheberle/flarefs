@@ -842,3 +842,48 @@ func TestCloseDoesntWaitForTheRelease(t *testing.T) {
 		t.Errorf("calls %q: want the Release, then the next Open", kinds)
 	}
 }
+
+// TestCloseForgetsADeletePendingFileReleasedOnceReconnected checks that a
+// Close whose Release goes once the connection is back drops the file's
+// entry from the cache when that Release is answered, as it removes a file
+// another Session marked. A lookup in between, after the Session was
+// resumed, would otherwise leave the removed file cached.
+func TestCloseForgetsADeletePendingFileReleasedOnceReconnected(t *testing.T) {
+	defer func(d time.Duration) { releaseRetry = d }(releaseRetry)
+	releaseRetry = 10 * time.Millisecond
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	_, h, err := fsys.Open(ctx, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: vfs.Access{Write: true}, Share: vfs.ShareAll})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Another Session marks it, and the cache hears of it.
+	s.mu.Lock()
+	s.files[3].deletePending = true
+	s.sendErr = fmt.Errorf("sending: %w", session.ErrDisconnected)
+	s.releaseErr = session.ErrDisconnected
+	s.mu.Unlock()
+	fsys.Stale(3)
+
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Before the Release reaches the server, a lookup finds the file.
+	if e, err := fsys.Lookup(ctx, 2, "a.txt"); err != nil || !e.DeletePending {
+		t.Fatalf("Lookup before the Release = %+v, %v: want it Delete pending", e, err)
+	}
+	s.mu.Lock()
+	s.sendErr, s.releaseErr = nil, nil
+	s.mu.Unlock()
+	waitFor(t, func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		_, ok := s.files[3]
+		return !ok
+	}, "the Release to remove the file")
+	waitFor(t, func() bool {
+		_, err := fsys.Lookup(ctx, 2, "a.txt")
+		return errors.Is(err, fs.ErrNotExist)
+	}, "a lookup not to find the removed file")
+}

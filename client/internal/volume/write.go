@@ -810,7 +810,7 @@ func (f *FS) releaseLater(ctx context.Context, id, handle uint64, afterReply fun
 	wait, err := f.call.Send(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Release{Release: &flarefsv1.Release{Handle: handle}}})
 	if err != nil {
 		f.logRelease(ctx, id, handle, err)
-		f.releaseAfterReconnect(ctx, handle, err)
+		f.releaseAfterReconnect(ctx, handle, err, afterReply)
 		return
 	}
 	go func() {
@@ -820,7 +820,7 @@ func (f *FS) releaseLater(ctx context.Context, id, handle uint64, afterReply fun
 		}
 		if err != nil {
 			f.logRelease(ctx, id, handle, err)
-			f.releaseAfterReconnect(ctx, handle, err)
+			f.releaseAfterReconnect(ctx, handle, err, afterReply)
 		}
 	}()
 }
@@ -847,7 +847,9 @@ var releaseRetry = 2 * time.Second
 // server answers or the Session ends. If the Session wasn't resumed, the
 // server has released the Handle, and refuses this; it's safe, as the
 // server never reuses a Handle's ID, and releases only the Session's own.
-func (f *FS) releaseAfterReconnect(ctx context.Context, handle uint64, err error) {
+// afterReply, if not nil, is called once the server has answered, as the
+// Release may have changed what a lookup since the reconnect cached.
+func (f *FS) releaseAfterReconnect(ctx context.Context, handle uint64, err error, afterReply func()) {
 	if !disconnected(err) {
 		return
 	}
@@ -856,6 +858,9 @@ func (f *FS) releaseAfterReconnect(ctx context.Context, handle uint64, err error
 		for {
 			err := f.release(ctx, handle)
 			if !disconnected(err) {
+				if afterReply != nil {
+					afterReply()
+				}
 				if err != nil {
 					f.log.Debug("releasing a Handle once reconnected", slog.Uint64("handle", handle), slog.Any("err", err))
 				}

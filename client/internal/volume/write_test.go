@@ -93,6 +93,9 @@ type server struct {
 	// holdReleases, if set, holds the reply to each Release, made by Call
 	// or Send, until it's closed. The Release takes effect at once.
 	holdReleases chan struct{}
+	// releaseErr, if set, fails each Release made by Call before it
+	// reaches the server, as while the connection is down.
+	releaseErr error
 	// sends counts the calls made by Send.
 	sends int
 	// awaits lists each Commit's await_chunks, in the order they arrived,
@@ -377,6 +380,12 @@ func (s *server) find(path []string) (uint64, bool) {
 func refusal(c flarefsv1.Code) error { return &session.RefusalError{Code: c} }
 
 func (s *server) Call(ctx context.Context, m *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+	s.mu.Lock()
+	releaseErr := s.releaseErr
+	s.mu.Unlock()
+	if releaseErr != nil && m.GetRelease() != nil {
+		return nil, releaseErr
+	}
 	r, err := s.call(ctx, m)
 	s.holdRelease(ctx, m)
 	return r, err
