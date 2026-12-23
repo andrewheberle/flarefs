@@ -228,8 +228,11 @@ func (f *FS) registerOne(ctx context.Context, round uint64, h *handle) error {
 	// Commit finds out, as one of this Session's own may have landed
 	// without its reply; without, nothing tells the open but this (#434).
 	var unsaved bool
-	if h.copy != nil {
-		v, ok := h.copy.View()
+	h.mu.Lock()
+	wc := h.copy
+	h.mu.Unlock()
+	if wc != nil {
+		v, ok := wc.View()
 		unsaved = ok && v.Dirty
 	}
 	// A Commit of this Session's under way may have landed the newer
@@ -242,7 +245,7 @@ func (f *FS) registerOne(ctx context.Context, round uint64, h *handle) error {
 		// Another Session may have the file meanwhile, as this one no
 		// longer holds it.
 		// A file this machine deleted has nothing to save, as today.
-		if h.writable && (h.copy == nil || !h.copy.Abandoned()) {
+		if h.writable && (wc == nil || !wc.Abandoned()) {
 			h.stale = true
 		}
 	}
@@ -274,7 +277,7 @@ func (f *FS) registerOne(ctx context.Context, round uint64, h *handle) error {
 		if err == nil {
 			f.releaseQuietly(ctx, r.GetHandle())
 		}
-	case err != nil && h.copy != nil && h.copy.Abandoned():
+	case err != nil && wc != nil && wc.Abandoned():
 		// This machine deleted the file, so there's nothing to save.
 	case err != nil && code(err) == flarefsv1.Code_CODE_SHARING_VIOLATION && h.writable:
 		// Another machine opened it for writing while this one was away

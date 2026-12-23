@@ -61,6 +61,19 @@ func (g *growth) allocation() uint64 {
 // viewer returns a Working copy as it is: the Copy's View.
 type viewer func() (work.View, bool)
 
+// growthOf returns the viewer of the Working copy that counts as the file
+// id's growth: the current one, whichever that is by the time it's asked. A
+// change made through one that's an older version's by then goes to a
+// Conflicted copy, so it isn't growth of the file.
+func (f *FS) growthOf(id uint64) viewer {
+	return func() (work.View, bool) {
+		if c := f.work.Current(id); c != nil {
+			return c.View()
+		}
+		return work.View{}, false
+	}
+}
+
 // SetUsage takes the Volume's size and Used space from a Hello or a Usage
 // push. It doesn't block. An unlimited Volume tracks no growth, so what was
 // tracked is dropped.
@@ -93,13 +106,6 @@ func (f *FS) Space() vfs.Space {
 		return vfs.Space{Total: total}
 	}
 	return vfs.Space{Total: total, Free: total - used}
-}
-
-// limited says whether the Volume has a size, so growth is tracked.
-func (f *FS) limited() bool {
-	f.space.mu.Lock()
-	defer f.space.mu.Unlock()
-	return f.space.usage.Limited
 }
 
 // reserve reserves the growth taking the file id's Working copy to size
@@ -162,6 +168,23 @@ func (f *FS) saved(id, committed uint64, view viewer) {
 	s := &f.space
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.savedLocked(id, committed, view)
+}
+
+// savedCopy is saved after a Commit of the Working copy c. It does nothing if
+// another has become current since, as for a newer version another Session
+// saved: that one's growth isn't counted from what c saved.
+func (f *FS) savedCopy(id, committed uint64, c *work.Copy) {
+	s := &f.space
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if current := f.work.Current(id); current == nil || current == c {
+		s.savedLocked(id, committed, c.View)
+	}
+}
+
+// savedLocked is saved, with s.mu held.
+func (s *space) savedLocked(id, committed uint64, view viewer) {
 	if !s.usage.Limited {
 		return
 	}
@@ -182,6 +205,11 @@ func (f *FS) dropped(id uint64) {
 	s := &f.space
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.droppedLocked(id)
+}
+
+// droppedLocked is dropped, with s.mu held.
+func (s *space) droppedLocked(id uint64) {
 	g := s.files[id]
 	if g == nil {
 		return
@@ -255,12 +283,12 @@ func (f *FS) Deallocate(id uint64) {
 
 // keptAfterConflict counts the file id's Working copy after a conflicted
 // save: its changes went to a Conflicted copy, which the server counts,
-// but writes made during the Commit are kept in it. Those count against the
-// file's size as it now is or, if that can't be read, the whole copy does,
-// until its next save settles it.
+// but writes made during the Commit are kept in it, or go to the Working copy
+// that has taken its place. Those count against the file's size as it now is
+// or, if that can't be read, the whole copy does, until its next save settles
+// it.
 func (f *FS) keptAfterConflict(ctx context.Context, id uint64, view viewer) {
-	if v, ok := view(); !ok || !v.Dirty || !f.limited() {
-		f.dropped(id)
+	if f.droppedIfSaved(id, view) {
 		f.recommit(ctx, id)
 		return
 	}
@@ -269,6 +297,22 @@ func (f *FS) keptAfterConflict(ctx context.Context, id uint64, view viewer) {
 	if e, err := f.Cache.GetInfo(ctx, id); err == nil {
 		f.saved(id, e.Size, view)
 	}
+}
+
+// droppedIfSaved is dropped, unless the file's Working copy has unsaved
+// changes or one is being written to it, whose growth it leaves counted. It
+// reports whether it did.
+func (f *FS) droppedIfSaved(id uint64, view viewer) bool {
+	s := &f.space
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, ok := view()
+	g := s.files[id]
+	if s.usage.Limited && (ok && v.Dirty || g != nil && g.running > 0) {
+		return false
+	}
+	s.droppedLocked(id)
+	return true
 }
 
 // recommit counts a size kept allocated to the file id after dropped

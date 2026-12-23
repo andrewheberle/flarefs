@@ -37,7 +37,11 @@ type handle struct {
 	reopen   *flarefsv1.Open
 	folder   bool
 	writable bool
-	copy     *work.Copy // nil for a folder
+	// copy is the open's Working copy, or nil for a folder. It's the same
+	// one throughout, but for an Overwrite that finds the file changed since
+	// the open: that comes before the program has the open, and replaces
+	// copy under mu.
+	copy *work.Copy
 	// kept is the access and Share mode the kernel keeps for the open, to
 	// check this machine's later opens against (keptShareMode). A POSIX
 	// open's takes no part.
@@ -229,11 +233,9 @@ func (f *FS) advanced(id, gen uint64, empty bool, c *work.Copy) {
 	hs := slices.Clone(f.handles[id])
 	f.hmu.Unlock()
 	for _, h := range hs {
-		if h.copy != c {
-			continue
-		}
 		h.mu.Lock()
 		switch {
+		case h.copy != c:
 		case h.stale || gen <= h.gen:
 		case h.foreign > gen:
 			// Another Session's change came after this one.
@@ -328,21 +330,27 @@ func (h *handle) writeAt(ctx context.Context, p []byte, off int64) (int, error) 
 	if err := h.fill(ctx, false); err != nil {
 		return 0, err
 	}
-	if h.fs.work.Current(h.id) != h.copy {
-		// An older version's, so this isn't growth of the file: it goes to a
-		// Conflicted copy, whose room the server checks.
-		return h.copy.WriteAt(ctx, p, off)
-	}
 	end := off + int64(len(p))
 	if v, ok := h.copy.View(); ok && v.Size > end {
 		end = v.Size
 	}
-	done, err := h.fs.reserve(ctx, h.id, end, h.copy.View, h.committedSize)
+	done, err := h.reserve(ctx, end)
 	if err != nil {
 		return 0, err
 	}
 	defer done()
 	return h.copy.WriteAt(ctx, p, off)
+}
+
+// reserve reserves the growth of the file that taking the Working copy to
+// size bytes may add, as FS.reserve does. An older version's is no growth of
+// the file: its changes go to a Conflicted copy, whose room the server
+// checks.
+func (h *handle) reserve(ctx context.Context, size int64) (done func(), err error) {
+	if h.fs.work.Current(h.id) != h.copy {
+		return func() {}, nil
+	}
+	return h.fs.reserve(ctx, h.id, size, h.fs.growthOf(h.id), h.committedSize)
 }
 
 // committedSize is the file's size as the server has it, which its
@@ -366,7 +374,7 @@ func (h *handle) Truncate(ctx context.Context, size int64) error {
 	if err := h.fill(ctx, size == 0); err != nil {
 		return err
 	}
-	done, err := h.fs.reserve(ctx, h.id, size, h.copy.View, h.committedSize)
+	done, err := h.reserve(ctx, size)
 	if err != nil {
 		return err
 	}
@@ -710,7 +718,7 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 			// Settled as soon as the server has it, so the Usage push
 			// that follows counts it once (ADR 0037).
 			committed = size
-			f.saved(id, uint64(size), c.View)
+			f.savedCopy(id, uint64(size), c)
 		}
 		if lost || code(err) == flarefsv1.Code_CODE_STALE_GENERATION {
 			if path, err := f.Path(ctx, id); err == nil {
@@ -751,7 +759,7 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 		// counts. Writes made during the Commit are kept in the Working
 		// copy: count them against the file's size as it now is.
 		if counted {
-			f.keptAfterConflict(ctx, id, c.View)
+			f.keptAfterConflict(ctx, id, f.growthOf(id))
 		}
 		return base, errConflicted
 	}
@@ -759,7 +767,7 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 		// Settled again now the Working copy says whether anything
 		// written during the Commit is still unsaved, even if saving its
 		// state failed.
-		f.saved(id, uint64(committed), c.View)
+		f.savedCopy(id, uint64(committed), c)
 	}
 	if err != nil && c.Abandoned() {
 		// This machine deleted the file during the Commit, so however it
@@ -1126,25 +1134,18 @@ func (f *FS) saveBeside(ctx context.Context, st work.State, naming func(name, ma
 		return nil, errAbandoned
 	}
 	plan.upload = nil
-	cname := naming(name, f.machine, f.now())
-	// A new slice: folder shares st.Path's array.
-	where := append(append([]string{}, folder...), cname)
-	r, err := f.open(ctx, &flarefsv1.Open{
-		Path:        where,
-		Disposition: flarefsv1.Disposition_DISPOSITION_CREATE,
-		Want:        flarefsv1.Want_WANT_FILE,
-		Access:      &flarefsv1.Access{Write: true},
-		Posix:       true,
-	})
-	if c := code(err); len(folder) > 0 && (c == flarefsv1.Code_CODE_PATH_NOT_FOUND || c == flarefsv1.Code_CODE_NOT_FOUND) {
-		where = []string{cname}
-		r, err = f.open(ctx, &flarefsv1.Open{
-			Path:        where,
-			Disposition: flarefsv1.Disposition_DISPOSITION_CREATE,
-			Want:        flarefsv1.Want_WANT_FILE,
-			Access:      &flarefsv1.Access{Write: true},
-			Posix:       true,
-		})
+	var cname string
+	var where []string
+	var r *flarefsv1.OpenResult
+	// The name has the time to the second, and there can be another copy
+	// from the same one, as of another version of the file. This one then
+	// takes the next second no copy has.
+	for t, tries := f.now(), 0; ; t, tries = t.Add(time.Second), tries+1 {
+		cname = naming(name, f.machine, t)
+		where, r, err = f.createBeside(ctx, folder, cname)
+		if code(err) != flarefsv1.Code_CODE_EXISTS || tries == maxBesideTries {
+			break
+		}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("creating %s: %w", tracing.Quote(cname), err)
@@ -1166,6 +1167,32 @@ func (f *FS) saveBeside(ctx context.Context, st work.State, naming func(name, ma
 		return nil, fmt.Errorf("committing %s: %w", tracing.Quote(cname), err)
 	}
 	return where, nil
+}
+
+// maxBesideTries is how many more names saveBeside tries, a second apart,
+// when the first is taken.
+const maxBesideTries = 10
+
+// createBeside creates the file name in folder, or at the root if that has
+// gone, and returns its path.
+func (f *FS) createBeside(ctx context.Context, folder []string, name string) ([]string, *flarefsv1.OpenResult, error) {
+	create := func(path []string) (*flarefsv1.OpenResult, error) {
+		return f.open(ctx, &flarefsv1.Open{
+			Path:        path,
+			Disposition: flarefsv1.Disposition_DISPOSITION_CREATE,
+			Want:        flarefsv1.Want_WANT_FILE,
+			Access:      &flarefsv1.Access{Write: true},
+			Posix:       true,
+		})
+	}
+	// A new slice: folder shares the array of the path it's from.
+	where := append(append([]string{}, folder...), name)
+	r, err := create(where)
+	if c := code(err); len(folder) > 0 && (c == flarefsv1.Code_CODE_PATH_NOT_FOUND || c == flarefsv1.Code_CODE_NOT_FOUND) {
+		where = []string{name}
+		r, err = create(where)
+	}
+	return where, r, err
 }
 
 // besideFile is a file saveBeside made, whose content it was to commit on

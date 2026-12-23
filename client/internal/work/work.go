@@ -589,8 +589,16 @@ func (d *Dir) namedLocked(id uint64, name string) *Copy {
 // or if another of its Copies has files by that name, which can't be moved
 // while they're open on Windows, with a number after it. A leftover by the
 // name is set aside. c.mu is held.
+//
+// It returns ErrClosed once the Dir is closed, even if it wasn't yet when the
+// fill began: Close forgets which names are taken, and what has the name may
+// be another Copy's unsaved changes, which are to be recovered.
 func (d *Dir) claim(c *Copy) (string, error) {
 	d.mu.Lock()
+	if d.closed.Load() {
+		d.mu.Unlock()
+		return "", ErrClosed
+	}
 	name := idName(c.id)
 	for n := 1; d.namedLocked(c.id, name) != nil || n > 1 && d.leftoverAt(name); n++ {
 		name = fmt.Sprintf("%d-%d", c.id, n)
@@ -822,33 +830,41 @@ func (d *Dir) Release(c *Copy) {
 }
 
 // Abandon says the file with the ID is gone, and its changes aren't to be
-// saved. Its Copy, if it has one, still reads and writes for those holding
-// it, but is deleted at the last Release, and a crash leaves nothing of it
-// to recover. The caller mustn't Commit it. Saving that for a crash waits
-// for what's using the Copy, such as a read fetching a chunk. If ctx ends
-// first, Abandon returns its error, and it's saved once that's done.
+// saved. Its Copies, of every version that's open, still read and write for
+// those holding them, but each is deleted at its last Release, and a crash
+// leaves nothing of them to recover. The caller mustn't Commit them. Saving
+// that for a crash waits for what's using a Copy, such as a read fetching a
+// chunk. If ctx ends first, Abandon returns its error, and it's saved once
+// that's done.
 func (d *Dir) Abandon(ctx context.Context, id uint64) error {
 	d.mu.Lock()
-	c := d.copies[id]
-	if c == nil {
-		d.mu.Unlock()
-		return nil
+	copies := slices.Clone(d.older[id])
+	if c := d.copies[id]; c != nil {
+		copies = append(copies, c)
 	}
-	c.refs++
+	for _, c := range copies {
+		c.refs++
+	}
 	d.mu.Unlock()
-	c.abandoned.Store(true)
-	saved := make(chan error, 1)
-	go func() {
-		err := c.saveAbandoned()
-		d.Release(c)
-		saved <- err
-	}()
-	select {
-	case err := <-saved:
-		return err
-	case <-ctx.Done():
-		return fmt.Errorf("waiting to abandon Working copy %d: %w", id, ctx.Err())
+	saved := make(chan error, len(copies))
+	for _, c := range copies {
+		c.abandoned.Store(true)
+		go func() {
+			err := c.saveAbandoned()
+			d.Release(c)
+			saved <- err
+		}()
 	}
+	var errs []error
+	for range copies {
+		select {
+		case err := <-saved:
+			errs = append(errs, err)
+		case <-ctx.Done():
+			return fmt.Errorf("waiting to abandon Working copy %d: %w", id, ctx.Err())
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // saveAbandoned saves the State of a Copy just abandoned, if it has content.

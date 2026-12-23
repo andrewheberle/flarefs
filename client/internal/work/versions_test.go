@@ -410,3 +410,85 @@ func TestFailedSetAsideKeepsTheLeftover(t *testing.T) {
 	fillWith(t, next, 2, "next")
 	again.Release(next)
 }
+
+// TestAbandonIsForEveryCopy removes a file that has an older Copy and a
+// newer one, each with changes. Neither is to be saved, whether the client
+// stops at once or lets go of them first.
+func TestAbandonIsForEveryCopy(t *testing.T) {
+	for _, crash := range []bool{false, true} {
+		t.Run(fmt.Sprintf("crash=%t", crash), func(t *testing.T) {
+			root := t.TempDir()
+			d, err := openKeyed(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			older, _ := d.AcquireAt(7, 1)
+			fillWith(t, older, 1, "older")
+			newer, _ := d.AcquireAt(7, 2)
+			fillWith(t, newer, 2, "newer")
+			mustWriteAt(t, newer, "NEW", 0)
+			if err := d.Abandon(t.Context(), 7); err != nil {
+				t.Fatal(err)
+			}
+			// A view of the older one can still be written.
+			mustWriteAt(t, older, "OLD", 0)
+			if got := contentOf(t, older) + contentOf(t, newer); got != "OLDerNEWer" {
+				t.Errorf("the abandoned Copies read %q, want what was written", got)
+			}
+			if !older.Abandoned() || !newer.Abandoned() {
+				t.Errorf("abandoned: the older %t, the newer %t, want both", older.Abandoned(), newer.Abandoned())
+			}
+			if !crash {
+				d.Release(older)
+				d.Release(newer)
+				if got := files(t, d); len(got) != 0 {
+					t.Errorf("files %q left once they were let go of", got)
+				}
+			}
+			d.Close()
+			again, err := openKeyed(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer again.Close()
+			left, _, err := again.Leftovers(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, st := range left {
+				if st.Dirty {
+					t.Errorf("%s is left to be recovered", st.Name())
+				}
+			}
+		})
+	}
+}
+
+// TestCloseDuringAFillKeepsOlderChanges closes the Dir while a Copy is about
+// to name the files it's filled into. An older Copy of the same file has
+// changes in files that would be in its way: they're left where the next
+// start looks for them.
+func TestCloseDuringAFillKeepsOlderChanges(t *testing.T) {
+	root := t.TempDir()
+	d, err := openKeyed(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	older, _ := d.AcquireAt(7, 1)
+	fillWith(t, older, 1, "older")
+	newer, _ := d.AcquireAt(7, 2)
+	mustWriteAt(t, older, "OLD", 0)
+	d.Close()
+	if name, err := d.claim(newer); !errors.Is(err, ErrClosed) {
+		t.Errorf("a fill under way as the Dir closed got the name %q, %v; want ErrClosed", name, err)
+	}
+	again, err := openKeyed(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	left, _, err := again.Leftovers(t.Context())
+	if err != nil || len(left) != 1 || !left[0].Dirty {
+		t.Errorf("Leftovers = %+v, %v, want the older Copy's changes; the folder has %q", left, err, files(t, again))
+	}
+}

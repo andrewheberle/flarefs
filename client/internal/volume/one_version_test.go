@@ -2,6 +2,7 @@ package volume
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -337,5 +338,173 @@ func TestAnOlderCopyDoesntCountAsGrowth(t *testing.T) {
 	}
 	if got := fsys.Space().Free; got != 900 {
 		t.Errorf("%d bytes free once all's saved, want 900 until the server's next count", got)
+	}
+}
+
+// TestAnOverwriteOfAChangedFile overwrites a file, as Windows does with an
+// open it has just made, after another Session saved it in between. A reader
+// of the version the open was first of keeps that version, and the open is of
+// the new one from then on: later opens see what it writes, and it sees what
+// they do.
+func TestAnOverwriteOfAChangedFile(t *testing.T) {
+	for _, between := range []bool{false, true} {
+		t.Run(fmt.Sprintf("opened in between=%t", between), func(t *testing.T) {
+			s := newServer()
+			fsys := newWriteFS(t, s, t.TempDir())
+			_, w := mustOpen(t, fsys, classicWrite)
+			mustWrite(t, w, "mine", 0)
+			_, r := mustOpen(t, fsys, classicRead)
+			if got := half(t, r, 0); got != "mine" {
+				t.Fatalf("the reader starts with %q", got)
+			}
+			if err := errors.Join(w.Cleanup(t.Context(), false), w.Close()); err != nil {
+				t.Fatal(err)
+			}
+			_, o := mustOpen(t, fsys, classicWrite)
+			theirs(s, fsys)
+			var newer vfs.Handle
+			if between {
+				_, newer = mustOpen(t, fsys, classicRead)
+				if got := half(t, newer, 0); got != "thei" {
+					t.Fatalf("the open in between starts with %q", got)
+				}
+			}
+			if _, err := o.Overwrite(t.Context(), false, 0); err != nil {
+				t.Fatal(err)
+			}
+			if got := half(t, r, 4); got != "inal" {
+				t.Errorf("the reader's second half is %q, want %q, of the version it was reading", got, "inal")
+			}
+			_, next := mustOpen(t, fsys, classicWrite)
+			mustWrite(t, next, "over", 0)
+			for name, h := range map[string]vfs.Handle{"the overwriting open": o, "the open in between": newer} {
+				if h == nil {
+					continue
+				}
+				if got := half(t, h, 0); got != "over" {
+					t.Errorf("%s reads %q once the file is written here, want %q", name, got, "over")
+				}
+			}
+			if err := errors.Join(next.Cleanup(t.Context(), false), next.Close(), o.Close(), r.Close()); err != nil {
+				t.Error(err)
+			}
+			if newer != nil {
+				if err := newer.Close(); err != nil {
+					t.Error(err)
+				}
+			}
+			if n := fsys.work.Len(); n != 0 {
+				t.Errorf("%d Working copies left", n)
+			}
+		})
+	}
+}
+
+// TestADeleteLeavesOlderReaders deletes a file at the close of an open made
+// before another Session saved it. A reader of that same older version keeps
+// it.
+func TestADeleteLeavesOlderReaders(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	_, w := mustOpen(t, fsys, classicWrite)
+	mustWrite(t, w, "mine", 0)
+	_, r := mustOpen(t, fsys, classicRead)
+	if got := half(t, r, 0); got != "mine" {
+		t.Fatalf("the reader starts with %q", got)
+	}
+	if err := errors.Join(w.Cleanup(t.Context(), false), w.Close()); err != nil {
+		t.Fatal(err)
+	}
+	req := classicRead
+	req.Access.Delete = true
+	_, d := mustOpen(t, fsys, req)
+	theirs(s, fsys)
+	if err := d.Cleanup(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	if got := half(t, r, 4); got != "inal" {
+		t.Errorf("the reader's second half is %q, want %q, of the version it was reading", got, "inal")
+	}
+}
+
+// onInvalidate is an Invalidator that runs a function the first time it's
+// told of a file's change.
+type onInvalidate struct{ f func() }
+
+func (o *onInvalidate) InvalidateInode(uint64) {
+	if f := o.f; f != nil {
+		o.f = nil
+		f()
+	}
+}
+func (*onInvalidate) InvalidateEntry(uint64, string) {}
+func (*onInvalidate) InvalidateAttributes(uint64)    {}
+
+// TestGrowthIsTheCurrentCopys has a write, and saves, finish after another
+// open got a newer version and wrote to it. What counts as the file's unsaved
+// growth is then the newer Working copy's, and the older one's end leaves it
+// alone.
+func TestGrowthIsTheCurrentCopys(t *testing.T) {
+	const grown = 58 // 50 bytes past the 8 saved
+	// newer opens the version another Session saved, and writes to it.
+	newer := func(t *testing.T, s *server, fsys *FS) {
+		theirs(s, fsys)
+		_, w := mustOpen(t, fsys, classicWrite)
+		mustWrite(t, w, strings.Repeat("n", grown), 0)
+	}
+	for _, tt := range []struct {
+		name string
+		do   func(t *testing.T, s *server, fsys *FS, older *handle)
+	}{
+		{"a write", func(t *testing.T, s *server, fsys *FS, older *handle) {
+			done, err := older.reserve(t.Context(), 20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			newer(t, s, fsys)
+			done()
+		}},
+		{"a save", func(t *testing.T, s *server, fsys *FS, older *handle) {
+			newer(t, s, fsys)
+			fsys.savedCopy(3, 500, older.copy)
+		}},
+		{"a conflicted save", func(t *testing.T, s *server, fsys *FS, older *handle) {
+			mustWrite(t, older, "mine", 0)
+			s.commitElsewhere(3, []byte("theirs!!"))
+			// The save has gone to its Conflicted copy by the time it tells
+			// of the version it was refused for.
+			fsys.SetInvalidator(&onInvalidate{func() { newer(t, s, fsys) }})
+			if err := older.Flush(t.Context()); !errors.Is(err, vfs.ErrChangedElsewhere) {
+				t.Fatalf("Flush = %v, want vfs.ErrChangedElsewhere", err)
+			}
+		}},
+		{"a conflicted save, during a write", func(t *testing.T, s *server, fsys *FS, _ *handle) {
+			theirs(s, fsys)
+			_, w := mustOpen(t, fsys, classicWrite)
+			h := w.(*handle)
+			if err := h.fill(t.Context(), false); err != nil {
+				t.Fatal(err)
+			}
+			done, err := h.reserve(t.Context(), grown)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fsys.keptAfterConflict(t.Context(), 3, fsys.growthOf(3))
+			if _, err := h.copy.WriteAt(t.Context(), []byte(strings.Repeat("n", grown)), 0); err != nil {
+				t.Fatal(err)
+			}
+			done()
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newServer() // a.txt holds 8 bytes
+			fsys := newWriteFS(t, s, t.TempDir())
+			fsys.SetUsage(session.Usage{Limited: true, Size: 1000, Used: 100})
+			_, older := mustOpen(t, fsys, classicWrite)
+			tt.do(t, s, fsys, older.(*handle))
+			if got := fsys.Space().Free; got != 850 {
+				t.Errorf("%d bytes free with 50 unsaved, want 850", got)
+			}
+		})
 	}
 }

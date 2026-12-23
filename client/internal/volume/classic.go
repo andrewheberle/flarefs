@@ -107,8 +107,10 @@ func (f *FS) Open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Hand
 	empty := r.GetCreated()
 	if !empty && !e.Folder && replaces(req.Disposition) {
 		// Overwritten or superseded: the content cached, and any this
-		// machine was writing, is gone. Opens of a version from before the one
-		// overwritten keep theirs.
+		// machine was writing, is gone, as on a local disk. Opens of a
+		// version from before the one overwritten keep theirs, unless it has
+		// unsaved changes: that one is every open's here, whichever version
+		// it's based on (ADR 0043).
 		empty = true
 		f.extents.Apply([]*flarefsv1.Change{{Id: e.ID, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
 		f.work.Renew(e.ID, e.Generation-1)
@@ -238,12 +240,21 @@ func (h *handle) Overwrite(ctx context.Context, supersede bool, attributes uint3
 	}
 	h.fs.Updated(e)
 	h.fs.extents.Apply([]*flarefsv1.Change{{Id: e.ID, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
-	if h.copy.HasContent() {
-		h.copy.Discard()
+	// Another Session may have saved the file since it was opened here, as
+	// after a reconnect. Opens of a version from before the one overwritten
+	// keep theirs, as in Open, and this one goes on to the current one.
+	c, _ := h.fs.work.AcquireAt(h.id, e.Generation-1)
+	h.mu.Lock()
+	old := h.copy
+	h.copy = c
+	h.mu.Unlock()
+	h.fs.work.Release(old)
+	if c.HasContent() {
+		c.Discard()
 	}
 	h.fs.dropped(h.id)
 
-	h.fs.advanced(h.id, e.Generation, true, h.copy)
+	h.fs.advanced(h.id, e.Generation, true, c)
 	h.mu.Lock()
 	swapped := h.reg.state == registered && h.reg.handle == first
 	if swapped {
@@ -375,7 +386,11 @@ func (h *handle) cleanupDelete(ctx context.Context) error {
 	case err != nil && !errors.Is(err, fs.ErrNotExist):
 		markErr = err
 	}
-	if h.copy != nil && h.copy.HasContent() && !errors.Is(markErr, vfs.ErrRolledBack) {
+	if err == nil {
+		// Opens of a version from before the one deleted keep theirs.
+		h.fs.work.Renew(h.id, e.Generation)
+	}
+	if h.copy != nil && h.copy.HasContent() && h.fs.work.Current(h.id) == h.copy && !errors.Is(markErr, vfs.ErrRolledBack) {
 		h.copy.Discard()
 	}
 	h.fs.dropped(h.id)

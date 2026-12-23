@@ -107,7 +107,7 @@ func readTwoVersions(t *testing.T, a, b *mount, saved bool, size int, all bool) 
 		t.Fatal(err)
 	}
 	defer func() { _ = reader.Close() }()
-	if got, want := block(reader, 0), fmt.Sprintf("%d o", blockSize); got != want {
+	if got, want := block(t, reader, 0), fmt.Sprintf("%d o", blockSize); got != want {
 		t.Fatalf("the first reader starts with %s, want %s", got, want)
 	}
 	if saved {
@@ -126,7 +126,7 @@ func readTwoVersions(t *testing.T, a, b *mount, saved bool, size int, all bool) 
 		if next, err = os.Open(a.path(path)); err != nil {
 			t.Fatal(err)
 		}
-		if block(next, 0) == fmt.Sprintf("%d n", blockSize) {
+		if block(t, next, 0) == fmt.Sprintf("%d n", blockSize) {
 			return true
 		}
 		_ = next.Close()
@@ -134,33 +134,36 @@ func readTwoVersions(t *testing.T, a, b *mount, saved bool, size int, all bool) 
 	})
 	defer func() { _ = next.Close() }()
 	if all {
-		updated = whole(next)
+		updated = whole(t, next)
 	}
-	old = block(reader, oldSize/2)
+	old = block(t, reader, oldSize/2)
 	if !all {
-		updated = whole(next)
+		updated = whole(t, next)
 	}
 	return old, updated
 }
 
-// block describes what f reads at off.
-func block(f *os.File, off int64) string {
+// block describes what f reads at off. A read that fails, other than by
+// reaching the end, fails the test: it's no version's content.
+func block(t *testing.T, f *os.File, off int64) string {
+	t.Helper()
 	b := make([]byte, blockSize)
 	n, err := f.ReadAt(b, off)
 	if err != nil && !errors.Is(err, io.EOF) {
-		return err.Error()
+		t.Fatal(err)
 	}
 	return runs(b[:n])
 }
 
-// whole describes everything f reads, from its start.
-func whole(f *os.File) string {
+// whole describes everything f reads, from its start, as block does.
+func whole(t *testing.T, f *os.File) string {
+	t.Helper()
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return err.Error()
+		t.Fatal(err)
 	}
 	b, err := io.ReadAll(f)
 	if err != nil {
-		return err.Error()
+		t.Fatal(err)
 	}
 	return runs(b)
 }

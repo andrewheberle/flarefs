@@ -2931,3 +2931,44 @@ func TestTouchDoesntHoldTimes(t *testing.T) {
 	}
 	_ = h.Close()
 }
+
+// TestCopiesSavedInOneSecond saves two copies beside one file within a
+// second, the time their names give: a Conflicted copy each for two versions
+// of the file, or a Recovered copy each for what a crash left of them. Both
+// are saved, under names of their own.
+func TestCopiesSavedInOneSecond(t *testing.T) {
+	root := t.TempDir()
+	d, err := work.OpenDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetKey(make([]byte, work.KeyLength)); err != nil {
+		t.Fatal(err)
+	}
+	for gen, content := range []string{"older", "newer"} {
+		c, _ := d.AcquireAt(3, uint64(gen+1))
+		if err := c.Fill(work.State{Generation: uint64(gen + 1), Path: []string{"Docs", "a.txt"}}, nil); err != nil {
+			t.Fatal(err)
+		}
+		// The next version's open leaves it, as it has nothing unsaved yet.
+		d.Renew(3, uint64(gen+2))
+		if _, err := c.WriteAt(t.Context(), []byte(content), 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.Close()
+
+	s := newServer()
+	fsys := newWriteFS(t, s, root)
+	if err := fsys.Recover(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	first, _ := s.named(2, "a (test-host's unsaved changes 2026-12-03 090507).txt")
+	second, _ := s.named(2, "a (test-host's unsaved changes 2026-12-03 090508).txt")
+	if got := []string{first, second}; !slices.Contains(got, "older") || !slices.Contains(got, "newer") {
+		t.Errorf("the Recovered copies have %q, want both versions' changes", got)
+	}
+	if left, _, err := d.Leftovers(t.Context()); err != nil || len(left) != 0 {
+		t.Errorf("leftovers after recovery: %+v, %v", left, err)
+	}
+}
