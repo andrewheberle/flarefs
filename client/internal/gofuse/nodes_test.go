@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"math/rand/v2"
 	"runtime"
 	"strings"
@@ -207,6 +208,9 @@ func TestANodeForEachVersion(t *testing.T) {
 	second := k.lookup()
 	if second == first {
 		t.Fatal("the new version has the older one's node")
+	}
+	if second == math.MaxUint64 {
+		t.Error("the new node has the ID that go-fuse answers for itself, so its requests wouldn't get here")
 	}
 	b := k.open(second)
 	k.wantShows("the first open", first, a, "10 a, size 10")

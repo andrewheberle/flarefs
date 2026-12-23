@@ -30,7 +30,7 @@ type nodes struct {
 	current map[uint64]uint64
 	// made has the nodes whose IDs were made up, until the kernel is done
 	// with them. count is how many there have been: their IDs count down
-	// from the largest, far from the server's, which count up.
+	// from firstMade.
 	made  map[uint64]*madeNode
 	count uint64
 	// left has the nodes left to opens of an older version. A file's own ID
@@ -39,6 +39,11 @@ type nodes struct {
 	// opens has each node's open files, all on one version.
 	opens map[uint64][]*openFile
 }
+
+// firstMade is the first node ID made up. The rest count down from it, far
+// from the server's IDs, which count up. go-fuse keeps the largest ID there
+// is for itself, and answers requests for it without asking the adapter.
+const firstMade = math.MaxUint64 - 1
 
 // madeNode is a node whose ID was made up.
 type madeNode struct {
@@ -153,7 +158,7 @@ func (n *nodes) makeLocked(id uint64) uint64 {
 	if n.made == nil {
 		n.current, n.made, n.left = map[uint64]uint64{}, map[uint64]*madeNode{}, map[uint64]bool{}
 	}
-	node := math.MaxUint64 - n.count
+	node := firstMade - n.count
 	n.count++
 	n.made[node] = &madeNode{file: id}
 	return node
