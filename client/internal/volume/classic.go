@@ -276,11 +276,15 @@ func (h *handle) through(ctx context.Context) (uint64, error) {
 	return handle, nil
 }
 
+// Keep implements vfs.Handle.
+func (h *handle) Keep() { h.cleaning.Store(true) }
+
 // Cleanup implements vfs.Handle.
 func (h *handle) Cleanup(ctx context.Context, del bool) error {
 	h.cleaning.Store(true)
 	if del {
-		return h.cleanupDelete(ctx)
+		h.cleanupDelete(ctx)
+		return nil
 	}
 	if err := h.Flush(ctx); err != nil && !h.savedElsewhere(err) {
 		return err
@@ -358,26 +362,16 @@ func (h *handle) savedElsewhere(err error) bool {
 	return !ok || !v.Dirty
 }
 
-// cleanupDelete deletes the file or folder: it's marked Delete pending, if
-// it isn't already, and the server removes it once no Session has a Handle
-// on it. What this machine wrote to it is dropped, unless it wasn't deleted
-// because the Volume was rolled back: then it's still to be recovered.
-func (h *handle) cleanupDelete(ctx context.Context) error {
-	var markErr error
-	e, err := h.fs.Cache.GetInfo(ctx, h.id)
-	switch {
-	case err == nil && !e.DeletePending:
-		_, markErr = h.SetDelete(ctx, true)
-	case err != nil && !errors.Is(err, fs.ErrNotExist):
-		markErr = err
-	}
-	if h.copy != nil && h.copy.HasContent() && !errors.Is(markErr, vfs.ErrRolledBack) {
+// cleanupDelete lets go of a file or folder that's Delete pending, which the
+// server removes once no Session has a Handle on it, or that has gone
+// already. What this machine wrote to it is dropped.
+func (h *handle) cleanupDelete(ctx context.Context) {
+	if h.copy != nil && h.copy.HasContent() {
 		h.copy.Discard()
 	}
 	h.fs.dropped(h.id)
 	// The server says nothing to this Session when it removes the file.
 	h.releaseAtCleanup(ctx, func() { h.fs.Stale(h.id) })
-	return markErr
 }
 
 // releaseAtCleanup releases the Handle, so other Sessions can open the

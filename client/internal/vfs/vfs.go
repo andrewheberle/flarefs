@@ -211,11 +211,17 @@ type Handle interface {
 	// can open the file at once. If the commit fails, the Handle stays, so
 	// a Flush can try again before Close. A view can still write to the
 	// file after Cleanup, and a Flush then opens it again to commit that
-	// (ADR 0047). With delete set, the file or
-	// folder is deleted instead: what's been written is dropped, and it's
-	// removed once no Session has it open. Close after Cleanup only lets
-	// go; Close with no Cleanup also releases the Handle (ADR 0006).
+	// (ADR 0047). With delete set, which is only for a file or folder that's
+	// Delete pending or gone, what's been written is dropped instead, and
+	// the server removes it once no Session has it open. Close after Cleanup
+	// only lets go; Close with no Cleanup also releases the Handle (ADR
+	// 0006).
 	Cleanup(ctx context.Context, delete bool) error
+	// Keep is for the application closing an open that's to delete the file,
+	// while others here still have it open: the Handle stays, for a Cleanup
+	// once they've closed (ADR 0007), but the open's Share mode no longer
+	// counts against this machine's later opens.
+	Keep()
 }
 
 // CreateOptions say how Create creates a file.

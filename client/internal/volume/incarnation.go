@@ -810,6 +810,9 @@ func (o *openedHandle) Overwrite(ctx context.Context, supersede bool, attributes
 	return o.e.entry(en), o.e.failed(err)
 }
 
+// Keep implements vfs.Handle.
+func (o *openedHandle) Keep() { o.h.Keep() }
+
 // Cleanup implements vfs.Handle. After a Rollback, deleting through the
 // open fails, and otherwise it's as Flush.
 func (o *openedHandle) Cleanup(ctx context.Context, del bool) error {

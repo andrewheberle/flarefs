@@ -224,11 +224,19 @@ func (h *fakeHandle) Cleanup(_ context.Context, del bool) error {
 	return h.cleanupErr
 }
 
+func (h *fakeHandle) Keep() {}
+
 func (h *fakeHandle) SetDelete(_ context.Context, pending bool) (vfs.Entry, error) {
 	h.fs.record(fmt.Sprintf("set delete %t", pending))
 	if h.setDeleteErr != nil {
 		return vfs.Entry{}, h.setDeleteErr
 	}
+	h.fs.mu.Lock()
+	if e, ok := h.fs.entries[h.id]; ok {
+		e.DeletePending = pending
+		h.fs.entries[h.id] = e
+	}
+	h.fs.mu.Unlock()
 	return h.fs.GetInfo(context.Background(), h.id)
 }
 

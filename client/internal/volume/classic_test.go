@@ -490,6 +490,9 @@ func TestClassicDelete(t *testing.T) {
 		fsys := newWriteFS(t, s, t.TempDir())
 		_, h := mustOpen(t, fsys, deleter)
 		mustWrite(t, h, "mine", 0)
+		if _, err := h.SetDelete(t.Context(), true); err != nil {
+			t.Fatal(err)
+		}
 		if err := h.Cleanup(t.Context(), true); err != nil {
 			t.Fatal(err)
 		}
@@ -526,6 +529,9 @@ func TestClassicDelete(t *testing.T) {
 		s.handles[99] = 3
 		s.mu.Unlock()
 		_, h := mustOpen(t, fsys, deleter)
+		if _, err := h.SetDelete(ctx, true); err != nil {
+			t.Fatal(err)
+		}
 		if err := h.Cleanup(ctx, true); err != nil {
 			t.Fatal(err)
 		}

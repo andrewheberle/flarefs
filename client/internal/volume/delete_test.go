@@ -1,0 +1,364 @@
+package volume
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"slices"
+	"testing"
+
+	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/session"
+	"github.com/andrewheberle/flarefs/client/internal/vfs"
+	"github.com/andrewheberle/flarefs/client/internal/winfsp"
+)
+
+// Windows values WinFsp's callbacks are given.
+const (
+	winOpen          = 1 << 24 // FILE_OPEN, with no options
+	winDeleteOnClose = 0x00001000
+	winRead          = 0x0001
+	winWrite         = 0x0002
+	winDelete        = 0x00010000
+	winShareAll      = 7
+	winCleanupDelete = 0x01
+
+	winPathA = `\Docs\a.txt`
+)
+
+// deletes is a mount as WinFsp's driver sees it, on a fake server: the
+// adapter's callbacks over this package's FS.
+type deletes struct {
+	t    *testing.T
+	s    *server
+	fsys *FS
+	w    *winfsp.FS
+	// refuse, if set, is what the server refuses to mark a file with.
+	refuse flarefsv1.Code
+	// refuseSaves has it refuse Commits.
+	refuseSaves bool
+}
+
+func newDeletes(t *testing.T) *deletes {
+	t.Helper()
+	d := &deletes{t: t, s: newServer()}
+	d.fsys = newWriteFS(t, d.s, t.TempDir())
+	d.fsys.call = &interceptor{d.s, func(_ context.Context, m *flarefsv1.ClientMessage) (bool, error) {
+		switch {
+		case m.GetSetDelete().GetDeletePending() && d.refuse != 0:
+			return true, &session.RefusalError{Code: d.refuse}
+		case m.GetCommit() != nil && d.refuseSaves:
+			return true, session.ErrDisconnected
+		}
+		return false, nil
+	}}
+	d.w = winfsp.NewFS(t.Context(), d.fsys, nil, nil)
+	return d
+}
+
+func (d *deletes) open(access, options uint32) uintptr {
+	d.t.Helper()
+	fc, _, err := d.w.Open(winPathA, winOpen|options, access, winShareAll)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	return fc
+}
+
+func (d *deletes) write(fc uintptr, data string) {
+	d.t.Helper()
+	if _, _, err := d.w.Write(fc, []byte(data), 0, false, false); err != nil {
+		d.t.Fatal(err)
+	}
+}
+
+func (d *deletes) reads(fc uintptr, want string) {
+	d.t.Helper()
+	buf := make([]byte, 100)
+	n, err := d.w.Read(fc, buf, 0)
+	if err != nil && err != io.EOF || !bytes.Equal(buf[:n], []byte(want)) {
+		d.t.Errorf("read %q, %v; want %q", buf[:n], err, want)
+	}
+}
+
+// pending checks whether the file is on the server and Delete pending.
+func (d *deletes) pending(want bool) {
+	d.t.Helper()
+	d.s.mu.Lock()
+	defer d.s.mu.Unlock()
+	if f := d.s.files[3]; f == nil || f.deletePending != want {
+		d.t.Errorf("the server's file is %+v, want it there, Delete pending: %t", f, want)
+	}
+}
+
+func (d *deletes) gone() {
+	d.t.Helper()
+	d.s.mu.Lock()
+	defer d.s.mu.Unlock()
+	if f := d.s.files[3]; f != nil {
+		d.t.Errorf("the server still has %+v", f)
+	}
+	if len(d.s.handles) != 0 {
+		d.t.Errorf("Handles %v left", d.s.handles)
+	}
+}
+
+// saved checks that the file is there, unmarked, with content.
+func (d *deletes) saved(content string) {
+	d.t.Helper()
+	d.pending(false)
+	if d.t.Failed() {
+		return // it may have gone
+	}
+	if got, _ := d.s.content(3); got != content {
+		d.t.Errorf("the server's file holds %q, want %q", got, content)
+	}
+}
+
+// clearElsewhere is another Session clearing the mark, and this one hearing.
+func (d *deletes) clearElsewhere() {
+	d.t.Helper()
+	d.s.mu.Lock()
+	f := d.s.files[3]
+	if f != nil {
+		f.deletePending = false
+	}
+	d.s.mu.Unlock()
+	if f == nil {
+		d.t.Fatal("the file has gone already")
+	}
+	d.fsys.Stale(3)
+}
+
+// waysToDelete are how a program marks a file: with SetDelete, or by opening
+// it with FILE_DELETE_ON_CLOSE.
+var waysToDelete = []struct {
+	name    string
+	options uint32
+}{{"SetDelete", 0}, {"delete-on-close", winDeleteOnClose}}
+
+// openDeleter opens the file and marks it, unless it's marked as it closes.
+func (d *deletes) openDeleter(access, options uint32) uintptr {
+	d.t.Helper()
+	fc := d.open(access|winDelete, options)
+	if options == 0 {
+		d.mark(fc, true)
+	}
+	return fc
+}
+
+func (d *deletes) mark(fc uintptr, del bool) {
+	d.t.Helper()
+	if err := d.w.SetDelete(fc, del); err != nil {
+		d.t.Fatal(err)
+	}
+}
+
+// TestDeleteWhileOpenHere deletes a file through one open, a, which closes
+// before another here, b (#613). The file is Delete pending from then, stays
+// for b, and goes as b closes, whatever access b has.
+func TestDeleteWhileOpenHere(t *testing.T) {
+	bs := []struct {
+		name   string
+		access uint32
+	}{
+		{"b has no Handle", winRead},
+		{"b writes, without delete access", winRead | winWrite},
+		{"b has delete access", winRead | winDelete},
+	}
+	for _, way := range waysToDelete {
+		for _, tt := range bs {
+			for _, closed := range []bool{false, true} {
+				name := way.name + ", " + tt.name
+				if closed {
+					name += ", a closed by WinFsp"
+				}
+				t.Run(name, func(t *testing.T) {
+					d := newDeletes(t)
+					b := d.open(tt.access, 0)
+					a := d.openDeleter(winRead, way.options)
+					d.w.Cleanup(a, "", 0)
+					if closed {
+						d.w.Close(a)
+					}
+					d.pending(true)
+					d.reads(b, "original")
+					if tt.access&winWrite != 0 {
+						d.write(b, "mine")
+					}
+					d.w.Cleanup(b, winPathA, winCleanupDelete)
+					d.gone()
+					d.w.Close(b)
+					if !closed {
+						d.w.Close(a)
+					}
+					if n, _, _ := d.s.counts(); n != 0 {
+						t.Errorf("%d Commits of a file being deleted", n)
+					}
+					if n := d.fsys.work.Len(); n != 0 {
+						t.Errorf("%d Working copies left", n)
+					}
+				})
+			}
+		}
+	}
+}
+
+// TestDeleteCalledOff clears the mark once the open that set it has closed,
+// here or in another Session. Its changes stay on this machine meanwhile,
+// where other opens see them, and are then saved.
+func TestDeleteCalledOff(t *testing.T) {
+	for _, way := range waysToDelete {
+		for _, elsewhere := range []bool{false, true} {
+			name := way.name + ", here"
+			if elsewhere {
+				name = way.name + ", elsewhere"
+			}
+			t.Run(name, func(t *testing.T) {
+				d := newDeletes(t)
+				b := d.open(winRead|winDelete, 0)
+				a := d.openDeleter(winRead|winWrite, way.options)
+				d.write(a, "mine")
+				d.w.Cleanup(a, "", 0)
+				d.w.Close(a)
+				if n, _, _ := d.s.counts(); n != 0 {
+					t.Errorf("%d Commits before the delete was called off", n)
+				}
+				d.reads(b, "mineinal")
+				if elsewhere {
+					d.clearElsewhere()
+				} else {
+					d.mark(b, false)
+					d.saved("mineinal")
+					d.s.mu.Lock()
+					if n := len(d.s.handles); n != 1 {
+						t.Errorf("%d Handles once the mark is cleared, want only b's", n)
+					}
+					d.s.mu.Unlock()
+				}
+				d.w.Cleanup(b, winPathA, winCleanupDelete)
+				d.w.Close(b)
+				d.saved("mineinal")
+			})
+		}
+	}
+}
+
+// TestDeleteClearedElsewhere checks a file open once, marked here and
+// unmarked by another Session: closing it doesn't mark it again.
+func TestDeleteClearedElsewhere(t *testing.T) {
+	d := newDeletes(t)
+	a := d.openDeleter(winRead|winWrite, 0)
+	d.write(a, "mine")
+	d.clearElsewhere()
+	d.w.Cleanup(a, winPathA, winCleanupDelete)
+	d.w.Close(a)
+	d.saved("mineinal")
+}
+
+// TestDeleteOnCloseRefused has the server refuse to mark the file, as when
+// it was made read-only since it was opened. It stays, so its changes are
+// saved, at Close if Cleanup can't.
+func TestDeleteOnCloseRefused(t *testing.T) {
+	t.Run("the only open", func(t *testing.T) {
+		d := newDeletes(t)
+		d.refuse = flarefsv1.Code_CODE_CANNOT_DELETE
+		a := d.openDeleter(winRead|winWrite, winDeleteOnClose)
+		d.write(a, "mine")
+		d.w.Cleanup(a, winPathA, winCleanupDelete)
+		d.saved("mineinal")
+		d.w.Close(a)
+	})
+	t.Run("the save fails at Cleanup", func(t *testing.T) {
+		d := newDeletes(t)
+		d.refuse, d.refuseSaves = flarefsv1.Code_CODE_CANNOT_DELETE, true
+		a := d.openDeleter(winRead|winWrite, winDeleteOnClose)
+		d.write(a, "mine")
+		d.w.Cleanup(a, winPathA, winCleanupDelete)
+		d.saved("original")
+		d.refuseSaves = false
+		d.w.Close(a)
+		d.saved("mineinal")
+	})
+	for _, again := range []bool{false, true} {
+		name := "with another open, and accepted at the last close"
+		if again {
+			name = "with another open, and refused again"
+		}
+		t.Run(name, func(t *testing.T) {
+			d := newDeletes(t)
+			d.refuse = flarefsv1.Code_CODE_SHARING_VIOLATION
+			b := d.open(winRead|winWrite, 0)
+			a := d.openDeleter(winRead, winDeleteOnClose)
+			d.write(b, "mine")
+			d.w.Cleanup(a, "", 0)
+			d.w.Close(a)
+			d.pending(false)
+			if !again {
+				d.refuse = 0
+			}
+			d.w.Cleanup(b, winPathA, winCleanupDelete)
+			d.w.Close(b)
+			if again {
+				d.saved("mineinal")
+			} else {
+				d.gone()
+			}
+		})
+	}
+}
+
+// TestKeptOpenStopsCounting checks that an open kept for a delete the server
+// hasn't accepted doesn't clash with a new one, as the kernel has stopped
+// counting it.
+func TestKeptOpenStopsCounting(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	_, h := mustOpen(t, fsys, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen,
+		Access: vfs.Access{Read: true, Delete: true}, Share: vfs.Access{Delete: true}})
+	reader := vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: readOnly, Share: shareRead}
+	if !fsys.clashesWithOwn(reader) {
+		t.Fatal("no clash before the open is kept")
+	}
+	h.Keep()
+	if fsys.clashesWithOwn(reader) {
+		t.Error("an open that's been kept still clashes")
+	}
+}
+
+// TestKeptHandleOutlivesAReconnect checks that a kept open's Handle is among
+// those a reconnect resumes, and goes with the file.
+func TestKeptHandleOutlivesAReconnect(t *testing.T) {
+	d := newDeletes(t)
+	b := d.open(winRead, 0)
+	a := d.openDeleter(winRead, winDeleteOnClose)
+	d.w.Cleanup(a, "", 0)
+	d.w.Close(a)
+	if ids := d.fsys.ResumeHandles(); len(ids) != 1 {
+		t.Fatalf("a reconnect resumes Handles %v, want the kept one", ids)
+	}
+	d.fsys.Reconnected(true)
+	d.w.Cleanup(b, winPathA, winCleanupDelete)
+	d.gone()
+}
+
+// TestCallsOfADelete checks that a file open once is deleted with the calls
+// it always was.
+func TestCallsOfADelete(t *testing.T) {
+	for _, way := range waysToDelete {
+		t.Run(way.name, func(t *testing.T) {
+			d := newDeletes(t)
+			if _, err := d.w.SecurityByName(winPathA); err != nil { // as WinFsp does first
+				t.Fatal(err)
+			}
+			before := len(d.s.callKinds())
+			a := d.openDeleter(0, way.options)
+			d.w.Cleanup(a, winPathA, winCleanupDelete)
+			d.w.Close(a)
+			if got, want := d.s.callKinds()[before:], []string{"open", "set_delete", "release"}; !slices.Equal(got, want) {
+				t.Errorf("calls %q, want %q", got, want)
+			}
+			d.gone()
+		})
+	}
+}

@@ -677,6 +677,101 @@ func TestPlainDeleteOfAFileOpenForWriting(t *testing.T) {
 	}
 }
 
+// TestPlainDeleteWhileOpenHere deletes a file through one open while the
+// same Session has it open through another, and closes the deleting open
+// first (#613). It's marked with a classic delete, or opened to be deleted
+// on close. The file is delete pending for the other Session from then, but
+// the open that remains can still read it, though it may have no Handle on
+// the server (ADR 0006). It goes as that one closes, whatever its access.
+// The other Session makes the file, so that nothing here has it cached.
+func TestPlainDeleteWhileOpenHere(t *testing.T) {
+	ntfs, vol := shareSetUp(t)
+	ways := []struct {
+		name    string
+		options uint32
+	}{{"marked", 0}, {"delete-on-close", windows.FILE_DELETE_ON_CLOSE}}
+	remaining := []struct {
+		name   string
+		access uint32
+	}{{"reads", bitRead}, {"writes", bitRead | bitWrite}, {"deletes", bitRead | bitDelete}}
+	var names []string
+	for _, w := range ways {
+		for _, r := range remaining {
+			names = append(names, fmt.Sprintf(`plain\%s-%s`, w.name, r.name))
+		}
+	}
+	for _, s := range []sides{ntfs, vol} {
+		makeFiles(t, sides{a: s.b, b: s.a, mounts: s.mounts}, append([]string{syncFile}, names...))
+	}
+	run := func(s sides, name string, options, access uint32) string {
+		here, there := s.paths(name)
+		stays, st := openFile(here, open{access: access, share: shareAll, disposition: windows.FILE_OPEN})
+		if st != 0 {
+			return "first " + status(st)
+		}
+		defer func() {
+			if stays != 0 {
+				_ = windows.CloseHandle(stays)
+			}
+		}()
+		h, st := ntCreate(here, windows.DELETE|windows.SYNCHRONIZE, shareAll, windows.FILE_OPEN, windows.FILE_NON_DIRECTORY_FILE|options)
+		if st != 0 {
+			return "open to delete " + status(st)
+		}
+		var b strings.Builder
+		if options == 0 {
+			fmt.Fprintf(&b, "mark %s, ", status(markDelete(h)))
+		}
+		_ = windows.CloseHandle(h)
+		// Each side has what the other changed (catchUp).
+		settle := func() {
+			for _, dir := range []string{s.a, s.b} {
+				if c := catchUp(dir); c != "ok" {
+					fmt.Fprintf(&b, "catch up %s, ", c)
+				}
+			}
+		}
+		settle()
+		fmt.Fprintf(&b, "closed: probe there %s, ", probe(there))
+		buf := make([]byte, 100)
+		var n uint32
+		if err := windows.ReadFile(stays, buf, &n, nil); err != nil {
+			fmt.Fprintf(&b, "read %v, ", err)
+		} else if got := string(buf[:n]); got != "content of "+name {
+			fmt.Fprintf(&b, "read %q, ", got)
+		} else {
+			b.WriteString("read ok, ")
+		}
+		_ = windows.CloseHandle(stays)
+		stays = 0
+		settle()
+		fmt.Fprintf(&b, "at the end: probe here %s, probe there %s", probe(here), probe(there))
+		return b.String()
+	}
+	const want = "closed: probe there DELETE_PENDING, read ok, at the end: probe here NAME_NOT_FOUND, probe there NAME_NOT_FOUND"
+	i := 0
+	for _, w := range ways {
+		for _, r := range remaining {
+			name := names[i]
+			i++
+			t.Run(w.name+", the other open "+r.name, func(t *testing.T) {
+				want := want
+				if w.options == 0 {
+					want = "mark ok, " + want
+				}
+				if got := run(ntfs, name, w.options, r.access); got != want {
+					t.Errorf("NTFS: got %q, want %q", got, want)
+				}
+				got := run(vol, name, w.options, r.access)
+				requireConnected(t, vol)
+				if got != want {
+					t.Errorf("the Volume: got %q, want %q", got, want)
+				}
+			})
+		}
+	}
+}
+
 // The file names a replaced file's cases use, each in a folder of its own.
 const (
 	replacedName = "doc"     // opened, then replaced from the other side
