@@ -400,6 +400,133 @@ func TestAnOverwriteOfAChangedFile(t *testing.T) {
 	}
 }
 
+// overwriters overwrite a.txt, as one open or as Windows does: an open, and
+// then its overwrite.
+var overwriters = map[string]func(t *testing.T, fsys *FS) vfs.Handle{
+	"an open that overwrites": func(t *testing.T, fsys *FS) vfs.Handle {
+		req := classicWrite
+		req.Disposition = vfs.DispositionOverwrite
+		_, h := mustOpen(t, fsys, req)
+		return h
+	},
+	"an open, then its overwrite": func(t *testing.T, fsys *FS) vfs.Handle {
+		_, h := mustOpen(t, fsys, classicWrite)
+		if _, err := h.Overwrite(t.Context(), false, 0); err != nil {
+			t.Fatal(err)
+		}
+		return h
+	},
+}
+
+// TestAnOverwriteKeepsUnsavedChangesToAnOlderVersion overwrites a file that
+// another program here has unsaved changes to. If another Session saved the
+// file since, those were never changes to what's overwritten, so they go to a
+// Conflicted copy, as they would without the overwrite. Otherwise they're
+// gone, as on a local disk.
+func TestAnOverwriteKeepsUnsavedChangesToAnOlderVersion(t *testing.T) {
+	const conflicted = "a (test-host's conflicted copy 2026-12-03 090507).txt"
+	for how, overwrite := range overwriters {
+		for _, elsewhere := range []string{"", "saved elsewhere", "saved elsewhere, and told"} {
+			for _, when := range []string{"before the overwriter writes", "after the overwriter saves", "after writing more"} {
+				t.Run(fmt.Sprintf("%s, %s, saved %s", how, elsewhere, when), func(t *testing.T) {
+					s := newServer()
+					fsys := newWriteFS(t, s, t.TempDir())
+					_, a := mustOpen(t, fsys, classicWrite)
+					mustWrite(t, a, "mine", 0)
+					want := ""
+					if elsewhere != "" {
+						want = "mineinal"
+						s.commitElsewhere(3, []byte("theirs!!"))
+					}
+					told := elsewhere == "saved elsewhere, and told"
+					if told {
+						pushContent(s, fsys, 3)
+					}
+					b := overwrite(t, fsys)
+					var err error
+					if when == "before the overwriter writes" {
+						err = a.Flush(t.Context())
+					}
+					mustWrite(t, b, "over", 0)
+					if err := errors.Join(b.Cleanup(t.Context(), false), b.Close()); err != nil {
+						t.Errorf("the overwriter's save: %v", err)
+					}
+					file := "over"
+					if when == "after writing more" {
+						_, werr := a.WriteAt(t.Context(), []byte("MORE"), 0)
+						switch {
+						case told:
+							if !errors.Is(werr, vfs.ErrChangedElsewhere) {
+								t.Errorf("writing more = %v, want vfs.ErrChangedElsewhere", werr)
+							}
+						case werr != nil:
+							t.Error(werr)
+						case elsewhere != "":
+							want = "MOREinal"
+						default:
+							file = "MORE"
+						}
+					}
+					if when != "before the overwriter writes" {
+						err = a.Flush(t.Context())
+					}
+					if failed := errors.Is(err, vfs.ErrChangedElsewhere); failed != (want != "") || !failed && err != nil {
+						t.Errorf("the save of the unsaved changes = %v, want vfs.ErrChangedElsewhere: %t", err, want != "")
+					}
+					if got, ok := s.named(2, conflicted); got != want || ok != (want != "") {
+						t.Errorf("the Conflicted copy has %q, %t; want %q", got, ok, want)
+					}
+					if got, _ := s.content(3); got != file {
+						t.Errorf("the file has %q, want %q", got, file)
+					}
+					if err := a.Close(); err != nil {
+						t.Error(err)
+					}
+					if n := fsys.work.Len(); n != 0 {
+						t.Errorf("%d Working copies left", n)
+					}
+				})
+			}
+		}
+	}
+}
+
+// TestAnOverwriteKeepsWhatCouldntBeSaved is for changes to an older version
+// that no open has any more, as after a save that failed: nothing's left to
+// save them to a Conflicted copy, so the next start makes a Recovered copy.
+func TestAnOverwriteKeepsWhatCouldntBeSaved(t *testing.T) {
+	for how, overwrite := range overwriters {
+		t.Run(how, func(t *testing.T) {
+			s := newServer()
+			root := t.TempDir()
+			fsys := newWriteFS(t, s, root)
+			_, a := mustOpen(t, fsys, classicWrite)
+			mustWrite(t, a, "mine", 0)
+			if err := a.Close(); err != nil {
+				t.Fatal(err)
+			}
+			theirs(s, fsys)
+			b := overwrite(t, fsys)
+			mustWrite(t, b, "over", 0)
+			if err := errors.Join(b.Cleanup(t.Context(), false), b.Close()); err != nil {
+				t.Fatal(err)
+			}
+			fsys.work.Close()
+
+			again := newWriteFS(t, s, root)
+			if err := again.Recover(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if got, ok := s.named(2, "a (test-host's unsaved changes 2026-12-03 090507).txt"); got != "mineinal" {
+				t.Errorf("the Recovered copy has %q, %t; want %q", got, ok, "mineinal")
+			}
+			if got, _ := s.content(3); got != "over" {
+				t.Errorf("the file has %q, want %q", got, "over")
+			}
+		})
+	}
+}
+
 // TestADeleteLeavesOlderReaders deletes a file at the close of an open made
 // before another Session saved it. A reader of that same older version keeps
 // it.

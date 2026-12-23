@@ -704,6 +704,19 @@ func (d *Dir) Renew(id, gen uint64) {
 	d.renewLocked(id, gen)
 }
 
+// Leave is Renew for when the file's content is replaced whole, on top of
+// Generation gen: it leaves the current Copy even with changes unsaved. They
+// were made to an earlier version than the one replaced, so they aren't
+// dropped with it. Their open saves them to a Conflicted copy, or if it has
+// closed, they're recovered at the next start.
+func (d *Dir) Leave(id, gen uint64) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if c := d.copies[id]; c != nil && c.genLocked() < gen {
+		d.leaveLocked(c)
+	}
+}
+
 func (d *Dir) acquireLocked(id, gen uint64) *Copy {
 	c := d.copies[id]
 	if c == nil {

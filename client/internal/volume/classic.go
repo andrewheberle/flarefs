@@ -107,13 +107,12 @@ func (f *FS) Open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Hand
 	empty := r.GetCreated()
 	if !empty && !e.Folder && replaces(req.Disposition) {
 		// Overwritten or superseded: the content cached, and any this
-		// machine was writing, is gone, as on a local disk. Opens of a
-		// version from before the one overwritten keep theirs, unless it has
-		// unsaved changes: that one is every open's here, whichever version
-		// it's based on (ADR 0043).
+		// machine was writing to it, is gone, as on a local disk. Opens of a
+		// version from before the one overwritten keep theirs, and what they
+		// haven't saved.
 		empty = true
 		f.extents.Apply([]*flarefsv1.Change{{Id: e.ID, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
-		f.work.Renew(e.ID, e.Generation-1)
+		f.work.Leave(e.ID, e.Generation-1)
 		if c := f.work.Peek(e.ID); c != nil {
 			c.Discard()
 			f.work.Release(c)
@@ -243,6 +242,7 @@ func (h *handle) Overwrite(ctx context.Context, supersede bool, attributes uint3
 	// Another Session may have saved the file since it was opened here, as
 	// after a reconnect. Opens of a version from before the one overwritten
 	// keep theirs, as in Open, and this one goes on to the current one.
+	h.fs.work.Leave(h.id, e.Generation-1)
 	c, _ := h.fs.work.AcquireAt(h.id, e.Generation-1)
 	h.mu.Lock()
 	old := h.copy
