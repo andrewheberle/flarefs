@@ -250,6 +250,12 @@ function VolumePage({
     // Who the last attempt was signed in as. Another tab can sign the browser
     // in as someone else, who didn't choose the files waiting to upload.
     let email: string | null = null;
+    const signedInAs = (now: string): void => {
+      if (email !== null && email !== now) {
+        uploads.changeAccount(now);
+      }
+      email = now;
+    };
     // A page that goes with a Handle open would leave its file Locked for the
     // Session's grace (ADR 0040), as a browser closes its WebSocket with
     // another code. A page brought back reconnects.
@@ -278,10 +284,7 @@ function VolumePage({
           if (stopped) {
             return;
           }
-          if (email !== null && email !== account.email) {
-            uploads.changeAccount(account.email);
-          }
-          email = account.email;
+          signedInAs(account.email);
           if (account.volumes.some((v) => v.id === volume)) {
             open();
           } else {
@@ -328,8 +331,29 @@ function VolumePage({
           });
           stopRenewing = keepRenewed(s, browserPage());
           setConnection({ status: "connected", session: s });
-          uploads.connect(s);
+          if (uploads.items.every(({ state }) => state.status === "done")) {
+            uploads.connect(s);
+          } else {
+            // The browser can have signed in as someone else since the check
+            // before this Session, which is then theirs. So it's asked again
+            // before the Session takes uploads from before it.
+            fetchAccount().then(
+              (account) => {
+                if (!stopped && current === s) {
+                  signedInAs(account.email);
+                  uploads.connect(s);
+                }
+              },
+              () => {
+                // Reconnects, which checks the sign-in again.
+                if (!stopped && current === s) {
+                  s.close();
+                }
+              },
+            );
+          }
           s.onClose(() => {
+            current = null;
             dropped = s.resumable;
             uploads.connect(null);
             if (!stopped) {

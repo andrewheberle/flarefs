@@ -296,6 +296,43 @@ test("files waiting to upload aren't uploaded as someone else who signs in", asy
   await expect(link(page, "one.bin")).toHaveCount(0);
 });
 
+test("nor as someone who signs in while the page reconnects", async ({ context, page }) => {
+  const drop = await droppable(page);
+  const writer = await start(context, page);
+  await writer.mkdir(["Race"]);
+  await page.goto("/v/dev/Race/");
+  const chunks = await holdChunks(page);
+  await choose(
+    page,
+    { name: "one.bin", content: randomBytes(3 * 1024 * 1024) },
+    { name: "two.bin", content: randomBytes(3 * 1024 * 1024) },
+    { name: "three.txt", content: Buffer.from("three") },
+  );
+  await expect.poll(chunks.held).toBeGreaterThan(1);
+  await chunks.release();
+  // The check before the new Session still finds alice, and bob has signed in
+  // by the time the page opens it.
+  await page.route(
+    /\/api\/volumes$/,
+    async (route) => {
+      const response = await route.fetch();
+      expect(await response.json()).toMatchObject({ email: "alice@example.com" });
+      await fetch(`${PROVIDER}/as?email=${encodeURIComponent("bob@example.com")}`);
+      const other = await context.newPage();
+      await other.goto("/login?next=/");
+      await expect(other.getByText("bob@example.com")).toBeVisible();
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
+  await drop();
+  await expect(upload(page, "three.txt")).toContainText("This browser is now signed in as bob@example.com");
+  await expect(page.getByRole("toolbar")).toBeVisible();
+  await expect(link(page, "three.txt")).toHaveCount(0);
+  await upload(page, "three.txt").getByRole("button", { name: "Try again" }).click();
+  await expect(upload(page, "three.txt")).toContainText("Uploaded");
+});
+
 test("a phone can upload", async ({ context, page }) => {
   const writer = await start(context, page);
   await writer.mkdir(["Photos"]);
