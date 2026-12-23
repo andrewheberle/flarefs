@@ -57,7 +57,7 @@ func TestReleaseKeepsLocalPathsOutOfAPushedLog(t *testing.T) {
 				dirs:          map[uint64]*dir{},
 				files:         map[uint64]*openFile{},
 			}
-			fh := r.addFile(&flushCountingFile{File: fsys.newFile(3, true), errs: []error{failure}})
+			fh := r.addFile(&openFile{File: &flushCountingFile{File: fsys.newFile(3, true), errs: []error{failure}}})
 			in := fuse.InHeader{NodeId: 3}
 			if _, st := r.Write(nil, &fuse.WriteIn{InHeader: in, Fh: fh}, []byte("X")); st != fuse.OK {
 				t.Fatalf("Write = %v", st)
@@ -118,7 +118,7 @@ func TestReleaseCommitsWritesAfterTheLastFlush(t *testing.T) {
 				files:         map[uint64]*openFile{},
 			}
 			f := &flushCountingFile{File: fsys.newFile(3, true), errs: tt.errs}
-			fh := r.addFile(f)
+			fh := r.addFile(&openFile{File: f})
 			in := fuse.InHeader{NodeId: 3}
 			for _, req := range strings.Fields(tt.requests) {
 				switch req {

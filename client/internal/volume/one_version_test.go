@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/data"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
@@ -906,5 +907,240 @@ func TestAReaderOpensAsTheWriterCloses(t *testing.T) {
 		if err := r.Close(); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// TestAnOpenKnowsItsVersion checks what each open tells an adapter whose
+// kernel would mix versions (vfs.Versioned): which opens are on the same
+// one, whether another Session has saved the file since, and the size it
+// has (ADR 0049, #619).
+func TestAnOpenKnowsItsVersion(t *testing.T) {
+	type opens struct {
+		writer vfs.File
+		// elsewhere has another Session save the file.
+		elsewhere func(content string)
+	}
+	for _, tt := range []struct {
+		name string
+		do   func(t *testing.T, o opens)
+		// superseded is whether the reader's version is an older one then,
+		// and size is the size of it. A new open shares it if not.
+		superseded bool
+		size       uint64
+	}{
+		{"nothing's saved", func(*testing.T, opens) {}, false, 8},
+		{"saved elsewhere", func(_ *testing.T, o opens) { o.elsewhere("theirs, longer") }, true, 8},
+		{"saved here", func(t *testing.T, o opens) {
+			mustWrite(t, o.writer, "mine, longer", 0)
+			if err := o.writer.Flush(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}, false, 12},
+		{"saved here, then elsewhere", func(t *testing.T, o opens) {
+			mustWrite(t, o.writer, "mine, longer", 0)
+			if err := o.writer.Flush(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			o.elsewhere("theirs")
+		}, true, 12},
+		// A new open gets the unsaved changes too, so there's one version.
+		{"written here, then saved elsewhere", func(t *testing.T, o opens) {
+			mustWrite(t, o.writer, "mine, longer", 0)
+			o.elsewhere("theirs")
+		}, false, 12},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newServer()
+			v := testVolume(t, s, t.TempDir())
+			ctx := t.Context()
+			id := find(t, v, "Docs", "a.txt").ID
+			writer, err := v.OpenWrite(ctx, id, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reader, err := v.OpenRead(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if a, b := reader.(vfs.Versioned).Version(), writer.(vfs.Versioned).Version(); a != b {
+				t.Error("two opens of one version say they're of two")
+			}
+			tt.do(t, opens{writer, func(b string) {
+				s.commitElsewhere(3, []byte(b))
+				s.mu.Lock()
+				e := s.entry(3)
+				s.mu.Unlock()
+				v.Apply([]*flarefsv1.Change{{Id: 3, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT, Entry: e}})
+			}})
+
+			e, err := v.GetInfo(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := reader.(vfs.Versioned)
+			if got := r.Superseded(e.Generation); got != tt.superseded {
+				t.Errorf("before the next open, Superseded = %t, want %t", got, tt.superseded)
+			}
+			next, err := v.OpenRead(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := r.Superseded(e.Generation); got != tt.superseded {
+				t.Errorf("after the next open, Superseded = %t, want %t", got, tt.superseded)
+			}
+			if got := r.Superseded(0); got != tt.superseded {
+				t.Errorf("after the next open, going by the opens alone, Superseded = %t, want %t", got, tt.superseded)
+			}
+			if next.(vfs.Versioned).Superseded(e.Generation) {
+				t.Error("the next open says it's superseded")
+			}
+			if same := r.Version() == next.(vfs.Versioned).Version(); same == tt.superseded {
+				t.Errorf("the next open is of the same version: %t, want %t", same, !tt.superseded)
+			}
+			at := r.At(e)
+			if at.Size != tt.size {
+				t.Errorf("the size of the reader's version is %d, want %d", at.Size, tt.size)
+			}
+			if at.ID != id || at.Name != e.Name || at.Parent != e.Parent {
+				t.Errorf("At changed the file from %+v to %+v", e, at)
+			}
+			b := make([]byte, 100)
+			if n, _ := reader.ReadAt(ctx, b, 0); uint64(n) != tt.size {
+				t.Errorf("the reader reads %d bytes, but says its version has %d", n, tt.size)
+			}
+			_ = writer.Close()
+			if err := errors.Join(reader.Close(), next.Close()); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
+// TestAnOlderVersionsTimes checks the times an older version is shown with
+// once another Session has saved the file: those it last had, whoever set
+// them here, and not those of the newer version.
+func TestAnOlderVersionsTimes(t *testing.T) {
+	past := time.Date(2020, 5, 17, 12, 0, 0, 0, time.UTC)
+	write := func(t *testing.T, _ *FS, w vfs.File) { mustWrite(t, w, "mine", 0) }
+	set := func(t *testing.T, fsys *FS, _ vfs.File) {
+		if _, err := fsys.SetInfo(t.Context(), 3, vfs.Info{Written: &past}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save := func(t *testing.T, _ *FS, w vfs.File) {
+		if err := w.Flush(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tt := range []struct {
+		name string
+		do   []func(*testing.T, *FS, vfs.File)
+		past bool // whether the time is the one that was set
+	}{
+		{"nothing's done here", nil, false},
+		{"the time is set", []func(*testing.T, *FS, vfs.File){set}, true},
+		{"written and saved", []func(*testing.T, *FS, vfs.File){write, save}, false},
+		{"written, the time is set, and saved", []func(*testing.T, *FS, vfs.File){write, set, save}, true},
+		{"written and saved, and the time is set", []func(*testing.T, *FS, vfs.File){write, save, set}, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newServer()
+			fsys := newWriteFS(t, s, t.TempDir())
+			w, err := fsys.OpenWrite(t.Context(), 3, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, err := fsys.OpenRead(t.Context(), 3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, do := range tt.do {
+				do(t, fsys, w)
+			}
+			if err := w.Close(); err != nil {
+				t.Fatal(err)
+			}
+			before, err := fsys.GetInfo(t.Context(), 3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if before.Written.Equal(past) != tt.past {
+				t.Fatalf("before the other Session's save, it was written at %v", before.Written)
+			}
+			s.mu.Lock()
+			s.files[3].written = time.Now().Add(time.Hour).UnixNano()
+			s.mu.Unlock()
+			theirs(s, fsys)
+			now, err := fsys.GetInfo(t.Context(), 3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if now.Written.Equal(before.Written) {
+				t.Fatal("the other Session's save left the time as it was, so this can't tell the two apart")
+			}
+			at := r.(vfs.Versioned).At(now)
+			if !at.Written.Equal(before.Written) || !at.Changed.Equal(before.Changed) {
+				t.Errorf("the reader's version was written at %v and changed at %v, want %v and %v", at.Written, at.Changed, before.Written, before.Changed)
+			}
+			if err := r.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
+// TestAVersionWithUnsavedChanges checks what a version is shown with while
+// there are changes to it still to be saved: their size and times, as a
+// listing shows them.
+func TestAVersionWithUnsavedChanges(t *testing.T) {
+	past := time.Date(2020, 5, 17, 12, 0, 0, 0, time.UTC)
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	w, err := fsys.OpenWrite(t.Context(), 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, ok := fsys.Known(3)
+	if !ok {
+		t.Fatal("the open file isn't known")
+	}
+	mustWrite(t, w, "mine, longer", 0)
+	if _, err := fsys.SetInfo(t.Context(), 3, vfs.Info{Written: &past}); err != nil {
+		t.Fatal(err)
+	}
+	if at := w.(vfs.Versioned).At(server); at.Size != 12 || !at.Written.Equal(past) {
+		t.Errorf("the version has %d bytes, written at %v; want 12, %v", at.Size, at.Written, past)
+	}
+	if err := errors.Join(w.Flush(t.Context()), w.Close()); err != nil {
+		t.Error(err)
+	}
+}
+
+// TestAnOwnCommitDoesntSupersede asks an open whether it's superseded while
+// this machine's own Commit is under way, when the file's new Generation is
+// known before the Working copy has moved on to it.
+func TestAnOwnCommitDoesntSupersede(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	f, err := fsys.OpenRead(t.Context(), 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := f.(*handle)
+	fsys.beginCommit(3)
+	got := make(chan bool)
+	go func() { got <- h.Superseded(h.gen + 1) }()
+	select {
+	case v := <-got:
+		t.Fatalf("Superseded = %t during the Commit, without waiting for it", v)
+	case <-time.After(50 * time.Millisecond):
+	}
+	h.copy.Advance(h.gen + 1)
+	fsys.endCommit(3)
+	if <-got {
+		t.Error("this machine's own Commit superseded the open")
+	}
+	if err := f.Close(); err != nil {
+		t.Error(err)
 	}
 }

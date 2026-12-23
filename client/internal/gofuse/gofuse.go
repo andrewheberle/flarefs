@@ -2,8 +2,9 @@
 
 // Package gofuse mounts a vfs.FileSystem on Linux with go-fuse's raw API.
 // It's thin: it translates FUSE requests into vfs calls and back, and holds
-// no state beyond open files and directory listings. FUSE node IDs are the Volume's
-// file IDs, whose root is 1, as FUSE's is.
+// little state beyond open files and directory listings. FUSE node IDs are
+// the Volume's file IDs, whose root is 1, as FUSE's is, but for files that
+// are open at more than one version (nodes.go).
 package gofuse
 
 import (
@@ -148,6 +149,8 @@ type rawFS struct {
 	files  map[uint64]*openFile
 	nextFh uint64
 
+	nodes nodes
+
 	notesMu      sync.RWMutex
 	notes        chan note
 	notesClosed  bool
@@ -157,6 +160,8 @@ type rawFS struct {
 // openFile is a file the kernel has open.
 type openFile struct {
 	vfs.File
+	// node is the node it's an open of, set as it's added there.
+	node uint64
 	// unflushed is set while a write has come since the last flush began.
 	// Release then has something to commit: the kernel sends a flush at
 	// each close, so such a write came through a mapping that outlived
@@ -196,21 +201,45 @@ func (r *rawFS) Lookup(cancel <-chan struct{}, header *fuse.InHeader, name strin
 		}
 		return st
 	}
-	r.entryOut(out, e)
+	r.entryOut(out, e, r.nodes.lookup(e))
 	return fuse.OK
 }
 
 func (r *rawFS) GetAttr(cancel <-chan struct{}, in *fuse.GetAttrIn, out *fuse.AttrOut) fuse.Status {
 	ctx, o := r.begin(ctxOf(cancel), "getattr")
 	defer o.end()
-	e, err := r.fsys.GetInfo(ctx, in.NodeId)
+	e, err := r.fsys.GetInfo(ctx, r.nodes.file(in.NodeId))
 	if err != nil {
 		return o.fail(err)
+	}
+	open, older := r.nodes.older(in.NodeId, e)
+	if older && open == nil {
+		return errOlder
+	}
+	return r.attrOut(out, e, open, older)
+}
+
+// errOlder answers a request for a file that reached an older version's node.
+// The kernel looks the name up again, and gets the file's node.
+const errOlder = fuse.Status(syscall.ESTALE)
+
+// attrOut answers with a node's attributes, given e, its file as it is now,
+// and what nodes.older says of it: an open's version has a size and times of
+// its own.
+func (r *rawFS) attrOut(out *fuse.AttrOut, e vfs.Entry, open *openFile, older bool) fuse.Status {
+	if older && open != nil {
+		if v, ok := open.File.(vfs.Versioned); ok {
+			e = v.At(e)
+		}
 	}
 	out.SetTimeout(r.opts.Timeout)
 	r.fill(&out.Attr, e)
 	return fuse.OK
 }
+
+// Forget comes once the kernel has let go of a node, which it had from
+// lookups replies.
+func (r *rawFS) Forget(node, lookups uint64) { r.nodes.forget(node, lookups) }
 
 func (r *rawFS) OpenDir(cancel <-chan struct{}, in *fuse.OpenIn, out *fuse.OpenOut) fuse.Status {
 	ctx, o := r.begin(ctxOf(cancel), "opendir")
@@ -315,7 +344,9 @@ func (r *rawFS) Release(_ <-chan struct{}, in *fuse.ReleaseIn) {
 	f, ok := r.files[in.Fh]
 	delete(r.files, in.Fh)
 	r.mu.Unlock()
+	id := r.nodes.file(in.NodeId)
 	if ok {
+		r.nodes.close(f)
 		if f.unflushed.Load() {
 			if err := f.Flush(ctx); err != nil {
 				o.record(err)
@@ -326,7 +357,7 @@ func (r *rawFS) Release(_ <-chan struct{}, in *fuse.ReleaseIn) {
 				// unsaved. It may also name a file in the cache folder.
 				if !errors.Is(err, vfs.ErrNoSpace) && !errors.Is(err, vfs.ErrChangedElsewhere) {
 					r.opts.Logger.Error("committing changes made through a mapping after the file was closed: any not committed are kept on this machine, for the file's next save or the next start",
-						slog.Uint64("id", in.NodeId), logattr.Local("err", err))
+						slog.Uint64("id", id), logattr.Local("err", err))
 				}
 			}
 		}
@@ -407,7 +438,8 @@ func (r *rawFS) notifier() {
 			if n.attrs {
 				off = -1
 			}
-			st = r.server.InodeNotify(n.id, off, 0)
+			// An older version's node has nothing to forget.
+			st = r.server.InodeNotify(r.nodes.node(n.id), off, 0)
 		}
 		// ENOENT means the kernel had nothing cached for it.
 		if st != fuse.OK && st != fuse.ENOENT {

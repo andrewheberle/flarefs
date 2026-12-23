@@ -245,6 +245,12 @@ func (f *FS) overlay(e vfs.Entry) vfs.Entry {
 	if !ok || !v.Dirty {
 		return e
 	}
+	return withUnsaved(e, v)
+}
+
+// withUnsaved returns e with the size and times of the Working copy that v is
+// the View of, which has unsaved changes.
+func withUnsaved(e vfs.Entry, v work.View) vfs.Entry {
 	e.Size = uint64(v.Size)
 	if !v.Written.IsZero() {
 		e.Written = v.Written
@@ -368,6 +374,7 @@ func (f *FS) Truncate(ctx context.Context, id uint64, size int64) error {
 // were opened (#434). Pushes carry only other Sessions' changes. It
 // doesn't block.
 func (f *FS) Apply(changes []*flarefsv1.Change) {
+	f.noteVersions(changes)
 	f.extents.Apply(changes)
 	f.Cache.Apply(changes)
 	for _, c := range changes {
@@ -396,8 +403,30 @@ func (f *FS) Apply(changes []*flarefsv1.Change) {
 // Handle a resume kept can't have had another writer (ADR 0043), and
 // registering one again finds whether it did. It doesn't block.
 func (f *FS) CatchUp(changes []*flarefsv1.Change) {
+	f.noteVersions(changes)
 	f.extents.Apply(changes)
 	f.Cache.Apply(changes)
+}
+
+// noteVersions has the opens of the files whose content changes are about to
+// replace note what's known of them now, which is what their version has from
+// then on (handle.At).
+func (f *FS) noteVersions(changes []*flarefsv1.Change) {
+	for _, c := range changes {
+		if c.GetKind() != flarefsv1.ChangeKind_CHANGE_KIND_CONTENT {
+			continue
+		}
+		e, ok := f.Known(c.GetId())
+		if !ok {
+			continue
+		}
+		f.hmu.Lock()
+		hs := slices.Clone(f.handles[c.GetId()])
+		f.hmu.Unlock()
+		for _, h := range hs {
+			h.noteVersion(e)
+		}
+	}
 }
 
 // Reset clears both caches, for a reconnect that couldn't catch up.

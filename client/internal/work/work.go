@@ -783,6 +783,20 @@ func (d *Dir) forgetLocked(c *Copy) bool {
 	return true
 }
 
+// Behind reports whether another Session has moved the file on from the
+// opens that share c, gen being its Generation now: a later open has left
+// them on it, or the next one will. With unsaved changes it won't, as
+// AcquireAt has it share those.
+func (d *Dir) Behind(c *Copy, gen uint64) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.copies[c.id] != c {
+		return true
+	}
+	v, ok := c.View()
+	return c.genLocked() < gen && (!ok || !v.Dirty)
+}
+
 // Current returns the file's current Copy, or nil, without holding a
 // reference: only to tell which opens have it.
 func (d *Dir) Current(id uint64) *Copy {

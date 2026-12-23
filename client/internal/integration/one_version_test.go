@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"runtime"
 	"testing"
 	"time"
 )
@@ -24,11 +23,8 @@ const oldSize = 8 << 20
 // read the other mount's throughout (ADR 0043, #617). The name puts it in
 // the Windows job's mounts tests too.
 //
-// On Linux, the kernel keeps one set of cached pages and one size for the
-// file, whichever version an open is on, so opens of two versions can read
-// each other's (#619). The test logs that, and fails only if the client itself
-// answers with the wrong version, which it can tell where nothing's cached:
-// when the first reader goes on before the new open has read as far.
+// On Linux that needs the kernel to keep the two versions apart too, as it
+// caches one set of pages and one size for each node (ADR 0049, #619).
 func TestTwoMountsAnOpenKeepsItsVersion(t *testing.T) {
 	a := startMount(t, "")
 	b := startMount(t, "")
@@ -48,20 +44,12 @@ func TestTwoMountsAnOpenKeepsItsVersion(t *testing.T) {
 				}
 				t.Run(name, func(t *testing.T) {
 					old, updated := readTwoVersions(t, a, b, saved, size.n, all)
-					// What the kernel's shared pages and size can change.
-					oldShared := runtime.GOOS == "linux" && (all || size.n < oldSize)
-					updatedShared := runtime.GOOS == "linux" && !all && size.n >= oldSize
-					check := func(what, got, want string, shared bool) {
-						switch {
-						case got == want:
-						case shared:
-							t.Logf("known deviation (#619): %s reads %s, want %s", what, got, want)
-						default:
-							t.Errorf("%s reads %s, want %s", what, got, want)
-						}
+					if want := fmt.Sprintf("%d o", blockSize); old != want {
+						t.Errorf("the first reader's second half reads %s, want %s", old, want)
 					}
-					check("the first reader's second half", old, fmt.Sprintf("%d o", blockSize), oldShared)
-					check("the new open", updated, fmt.Sprintf("%d n", size.n), updatedShared)
+					if want := fmt.Sprintf("%d n", size.n); updated != want {
+						t.Errorf("the new open reads %s, want %s", updated, want)
+					}
 				})
 			}
 		}

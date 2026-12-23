@@ -52,6 +52,9 @@ type handle struct {
 	cleaning atomic.Bool
 
 	mu sync.Mutex
+	// entry is the file as it was when it was opened, or as it last was in
+	// the open's version (noteVersion).
+	entry vfs.Entry
 	// gen is the file's Generation when it was opened, or overwritten: the
 	// base for a Working copy that starts empty.
 	gen     uint64
@@ -100,7 +103,7 @@ func (f *FS) handleOn(e vfs.Entry, h uint64, empty bool, o *flarefsv1.Open, kept
 		want = flarefsv1.Want_WANT_FOLDER
 	}
 	return &handle{
-		fs: f, id: e.ID, folder: e.Folder, writable: o.GetAccess().GetWrite(), gen: e.Generation, created: empty, kept: kept,
+		fs: f, id: e.ID, folder: e.Folder, entry: e, writable: o.GetAccess().GetWrite(), gen: e.Generation, created: empty, kept: kept,
 		reopen: &flarefsv1.Open{
 			Disposition: flarefsv1.Disposition_DISPOSITION_OPEN, Want: want,
 			Access: o.GetAccess(), Share: o.GetShare(), Posix: o.GetPosix(),
@@ -307,6 +310,54 @@ func (h *handle) endsBy(off int64) bool {
 // unread takes back a read that counted in h.followed, as its result was
 // thrown away. Counting, rather than marking, leaves the others' alone.
 func (h *handle) unread() { h.followed.Add(-1) }
+
+var _ vfs.Versioned = (*handle)(nil)
+
+// Version implements vfs.Versioned: opens of one version share a Working
+// copy.
+func (h *handle) Version() any { return h.copy }
+
+// Superseded implements vfs.Versioned.
+func (h *handle) Superseded(gen uint64) bool {
+	if h.folder || !h.fs.work.Behind(h.copy, gen) {
+		return false
+	}
+	// It may be this Session's own Commit, whose Generation the cache has
+	// before the Working copy does.
+	h.fs.waitCommits(h.id)
+	return h.fs.work.Behind(h.copy, gen)
+}
+
+// noteVersion notes e, the file as this Session last knew it, if that's in
+// the open's version.
+func (h *handle) noteVersion(e vfs.Entry) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.copy != nil && e.Generation == h.copy.Generation() {
+		h.entry = e
+	}
+}
+
+// At implements vfs.Versioned. The size is that of what's read, and the
+// times are the version's last, as far as they're known (noteVersion), or
+// those of what's still to be saved.
+func (h *handle) At(e vfs.Entry) vfs.Entry {
+	h.mu.Lock()
+	entry, content, created := h.entry, h.content, h.created
+	h.mu.Unlock()
+	e.Size, e.Written, e.Changed = entry.Size, entry.Written, entry.Changed
+	switch v, ok := h.copy.View(); {
+	case ok && v.Dirty:
+		return withUnsaved(e, v)
+	case ok:
+		e.Size = uint64(v.Size)
+	case content != nil:
+		e.Size = uint64(content.Size())
+	case created:
+		e.Size = 0
+	}
+	return e
+}
 
 // asOpened returns the server's content if it's all that has been read through
 // h: the version it opened, which needs nothing of this Session's. It

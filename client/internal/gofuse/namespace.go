@@ -4,6 +4,7 @@ package gofuse
 
 import (
 	"context"
+	"log/slog"
 	"math"
 	"syscall"
 	"time"
@@ -17,21 +18,51 @@ import (
 func (r *rawFS) Open(cancel <-chan struct{}, in *fuse.OpenIn, out *fuse.OpenOut) fuse.Status {
 	ctx, o := r.begin(ctxOf(cancel), "open")
 	defer o.end()
+	id := r.nodes.file(in.NodeId)
+	open, older := r.nodes.state(in.NodeId)
+	if open != nil && !older {
+		// Found out before it's opened, which can call the server.
+		if e, err := r.fsys.GetInfo(ctx, id); err == nil {
+			older = superseded(open.File, e.Generation)
+		}
+	}
+	if older {
+		return errOlder
+	}
 	var f vfs.File
 	var err error
 	switch in.Flags & syscall.O_ACCMODE {
 	case syscall.O_RDONLY:
 		// Reading registers no Handle (ADR 0006), so it makes no call.
-		f, err = r.fsys.OpenRead(ctx, in.NodeId)
+		f, err = r.fsys.OpenRead(ctx, id)
 	case syscall.O_WRONLY:
-		f, err = r.fsys.OpenWrite(ctx, in.NodeId, false)
+		f, err = r.fsys.OpenWrite(ctx, id, false)
 	default:
-		f, err = r.fsys.OpenWrite(ctx, in.NodeId, true)
+		f, err = r.fsys.OpenWrite(ctx, id, true)
 	}
 	if err != nil {
 		return o.fail(err)
 	}
-	out.Fh = r.addFile(f)
+	of := &openFile{File: f}
+	ok := r.nodes.open(in.NodeId, of)
+	if ok {
+		// Another Session may have saved the file since it was opened, and a
+		// lookup before the node had this open given it the newer version's
+		// size. One from now on gives the file another node.
+		if e, err := r.fsys.GetInfo(ctx, id); err == nil && superseded(f, e.Generation) {
+			r.nodes.close(of)
+			ok = false
+		}
+	}
+	if !ok {
+		// It's not on the version that the node is, or is about to be.
+		if err := f.Close(); err != nil {
+			o.record(err)
+			r.opts.Logger.Warn("closing a file", slog.Any("err", err))
+		}
+		return errOlder
+	}
+	out.Fh = r.addFile(of)
 	// Without FOPEN_KEEP_CACHE the kernel drops its cached pages for the
 	// file at each open, so an open always sees the current content
 	// (close-to-open consistency).
@@ -60,8 +91,9 @@ func (r *rawFS) Create(cancel <-chan struct{}, in *fuse.CreateIn, name string, o
 	if err != nil {
 		return o.fail(err)
 	}
-	r.entryOut(&out.EntryOut, e)
-	out.Fh = r.addFile(f)
+	of := &openFile{File: f}
+	r.entryOut(&out.EntryOut, e, r.nodes.create(e, of))
+	out.Fh = r.addFile(of)
 	out.OpenFlags = 0
 	return fuse.OK
 }
@@ -77,7 +109,7 @@ func (r *rawFS) Mkdir(cancel <-chan struct{}, in *fuse.MkdirIn, name string, out
 	if err != nil {
 		return o.fail(err)
 	}
-	r.entryOut(out, e)
+	r.entryOut(out, e, r.nodes.lookup(e))
 	return fuse.OK
 }
 
@@ -126,7 +158,8 @@ func (r *rawFS) Rename(cancel <-chan struct{}, in *fuse.RenameIn, oldName, newNa
 func (r *rawFS) SetAttr(cancel <-chan struct{}, in *fuse.SetAttrIn, out *fuse.AttrOut) fuse.Status {
 	ctx, o := r.begin(ctxOf(cancel), "setattr")
 	defer o.end()
-	e, err := r.fsys.GetInfo(ctx, in.NodeId)
+	id := r.nodes.file(in.NodeId)
+	e, err := r.fsys.GetInfo(ctx, id)
 	if err != nil {
 		return o.fail(err)
 	}
@@ -141,8 +174,16 @@ func (r *rawFS) SetAttr(cancel <-chan struct{}, in *fuse.SetAttrIn, out *fuse.At
 	// the size sets them through the Working copy, as a write would.
 	size, sized := in.GetSize()
 	same := sized && size == e.Size && !e.Folder
+	if sized {
+		if _, older := r.nodes.older(in.NodeId, e); older {
+			if _, ok := in.GetFh(); !ok {
+				return errOlder
+			}
+			same = false // e is another version than the open's, which decides
+		}
+	}
 	if sized && !same {
-		if e, err = r.truncate(ctx, in, size); err != nil {
+		if e, err = r.truncate(ctx, in, id, size); err != nil {
 			return o.fail(err)
 		}
 	}
@@ -162,7 +203,7 @@ func (r *rawFS) SetAttr(cancel <-chan struct{}, in *fuse.SetAttrIn, out *fuse.At
 		info.Written = &t
 		changed = true
 	} else if same {
-		if e, err = r.touch(ctx, in.NodeId); err != nil {
+		if e, err = r.touch(ctx, id); err != nil {
 			return o.fail(err)
 		}
 	}
@@ -171,13 +212,13 @@ func (r *rawFS) SetAttr(cancel <-chan struct{}, in *fuse.SetAttrIn, out *fuse.At
 		changed = true
 	}
 	if changed {
-		if e, err = r.fsys.SetInfo(ctx, in.NodeId, info); err != nil {
+		if e, err = r.fsys.SetInfo(ctx, id, info); err != nil {
 			return o.fail(err)
 		}
 	}
-	out.SetTimeout(r.opts.Timeout)
-	r.fill(&out.Attr, e)
-	return fuse.OK
+	// Never ESTALE, by now: the kernel would make the change again.
+	open, older := r.nodes.older(in.NodeId, e)
+	return r.attrOut(out, e, open, older)
 }
 
 // toucher is a file system that can set a file's times as a change to
@@ -200,7 +241,7 @@ func (r *rawFS) touch(ctx context.Context, id uint64) (vfs.Entry, error) {
 // truncate changes a file's size: through the open file if the kernel
 // names one, as for ftruncate and open with O_TRUNC, which commits at its
 // close, or else through a Handle of its own, committed at once.
-func (r *rawFS) truncate(ctx context.Context, in *fuse.SetAttrIn, size uint64) (vfs.Entry, error) {
+func (r *rawFS) truncate(ctx context.Context, in *fuse.SetAttrIn, id, size uint64) (vfs.Entry, error) {
 	if size > math.MaxInt64 {
 		return vfs.Entry{}, syscall.EFBIG
 	}
@@ -212,12 +253,12 @@ func (r *rawFS) truncate(ctx context.Context, in *fuse.SetAttrIn, size uint64) (
 		}
 		err = f.Truncate(ctx, int64(size))
 	} else {
-		err = r.fsys.Truncate(ctx, in.NodeId, int64(size))
+		err = r.fsys.Truncate(ctx, id, int64(size))
 	}
 	if err != nil {
 		return vfs.Entry{}, err
 	}
-	return r.fsys.GetInfo(ctx, in.NodeId)
+	return r.fsys.GetInfo(ctx, id)
 }
 
 func (r *rawFS) Write(cancel <-chan struct{}, in *fuse.WriteIn, data []byte) (uint32, fuse.Status) {
@@ -293,19 +334,19 @@ func (r *rawFS) Mknod(<-chan struct{}, *fuse.MknodIn, string, *fuse.EntryOut) fu
 	return fuse.EPERM
 }
 
-// entryOut describes a new entry to the kernel.
-func (r *rawFS) entryOut(out *fuse.EntryOut, e vfs.Entry) {
-	out.NodeId = e.ID
+// entryOut describes a new entry to the kernel, which has the node ID node.
+func (r *rawFS) entryOut(out *fuse.EntryOut, e vfs.Entry, node uint64) {
+	out.NodeId = node
 	out.SetEntryTimeout(r.opts.Timeout)
 	out.SetAttrTimeout(r.opts.Timeout)
 	r.fill(&out.Attr, e)
 }
 
 // addFile keeps an open file, returning its file handle.
-func (r *rawFS) addFile(f vfs.File) uint64 {
+func (r *rawFS) addFile(f *openFile) uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.nextFh++
-	r.files[r.nextFh] = &openFile{File: f}
+	r.files[r.nextFh] = f
 	return r.nextFh
 }

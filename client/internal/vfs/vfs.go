@@ -260,6 +260,23 @@ type File interface {
 	Close() error
 }
 
+// Versioned is a File that keeps to one version of its file while it's open
+// (ADR 0043), for an adapter whose kernel would mix versions.
+type Versioned interface {
+	// Version is equal for opens of a file that read the same version, and
+	// that this machine's own saves take to the next one together.
+	Version() any
+	// Superseded reports whether another Session has saved the file since
+	// the open's version, given the file's Generation as it is now. It's
+	// true whatever gen is once there has been an open of a later version.
+	// It can wait for a save of this machine's that's under way, whose
+	// Generation gen may be.
+	Superseded(gen uint64) bool
+	// At returns e, the file as it is now, with the size and times it has in
+	// the open's version.
+	At(e Entry) Entry
+}
+
 // ChangeKind is what another Session changed.
 type ChangeKind int
 
@@ -303,7 +320,7 @@ type ChangeObserver interface {
 // has changed elsewhere. Its methods must not block.
 type Invalidator interface {
 	// InvalidateEntry says the name in parent may now name something else,
-	// or nothing.
+	// or nothing, or another version of the file it did.
 	InvalidateEntry(parent uint64, name string)
 	// InvalidateInode says the attributes, the content or, for a folder,
 	// the listing of id may have changed.

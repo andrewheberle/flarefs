@@ -413,6 +413,11 @@ func (c *Cache) Apply(changes []*flarefsv1.Change) {
 		if observer != nil {
 			observed = append(observed, c.observedLocked(ch, n))
 		}
+		if kind == flarefsv1.ChangeKind_CHANGE_KIND_CONTENT && n != nil && n.name != "" {
+			// An open keeps to the version it opened, so the name may now
+			// be another node's (ADR 0049).
+			entries = append(entries, entryRef{n.parent, n.name})
+		}
 		nameChanged := kind != flarefsv1.ChangeKind_CHANGE_KIND_INFO && kind != flarefsv1.ChangeKind_CHANGE_KIND_CONTENT
 		if nameChanged {
 			// Tell the kernel to forget the old name, and the folders'
