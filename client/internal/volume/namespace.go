@@ -222,6 +222,8 @@ func (f *FS) setInfoCall(ctx context.Context, id uint64, info vfs.Info) (vfs.Ent
 // it and be recorded over them. The SetInfo is written before it returns,
 // so this Session's later calls reach the server after it. A refusal is
 // logged, and drops the cached entry so the next lookup asks the server.
+// One that can't be sent, as while the connection is down, leaves the entry,
+// unless a reply was skipped for it.
 func (f *FS) setTimesLater(ctx context.Context, id uint64, info vfs.Info) (vfs.Entry, error) {
 	e, err := f.Cache.GetInfo(ctx, id)
 	if err != nil {
@@ -237,7 +239,9 @@ func (f *FS) setTimesLater(ctx context.Context, id uint64, info vfs.Info) (vfs.E
 		})
 	}), setInfoMessage(id, info))
 	if err != nil {
-		sent.answered(nil)
+		if sent.failed() {
+			f.Apply([]*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_INFO}})
+		}
 		return vfs.Entry{}, fmt.Errorf("changing the times of %d: %w", id, err)
 	}
 	if info.Created != nil {
@@ -253,7 +257,7 @@ func (f *FS) setTimesLater(ctx context.Context, id uint64, info vfs.Info) (vfs.E
 	sent.unanswered(func() { f.Updated(e) })
 	go func() {
 		if _, err := wait(ctx); err != nil {
-			sent.answered(nil)
+			sent.failed()
 			f.log.WarnContext(ctx, "changing a file's times", slog.Uint64("id", id), slog.Any("err", err))
 			f.Apply([]*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_INFO}})
 		}
@@ -265,8 +269,16 @@ func (f *FS) setTimesLater(ctx context.Context, id uint64, info vfs.Info) (vfs.E
 // file, so their replies and the times recorded ahead of them end as the
 // server has them.
 type sentTimes struct {
-	mu      sync.Mutex
-	pending map[uint64]int
+	mu    sync.Mutex
+	files map[uint64]*fileTimes
+}
+
+// fileTimes are one file's.
+type fileTimes struct {
+	pending int
+	// skipped is set if a reply wasn't recorded, as a later SetInfo was
+	// still to be answered.
+	skipped bool
 }
 
 // sentTime is one of them.
@@ -280,32 +292,54 @@ type sentTime struct {
 func (t *sentTimes) sending(id uint64) *sentTime {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.pending == nil {
-		t.pending = map[uint64]int{}
+	if t.files == nil {
+		t.files = map[uint64]*fileTimes{}
 	}
-	t.pending[id]++
+	if t.files[id] == nil {
+		t.files[id] = &fileTimes{}
+	}
+	t.files[id].pending++
 	return &sentTime{of: t, id: id}
 }
 
-// answered notes the reply, or that there will be none, and runs record, if
-// not nil, unless a later SetInfo of the file's times is still to be
-// answered: this reply is from before it, and would undo its times until
-// then. Only the first call counts.
+// answered notes the reply, and runs record unless a later SetInfo of the
+// file's times is still to be answered: this reply is from before it, and
+// would undo its times until then.
 func (s *sentTime) answered(record func()) {
 	s.of.mu.Lock()
 	defer s.of.mu.Unlock()
+	if last, _ := s.end(); last {
+		record()
+	} else if f := s.of.files[s.id]; f != nil {
+		f.skipped = true
+	}
+}
+
+// failed notes that there will be no reply, and reports whether the file's
+// cached entry must be dropped for it: an earlier SetInfo's reply was
+// skipped for this one's, and there's no other to come. Only the first of
+// answered and failed counts.
+func (s *sentTime) failed() (drop bool) {
+	s.of.mu.Lock()
+	defer s.of.mu.Unlock()
+	last, skipped := s.end()
+	return last && skipped
+}
+
+// end takes s off its file's, and reports whether it was the last of them,
+// and whether a reply was skipped meanwhile. s.of.mu is held.
+func (s *sentTime) end() (last, skipped bool) {
 	if s.done {
-		return
+		return false, false
 	}
 	s.done = true
-	s.of.pending[s.id]--
-	if s.of.pending[s.id] > 0 {
-		return
+	f := s.of.files[s.id]
+	f.pending--
+	if f.pending > 0 {
+		return false, false
 	}
-	delete(s.of.pending, s.id)
-	if record != nil {
-		record()
-	}
+	delete(s.of.files, s.id)
+	return true, f.skipped
 }
 
 // unanswered runs record unless the SetInfo has been answered.

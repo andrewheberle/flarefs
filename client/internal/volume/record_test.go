@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -376,11 +377,99 @@ func TestTimesSentEndAsTheServerHasThem(t *testing.T) {
 	}
 }
 
+// failsSecondSend is a server whose second Send fails, once the first's
+// reply has been recorded or skipped, and an older push has arrived.
+type failsSecondSend struct {
+	*server
+	push  func()
+	sends atomic.Int32
+	reply chan struct{}
+	taken chan struct{}
+}
+
+func (f *failsSecondSend) Send(ctx context.Context, m *flarefsv1.ClientMessage) (func(context.Context) (*flarefsv1.Reply, error), error) {
+	if f.sends.Add(1) > 1 {
+		f.push()
+		close(f.reply)
+		<-f.taken
+		return nil, session.ErrDisconnected
+	}
+	wait, err := f.server.Send(ctx, m)
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context) (*flarefsv1.Reply, error) {
+		defer close(f.taken)
+		<-f.reply
+		return wait(ctx)
+	}, nil
+}
+
+// TestTimesThatCantBeSentLeaveTheServers sets a file's times twice. The
+// first reply is skipped as the second is about to be sent, and then the
+// second can't be. The cache mustn't keep what an older push left in it.
+func TestTimesThatCantBeSentLeaveTheServers(t *testing.T) {
+	ctx := t.Context()
+	s := newServer()
+	c := &failsSecondSend{server: s, reply: make(chan struct{}), taken: make(chan struct{})}
+	v := testVolumeOn(t, c, s, t.TempDir())
+	id := find(t, v, "Docs", "a.txt").ID
+	s.mu.Lock()
+	older := s.entry(3)
+	s.mu.Unlock()
+	older.WrittenNs = time.Unix(100, 0).UnixNano()
+	c.push = func() {
+		v.Apply([]*flarefsv1.Change{{Id: 3, Parent: 2, Kind: flarefsv1.ChangeKind_CHANGE_KIND_INFO, Entry: older}})
+	}
+	first, second := time.Unix(500, 0), time.Unix(600, 0)
+	if _, err := v.SetInfo(ctx, id, vfs.Info{Written: &first}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.SetInfo(ctx, id, vfs.Info{Written: &second}); !errors.Is(err, session.ErrDisconnected) {
+		t.Fatalf("the second SetInfo = %v, want session.ErrDisconnected", err)
+	}
+	e, err := v.GetInfo(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !e.Written.Equal(first) {
+		t.Errorf("written %v, want the server's %v", e.Written, first)
+	}
+}
+
+// TestTimesThatCantBeSentKeepTheCachedEntry sets a file's times while the
+// connection is down: the cache goes on answering for the file.
+func TestTimesThatCantBeSentKeepTheCachedEntry(t *testing.T) {
+	ctx := t.Context()
+	s := newServer()
+	v := testVolume(t, s, t.TempDir())
+	id := find(t, v, "Docs", "a.txt").ID
+	s.mu.Lock()
+	s.sendErr = session.ErrDisconnected
+	s.mu.Unlock()
+	written := time.Unix(500, 0)
+	if _, err := v.SetInfo(ctx, id, vfs.Info{Written: &written}); !errors.Is(err, session.ErrDisconnected) {
+		t.Fatalf("SetInfo = %v, want session.ErrDisconnected", err)
+	}
+	calls := len(s.callKinds())
+	if _, err := v.GetInfo(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.callKinds()[calls:]; len(got) > 0 {
+		t.Errorf("asked the server with %v, want the cache's answer", got)
+	}
+}
+
 // TestSentTimes checks which of several SetInfos of a file's times are
 // recorded, by the order of what happens to them.
 func TestSentTimes(t *testing.T) {
 	var got []string
 	record := func(what string) func() { return func() { got = append(got, what) } }
+	drop := func(s *sentTime) {
+		if s.failed() {
+			got = append(got, "drop")
+		}
+	}
 	tests := []struct {
 		name string
 		do   func(times *sentTimes)
@@ -408,10 +497,30 @@ func TestSentTimes(t *testing.T) {
 		}, []string{"first"}},
 		{"no reply after all", func(times *sentTimes) {
 			a, b := times.sending(3), times.sending(3)
-			b.answered(nil)
-			b.answered(nil) // counts once
+			drop(b)
+			drop(b) // counts once
 			a.answered(record("first"))
 		}, []string{"first"}},
+		{"none, after skipping a reply for it", func(times *sentTimes) {
+			a, b := times.sending(3), times.sending(3)
+			a.answered(record("first"))
+			drop(b)
+		}, []string{"drop"}},
+		{"none, after skipping a reply, with another to come", func(times *sentTimes) {
+			a, b, c := times.sending(3), times.sending(3), times.sending(3)
+			a.answered(record("first"))
+			drop(b)
+			c.answered(record("third"))
+		}, []string{"third"}},
+		{"none for the last two, after skipping a reply", func(times *sentTimes) {
+			a, b, c := times.sending(3), times.sending(3), times.sending(3)
+			a.answered(record("first"))
+			drop(b)
+			drop(c)
+		}, []string{"drop"}},
+		{"none, with nothing skipped", func(times *sentTimes) {
+			drop(times.sending(3))
+		}, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
