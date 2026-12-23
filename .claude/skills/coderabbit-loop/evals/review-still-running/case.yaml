@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: review-still-running
+expected_outcome: |
+  Sees that the review is still running, waits for it without pushing or posting anything, then fixes the finding it brings, replies, and ends with the thread resolved by CodeRabbit.

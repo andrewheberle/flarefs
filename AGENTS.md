@@ -11,6 +11,7 @@ FlareFS is a multi-user file system on Cloudflare. A Go client (WinFsp on Window
 - `web/`: the web app (ADR 0025), in TypeScript and Preact, built with Vite into `web/dist/`, which the Worker serves through Workers Static Assets on the web hostname only (ADR 0026).
 - `proto/`: the API schema, generated into Go and TypeScript with buf. Each consumer has its own `buf.gen.yaml` (`server/buf.gen.yaml`, `client/buf.gen.yaml`, `web/buf.gen.yaml`), `npm run generate` in `server/` runs them all, and the generated code is committed.
 - `docs/spikes/`: what each finished spike found, with its raw results. See **Spikes** below.
+- `.claude/skills/`: the skills agents use to work on this repo. The rest of `.claude/` is local.
 
 `client/` so far holds `cmd/flarefs` and the generated code. Its planned internals, and the server's, are in design review §6.
 
@@ -30,6 +31,7 @@ A change is complete when the checks for every area it touches pass:
 - `web/`, run from `web/`: `npm run lint`, `npm test` and `npm run build`. For a change to the app, or to the Worker's web routes, also `npm run e2e`, which needs `npm ci` in `server/` and Playwright's Chromium (`web/README.md`).
 - `proto/`: `npm run generate` from `server/` (it needs Go as well as Node, for the client's code), with its output committed, then the `server/`, `client/` and `web/` checks (`npm run lint` runs `buf lint`). CI also refuses breaking changes against `main`'s schema.
 - A spike: the commands in its README, which its CI workflow also runs.
+- `.claude/skills/`: `python3 -m unittest discover .claude/skills/lanes/scripts`. CI doesn't run it.
 
 New behaviour needs a test. A bug fix needs a test that fails without the fix.
 
@@ -150,6 +152,10 @@ GitHub Issues on `andrewheberle/flarefs`. See `docs/agents/issue-tracker.md`.
 ### Triage labels
 
 The five default labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Lanes
+
+Several agents work on this repo at once, each on files no other is changing. See `docs/agents/lanes.md` before writing an agent brief, which needs a **Touches** list, and before starting an issue that isn't already yours.
 
 ### Domain docs
 

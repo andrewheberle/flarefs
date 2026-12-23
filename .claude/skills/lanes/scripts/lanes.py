@@ -1,0 +1,518 @@
+#!/usr/bin/env python3
+"""Plan parallel work on this repo from what GitHub says.
+
+  lanes.py plan               what to start, review and merge next
+  lanes.py brief ISSUE        an issue as an agent may read it: trusted authors only
+  lanes.py config [...]       show or change what this PC does
+  lanes.py claim ISSUE        take an issue: its branch on GitHub, and a worktree here
+  lanes.py request-review PR  spend a CodeRabbit review on a PR
+
+plan, brief and config only read GitHub. claim and request-review write to it, only
+when this PC isn't on a dry run, and only if the plan agrees.
+"""
+import argparse, datetime as dt, json, os, pathlib, re, subprocess, sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[1] / "coderabbit-loop" / "scripts"))
+import cr  # noqa: E402  the review skill's reader of CodeRabbit
+
+DEFAULTS = {"dry_run": True, "lead": False, "builders": 0, "triage": 0, "max_waiting": 5, "max_prepared": 5}
+REVIEW_EVERY = dt.timedelta(minutes=60)
+CLAIM = "issue/"  # one branch name per issue, so only one PC can create it
+
+# Labels that carry state GitHub doesn't have. docs/agents/triage-labels.md describes them.
+NEXT, GRILL, MERGE, DECIDE, REVIEW = "next", "ready-to-grill", "ready-to-merge", "needs-decision", "review-ready"
+
+# Stages of a PR that keep a builder busy. In the others it waits for CI, CodeRabbit or the user.
+ACTIVE = {"building", "fix", "loop", "update"}
+
+
+# --- What a path means
+
+def shared(path):
+    """Files that many changes touch, and that merge or regenerate without trouble."""
+    return (path.endswith((".md", "go.sum", "package-lock.json", ".release-please-manifest.json"))
+            or path.startswith("docs/") or "/gen/" in path)
+
+
+def shipped(path):
+    """Code that users run, so a change to it is worth a CodeRabbit review."""
+    if not path.startswith(("client/", "server/", "web/", "proto/")) or shared(path):
+        return False
+    return not re.search(
+        r"_test\.go$|\.(test|spec)\.ts$|/testdata/|^server/test/|^web/(test|e2e)/"
+        r"|^client/internal/(integration|scenario|otlptest)/|^client/cmd/flarefs-bench/"
+        r"|/(eslint|vitest|playwright)\.config\.ts$", path)
+
+
+def overlap(a, b):
+    """The paths of a that b also touches. A folder covers everything in it."""
+    def meets(x, y):
+        x, y = x.rstrip("/"), y.rstrip("/")
+        return x == y or x.startswith(y + "/") or y.startswith(x + "/")
+    return sorted(x for x in a if not shared(x) and any(meets(x, y) for y in b if not shared(y)))
+
+
+def touches(texts):
+    """The paths in the last '**Touches:**' paragraph or list, or None if there isn't one."""
+    for text in reversed(texts):
+        m = None
+        for m in re.finditer(r"\*\*Touches:?\*\*:?(.*?)(?=\n\s*\n(?!\s*[-*] )|\n\*\*|\n#|\Z)", text, re.S):
+            pass
+        if m:
+            return {p for p in re.findall(r"`([\w./@+-]+)`", m[1]) if "/" in p or "." in p}
+    return None
+
+
+def blocked_by(texts):
+    """Issues named in a 'Blocked by' line, for blockers that aren't linked on GitHub."""
+    lines = re.findall(r"^\W*blocked by\b:?\W*(#\d+(?:(?:,| and|, and)\s*#\d+)*)", "\n".join(texts), re.M | re.I)
+    return {int(n) for line in lines for n in re.findall(r"\d+", line)}
+
+
+# --- Reading GitHub
+
+ISSUES = """
+query($owner:String!,$repo:String!,$endCursor:String){repository(owner:$owner,name:$repo){
+ issues(first:50,after:$endCursor,states:OPEN){pageInfo{hasNextPage endCursor} nodes{
+  number title body author{login} labels(first:20){nodes{name}} parent{number state}
+  subIssues(first:50){nodes{number state}} blockedBy(first:20){nodes{number state}}
+  comments(last:50){nodes{author{login} body}}}}}}"""
+
+PULLS = """
+query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){
+ open:pullRequests(first:50,states:OPEN){nodes{
+  number title isDraft mergeable headRefName headRefOid author{login __typename} labels(first:20){nodes{name}}
+  files(first:100){totalCount nodes{path}} closingIssuesReferences(first:10){nodes{number}}
+  reviewThreads(first:100){nodes{isResolved}}
+  head:commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{__typename
+   ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}}
+  ...rabbit}}
+ recent:pullRequests(first:15,states:[MERGED,CLOSED],orderBy:{field:UPDATED_AT,direction:DESC}){nodes{number ...rabbit}}}}
+fragment rabbit on PullRequest{
+ comments(last:50){nodes{author{login} createdAt updatedAt body}}
+ commits(last:20){nodes{commit{checkSuites(first:5,filterBy:{checkName:"CodeRabbit"}){nodes{
+  checkRuns(first:10,filterBy:{checkName:"CodeRabbit",checkType:ALL}){nodes{status conclusion startedAt title}}}}}}}}"""
+
+
+def when(text):
+    return dt.datetime.fromisoformat(text.replace("Z", "+00:00")) if text else None
+
+
+def login(node):
+    return (node.get("author") or {}).get("login", "")
+
+
+def named(branch):
+    """The issue a branch is named after: issue/623, or fix/615-late-writes."""
+    m = re.match(rf"{CLAIM}(\d+)$|[a-z]+/(\d+)-", branch)
+    return {int(m[1] or m[2])} if m else set()
+
+
+def names(node):
+    return {l["name"] for l in node["labels"]["nodes"]}
+
+
+def rabbit(pr, now):
+    """CodeRabbit on one PR: its status, when it last used a review, and when it said the next is due."""
+    runs = [r for c in pr["commits"]["nodes"] for s in c["commit"]["checkSuites"]["nodes"] for r in s["checkRuns"]["nodes"]]
+    # A skipped or rate limited run spends nothing.
+    real = [r for r in runs if r["status"] != "COMPLETED" or (r["conclusion"] == "SUCCESS" and "limit" not in (r["title"] or "").lower())]
+    used = max((when(r["startedAt"]) for r in real if r["startedAt"]), default=None)
+    asked = max((when(c["createdAt"]) for c in pr["comments"]["nodes"] if not cr.is_bot(c) and cr.REQUEST.fullmatch(c["body"])), default=None)
+    due = None
+    for c in pr["comments"]["nodes"]:
+        m = cr.is_bot(c) and re.search(r"review available in\s+(?:(\d+)\s*hours?)?(?:\s*(?:and)?\s*(\d+)\s*min)?", c["body"])
+        if m and (m[1] or m[2]):
+            due = when(c["updatedAt"]) + dt.timedelta(hours=int(m[1] or 0), minutes=int(m[2] or 0))
+    if any(r["status"] != "COMPLETED" for r in runs):
+        status = "running"
+    elif asked and asked > now - dt.timedelta(minutes=10) and (not used or used < asked):
+        status = "requested"  # its check run appears some seconds later, or never if it was refused
+    else:
+        status = "done" if real else "none"
+    return {"status": status, "used": used, "due": due}
+
+
+def checks(pr, required):
+    """passing, pending or failing, by the checks main requires."""
+    rollup = pr["head"]["nodes"][0]["commit"]["statusCheckRollup"] if pr["head"]["nodes"] else None
+    seen = {}
+    for c in (rollup or {"contexts": {"nodes": []}})["contexts"]["nodes"]:
+        if c["__typename"] == "CheckRun":
+            seen[c["name"]] = "pending" if c["status"] != "COMPLETED" else "passing" if c["conclusion"] in ("SUCCESS", "NEUTRAL", "SKIPPED") else "failing"
+        else:
+            seen[c["context"]] = {"SUCCESS": "passing", "PENDING": "pending", "EXPECTED": "pending"}.get(c["state"], "failing")
+    results = [seen.get(name, "pending") for name in required]
+    return "failing" if "failing" in results else "pending" if "pending" in results else "passing"
+
+
+def read_github(owner, repo, now):
+    who = ["-f", "owner=" + owner, "-f", "repo=" + repo]
+    issues, cursor = [], None
+    while True:
+        page = cr.gh("graphql", "-f", "query=" + ISSUES, *who, *(["-f", "endCursor=" + cursor] if cursor else []))["data"]["repository"]["issues"]
+        issues += page["nodes"]
+        if not page["pageInfo"]["hasNextPage"]:
+            break
+        cursor = page["pageInfo"]["endCursor"]
+    pulls = cr.gh("graphql", "-f", "query=" + PULLS, *who)["data"]["repository"]
+    base = f"repos/{owner}/{repo}"
+    required = [c["context"] for r in cr.gh(f"{base}/rules/branches/main") if r["type"] == "required_status_checks"
+                for c in r["parameters"]["required_status_checks"]]
+    claims = {int(m[1]) for r in cr.gh(f"{base}/git/matching-refs/heads/{CLAIM}") if (m := re.fullmatch(rf"refs/heads/{CLAIM}(\d+)", r["ref"]))}
+
+    prs = []
+    for p in pulls["open"]["nodes"]:
+        files = {f["path"] for f in p["files"]["nodes"]}
+        if p["files"]["totalCount"] > len(files):
+            files = {f["filename"] for n in range(1, 31) for f in cr.gh(f"{base}/pulls/{p['number']}/files?per_page=100&page={n}")}
+        prs.append({
+            "number": p["number"], "title": p["title"], "draft": p["isDraft"], "branch": p["headRefName"],
+            "bot": (p["author"] or {}).get("__typename") == "Bot", "labels": names(p), "files": files,
+            "issues": {i["number"] for i in p["closingIssuesReferences"]["nodes"]} | named(p["headRefName"]),
+            "threads": sum(not t["isResolved"] for t in p["reviewThreads"]["nodes"]),
+            "checks": checks(p, required), "conflicts": p["mergeable"] == "CONFLICTING", "head": p["headRefOid"],
+            "rabbit": rabbit(p, now), "behind": set(),
+        })
+    seen = [p["rabbit"] for p in prs] + [rabbit(p, now) for p in pulls["recent"]["nodes"]]
+    snapshot = {
+        "issues": {i["number"]: {
+            "number": i["number"], "title": i["title"], "labels": names(i), "bot": login(i) in ("renovate", "dependabot"),
+            "parent": i["parent"]["number"] if i["parent"] and i["parent"]["state"] == "OPEN" else None,
+            "subs": {s["number"] for s in i["subIssues"]["nodes"] if s["state"] == "OPEN"}, "had_subs": bool(i["subIssues"]["nodes"]),
+            "blockers": {b["number"] for b in i["blockedBy"]["nodes"] if b["state"] == "OPEN"} | (blocked_by(trusted(i, owner)) & {o["number"] for o in issues}),
+            "touches": touches(trusted(i, owner)),
+        } for i in issues},
+        "prs": prs, "claims": claims,
+        "used": max((r["used"] for r in seen if r["used"]), default=None),
+        "due": max((r["due"] for r in seen if r["due"]), default=None),
+    }
+    # What main changed since each PR branched matters only once the PR could merge.
+    for p in prs:
+        if not p["bot"] and stage(p) == "merge":
+            p["behind"] = {f["filename"] for f in cr.gh(f"{base}/compare/{p['head']}...main").get("files", [])}
+    return snapshot
+
+
+def trusted(issue, owner):
+    """The text of an issue that agents may act on: anyone can write on a public repo."""
+    body = [issue["body"] or ""] if login(issue) == owner else []
+    return body + [c["body"] for c in issue["comments"]["nodes"] if login(c) == owner]
+
+
+# --- Deciding
+
+def managed(pr):
+    return bool(re.fullmatch(CLAIM + r"\d+", pr["branch"]))
+
+
+def stage(pr):
+    """Where a PR is on its way to being merged."""
+    status, wants = pr["rabbit"]["status"], any(shipped(f) for f in pr["files"]) and not pr["bot"]
+    if DECIDE in pr["labels"]:
+        return "decision"
+    if status in ("running", "requested"):
+        return "reviewing"
+    if pr["draft"]:
+        return "building"
+    # The label says the loop has ended, as findings without a thread can't be counted.
+    if status == "done" and MERGE not in pr["labels"] and (pr["threads"] or managed(pr)):
+        return "loop"
+    if pr["checks"] != "passing":
+        return "fix" if pr["checks"] == "failing" else "checks"
+    if wants and status == "none":
+        return "queue" if managed(pr) or REVIEW in pr["labels"] else "unqueued"
+    return "update" if pr["conflicts"] or overlap(pr["files"], pr["behind"]) else "merge"
+
+
+def rank(issue, issues, family=()):
+    """Sort key: 'next' first, then what unblocks most issues that are ready to build, then bugs, then the oldest."""
+    unblocks = sum(issue["number"] in other["blockers"] and "ready-for-agent" in other["labels"] for n, other in issues.items() if n not in family)
+    return (NEXT not in issue["labels"], -unblocks, "bug" not in issue["labels"], issue["number"])
+
+
+def plan(snap, cfg, now, here=(), preparing=(), unpushed=None):
+    """What to do next.
+
+    here: issues with a worktree on this PC. preparing: issues its triage agents have.
+    unpushed: files changed in worktrees that have no PR, by branch.
+    """
+    issues, prs = snap["issues"], snap["prs"]
+    people = [p for p in prs if not p["bot"]]
+    for p in prs:
+        p["stage"] = stage(p)
+    by_issue = {n: p for p in people for n in p["issues"]}
+    mine = {n: by_issue.get(n) for n in here if n in snap["claims"]}
+    out = {"do": [], "held": [], "queue": [], "yours": [], "underway": [], "notes": []}
+
+    def ref(pr):
+        return {"pr": pr["number"], "title": pr["title"]}
+
+    # Finish before starting: PRs with work left come first.
+    if cfg["builders"]:
+        verbs = {"loop": "review-loop", "fix": "fix-checks", "update": "take-in-main", "building": "build"}
+        for n, p in sorted(mine.items()):
+            if p is None:
+                out["do"].append({"action": "build", "issue": n, "title": issues.get(n, {}).get("title", "")})
+            elif p["stage"] in verbs:
+                out["do"].append({"action": verbs[p["stage"]], "issue": n, **ref(p)})
+    busy = sum(p is None or p["stage"] in ACTIVE for p in mine.values())
+
+    waiting = [p for p in people if p["stage"] in ("merge", "decision")]
+    out["yours"] = [{**ref(p), "stage": p["stage"]} for p in waiting] + [{**ref(p), "stage": "bot"} for p in prs if p["bot"] and p["stage"] == "merge" and p["branch"].startswith("renovate/")]
+    out["underway"] = [{**ref(p), "stage": p["stage"], "issues": sorted(p["issues"]), "by_hand": not managed(p)} for p in people if p not in waiting]
+
+    # New issues
+    taken = {f"#{p['number']}": p["files"] | set().union(*((issues[n]["touches"] or set()) for n in p["issues"] if n in issues and p["draft"])) for p in people}
+    taken.update({f"#{n}": issues[n]["touches"] or set() for n in snap["claims"] if n not in by_issue and n in issues})
+    taken.update({f"unpushed {branch}": files for branch, files in (unpushed or {}).items()})
+    free = cfg["builders"] - busy
+    ready = sorted((i for i in issues.values() if "ready-for-agent" in i["labels"]), key=lambda i: rank(i, issues))
+    for i in ready:
+        n, why = i["number"], None
+        if n in by_issue or n in snap["claims"]:
+            continue
+        if i["had_subs"]:
+            if i["subs"]:
+                why = "its sub-issues are the work: " + ", ".join(f"#{s}" for s in sorted(i["subs"]))
+            else:
+                out["notes"].append(f"#{n} is ready-for-agent, but all its sub-issues are closed. Is it finished?")
+                continue
+        elif i["blockers"]:
+            why = "blocked by " + ", ".join(f"#{b}" for b in sorted(i["blockers"]))
+        elif i["touches"] is None:
+            why = "its brief has no Touches list"
+        else:
+            hits = {k: h for k, files in taken.items() if (h := overlap(i["touches"], files))}
+            if hits:
+                why = "overlaps " + "; ".join(f"{k} on {', '.join(h[:2])}{' and more' if len(h) > 2 else ''}" for k, h in hits.items())
+            elif len(waiting) >= cfg["max_waiting"]:
+                why = f"{len(waiting)} PRs are waiting on you"
+            elif free <= 0:
+                why = "no builder is free" if cfg["builders"] else "this PC doesn't build"
+        if why:
+            out["held"].append({"issue": n, "title": i["title"], "why": why})
+        else:
+            free -= 1
+            taken[f"#{n}"] = i["touches"]
+            out["do"].append({"action": "start", "issue": n, "title": i["title"]})
+
+    for branch, files in (unpushed or {}).items():
+        out["notes"].append(f"A worktree here has {branch}, with {len(files)} changed files and no PR. Issues that overlap it are held back, but the one it's for isn't known.")
+
+    # Reviews
+    def best(p):
+        return min((rank(issues[n], issues) for n in p["issues"] if n in issues), default=(True, 0, True, p["number"]))
+    queue = sorted((p for p in people if p["stage"] == "queue"), key=best)
+    slot = max((t for t in (snap["used"] and snap["used"] + REVIEW_EVERY, snap["due"]) if t), default=now)
+    out["queue"], out["slot"] = [ref(p) for p in queue], max(slot, now)
+    if queue and cfg["lead"] and slot <= now and not any(p["stage"] == "reviewing" for p in people):
+        out["do"].append({"action": "request-review", **ref(queue[0])})
+    for p in people:
+        if p["stage"] == "unqueued":
+            out["notes"].append(f"PR #{p['number']} changes shipped code, but isn't queued. Label it {REVIEW} when it's ready for CodeRabbit.")
+
+    # Triage: a parent and its sub-issues are prepared, and grilled, together.
+    groups = {}
+    for i in issues.values():
+        if "needs-triage" in i["labels"] and "needs-info" not in i["labels"] and not i["bot"]:
+            groups.setdefault(i["parent"] if i["parent"] in issues else i["number"], []).append(i)
+    prepared = {k for k, g in groups.items() if any(GRILL in i["labels"] for i in g) or GRILL in issues[k]["labels"]}
+    out["prepared"] = sorted(prepared)
+    room = min(cfg["triage"] - len(preparing), cfg["max_prepared"] - len(prepared) - len(preparing))
+    if cfg["triage"] > len(preparing):
+        missing = [i["number"] for i in ready if i["touches"] is None and not i["had_subs"] and i["number"] not in by_issue and i["number"] not in snap["claims"]]
+        if missing:
+            out["do"].append({"action": "add-touches", "issues": missing})
+
+    def order(key):
+        inside = {i["number"] for i in groups[key]} | {key}
+        return (all(i["blockers"] - inside for i in groups[key]), min(rank(i, issues, inside) for i in groups[key]))
+    todo = [k for k in sorted(groups, key=order) if k not in prepared and k not in preparing]
+    out["to_prepare"] = len(todo)
+    for k in todo[:max(room, 0)]:
+        out["do"].append({"action": "prepare", "issue": k, "title": issues[k]["title"], "with": sorted(i["number"] for i in groups[k] if i["number"] != k)})
+
+    for i in issues.values():
+        if not i["bot"] and not i["labels"] & {"needs-triage", "needs-info", "ready-for-agent", "ready-for-human", "wontfix"} and not i["had_subs"]:
+            out["notes"].append(f"#{i['number']} has no triage label: {i['title']}")
+    return out
+
+
+# --- This PC
+
+def git(*args, cwd=HERE):
+    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def config_path():
+    return pathlib.Path(os.environ.get("LANES_CONFIG") or pathlib.Path.home() / ".config" / "flarefs-lanes.json")
+
+
+def load_config():
+    try:
+        return DEFAULTS | json.loads(config_path().read_text())
+    except FileNotFoundError:
+        return dict(DEFAULTS)
+
+
+def merge_guard():
+    """Whether Claude Code on this PC refuses to merge PRs, which only the user does."""
+    try:
+        deny = json.loads((pathlib.Path.home() / ".claude" / "settings.json").read_text()).get("permissions", {}).get("deny", [])
+    except (FileNotFoundError, ValueError):
+        return False
+    return any(rule.startswith("Bash(gh pr merge") for rule in deny)
+
+
+def worktrees():
+    """(path, branch) of each worktree of this clone, the main checkout first."""
+    found = []
+    for block in git("worktree", "list", "--porcelain").split("\n\n"):
+        lines = dict(line.partition(" ")[::2] for line in block.splitlines())
+        found.append((lines["worktree"], lines.get("branch", "").removeprefix("refs/heads/")))
+    return found
+
+
+def local_work(prs):
+    """Issues claimed here, and the files of work in this clone that GitHub can't show."""
+    here, unpushed, known = set(), {}, {p["branch"] for p in prs}
+    for path, branch in worktrees()[1:]:
+        if m := re.fullmatch(CLAIM + r"(\d+)", branch):
+            here.add(int(m[1]))
+        elif branch and branch not in known:
+            try:
+                files = set(git("diff", "--name-only", "origin/main...HEAD", cwd=path).split()) | {l[3:] for l in git("status", "--porcelain", "--no-renames", cwd=path).splitlines()}
+            except subprocess.CalledProcessError:
+                continue
+            if files:
+                unpushed[branch] = files
+    return here, unpushed
+
+
+def make_plan(args, cfg):
+    now = dt.datetime.now(dt.timezone.utc)
+    snap = read_github(*args.repo.split("/"), now)
+    here, unpushed = local_work(snap["prs"])
+    return plan(snap, cfg, now, here, {int(n) for n in re.findall(r"\d+", args.preparing)}, unpushed), now
+
+
+def show(p, cfg, now):
+    lines = [f"{'DRY RUN: nothing has been started. ' if cfg['dry_run'] else ''}This PC: {'lead, ' if cfg['lead'] else ''}up to {cfg['builders']} building, {cfg['triage']} preparing triage."]
+
+    def section(title, rows):
+        if rows:
+            lines.extend(["", title, *("  " + r for r in rows)])
+
+    def did(a):
+        if a["action"] == "add-touches":
+            return "add a Touches list to " + ", ".join(f"#{n}" for n in a["issues"])
+        what = {"start": "start", "build": "carry on building", "prepare": "prepare for grilling", "request-review": "ask CodeRabbit to review",
+                "review-loop": "run the review loop on", "fix-checks": "fix the checks on", "take-in-main": "take main into"}[a["action"]]
+        extra = f" (with {', '.join(f'#{n}' for n in a['with'])})" if a.get("with") else ""
+        return f"{what} {'PR ' if 'pr' in a else ''}#{a.get('pr', a.get('issue'))} {a['title']}{extra}"
+
+    section("Would do now:" if cfg["dry_run"] else "Do now:", [did(a) for a in p["do"]] or ["nothing"])
+    why = {"merge": "ready to merge", "decision": "needs your decision", "bot": "dependency update, ready to merge"}
+    section("Waiting on you:", [f"PR #{y['pr']} {y['title']}: {why[y['stage']]}" for y in p["yours"]]
+            + ([f"ready to grill: {', '.join(f'#{n}' for n in p['prepared'])}"] if p["prepared"] else []))
+    wait = round((p["slot"] - now).total_seconds() / 60)
+    section("Reviews:", [f"next slot: {'free now' if wait <= 0 else f'in {wait} min, at ' + p['slot'].astimezone().strftime('%H:%M %Z')}",
+                         *(f"queued: PR #{q['pr']} {q['title']}" for q in p["queue"])])
+    said = {"building": "being built", "checks": "waiting for CI", "fix": "checks failing", "queue": "queued for review", "unqueued": "not queued for review",
+            "reviewing": "CodeRabbit is reviewing", "loop": "working through its review", "update": "needs main merged in"}
+    section("Under way:", [f"PR #{u['pr']} {u['title']}: {said[u['stage']]}{' (by hand)' if u['by_hand'] else ''}" for u in p["underway"]])
+    section("Held back:", [f"#{h['issue']} {h['title']}: {h['why']}" for h in p["held"]])
+    section("Triage:", [f"{p['to_prepare']} still to prepare, counting a parent and its sub-issues as one"] if p["to_prepare"] else [])
+    section("Check these:", p["notes"])
+    return "\n".join(lines)
+
+
+def writable(cfg):
+    if cfg["dry_run"]:
+        sys.exit("This PC is on a dry run. The user turns it off with: lanes.py config --dry-run no")
+    if not merge_guard():
+        sys.exit('Refusing: ~/.claude/settings.json has no "Bash(gh pr merge *)" deny rule, and only the user merges.')
+
+
+def claim(args, cfg):
+    writable(cfg)
+    result, _ = make_plan(args, cfg)
+    if not any(a["action"] == "start" and a["issue"] == args.number for a in result["do"]):
+        why = next((h["why"] for h in result["held"] if h["issue"] == args.number), "the plan doesn't start it now")
+        sys.exit(f"Not claiming #{args.number}: {why}")
+    branch = f"{CLAIM}{args.number}"
+    head = cr.gh(f"repos/{args.repo}/git/ref/heads/main")["object"]["sha"]
+    try:
+        cr.gh("-X", "POST", f"repos/{args.repo}/git/refs", "-f", f"ref=refs/heads/{branch}", "-f", f"sha={head}")
+    except RuntimeError as err:
+        if "already exists" in str(err):
+            sys.exit(f"Not claiming #{args.number}: another PC just did")
+        raise
+    root = pathlib.Path(worktrees()[0][0])
+    path = root / ".claude" / "worktrees" / f"issue-{args.number}"
+    git("fetch", "--quiet", "origin", f"{branch}:refs/remotes/origin/{branch}", cwd=root)
+    git("worktree", "add", "--quiet", "--track", "-b", branch, str(path), f"origin/{branch}", cwd=root)
+    print(path)
+
+
+def request_review(args, cfg):
+    writable(cfg)
+    result, _ = make_plan(args, cfg)
+    if not any(a["action"] == "request-review" and a["pr"] == args.number for a in result["do"]):
+        sys.exit(f"Not asking for a review of #{args.number}: it isn't first in the queue with a slot free, or this PC isn't the lead")
+    # The label makes the PR eligible, so it has to be there before the request.
+    cr.gh("-X", "POST", f"repos/{args.repo}/issues/{args.number}/labels", "-f", f"labels[]={REVIEW}")
+    print(cr.gh("-X", "POST", f"repos/{args.repo}/issues/{args.number}/comments", "-f", "body=@coderabbitai review")["html_url"])
+
+
+def brief(args, _cfg):
+    owner, repo = args.repo.split("/")
+    query = ISSUES.replace("$endCursor:String", "$num:Int!").replace("issues(first:50,after:$endCursor,states:OPEN){pageInfo{hasNextPage endCursor} nodes{", "issue(number:$num){").replace("}}}}}}", "}}}}}")
+    issue = cr.gh("graphql", "-f", "query=" + query, "-f", "owner=" + owner, "-f", "repo=" + repo, "-F", f"num={args.number}")["data"]["repository"]["issue"]
+    texts = trusted(issue, owner)
+    left = 1 + len(issue["comments"]["nodes"]) - len(texts)
+    print(f"# #{issue['number']} {issue['title']}\n\n" + "\n\n---\n\n".join(texts))
+    if left:
+        print(f"\n---\n\n({left} by other people left out)")
+
+
+def main():
+    yes = {"yes": True, "no": False}
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--repo", default="andrewheberle/flarefs", help=argparse.SUPPRESS)
+    sub = p.add_subparsers(dest="command", required=True)
+    for name in ("plan", "config"):
+        s = sub.add_parser(name)
+        s.add_argument("--dry-run", choices=yes, help="yes: only list what would be done")
+        s.add_argument("--lead", choices=yes, help="whether this PC asks for the reviews")
+        for number in ("builders", "triage", "max-waiting", "max-prepared"):
+            s.add_argument("--" + number, type=int)
+        if name == "plan":
+            s.add_argument("--json", action="store_true")
+    for name in ("brief", "claim", "request-review"):
+        sub.add_parser(name).add_argument("number", type=int)
+    for s in ("plan", "claim", "request-review"):
+        sub.choices[s].add_argument("--preparing", default="", help="issues this session's triage agents have now, such as 630,626")
+    args = p.parse_args()
+
+    cfg = load_config()
+    for key in DEFAULTS:
+        value = getattr(args, key, None)
+        if value is not None:
+            cfg[key] = yes.get(value, value)
+    if args.command == "config":
+        if any(getattr(args, key) is not None for key in DEFAULTS):
+            config_path().parent.mkdir(parents=True, exist_ok=True)
+            config_path().write_text(json.dumps(cfg, indent=2) + "\n")
+        print(json.dumps(cfg, indent=2))
+    elif args.command == "plan":
+        result, now = make_plan(args, cfg)
+        print(json.dumps(result, indent=1, default=str) if args.json else show(result, cfg, now))
+    else:
+        {"brief": brief, "claim": claim, "request-review": request_review}[args.command](args, cfg)
+
+
+if __name__ == "__main__":
+    main()

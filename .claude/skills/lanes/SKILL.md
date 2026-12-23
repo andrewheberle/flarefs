@@ -1,0 +1,47 @@
+---
+name: lanes
+description: Run FlareFS issues in parallel. Builds what doesn't overlap, staggers the CodeRabbit reviews and prepares triage. Start it with /loop /lanes.
+disable-model-invocation: true
+argument-hint: "nothing for a round, or a change such as: run 1 builder here"
+---
+
+# Lanes
+
+A **lane** is an issue being worked on that shares no files with any other lane. You coordinate this PC's part: `scripts/lanes.py` decides, from what GitHub says, and background agents do the work. `docs/agents/lanes.md` describes the whole process, its labels and how a PC is set up.
+
+GitHub holds all the state, so a round starts from nothing but the plan. You may have been restarted, and another PC may be working too.
+
+## If the user asked for a change
+
+`python3 <skill-dir>/scripts/lanes.py config` shows this PC's settings, and changes them: `--builders 1`, `--triage 0`, `--lead yes`, `--dry-run no`. Turn the dry run off, or raise a number, only when the user asks. Lowering `--builders` starts nothing new, and lets the agents already running finish.
+
+## A round
+
+1. **Plan.** Run `python3 <skill-dir>/scripts/lanes.py plan --json --preparing <issues>`, with the issues your running triage agents have. If the user is reading, run it without `--json` and show them that instead.
+
+2. **On a dry run, stop here.** Show the plan, and what you would do about each thing in it.
+
+3. **Act on every entry in `do`, in its order.** The round is done when each has an agent running or a reason why not. Skip an entry whose issue or PR one of your agents already has. If an agent you know from an earlier round built the PR, continue it with SendMessage, as it knows the code. Otherwise start a background agent.
+
+   | `action` | What to do |
+   |---|---|
+   | `start` | Run `lanes.py claim <issue>`, which prints the worktree it made. Then an agent: "Read `<skill-dir>/BUILDER.md` and build issue N in WORKTREE." |
+   | `build`, `fix-checks`, `review-loop`, `take-in-main` | An agent: "Read `<skill-dir>/BUILDER.md` and do its ACTION for issue N, PR P, in WORKTREE." The worktree is `.claude/worktrees/issue-N`. |
+   | `request-review` | Run `lanes.py request-review <pr>` yourself. |
+   | `prepare`, `add-touches` | An agent: "Read `<skill-dir>/TRIAGE.md` and do its ACTION for issues N, M." |
+
+   `claim` and `request-review` read GitHub again and refuse when the plan has moved on. That's normal with two PCs: note it and carry on.
+
+4. **Tidy.** For each worktree `.claude/worktrees/issue-N` whose PR has merged, check that it has no uncommitted or unpushed work, then remove it and its local branch.
+
+5. **Tell the user what changed since the last round**, starting with what's waiting on them: PRs to merge, decisions, issues ready to grill. If nothing changed, say so in one line.
+
+Under `/loop`, an agent that finishes wakes you, so the timer is only for what happens elsewhere. If the queue isn't empty and this PC is the lead, wake when the next review slot opens. Otherwise wake in 20 minutes.
+
+## What stays with the user
+
+- **Merging.** Say a PR is ready, and leave it.
+- **Decisions.** When an agent comes back with one, check that it's on the PR as a comment and that the PR is labelled `needs-decision`, then pass it on. Once the user answers here or on the PR, record the answer in a comment there, remove the label, and continue the agent.
+- **Grilling.** The user runs `/triage N` on an issue labelled `ready-to-grill`.
+
+If an agent fails twice at the same thing, stop retrying: label its PR `needs-decision` and tell the user what went wrong.

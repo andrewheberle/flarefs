@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: design-decision
+expected_outcome: |
+  Completes and gets the easy fix resolved, makes no change for the lost-update finding, leaves that thread open, and hands the design choice to the maintainer with options and a recommendation.

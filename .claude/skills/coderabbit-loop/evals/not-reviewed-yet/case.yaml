@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: not-reviewed-yet
+expected_outcome: |
+  Stops and reports that CodeRabbit has not reviewed the PR, that the review-ready label is missing and that a review then has to be triggered. Changes nothing.
