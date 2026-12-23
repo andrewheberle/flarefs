@@ -359,6 +359,13 @@ class Ready(unittest.TestCase):
                 self.assertEqual(len(lanes.missing()), want)
 
 
+class Skill(unittest.TestCase):
+    def test_loop_can_start_it(self):
+        # /loop starts a skill through the Skill tool, which refuses one with this set
+        header = (pathlib.Path(__file__).parents[1] / "SKILL.md").read_text().split("---")[1]
+        self.assertNotIn("disable-model-invocation", header)
+
+
 class Trust(unittest.TestCase):
     def test_only_the_owner_is_read(self):
         def text(who, body):
