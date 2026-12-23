@@ -752,7 +752,8 @@ func (h *handle) Flush(ctx context.Context) error {
 }
 
 // Close implements vfs.File: it lets go of the Working copy and releases
-// the Handle, unless Cleanup has.
+// the Handle, unless Cleanup has, without waiting for the reply (see
+// FS.releaseLater). A Release that fails is logged rather than returned.
 func (h *handle) Close() error {
 	h.mu.Lock()
 	closed := h.closed
@@ -777,11 +778,15 @@ func (h *handle) Close() error {
 	if reg.state != registered || reg.handle == 0 {
 		return nil
 	}
-	err := h.fs.release(context.Background(), reg.handle)
-	// Another Session may have marked the file, so this release removed
-	// it; the server says nothing to this Session when it does.
-	h.fs.StaleIfDeletePending(h.id)
-	return err
+	// Without waiting for the reply, as at Cleanup. Another Session may
+	// have marked the file, so this release removes it; the server says
+	// nothing to this Session when it does. So the file's entry is dropped
+	// once the Release is sent, for the next lookup to reach the server
+	// after it, and again once it's answered.
+	stale := func() { h.fs.StaleIfDeletePending(h.id) }
+	h.fs.releaseLater(context.Background(), h.id, reg.handle, stale)
+	stale()
+	return nil
 }
 
 // release releases a Handle.
@@ -796,8 +801,8 @@ func (f *FS) release(ctx context.Context, handle uint64) error {
 // releaseLater releases a Handle on the file with the ID id without waiting
 // for the reply, which would cost a round trip on every close (#125). The
 // Release is written before it returns, so this Session's later calls
-// reach the server after it. afterReply is called once the server has
-// answered. A Release that fails is logged. While the connection is down
+// reach the server after it. afterReply, if not nil, is called once the
+// server has answered. A Release that fails is logged. While the connection is down
 // it isn't sent: the server released the Session's Handles as it ended the
 // Session, and the reconnect doesn't register this one again.
 func (f *FS) releaseLater(ctx context.Context, id, handle uint64, afterReply func()) {
@@ -805,27 +810,30 @@ func (f *FS) releaseLater(ctx context.Context, id, handle uint64, afterReply fun
 	wait, err := f.call.Send(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Release{Release: &flarefsv1.Release{Handle: handle}}})
 	if err != nil {
 		f.logRelease(ctx, id, handle, err)
-		f.releaseAfterReconnect(ctx, handle, err)
+		f.releaseAfterReconnect(ctx, handle, err, afterReply)
 		return
 	}
 	go func() {
 		_, err := wait(ctx)
-		afterReply()
+		if afterReply != nil {
+			afterReply()
+		}
 		if err != nil {
 			f.logRelease(ctx, id, handle, err)
-			f.releaseAfterReconnect(ctx, handle, err)
+			f.releaseAfterReconnect(ctx, handle, err, afterReply)
 		}
 	}()
 }
 
-// logRelease logs a Release that failed: at debug level if the connection
-// went, as the server releases a Session's Handles as it ends the Session.
+// logRelease logs a Release sent by releaseLater that failed: at debug
+// level if the connection went, as the server releases a Session's Handles
+// as it ends the Session.
 func (f *FS) logRelease(ctx context.Context, id, handle uint64, err error) {
 	level := slog.LevelWarn
 	if errors.Is(err, session.ErrDisconnected) || errors.Is(err, session.ErrConnectionLost) || errors.Is(err, session.ErrClosed) {
 		level = slog.LevelDebug
 	}
-	f.log.Log(ctx, level, "releasing a Handle at Cleanup", slog.Uint64("id", id), slog.Uint64("handle", handle), slog.Any("err", err))
+	f.log.Log(ctx, level, "releasing a Handle", slog.Uint64("id", id), slog.Uint64("handle", handle), slog.Any("err", err))
 }
 
 // releaseRetry is how long releaseAfterReconnect waits between tries.
@@ -839,7 +847,9 @@ var releaseRetry = 2 * time.Second
 // server answers or the Session ends. If the Session wasn't resumed, the
 // server has released the Handle, and refuses this; it's safe, as the
 // server never reuses a Handle's ID, and releases only the Session's own.
-func (f *FS) releaseAfterReconnect(ctx context.Context, handle uint64, err error) {
+// afterReply, if not nil, is called once the server has answered, as the
+// Release may have changed what a lookup since the reconnect cached.
+func (f *FS) releaseAfterReconnect(ctx context.Context, handle uint64, err error, afterReply func()) {
 	if !disconnected(err) {
 		return
 	}
@@ -848,6 +858,9 @@ func (f *FS) releaseAfterReconnect(ctx context.Context, handle uint64, err error
 		for {
 			err := f.release(ctx, handle)
 			if !disconnected(err) {
+				if afterReply != nil {
+					afterReply()
+				}
 				if err != nil {
 					f.log.Debug("releasing a Handle once reconnected", slog.Uint64("handle", handle), slog.Any("err", err))
 				}

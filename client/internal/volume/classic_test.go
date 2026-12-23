@@ -292,11 +292,11 @@ func TestCleanupDoesntWaitForTheRelease(t *testing.T) {
 	}{
 		{"released", nil, nil, 1, "", false},
 		{"a failed Release is logged", nil, errors.New("the server failed"), 1,
-			`level=WARN msg="releasing a Handle at Cleanup"`, false},
+			`level=WARN msg="releasing a Handle"`, false},
 		{"a dropped connection is logged quietly", nil, session.ErrConnectionLost, 1,
-			`level=DEBUG msg="releasing a Handle at Cleanup"`, false},
+			`level=DEBUG msg="releasing a Handle"`, false},
 		{"sent once reconnected", fmt.Errorf("sending: %w", session.ErrDisconnected), nil, 1,
-			`level=DEBUG msg="releasing a Handle at Cleanup"`, true},
+			`level=DEBUG msg="releasing a Handle"`, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -766,4 +766,124 @@ func TestHandleOverwrite(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestOverwriteDoesntWaitForTheRelease checks that Overwrite releases the
+// first Handle without waiting for the reply, as that would add a round
+// trip to every overwrite on Windows (#511), and that the Release is still
+// sent before it returns, so this Session's next call reaches the server
+// after it.
+func TestOverwriteDoesntWaitForTheRelease(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	_, h := mustOpen(t, fsys, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen,
+		Access: vfs.Access{Read: true, Write: true}, Share: shareRead})
+	hold := make(chan struct{})
+	defer close(hold)
+	s.mu.Lock()
+	s.holdReleases = hold
+	s.mu.Unlock()
+
+	done := make(chan error, 1)
+	go func() { _, err := h.Overwrite(t.Context(), false, 0); done <- err }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Overwrite = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Overwrite waited for the Release's reply")
+	}
+	kinds := s.callKinds()
+	if n := len(kinds); n < 2 || kinds[n-2] != "open" || kinds[n-1] != "release" {
+		t.Errorf("calls %q: want the Open, then the first Handle's Release, sent before Overwrite returns", kinds)
+	}
+	if _, _, handles := s.counts(); handles != 1 {
+		t.Errorf("%d Handles: want the first released for the second", handles)
+	}
+}
+
+// TestCloseDoesntWaitForTheRelease checks that a Close without Cleanup, as
+// when the kernel refuses an open the server granted (#515), releases the
+// Handle without waiting for the reply (#511), and that the Release is sent
+// before Close returns, so this Session's next Open reaches the server after
+// it.
+func TestCloseDoesntWaitForTheRelease(t *testing.T) {
+	writer := vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: vfs.Access{Read: true, Write: true}, Share: shareRead}
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	_, h, err := fsys.Open(t.Context(), writer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hold := make(chan struct{})
+	defer close(hold)
+	s.mu.Lock()
+	s.holdReleases = hold
+	s.mu.Unlock()
+
+	done := make(chan error, 1)
+	go func() { done <- h.Close() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Close = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close waited for the Release's reply")
+	}
+	if _, _, handles := s.counts(); handles != 0 {
+		t.Errorf("%d Handles left after Close: want the Release sent before it returns", handles)
+	}
+	mustOpen(t, fsys, writer)
+	kinds := s.callKinds()
+	release, open := slices.Index(kinds, "release"), len(kinds)-1
+	if release < 0 || kinds[open] != "open" || release > open {
+		t.Errorf("calls %q: want the Release, then the next Open", kinds)
+	}
+}
+
+// TestCloseForgetsADeletePendingFileReleasedOnceReconnected checks that a
+// Close whose Release goes once the connection is back drops the file's
+// entry from the cache when that Release is answered, as it removes a file
+// another Session marked. A lookup in between, after the Session was
+// resumed, would otherwise leave the removed file cached.
+func TestCloseForgetsADeletePendingFileReleasedOnceReconnected(t *testing.T) {
+	defer func(d time.Duration) { releaseRetry = d }(releaseRetry)
+	releaseRetry = 10 * time.Millisecond
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	_, h, err := fsys.Open(ctx, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: vfs.Access{Write: true}, Share: vfs.ShareAll})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Another Session marks it, and the cache hears of it.
+	s.mu.Lock()
+	s.files[3].deletePending = true
+	s.sendErr = fmt.Errorf("sending: %w", session.ErrDisconnected)
+	s.releaseErr = session.ErrDisconnected
+	s.mu.Unlock()
+	fsys.Stale(3)
+
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Before the Release reaches the server, a lookup finds the file.
+	if e, err := fsys.Lookup(ctx, 2, "a.txt"); err != nil || !e.DeletePending {
+		t.Fatalf("Lookup before the Release = %+v, %v: want it Delete pending", e, err)
+	}
+	s.mu.Lock()
+	s.sendErr, s.releaseErr = nil, nil
+	s.mu.Unlock()
+	waitFor(t, func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		_, ok := s.files[3]
+		return !ok
+	}, "the Release to remove the file")
+	waitFor(t, func() bool {
+		_, err := fsys.Lookup(ctx, 2, "a.txt")
+		return errors.Is(err, fs.ErrNotExist)
+	}, "a lookup not to find the removed file")
 }

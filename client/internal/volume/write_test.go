@@ -90,6 +90,12 @@ type server struct {
 	sendErr     error
 	holdReplies chan struct{}
 	replyErr    error
+	// holdReleases, if set, holds the reply to each Release, made by Call
+	// or Send, until it's closed. The Release takes effect at once.
+	holdReleases chan struct{}
+	// releaseErr, if set, fails each Release made by Call before it
+	// reaches the server, as while the connection is down.
+	releaseErr error
 	// sends counts the calls made by Send.
 	sends int
 	// awaits lists each Commit's await_chunks, in the order they arrived,
@@ -240,9 +246,10 @@ func (s *server) Send(ctx context.Context, m *flarefsv1.ClientMessage) (func(con
 	if sendErr != nil {
 		return nil, sendErr
 	}
-	r, err := s.Call(session.WithRecord(ctx, nil), m)
+	r, err := s.call(session.WithRecord(ctx, nil), m)
 	sent := ctx
 	return func(ctx context.Context) (*flarefsv1.Reply, error) {
+		s.holdRelease(ctx, m)
 		if hold != nil {
 			select {
 			case <-hold:
@@ -373,6 +380,33 @@ func (s *server) find(path []string) (uint64, bool) {
 func refusal(c flarefsv1.Code) error { return &session.RefusalError{Code: c} }
 
 func (s *server) Call(ctx context.Context, m *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+	s.mu.Lock()
+	releaseErr := s.releaseErr
+	s.mu.Unlock()
+	if releaseErr != nil && m.GetRelease() != nil {
+		return nil, releaseErr
+	}
+	r, err := s.call(ctx, m)
+	s.holdRelease(ctx, m)
+	return r, err
+}
+
+// holdRelease waits, if m is a Release and holdReleases is set, until it's
+// closed or ctx ends.
+func (s *server) holdRelease(ctx context.Context, m *flarefsv1.ClientMessage) {
+	s.mu.Lock()
+	hold := s.holdReleases
+	s.mu.Unlock()
+	if hold == nil || m.GetRelease() == nil {
+		return
+	}
+	select {
+	case <-hold:
+	case <-ctx.Done():
+	}
+}
+
+func (s *server) call(ctx context.Context, m *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
 	if cm := m.GetCommit(); cm != nil {
 		s.arrive(ctx, cm)
 		s.mu.Lock()
