@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Fragment, type JSX } from "preact";
 import { SignedOut, fetchAccount, renewSession, signIn, type Account } from "./api";
 import { chunkStore } from "./chunkstore";
@@ -506,7 +506,10 @@ function FolderView({
       }
     }
   };
-  useEffect(() => {
+  // A layout effect, so the listeners go with the folder: an effect's cleanup
+  // runs only after the next paint, and a file dropped just as the connection
+  // goes would be taken for upload (#625).
+  useLayoutEffect(() => {
     const onDragOver = (event: DragEvent): void => {
       if (bringsFiles(event)) {
         event.preventDefault();
