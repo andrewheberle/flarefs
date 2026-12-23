@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/data"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
@@ -24,6 +25,7 @@ type fakeServer struct {
 	gen     uint64
 	chunks  map[[32]byte][]byte
 	extents int // GetExtents calls
+	fetches int // chunk downloads
 }
 
 func newFakeServer(content string) *fakeServer {
@@ -79,11 +81,18 @@ func sendByCall(ctx context.Context, c meta.Caller, m *flarefsv1.ClientMessage) 
 func (s *fakeServer) Fetch(_ context.Context, hash [32]byte) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.fetches++
 	b, ok := s.chunks[hash]
 	if !ok {
 		return nil, data.ErrNoChunk
 	}
 	return b, nil
+}
+
+func (s *fakeServer) fetchCalls() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fetches
 }
 
 func (s *fakeServer) extentCalls() int {
@@ -98,6 +107,8 @@ func newFS(t *testing.T, s *fakeServer) *FS {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Close waits for the prefetches pushes start.
+	t.Cleanup(store.Close)
 	if err := store.SetKey(make([]byte, data.KeyLength)); err != nil {
 		t.Fatal(err)
 	}
@@ -167,6 +178,102 @@ func TestOpenRead(t *testing.T) {
 			}
 			if err := first.Close(); err != nil {
 				t.Error(err)
+			}
+		})
+	}
+}
+
+// TestPushPrefetchesOpenFile checks that a push of another Session's change
+// to a file open here brings its extents and new chunks in the background,
+// so reading it again makes no call and downloads nothing (#508). A file
+// that isn't open is left until it's read.
+func TestPushPrefetchesOpenFile(t *testing.T) {
+	commit := []*flarefsv1.Change{{Id: 3, Parent: 1, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}}
+	tests := []struct {
+		name string
+		// open keeps the file open across the push.
+		open bool
+		// before is the GetExtents calls and downloads once the push is
+		// handled, and after once the file is read again.
+		before, after [2]int
+	}{
+		{"open here", true, [2]int{2, 2}, [2]int{2, 2}},
+		{"closed", false, [2]int{1, 1}, [2]int{2, 2}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newFakeServer("first")
+			fsys := newFS(t, s)
+			first, err := fsys.OpenRead(t.Context(), 3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			read(t, first)
+			if !tt.open {
+				if err := first.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s.set("second")
+			fsys.Apply(commit)
+			fsys.refreshes.Wait()
+			counts := func() [2]int { return [2]int{s.extentCalls(), s.fetchCalls()} }
+			// The prefetch runs in the Store's background.
+			for deadline := time.Now().Add(5 * time.Second); counts() != tt.before && time.Now().Before(deadline); {
+				time.Sleep(time.Millisecond)
+			}
+			if got := counts(); got != tt.before {
+				t.Errorf("after the push, %d GetExtents calls and %d downloads, want %v", got[0], got[1], tt.before)
+			}
+			again, err := fsys.OpenRead(t.Context(), 3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := read(t, again); got != "second" {
+				t.Errorf("read %q again, want %q", got, "second")
+			}
+			if got := counts(); got != tt.after {
+				t.Errorf("after reading again, %d GetExtents calls and %d downloads, want %v", got[0], got[1], tt.after)
+			}
+			if err := again.Close(); err != nil {
+				t.Error(err)
+			}
+			if tt.open {
+				if err := first.Close(); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}
+}
+
+// TestPrefetchLimit checks that a push prefetches the new chunks in the
+// file's order up to prefetchLimit, and leaves the rest from the first that
+// would pass it.
+func TestPrefetchLimit(t *testing.T) {
+	const mib = 1 << 20
+	tests := []struct {
+		name    string
+		lengths []uint32
+		want    int
+	}{
+		{"none", nil, 0},
+		{"under", []uint32{mib, 2 * mib}, 2},
+		{"exactly", []uint32{4 * mib, 4 * mib}, 2},
+		{"over", []uint32{4 * mib, 3 * mib, 2 * mib, 1}, 2},
+		{"the first over", []uint32{4 * mib, 4 * mib, 1}, 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var fresh []data.Extent
+			var off int64
+			for _, n := range tt.lengths {
+				fresh = append(fresh, data.Extent{Offset: off, Length: n})
+				off += int64(n)
+			}
+			got := toPrefetch(fresh)
+			if len(got) != tt.want {
+				t.Errorf("prefetches %d chunks, want %d", len(got), tt.want)
 			}
 		})
 	}

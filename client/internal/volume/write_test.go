@@ -782,6 +782,8 @@ func newWriteFS(t *testing.T, s *server, workRoot string, opts ...func(*Options)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Close waits for the prefetches pushes start.
+	t.Cleanup(store.Close)
 	if err := store.SetKey(make([]byte, data.KeyLength)); err != nil {
 		t.Fatal(err)
 	}
@@ -1283,6 +1285,8 @@ func TestSeenChunksAreSkipped(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// Close waits for the prefetches pushes start.
+			t.Cleanup(store.Close)
 			if err := store.SetKey(make([]byte, data.KeyLength)); err != nil {
 				t.Fatal(err)
 			}
@@ -2041,6 +2045,8 @@ func TestRecoveryChunkGoneSinceRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Close waits for the prefetches pushes start.
+	t.Cleanup(tiny.Close)
 	if err := tiny.SetKey(make([]byte, data.KeyLength)); err != nil {
 		t.Fatal(err)
 	}
