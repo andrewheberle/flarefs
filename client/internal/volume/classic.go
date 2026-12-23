@@ -224,7 +224,7 @@ func (h *handle) Rename(ctx context.Context, to []string, replace bool) (vfs.Ent
 
 // Overwrite implements vfs.Handle. It opens the file again, overwriting
 // it, with the open's own access and Share mode, and releases the first
-// Handle for the second.
+// Handle for the second, without waiting for the reply.
 func (h *handle) Overwrite(ctx context.Context, supersede bool, attributes uint32) (vfs.Entry, error) {
 	if h.folder {
 		return vfs.Entry{}, vfs.ErrIsFolder
@@ -283,7 +283,9 @@ func (h *handle) Overwrite(ctx context.Context, supersede bool, attributes uint3
 	h.stale = h.foreign > e.Generation
 	h.mu.Unlock()
 	if swapped {
-		h.fs.releaseQuietly(ctx, first)
+		// Without waiting for the reply, which would add a round trip to
+		// the overwrite (#511).
+		h.fs.releaseLater(ctx, h.id, first, func() {})
 	} else {
 		// A reconnect is registering the Handle again meanwhile, and
 		// registers its own.
