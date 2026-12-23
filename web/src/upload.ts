@@ -361,8 +361,13 @@ export async function settle(session: VolumeSession, { path, pieces, replacing }
   if (entry.deletePending || entry.size !== BigInt(size)) {
     return { kind: "unknown" };
   }
-  const { extents } = await session.getExtents(entry.id);
-  const same = extents.length === pieces.length && pieces.every(({ hash, length }, i) => extents[i]?.length === length && hex(extents[i].sha256) === hex(hash));
+  // Extents of a later Generation don't say what was at the path, as the file
+  // can have been moved since the lookup.
+  const { generation, extents } = await session.getExtents(entry.id);
+  const same =
+    generation === entry.generation &&
+    extents.length === pieces.length &&
+    pieces.every(({ hash, length }, i) => extents[i]?.length === length && hex(extents[i].sha256) === hex(hash));
   return same ? { kind: "done", entry } : { kind: "unknown" };
 }
 

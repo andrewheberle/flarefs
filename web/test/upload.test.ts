@@ -342,6 +342,18 @@ describe("settle", () => {
     then(session, at(session, saved[as].at));
     expect(await settle(session, sent)).toEqual({ kind: "unknown" });
   });
+
+  it("can't tell when the file is moved, and only then given the same content, before its extents are read", async () => {
+    const session = tree();
+    const sent = await sentBy(session, "new.bin", "new");
+    const e = at(session, "new.bin");
+    const getExtents = session.getExtents.bind(session);
+    session.getExtents = (id): ReturnType<typeof getExtents> => {
+      session.entries.set(e.id, create(EntrySchema, { ...e, name: "moved.bin", generation: e.generation + 1n }));
+      return getExtents(id);
+    };
+    expect(await settle(session, sent)).toEqual({ kind: "unknown" });
+  });
 });
 
 describe("copyName", () => {
