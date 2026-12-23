@@ -216,6 +216,9 @@ func TestExtentCache(t *testing.T) {
 	change := func(id uint64, kind flarefsv1.ChangeKind) []*flarefsv1.Change {
 		return []*flarefsv1.Change{{Id: id, Kind: kind}}
 	}
+	contentAt := func(id, gen uint64) []*flarefsv1.Change {
+		return []*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT, Entry: &flarefsv1.Entry{Id: id, Generation: gen}}}
+	}
 	tests := []struct {
 		name      string
 		between   func(x *ExtentCache)
@@ -223,6 +226,8 @@ func TestExtentCache(t *testing.T) {
 	}{
 		{"cached", func(*ExtentCache) {}, 1},
 		{"content changed", func(x *ExtentCache) { x.Apply(change(7, flarefsv1.ChangeKind_CHANGE_KIND_CONTENT)) }, 2},
+		{"content changed to a newer Generation", func(x *ExtentCache) { x.Apply(contentAt(7, 2)) }, 2},
+		{"content changed to the Generation held", func(x *ExtentCache) { x.Apply(contentAt(7, 1)) }, 1},
 		{"unlinked", func(x *ExtentCache) { x.Apply(change(7, flarefsv1.ChangeKind_CHANGE_KIND_UNLINKED)) }, 2},
 		{"another file changed", func(x *ExtentCache) { x.Apply(change(8, flarefsv1.ChangeKind_CHANGE_KIND_CONTENT)) }, 1},
 		{"renamed", func(x *ExtentCache) { x.Apply(change(7, flarefsv1.ChangeKind_CHANGE_KIND_RENAMED_TO)) }, 1},

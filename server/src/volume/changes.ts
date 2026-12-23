@@ -73,19 +73,32 @@ export function changesSince(sql: SqlStorage, seq: number): Change[] {
   return sql
     .exec("SELECT seq, ino, parent, kind FROM changes WHERE seq > ? AND kind <> ? ORDER BY seq", seq, HISTORY_CHANGED)
     .toArray()
-    .map((row) => {
-      const { seq: s, ino, parent, kind } = row;
-      if (
-        typeof s !== "number" ||
-        typeof ino !== "number" ||
-        (parent !== null && typeof parent !== "number") ||
-        typeof kind !== "number" ||
-        !isChangeKind(kind)
-      ) {
-        throw new Error(`malformed changes row: ${JSON.stringify(row)}`);
-      }
-      return { seq: s, ino, parent: parent ?? 0, kind };
-    });
+    .map(toChange);
+}
+
+/**
+ * The changes after `seq` up to `to` that Sessions are told of, oldest
+ * first, or `null` if trimming took any change from among them. It reads
+ * each row once, unlike {@link holdsAll} and then {@link changesSince}.
+ */
+export function changesBetween(sql: SqlStorage, seq: number, to: number): Change[] | null {
+  const rows = sql.exec("SELECT seq, ino, parent, kind FROM changes WHERE seq > ? AND seq <= ? ORDER BY seq", seq, to).toArray();
+  // Sequence numbers count up by one, so any missing were trimmed.
+  return rows.length === to - seq ? rows.filter((row) => row.kind !== HISTORY_CHANGED).map(toChange) : null;
+}
+
+function toChange(row: Record<string, SqlStorageValue>): Change {
+  const { seq, ino, parent, kind } = row;
+  if (
+    typeof seq !== "number" ||
+    typeof ino !== "number" ||
+    (parent !== null && typeof parent !== "number") ||
+    typeof kind !== "number" ||
+    !isChangeKind(kind)
+  ) {
+    throw new Error(`malformed changes row: ${JSON.stringify(row)}`);
+  }
+  return { seq, ino, parent: parent ?? 0, kind };
 }
 
 const KINDS: ReadonlySet<number> = new Set([

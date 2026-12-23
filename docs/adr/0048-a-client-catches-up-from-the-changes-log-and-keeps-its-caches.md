@@ -74,6 +74,7 @@ Against the README's office, only rows read go up, and they stay far inside the 
   - An overnight restart catches up on about a working day's changes, 23,000, for about 70,000 rows. If all 50 **Devices** do that on each of 22 working days, it's about 75M a month: 0.3% of the included 25B, on top of about 1.0B today.
   - A drop is much smaller. In working hours the office makes about 40 changes a minute, so one of 90 s reads about 200 rows, and the 2,200 a month the README counts read about 0.4M.
   - The largest catch-up reads about 150,000.
+  - *Measured as built (#555):* one row for each change, and four for each file or folder changed. At five changes a save that's 1.8 a change, so the figures above come to about 41,000 rows for an overnight restart, 46M a month, about 110 for a drop of 90 s, and 90,000 for the largest catch-up. If every change is to another file in another folder it's 9 a change, up to 450,000.
 - **Saved:** the `ReadDir`s that filled the caches again, each a message and a row for every entry in the folder.
 - **Rows written, DO requests and stored data** don't go up. The changes go out on the WebSocket, which isn't billed.
 - **On the Device,** the file is about 20 MB at its limit, if an entry takes about 100 bytes.

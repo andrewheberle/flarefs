@@ -100,17 +100,15 @@ func (f *FS) ResumeHandles() []uint64 {
 	return ids
 }
 
-// Reconnected is for the Session's OnReconnect: it clears the caches, as
-// pushes were missed, and starts registering Handles again in the
-// background. If the reconnect resumed the Session (ADR 0040), the server
+// Reconnected is for the Session's OnReconnect: it starts registering
+// Handles again in the background. The caches were caught up or reset at the
+// Hello. If the reconnect resumed the Session (ADR 0040), the server
 // kept every Handle ResumeHandles gave, so only the others are registered;
 // otherwise the server released them all, so every one is. An Open
 // answered before this but added after it is registered by addHandle. It makes no calls
 // itself, because none can be sent until it returns. Until a Handle is
 // registered again, a Commit through it waits.
 func (f *FS) Reconnected(resumed bool) {
-	f.Reset()
-
 	// The snapshot and the new round together, under hmu, so a handle added
 	// meanwhile is either in the snapshot or sees the new round.
 	f.hmu.Lock()

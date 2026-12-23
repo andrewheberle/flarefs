@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
@@ -22,11 +23,18 @@ var errNotSent = errors.New("the connection is gone")
 // which may be nil.
 type pushes struct {
 	changes func([]*flarefsv1.Change)
-	lost    func([][]byte)
-	usage   func(Usage)
+	// applied is told the seq of the last change of a push, once changes
+	// has it, and everything the server sent before it has been handled.
+	applied func(seq uint64)
+	// unanswered is called when a call that may have changed the Volume
+	// got no reply within the reply timeout.
+	unanswered func()
+	lost       func([][]byte)
+	usage      func(Usage)
 	// hello receives a Hello's answer, before anything read after it is
-	// handled, and before the answer is delivered.
-	hello func(*flarefsv1.HelloResult)
+	// handled, and before the answer is delivered, with the changes sent
+	// ahead of it to catch the caches up (ADR 0048).
+	hello func(h *flarefsv1.HelloResult, ahead []*flarefsv1.Change)
 	// folders receives the folders a reply says its call changed the
 	// names of, before the reply is delivered.
 	folders func([]*flarefsv1.Entry)
@@ -58,6 +66,8 @@ type connection struct {
 	// was opened with, or the last Renew's.
 	renewMu sync.Mutex
 	sent    string
+	// renews counts the Renews sent, each counted before it's written.
+	renews atomic.Int64
 
 	mu      sync.Mutex
 	pending map[uint64]chan *flarefsv1.Reply
@@ -140,6 +150,9 @@ func (c *connection) send(ctx context.Context, msg *flarefsv1.ClientMessage) (fu
 	if kind == "commit" {
 		trace.SpanFromContext(ctx).SetAttributes(attribute.Int("flarefs.message_bytes", len(b)))
 	}
+	if kind == "renew" {
+		c.renews.Add(1)
+	}
 	wctx := context.WithoutCancel(ctx)
 	if kind == "hello" {
 		wctx = ctx
@@ -167,6 +180,9 @@ func (c *connection) send(ctx context.Context, msg *flarefsv1.ClientMessage) (fu
 		defer slow.Stop()
 		reply, err := c.await(ctx, ch)
 		if errors.Is(err, context.DeadlineExceeded) {
+			if !changesNothing(kind) && c.pushes.unanswered != nil {
+				c.pushes.unanswered()
+			}
 			return nil, fmt.Errorf("%w within %s: %w", ErrNoReply, c.replyTimeout, err)
 		}
 		if err == nil && kind == "get_extents" && span.IsRecording() {
@@ -207,6 +223,22 @@ func (c *connection) await(ctx context.Context, ch chan *flarefsv1.Reply) (*flar
 // read delivers replies and pushes until the Transport fails.
 func (c *connection) read() {
 	defer close(c.readDone)
+	// The changes sent before the Hello's answer, which are held until it
+	// says whether they catch the caches up. Applying them together also
+	// keeps a rename whose halves came apart from hiding the file between.
+	greeted := false
+	var ahead []*flarefsv1.Change
+	// While a Renew is unanswered, a push says nothing about where the
+	// caches are: the Renew's answer may yet say that changes before the
+	// push were left out. So its seq is held until then.
+	var renewed int64
+	var held uint64
+	applied := func() {
+		if held > 0 && renewed >= c.renews.Load() && c.pushes.applied != nil {
+			c.pushes.applied(held)
+			held = 0
+		}
+	}
 	for {
 		b, err := c.t.Read(context.Background())
 		if err != nil {
@@ -221,8 +253,11 @@ func (c *connection) read() {
 		}
 		switch kind := msg.GetKind().(type) {
 		case *flarefsv1.ServerMessage_Reply:
-			if h := kind.Reply.GetHello(); h != nil && c.pushes.hello != nil {
-				c.pushes.hello(h)
+			if h := kind.Reply.GetHello(); h != nil {
+				if c.pushes.hello != nil {
+					c.pushes.hello(h, ahead)
+				}
+				greeted, ahead = true, nil
 			}
 			// A Hello's figures are taken here, in the order the server
 			// sent them, so a Usage push after it can't be overtaken.
@@ -245,6 +280,8 @@ func (c *connection) read() {
 				if c.pushes.pass != nil {
 					c.pushes.pass(r.GetChunkPass())
 				}
+				renewed++
+				applied()
 			}
 			// So are the folders a call changed the names of, so a push
 			// read after the reply can't be overwritten by them (#406).
@@ -253,8 +290,17 @@ func (c *connection) read() {
 			}
 			c.deliver(kind.Reply)
 		case *flarefsv1.ServerMessage_Changes:
+			changes := kind.Changes.GetChanges()
+			if !greeted {
+				ahead = append(ahead, changes...)
+				continue
+			}
 			if c.pushes.changes != nil {
-				c.pushes.changes(kind.Changes.GetChanges())
+				c.pushes.changes(changes)
+			}
+			if n := len(changes); n > 0 {
+				held = max(held, changes[n-1].GetSeq())
+				applied()
 			}
 		case *flarefsv1.ServerMessage_LostChunks:
 			if c.pushes.lost != nil {
