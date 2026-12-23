@@ -24,9 +24,9 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// handle is an open file or folder: every open for writing, and every
-// classic open. A file's writes go to its Working copy, shared with every
-// other handle on the file, and Flush commits it.
+// handle is an open file or folder. A file's writes go to its Working copy,
+// shared with every other handle on the same version of the file, and Flush
+// commits it.
 type handle struct {
 	fs *FS
 	id uint64
@@ -57,6 +57,9 @@ type handle struct {
 	gen     uint64
 	created bool
 	content *data.File // the server's content, read before any write
+	// followed is set once a read came from the Working copy, so content
+	// may not be the version that's been read.
+	followed atomic.Bool
 	// stale is set, for an open for writing, once another Session has
 	// changed the file's content since it was opened, or its save went to
 	// a Conflicted copy: its reads and writes then fail until the file is
@@ -77,14 +80,15 @@ type handle struct {
 // newHandle returns the open file or folder for a Handle h on e, made by
 // the Open o, which began in reconnect round opened (beginOpen); kept is
 // the Share mode the kernel keeps for it. A file that's empty starts its
-// Working copy empty, without fetching the content.
-func (f *FS) newHandle(e vfs.Entry, h uint64, empty bool, o *flarefsv1.Open, opened uint64, kept shareMode) *handle {
+// Working copy empty, without fetching the content. content is the server's,
+// if it's known already, or nil.
+func (f *FS) newHandle(e vfs.Entry, h uint64, empty bool, o *flarefsv1.Open, opened uint64, kept shareMode, content *data.File) *handle {
 	want := flarefsv1.Want_WANT_FILE
 	if e.Folder {
 		want = flarefsv1.Want_WANT_FOLDER
 	}
 	fh := &handle{
-		fs: f, id: e.ID, folder: e.Folder, writable: o.GetAccess().GetWrite(), gen: e.Generation, created: empty, kept: kept,
+		fs: f, id: e.ID, folder: e.Folder, writable: o.GetAccess().GetWrite(), gen: e.Generation, created: empty, content: content, kept: kept,
 		reopen: &flarefsv1.Open{
 			Disposition: flarefsv1.Disposition_DISPOSITION_OPEN, Want: want,
 			Access: o.GetAccess(), Share: o.GetShare(), Posix: o.GetPosix(),
@@ -259,6 +263,7 @@ func (h *handle) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 	if h.copy.HasContent() {
 		n, err := h.copy.ReadAt(ctx, p, off)
 		if !errors.Is(err, work.ErrNoContent) {
+			h.followed.Store(true)
 			return n, err // io.EOF stays bare, as io.ReaderAt says
 		}
 	}
@@ -267,6 +272,18 @@ func (h *handle) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 		return 0, err
 	}
 	return content.ReadAt(ctx, p, off)
+}
+
+// asOpened returns the server's content if it's all that has been read through
+// h: the version it opened, which needs nothing of this Session's. It
+// returns nil if h has read, or gone on to, what this machine wrote.
+func (h *handle) asOpened() *data.File {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.followed.Load() {
+		return nil
+	}
+	return h.content
 }
 
 // serverContent returns the server's content, fetching its extents the

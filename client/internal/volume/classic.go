@@ -76,7 +76,7 @@ func (f *FS) Open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Hand
 			if err := check(e, req.Want); err != nil {
 				return vfs.Entry{}, nil, fmt.Errorf("opening %s: %w", tracing.Quote(strings.Join(req.Path, `\`)), err)
 			}
-			return e, f.newHandle(e, 0, false, o, 0, keptShareMode(req)), nil
+			return e, f.newHandle(e, 0, false, o, 0, keptShareMode(req), nil), nil
 		case missing && req.Disposition == vfs.DispositionOpenIf:
 			// The server creates it.
 		default:
@@ -130,7 +130,7 @@ func (f *FS) Open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Hand
 			f.advanced(e.ID, e.Generation, true, c)
 		}
 	}
-	h := f.newHandle(e, r.GetHandle(), empty, o, opened, keptShareMode(req))
+	h := f.newHandle(e, r.GetHandle(), empty, o, opened, keptShareMode(req), nil)
 	return f.overlay(e), h, nil
 }
 

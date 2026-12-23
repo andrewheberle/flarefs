@@ -665,11 +665,18 @@ func (d *Dir) remove(name string) {
 }
 
 // Len returns how many Working copies the Dir holds: open, or dirty and
-// waiting for the next writer or the next start.
+// waiting for the next writer or the next start. A Copy with no content is
+// only a file that's open, so it isn't one.
 func (d *Dir) Len() int {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return len(d.allLocked())
+	n := 0
+	for _, c := range d.allLocked() {
+		if c.hasContent() {
+			n++
+		}
+	}
+	return n
 }
 
 // Acquire returns the file's current Copy, holding a reference to it until

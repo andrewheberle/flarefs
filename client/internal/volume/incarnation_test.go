@@ -78,6 +78,91 @@ func find(t *testing.T, v *Volume, path ...string) vfs.Entry {
 	return e
 }
 
+// TestRollbackAndAReaderFromBeforeAWrite checks what a Rollback does to an
+// open from Linux that only reads, made before a program here wrote the
+// file. It goes on with the version it opened if that's all it has read,
+// and stops if it has read what was written, or the save took it on: the
+// rest of that is gone.
+func TestRollbackAndAReaderFromBeforeAWrite(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		read, saved bool
+		want        string
+	}{
+		{name: "hadn't read the changes", want: "original"},
+		{name: "had read them", read: true},
+		{name: "hadn't read them, but they were saved", saved: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := t.Context()
+			s := newServer()
+			v := testVolume(t, s, t.TempDir())
+			id := find(t, v, "Docs", "a.txt").ID
+			r, err := v.OpenRead(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := readAll(t, r); got != "original" {
+				t.Fatalf("read %q", got)
+			}
+			w, err := v.OpenWrite(ctx, id, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustWrite(t, w, "mine", 0)
+			if tt.read {
+				if got := readAll(t, r); got != "mineinal" {
+					t.Fatalf("read %q of the changes", got)
+				}
+			}
+			if tt.saved {
+				if err := w.Flush(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rollBack(s, v, "two")
+			if tt.want == "" {
+				if n, err := r.ReadAt(ctx, make([]byte, 8), 0); !errors.Is(err, vfs.ErrRolledBack) {
+					t.Errorf("read %d bytes, %v, want vfs.ErrRolledBack", n, err)
+				}
+			} else if got := readAll(t, r); got != tt.want {
+				t.Errorf("read %q, want %q still", got, tt.want)
+			}
+			_, _ = r.Close(), w.Close()
+		})
+	}
+}
+
+// TestWorkingCopiesAreCountedOnceFilled checks that a file that's only open
+// isn't counted as a Working copy: the count is of what this machine holds.
+func TestWorkingCopiesAreCountedOnceFilled(t *testing.T) {
+	ctx := t.Context()
+	s := newServer()
+	v := testVolume(t, s, t.TempDir())
+	id := find(t, v, "Docs", "a.txt").ID
+	r, err := v.OpenRead(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := v.OpenWrite(ctx, id, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := v.WorkingCopies(); n != 0 {
+		t.Errorf("%d Working copies of a file nothing has written", n)
+	}
+	mustWrite(t, w, "mine", 0)
+	if n := v.WorkingCopies(); n != 1 {
+		t.Errorf("%d Working copies once it's written, want 1", n)
+	}
+	if err := errors.Join(w.Flush(ctx), w.Close(), r.Close()); err != nil {
+		t.Error(err)
+	}
+	if n := v.WorkingCopies(); n != 0 {
+		t.Errorf("%d Working copies once it's closed", n)
+	}
+}
+
 // TestRollbackGivesUpOnEverythingKnownByID is the reaction to a Rollback
 // (ADR 0027): the caches, the open Handles and the IDs given out are of no
 // use, and what wasn't saved goes to a Recovered copy, though its file's ID

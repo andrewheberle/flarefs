@@ -63,7 +63,7 @@ func readAroundASave(t *testing.T, path string, size int, reopened bool) string 
 		t.Fatal(err)
 	}
 	defer func() { _ = reader.Close() }()
-	before := block(reader, 0)
+	before := block(t, reader, 0)
 
 	content := bytes.Repeat([]byte("n"), size)
 	if reopened {
@@ -94,7 +94,7 @@ func readAroundASave(t *testing.T, path string, size int, reopened bool) string 
 	if err != nil {
 		t.Fatalf("reading the start of the saved file: %v", err)
 	}
-	middle := block(reader, oldSize/2)
+	middle := block(t, reader, oldSize/2)
 	rest, err := io.ReadAll(next)
 	if err != nil {
 		t.Fatal(err)

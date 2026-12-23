@@ -117,8 +117,8 @@ func TestAcquireAt(t *testing.T) {
 			}
 			d.Release(b)
 			d.Release(a)
-			if want := map[bool]int{false: 0, true: 1}[tt.behind]; d.Len() != want {
-				t.Errorf("%d Copies left, want %d", d.Len(), want)
+			if n, want := len(d.allLocked()), map[bool]int{false: 0, true: 1}[tt.behind]; n != want {
+				t.Errorf("%d Copies left, want %d", n, want)
 			}
 			if tt.behind {
 				return
@@ -177,8 +177,8 @@ func TestCopiesOfOneFileHaveFilesOfTheirOwn(t *testing.T) {
 	for _, c := range []*Copy{c, copies[2], copies[0]} {
 		d.Release(c)
 	}
-	if left := files(t, d); len(left) != 0 || d.Len() != 0 {
-		t.Errorf("left %d Copies and files %q", d.Len(), left)
+	if left := files(t, d); len(left) != 0 || len(d.allLocked()) != 0 {
+		t.Errorf("left %d Copies and files %q", len(d.allLocked()), left)
 	}
 }
 
