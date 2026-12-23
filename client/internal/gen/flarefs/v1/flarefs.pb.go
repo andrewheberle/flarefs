@@ -861,7 +861,8 @@ type ServerMessage_Reply struct {
 type ServerMessage_Changes struct {
 	// Pushed to every other Session after a change to the Volume, so its
 	// client can bring what it has cached up to date. Never in reply to a
-	// call.
+	// call. Before a HelloResult, they catch the client up from its Hello's
+	// since_seq (ADR 0048).
 	Changes *Changes `protobuf:"bytes,2,opt,name=changes,proto3,oneof"`
 }
 
@@ -998,7 +999,8 @@ func (x *LostChunks) GetHashes() [][]byte {
 }
 
 // The changes one transaction made, in order. The Session whose call made
-// them isn't sent them.
+// them isn't sent them. When catching a client up, the changes many made, its
+// own included.
 type Changes struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Changes       []*Change              `protobuf:"bytes,1,rep,name=changes,proto3" json:"changes,omitempty"`
@@ -1603,7 +1605,16 @@ type Hello struct {
 	// Resumes a Session whose connection dropped (ADR 0040), as its
 	// HelloResult's resumed says. Without it, or if the Session can't be
 	// resumed, the Hello starts a new Session.
-	Resume        *Resume `protobuf:"bytes,5,opt,name=resume,proto3" json:"resume,omitempty"`
+	Resume *Resume `protobuf:"bytes,5,opt,name=resume,proto3" json:"resume,omitempty"`
+	// The seq of the last change the client's caches reflect (ADR 0048). The
+	// server sends the changes after it, the client's own among them, as
+	// Changes messages before the HelloResult, or sets its caches_stale.
+	// Unset for a client whose caches are empty, or that doesn't keep them.
+	SinceSeq *uint64 `protobuf:"varint,6,opt,name=since_seq,json=sinceSeq,proto3,oneof" json:"since_seq,omitempty"`
+	// The Volume's Incarnation that since_seq belongs to, as a HelloResult
+	// gave it. If the Volume now has another, the caches are stale. It's apart
+	// from the resume's, as a client can catch up without a Session to resume.
+	Incarnation   []byte `protobuf:"bytes,7,opt,name=incarnation,proto3" json:"incarnation,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1669,6 +1680,20 @@ func (x *Hello) GetRenewsSignIn() bool {
 func (x *Hello) GetResume() *Resume {
 	if x != nil {
 		return x.Resume
+	}
+	return nil
+}
+
+func (x *Hello) GetSinceSeq() uint64 {
+	if x != nil && x.SinceSeq != nil {
+		return *x.SinceSeq
+	}
+	return 0
+}
+
+func (x *Hello) GetIncarnation() []byte {
+	if x != nil {
+		return x.Incarnation
 	}
 	return nil
 }
@@ -1782,7 +1807,7 @@ type HelloResult struct {
 	ResumeSecret []byte `protobuf:"bytes,8,opt,name=resume_secret,json=resumeSecret,proto3" json:"resume_secret,omitempty"`
 	// Whether the Hello resumed the Session its resume named, keeping that
 	// Session's ID and the Handles it listed. Pushes made while it was
-	// disconnected were missed, so the client clears its caches.
+	// disconnected were missed: since_seq asks for them.
 	Resumed bool `protobuf:"varint,9,opt,name=resumed,proto3" json:"resumed,omitempty"`
 	// The server takes a Commit that carries a delta in place of its extents
 	// (ADR 0039). A client sends one only when this is set.
@@ -1803,8 +1828,18 @@ type HelloResult struct {
 	// none for the Device. A client applies a setting only where its machine
 	// hasn't set its own, and only from a mount's first Hello.
 	DeviceSettings *DeviceSettings `protobuf:"bytes,13,opt,name=device_settings,json=deviceSettings,proto3" json:"device_settings,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// The seq of the Volume's latest change (ADR 0048), 0 if it has had none.
+	// Every later one is pushed to the Session, unless it's the Session's own.
+	// Unset from a server that can't catch a client up, whose client clears
+	// its caches at every reconnect.
+	Seq *uint64 `protobuf:"varint,14,opt,name=seq,proto3,oneof" json:"seq,omitempty"`
+	// The Hello's since_seq couldn't be caught up from: the Volume's
+	// Incarnation has changed, the changes log no longer reaches back to it or
+	// never reached it, or too many changes were made since. The client clears
+	// its caches, whatever changes it was sent before this.
+	CachesStale   bool `protobuf:"varint,15,opt,name=caches_stale,json=cachesStale,proto3" json:"caches_stale,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *HelloResult) Reset() {
@@ -1926,6 +1961,20 @@ func (x *HelloResult) GetDeviceSettings() *DeviceSettings {
 		return x.DeviceSettings
 	}
 	return nil
+}
+
+func (x *HelloResult) GetSeq() uint64 {
+	if x != nil && x.Seq != nil {
+		return *x.Seq
+	}
+	return 0
+}
+
+func (x *HelloResult) GetCachesStale() bool {
+	if x != nil {
+		return x.CachesStale
+	}
+	return false
 }
 
 // Settings a Volume gives a Device at Hello (ADR 0029). A client ignores
@@ -4589,18 +4638,22 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\x06result\"E\n" +
 	"\x05Error\x12$\n" +
 	"\x04code\x18\x01 \x01(\x0e2\x10.flarefs.v1.CodeR\x04code\x12\x16\n" +
-	"\x06detail\x18\x02 \x01(\tR\x06detail\"\xbb\x01\n" +
+	"\x06detail\x18\x02 \x01(\tR\x06detail\"\x8d\x02\n" +
 	"\x05Hello\x12)\n" +
 	"\x10protocol_version\x18\x01 \x01(\rR\x0fprotocolVersion\x12\x18\n" +
 	"\amachine\x18\x02 \x01(\tR\amachine\x12\x1b\n" +
 	"\tdevice_id\x18\x03 \x01(\tR\bdeviceId\x12$\n" +
 	"\x0erenews_sign_in\x18\x04 \x01(\bR\frenewsSignIn\x12*\n" +
-	"\x06resume\x18\x05 \x01(\v2\x12.flarefs.v1.ResumeR\x06resume\"v\n" +
+	"\x06resume\x18\x05 \x01(\v2\x12.flarefs.v1.ResumeR\x06resume\x12 \n" +
+	"\tsince_seq\x18\x06 \x01(\x04H\x00R\bsinceSeq\x88\x01\x01\x12 \n" +
+	"\vincarnation\x18\a \x01(\fR\vincarnationB\f\n" +
+	"\n" +
+	"_since_seq\"v\n" +
 	"\x06Resume\x12\x18\n" +
 	"\asession\x18\x01 \x01(\tR\asession\x12\x16\n" +
 	"\x06secret\x18\x02 \x01(\fR\x06secret\x12\x18\n" +
 	"\ahandles\x18\x03 \x03(\x04R\ahandles\x12 \n" +
-	"\vincarnation\x18\x04 \x01(\fR\vincarnation\"\xe1\x03\n" +
+	"\vincarnation\x18\x04 \x01(\fR\vincarnation\"\xa3\x04\n" +
 	"\vHelloResult\x12\x18\n" +
 	"\asession\x18\x01 \x01(\tR\asession\x12!\n" +
 	"\fvolume_label\x18\x02 \x01(\tR\vvolumeLabel\x12#\n" +
@@ -4617,9 +4670,12 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\vincarnation\x18\v \x01(\fR\vincarnation\x12\x1d\n" +
 	"\n" +
 	"chunk_pass\x18\f \x01(\tR\tchunkPass\x12C\n" +
-	"\x0fdevice_settings\x18\r \x01(\v2\x1a.flarefs.v1.DeviceSettingsR\x0edeviceSettingsB\a\n" +
+	"\x0fdevice_settings\x18\r \x01(\v2\x1a.flarefs.v1.DeviceSettingsR\x0edeviceSettings\x12\x15\n" +
+	"\x03seq\x18\x0e \x01(\x04H\x02R\x03seq\x88\x01\x01\x12!\n" +
+	"\fcaches_stale\x18\x0f \x01(\bR\vcachesStaleB\a\n" +
 	"\x05_sizeB\r\n" +
-	"\v_expires_ms\"M\n" +
+	"\v_expires_msB\x06\n" +
+	"\x04_seq\"M\n" +
 	"\x0eDeviceSettings\x12;\n" +
 	"\ttelemetry\x18\x01 \x01(\v2\x1d.flarefs.v1.TelemetrySettingsR\ttelemetry\"\x8a\x03\n" +
 	"\x11TelemetrySettings\x12\x1b\n" +
@@ -5091,6 +5147,7 @@ func file_flarefs_v1_flarefs_proto_init() {
 		(*Reply_ListHolders)(nil),
 		(*Reply_Renew)(nil),
 	}
+	file_flarefs_v1_flarefs_proto_msgTypes[8].OneofWrappers = []any{}
 	file_flarefs_v1_flarefs_proto_msgTypes[10].OneofWrappers = []any{}
 	file_flarefs_v1_flarefs_proto_msgTypes[12].OneofWrappers = []any{}
 	file_flarefs_v1_flarefs_proto_msgTypes[28].OneofWrappers = []any{}

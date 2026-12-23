@@ -90,15 +90,16 @@ const baseSuffix = ".base"
 
 var baseMagic = []byte("FFWB\x00\x00\x00\x01")
 
-func (d *Dir) basePath(id uint64) string { return d.contentPath(id) + baseSuffix }
+func (d *Dir) basePath(name string) string { return d.contentPath(name) + baseSuffix }
 
 // pieceSize is a piece's length in a saved base: its hash and length. Its
 // offset is the sum of the lengths before it.
 const pieceSize = 32 + 4
 
-// saveBase writes Working copy id's base, sealed, through a temporary
-// file.
-func (d *Dir) saveBase(ctx context.Context, k *keys, id uint64, b *base) error {
+// saveBase writes the base of the Working copy st is of, sealed, through a
+// temporary file.
+func (d *Dir) saveBase(ctx context.Context, k *keys, st State, b *base) error {
+	id, path := st.ID, d.basePath(st.Name())
 	plain := make([]byte, 0, 32+len(b.pieces)*pieceSize)
 	plain = binary.BigEndian.AppendUint64(plain, b.generation)
 	plain = binary.BigEndian.AppendUint64(plain, uint64(b.size))
@@ -108,14 +109,14 @@ func (d *Dir) saveBase(ctx context.Context, k *keys, id uint64, b *base) error {
 		plain = append(plain, p.Hash[:]...)
 		plain = binary.BigEndian.AppendUint32(plain, p.Length)
 	}
-	tmp := d.basePath(id) + tmpSuffix
+	tmp := path + tmpSuffix
 	if err := writeSynced(ctx, tmp, k.seal(baseMagic, k.base, plain, baseAAD(id))); err != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("saving Working copy %d's base: %w", id, err)
 	}
 	err := ctx.Err()
 	if err == nil {
-		err = os.Rename(tmp, d.basePath(id))
+		err = os.Rename(tmp, path)
 	}
 	if err != nil {
 		_ = os.Remove(tmp)
@@ -124,12 +125,14 @@ func (d *Dir) saveBase(ctx context.Context, k *keys, id uint64, b *base) error {
 	return nil
 }
 
-// loadBase reads Working copy id's base, or returns nil if it has none.
-func (d *Dir) loadBase(ctx context.Context, k *keys, id uint64) (*base, error) {
+// loadBase reads the base of the Working copy st is of, or returns nil if it
+// has none.
+func (d *Dir) loadBase(ctx context.Context, k *keys, st State) (*base, error) {
+	id := st.ID
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	sealed, err := os.ReadFile(d.basePath(id))
+	sealed, err := os.ReadFile(d.basePath(st.Name()))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}

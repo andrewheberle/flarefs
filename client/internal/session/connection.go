@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
@@ -22,11 +23,18 @@ var errNotSent = errors.New("the connection is gone")
 // which may be nil.
 type pushes struct {
 	changes func([]*flarefsv1.Change)
-	lost    func([][]byte)
-	usage   func(Usage)
+	// applied is told the seq of the last change of a push, once changes
+	// has it, and everything the server sent before it has been handled.
+	applied func(seq uint64)
+	// unanswered is called when a call that may have changed the Volume
+	// got no reply within the reply timeout.
+	unanswered func()
+	lost       func([][]byte)
+	usage      func(Usage)
 	// hello receives a Hello's answer, before anything read after it is
-	// handled, and before the answer is delivered.
-	hello func(*flarefsv1.HelloResult)
+	// handled, and before the answer is delivered, with the changes sent
+	// ahead of it to catch the caches up (ADR 0048).
+	hello func(h *flarefsv1.HelloResult, ahead []*flarefsv1.Change)
 	// folders receives the folders a reply says its call changed the
 	// names of, before the reply is delivered.
 	folders func([]*flarefsv1.Entry)
@@ -58,9 +66,11 @@ type connection struct {
 	// was opened with, or the last Renew's.
 	renewMu sync.Mutex
 	sent    string
+	// renews counts the Renews sent, each counted before it's written.
+	renews atomic.Int64
 
 	mu      sync.Mutex
-	pending map[uint64]chan *flarefsv1.Reply
+	pending map[uint64]waiting
 	failErr error
 	// done is closed once the connection has failed.
 	done chan struct{}
@@ -68,6 +78,13 @@ type connection struct {
 	// a failed write can beat to failErr. It's set before readDone closes.
 	readErr  error
 	readDone chan struct{}
+}
+
+// waiting is a call waiting for its reply: ch takes it, once record, if not
+// nil, has it (WithRecord).
+type waiting struct {
+	ch     chan *flarefsv1.Reply
+	record func(*flarefsv1.Reply)
 }
 
 func newConnection(t Transport, p pushes, onFail func(*connection), replyTimeout, slowReply time.Duration, log *slog.Logger) *connection {
@@ -79,7 +96,7 @@ func newConnection(t Transport, p pushes, onFail func(*connection), replyTimeout
 		slowReply:    slowReply,
 		slow:         make(chan struct{}, 1),
 		log:          log,
-		pending:      make(map[uint64]chan *flarefsv1.Reply),
+		pending:      make(map[uint64]waiting),
 		done:         make(chan struct{}),
 		readDone:     make(chan struct{}),
 	}
@@ -87,9 +104,9 @@ func newConnection(t Transport, p pushes, onFail func(*connection), replyTimeout
 	return c
 }
 
-// call sends msg, whose id is set, and waits for its reply.
-func (c *connection) call(ctx context.Context, msg *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
-	await, err := c.send(ctx, msg)
+// call sends msg, whose id is set, and waits for its reply, as send does.
+func (c *connection) call(ctx context.Context, msg *flarefsv1.ClientMessage, record func(*flarefsv1.Reply)) (*flarefsv1.Reply, error) {
+	await, err := c.send(ctx, msg, record)
 	if err != nil {
 		return nil, err
 	}
@@ -98,7 +115,8 @@ func (c *connection) call(ctx context.Context, msg *flarefsv1.ClientMessage) (*f
 
 // send writes msg, whose id is set, and returns a function that waits for
 // its reply. Whatever is written after send returns reaches the server
-// after msg.
+// after msg. record, if not nil, is given the reply first, as WithRecord
+// says.
 //
 // A call whose ctx is already done isn't sent. Once msg is being written,
 // the server may act on it, so ctx no longer stops it:
@@ -113,7 +131,7 @@ func (c *connection) call(ctx context.Context, msg *flarefsv1.ClientMessage) (*f
 // Hello is the exception, ending with ctx: the Session's pings, which end
 // a write the server never reads, start only after it, and its connection
 // is failed if it isn't answered.
-func (c *connection) send(ctx context.Context, msg *flarefsv1.ClientMessage) (func(context.Context) (*flarefsv1.Reply, error), error) {
+func (c *connection) send(ctx context.Context, msg *flarefsv1.ClientMessage, record func(*flarefsv1.Reply)) (func(context.Context) (*flarefsv1.Reply, error), error) {
 	b, err := proto.Marshal(msg)
 	if err != nil {
 		return nil, fmt.Errorf("encoding the call: %w", err)
@@ -128,7 +146,7 @@ func (c *connection) send(ctx context.Context, msg *flarefsv1.ClientMessage) (fu
 		c.mu.Unlock()
 		return nil, errNotSent
 	}
-	c.pending[id] = ch
+	c.pending[id] = waiting{ch: ch, record: record}
 	c.mu.Unlock()
 	forget := func() {
 		c.mu.Lock()
@@ -139,6 +157,9 @@ func (c *connection) send(ctx context.Context, msg *flarefsv1.ClientMessage) (fu
 	kind := CallKind(msg)
 	if kind == "commit" {
 		trace.SpanFromContext(ctx).SetAttributes(attribute.Int("flarefs.message_bytes", len(b)))
+	}
+	if kind == "renew" {
+		c.renews.Add(1)
 	}
 	wctx := context.WithoutCancel(ctx)
 	if kind == "hello" {
@@ -167,6 +188,9 @@ func (c *connection) send(ctx context.Context, msg *flarefsv1.ClientMessage) (fu
 		defer slow.Stop()
 		reply, err := c.await(ctx, ch)
 		if errors.Is(err, context.DeadlineExceeded) {
+			if !changesNothing(kind) && c.pushes.unanswered != nil {
+				c.pushes.unanswered()
+			}
 			return nil, fmt.Errorf("%w within %s: %w", ErrNoReply, c.replyTimeout, err)
 		}
 		if err == nil && kind == "get_extents" && span.IsRecording() {
@@ -207,6 +231,22 @@ func (c *connection) await(ctx context.Context, ch chan *flarefsv1.Reply) (*flar
 // read delivers replies and pushes until the Transport fails.
 func (c *connection) read() {
 	defer close(c.readDone)
+	// The changes sent before the Hello's answer, which are held until it
+	// says whether they catch the caches up. Applying them together also
+	// keeps a rename whose halves came apart from hiding the file between.
+	greeted := false
+	var ahead []*flarefsv1.Change
+	// While a Renew is unanswered, a push says nothing about where the
+	// caches are: the Renew's answer may yet say that changes before the
+	// push were left out. So its seq is held until then.
+	var renewed int64
+	var held uint64
+	applied := func() {
+		if held > 0 && renewed >= c.renews.Load() && c.pushes.applied != nil {
+			c.pushes.applied(held)
+			held = 0
+		}
+	}
 	for {
 		b, err := c.t.Read(context.Background())
 		if err != nil {
@@ -221,8 +261,11 @@ func (c *connection) read() {
 		}
 		switch kind := msg.GetKind().(type) {
 		case *flarefsv1.ServerMessage_Reply:
-			if h := kind.Reply.GetHello(); h != nil && c.pushes.hello != nil {
-				c.pushes.hello(h)
+			if h := kind.Reply.GetHello(); h != nil {
+				if c.pushes.hello != nil {
+					c.pushes.hello(h, ahead)
+				}
+				greeted, ahead = true, nil
 			}
 			// A Hello's figures are taken here, in the order the server
 			// sent them, so a Usage push after it can't be overtaken.
@@ -245,6 +288,8 @@ func (c *connection) read() {
 				if c.pushes.pass != nil {
 					c.pushes.pass(r.GetChunkPass())
 				}
+				renewed++
+				applied()
 			}
 			// So are the folders a call changed the names of, so a push
 			// read after the reply can't be overwritten by them (#406).
@@ -253,8 +298,17 @@ func (c *connection) read() {
 			}
 			c.deliver(kind.Reply)
 		case *flarefsv1.ServerMessage_Changes:
+			changes := kind.Changes.GetChanges()
+			if !greeted {
+				ahead = append(ahead, changes...)
+				continue
+			}
 			if c.pushes.changes != nil {
-				c.pushes.changes(kind.Changes.GetChanges())
+				c.pushes.changes(changes)
+			}
+			if n := len(changes); n > 0 {
+				held = max(held, changes[n-1].GetSeq())
+				applied()
 			}
 		case *flarefsv1.ServerMessage_LostChunks:
 			if c.pushes.lost != nil {
@@ -270,7 +324,8 @@ func (c *connection) read() {
 	}
 }
 
-// deliver hands reply to the call waiting for it.
+// deliver hands reply to the call waiting for it, once what it says is
+// recorded.
 func (c *connection) deliver(reply *flarefsv1.Reply) {
 	if reply.GetId() == 0 {
 		// The server couldn't decode a call. That's a bug in one end or the
@@ -279,13 +334,16 @@ func (c *connection) deliver(reply *flarefsv1.Reply) {
 		return
 	}
 	c.mu.Lock()
-	ch, ok := c.pending[reply.GetId()]
+	w, ok := c.pending[reply.GetId()]
 	c.mu.Unlock()
 	if !ok {
 		return // its call gave up waiting
 	}
+	if w.record != nil && reply.GetError() == nil {
+		w.record(reply)
+	}
 	select {
-	case ch <- reply:
+	case w.ch <- reply:
 	default: // a second reply with the same id: the first one counts
 	}
 }

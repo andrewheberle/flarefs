@@ -107,6 +107,8 @@ type FS struct {
 	log     *slog.Logger
 	now     func() time.Time
 	obs     Observer
+	// times are the SetInfos sent without waiting for their replies.
+	times sentTimes
 	// holdsCommits is Options.HoldsCommits.
 	holdsCommits func() bool
 	// acceptsDeltas is Options.AcceptsDeltas.
@@ -278,7 +280,7 @@ func (f *FS) OpenRead(ctx context.Context, id uint64) (vfs.File, error) {
 	if e.Folder {
 		return nil, fmt.Errorf("opening %d: %w", id, vfs.ErrIsFolder)
 	}
-	if c := f.work.Peek(id); c != nil {
+	if c := f.work.PeekAt(id, e.Generation); c != nil {
 		f.Hold(e)
 		return &copyReader{fs: f, id: id, c: c}, nil
 	}
@@ -346,7 +348,17 @@ func (f *FS) Apply(changes []*flarefsv1.Change) {
 	}
 }
 
-// Reset clears both caches, for a reconnect.
+// CatchUp brings both caches up to date with the changes made while the
+// Session was disconnected (ADR 0048). Unlike Apply, it fails no open for
+// writing: a change may be this Session's own, whose reply was lost. A
+// Handle a resume kept can't have had another writer (ADR 0043), and
+// registering one again finds whether it did. It doesn't block.
+func (f *FS) CatchUp(changes []*flarefsv1.Change) {
+	f.extents.Apply(changes)
+	f.Cache.Apply(changes)
+}
+
+// Reset clears both caches, for a reconnect that couldn't catch up.
 func (f *FS) Reset() {
 	f.extents.Reset()
 	f.Cache.Reset()
@@ -443,8 +455,9 @@ type copyReader struct {
 func (r *copyReader) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 	n, err := r.c.ReadAt(ctx, p, off)
 	if errors.Is(err, work.ErrNoContent) {
-		// Its changes went to a Conflicted copy, so there's nothing here to
-		// read now.
+		// This machine overwrote the file, or saved its changes to a
+		// Conflicted copy as this was opened, so there's nothing here to read
+		// now.
 		return 0, io.EOF
 	}
 	return n, err // io.EOF stays bare, as io.ReaderAt says

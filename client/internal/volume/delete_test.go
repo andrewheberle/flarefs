@@ -387,3 +387,25 @@ func TestCallsOfADelete(t *testing.T) {
 		})
 	}
 }
+
+// TestCallsOfADeleteWhileOpenHere checks that letting go of the open kept for
+// a delete, and of the last one, only releases their Handles: the first drops
+// the changes and the file's cached entry, and the second mustn't ask for it.
+func TestCallsOfADeleteWhileOpenHere(t *testing.T) {
+	for _, way := range waysToDelete {
+		t.Run(way.name, func(t *testing.T) {
+			d := newDeletes(t)
+			b := d.open(winRead|winWrite, 0)
+			a := d.openDeleter(winRead|winWrite, way.options)
+			d.write(a, "mine")
+			d.write(b, "yours")
+			d.w.Cleanup(a, "", 0)
+			before := len(d.s.callKinds())
+			d.w.Cleanup(b, winPathA, winCleanupDelete)
+			if got, want := d.s.callKinds()[before:], []string{"release", "release"}; !slices.Equal(got, want) {
+				t.Errorf("calls %q at the last close, want %q", got, want)
+			}
+			d.gone()
+		})
+	}
+}

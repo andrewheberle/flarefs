@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Disposition, Want } from "../src/gen/flarefs/v1/flarefs_pb";
 import { chunkKey, recordChunk } from "../src/volume/chunks";
@@ -10,6 +10,7 @@ import { MOVE_LIMITS, moveBatch, moveInProgress, needsMove, startMove, type Move
 import type { VolumeObject } from "../src/volume/object";
 import { ALL, READ, WRITE } from "../src/volume/share";
 import { open } from "../src/volume/volume";
+import { runAlarm } from "./alarm";
 import { extentOf, listOf, plain, writeOldExtents } from "./lists";
 
 const NOW = 1_800_000_000_000_000_000n;
@@ -187,7 +188,7 @@ describe("a Volume's object moving extent lists", () => {
   }
 
   async function drain(stub: DurableObjectStub<VolumeObject>): Promise<void> {
-    while (await runDurableObjectAlarm(stub));
+    while (await runAlarm(stub));
   }
 
   it("follows a run, goes on after a restart, then migrates chunks, and the next run keeps every page and chunk", async () => {
@@ -208,9 +209,9 @@ describe("a Volume's object moving extent lists", () => {
     });
     await startRun(stub);
     while (!(await runInDurableObject(stub, (_, state) => moveInProgress(state.storage.sql)))) {
-      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect(await runAlarm(stub)).toBe(true);
     }
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await runAlarm(stub)).toBe(true);
     expect(await runInDurableObject(stub, (_, state) => count(state.storage.sql, "generations"))).toBe(1);
     // A restart that loses the alarm too, which the object schedules again.
     await runInDurableObject(stub, (_, state) => state.storage.deleteAlarm());
@@ -241,7 +242,7 @@ describe("a Volume's object moving extent lists", () => {
       startMove(state.storage.sql, 1, NOW);
       await state.storage.setAlarm(Date.now() + 1000);
     });
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await runAlarm(stub)).toBe(true);
     expect(await runInDurableObject(stub, (_, state) => state.storage.getAlarm())).not.toBeNull();
     await runInDurableObject(stub, (_, state) => state.storage.deleteAlarm());
     await evictDurableObject(stub);

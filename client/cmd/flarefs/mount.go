@@ -466,6 +466,7 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 		ReconnectTimeout: cfg.reconnectTimeout,
 		Logger:           logger,
 		OnChanges:        fsys.Apply,
+		OnCatchUp:        fsys.CatchUp,
 		OnFolders:        fsys.Folders,
 		OnLostChunks:     func(hashes [][]byte) { healer.Heal(healCtx, hashes) },
 		OnUsage:          fsys.SetUsage,

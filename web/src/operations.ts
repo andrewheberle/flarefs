@@ -62,7 +62,8 @@ export function changeProblem(action: Action, entry: Entry, err: unknown, target
   return (err instanceof Refused ? known[err.code] : undefined) ?? `${what}: ${reason(err)}.`;
 }
 
-function reason(err: unknown): string {
+/** What an error says, for the end of a sentence. */
+export function reason(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
@@ -185,8 +186,13 @@ export async function runDelete(
   return failures;
 }
 
-/** Calls `work` on each of `items`, a few at a time, starting no more once `signal` aborts. */
-async function inParallel<T>(items: readonly T[], signal: AbortSignal, work: (item: T) => Promise<void>): Promise<void> {
+/** Calls `work` on each of `items`, at most `limit` at a time, starting no more once `signal` aborts. */
+export async function inParallel<T>(
+  items: readonly T[],
+  signal: AbortSignal,
+  work: (item: T) => Promise<void>,
+  limit = IN_FLIGHT,
+): Promise<void> {
   const queue = items.values();
   const worker = async (): Promise<void> => {
     // The workers share the iterator, so each item goes to one of them.
@@ -197,5 +203,5 @@ async function inParallel<T>(items: readonly T[], signal: AbortSignal, work: (it
       await work(item);
     }
   };
-  await Promise.all(Array.from({ length: Math.min(IN_FLIGHT, items.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
 }

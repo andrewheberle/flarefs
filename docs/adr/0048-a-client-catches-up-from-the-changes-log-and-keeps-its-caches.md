@@ -50,7 +50,7 @@ It's built in two steps: catching up at a reconnect (#555), then keeping listing
 
 - A reconnect or a restart leaves folders as quick to browse as before it, and a program watching a folder hears of changes made during a drop.
 - **A mistake in the caches lasts longer.** Every reconnect used to clear one. Now it can outlive the **Session** and the mount, until the first reconnect or start after 7 days. Unmounting and deleting the file clears it sooner, at no risk to unsaved work.
-- **A reconnecting client waits for its catch-up,** 1 to 3 s for 50,000 changes by the measurements below, plus the transfer of 6 to 8 MB. #555 confirms it on a deployment. Several clients catching up at once share the object, so each slice waits its turn.
+- **A reconnecting client waits for its catch-up,** 1 to 3 s for 50,000 changes by the measurements below, plus the transfer of 6 to 8 MB. On a deployment it was about 1.3 s, transfer included. Several clients catching up at once share the object, so each slice waits its turn.
 - `Hello` gains `since_seq` and `incarnation`, and `HelloResult` gains `seq` and `caches_stale`.
 
 ## Measurements
@@ -66,6 +66,8 @@ How long the object is busy reading and encoding a catch-up, the median of five 
 
 `Renew` reads with a query an entry today, so its 10,000 changes can hold up the **Volume** for as long as that row says. In slices, no catch-up at `Hello` holds it for longer than the first row does.
 
+*Measured as built (#555):* on a deployment in December 2026, a reconnect that caught up on 49,048 or 49,049 changes took 1.22, 1.34 and 1.38 s, from dialling to caught up. The changes went round 1,000 files, each in a folder of its own, so nearly every change in a slice was to another file in another folder, as in "worst". The client logs the time as `took` on its `reconnected` line.
+
 ## Cost
 
 Against the README's office, only rows read go up, and they stay far inside the included amount.
@@ -74,6 +76,7 @@ Against the README's office, only rows read go up, and they stay far inside the 
   - An overnight restart catches up on about a working day's changes, 23,000, for about 70,000 rows. If all 50 **Devices** do that on each of 22 working days, it's about 75M a month: 0.3% of the included 25B, on top of about 1.0B today.
   - A drop is much smaller. In working hours the office makes about 40 changes a minute, so one of 90 s reads about 200 rows, and the 2,200 a month the README counts read about 0.4M.
   - The largest catch-up reads about 150,000.
+  - *Measured as built (#555):* one row for each change, and four for each file or folder changed. At five changes a save that's 1.8 a change, so the figures above come to about 41,000 rows for an overnight restart, 46M a month, about 110 for a drop of 90 s, and 90,000 for the largest catch-up. If every change is to another file in another folder it's 9 a change, up to 450,000.
 - **Saved:** the `ReadDir`s that filled the caches again, each a message and a row for every entry in the folder.
 - **Rows written, DO requests and stored data** don't go up. The changes go out on the WebSocket, which isn't billed.
 - **On the Device,** the file is about 20 MB at its limit, if an entry takes about 100 bytes.

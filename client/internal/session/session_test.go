@@ -68,6 +68,15 @@ type fakeServer struct {
 	// resumes resumes a Session whose Hello names it with the secret its
 	// last HelloResult gave, as a server since ADR 0040 does.
 	resumes bool
+	// log, if set, is the seq of the Volume's latest change, which each
+	// Hello is answered with, as a server since ADR 0048 does. A Hello
+	// with since_seq is sent ahead first, one message each.
+	log   *uint64
+	ahead [][]*flarefsv1.Change
+	// cachesStale is what each Hello with since_seq is answered with.
+	cachesStale bool
+	// dropAhead drops the connection once ahead is sent, that many times.
+	dropAhead int
 	// secrets holds the resume secret last given for each Session.
 	secrets map[string][]byte
 }
@@ -274,6 +283,29 @@ func (c *fakeConn) handle(m *flarefsv1.ClientMessage) {
 		if passes {
 			result.ChunkPass = fmt.Sprintf("pass-%d", c.n)
 		}
+		f.mu.Lock()
+		result.Seq = f.log
+		ahead, drop := f.ahead, false
+		if h.SinceSeq == nil {
+			ahead = nil
+		} else {
+			result.CachesStale = f.cachesStale
+			if drop = f.dropAhead > 0; drop {
+				f.dropAhead--
+			}
+		}
+		f.mu.Unlock()
+		for _, changes := range ahead {
+			c.push(changes...)
+		}
+		if drop {
+			// Once the client has read them all.
+			for len(c.toClient) > 0 {
+				time.Sleep(time.Millisecond)
+			}
+			c.drop()
+			return
+		}
 		c.reply(&flarefsv1.Reply{Id: m.GetId(), Result: &flarefsv1.Reply_Hello{Hello: result}})
 		if after != nil {
 			c.send(&flarefsv1.ServerMessage{Kind: &flarefsv1.ServerMessage_Usage{Usage: after}})
@@ -314,6 +346,11 @@ func (c *fakeConn) send(m *flarefsv1.ServerMessage) {
 	case c.toClient <- b:
 	case <-c.closed:
 	}
+}
+
+// push sends changes as one push.
+func (c *fakeConn) push(changes ...*flarefsv1.Change) {
+	c.send(&flarefsv1.ServerMessage{Kind: &flarefsv1.ServerMessage_Changes{Changes: &flarefsv1.Changes{Changes: changes}}})
 }
 
 func (c *fakeConn) reply(r *flarefsv1.Reply) {

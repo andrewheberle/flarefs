@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"sync"
 	"time"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/meta"
+	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
 	"github.com/andrewheberle/flarefs/client/internal/work"
@@ -31,13 +33,12 @@ func (f *FS) OpenWrite(ctx context.Context, id uint64, read bool) (vfs.File, err
 	}
 	opened := f.beginOpen()
 	defer f.endOpen()
-	r, err := f.open(ctx, o)
+	r, err := f.open(ctx, o, func(e vfs.Entry, _ *flarefsv1.OpenResult) { f.Updated(e) })
 	if err != nil {
 		f.refusedWriter(ctx, err, id, path)
 		return nil, fmt.Errorf("opening %d for writing: %w", id, err)
 	}
 	e := meta.EntryOf(r.GetEntry())
-	f.Updated(e)
 	h := f.newHandle(e, r.GetHandle(), false, o, opened, shareMode{})
 	if e.ID != id {
 		_ = h.Close()
@@ -66,13 +67,12 @@ func (f *FS) Create(ctx context.Context, parent uint64, name string, opts vfs.Cr
 	}
 	opened := f.beginOpen()
 	defer f.endOpen()
-	r, err := f.open(ctx, o)
+	r, err := f.open(ctx, o, func(e vfs.Entry, _ *flarefsv1.OpenResult) { f.Created(e) })
 	if err != nil {
 		f.refusedWriter(ctx, err, 0, path)
 		return vfs.Entry{}, nil, fmt.Errorf("creating %s: %w", tracing.Quote(name), err)
 	}
 	e := meta.EntryOf(r.GetEntry())
-	f.Created(e)
 	return e, f.newHandle(e, r.GetHandle(), r.GetCreated(), o, opened, shareMode{}), nil
 }
 
@@ -88,12 +88,11 @@ func (f *FS) Mkdir(ctx context.Context, parent uint64, name string) (vfs.Entry, 
 		Want:        flarefsv1.Want_WANT_FOLDER,
 		Access:      &flarefsv1.Access{},
 		Posix:       true,
-	})
+	}, func(e vfs.Entry, _ *flarefsv1.OpenResult) { f.Created(e) })
 	if err != nil {
 		return vfs.Entry{}, fmt.Errorf("creating folder %s: %w", tracing.Quote(name), err)
 	}
 	e := meta.EntryOf(r.GetEntry())
-	f.Created(e)
 	// An open asking for no access registers no Handle; release one if it
 	// did all the same.
 	if h := r.GetHandle(); h != 0 {
@@ -105,14 +104,13 @@ func (f *FS) Mkdir(ctx context.Context, parent uint64, name string) (vfs.Entry, 
 // Unlink implements vfs.FileSystem. A file still open keeps working, but its
 // changes are no longer saved.
 func (f *FS) Unlink(ctx context.Context, parent uint64, name string, folder bool) error {
-	reply, err := f.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Unlink{Unlink: &flarefsv1.Unlink{
+	reply, err := f.callRecording(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Unlink{Unlink: &flarefsv1.Unlink{
 		Folder: parent, Name: name, IsFolder: folder,
-	}}})
+	}}}, func(*flarefsv1.Reply) { f.Removed(parent, name) })
 	if err != nil {
 		return fmt.Errorf("removing %s: %w", tracing.Quote(name), err)
 	}
 	f.abandon(ctx, reply.GetRemoved())
-	f.Removed(parent, name)
 	return nil
 }
 
@@ -136,9 +134,13 @@ func (f *FS) abandon(ctx context.Context, removed uint64) {
 
 // Rename implements vfs.FileSystem.
 func (f *FS) Rename(ctx context.Context, parent uint64, name string, newParent uint64, newName string) (vfs.Entry, error) {
-	reply, err := f.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_PosixRename{PosixRename: &flarefsv1.PosixRename{
+	reply, err := f.callRecording(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_PosixRename{PosixRename: &flarefsv1.PosixRename{
 		Folder: parent, Name: name, ToFolder: newParent, ToName: newName,
-	}}})
+	}}}, func(reply *flarefsv1.Reply) {
+		if r := reply.GetPosixRename(); r != nil {
+			f.Moved(parent, name, meta.EntryOf(r))
+		}
+	})
 	if err != nil {
 		return vfs.Entry{}, fmt.Errorf("renaming %s to %s: %w", tracing.Quote(name), tracing.Quote(newName), err)
 	}
@@ -148,7 +150,6 @@ func (f *FS) Rename(ctx context.Context, parent uint64, name string, newParent u
 	}
 	e := meta.EntryOf(r)
 	f.abandon(ctx, reply.GetRemoved())
-	f.Moved(parent, name, e)
 	return e, nil
 }
 
@@ -199,7 +200,11 @@ func (f *FS) Touch(ctx context.Context, id uint64) (vfs.Entry, error) {
 
 // setInfoCall makes a SetInfo call, and records its result.
 func (f *FS) setInfoCall(ctx context.Context, id uint64, info vfs.Info) (vfs.Entry, error) {
-	reply, err := f.call.Call(ctx, setInfoMessage(id, info))
+	reply, err := f.callRecording(ctx, setInfoMessage(id, info), func(reply *flarefsv1.Reply) {
+		if r := reply.GetSetInfo(); r != nil {
+			f.Updated(meta.EntryOf(r))
+		}
+	})
 	if err != nil {
 		return vfs.Entry{}, fmt.Errorf("changing the attributes of %d: %w", id, err)
 	}
@@ -207,25 +212,36 @@ func (f *FS) setInfoCall(ctx context.Context, id uint64, info vfs.Info) (vfs.Ent
 	if r == nil {
 		return vfs.Entry{}, errors.New("the server answered SetInfo with something else")
 	}
-	e := meta.EntryOf(r)
-	f.Updated(e)
-	return e, nil
+	return meta.EntryOf(r), nil
 }
 
 // setTimesLater sends a SetInfo of times alone without waiting for the
 // reply, which would cost a round trip (#135), and records the times in
-// the cache as the server will: a change time not given is now. The
-// SetInfo is written before it returns, so this Session's later calls
-// reach the server after it. A refusal is logged, and drops the cached
-// entry so the next lookup asks the server.
+// the cache as the server will: a change time not given is now. The reply
+// then says how they ended, as a push of an older change can arrive before
+// it and be recorded over them. The SetInfo is written before it returns,
+// so this Session's later calls reach the server after it. A refusal is
+// logged, and drops the cached entry so the next lookup asks the server.
+// One that can't be sent, as while the connection is down, leaves the entry,
+// unless a reply was skipped for it.
 func (f *FS) setTimesLater(ctx context.Context, id uint64, info vfs.Info) (vfs.Entry, error) {
 	e, err := f.Cache.GetInfo(ctx, id)
 	if err != nil {
 		return vfs.Entry{}, err
 	}
 	ctx = context.WithoutCancel(ctx)
-	wait, err := f.call.Send(ctx, setInfoMessage(id, info))
+	sent := f.times.sending(id)
+	wait, err := f.call.Send(session.WithRecord(ctx, func(reply *flarefsv1.Reply) {
+		sent.answered(func() {
+			if r := reply.GetSetInfo(); r != nil {
+				f.Updated(meta.EntryOf(r))
+			}
+		})
+	}), setInfoMessage(id, info))
 	if err != nil {
+		if sent.failed() {
+			f.Apply([]*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_INFO}})
+		}
 		return vfs.Entry{}, fmt.Errorf("changing the times of %d: %w", id, err)
 	}
 	if info.Created != nil {
@@ -238,14 +254,101 @@ func (f *FS) setTimesLater(ctx context.Context, id uint64, info vfs.Info) (vfs.E
 	if info.Changed != nil {
 		e.Changed = *info.Changed
 	}
-	f.Updated(e)
+	sent.unanswered(func() { f.Updated(e) })
 	go func() {
 		if _, err := wait(ctx); err != nil {
+			sent.failed()
 			f.log.WarnContext(ctx, "changing a file's times", slog.Uint64("id", id), slog.Any("err", err))
 			f.Apply([]*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_INFO}})
 		}
 	}()
 	return f.overlay(e), nil
+}
+
+// sentTimes tracks the SetInfos of times sent and not yet answered, by
+// file, so their replies and the times recorded ahead of them end as the
+// server has them.
+type sentTimes struct {
+	mu    sync.Mutex
+	files map[uint64]*fileTimes
+}
+
+// fileTimes are one file's.
+type fileTimes struct {
+	pending int
+	// skipped is set if a reply wasn't recorded, as a later SetInfo was
+	// still to be answered.
+	skipped bool
+}
+
+// sentTime is one of them.
+type sentTime struct {
+	of   *sentTimes
+	id   uint64
+	done bool
+}
+
+// sending notes a SetInfo of the file id's times, about to be sent.
+func (t *sentTimes) sending(id uint64) *sentTime {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.files == nil {
+		t.files = map[uint64]*fileTimes{}
+	}
+	if t.files[id] == nil {
+		t.files[id] = &fileTimes{}
+	}
+	t.files[id].pending++
+	return &sentTime{of: t, id: id}
+}
+
+// answered notes the reply, and runs record unless a later SetInfo of the
+// file's times is still to be answered: this reply is from before it, and
+// would undo its times until then.
+func (s *sentTime) answered(record func()) {
+	s.of.mu.Lock()
+	defer s.of.mu.Unlock()
+	if last, _ := s.end(); last {
+		record()
+	} else if f := s.of.files[s.id]; f != nil {
+		f.skipped = true
+	}
+}
+
+// failed notes that there will be no reply, and reports whether the file's
+// cached entry must be dropped for it: an earlier SetInfo's reply was
+// skipped for this one's, and there's no other to come. Only the first of
+// answered and failed counts.
+func (s *sentTime) failed() (drop bool) {
+	s.of.mu.Lock()
+	defer s.of.mu.Unlock()
+	last, skipped := s.end()
+	return last && skipped
+}
+
+// end takes s off its file's, and reports whether it was the last of them,
+// and whether a reply was skipped meanwhile. s.of.mu is held.
+func (s *sentTime) end() (last, skipped bool) {
+	if s.done {
+		return false, false
+	}
+	s.done = true
+	f := s.of.files[s.id]
+	f.pending--
+	if f.pending > 0 {
+		return false, false
+	}
+	delete(s.of.files, s.id)
+	return true, f.skipped
+}
+
+// unanswered runs record unless the SetInfo has been answered.
+func (s *sentTime) unanswered(record func()) {
+	s.of.mu.Lock()
+	defer s.of.mu.Unlock()
+	if !s.done {
+		record()
+	}
 }
 
 // setInfoMessage is a SetInfo call of info.
@@ -288,22 +391,39 @@ func timeOf(t time.Time) *time.Time {
 	return &t
 }
 
-// open makes an Open call. A POSIX open, from Linux, has no Share mode: it
-// shares read, write and delete (ADR 0007).
-func (f *FS) open(ctx context.Context, o *flarefsv1.Open) (*flarefsv1.OpenResult, error) {
-	since := f.Moves()
-	reply, err := f.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Open{Open: o}})
+// callRecording makes a call, and has record put what the reply says in the
+// caches as it arrives, so it can't overwrite a newer push (#611). record
+// runs on the Session's reading goroutine: it must not block for long or
+// make calls. It isn't run for a refusal.
+func (f *FS) callRecording(ctx context.Context, msg *flarefsv1.ClientMessage, record func(*flarefsv1.Reply)) (*flarefsv1.Reply, error) {
+	return f.call.Call(session.WithRecord(ctx, record), msg)
+}
+
+// open makes an Open call. record, if not nil, puts what the reply says in
+// the caches, as callRecording's does. A POSIX open, from Linux, has no
+// Share mode: it shares read, write and delete (ADR 0007).
+func (f *FS) open(ctx context.Context, o *flarefsv1.Open, record func(vfs.Entry, *flarefsv1.OpenResult)) (*flarefsv1.OpenResult, error) {
+	reply, err := f.callRecording(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Open{Open: o}}, func(reply *flarefsv1.Reply) {
+		r := reply.GetOpen()
+		if r == nil || r.GetEntry() == nil {
+			return
+		}
+		e := meta.EntryOf(r.GetEntry())
+		// A folder it made is empty, which saves listing it at the first
+		// lookup in it (#514).
+		if r.GetCreated() && e.Folder {
+			f.CreatedFolder(e)
+		}
+		if record != nil {
+			record(e, r)
+		}
+	})
 	if err != nil {
 		return nil, err
 	}
 	r := reply.GetOpen()
 	if r == nil || r.GetEntry() == nil {
 		return nil, errors.New("the server answered Open with something else")
-	}
-	// A folder it made is empty, which saves listing it at the first
-	// lookup in it (#514).
-	if r.GetCreated() && r.GetEntry().GetKind() == flarefsv1.Kind_KIND_FOLDER {
-		f.CreatedFolder(meta.EntryOf(r.GetEntry()), since)
 	}
 	return r, nil
 }

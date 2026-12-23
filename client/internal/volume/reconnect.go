@@ -100,17 +100,15 @@ func (f *FS) ResumeHandles() []uint64 {
 	return ids
 }
 
-// Reconnected is for the Session's OnReconnect: it clears the caches, as
-// pushes were missed, and starts registering Handles again in the
-// background. If the reconnect resumed the Session (ADR 0040), the server
+// Reconnected is for the Session's OnReconnect: it starts registering
+// Handles again in the background. The caches were caught up or reset at the
+// Hello. If the reconnect resumed the Session (ADR 0040), the server
 // kept every Handle ResumeHandles gave, so only the others are registered;
 // otherwise the server released them all, so every one is. An Open
 // answered before this but added after it is registered by addHandle. It makes no calls
 // itself, because none can be sent until it returns. Until a Handle is
 // registered again, a Commit through it waits.
 func (f *FS) Reconnected(resumed bool) {
-	f.Reset()
-
 	// The snapshot and the new round together, under hmu, so a handle added
 	// meanwhile is either in the snapshot or sees the new round.
 	f.hmu.Lock()
@@ -213,7 +211,7 @@ func (f *FS) registerOne(ctx context.Context, round uint64, h *handle) error {
 		o := proto.CloneOf(h.reopen)
 		h.mu.Unlock()
 		o.Path = path
-		r, err = f.open(ctx, o)
+		r, err = f.open(ctx, o, nil)
 	}
 	if err == nil && meta.EntryOf(r.GetEntry()).ID != h.id {
 		f.releaseQuietly(ctx, r.GetHandle())
@@ -228,8 +226,11 @@ func (f *FS) registerOne(ctx context.Context, round uint64, h *handle) error {
 	// Commit finds out, as one of this Session's own may have landed
 	// without its reply; without, nothing tells the open but this (#434).
 	var unsaved bool
-	if h.copy != nil {
-		v, ok := h.copy.View()
+	h.mu.Lock()
+	wc := h.copy
+	h.mu.Unlock()
+	if wc != nil {
+		v, ok := wc.View()
 		unsaved = ok && v.Dirty
 	}
 	// A Commit of this Session's under way may have landed the newer
@@ -242,7 +243,7 @@ func (f *FS) registerOne(ctx context.Context, round uint64, h *handle) error {
 		// Another Session may have the file meanwhile, as this one no
 		// longer holds it.
 		// A file this machine deleted has nothing to save, as today.
-		if h.writable && (h.copy == nil || !h.copy.Abandoned()) {
+		if h.writable && (wc == nil || !wc.Abandoned()) {
 			h.stale = true
 		}
 	}
@@ -274,7 +275,7 @@ func (f *FS) registerOne(ctx context.Context, round uint64, h *handle) error {
 		if err == nil {
 			f.releaseQuietly(ctx, r.GetHandle())
 		}
-	case err != nil && h.copy != nil && h.copy.Abandoned():
+	case err != nil && wc != nil && wc.Abandoned():
 		// This machine deleted the file, so there's nothing to save.
 	case err != nil && code(err) == flarefsv1.Code_CODE_SHARING_VIOLATION && h.writable:
 		// Another machine opened it for writing while this one was away

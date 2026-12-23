@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { recordChunk } from "../src/volume/chunks";
 import { readExtents, removeExtents, writeExtents, type Extent } from "../src/volume/extents";
@@ -7,6 +7,7 @@ import { RUN_INTERVAL_NS, runBatch, startRun, type Mark } from "../src/volume/gc
 import type { VolumeObject } from "../src/volume/object";
 import { PageSweep, type PageLimits } from "../src/volume/pages";
 import { SWEEP_LIMITS } from "../src/volume/sweep";
+import { runAlarm } from "./alarm";
 import { listOf, plain, writeOldExtents } from "./lists";
 
 const NOW = 1_800_000_000_000_000_000n;
@@ -156,7 +157,7 @@ describe("collecting extent pages in a Volume's object", () => {
     const collecting = (): Promise<boolean> =>
       runInDurableObject(stub, (_, state) => state.storage.sql.exec<{ phase: number }>("SELECT phase FROM gc").one().phase === 4);
     let restarted = false;
-    while (await runDurableObjectAlarm(stub)) {
+    while (await runAlarm(stub)) {
       if (restart && !restarted && (await collecting())) {
         await evictDurableObject(stub);
         restarted = true;
