@@ -364,7 +364,8 @@ func (h *handle) savedElsewhere(err error) bool {
 
 // cleanupDelete lets go of a file or folder that's Delete pending, which the
 // server removes once no Session has a Handle on it, or that has gone
-// already. What this machine wrote to it is dropped.
+// already. What this machine wrote to it is dropped, though another Session
+// that has it open could still call the delete off (ADR 0007).
 func (h *handle) cleanupDelete(ctx context.Context) {
 	if h.copy != nil && h.copy.HasContent() {
 		h.copy.Discard()

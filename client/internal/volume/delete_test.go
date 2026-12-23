@@ -342,6 +342,31 @@ func TestKeptHandleOutlivesAReconnect(t *testing.T) {
 	d.gone()
 }
 
+// TestKeptOpenIsRecoveredAfterARollback rolls the Volume back while an open
+// that's to delete the file is kept: the delete went with the Rollback, so
+// the open's changes are recovered.
+func TestKeptOpenIsRecoveredAfterARollback(t *testing.T) {
+	for _, way := range waysToDelete {
+		t.Run(way.name, func(t *testing.T) {
+			s := newServer()
+			v := testVolumeOn(t, s, s, t.TempDir())
+			d := &deletes{t: t, s: s, w: winfsp.NewFS(t.Context(), v, nil, nil)}
+			b := d.open(winRead, 0)
+			a := d.openDeleter(winRead|winWrite, way.options)
+			d.write(a, "mine")
+			d.w.Cleanup(a, "", 0)
+			d.w.Close(a)
+			rollBack(s, v, "two")
+			d.w.Cleanup(b, winPathA, winCleanupDelete)
+			d.w.Close(b)
+			v.wg.Wait()
+			if got, ok := s.named(2, recoveredA); !ok || got != "mineinal" {
+				t.Errorf("the Recovered copy holds %q, %t; want the unsaved changes", got, ok)
+			}
+		})
+	}
+}
+
 // TestCallsOfADelete checks that a file open once is deleted with the calls
 // it always was.
 func TestCallsOfADelete(t *testing.T) {
