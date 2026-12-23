@@ -412,7 +412,7 @@ const prefetchLimit = 8 << 20
 const refreshTimeout = 30 * time.Second
 
 // prefetchOpen starts, for each file open here whose content changes say
-// another Session changed, a refresh of its extents in the background,
+// another Session changed, unless to empty, a refresh of its extents in the background,
 // asking only for what changed (ADR 0039), and prefetches the new chunks,
 // up to prefetchLimit, through readahead's places, so they queue behind
 // reads. A read of the file again then makes no call, and finds the chunks
@@ -424,6 +424,11 @@ func (f *FS) prefetchOpen(changes []*flarefsv1.Change) {
 	}
 	for _, c := range changes {
 		if c.GetKind() != flarefsv1.ChangeKind_CHANGE_KIND_CONTENT {
+			continue
+		}
+		if e := c.GetEntry(); e != nil && e.GetSize() == 0 {
+			// Nothing to prefetch, as when Windows truncates a file it
+			// overwrites, a push before the one of the content written.
 			continue
 		}
 		id := c.GetId()

@@ -192,17 +192,20 @@ type serverCounts struct{ extents, fetches int }
 // so reading it again makes no call and downloads nothing (#508). A file
 // that isn't open is left until it's read.
 func TestPushPrefetchesOpenFile(t *testing.T) {
-	commit := []*flarefsv1.Change{{Id: 3, Parent: 1, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}}
 	tests := []struct {
 		name string
-		// open keeps the file open across the push.
-		open bool
+		// open keeps the file open across the push of content.
+		open    bool
+		content string
 		// before is what the server was asked for once the push is
 		// handled, and after once the file is read again.
 		before, after serverCounts
 	}{
-		{"open here", true, serverCounts{extents: 2, fetches: 2}, serverCounts{extents: 2, fetches: 2}},
-		{"closed", false, serverCounts{extents: 1, fetches: 1}, serverCounts{extents: 2, fetches: 2}},
+		{"open here", true, "second", serverCounts{extents: 2, fetches: 2}, serverCounts{extents: 2, fetches: 2}},
+		{"closed", false, "second", serverCounts{extents: 1, fetches: 1}, serverCounts{extents: 2, fetches: 2}},
+		// As Windows truncates a file it overwrites, before the Commit's
+		// push: there's nothing to prefetch.
+		{"emptied", true, "", serverCounts{extents: 1, fetches: 1}, serverCounts{extents: 2, fetches: 1}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -218,8 +221,10 @@ func TestPushPrefetchesOpenFile(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			s.set("second")
-			fsys.Apply(commit)
+			s.set(tt.content)
+			fsys.Apply([]*flarefsv1.Change{{Id: 3, Parent: 1, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT, Entry: &flarefsv1.Entry{
+				Id: 3, Parent: 1, Name: "a.txt", Kind: flarefsv1.Kind_KIND_FILE, Size: uint64(len(tt.content)), Generation: 2,
+			}}})
 			fsys.refreshes.Wait()
 			counts := func() serverCounts { return serverCounts{extents: s.extentCalls(), fetches: s.fetchCalls()} }
 			// The prefetch runs in the Store's background.
@@ -233,8 +238,8 @@ func TestPushPrefetchesOpenFile(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := read(t, again); got != "second" {
-				t.Errorf("read %q again, want %q", got, "second")
+			if got := read(t, again); got != tt.content {
+				t.Errorf("read %q again, want %q", got, tt.content)
 			}
 			if got := counts(); got != tt.after {
 				t.Errorf("after reading again, %+v, want %+v", got, tt.after)
