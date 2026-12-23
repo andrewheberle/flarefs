@@ -1,11 +1,15 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
@@ -349,4 +353,40 @@ func TestPushDuringARenewHoldsTheCursor(t *testing.T) {
 			}
 		})
 	}
+}
+
+// slowDialer takes its time over each dial after the first, as given, and
+// fails all but the last of those.
+type slowDialer struct {
+	*fakeServer
+	takes []time.Duration
+	dials int
+}
+
+func (d *slowDialer) Dial(ctx context.Context) (Transport, error) {
+	d.dials++
+	if d.dials > 1 {
+		time.Sleep(d.takes[d.dials-2])
+		if d.dials <= len(d.takes) {
+			return nil, errors.New("no route")
+		}
+	}
+	return d.fakeServer.Dial(ctx)
+}
+
+// TestReconnectLogsHowLongItTook checks that the time is the attempt's that
+// connected, without the ones that failed or the waits between.
+func TestReconnectLogsHowLongItTook(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFakeServer()
+		cfg := testConfig(f)
+		cfg.Dialer = &slowDialer{fakeServer: f, takes: []time.Duration{time.Second, 1234 * time.Millisecond}}
+		var logs bytes.Buffer
+		cfg.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+		s := open(t, cfg)
+		dropAndWait(t, s, nextConn(t, f), 1)
+		if got, want := logs.String(), "msg=reconnected attempt=2 caught_up=false changes=0 took=1.234s\n"; !strings.Contains(got, want) {
+			t.Errorf("logged:\n%swant %q", got, want)
+		}
+	})
 }

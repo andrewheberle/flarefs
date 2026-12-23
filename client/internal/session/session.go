@@ -860,10 +860,13 @@ func (s *Session) reconnect() (*connection, Info, error) {
 			case <-ctx.Done():
 			}
 		}()
+		start := time.Now()
 		conn, info, err := s.connect(ctx, &prev)
 		cancel()
 		if err == nil {
-			s.log.Info("reconnected", slog.Int("attempt", attempt), slog.Bool("caught_up", info.CaughtUp), slog.Int("changes", info.caught))
+			// took is this attempt's alone, catch-up included.
+			s.log.Info("reconnected", slog.Int("attempt", attempt), slog.Bool("caught_up", info.CaughtUp), slog.Int("changes", info.caught),
+				slog.Duration("took", time.Since(start).Round(time.Millisecond)))
 			return conn, info, nil
 		}
 		select {
