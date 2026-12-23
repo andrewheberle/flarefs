@@ -42,6 +42,11 @@ export function renewPath(volume: string): string {
   return `/v1/volumes/${encodeURIComponent(volume)}/session/renew`;
 }
 
+/** Where the web app uploads the chunk whose SHA-256 is `hash`, in hex (ADR 0025). */
+export function chunkPath(volume: string, hash: string): string {
+  return `/v1/volumes/${encodeURIComponent(volume)}/chunks/${hash}`;
+}
+
 /** The URL of Volume `volume`'s Session WebSocket, on the page's own origin. */
 export function sessionUrl(location: { protocol: string; host: string }, volume: string): string {
   const scheme = location.protocol === "https:" ? "wss:" : "ws:";

@@ -452,14 +452,55 @@ describe("hostnames", () => {
     const response = await web(browser, "/api/nothing");
     expect(response.status).toBe(404);
   });
+});
 
-  it("refuses uploads on the web hostname until they're built", async () => {
+describe("uploading chunks on the web hostname", () => {
+  /** A chunk no other test uploads, and its name. */
+  async function chunkOf(text: string): Promise<{ readonly body: Uint8Array<ArrayBuffer>; readonly path: string }> {
+    const body = new TextEncoder().encode(text);
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", body));
+    const hash = Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
+    return { body, path: `/v1/volumes/dev/chunks/${hash}` };
+  }
+
+  /** The upload's headers, as a browser sends them. */
+  const headersFor = (body: Uint8Array, origin = WEB_ORIGIN): Record<string, string> => ({ Origin: origin, "Content-Length": String(body.byteLength) });
+
+  it("stores a chunk that a native client then reads, and says when it was there already", async () => {
     const { browser } = await signInWeb(provider);
-    const response = await web(browser, `/v1/volumes/dev/chunks/${"0".repeat(64)}`, {
-      method: "PUT",
-      headers: { Origin: WEB_ORIGIN },
-      body: "x",
-    });
-    expect(response.status).toBe(404);
+    const { body, path } = await chunkOf("from a browser");
+    const put = (): Promise<Response> => web(browser, path, { method: "PUT", headers: headersFor(body), body });
+    expect((await put()).status).toBe(201);
+    expect((await put()).status).toBe(200);
+    const read = await send(new Request(`${ORIGIN}${path}`, { headers: await devAuth() }));
+    expect(read.status).toBe(200);
+    expect(await read.text()).toBe("from a browser");
+  });
+
+  it("refuses one whose content isn't what its name says", async () => {
+    const { browser } = await signInWeb(provider);
+    const { path } = await chunkOf("one thing");
+    const { body } = await chunkOf("another");
+    expect((await web(browser, path, { method: "PUT", headers: headersFor(body), body })).status).toBe(400);
+  });
+
+  it("refuses one from another site, and one without a sign-in", async () => {
+    const { browser } = await signInWeb(provider);
+    const { body, path } = await chunkOf("not wanted");
+    expect((await web(browser, path, { method: "PUT", headers: headersFor(body, "https://evil.example"), body })).status).toBe(403);
+    expect((await send(new Request(`${WEB_ORIGIN}${path}`, { method: "PUT", headers: headersFor(body), body }))).status).toBe(401);
+  });
+
+  it("answers as if a Volume that isn't the user's didn't exist", async () => {
+    const { browser } = await signInWeb(provider);
+    const { body, path } = await chunkOf("elsewhere");
+    expect((await web(browser, path.replace("/dev/", "/native/"), { method: "PUT", headers: headersFor(body), body })).status).toBe(404);
+  });
+
+  it("serves no chunks, as downloads go by file ID", async () => {
+    const { browser } = await signInWeb(provider);
+    const { path } = await chunkOf("unread");
+    const response = await web(browser, path);
+    expect([response.status, response.headers.get("Allow")]).toEqual([405, "PUT"]);
   });
 });

@@ -5,7 +5,9 @@ import {
   ChangeKind,
   ChangesSchema,
   ClientMessageSchema,
+  EntrySchema,
   LostChunksSchema,
+  MissingChunksResultSchema,
   OpenResultSchema,
   Code,
   Disposition,
@@ -27,6 +29,7 @@ class FakeSocket implements Socket {
   binaryType: BinaryType = "blob";
   readonly sent: ClientMessage[] = [];
   closed = false;
+  closeCode: number | undefined;
   private readonly listeners = new Map<string, ((event: MessageEvent<unknown>) => void)[]>();
 
   constructor(private readonly answer: (message: ClientMessage) => ServerMessage["kind"] | null) {}
@@ -46,8 +49,9 @@ class FakeSocket implements Socket {
     }
   }
 
-  close(): void {
+  close(code?: number): void {
     this.closed = true;
+    this.closeCode = code;
     this.emit("close");
   }
 
@@ -298,6 +302,120 @@ describe("a WebSocketSession's changes", () => {
     const session = await opened(socket);
     await expect(session.delete(["Docs", "a.txt"], file)).rejects.toBeInstanceOf(Replaced);
     expect(socket.sent.map((m) => m.call.case)).toEqual(["hello", "open", "release"]);
+  });
+});
+
+describe("a WebSocketSession's uploads", () => {
+  const file = entry(3, 2, "a.txt");
+  const piece = { hash: new Uint8Array(32).fill(1), offset: 0, length: 5 };
+
+  it("creates a file only if its name is free, shares read, and tells its listeners", async () => {
+    const socket = new FakeSocket(answering({ open: openedAs(file) }, { open: [entry(2, 1, "Docs", Kind.FOLDER)] }));
+    const session = await opened(socket);
+    const seen = changesOf(session);
+    expect(await session.createFile(["Docs", "a.txt"])).toMatchObject({ entry: { id: 3n }, handle: 7n });
+    expect(socket.sent[1]?.call).toMatchObject({
+      case: "open",
+      value: {
+        path: ["Docs", "a.txt"],
+        disposition: Disposition.CREATE,
+        want: Want.FILE,
+        access: { read: false, write: true, delete: true },
+        share: { read: true, write: false, delete: false },
+      },
+    });
+    expect(seen.map((c) => [c.kind, c.id])).toEqual([
+      [ChangeKind.CREATED, 3n],
+      [ChangeKind.INFO, 2n],
+    ]);
+  });
+
+  it("opens a file to replace it for write, sharing read, and leaves its content alone", async () => {
+    const socket = new FakeSocket(answering({ open: openedAs(file) }));
+    const session = await opened(socket);
+    await session.openToReplace(["Docs", "a.txt"]);
+    expect(socket.sent[1]?.call).toMatchObject({
+      case: "open",
+      value: {
+        disposition: Disposition.OPEN,
+        want: Want.FILE,
+        access: { read: false, write: true, delete: false },
+        share: { read: true, write: false, delete: false },
+      },
+    });
+  });
+
+  it("asks which chunks are missing, and commits on the Generation it opened", async () => {
+    const committed = entry(3, 2, "a.txt", Kind.FILE, { size: 10n });
+    const socket = new FakeSocket(
+      answering({ missingChunks: { case: "missingChunks", value: create(MissingChunksResultSchema, { missing: [piece.hash] }) }, commit: { case: "commit", value: committed } }),
+    );
+    const session = await opened(socket);
+    const seen = changesOf(session);
+    expect(await session.missingChunks([piece.hash])).toEqual([piece.hash]);
+    await session.commit({ entry: create(EntrySchema, { ...file, generation: 4n }), handle: 7n }, [piece, { ...piece, offset: 5 }]);
+    const extent = { sha256: piece.hash, length: 5 };
+    expect(socket.sent[2]?.call).toMatchObject({ case: "commit", value: { id: 3n, handle: 7n, baseGeneration: 4n, size: 10n, extents: [extent, extent] } });
+    expect(seen).toMatchObject([{ kind: ChangeKind.CONTENT, entry: { size: 10n } }]);
+  });
+
+  it("discards a file it made by deleting it as it releases it", async () => {
+    const socket = new FakeSocket(answering({ setDelete: { case: "setDelete", value: entry(3, 2, "a.txt", Kind.FILE, { deletePending: true }) } }));
+    const session = await opened(socket);
+    await session.discard({ entry: file, handle: 7n });
+    expect(socket.sent.slice(1).map((m) => m.call)).toMatchObject([
+      { case: "setDelete", value: { id: 3n, handle: 7n, deletePending: true } },
+      { case: "release", value: { handle: 7n } },
+    ]);
+  });
+});
+
+describe("taking over a dropped WebSocketSession (ADR 0040)", () => {
+  const secret = new Uint8Array(32).fill(8);
+  const incarnation = new Uint8Array(16).fill(9);
+  /** Answers as `answers` says, and a Hello with what a resume needs. */
+  const resumable = (answers: Parameters<typeof answering>[0]): ((m: ClientMessage) => ServerMessage["kind"] | null) => {
+    const others = answering(answers);
+    return (m) =>
+      m.call.case === "hello"
+        ? { case: "reply", value: create(ReplySchema, { id: m.id, result: { case: "hello", value: { session: "s", resumeSecret: secret, incarnation } } }) }
+        : others(m);
+  };
+
+  it("offers it only while the server may hold a Handle for it", async () => {
+    const socket = new FakeSocket(resumable({ open: openedAs(entry(3, 2, "a.txt")) }));
+    const session = await opened(socket);
+    expect(session.resumable).toBeNull();
+    const file = await session.openToReplace(["a.txt"]);
+    expect(session.resumable).toEqual({ session: "s", secret, incarnation });
+    await session.release(file);
+    expect(session.resumable).toBeNull();
+  });
+
+  it("holds none after a refused open, but may after one whose reply is lost", async () => {
+    const refused = await opened(new FakeSocket(resumable({ open: Code.SHARING_VIOLATION })));
+    await expect(refused.openToReplace(["a.txt"])).rejects.toBeInstanceOf(Refused);
+    expect(refused.resumable).toBeNull();
+    const socket = new FakeSocket(resumable({}));
+    const lost = await opened(socket);
+    const open = lost.openToReplace(["a.txt"]);
+    socket.emit("close");
+    await expect(open).rejects.toBeInstanceOf(Disconnected);
+    expect(lost.resumable).not.toBeNull();
+  });
+
+  it("names it in the next Hello, listing no Handles, so the server releases them", async () => {
+    const socket = new FakeSocket(server());
+    const session = WebSocketSession.open(socket, "x", undefined, { session: "s", secret, incarnation });
+    socket.emit("open");
+    await session;
+    expect(socket.sent[0]?.call).toMatchObject({ case: "hello", value: { resume: { session: "s", secret, incarnation, handles: [] } } });
+  });
+
+  it("ends at once when the app closes it, rather than keep its Handles for a grace", async () => {
+    const socket = new FakeSocket(server());
+    (await opened(socket)).close();
+    expect(socket.closeCode).toBe(1000);
   });
 });
 

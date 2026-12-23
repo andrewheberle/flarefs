@@ -57,7 +57,7 @@ interface WriterState {
  * hostname, so it carries Access's cookie and the app's Origin as a browser
  * would; the messages are encoded here and sent from the page. Content goes
  * up through the native hostname's chunk route with a service account's
- * key, from {@link writerKey}, as the web has no uploads yet.
+ * key, from {@link writerKey}, as a mounted client's does.
  */
 export class Writer {
   private nextId = 1n;
@@ -223,6 +223,42 @@ export class Writer {
       throw new Error("Open answered with something else");
     }
     return opened.value.handle;
+  }
+
+  /**
+   * Opens the file `path` for writing, as Office does a document it's
+   * editing: others can only read it.
+   *
+   * @returns The Handle, for {@link release}.
+   */
+  async edit(path: readonly string[]): Promise<bigint> {
+    const opened = await this.call({
+      case: "open",
+      value: {
+        path: [...path],
+        disposition: Disposition.OPEN,
+        want: Want.FILE,
+        access: { read: true, write: true },
+        share: { read: true },
+      },
+    });
+    if (opened.case !== "open") {
+      throw new Error("Open answered with something else");
+    }
+    return opened.value.handle;
+  }
+
+  /** The entries of the folder `path`. */
+  async list(path: readonly string[]): Promise<Entry[]> {
+    const found = await this.call({ case: "lookup", value: { path: [...path] } });
+    if (found.case !== "lookup" || found.value.entry === undefined) {
+      throw new Error("Lookup answered with something else");
+    }
+    const listed = await this.call({ case: "readDir", value: { folder: found.value.entry.id } });
+    if (listed.case !== "readDir") {
+      throw new Error("ReadDir answered with something else");
+    }
+    return listed.value.entries;
   }
 
   /** Releases a Handle. */

@@ -69,6 +69,7 @@ h1 {
 
 .signout button,
 .toolbar button,
+.uploads button,
 dialog button {
   font: inherit;
   color: inherit;
@@ -313,6 +314,68 @@ dialog .folders .note {
   color: var(--muted);
   text-align: center;
   padding: 2rem;
+}
+
+/* Where files dragged over the page would go. */
+.listing.target,
+.listing tr.target {
+  outline: 2px solid var(--link);
+  outline-offset: -2px;
+}
+
+/* Kept in view under a long listing. */
+.uploads {
+  position: sticky;
+  bottom: 0;
+  max-height: 40dvh;
+  overflow: auto;
+  margin-top: 1rem;
+  padding: 0.75rem;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.uploads h2 {
+  font-size: 1rem;
+  margin: 0;
+}
+
+.uploads ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.uploads li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  padding: 0.5rem 0;
+}
+
+.uploads .name {
+  font-weight: 600;
+  word-break: break-word;
+}
+
+.uploads .state {
+  flex: 1 1 12rem;
+  color: var(--muted);
+  word-break: break-word;
+}
+
+.uploads progress {
+  display: block;
+  width: 100%;
+}
+
+.uploads .choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-left: auto;
 }
 
 .hidden {
