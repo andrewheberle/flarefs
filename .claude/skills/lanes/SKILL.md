@@ -1,7 +1,6 @@
 ---
 name: lanes
-description: Run FlareFS issues in parallel. Builds what doesn't overlap, staggers the CodeRabbit reviews and prepares triage. Start it with /loop /lanes.
-disable-model-invocation: true
+description: Coordinates this PC's part in building FlareFS issues in parallel, which claims issues, starts agents and requests CodeRabbit reviews. Use only when the user runs /lanes or /loop /lanes, or asks to change what this PC does in the lanes (its builders, triage agents, lead or dry run). Working on one issue or PR, or being one of its agents, is not a reason to use it.
 argument-hint: "nothing for a round, or a change such as: run 1 builder here"
 ---
 
