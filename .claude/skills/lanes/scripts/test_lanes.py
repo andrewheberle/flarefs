@@ -15,16 +15,16 @@ def ago(minutes):
 
 def issue(number, *labels, touches=None, blockers=(), subs=(), parent=None, had_subs=False):
     return {"number": number, "title": f"issue {number}", "labels": set(labels), "bot": False, "parent": parent, "subs": set(subs),
-            "had_subs": had_subs or bool(subs), "blockers": set(blockers), "touches": touches}
+            "had_subs": had_subs or bool(subs), "blockers": set(blockers), "touches": touches, "claims_blocker": set()}
 
 
 def ready(number, *touched, labels=(), **more):
     return issue(number, "ready-for-agent", *labels, touches=set(touched), **more)
 
 
-def pr(number, branch="feat/by-hand", files=(A,), labels=(), draft=False, checks="passing", review="none", threads=0, bot=False, behind=(), conflicts=False):
+def pr(number, branch="feat/by-hand", files=(A,), labels=(), draft=False, checks="passing", review="none", threads=0, bot=False, behind=(), conflicts=False, stacked=False):
     return {"number": number, "title": f"pr {number}", "draft": draft, "branch": branch, "bot": bot, "labels": set(labels), "files": set(files),
-            "issues": lanes.named(branch), "threads": threads, "checks": checks, "conflicts": conflicts, "head": "abc",
+            "issues": lanes.named(branch), "threads": threads, "checks": checks, "conflicts": conflicts, "head": "abc", "stacked": stacked,
             "rabbit": {"status": review, "used": None, "due": None}, "behind": set(behind)}
 
 
@@ -80,6 +80,9 @@ class Paths(unittest.TestCase):
             with self.subTest(text):
                 self.assertEqual(lanes.blocked_by([text]), want)
 
+    def test_closes(self):
+        self.assertEqual(lanes.closes("Closes #615. Closes #616. Stacked on #622.\n\nfixes: #7, see #8, prefixes #9"), {615, 616, 7})
+
     def test_named(self):
         for branch, want in [("issue/623", {623}), ("fix/615-late-writes", {615}), ("feat/create-file", set()), ("renovate/vite-8.x", set())]:
             with self.subTest(branch):
@@ -108,6 +111,8 @@ class Stage(unittest.TestCase):
             ("update", pr(9, mine, review="done", labels=[lanes.MERGE], behind=[A])),
             ("merge", pr(9, mine, review="done", labels=[lanes.MERGE], behind=[B, "README.md"])),
             ("update", pr(9, mine, review="done", labels=[lanes.MERGE], conflicts=True)),
+            ("stacked", pr(9, mine, review="done", labels=[lanes.MERGE], stacked=True)),
+            ("queue", pr(9, mine, stacked=True)),
             ("decision", pr(9, mine, review="done", threads=1, labels=[lanes.DECIDE])),
             ("merge", pr(9, "renovate/vite-8.x", files=["web/package.json"], bot=True)),
         ]:
@@ -144,6 +149,11 @@ class Starting(unittest.TestCase):
         self.assertIn("Touches", held(r)[1])
         self.assertIn("#7", held(r)[2])
         self.assertIn("#4", held(r)[3])
+
+    def test_only_a_link_blocks(self):
+        r = plan([ready(1, A) | {"claims_blocker": {7}}])
+        self.assertEqual(done(r, "start"), [1])
+        self.assertIn("--add-blocked-by 7", r["notes"][0])
 
     def test_order(self):
         issues = [ready(1, "a/1.go"), ready(2, "a/2.go", labels=["bug"]), ready(3, "a/3.go"), ready(4, "a/4.go", labels=["next"]),

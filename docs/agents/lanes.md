@@ -18,7 +18,7 @@ Issues go in this order: labelled `next`, then those blocking the most issues th
 
 ## Touches
 
-An issue can start only if no open work touches the files it will. Each agent brief ends with the ones it expects, relative to the repo's root:
+An issue can start only if nothing blocks it (`issue-tracker.md`) and no open work touches the files it will. Each agent brief ends with the ones it expects, relative to the repo's root:
 
 ```
 **Touches:** `client/internal/work/work.go`, `client/internal/work/work_test.go`, `client/internal/scenario/scenarios/`

@@ -65,7 +65,7 @@ def touches(texts):
 
 
 def blocked_by(texts):
-    """Issues named in a 'Blocked by' line, for blockers that aren't linked on GitHub."""
+    """Issues named in a 'Blocked by' line. Only GitHub's own links block, so this is for spotting a missing one."""
     lines = re.findall(r"^\W*blocked by\b:?\W*(#\d+(?:(?:,| and|, and)\s*#\d+)*)", "\n".join(texts), re.M | re.I)
     return {int(n) for line in lines for n in re.findall(r"\d+", line)}
 
@@ -82,7 +82,7 @@ query($owner:String!,$repo:String!,$endCursor:String){repository(owner:$owner,na
 PULLS = """
 query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){
  open:pullRequests(first:50,states:OPEN){nodes{
-  number title isDraft mergeable headRefName headRefOid author{login __typename} labels(first:20){nodes{name}}
+  number title body isDraft mergeable baseRefName headRefName headRefOid author{login __typename} labels(first:20){nodes{name}}
   files(first:100){totalCount nodes{path}} closingIssuesReferences(first:10){nodes{number}}
   reviewThreads(first:100){nodes{isResolved}}
   head:commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{__typename
@@ -107,6 +107,11 @@ def named(branch):
     """The issue a branch is named after: issue/623, or fix/615-late-writes."""
     m = re.match(rf"{CLAIM}(\d+)$|[a-z]+/(\d+)-", branch)
     return {int(m[1] or m[2])} if m else set()
+
+
+def closes(body):
+    """Issues a description closes. GitHub links none for a PR into another PR's branch."""
+    return {int(n) for n in re.findall(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):? #(\d+)", body, re.I)}
 
 
 def names(node):
@@ -170,9 +175,9 @@ def read_github(owner, repo, now):
         prs.append({
             "number": p["number"], "title": p["title"], "draft": p["isDraft"], "branch": p["headRefName"],
             "bot": (p["author"] or {}).get("__typename") == "Bot", "labels": names(p), "files": files,
-            "issues": {i["number"] for i in p["closingIssuesReferences"]["nodes"]} | named(p["headRefName"]),
+            "issues": {i["number"] for i in p["closingIssuesReferences"]["nodes"]} | named(p["headRefName"]) | closes(p["body"] or ""),
             "threads": sum(not t["isResolved"] for t in p["reviewThreads"]["nodes"]),
-            "checks": checks(p, required), "conflicts": p["mergeable"] == "CONFLICTING", "head": p["headRefOid"],
+            "checks": checks(p, required), "conflicts": p["mergeable"] == "CONFLICTING", "head": p["headRefOid"], "stacked": p["baseRefName"] != "main",
             "rabbit": rabbit(p, now), "behind": set(),
         })
     seen = [p["rabbit"] for p in prs] + [rabbit(p, now) for p in pulls["recent"]["nodes"]]
@@ -181,7 +186,8 @@ def read_github(owner, repo, now):
             "number": i["number"], "title": i["title"], "labels": names(i), "bot": login(i) in ("renovate", "dependabot"),
             "parent": i["parent"]["number"] if i["parent"] and i["parent"]["state"] == "OPEN" else None,
             "subs": {s["number"] for s in i["subIssues"]["nodes"] if s["state"] == "OPEN"}, "had_subs": bool(i["subIssues"]["nodes"]),
-            "blockers": {b["number"] for b in i["blockedBy"]["nodes"] if b["state"] == "OPEN"} | (blocked_by(trusted(i, owner)) & {o["number"] for o in issues}),
+            "blockers": {b["number"] for b in i["blockedBy"]["nodes"] if b["state"] == "OPEN"},
+            "claims_blocker": blocked_by(trusted(i, owner)) & {o["number"] for o in issues} - {b["number"] for b in i["blockedBy"]["nodes"]},
             "touches": touches(trusted(i, owner)),
         } for i in issues},
         "prs": prs, "claims": claims,
@@ -223,6 +229,8 @@ def stage(pr):
         return "fix" if pr["checks"] == "failing" else "checks"
     if wants and status == "none":
         return "queue" if managed(pr) or REVIEW in pr["labels"] else "unqueued"
+    if pr["stacked"]:
+        return "stacked"
     return "update" if pr["conflicts"] or overlap(pr["files"], pr["behind"]) else "merge"
 
 
@@ -335,6 +343,9 @@ def plan(snap, cfg, now, here=(), preparing=(), unpushed=None):
         out["do"].append({"action": "prepare", "issue": k, "title": issues[k]["title"], "with": sorted(i["number"] for i in groups[k] if i["number"] != k)})
 
     for i in issues.values():
+        if i["claims_blocker"]:
+            others = sorted(i["claims_blocker"])
+            out["notes"].append(f"#{i['number']} says it's blocked by {', '.join(f'#{b}' for b in others)}, but only a link on GitHub counts. To add it: gh issue edit {i['number']} --add-blocked-by {','.join(map(str, others))}")
         if not i["bot"] and not i["labels"] & {"needs-triage", "needs-info", "ready-for-agent", "ready-for-human", "wontfix"} and not i["had_subs"]:
             out["notes"].append(f"#{i['number']} has no triage label: {i['title']}")
     return out
@@ -421,7 +432,7 @@ def show(p, cfg, now):
     section("Reviews:", [f"next slot: {'free now' if wait <= 0 else f'in {wait} min, at ' + p['slot'].astimezone().strftime('%H:%M %Z')}",
                          *(f"queued: PR #{q['pr']} {q['title']}" for q in p["queue"])])
     said = {"building": "being built", "checks": "waiting for CI", "fix": "checks failing", "queue": "queued for review", "unqueued": "not queued for review",
-            "reviewing": "CodeRabbit is reviewing", "loop": "working through its review", "update": "needs main merged in"}
+            "reviewing": "CodeRabbit is reviewing", "loop": "working through its review", "update": "needs main merged in", "stacked": "ready, once the PR it's stacked on has merged"}
     section("Under way:", [f"PR #{u['pr']} {u['title']}: {said[u['stage']]}{' (by hand)' if u['by_hand'] else ''}" for u in p["underway"]])
     section("Held back:", [f"#{h['issue']} {h['title']}: {h['why']}" for h in p["held"]])
     section("Triage:", [f"{p['to_prepare']} still to prepare, counting a parent and its sub-issues as one"] if p["to_prepare"] else [])

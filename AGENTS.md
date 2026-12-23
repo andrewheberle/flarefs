@@ -147,7 +147,7 @@ These apply to both packages, except where they name the Worker or workerd. In `
 
 ### Issue tracker
 
-GitHub Issues on `andrewheberle/flarefs`. See `docs/agents/issue-tracker.md`.
+GitHub Issues on `andrewheberle/flarefs`. One issue blocks another only through GitHub's dependency link, never through its text. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
