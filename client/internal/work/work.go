@@ -791,23 +791,6 @@ func (d *Dir) Current(id uint64) *Copy {
 	return d.copies[id]
 }
 
-// PeekAt is Peek for an open of the file at Generation gen, which a Copy
-// from before it is no use to, unless it has unsaved changes.
-func (d *Dir) PeekAt(id, gen uint64) *Copy {
-	c := d.Peek(id)
-	if c == nil {
-		return nil
-	}
-	d.mu.Lock()
-	old := c.genLocked() < gen
-	d.mu.Unlock()
-	if v, ok := c.View(); old && (!ok || !v.Dirty) {
-		d.Release(c)
-		return nil
-	}
-	return c
-}
-
 // Peek returns the file's current Copy if it has content, holding a
 // reference as Acquire does, or nil.
 func (d *Dir) Peek(id uint64) *Copy {
@@ -988,6 +971,14 @@ func (c *Copy) genLocked() uint64 {
 		return max(c.gen, v.Generation)
 	}
 	return c.gen
+}
+
+// Generation returns the Generation of the opens that share the Copy, as
+// genLocked does.
+func (c *Copy) Generation() uint64 {
+	c.dir.mu.Lock()
+	defer c.dir.mu.Unlock()
+	return c.genLocked()
 }
 
 // Advance records that this machine moved the content of the opens that

@@ -1,8 +1,10 @@
 package volume
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -87,11 +89,16 @@ func TestRollbackAndAReaderFromBeforeAWrite(t *testing.T) {
 	for _, tt := range []struct {
 		name        string
 		read, saved bool
-		want        string
+		// cut is the size the program here cuts the file to, if not 0, and
+		// end is where the reader then finds the file's end.
+		cut, end int64
+		want     string
 	}{
 		{name: "hadn't read the changes", want: "original"},
 		{name: "had read them", read: true},
 		{name: "hadn't read them, but they were saved", saved: true},
+		{name: "had only found the end, the same as before", end: 8, want: "original"},
+		{name: "had found the end, sooner than before", cut: 4, end: 4},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -110,6 +117,16 @@ func TestRollbackAndAReaderFromBeforeAWrite(t *testing.T) {
 				t.Fatal(err)
 			}
 			mustWrite(t, w, "mine", 0)
+			if tt.cut > 0 {
+				if err := w.Truncate(ctx, tt.cut); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tt.end > 0 {
+				if n, err := r.ReadAt(ctx, make([]byte, 8), tt.end); n != 0 || !errors.Is(err, io.EOF) {
+					t.Fatalf("read %d bytes at %d, %v, want io.EOF", n, tt.end, err)
+				}
+			}
 			if tt.read {
 				if got := readAll(t, r); got != "mineinal" {
 					t.Fatalf("read %q of the changes", got)
@@ -130,6 +147,61 @@ func TestRollbackAndAReaderFromBeforeAWrite(t *testing.T) {
 			}
 			_, _ = r.Close(), w.Close()
 		})
+	}
+}
+
+// endingSource runs then, if it's set, once a read of what it's the Source of
+// has succeeded.
+type endingSource struct {
+	work.Source
+	then *func()
+}
+
+func (e endingSource) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
+	n, err := e.Source.ReadAt(ctx, p, off)
+	if *e.then != nil {
+		(*e.then)()
+	}
+	return n, err
+}
+
+// TestRollbackDuringAReadersRead rolls the Volume back while an open that
+// only reads is reading what a program here wrote, for the first time. The
+// program never gets that, so it hasn't read it, and the open goes on with
+// the version it opened.
+func TestRollbackDuringAReadersRead(t *testing.T) {
+	const block = 4096
+	ctx := t.Context()
+	s := newServer()
+	s.mu.Lock()
+	s.put(3, bytes.Repeat([]byte("o"), 2*block))
+	s.mu.Unlock()
+	v := testVolume(t, s, t.TempDir())
+	e := v.cur.Load()
+	var then func()
+	e.fs.work.SetSources(func(pieces []work.Piece, size int64, use work.SourceUse) work.Source {
+		return endingSource{e.fs.source(pieces, size, use), &then}
+	}, nil)
+	id := find(t, v, "Docs", "a.txt").ID
+	r, err := v.OpenRead(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	if got := half(t, r, 0); got != "oooo" {
+		t.Fatalf("the reader starts with %q", got)
+	}
+	w, err := v.OpenWrite(ctx, id, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = w.Close() }()
+	mustWrite(t, w, "mine", 0)
+	then = e.call.end
+	for _, off := range []int64{block, 0} {
+		if got := half(t, r, off); got != "oooo" {
+			t.Errorf("at %d, the reader reads %q, want oooo, of the version it opened", off, got)
+		}
 	}
 }
 

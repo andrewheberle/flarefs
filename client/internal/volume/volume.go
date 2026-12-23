@@ -272,6 +272,14 @@ func (f *FS) overlay(e vfs.Entry) vfs.Entry {
 // file system, and keeps to that version once another Session saves the
 // file (ADR 0043).
 func (f *FS) OpenRead(ctx context.Context, id uint64) (vfs.File, error) {
+	h, err := f.openRead(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return h, nil
+}
+
+func (f *FS) openRead(ctx context.Context, id uint64) (*handle, error) {
 	// The server's entry, which Hold keeps, so not GetInfo's overlay.
 	e, err := f.Cache.GetInfo(ctx, id)
 	if err != nil {
@@ -283,22 +291,47 @@ func (f *FS) OpenRead(ctx context.Context, id uint64) (vfs.File, error) {
 	if e.Folder {
 		return nil, fmt.Errorf("opening %d: %w", id, vfs.ErrIsFolder)
 	}
-	var content *data.File
-	if c := f.work.PeekAt(id, e.Generation); c != nil {
-		f.work.Release(c) // newHandle takes it again
-	} else {
-		// The version it opens is the one there is now, whenever it's read.
-		c, err := f.extents.Get(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		if c.Generation > e.Generation {
-			// The push of another Session's change is still on its way.
-			e.Generation, e.Size = c.Generation, uint64(c.Size)
-		}
-		content = data.NewFile(f.chunks, c)
+	c, content, err := f.versionToRead(ctx, e)
+	if err != nil {
+		return nil, err
 	}
-	return f.newHandle(e, 0, false, &flarefsv1.Open{Access: &flarefsv1.Access{Read: true}, Posix: true}, 0, shareMode{}, content), nil
+	if content != nil {
+		e.Generation, e.Size = content.Content().Generation, uint64(content.Size())
+	}
+	h := f.handleOn(e, 0, false, &flarefsv1.Open{Access: &flarefsv1.Access{Read: true}, Posix: true}, shareMode{})
+	h.copy, h.content = c, content
+	f.addOpen(h, e, 0)
+	return h, nil
+}
+
+// versionToRead returns the Working copy for an open to read the file e,
+// held as acquire's is, and the server's content of the same version, or nil
+// if the Working copy has content. The open reads that version, whenever it
+// first reads. The two have to match: once a program here writes the Working
+// copy, the open goes on to read that.
+func (f *FS) versionToRead(ctx context.Context, e vfs.Entry) (*work.Copy, *data.File, error) {
+	c, _ := f.acquire(e.ID, e.Generation)
+	for !c.HasContent() {
+		content, err := f.extents.Get(ctx, e.ID)
+		if err != nil {
+			f.work.Release(c)
+			return nil, nil, err
+		}
+		if content.Generation > c.Generation() {
+			// The push of another Session's change is still on its way.
+			f.work.Release(c)
+			c, _ = f.acquire(e.ID, content.Generation)
+		}
+		switch {
+		case c.HasContent(): // written here meanwhile
+		case content.Generation == c.Generation():
+			return c, data.NewFile(f.chunks, content), nil
+		default:
+			// Another open here has a newer version than was fetched.
+			f.extents.Apply([]*flarefsv1.Change{{Id: e.ID, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
+		}
+	}
+	return c, nil, nil
 }
 
 // Truncate implements vfs.FileSystem. If the file is open for writing, it

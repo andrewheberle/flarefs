@@ -39,7 +39,7 @@ func (f *FS) OpenWrite(ctx context.Context, id uint64, read bool) (vfs.File, err
 		return nil, fmt.Errorf("opening %d for writing: %w", id, err)
 	}
 	e := meta.EntryOf(r.GetEntry())
-	h := f.newHandle(e, r.GetHandle(), false, o, opened, shareMode{}, nil)
+	h := f.newHandle(e, r.GetHandle(), false, o, opened, shareMode{})
 	if e.ID != id {
 		_ = h.Close()
 		return nil, fmt.Errorf("opening %d for writing: another file has its name: %w", id, fs.ErrNotExist)
@@ -73,7 +73,7 @@ func (f *FS) Create(ctx context.Context, parent uint64, name string, opts vfs.Cr
 		return vfs.Entry{}, nil, fmt.Errorf("creating %s: %w", tracing.Quote(name), err)
 	}
 	e := meta.EntryOf(r.GetEntry())
-	return e, f.newHandle(e, r.GetHandle(), r.GetCreated(), o, opened, shareMode{}, nil), nil
+	return e, f.newHandle(e, r.GetHandle(), r.GetCreated(), o, opened, shareMode{}), nil
 }
 
 // Mkdir implements vfs.FileSystem.
