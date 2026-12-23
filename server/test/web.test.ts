@@ -484,6 +484,19 @@ describe("uploading chunks on the web hostname", () => {
     expect((await web(browser, path, { method: "PUT", headers: headersFor(body), body })).status).toBe(400);
   });
 
+  it.each([
+    ["too short", (hash: string) => hash.slice(1)],
+    ["in uppercase", (hash: string) => hash.toUpperCase()],
+    ["not hex", (hash: string) => `g${hash.slice(1)}`],
+  ])("refuses one whose name is %s", async (_, malform) => {
+    const { browser } = await signInWeb(provider);
+    const { body, path } = await chunkOf("badly named");
+    const at = path.lastIndexOf("/") + 1;
+    const response = await web(browser, path.slice(0, at) + malform(path.slice(at)), { method: "PUT", headers: headersFor(body), body });
+    // The reason too, as content that doesn't match its name is also a 400.
+    expect([response.status, await response.text()]).toEqual([400, expect.stringContaining("64 lowercase hex characters")]);
+  });
+
   it("refuses one from another site, and one without a sign-in", async () => {
     const { browser } = await signInWeb(provider);
     const { body, path } = await chunkOf("not wanted");
