@@ -546,6 +546,9 @@ func TestADeleteLeavesOlderReaders(t *testing.T) {
 	req.Access.Delete = true
 	_, d := mustOpen(t, fsys, req)
 	theirs(s, fsys)
+	if _, err := d.SetDelete(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
 	if err := d.Cleanup(t.Context(), true); err != nil {
 		t.Fatal(err)
 	}

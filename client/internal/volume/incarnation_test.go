@@ -484,10 +484,13 @@ func TestDeleteCutShortByARollback(t *testing.T) {
 	}
 	mustWrite(t, h, "mine", 0)
 	cleaned := make(chan error, 1)
-	go func() { cleaned <- h.Cleanup(t.Context(), true) }()
+	go func() { _, err := h.SetDelete(t.Context(), true); cleaned <- err }()
 	<-waiting
 	rollBack(s, v, "two")
 	if err := <-cleaned; !errors.Is(err, vfs.ErrRolledBack) {
+		t.Errorf("SetDelete = %v, want vfs.ErrRolledBack", err)
+	}
+	if err := h.Cleanup(t.Context(), false); !errors.Is(err, vfs.ErrRolledBack) {
 		t.Errorf("Cleanup = %v, want vfs.ErrRolledBack", err)
 	}
 	v.wg.Wait()

@@ -595,6 +595,9 @@ func (s *server) answer(ctx context.Context, m *flarefsv1.ClientMessage) (*flare
 		}}}, nil
 	case *flarefsv1.ClientMessage_GetExtents:
 		f := s.files[c.GetExtents.GetId()]
+		if f == nil {
+			return nil, refusal(flarefsv1.Code_CODE_NOT_FOUND)
+		}
 		return &flarefsv1.Reply{Result: &flarefsv1.Reply_GetExtents{GetExtents: &flarefsv1.GetExtentsResult{
 			Generation: f.gen, Size: uint64(len(f.content)), Extents: f.extents,
 		}}}, nil

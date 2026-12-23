@@ -307,11 +307,15 @@ func (h *handle) through(ctx context.Context) (uint64, error) {
 	return handle, nil
 }
 
+// Keep implements vfs.Handle.
+func (h *handle) Keep() { h.cleaning.Store(true) }
+
 // Cleanup implements vfs.Handle.
 func (h *handle) Cleanup(ctx context.Context, del bool) error {
 	h.cleaning.Store(true)
 	if del {
-		return h.cleanupDelete(ctx)
+		h.cleanupDelete(ctx)
+		return nil
 	}
 	if err := h.Flush(ctx); err != nil && !h.savedElsewhere(err) {
 		return err
@@ -389,30 +393,26 @@ func (h *handle) savedElsewhere(err error) bool {
 	return !ok || !v.Dirty
 }
 
-// cleanupDelete deletes the file or folder: it's marked Delete pending, if
-// it isn't already, and the server removes it once no Session has a Handle
-// on it. What this machine wrote to it is dropped, unless it wasn't deleted
-// because the Volume was rolled back: then it's still to be recovered.
-func (h *handle) cleanupDelete(ctx context.Context) error {
-	var markErr error
-	e, err := h.fs.Cache.GetInfo(ctx, h.id)
-	switch {
-	case err == nil && !e.DeletePending:
-		_, markErr = h.SetDelete(ctx, true)
-	case err != nil && !errors.Is(err, fs.ErrNotExist):
-		markErr = err
-	}
-	if err == nil {
-		// Opens of a version from before the one deleted keep theirs.
-		h.fs.work.Renew(h.id, e.Generation)
-	}
-	if h.copy != nil && h.copy.HasContent() && h.fs.work.Current(h.id) == h.copy && !errors.Is(markErr, vfs.ErrRolledBack) {
-		h.copy.Discard()
+// cleanupDelete lets go of a file or folder that's Delete pending, which the
+// server removes once no Session has a Handle on it, or that has gone
+// already. What this machine wrote to it is dropped, though another Session
+// that has it open could still call the delete off (ADR 0007). Opens of a
+// version from before the one deleted keep theirs.
+func (h *handle) cleanupDelete(ctx context.Context) {
+	if h.copy != nil && h.copy.HasContent() && h.fs.work.Current(h.id) == h.copy {
+		// Asked only when there's content to drop: the first open here to be
+		// cleaned up settles it for the rest, and leaves the file's entry
+		// stale, so that asking again would call the server.
+		if e, err := h.fs.Cache.GetInfo(ctx, h.id); err == nil {
+			h.fs.work.Renew(h.id, e.Generation)
+		}
+		if h.fs.work.Current(h.id) == h.copy {
+			h.copy.Discard()
+		}
 	}
 	h.fs.dropped(h.id)
 	// The server says nothing to this Session when it removes the file.
 	h.releaseAtCleanup(ctx, func() { h.fs.Stale(h.id) })
-	return markErr
 }
 
 // releaseAtCleanup releases the Handle, so other Sessions can open the

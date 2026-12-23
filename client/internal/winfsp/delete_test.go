@@ -58,6 +58,13 @@ func openDoc(t *testing.T, f *FS, options uint32) uintptr {
 	return fc
 }
 
+// refuseDeletes has the server refuse every SetDelete.
+func refuseDeletes(f *FS) {
+	for _, h := range f.fsys.(*cleanups).handles {
+		h.setDeleteErr = errors.New("refused")
+	}
+}
+
 func setDelete(t *testing.T, f *FS, fc uintptr, del bool) {
 	t.Helper()
 	if err := f.SetDelete(fc, del); err != nil {
@@ -147,7 +154,7 @@ func TestDelete(t *testing.T) {
 			setDelete(t, f, first, true)
 			f.Cleanup(first, docPath, 0)
 			f.Cleanup(second, docPath, cleanupDelete)
-		}, []cleanup{kept, deleted}},
+		}, []cleanup{deleted, deleted}},
 		{"two opens, the one that marked it closed last", func(t *testing.T, f *FS) {
 			first, second := openDoc(t, f, 0), openDoc(t, f, 0)
 			setDelete(t, f, first, true)
@@ -158,7 +165,7 @@ func TestDelete(t *testing.T) {
 			first, second := openDoc(t, f, fileDeleteOnClose), openDoc(t, f, 0)
 			f.Cleanup(first, docPath, 0)
 			f.Cleanup(second, docPath, cleanupDelete)
-		}, []cleanup{kept, deleted}},
+		}, []cleanup{deleted, deleted}},
 		{"two opens, the delete-on-close one closed last", func(t *testing.T, f *FS) {
 			first, second := openDoc(t, f, fileDeleteOnClose), openDoc(t, f, 0)
 			f.Cleanup(second, docPath, 0)
@@ -177,13 +184,19 @@ func TestDelete(t *testing.T) {
 			setDelete(t, f, fc, true)
 			f.Cleanup(fc, docPath, cleanupDelete)
 		}, []cleanup{deleted}},
-		// As when the server refuses the delete, and a view keeps the first
-		// open's Close from coming.
-		{"opened again after a delete that failed", func(t *testing.T, f *FS) {
+		// A view keeps the first open's Close from coming.
+		{"opened again after a delete the server refused", func(t *testing.T, f *FS) {
 			fc := openDoc(t, f, fileDeleteOnClose)
+			refuseDeletes(f)
 			f.Cleanup(fc, docPath, cleanupDelete)
 			f.Cleanup(openDoc(t, f, 0), docPath, 0)
-		}, []cleanup{deleted, kept}},
+		}, []cleanup{kept, kept}},
+		// The driver refuses the open after the one kept has closed.
+		{"kept, with only an open the driver refused left", func(t *testing.T, f *FS) {
+			first, refused := openDoc(t, f, fileDeleteOnClose), openDoc(t, f, 0)
+			f.Cleanup(first, docPath, 0)
+			f.Close(refused)
+		}, []cleanup{deleted}},
 		// The driver closes an open it refuses with no Cleanup.
 		{"a delete-on-close open the driver refused", func(t *testing.T, f *FS) {
 			fc := openDoc(t, f, 0)
@@ -232,8 +245,8 @@ func TestRefusedSetDelete(t *testing.T) {
 		if err := f.SetDelete(fc, !marked); err == nil {
 			t.Fatal("SetDelete succeeded, want it refused")
 		}
-		if f.marked[3] != marked {
-			t.Errorf("marked %t after a refusal, want %t", f.marked[3], marked)
+		if got := f.marked[3] != nil; got != marked {
+			t.Errorf("marked %t after a refusal, want %t", got, marked)
 		}
 	}
 }
