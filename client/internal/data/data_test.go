@@ -394,8 +394,9 @@ func TestExtentCacheChangesDuringCall(t *testing.T) {
 
 // TestExtentCacheRefresh checks that a refresh after a push brings the
 // file's extents up to date, by asking only for what changed, and gives the
-// extents whose chunks the content held before didn't have, once each, so
-// they can be fetched before they're read.
+// extents whose chunks the content held before the push didn't have, once
+// each, so they can be fetched before they're read: even if a read brought
+// the new content first.
 func TestExtentCacheRefresh(t *testing.T) {
 	ext := func(name byte, length uint32) *flarefsv1.Extent {
 		return &flarefsv1.Extent{Sha256: bytes.Repeat([]byte{name}, 32), Length: length}
@@ -410,6 +411,8 @@ func TestExtentCacheRefresh(t *testing.T) {
 		delta *flarefsv1.GetExtentsResult
 		whole *flarefsv1.GetExtentsResult
 		push  bool
+		// readFirst has a read bring the new content before the refresh.
+		readFirst bool
 		// want names the new extents, and calls says since what each call
 		// asked, after the first.
 		want  string
@@ -424,6 +427,11 @@ func TestExtentCacheRefresh(t *testing.T) {
 			name: "a chunk moved and one added twice", held: true, push: true,
 			delta: &flarefsv1.GetExtentsResult{Generation: 2, Size: 8, Delta: &flarefsv1.Delta{Extents: 5, Splices: []*flarefsv1.Splice{{At: 0, Remove: 1}, {At: 3, Insert: []*flarefsv1.Extent{ext('y', 1), ext('a', 1), ext('y', 1)}}}}},
 			want:  "y", calls: []uint64{1},
+		},
+		{
+			name: "a read first", held: true, push: true, readFirst: true,
+			delta: &flarefsv1.GetExtentsResult{Generation: 2, Size: 9, Delta: &flarefsv1.Delta{Extents: 3, Splices: []*flarefsv1.Splice{{At: 1, Remove: 1, Insert: []*flarefsv1.Extent{ext('x', 5)}}}}},
+			want:  "x", calls: nil,
 		},
 		{
 			name: "no push since", held: true,
@@ -447,11 +455,17 @@ func TestExtentCacheRefresh(t *testing.T) {
 			if tt.whole != nil {
 				f.results[id] = tt.whole
 			}
+			before := x.Held(id)
 			if tt.push {
 				x.Apply(content)
 			}
+			if tt.readFirst {
+				if _, err := x.Get(t.Context(), id); err != nil {
+					t.Fatal(err)
+				}
+			}
 			f.since = nil
-			c, fresh, err := x.Refresh(t.Context(), id)
+			c, fresh, err := x.Refresh(t.Context(), id, before)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -527,7 +541,7 @@ func TestExtentCacheSharesCalls(t *testing.T) {
 				x.Apply(content)
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
-				go func() { _, _, _ = x.Refresh(ctx, id) }()
+				go func() { _, _, _ = x.Refresh(ctx, id, x.Held(id)) }()
 				synctest.Wait()
 				tt.between(x, cancel)
 				got := make(chan Content)

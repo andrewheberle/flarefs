@@ -380,9 +380,10 @@ func (f *FS) Truncate(ctx context.Context, id uint64, size int64) error {
 // doesn't block.
 func (f *FS) Apply(changes []*flarefsv1.Change) {
 	f.noteVersions(changes)
+	held := f.heldBefore(changes)
 	f.extents.Apply(changes)
 	f.Cache.Apply(changes)
-	f.prefetchOpen(changes)
+	f.prefetchOpen(changes, held)
 	for _, c := range changes {
 		if c.GetKind() != flarefsv1.ChangeKind_CHANGE_KIND_CONTENT || c.GetEntry() == nil {
 			continue
@@ -418,11 +419,12 @@ const refreshTimeout = 30 * time.Second
 // reads. A read of the file again then makes no call, and finds the chunks
 // cached or on their way, as the server pushes no extents: it doesn't know
 // who has a file open to read (ADR 0006).
-func (f *FS) prefetchOpen(changes []*flarefsv1.Change) {
+// held is the content each change found cached, from heldBefore.
+func (f *FS) prefetchOpen(changes []*flarefsv1.Change, held []data.Content) {
 	if f.chunks == nil {
 		return
 	}
-	for _, c := range changes {
+	for i, c := range changes {
 		if c.GetKind() != flarefsv1.ChangeKind_CHANGE_KIND_CONTENT {
 			continue
 		}
@@ -438,23 +440,38 @@ func (f *FS) prefetchOpen(changes []*flarefsv1.Change) {
 		if !open {
 			continue
 		}
+		before := held[i]
 		f.refreshes.Go(func() {
 			// Apply has no context: a push isn't any call's.
 			ctx, cancel := context.WithTimeout(context.Background(), refreshTimeout)
 			defer cancel()
-			f.refresh(ctx, id)
+			f.refresh(ctx, id, before)
 		})
 	}
 }
 
-// refresh is prefetchOpen's work for the file id.
-func (f *FS) refresh(ctx context.Context, id uint64) {
+// heldBefore returns, for each change, the content of the file it's about
+// as cached before the push is applied: what the push's new chunks are new
+// to, though a read may bring them before its refresh runs.
+func (f *FS) heldBefore(changes []*flarefsv1.Change) []data.Content {
+	held := make([]data.Content, len(changes))
+	for i, c := range changes {
+		if c.GetKind() == flarefsv1.ChangeKind_CHANGE_KIND_CONTENT {
+			held[i] = f.extents.Held(c.GetId())
+		}
+	}
+	return held
+}
+
+// refresh is prefetchOpen's work for the file id, whose content before the
+// push was before.
+func (f *FS) refresh(ctx context.Context, id uint64, before data.Content) {
 	ctx, span := tracing.Start(ctx, "refresh pushed extents")
 	tracing.SetID(span, id)
 	var err error
 	defer tracing.End(span, &err)
 	var fresh []data.Extent
-	if _, fresh, err = f.extents.Refresh(ctx, id); err != nil {
+	if _, fresh, err = f.extents.Refresh(ctx, id, before); err != nil {
 		f.log.DebugContext(ctx, "refreshing the extents of a file another Session changed", slog.Uint64("id", id), slog.Any("err", err))
 		return
 	}

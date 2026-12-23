@@ -199,18 +199,24 @@ func (x *ExtentCache) Get(ctx context.Context, id uint64) (Content, error) {
 
 // Refresh brings the file's content up to date, as Get does, for a file
 // whose content a push said changed. It also returns the extents of chunks
-// the content held before didn't have, in the content's order and once
-// each, which a read of the file would have to fetch: every extent, if no
-// content was held.
-func (x *ExtentCache) Refresh(ctx context.Context, id uint64) (Content, []Extent, error) {
-	x.mu.Lock()
-	before := x.byID[id].Content
-	x.mu.Unlock()
+// before didn't have, in the content's order and once each, which a read of
+// the file would have to fetch: every extent, if before has none. before is
+// what Held gave just before the push was applied, so a read that brings the
+// new content first doesn't hide what the push changed.
+func (x *ExtentCache) Refresh(ctx context.Context, id uint64, before Content) (Content, []Extent, error) {
 	c, err := x.Get(ctx, id)
 	if err != nil {
 		return Content{}, nil, err
 	}
 	return c, c.newSince(before), nil
+}
+
+// Held returns the file's content as cached, even if a push has said it
+// changed since, without a call; none if nothing is cached.
+func (x *ExtentCache) Held(id uint64) Content {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.byID[id].Content
 }
 
 // newSince returns c's extents of chunks before has none of, once each.
