@@ -24,9 +24,9 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// handle is an open file or folder: every open for writing, and every
-// classic open. A file's writes go to its Working copy, shared with every
-// other handle on the file, and Flush commits it.
+// handle is an open file or folder. A file's writes go to its Working copy,
+// shared with every other handle on the same version of the file, and Flush
+// commits it.
 type handle struct {
 	fs *FS
 	id uint64
@@ -57,6 +57,10 @@ type handle struct {
 	gen     uint64
 	created bool
 	content *data.File // the server's content, read before any write
+	// followed counts the reads that told the application of what a Working
+	// copy had, and content didn't: content isn't the version it has read
+	// then. One that turned out not to reach it is taken off (unread).
+	followed atomic.Int64
 	// stale is set, for an open for writing, once another Session has
 	// changed the file's content since it was opened, or its save went to
 	// a Conflicted copy: its reads and writes then fail until the file is
@@ -79,11 +83,23 @@ type handle struct {
 // the Share mode the kernel keeps for it. A file that's empty starts its
 // Working copy empty, without fetching the content.
 func (f *FS) newHandle(e vfs.Entry, h uint64, empty bool, o *flarefsv1.Open, opened uint64, kept shareMode) *handle {
+	fh := f.handleOn(e, h, empty, o, kept)
+	if !e.Folder {
+		c, behind := f.acquire(e.ID, e.Generation)
+		fh.copy, fh.stale = c, behind && !empty
+	}
+	f.addOpen(fh, e, opened)
+	return fh
+}
+
+// handleOn returns newHandle's open, without its Working copy and not yet
+// added to the FS's opens.
+func (f *FS) handleOn(e vfs.Entry, h uint64, empty bool, o *flarefsv1.Open, kept shareMode) *handle {
 	want := flarefsv1.Want_WANT_FILE
 	if e.Folder {
 		want = flarefsv1.Want_WANT_FOLDER
 	}
-	fh := &handle{
+	return &handle{
 		fs: f, id: e.ID, folder: e.Folder, writable: o.GetAccess().GetWrite(), gen: e.Generation, created: empty, kept: kept,
 		reopen: &flarefsv1.Open{
 			Disposition: flarefsv1.Disposition_DISPOSITION_OPEN, Want: want,
@@ -91,16 +107,15 @@ func (f *FS) newHandle(e vfs.Entry, h uint64, empty bool, o *flarefsv1.Open, ope
 		},
 		reg: registration{handle: h},
 	}
-	if !e.Folder {
-		c, behind := f.acquire(e.ID, e.Generation)
-		fh.copy = c
-		if o.GetPosix() {
-			f.Hold(e)
-		}
-		fh.stale = behind && !empty
+}
+
+// addOpen adds h, an open of e that began in reconnect round opened, to the
+// FS's opens.
+func (f *FS) addOpen(h *handle, e vfs.Entry, opened uint64) {
+	if !e.Folder && h.reopen.GetPosix() {
+		f.Hold(e)
 	}
-	f.addHandle(fh, opened)
-	return fh
+	f.addHandle(h, opened)
 }
 
 // acquire returns the Working copy for a new open of the file id at
@@ -250,23 +265,59 @@ func (f *FS) advanced(id, gen uint64, empty bool, c *work.Copy) {
 // ReadAt implements vfs.File: the Working copy if there's one, and the
 // server's content otherwise.
 func (h *handle) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
+	n, _, err := h.read(ctx, p, off)
+	return n, err
+}
+
+// read is ReadAt. followed is whether it counted in h.followed.
+func (h *handle) read(ctx context.Context, p []byte, off int64) (n int, followed bool, err error) {
 	if h.folder {
-		return 0, vfs.ErrIsFolder
+		return 0, false, vfs.ErrIsFolder
 	}
 	if err := h.checkStale(); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if h.copy.HasContent() {
 		n, err := h.copy.ReadAt(ctx, p, off)
 		if !errors.Is(err, work.ErrNoContent) {
-			return n, err // io.EOF stays bare, as io.ReaderAt says
+			// The end of the file tells of the Working copy too, if content
+			// goes on past it.
+			if n > 0 || errors.Is(err, io.EOF) && !h.endsBy(off) {
+				h.followed.Add(1)
+				followed = true
+			}
+			return n, followed, err // io.EOF stays bare, as io.ReaderAt says
 		}
 	}
 	content, err := h.serverContent(ctx)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	return content.ReadAt(ctx, p, off)
+	n, err = content.ReadAt(ctx, p, off)
+	return n, false, err
+}
+
+// endsBy reports whether the server's content is known to end by off.
+func (h *handle) endsBy(off int64) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.content != nil && h.content.Size() <= off
+}
+
+// unread takes back a read that counted in h.followed, as its result was
+// thrown away. Counting, rather than marking, leaves the others' alone.
+func (h *handle) unread() { h.followed.Add(-1) }
+
+// asOpened returns the server's content if it's all that has been read through
+// h: the version it opened, which needs nothing of this Session's. It
+// returns nil if h has read, or gone on to, what this machine wrote.
+func (h *handle) asOpened() *data.File {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.followed.Load() > 0 {
+		return nil
+	}
+	return h.content
 }
 
 // serverContent returns the server's content, fetching its extents the

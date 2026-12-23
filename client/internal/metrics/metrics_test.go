@@ -246,6 +246,9 @@ func TestWatch(t *testing.T) {
 	t.Cleanup(wd.Close)
 	c := wd.Acquire(1)
 	defer wd.Release(c)
+	if err := c.Fill(work.State{}, nil); err != nil {
+		t.Fatal(err)
+	}
 	m.WatchWork(wd.Len)
 	m.WatchMetadata(meta.New(fakeCaller{}).Stats)
 	m.WatchVolume(volume.NewVolume(fakeCaller{}, volume.Options{}))

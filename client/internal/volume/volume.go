@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"slices"
 	"sync"
@@ -265,10 +264,22 @@ func (f *FS) overlay(e vfs.Entry) vfs.Entry {
 	return e
 }
 
-// OpenRead implements vfs.FileSystem. A file being written on this machine
-// reads its Working copy. It makes no call, so it refuses a file Delete
-// pending itself, as the server refuses every other open of one.
+// OpenRead implements vfs.FileSystem. It registers no Handle (ADR 0006), so
+// it refuses a file Delete pending itself, as the server refuses every other
+// open of one, and calls the server only for the file's chunk list, unless
+// this machine has the content. It shares the Working copy with the opens of the same
+// Generation, so it sees what this machine's programs write, as on a local
+// file system, and keeps to that version once another Session saves the
+// file (ADR 0043).
 func (f *FS) OpenRead(ctx context.Context, id uint64) (vfs.File, error) {
+	h, err := f.openRead(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return h, nil
+}
+
+func (f *FS) openRead(ctx context.Context, id uint64) (*handle, error) {
 	// The server's entry, which Hold keeps, so not GetInfo's overlay.
 	e, err := f.Cache.GetInfo(ctx, id)
 	if err != nil {
@@ -280,16 +291,47 @@ func (f *FS) OpenRead(ctx context.Context, id uint64) (vfs.File, error) {
 	if e.Folder {
 		return nil, fmt.Errorf("opening %d: %w", id, vfs.ErrIsFolder)
 	}
-	if c := f.work.PeekAt(id, e.Generation); c != nil {
-		f.Hold(e)
-		return &copyReader{fs: f, id: id, c: c}, nil
-	}
-	c, err := f.extents.Get(ctx, id)
+	c, content, err := f.versionToRead(ctx, e)
 	if err != nil {
 		return nil, err
 	}
-	f.Hold(e)
-	return &file{File: data.NewFile(f.chunks, c), fs: f, id: id}, nil
+	if content != nil {
+		e.Generation, e.Size = content.Content().Generation, uint64(content.Size())
+	}
+	h := f.handleOn(e, 0, false, &flarefsv1.Open{Access: &flarefsv1.Access{Read: true}, Posix: true}, shareMode{})
+	h.copy, h.content = c, content
+	f.addOpen(h, e, 0)
+	return h, nil
+}
+
+// versionToRead returns the Working copy for an open to read the file e,
+// held as acquire's is, and the server's content of the same version, or nil
+// if the Working copy has content. The open reads that version, whenever it
+// first reads. The two have to match: once a program here writes the Working
+// copy, the open goes on to read that.
+func (f *FS) versionToRead(ctx context.Context, e vfs.Entry) (*work.Copy, *data.File, error) {
+	c, _ := f.acquire(e.ID, e.Generation)
+	for !c.HasContent() {
+		content, err := f.extents.Get(ctx, e.ID)
+		if err != nil {
+			f.work.Release(c)
+			return nil, nil, err
+		}
+		if content.Generation > c.Generation() {
+			// The push of another Session's change is still on its way.
+			f.work.Release(c)
+			c, _ = f.acquire(e.ID, content.Generation)
+		}
+		switch {
+		case c.HasContent(): // written here meanwhile
+		case content.Generation == c.Generation():
+			return c, data.NewFile(f.chunks, content), nil
+		default:
+			// Another open here has a newer version than was fetched.
+			f.extents.Apply([]*flarefsv1.Change{{Id: e.ID, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
+		}
+	}
+	return c, nil, nil
 }
 
 // Truncate implements vfs.FileSystem. If the file is open for writing, it
@@ -426,51 +468,4 @@ func (f *FS) dropHandle(h *handle) {
 	} else {
 		f.handles[h.id] = hs
 	}
-}
-
-// file is a file opened only for reading, from the server's content.
-type file struct {
-	*data.File
-	fs *FS
-	id uint64
-}
-
-func (*file) WriteAt(context.Context, []byte, int64) (int, error) { return 0, vfs.ErrNotWritable }
-func (*file) Truncate(context.Context, int64) error               { return vfs.ErrNotWritable }
-func (*file) Flush(context.Context) error                         { return nil }
-
-func (r *file) Close() error {
-	r.fs.Unhold(r.id)
-	return nil
-}
-
-// copyReader is a file opened only for reading while this machine writes
-// it: it reads the Working copy, which it keeps until it's closed.
-type copyReader struct {
-	fs *FS
-	id uint64
-	c  *work.Copy
-}
-
-func (r *copyReader) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
-	n, err := r.c.ReadAt(ctx, p, off)
-	if errors.Is(err, work.ErrNoContent) {
-		// This machine overwrote the file, or saved its changes to a
-		// Conflicted copy as this was opened, so there's nothing here to read
-		// now.
-		return 0, io.EOF
-	}
-	return n, err // io.EOF stays bare, as io.ReaderAt says
-}
-
-func (*copyReader) WriteAt(context.Context, []byte, int64) (int, error) {
-	return 0, vfs.ErrNotWritable
-}
-func (*copyReader) Truncate(context.Context, int64) error { return vfs.ErrNotWritable }
-func (*copyReader) Flush(context.Context) error           { return nil }
-
-func (r *copyReader) Close() error {
-	r.fs.work.Release(r.c)
-	r.fs.Unhold(r.id)
-	return nil
 }

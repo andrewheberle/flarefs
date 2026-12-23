@@ -76,6 +76,9 @@ func NewExactFile(store *Store, content Content) *File {
 	return f
 }
 
+// Content returns the content the File reads.
+func (f *File) Content() Content { return f.content }
+
 // Prefetch starts fetching the chunks holding the n bytes at off, if the
 // store lacks them, without waiting. It's for a reader that will read them
 // soon, so the fetches use any transfer, not readahead's share (#506).

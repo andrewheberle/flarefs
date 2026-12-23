@@ -1,11 +1,15 @@
 package volume
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/andrewheberle/flarefs/client/internal/data"
+	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
 )
@@ -157,31 +161,137 @@ func TestAnOpenKeepsItsVersion(t *testing.T) {
 	}
 }
 
-// TestOpensOfOneVersionShareIt checks that programs on this machine still
-// see each other's changes as they're written, whatever was open before.
+// TestOpensOfOneVersionShareIt checks that programs on this machine see each
+// other's changes as they're written, and after they're saved, as they do on
+// a local file system. That goes for a reader that opened the file before
+// the program that writes it (#619), and whatever older version is open.
 func TestOpensOfOneVersionShareIt(t *testing.T) {
+	for _, o := range openers() {
+		for _, read := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, read before the write: %t", o.name, read), func(t *testing.T) {
+				s := newServer()
+				fsys := newWriteFS(t, s, t.TempDir())
+				old := o.read(t, fsys)
+				_ = half(t, old, 0)
+				theirs(s, fsys)
+				before := o.read(t, fsys)
+				if read {
+					if got := half(t, before, 0); got != "thei" {
+						t.Fatalf("the reader reads %q", got)
+					}
+				}
+				w := o.write(t, fsys)
+				mustWrite(t, w, "MINE", 0)
+				during := o.read(t, fsys)
+				for name, r := range map[string]vfs.File{"opened before the write": before, "opened after it": during} {
+					if got := half(t, r, 0) + half(t, r, 4); got != "MINErs!!" {
+						t.Errorf("a reader %s reads %q before the save, want the change", name, got)
+					}
+				}
+				o.closed(t, w)
+				if err := w.Close(); err != nil {
+					t.Fatal(err)
+				}
+				after := o.read(t, fsys)
+				for name, r := range map[string]vfs.File{"opened before the write": before, "opened after it": during, "opened after the save": after} {
+					if got := half(t, r, 0) + half(t, r, 4); got != "MINErs!!" {
+						t.Errorf("a reader %s reads %q after the save, want it", name, got)
+					}
+				}
+				if got := half(t, old, 0) + half(t, old, 4); got != "original" {
+					t.Errorf("the reader of the older version reads %q", got)
+				}
+				for _, f := range []vfs.File{old, before, during, after} {
+					if err := f.Close(); err != nil {
+						t.Error(err)
+					}
+				}
+				if n := fsys.work.Len(); n != 0 {
+					t.Errorf("%d Working copies left", n)
+				}
+			})
+		}
+	}
+}
+
+// TestAReaderSeesAnEmptiedFile empties and rewrites a file through opens
+// and calls of their own, as a shell's redirection does, while a reader has
+// it open.
+func TestAReaderSeesAnEmptiedFile(t *testing.T) {
 	s := newServer()
 	fsys := newWriteFS(t, s, t.TempDir())
-	_, old := mustOpen(t, fsys, classicRead)
-	_ = half(t, old, 0)
-	theirs(s, fsys)
-	_, w := mustOpen(t, fsys, classicWrite)
-	_, r := mustOpen(t, fsys, classicRead)
-	mustWrite(t, w, "MINE", 0)
-	if got := half(t, r, 0); got != "MINE" {
-		t.Errorf("a reader of the same version reads %q before the save, want the change", got)
-	}
-	if err := w.Cleanup(t.Context(), false); err != nil {
+	r, err := fsys.OpenRead(t.Context(), 3)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got := half(t, r, 0) + half(t, r, 4); got != "MINErs!!" {
-		t.Errorf("and %q after it", got)
+	_ = half(t, r, 0)
+	if err := fsys.Truncate(t.Context(), 3, 0); err != nil {
+		t.Fatal(err)
 	}
-	_, late := mustOpen(t, fsys, classicRead)
-	if got := half(t, late, 0); got != "MINE" {
-		t.Errorf("an open after the save reads %q", got)
+	if got := half(t, r, 0); got != ": EOF" {
+		t.Errorf("the reader reads %q of the emptied file", got)
 	}
-	if err := errors.Join(old.Close(), w.Close(), r.Close(), late.Close()); err != nil {
+	w, err := fsys.OpenWrite(t.Context(), 3, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, w, "new", 0)
+	if err := errors.Join(w.Flush(t.Context()), w.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if got := half(t, r, 0); got != "new: EOF" {
+		t.Errorf("the reader reads %q once it's rewritten, want %q", got, "new: EOF")
+	}
+	if err := r.Close(); err != nil {
+		t.Error(err)
+	}
+}
+
+// TestReadersMakeNoCalls checks that a reader that shares a Working copy
+// makes the calls it did when it didn't: one for the file's chunk list, and
+// none if this machine has the content.
+func TestReadersMakeNoCalls(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	if _, err := fsys.ReadDir(t.Context(), 2); err != nil {
+		t.Fatal(err)
+	}
+	calls := func(f func()) []string {
+		n := len(s.callKinds())
+		f()
+		return s.callKinds()[n:]
+	}
+	var r vfs.File
+	if got := calls(func() {
+		var err error
+		if r, err = fsys.OpenRead(t.Context(), 3); err != nil {
+			t.Fatal(err)
+		}
+	}); !slices.Equal(got, []string{"get_extents"}) {
+		t.Errorf("a first open makes %q, want one for the chunk list", got)
+	}
+	if got := calls(func() {
+		_ = half(t, r, 0)
+		if err := r.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}); len(got) != 0 {
+		t.Errorf("reading and closing it makes %q, want nothing: it holds no Handle", got)
+	}
+	w, err := fsys.OpenWrite(t.Context(), 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, w, "mine", 0)
+	if got := calls(func() {
+		if r, err = fsys.OpenRead(t.Context(), 3); err != nil {
+			t.Fatal(err)
+		}
+		_ = half(t, r, 0)
+	}); len(got) != 0 {
+		t.Errorf("an open of a file being written here makes %q", got)
+	}
+	if err := errors.Join(r.Close(), w.Flush(t.Context()), w.Close()); err != nil {
 		t.Error(err)
 	}
 }
@@ -636,5 +746,165 @@ func TestGrowthIsTheCurrentCopys(t *testing.T) {
 				t.Errorf("%d bytes free with 50 unsaved, want 850", got)
 			}
 		})
+	}
+}
+
+// TestAReaderOpensOneVersion opens a file to read while another Session saves
+// it and a program here opens the newer version to write. The reader has
+// loaded the older version's chunk list by then, so that's what it reads
+// throughout, whatever the writer writes.
+func TestAReaderOpensOneVersion(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	var w vfs.File
+	meanwhile := func() {
+		theirs(s, fsys)
+		var err error
+		if w, err = fsys.OpenWrite(t.Context(), 3, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fsys.extents = data.NewExtentCache(callerFunc(func(ctx context.Context, m *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+		reply, err := s.Call(ctx, m)
+		if do := meanwhile; do != nil && m.GetGetExtents() != nil {
+			meanwhile = nil
+			do()
+		}
+		return reply, err
+	}), nil)
+	r, err := fsys.OpenRead(t.Context(), 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := half(t, r, 0)
+	mustWrite(t, w, "MINEMINE", 0)
+	got := first + half(t, r, 4)
+	if got != "original" && got != "theirs!!" && got != "MINEMINE" && got != "theiMINE" {
+		t.Errorf("the reader read %q, a mix of two versions", got)
+	}
+	if got == "theiMINE" {
+		t.Log("the reader opened the newer version, and saw it written")
+	}
+	next, err := fsys.OpenRead(t.Context(), 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := half(t, next, 0) + half(t, next, 4); got != "MINEMINE" {
+		t.Errorf("a new open reads %q, want what's being written, MINEMINE", got)
+	}
+	if err := errors.Join(r.Close(), next.Close(), w.Flush(t.Context()), w.Close()); err != nil {
+		t.Error(err)
+	}
+	if n := fsys.work.Len(); n != 0 {
+		t.Errorf("%d Working copies left", n)
+	}
+}
+
+// TestAReaderOpensWhatAWriterHas opens a file to read that a program here has
+// just opened to write, at a version newer than the chunk list this machine
+// has cached. The reader asks for the newer list, to read what the writer
+// does.
+func TestAReaderOpensWhatAWriterHas(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	early, err := fsys.OpenRead(t.Context(), 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := half(t, early, 0); got != "orig" {
+		t.Fatalf("the first reader starts with %q", got)
+	}
+	s.commitElsewhere(3, []byte("theirs!!"))
+	w, err := fsys.OpenWrite(t.Context(), 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := fsys.OpenRead(t.Context(), 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := half(t, r, 0); got != "thei" {
+		t.Errorf("the reader starts with %q, want %q", got, "thei")
+	}
+	mustWrite(t, w, "MINE", 4)
+	if got := half(t, r, 0) + half(t, r, 4); got != "theiMINE" {
+		t.Errorf("the reader then reads %q, want %q", got, "theiMINE")
+	}
+	if got := half(t, early, 4); got != "inal" {
+		t.Errorf("the first reader's second half is %q, want %q", got, "inal")
+	}
+	if err := errors.Join(early.Close(), r.Close(), w.Flush(t.Context()), w.Close()); err != nil {
+		t.Error(err)
+	}
+}
+
+// TestAReaderOpensAheadOfThePush opens a file to read that another Session has
+// just saved, before this one has heard. The chunk list is the new version's,
+// so that's the version it opens, and it shares it with a program here that
+// opens the file to write.
+func TestAReaderOpensAheadOfThePush(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	if _, err := fsys.ReadDir(t.Context(), 2); err != nil {
+		t.Fatal(err)
+	}
+	s.commitElsewhere(3, []byte("theirs!!"))
+	r, err := fsys.OpenRead(t.Context(), 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := fsys.OpenWrite(t.Context(), 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := half(t, r, 0); got != "thei" {
+		t.Errorf("the reader starts with %q, want %q", got, "thei")
+	}
+	mustWrite(t, w, "MINE", 4)
+	if got := half(t, r, 4); got != "MINE" {
+		t.Errorf("the reader's second half is %q, want what was written here, %q", got, "MINE")
+	}
+	if err := errors.Join(r.Close(), w.Flush(t.Context()), w.Close()); err != nil {
+		t.Error(err)
+	}
+}
+
+// callerFunc is a Caller made of a function.
+type callerFunc func(context.Context, *flarefsv1.ClientMessage) (*flarefsv1.Reply, error)
+
+func (f callerFunc) Call(ctx context.Context, m *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+	return f(ctx, m)
+}
+
+// TestAReaderOpensAsTheWriterCloses opens a file to read as the last program
+// writing it here closes it, and its Working copy goes. Whichever comes
+// first, the reader keeps the version it opened once another Session saves
+// the file, though it hadn't read any of it.
+func TestAReaderOpensAsTheWriterCloses(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	for i := range 50 {
+		mine := fmt.Sprintf("mine%04d", i)
+		w, err := fsys.OpenWrite(t.Context(), 3, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustWrite(t, w, mine, 0)
+		if err := w.Flush(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		closed := make(chan error)
+		go func() { closed <- w.Close() }()
+		r, err := fsys.OpenRead(t.Context(), 3)
+		if err := errors.Join(err, <-closed); err != nil {
+			t.Fatal(err)
+		}
+		theirs(s, fsys)
+		if got := half(t, r, 0) + half(t, r, 4); got != mine {
+			t.Fatalf("round %d: the reader read %q, want %q, the version it opened", i, got, mine)
+		}
+		if err := r.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

@@ -665,11 +665,18 @@ func (d *Dir) remove(name string) {
 }
 
 // Len returns how many Working copies the Dir holds: open, or dirty and
-// waiting for the next writer or the next start.
+// waiting for the next writer or the next start. A Copy with no content is
+// only a file that's open, so it isn't one.
 func (d *Dir) Len() int {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return len(d.allLocked())
+	n := 0
+	for _, c := range d.allLocked() {
+		if c.hasContent() {
+			n++
+		}
+	}
+	return n
 }
 
 // Acquire returns the file's current Copy, holding a reference to it until
@@ -782,23 +789,6 @@ func (d *Dir) Current(id uint64) *Copy {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.copies[id]
-}
-
-// PeekAt is Peek for an open of the file at Generation gen, which a Copy
-// from before it is no use to, unless it has unsaved changes.
-func (d *Dir) PeekAt(id, gen uint64) *Copy {
-	c := d.Peek(id)
-	if c == nil {
-		return nil
-	}
-	d.mu.Lock()
-	old := c.genLocked() < gen
-	d.mu.Unlock()
-	if v, ok := c.View(); old && (!ok || !v.Dirty) {
-		d.Release(c)
-		return nil
-	}
-	return c
 }
 
 // Peek returns the file's current Copy if it has content, holding a
@@ -981,6 +971,14 @@ func (c *Copy) genLocked() uint64 {
 		return max(c.gen, v.Generation)
 	}
 	return c.gen
+}
+
+// Generation returns the Generation of the opens that share the Copy, as
+// genLocked does.
+func (c *Copy) Generation() uint64 {
+	c.dir.mu.Lock()
+	defer c.dir.mu.Unlock()
+	return c.genLocked()
 }
 
 // Advance records that this machine moved the content of the opens that

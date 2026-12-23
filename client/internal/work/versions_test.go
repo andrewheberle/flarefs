@@ -117,8 +117,8 @@ func TestAcquireAt(t *testing.T) {
 			}
 			d.Release(b)
 			d.Release(a)
-			if want := map[bool]int{false: 0, true: 1}[tt.behind]; d.Len() != want {
-				t.Errorf("%d Copies left, want %d", d.Len(), want)
+			if n, want := len(d.allLocked()), map[bool]int{false: 0, true: 1}[tt.behind]; n != want {
+				t.Errorf("%d Copies left, want %d", n, want)
 			}
 			if tt.behind {
 				return
@@ -177,8 +177,8 @@ func TestCopiesOfOneFileHaveFilesOfTheirOwn(t *testing.T) {
 	for _, c := range []*Copy{c, copies[2], copies[0]} {
 		d.Release(c)
 	}
-	if left := files(t, d); len(left) != 0 || d.Len() != 0 {
-		t.Errorf("left %d Copies and files %q", d.Len(), left)
+	if left := files(t, d); len(left) != 0 || len(d.allLocked()) != 0 {
+		t.Errorf("left %d Copies and files %q", len(d.allLocked()), left)
 	}
 }
 
@@ -315,43 +315,6 @@ func TestSavedElsewhereKeepsReaders(t *testing.T) {
 				t.Errorf("files left: %q", left)
 			}
 		})
-	}
-}
-
-// TestPeekAt checks which Copies an open that only reads can use.
-func TestPeekAt(t *testing.T) {
-	d, err := openKeyed(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
-	if d.PeekAt(7, 1) != nil {
-		t.Error("found a Copy of a file that has none")
-	}
-	c, _ := d.AcquireAt(7, 1)
-	defer d.Release(c)
-	if d.PeekAt(7, 1) != nil {
-		t.Error("found a Copy with no content")
-	}
-	fillWith(t, c, 1, "mine")
-	for _, tt := range []struct {
-		gen   uint64
-		dirty bool
-		want  bool
-	}{{gen: 1, want: true}, {gen: 2}, {gen: 2, dirty: true, want: true}} {
-		if tt.dirty {
-			mustWriteAt(t, c, "M", 0)
-		}
-		got := d.PeekAt(7, tt.gen)
-		if (got == c) != tt.want {
-			t.Errorf("at Generation %d, with changes %t: found it: %t, want %t", tt.gen, tt.dirty, got == c, tt.want)
-		}
-		if got != nil {
-			d.Release(got)
-		}
-	}
-	if c.refs != 1 {
-		t.Errorf("%d references left, want the open's own", c.refs)
 	}
 }
 

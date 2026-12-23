@@ -93,8 +93,8 @@ type FileSystem interface {
 	// ReadDir lists the folder, ordered by name as the server orders it.
 	ReadDir(ctx context.Context, folder uint64) ([]Entry, error)
 	// OpenRead opens the file with the ID for reading its current content.
-	// The File keeps reading that content, whatever happens to the file
-	// after it's opened.
+	// The File reads what this machine's programs then write to it too, but
+	// not what another Session does (ADR 0043).
 	OpenRead(ctx context.Context, id uint64) (File, error)
 	// OpenWrite opens the file with the ID for writing, and for reading too
 	// if read is set. It registers a Handle, which Close releases.

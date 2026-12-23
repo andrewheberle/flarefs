@@ -597,16 +597,19 @@ func TestLen(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(d.Close)
-	clean, dirty := d.Acquire(1), d.Acquire(2)
-	if err := dirty.Fill(State{ID: 2}, func(io.Writer) error { return nil }); err != nil {
-		t.Fatal(err)
+	clean, dirty, empty := d.Acquire(1), d.Acquire(2), d.Acquire(3)
+	for _, c := range []*Copy{clean, dirty} {
+		if err := c.Fill(State{}, func(io.Writer) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := dirty.WriteAt(t.Context(), []byte("x"), 0); err != nil {
 		t.Fatal(err)
 	}
 	if got := d.Len(); got != 2 {
-		t.Errorf("Len() = %d with two open, want 2", got)
+		t.Errorf("Len() = %d with two filled, want 2: a file that's only open has no Working copy yet", got)
 	}
+	d.Release(empty)
 	d.Release(clean)
 	d.Release(dirty)
 	if got := d.Len(); got != 1 {

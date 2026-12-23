@@ -590,14 +590,11 @@ func (v *Volume) OpenRead(ctx context.Context, id uint64) (vfs.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	h, err := e.fs.OpenRead(ctx, id)
+	h, err := e.fs.openRead(ctx, id)
 	if err != nil {
 		return nil, e.failed(err)
 	}
-	if _, ok := h.(*file); ok {
-		return h, nil
-	}
-	return &opened{e: e, f: h}, nil
+	return &openedReader{opened: opened{e: e, f: h}, h: h}, nil
 }
 
 // OpenWrite implements vfs.FileSystem.
@@ -734,6 +731,32 @@ func (o *opened) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 		return 0, over
 	}
 	return n, err // io.EOF stays bare, as io.ReaderAt says
+}
+
+// openedReader is opened for an open from Linux that only reads.
+type openedReader struct {
+	opened
+	h *handle
+}
+
+// ReadAt implements vfs.File. After a Rollback it goes on reading the
+// version it opened, if that's all it has read, as that comes from chunks
+// alone. If it has read what this machine wrote, it fails.
+func (o *openedReader) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
+	if o.over() == nil {
+		n, followed, err := o.h.read(ctx, p, off)
+		if o.over() == nil {
+			return n, err // io.EOF stays bare, as io.ReaderAt says
+		}
+		// As opened's does, this throws the result away.
+		if followed {
+			o.h.unread()
+		}
+	}
+	if content := o.h.asOpened(); content != nil {
+		return content.ReadAt(ctx, p, off)
+	}
+	return 0, o.over()
 }
 
 // WriteAt implements vfs.File. A write that succeeds as the Volume is
