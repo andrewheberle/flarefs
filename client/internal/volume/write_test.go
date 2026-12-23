@@ -240,7 +240,8 @@ func (s *server) Send(ctx context.Context, m *flarefsv1.ClientMessage) (func(con
 	if sendErr != nil {
 		return nil, sendErr
 	}
-	r, err := s.Call(ctx, m)
+	r, err := s.Call(session.WithRecord(ctx, nil), m)
+	sent := ctx
 	return func(ctx context.Context) (*flarefsv1.Reply, error) {
 		if hold != nil {
 			select {
@@ -251,6 +252,9 @@ func (s *server) Send(ctx context.Context, m *flarefsv1.ClientMessage) (func(con
 		}
 		if replyErr != nil {
 			return nil, replyErr
+		}
+		if err == nil {
+			session.Record(sent, r)
 		}
 		return r, err
 	}, nil
@@ -401,6 +405,9 @@ func (s *server) Call(ctx context.Context, m *flarefsv1.ClientMessage) (*flarefs
 		}
 	}
 	r, err := s.answer(ctx, m)
+	if err == nil {
+		session.Record(ctx, r)
+	}
 	if err == nil && r.GetOpen() != nil {
 		s.mu.Lock()
 		hook := s.afterOpen

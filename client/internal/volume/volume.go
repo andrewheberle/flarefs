@@ -107,6 +107,8 @@ type FS struct {
 	log     *slog.Logger
 	now     func() time.Time
 	obs     Observer
+	// times are the SetInfos sent without waiting for their replies.
+	times sentTimes
 	// holdsCommits is Options.HoldsCommits.
 	holdsCommits func() bool
 	// acceptsDeltas is Options.AcceptsDeltas.

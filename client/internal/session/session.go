@@ -444,6 +444,9 @@ func CallKind(msg *flarefsv1.ClientMessage) string {
 // With Config.Tokens set, a renewed token is sent ahead of the call, and a
 // call the server refused because the sign-in had expired is renewed and
 // sent once more, as the server didn't apply it.
+//
+// What the reply says is recorded in a cache through WithRecord, not once
+// Call returns: a newer push may have been applied by then.
 func (s *Session) Call(ctx context.Context, msg *flarefsv1.ClientMessage) (reply *flarefsv1.Reply, err error) {
 	ctx, span := tracing.Start(ctx, spanName(msg))
 	defer endCall(span, &err)
@@ -463,7 +466,7 @@ func (s *Session) Call(ctx context.Context, msg *flarefsv1.ClientMessage) (reply
 				}
 				return nil, err
 			}
-			reply, err := s.callOn(ctx, conn, msg)
+			reply, err := s.callOn(ctx, conn, msg, recordOf(ctx))
 			if errors.Is(err, errNotSent) {
 				continue // the connection had already gone: wait for the next
 			}
@@ -511,10 +514,10 @@ var resent = map[string]bool{
 }
 
 // callOn sends msg on conn and maps a refusal to a *RefusalError.
-func (s *Session) callOn(ctx context.Context, conn *connection, msg *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+func (s *Session) callOn(ctx context.Context, conn *connection, msg *flarefsv1.ClientMessage, record func(*flarefsv1.Reply)) (*flarefsv1.Reply, error) {
 	m := proto.CloneOf(msg)
 	m.Id = s.nextID.Add(1)
-	reply, err := conn.call(ctx, m)
+	reply, err := conn.call(ctx, m, record)
 	if err != nil {
 		return nil, err
 	}
@@ -585,7 +588,7 @@ func (s *Session) Send(ctx context.Context, msg *flarefsv1.ClientMessage) (wait 
 	}
 	m := proto.CloneOf(msg)
 	m.Id = s.nextID.Add(1)
-	await, err := conn.send(ctx, m)
+	await, err := conn.send(ctx, m, recordOf(ctx))
 	if errors.Is(err, errNotSent) {
 		return nil, fmt.Errorf("the connection had gone when sending: %w", ErrDisconnected)
 	}
@@ -643,7 +646,7 @@ func (s *Session) connect(ctx context.Context, prev *Info) (*connection, Info, e
 	if since != nil {
 		hello.SinceSeq, hello.Incarnation = &since.seq, since.incarnation
 	}
-	reply, err := s.callOn(ctx, conn, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Hello{Hello: hello}})
+	reply, err := s.callOn(ctx, conn, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Hello{Hello: hello}}, nil)
 	if err != nil {
 		conn.fail(err)
 		return nil, Info{}, fmt.Errorf("saying hello: %w", err)

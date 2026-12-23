@@ -90,12 +90,14 @@ type losesCommit struct {
 }
 
 func (l *losesCommit) Call(ctx context.Context, m *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
-	reply, err := l.server.Call(ctx, m)
-	if m.GetCommit() != nil && err == nil && l.lose.CompareAndSwap(true, false) {
-		l.reconnect()
-		return nil, session.ErrConnectionLost
+	if m.GetCommit() == nil || !l.lose.CompareAndSwap(true, false) {
+		return l.server.Call(ctx, m)
 	}
-	return reply, err
+	if _, err := l.server.Call(session.WithRecord(ctx, nil), m); err != nil {
+		return nil, err
+	}
+	l.reconnect()
+	return nil, session.ErrConnectionLost
 }
 
 // TestCatchUpOnItsOwnCommitLeavesTheOpenWorking replays a Commit of this

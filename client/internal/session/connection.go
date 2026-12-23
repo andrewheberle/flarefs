@@ -70,7 +70,7 @@ type connection struct {
 	renews atomic.Int64
 
 	mu      sync.Mutex
-	pending map[uint64]chan *flarefsv1.Reply
+	pending map[uint64]waiting
 	failErr error
 	// done is closed once the connection has failed.
 	done chan struct{}
@@ -78,6 +78,13 @@ type connection struct {
 	// a failed write can beat to failErr. It's set before readDone closes.
 	readErr  error
 	readDone chan struct{}
+}
+
+// waiting is a call waiting for its reply: ch takes it, once record, if not
+// nil, has it (WithRecord).
+type waiting struct {
+	ch     chan *flarefsv1.Reply
+	record func(*flarefsv1.Reply)
 }
 
 func newConnection(t Transport, p pushes, onFail func(*connection), replyTimeout, slowReply time.Duration, log *slog.Logger) *connection {
@@ -89,7 +96,7 @@ func newConnection(t Transport, p pushes, onFail func(*connection), replyTimeout
 		slowReply:    slowReply,
 		slow:         make(chan struct{}, 1),
 		log:          log,
-		pending:      make(map[uint64]chan *flarefsv1.Reply),
+		pending:      make(map[uint64]waiting),
 		done:         make(chan struct{}),
 		readDone:     make(chan struct{}),
 	}
@@ -97,9 +104,9 @@ func newConnection(t Transport, p pushes, onFail func(*connection), replyTimeout
 	return c
 }
 
-// call sends msg, whose id is set, and waits for its reply.
-func (c *connection) call(ctx context.Context, msg *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
-	await, err := c.send(ctx, msg)
+// call sends msg, whose id is set, and waits for its reply, as send does.
+func (c *connection) call(ctx context.Context, msg *flarefsv1.ClientMessage, record func(*flarefsv1.Reply)) (*flarefsv1.Reply, error) {
+	await, err := c.send(ctx, msg, record)
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +115,8 @@ func (c *connection) call(ctx context.Context, msg *flarefsv1.ClientMessage) (*f
 
 // send writes msg, whose id is set, and returns a function that waits for
 // its reply. Whatever is written after send returns reaches the server
-// after msg.
+// after msg. record, if not nil, is given the reply first, as WithRecord
+// says.
 //
 // A call whose ctx is already done isn't sent. Once msg is being written,
 // the server may act on it, so ctx no longer stops it:
@@ -123,7 +131,7 @@ func (c *connection) call(ctx context.Context, msg *flarefsv1.ClientMessage) (*f
 // Hello is the exception, ending with ctx: the Session's pings, which end
 // a write the server never reads, start only after it, and its connection
 // is failed if it isn't answered.
-func (c *connection) send(ctx context.Context, msg *flarefsv1.ClientMessage) (func(context.Context) (*flarefsv1.Reply, error), error) {
+func (c *connection) send(ctx context.Context, msg *flarefsv1.ClientMessage, record func(*flarefsv1.Reply)) (func(context.Context) (*flarefsv1.Reply, error), error) {
 	b, err := proto.Marshal(msg)
 	if err != nil {
 		return nil, fmt.Errorf("encoding the call: %w", err)
@@ -138,7 +146,7 @@ func (c *connection) send(ctx context.Context, msg *flarefsv1.ClientMessage) (fu
 		c.mu.Unlock()
 		return nil, errNotSent
 	}
-	c.pending[id] = ch
+	c.pending[id] = waiting{ch: ch, record: record}
 	c.mu.Unlock()
 	forget := func() {
 		c.mu.Lock()
@@ -316,7 +324,8 @@ func (c *connection) read() {
 	}
 }
 
-// deliver hands reply to the call waiting for it.
+// deliver hands reply to the call waiting for it, once what it says is
+// recorded.
 func (c *connection) deliver(reply *flarefsv1.Reply) {
 	if reply.GetId() == 0 {
 		// The server couldn't decode a call. That's a bug in one end or the
@@ -325,13 +334,16 @@ func (c *connection) deliver(reply *flarefsv1.Reply) {
 		return
 	}
 	c.mu.Lock()
-	ch, ok := c.pending[reply.GetId()]
+	w, ok := c.pending[reply.GetId()]
 	c.mu.Unlock()
 	if !ok {
 		return // its call gave up waiting
 	}
+	if w.record != nil && reply.GetError() == nil {
+		w.record(reply)
+	}
 	select {
-	case ch <- reply:
+	case w.ch <- reply:
 	default: // a second reply with the same id: the first one counts
 	}
 }

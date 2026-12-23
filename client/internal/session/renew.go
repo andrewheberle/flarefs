@@ -88,7 +88,7 @@ func (s *Session) renewWith(ctx context.Context, conn *connection, next func() (
 	}
 	ctx, span := tracing.Start(ctx, spanNames["renew"])
 	msg := &flarefsv1.ClientMessage{Id: s.nextID.Add(1), Call: &flarefsv1.ClientMessage_Renew{Renew: &flarefsv1.Renew{Credential: token}}}
-	await, err := conn.send(ctx, msg)
+	await, err := conn.send(ctx, msg, nil)
 	if err != nil {
 		tracing.End(span, &err)
 		return err

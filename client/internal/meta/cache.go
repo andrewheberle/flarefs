@@ -39,10 +39,6 @@ type Cache struct {
 	// epoch counts invalidations, so a reply fetched before one isn't
 	// cached after it.
 	epoch uint64
-	// moves counts changes that can move names: pushes, resets, and this
-	// Session's own changes. Unlike epoch, a folder's new times, from the
-	// reply to this Session's call (Folders), don't count.
-	moves uint64
 	nodes map[uint64]*node
 	dirs  map[uint64]*listing
 	// fetches are the ReadDirs in flight, so concurrent lookups in one
@@ -409,7 +405,6 @@ func (c *Cache) Apply(changes []*flarefsv1.Change) {
 	// A listing fetched before the push mustn't be stored over what it
 	// patches.
 	c.epoch++
-	c.moves++
 	observer := c.observer
 	for _, ch := range changes {
 		id, parent, kind := ch.GetId(), ch.GetParent(), ch.GetKind()
@@ -576,7 +571,6 @@ func (c *Cache) Reset() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.epoch++
-	c.moves++
 	for _, n := range c.nodes {
 		n.entry = nil
 	}
