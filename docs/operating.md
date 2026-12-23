@@ -265,6 +265,7 @@ The first run copies every chunk, and can take days. Stop it when you like, as t
 - 0: the snapshot is complete.
 - 65: the snapshot is finished, but some chunks were missing or damaged. The snapshot's manifest names them all, and the log the first ten. The next run tries again those the **Volume** still needs. The earlier snapshot stays marked incomplete, and may go on lacking a chunk that only it needs. If it keeps happening, look for lost chunks (Logs to watch, above). While chunks from before v0.2.0 are still being sealed, it's expected.
 - 77: the server refused the key. A key lasts a year at most, so renew it before then.
+- 78: the server URL isn't one the client can use, such as an `http://` one, or the systemd unit has no server or folder set.
 - 1: anything else, such as no connection, a full disk, or another run using the folder.
 
 **Keep the master key.** Nothing in the folder can be read or restored without it, so keep its copy outside Cloudflare, and not in the same folder. Someone with the folder alone can still see some of the **Volume**'s shape, such as how many files there are and their sizes, which ADR 0028 lists.
@@ -304,7 +305,7 @@ flarefs restore --master-key-file "$SECRETS_DIR/master-key-1" /mnt/backups/<volu
 - **A file that's there** gets the restored content as its next **Generation**, so `flarefs history` can undo it ([using.md](using.md)), and keeps the attributes it has now. One that already has the same content is left alone.
 - **A file that's gone** comes back at its path, with any folders it needs, but without its old history. It gets the attributes it had, such as read-only and hidden, and the times it was created and written. Nothing is deleted, so files made since stay.
 - `--beside` leaves the old file or folder as it is, and restores to a new one beside it, named like `Plan (restored 20270102T030405Z).docx` after the snapshot. It never adds to one that's there, so after a restore that was stopped or skipped files, delete or rename the new folder before running it again.
-- **It skips** a file that's open elsewhere for writing, or in a way that conflicts, one that's read-only, one that changes while it's being restored, and one with a missing or damaged chunk that the **Volume** lacks too. The exit statuses are as above, with 77 if the server refuses a service key. Run it again to try the skipped files again: those it restored are left alone.
+- **It skips** a file that's open elsewhere for writing, or in a way that conflicts, one that's read-only, one that changes while it's being restored, and one with a missing or damaged chunk that the **Volume** lacks too. The exit statuses are as above, with 77 if the server refuses a service key, and 78 if the server URL isn't one the client can use, such as an `http://` one. Run it again to try the skipped files again: those it restored are left alone.
 - **It stops** if the **Volume** reaches its size. A dry run can't tell that it will.
 - **It restores 8 files at once,** and uploads up to 8 chunks at once for all of them. `--concurrency` changes both, from 1 to 64. It uses up to 1 MiB of memory for each chunk.
 - **If it's killed, or loses the server for good,** files it was just making can be left empty, up to as many as it restores at once. Run it again to fill them in. Read-only files it had just restored can be left writable.
@@ -379,7 +380,7 @@ flarefs repair --admin-token-file "$SECRETS_DIR/admin-token" --server "https://$
 - **A chunk damaged in the Backup** counts as one it lacks, and the log names the first ten. If you have another copy of the folder, repair from that too.
 - It can run during a **Backup**, and if it's interrupted, run it again.
 
-It exits with 0 if none of the chunks it found is still lost, 65 if some are, 77 if the server refused the admin token, and 1 for anything else. A dry run repairs nothing: 0 means that every chunk it found looks repairable, and 65 that the **Backup** can't repair some. It can't tell which chunks the bucket lock keeps, or the server would refuse.
+It exits with 0 if none of the chunks it found is still lost, 65 if some are, 77 if the server refused the admin token, 78 if the server URL isn't one the client can use, and 1 for anything else. A dry run repairs nothing: 0 means that every chunk it found looks repairable, and 65 that the **Backup** can't repair some. It can't tell which chunks the bucket lock keeps, or the server would refuse.
 
 ### Bringing a whole Volume back
 

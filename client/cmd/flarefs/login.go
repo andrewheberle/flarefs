@@ -162,6 +162,7 @@ func newLogoutCommand(env environment) *logoutCommand {
 		Command: simplecommand.New("logout", "Signs out of a server",
 			simplecommand.WithLong("Revokes the sign-in \"flarefs login\" stored for the server at <server-url>, "+
 				"which ends it for every mount of this Device that uses it, and removes it. "+
+				"One stored for an http:// server on another machine, which FlareFS no longer uses, is only removed. "+
 				"A shared token an earlier version stored with --token is only removed."),
 			simplecommand.WithArgs(cobra.ExactArgs(1)),
 		),
@@ -179,10 +180,10 @@ func (c *logoutCommand) Init(cd *simplecobra.Commandeer) error {
 }
 
 // Run revokes the server's sign-in, if it's one, and removes it. It's
-// removed even if it can't be revoked, as when the server can't be reached,
-// and the error says so.
+// removed even if it can't be revoked, as when the server can't be reached or
+// is one parseServerURL refuses, and the error says so.
 func (c *logoutCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args []string) error {
-	server, err := parseServerURL(args[0])
+	server, err := parseAnyServerURL(args[0])
 	if err != nil {
 		return err
 	}
@@ -221,6 +222,9 @@ func (c *logoutCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args
 
 // revoke revokes cred's Grant at server's OAuth server.
 func revoke(ctx context.Context, server *url.URL, cred oauth.Credential) error {
+	if !encryptedOrLocal(server) {
+		return errors.New("revoking it would send it unencrypted over http://")
+	}
 	srv, err := oauth.Discover(ctx, nil, server)
 	if err != nil {
 		return err

@@ -63,6 +63,10 @@ TimeoutStopSec=30s
 ExecStopPost=-/usr/bin/fusermount3 -u -z ${FLAREFS_MOUNTPOINT}
 Restart=on-failure
 RestartSec=15s
+# 78 is a server URL the client refuses, such as an http:// one, which
+# restarting can't mend: change it in config.json, sign in at the https://
+# one, then start the unit again.
+RestartPreventExitStatus=78
 # fusermount3 is setuid, which NoNewPrivileges= would break, so the usual
 # sandboxing options are left out.
 

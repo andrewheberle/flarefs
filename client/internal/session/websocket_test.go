@@ -166,6 +166,57 @@ func TestOpenOverWebSocket(t *testing.T) {
 	}
 }
 
+// TestWebSocketDialerFollowsNoRedirect checks that a redirect, on the same
+// host or to another, never takes the token along, and that a Session gets
+// through once the redirect stops.
+func TestWebSocketDialerFollowsNoRedirect(t *testing.T) {
+	var followed atomic.Int32
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { followed.Add(1) }))
+	defer elsewhere.Close()
+	for _, tt := range []struct{ name, to string }{
+		{"on the same host", "/elsewhere"},
+		{"to another host", elsewhere.URL},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			followed.Store(0)
+			var redirecting atomic.Bool
+			redirecting.Store(true)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/elsewhere" {
+					followed.Add(1)
+					return
+				}
+				if redirecting.Load() {
+					http.Redirect(w, r, tt.to, http.StatusTemporaryRedirect)
+					return
+				}
+				if c, err := websocket.Accept(w, r, nil); err == nil {
+					_ = c.CloseNow()
+				}
+			}))
+			defer srv.Close()
+			server, err := url.Parse(srv.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d := WebSocketDialer{Server: server, Volume: "home", Tokens: staticTokens("t")}
+			_, err = d.Dial(t.Context())
+			if err == nil || permanent(err) || !strings.Contains(err.Error(), "redirected (307 Temporary Redirect), so check its URL") {
+				t.Errorf("err = %v, want one worth retrying that says the server redirected", err)
+			}
+			if n := followed.Load(); n != 0 {
+				t.Errorf("the redirect's target got %d requests, want none", n)
+			}
+			redirecting.Store(false)
+			tr, err := d.Dial(t.Context())
+			if err != nil {
+				t.Fatalf("once the redirect stopped: %v", err)
+			}
+			_ = tr.Close()
+		})
+	}
+}
+
 func TestWebSocketDialerUnreachable(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	server, _ := url.Parse(srv.URL)

@@ -98,7 +98,7 @@ type HTTPFetcher struct {
 	// HTTPFetcher without its own.
 	Transport *Transport
 	// RetryFor is how long a request that fails from the network, or with
-	// a 429 or 5xx, is tried again, as a dropped Session waits to
+	// a redirect, a 429 or a 5xx, is tried again, as a dropped Session waits to
 	// reconnect. Zero means it isn't. A transfer's first stall is tried
 	// again however long it took, and its second ends it.
 	RetryFor time.Duration
@@ -176,7 +176,8 @@ type answer struct {
 
 // do sends a request for the chunk, with body as its content if it isn't
 // nil, and reads the answer, trying again with backoff for up to RetryFor if
-// it fails from the network, partway through a download too, or the server.
+// it fails from the network, partway through a download too, or the server,
+// or is redirected, which it doesn't follow.
 // The first try to stall is followed by another even if that's past
 // RetryFor, and a second stall ends the transfer. A chunk the server marks
 // corrupt isn't tried again, as asking again won't mend it. A token refused
@@ -227,6 +228,8 @@ func (f HTTPFetcher) do(ctx context.Context, method string, hash [32]byte, body 
 			continue
 		case a.code == http.StatusTooManyRequests || a.code >= 500:
 			cause = errors.New(a.status)
+		case a.code >= 300 && a.code < 400:
+			cause = fmt.Errorf("the server redirected (%s), so check its URL", a.status)
 		default:
 			return a, nil
 		}
@@ -347,9 +350,11 @@ func (f HTTPFetcher) try(ctx context.Context, method string, hash [32]byte, body
 // send makes the request with conns and reads the answer, calling progress
 // as it sends and receives. See try, which may stop waiting for it.
 func send(req *http.Request, conns *http.Transport, progress func()) (answer, error) {
-	client := &http.Client{Transport: conns}
-	if req.Header.Get(chunkPassHeader) != "" {
-		client = keepPassOn(client, req.URL.Host)
+	client := &http.Client{
+		Transport: conns,
+		// The server never redirects these, and following one could take the
+		// credentials, which net/http copies, off https or to another host.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -402,27 +407,6 @@ func (p progressReader) Read(b []byte) (int, error) {
 		p.progress()
 	}
 	return n, err //nolint:wrapcheck // a Reader's EOF has to be returned as it is.
-}
-
-// keepPassOn returns a copy of client that drops the Chunk pass from a
-// redirect to any host but host. net/http drops the bearer token from such
-// a redirect itself, but copies custom headers like the pass.
-func keepPassOn(client *http.Client, host string) *http.Client {
-	c := *client
-	check := client.CheckRedirect
-	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if req.URL.Host != host {
-			req.Header.Del(chunkPassHeader)
-		}
-		if check != nil {
-			return check(req, via)
-		}
-		if len(via) >= 10 {
-			return errors.New("stopped after 10 redirects")
-		}
-		return nil
-	}
-	return &c
 }
 
 // setRay records a reply's Cloudflare Ray ID on span, and the colo that

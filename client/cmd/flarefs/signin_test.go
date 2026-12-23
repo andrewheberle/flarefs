@@ -6,10 +6,12 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -201,6 +203,45 @@ func TestLogoutUnreachable(t *testing.T) {
 		t.Errorf("stored %v, want nothing", store)
 	}
 }
+
+// TestLogoutPlainHTTP checks that a sign-in an earlier version stored for an
+// http server on another machine can be removed, and isn't sent to it.
+func TestLogoutPlainHTTP(t *testing.T) {
+	const server = "http://flarefs.example.com"
+	f := oauthtest.NewServer(t)
+	store := memStore{}
+	storedSignIn(f, store, server, time.Now().Add(time.Hour))
+	proxied := countRequests(t)
+	env := signInEnv(t, t.TempDir(), store, &bytes.Buffer{}, &bytes.Buffer{})
+	err := run(t.Context(), []string{"logout", server}, env)
+	if err == nil || !strings.Contains(err.Error(), "couldn't revoke") || !strings.Contains(err.Error(), "unencrypted") {
+		t.Errorf("logout = %v, want it to say it couldn't revoke over http", err)
+	}
+	if len(store) != 0 {
+		t.Errorf("stored %v, want nothing", store)
+	}
+	if n := proxied.Load(); n != 0 || len(f.Revoked()) != 0 {
+		t.Errorf("sent %d requests, and revoked %v, want none", n, f.Revoked())
+	}
+}
+
+// countRequests counts the requests http.DefaultTransport makes until the
+// test ends, and fails them.
+func countRequests(t *testing.T) *atomic.Int32 {
+	t.Helper()
+	var n atomic.Int32
+	was := http.DefaultTransport
+	http.DefaultTransport = roundTripper(func(*http.Request) (*http.Response, error) {
+		n.Add(1)
+		return nil, errors.New("no requests in this test")
+	})
+	t.Cleanup(func() { http.DefaultTransport = was })
+	return &n
+}
+
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestLogoutDamaged(t *testing.T) {
 	const server = "https://flarefs.example.com"
