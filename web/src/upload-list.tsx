@@ -1,6 +1,6 @@
 import type { JSX } from "preact";
 import type { Conflict, UploadAs } from "./upload";
-import type { UploadItem, UploadState, Uploads } from "./uploads";
+import { stoppable, type UploadItem, type UploadState, type Uploads } from "./uploads";
 
 /** The page's uploads, each with its progress, or what the user can do about it. */
 export function UploadList({ uploads, items }: { readonly uploads: Uploads; readonly items: readonly UploadItem[] }): JSX.Element | null {
@@ -53,14 +53,16 @@ function Item({ uploads, item }: { readonly uploads: Uploads; readonly item: Upl
             {label}
           </button>
         ))}
-        <button
-          type="button"
-          onClick={() => {
-            uploads.remove(id);
-          }}
-        >
-          {state.status === "done" || state.status === "failed" ? "Dismiss" : "Cancel"}
-        </button>
+        {stoppable(state) ? (
+          <button
+            type="button"
+            onClick={() => {
+              uploads.remove(id);
+            }}
+          >
+            {state.status === "done" || state.status === "failed" ? "Dismiss" : "Cancel"}
+          </button>
+        ) : null}
       </span>
     </li>
   );
@@ -72,6 +74,9 @@ function StateText({ name, state }: { readonly name: string; readonly state: Upl
     case "waiting":
       return <span class="state">Waiting…</span>;
     case "running":
+      if (state.phase === "saving") {
+        return <span class="state">Saving…</span>;
+      }
       return (
         <span class="state">
           {state.phase === "reading" ? "Checking" : "Uploading"}… {state.percent}%
@@ -94,6 +99,7 @@ function StateText({ name, state }: { readonly name: string; readonly state: Upl
       return (
         <span class="state" role="alert">
           {state.message}
+          {state.nowAs === undefined ? "" : ` This browser is now signed in as ${state.nowAs}, so trying again uploads it as them.`}
         </span>
       );
     default: {

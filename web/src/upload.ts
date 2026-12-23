@@ -35,13 +35,21 @@ export type Conflict =
   /** The file to replace is read-only. */
   | "read-only";
 
+/** The connection dropped before the Volume answered an upload's Commit, so the file may have been uploaded or not. */
+export class Unconfirmed extends Error {
+  override readonly name = "Unconfirmed";
+}
+
 /** What an upload came to, if it didn't fail. */
 export type UploadOutcome = { readonly kind: "done"; readonly entry: Entry } | { readonly kind: "conflict"; readonly conflict: Conflict };
 
 /** How far an upload has got, in bytes of its file. */
 export interface UploadProgress {
-  /** Cutting and hashing the file, or sending the chunks the Volume lacks. */
-  readonly phase: "reading" | "sending";
+  /**
+   * Cutting and hashing the file, sending the chunks the Volume lacks, or
+   * waiting for its Commit, which can't be called back once it's sent.
+   */
+  readonly phase: "reading" | "sending" | "saving";
   readonly done: number;
 }
 
@@ -88,8 +96,9 @@ export interface UploadRequest {
  * throughout. A new one is created only once its chunks are there, so that
  * an interrupted upload leaves no empty file behind.
  *
- * It rejects with `signal`'s reason if it aborts before the Commit, and
- * otherwise with what went wrong, for {@link uploadProblem}.
+ * It rejects with `signal`'s reason if it aborts before the Commit, with
+ * {@link Unconfirmed} if the connection drops during it, and otherwise with
+ * what went wrong, for {@link uploadProblem}.
  */
 export async function upload(request: UploadRequest, signal: AbortSignal, onProgress: (progress: UploadProgress) => void): Promise<UploadOutcome> {
   const { session, folder, name, as } = request;
@@ -273,9 +282,13 @@ async function commit(
 ): Promise<Entry> {
   for (let retries = 0; ; retries++) {
     signal.throwIfAborted();
+    onProgress({ phase: "saving", done: request.content.file.size });
     try {
       return await request.session.commit(file, pieces);
     } catch (err) {
+      if (err instanceof Disconnected) {
+        throw new Unconfirmed("the connection dropped before the Commit's reply", { cause: err });
+      }
       if (!(err instanceof Refused) || err.code !== Code.MISSING_CHUNK || retries === COMMIT_RETRIES) {
         throw err;
       }
@@ -301,8 +314,11 @@ export function copyName(name: string, n: number): string {
   return stem + tag + ext;
 }
 
-/** Says why the upload of `name` failed. The file it would have replaced is as it was. */
+/** Says why the upload of `name` failed. Unless it's {@link Unconfirmed}, the file it would have replaced is as it was. */
 export function uploadProblem(name: string, err: unknown): string {
+  if (err instanceof Unconfirmed) {
+    return `"${name}" may not have been uploaded, as the connection dropped before the Volume confirmed it. Check whether it's there before trying again.`;
+  }
   const what = `"${name}" wasn't uploaded`;
   if (err instanceof Disconnected) {
     return `${what}, as the connection dropped. Trying again sends only what's left.`;

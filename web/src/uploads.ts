@@ -14,7 +14,12 @@ export type UploadState =
   | { readonly status: "asking"; readonly conflict: Conflict }
   /** The name it went in under, which a copy's differs from. */
   | { readonly status: "done"; readonly name: string }
-  | { readonly status: "failed"; readonly message: string };
+  | {
+      readonly status: "failed";
+      readonly message: string;
+      /** Who the browser has been signed in as since, if that's changed. */
+      readonly nowAs?: string;
+    };
 
 /** One file's upload, as the page lists it. */
 export interface UploadItem {
@@ -37,8 +42,8 @@ interface Job {
 /**
  * The page's uploads to a **Volume**, a few at a time. They outlive a move to
  * another folder of the Volume, and a **Session** whose connection drops:
- * those under way then fail, having changed nothing, for the user to try
- * again, and those waiting start on the next Session.
+ * those under way then fail, for the user to try again, and those waiting
+ * start on the next Session, unless it's another user's.
  */
 export class Uploads {
   private jobs: readonly Job[] = [];
@@ -90,9 +95,34 @@ export class Uploads {
     this.start();
   }
 
-  /** Takes upload `id` off the list, stopping it if it's under way. */
+  /**
+   * Fails every upload that isn't done, as the browser is now signed in as
+   * `email`, who didn't choose the files. Trying one again uploads it as
+   * them, as a new file, so that it asks them about a name that's taken.
+   */
+  changeAccount(email: string): void {
+    this.jobs = this.jobs.map((job): Job => {
+      const { item, content, abort } = job;
+      if (item.state.status === "done") {
+        return job;
+      }
+      abort?.abort(new Error("the browser signed in as someone else"));
+      const message = item.state.status === "failed" ? item.state.message : `"${item.name}" wasn't uploaded.`;
+      // A job of its own, so that one still stopping doesn't change it.
+      return { item: { ...item, state: { status: "failed", message, nowAs: email } }, content, as: "new", abort: null };
+    });
+    this.publish();
+  }
+
+  /**
+   * Takes upload `id` off the list, stopping it if it's under way. One whose
+   * Commit has been sent stays, as it can't be called back.
+   */
   remove(id: number): void {
     const job = this.jobs.find((j) => j.item.id === id);
+    if (job !== undefined && !stoppable(job.item.state)) {
+      return;
+    }
     this.jobs = this.jobs.filter((j) => j !== job);
     job?.abort?.abort(new Error("the upload was cancelled"));
     this.publish();
@@ -152,7 +182,11 @@ export class Uploads {
     this.start();
   }
 
+  /** Sets how `job` stands, unless it's been taken off the list, such as by {@link stop}. */
   private set(job: Job, state: UploadState): void {
+    if (!this.jobs.includes(job)) {
+      return;
+    }
     job.item = { ...job.item, state };
     this.publish();
   }
@@ -160,6 +194,11 @@ export class Uploads {
   private publish(): void {
     this.onChange(this.items);
   }
+}
+
+/** Whether an upload can still be stopped, or taken off the list: not while the Volume has its Commit. */
+export function stoppable(state: UploadState): boolean {
+  return state.status !== "running" || state.phase !== "saving";
 }
 
 /** Whether any of `items` would be lost by leaving the page. */

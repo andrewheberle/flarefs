@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { Kind } from "../src/gen/flarefs/v1/flarefs_pb";
-import { Uploads, unfinished, type UploadItem } from "../src/uploads";
+import { Uploads, stoppable, unfinished, type UploadItem } from "../src/uploads";
 import { FakeSession, entry } from "./fake";
 
 const file = (name: string, text = name): File => new File([text], name);
@@ -113,5 +113,81 @@ describe("Uploads", () => {
       expect(states()).toEqual(["b done", "c done"]);
     });
     expect(session.paths).toEqual(["b", "c"]);
+  });
+
+  it("doesn't cancel an upload whose Commit has been sent", async () => {
+    const session = new FakeSession();
+    const { uploads, item } = page(session);
+    uploads.connect(session);
+    let release = (): void => undefined;
+    const commit = session.commit.bind(session);
+    session.commit = async (file, pieces) => {
+      const { id, state } = item("a");
+      expect(state).toMatchObject({ status: "running", phase: "saving" });
+      expect(stoppable(state)).toBe(false);
+      uploads.remove(id);
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return commit(file, pieces);
+    };
+    uploads.add([], [file("a")]);
+    await vi.waitFor(() => {
+      expect(item("a").state).toMatchObject({ phase: "saving" });
+    });
+    release();
+    await vi.waitFor(() => {
+      expect(item("a").state).toEqual({ status: "done", name: "a" });
+    });
+  });
+
+  it("tells the page nothing more once it's stopped", async () => {
+    const session = new FakeSession();
+    const changes: (readonly UploadItem[])[] = [];
+    const uploads = new Uploads(session.store, (items) => changes.push(items));
+    holdChunks(session);
+    uploads.connect(session);
+    uploads.add([], [file("a")]);
+    await vi.waitFor(() => {
+      expect(session.calls).toContain("missingChunks 1");
+    });
+    const before = changes.length;
+    uploads.stop();
+    // Long enough for the upload to have stopped.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(changes).toHaveLength(before);
+  });
+
+  it("uploads nothing as someone else until they say so, and asks them about a name that's taken", async () => {
+    const session = new FakeSession([entry(3, 1, "done")]);
+    const { uploads, states, item } = page(session);
+    uploads.connect(session);
+    uploads.add([], [file("done")]);
+    await vi.waitFor(() => {
+      expect(states()).toEqual(["done asking"]);
+    });
+    uploads.retry(item("done").id, "replace");
+    await vi.waitFor(() => {
+      expect(states()).toEqual(["done done"]);
+    });
+    const release = holdChunks(session);
+    uploads.add([], [file("a"), file("b"), file("c")]);
+    await vi.waitFor(() => {
+      expect(session.calls.filter((c) => c.startsWith("missingChunks"))).toHaveLength(3);
+    });
+    uploads.connect(null);
+    uploads.changeAccount("bob@example.com");
+    release();
+    uploads.connect(session);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(states()).toEqual(["done done", "a failed", "b failed", "c failed"]);
+    expect(item("c").state).toEqual({ status: "failed", message: '"c" wasn\'t uploaded.', nowAs: "bob@example.com" });
+    expect(session.paths).toEqual(["done"]);
+    session.entries.set(4n, entry(4, 1, "a"));
+    uploads.retry(item("a").id);
+    uploads.retry(item("c").id);
+    await vi.waitFor(() => {
+      expect(states()).toEqual(["done done", "a asking", "b failed", "c done"]);
+    });
   });
 });

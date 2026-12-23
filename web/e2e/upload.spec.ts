@@ -146,7 +146,8 @@ async function holdChunks(page: Page): Promise<{ readonly held: () => number; re
   return { held: () => held, release: () => page.unroute(/\/chunks\//) };
 }
 
-test("an upload cut off by a dropped connection leaves the file as it was, and tried again isn't Locked by itself", async ({ context, page }) => {
+/** Puts the page's Session through the test, and returns what drops its connection, as a network failure would. */
+async function droppable(page: Page): Promise<() => Promise<void>> {
   let drop = (): Promise<void> => Promise.reject(new Error("there's no connection to drop"));
   await page.routeWebSocket(/\/session$/, (ws) => {
     const server = ws.connectToServer();
@@ -156,6 +157,11 @@ test("an upload cut off by a dropped connection leaves the file as it was, and t
       await ws.close({ code: 3001 });
     };
   });
+  return () => drop();
+}
+
+test("an upload cut off by a dropped connection leaves the file as it was, and tried again isn't Locked by itself", async ({ context, page }) => {
+  const drop = await droppable(page);
   const writer = await start(context, page);
   await writer.mkdir(["Cut"]);
   await writer.writeFile(["Cut", "video.bin"], "before");
@@ -192,6 +198,102 @@ test("leaving the page mid-upload unlocks the file it was replacing", async ({ c
   await expect(async () => {
     await writer.release(await writer.edit(["Left", "doc.bin"]));
   }).toPass({ timeout: 10_000 });
+});
+
+test("Back asks before it leaves a Volume whose uploads are under way", async ({ context, page }) => {
+  const writer = await start(context, page);
+  await writer.mkdir(["Back"]);
+  await page.goto("/");
+  await link(page, "FlareFS dev").click();
+  await link(page, "Back").click();
+  await expect(page).toHaveURL("/v/dev/Back/");
+  const chunks = await holdChunks(page);
+  await choose(page, { name: "big.bin", content: randomBytes(3 * 1024 * 1024) });
+  await expect.poll(chunks.held).toBeGreaterThan(0);
+
+  const asked: string[] = [];
+  let stay = true;
+  page.on("dialog", (dialog) => {
+    asked.push(dialog.message());
+    void (stay ? dialog.dismiss() : dialog.accept());
+  });
+  // Within the Volume, uploads go on.
+  await page.evaluate(() => {
+    history.back();
+  });
+  await expect(page).toHaveURL("/v/dev/");
+  await expect(upload(page, "big.bin")).toContainText("Uploading");
+  expect(asked).toEqual([]);
+
+  await page.evaluate(() => {
+    history.back();
+  });
+  await expect.poll(() => asked.length).toBe(1);
+  await expect(page).toHaveURL("/v/dev/");
+  await expect(upload(page, "big.bin")).toContainText("Uploading");
+  // The history is as it was, forwards too.
+  await page.evaluate(() => {
+    history.forward();
+  });
+  await expect(page).toHaveURL("/v/dev/Back/");
+  expect(asked).toHaveLength(1);
+
+  stay = false;
+  await page.evaluate(() => {
+    history.go(-2);
+  });
+  await expect(page.getByRole("heading", { name: "Your Volumes" })).toBeVisible();
+  expect(asked).toHaveLength(2);
+});
+
+test("a file dropped while the connection is down doesn't replace the page", async ({ context, page }) => {
+  const drop = await droppable(page);
+  const writer = await start(context, page);
+  await writer.mkdir(["Down"]);
+  await page.goto("/v/dev/Down/");
+  await expect(page.getByRole("toolbar")).toBeVisible();
+  // Keeps it from reconnecting.
+  await page.route(/\/api\/volumes$/, (route) => route.abort());
+  await drop();
+  await expect(page.getByText("Reconnecting…")).toBeVisible();
+  const opened = await page.evaluate(() => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File(["x"], "lost.txt"));
+    // False once a listener has stopped what the browser would do.
+    return ["dragover", "drop"].map((type) => document.body.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer })));
+  });
+  expect(opened).toEqual([false, false]);
+  await expect(page.getByRole("region", { name: "Uploads" })).toHaveCount(0);
+});
+
+test("files waiting to upload aren't uploaded as someone else who signs in", async ({ context, page }) => {
+  const drop = await droppable(page);
+  const writer = await start(context, page);
+  await writer.mkdir(["Switch"]);
+  await page.goto("/v/dev/Switch/");
+  const chunks = await holdChunks(page);
+  // Two upload at once, so the third waits.
+  await choose(
+    page,
+    { name: "one.bin", content: randomBytes(3 * 1024 * 1024) },
+    { name: "two.bin", content: randomBytes(3 * 1024 * 1024) },
+    { name: "three.txt", content: Buffer.from("three") },
+  );
+  await expect.poll(chunks.held).toBeGreaterThan(1);
+  await expect(upload(page, "three.txt")).toContainText("Waiting");
+  await fetch(`${PROVIDER}/as?email=${encodeURIComponent("bob@example.com")}`);
+  const other = await context.newPage();
+  await other.goto("/login?next=/");
+  await expect(other.getByText("bob@example.com")).toBeVisible();
+  await chunks.release();
+  await drop();
+  await expect(upload(page, "three.txt")).toContainText("This browser is now signed in as bob@example.com");
+  await expect(page.getByRole("toolbar")).toBeVisible();
+  await expect(upload(page, "one.bin")).toContainText("as the connection dropped");
+  await expect(link(page, "three.txt")).toHaveCount(0);
+  await upload(page, "three.txt").getByRole("button", { name: "Try again" }).click();
+  await expect(upload(page, "three.txt")).toContainText("Uploaded");
+  await expect(link(page, "one.bin")).toHaveCount(0);
 });
 
 test("a phone can upload", async ({ context, page }) => {

@@ -38,25 +38,48 @@ export function App(): JSX.Element {
       saveShowHidden(() => localStorage, next);
     },
   };
+  // Whether the Volume shown has uploads under way, which its page sets, as
+  // leaving the Volume stops them.
+  const uploading = useRef(false);
+  /** Whether to show `next`: asks first, if that would stop uploads. */
+  const mayShow = (next: Route): boolean => {
+    const stays = route.page === "folder" && next.page === "folder" && next.volume === route.volume;
+    return stays || !uploading.current || confirm("Files are still uploading. Leave, and stop them?");
+  };
+  // Each history entry the app makes has its place among them as its state,
+  // so that the app can go back to the one it was on.
+  const place = useRef(placeOf(history.state));
   useEffect(() => {
     const onPop = (): void => {
-      setRoute(routeOf(location.pathname));
+      const next = routeOf(location.pathname);
+      const to = placeOf(history.state);
+      if (!mayShow(next)) {
+        // The browser has moved already, so it's moved back.
+        history.go(place.current - to);
+        return;
+      }
+      place.current = to;
+      setRoute(next);
     };
     addEventListener("popstate", onPop);
     return () => {
       removeEventListener("popstate", onPop);
     };
-  }, []);
+  }, [route]);
   const navigate: Navigate = (href) => {
-    history.pushState(null, "", href);
-    setRoute(routeOf(location.pathname));
+    const next = routeOf(new URL(href, location.href).pathname);
+    if (mayShow(next)) {
+      place.current++;
+      history.pushState(place.current, "", href);
+      setRoute(next);
+    }
   };
 
   switch (route.page) {
     case "start":
       return <StartPage navigate={navigate} />;
     case "folder":
-      return <VolumePage volume={route.volume} path={route.path} navigate={navigate} hiddenFiles={hiddenFiles} />;
+      return <VolumePage volume={route.volume} path={route.path} navigate={navigate} hiddenFiles={hiddenFiles} uploading={uploading} />;
     case "unknown":
       return (
         <main>
@@ -71,6 +94,11 @@ export function App(): JSX.Element {
       throw new Error(`unhandled route ${JSON.stringify(unhandled)}`);
     }
   }
+}
+
+/** A history entry's place among those the app made, from its state. The page's first has none. */
+function placeOf(state: unknown): number {
+  return typeof state === "number" ? state : 0;
 }
 
 /** The Volumes the user may use. */
@@ -145,11 +173,14 @@ function VolumePage({
   path,
   navigate,
   hiddenFiles,
+  uploading,
 }: {
   readonly volume: string;
   readonly path: readonly string[];
   readonly navigate: Navigate;
   readonly hiddenFiles: HiddenFiles;
+  /** Set while uploads are under way. */
+  readonly uploading: { current: boolean };
 }): JSX.Element {
   const [connection, setConnection] = useState<Connection>({ status: "connecting" });
   // Counts renewals that said the folder may have missed changes, each of
@@ -171,15 +202,37 @@ function VolumePage({
     if (!busy) {
       return;
     }
-    // The browser asks whether to leave.
+    // The app asks whether to leave the Volume, and the browser whether to
+    // leave the page.
+    uploading.current = true;
     const ask = (event: BeforeUnloadEvent): void => {
       event.preventDefault();
     };
     addEventListener("beforeunload", ask);
     return () => {
+      uploading.current = false;
       removeEventListener("beforeunload", ask);
     };
   }, [busy]);
+  useEffect(() => {
+    // A browser leaves the page to open a file dropped on it. The folder
+    // takes those it can, and this stops the rest, such as while the Session
+    // reconnects and there's no folder to take them.
+    const refuse = (event: DragEvent): void => {
+      if (bringsFiles(event) && !event.defaultPrevented) {
+        event.preventDefault();
+        if (event.dataTransfer !== null) {
+          event.dataTransfer.dropEffect = "none";
+        }
+      }
+    };
+    document.addEventListener("dragover", refuse);
+    document.addEventListener("drop", refuse);
+    return () => {
+      document.removeEventListener("dragover", refuse);
+      document.removeEventListener("drop", refuse);
+    };
+  }, []);
   useEffect(() => {
     let stopped = false;
     // The current attempt's WebSocket, closed on leaving the page even while
@@ -194,6 +247,9 @@ function VolumePage({
     // The last Session, if it held Handles when its connection dropped, for
     // the next to take over and release them.
     let dropped: Resumable | null = null;
+    // Who the last attempt was signed in as. Another tab can sign the browser
+    // in as someone else, who didn't choose the files waiting to upload.
+    let email: string | null = null;
     // A page that goes with a Handle open would leave its file Locked for the
     // Session's grace (ADR 0040), as a browser closes its WebSocket with
     // another code. A page brought back reconnects.
@@ -222,6 +278,10 @@ function VolumePage({
           if (stopped) {
             return;
           }
+          if (email !== null && email !== account.email) {
+            uploads.changeAccount(account.email);
+          }
+          email = account.email;
           if (account.volumes.some((v) => v.id === volume)) {
             open();
           } else {
@@ -298,16 +358,10 @@ function VolumePage({
     document.title = path.length === 0 ? `${label} · FlareFS` : `${path[path.length - 1] ?? ""} · ${label} · FlareFS`;
   }, [label, path]);
 
-  // Within the app, leaving the Volume stops its uploads too.
-  const leave: Navigate = (href) => {
-    if (!busy || confirm("Files are still uploading. Leave, and stop them?")) {
-      navigate(href);
-    }
-  };
   return (
     <main>
       <nav class="crumbs" aria-label="Folders">
-        <Link href="/" navigate={leave}>
+        <Link href="/" navigate={navigate}>
           Volumes
         </Link>
         <span aria-hidden="true">›</span>

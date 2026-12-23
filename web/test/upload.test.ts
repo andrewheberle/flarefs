@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { CHUNK_MAX } from "../src/chunker";
 import { Code, Kind } from "../src/gen/flarefs/v1/flarefs_pb";
 import { Disconnected, Refused } from "../src/session";
-import { Content, copyName, upload, uploadProblem, type UploadAs, type UploadOutcome, type UploadProgress } from "../src/upload";
+import { Content, Unconfirmed, copyName, upload, uploadProblem, type UploadAs, type UploadOutcome, type UploadProgress } from "../src/upload";
 import { FakeSession, entry } from "./fake";
 
 const READONLY = 0x1;
@@ -66,6 +66,7 @@ describe("upload", () => {
       { phase: "sending", done: 0 },
       { phase: "sending", done: CHUNK_MAX },
       { phase: "sending", done: 2 * CHUNK_MAX },
+      { phase: "saving", done: 2 * CHUNK_MAX },
     ]);
   });
 
@@ -146,6 +147,17 @@ describe("upload", () => {
     expect(new Set(session.store.sent).size).toBe(8);
   });
 
+  it("doesn't say whether it was uploaded when the connection drops during its Commit", async () => {
+    const session = tree();
+    const commit = session.commit.bind(session);
+    session.commit = async (file, pieces) => {
+      await commit(file, pieces);
+      throw new Disconnected("dropped");
+    };
+    await expect(run(session, "report.txt", "replace")).rejects.toBeInstanceOf(Unconfirmed);
+    expect(session.entries.get(3n)).toMatchObject({ generation: 1n });
+  });
+
   it("stops sending the other chunks once one fails", async () => {
     const session = tree();
     session.store.before = () => {
@@ -207,6 +219,10 @@ describe("uploadProblem", () => {
     { err: new Refused(Code.NO_SPACE, ""), want: '"a" wasn\'t uploaded, as the Volume is full.' },
     { err: new Refused(Code.INVALID_NAME, "a name can't end with a dot"), want: '"a" wasn\'t uploaded: a name can\'t end with a dot.' },
     { err: new Disconnected("gone"), want: '"a" wasn\'t uploaded, as the connection dropped. Trying again sends only what\'s left.' },
+    {
+      err: new Unconfirmed("gone"),
+      want: '"a" may not have been uploaded, as the connection dropped before the Volume confirmed it. Check whether it\'s there before trying again.',
+    },
     {
       err: new DOMException("x", "NotReadableError"),
       want: '"a" wasn\'t uploaded, as your browser can\'t read it. It may have changed or moved since you chose it.',
