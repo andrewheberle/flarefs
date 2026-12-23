@@ -278,7 +278,7 @@ func TestWholeListWithoutABase(t *testing.T) {
 		n := len(s.commitDeltas())
 		edit(t, fsys, id, func(h vfs.File) {
 			mustWrite(t, h, "a small change", size/2)
-			fsys.extents.Reset() // as a reconnect does
+			fsys.extents.Reset() // as a reconnect that can't catch up does
 		})
 		if got := s.commitDeltas()[n:]; len(got) != 1 || got[0] != nil {
 			t.Errorf("deltas %v, want one whole list", got)

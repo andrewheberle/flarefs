@@ -182,9 +182,10 @@ type fakeHandle struct {
 	fs *fakeFS
 	id uint64
 	// content is what reads return.
-	content    string
-	cleanupErr error
-	flushErr   error
+	content      string
+	cleanupErr   error
+	flushErr     error
+	setDeleteErr error
 }
 
 func (h *fakeHandle) ReadAt(_ context.Context, p []byte, off int64) (int, error) {
@@ -225,6 +226,9 @@ func (h *fakeHandle) Cleanup(_ context.Context, del bool) error {
 
 func (h *fakeHandle) SetDelete(_ context.Context, pending bool) (vfs.Entry, error) {
 	h.fs.record(fmt.Sprintf("set delete %t", pending))
+	if h.setDeleteErr != nil {
+		return vfs.Entry{}, h.setDeleteErr
+	}
 	return h.fs.GetInfo(context.Background(), h.id)
 }
 
@@ -446,11 +450,11 @@ func TestCleanupAndClose(t *testing.T) {
 		want       []string
 	}{
 		{"saves", 0, false, nil, []string{"cleanup false", "close"}},
-		{"deletes", cleanupDelete, false, nil, []string{"cleanup true", "close"}},
+		{"deletes", cleanupDelete, false, nil, []string{"set delete true", "cleanup true", "close"}},
 		// The file system holds a time set on a file with changes for
 		// its Commit (#135): Cleanup doesn't set it again.
 		{"sets a last write time once", 0, true, nil, []string{"set info", "cleanup false", "close"}},
-		{"or when deleting", cleanupDelete, true, nil, []string{"set info", "cleanup true", "close"}},
+		{"or when deleting", cleanupDelete, true, nil, []string{"set info", "set delete true", "cleanup true", "close"}},
 		{"tries the save again at Close", 0, false, errors.New("offline"), []string{"cleanup false", "flush", "close"}},
 	}
 	for _, tt := range tests {
@@ -460,6 +464,11 @@ func TestCleanupAndClose(t *testing.T) {
 			h.cleanupErr = tt.cleanupErr
 			if tt.setWritten {
 				if _, err := f.SetBasicInfo(fc, nil, 0, filetime(when), 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tt.flags&cleanupDelete != 0 {
+				if err := f.SetDelete(fc, true); err != nil {
 					t.Fatal(err)
 				}
 			}

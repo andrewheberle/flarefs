@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Fragment, type JSX } from "preact";
 import { SignedOut, fetchAccount, renewSession, signIn, type Account } from "./api";
+import { chunkStore } from "./chunkstore";
 import { DeleteDialog, MoveDialog, NewFolderDialog, RenameDialog } from "./dialogs";
+import { bringsFiles, droppedFiles } from "./drop";
 import { Folder, type FolderState } from "./folder";
 import { formatSize, formatTime } from "./format";
 import { Kind, type Entry } from "./gen/flarefs/v1/flarefs_pb";
@@ -9,8 +11,10 @@ import { isHidden, loadShowHidden, saveShowHidden } from "./hidden";
 import { itemsIn, type Item } from "./operations";
 import { fileHref, folderHref, routeOf, sessionUrl, type Route } from "./routes";
 import { browserPage, keepRenewed } from "./renew";
-import { WebSocketSession, machineName } from "./session";
+import { WebSocketSession, machineName, type Resumable } from "./session";
 import { sortEntries, type Sort, type SortKey } from "./sort";
+import { UploadList } from "./upload-list";
+import { Uploads, unfinished, type UploadItem } from "./uploads";
 
 /** Moves to `href` within the app, without loading the page again. */
 type Navigate = (href: string) => void;
@@ -34,25 +38,48 @@ export function App(): JSX.Element {
       saveShowHidden(() => localStorage, next);
     },
   };
+  // Whether the Volume shown has uploads under way, which its page sets, as
+  // leaving the Volume stops them.
+  const uploading = useRef(false);
+  /** Whether to show `next`: asks first, if that would stop uploads. */
+  const mayShow = (next: Route): boolean => {
+    const stays = route.page === "folder" && next.page === "folder" && next.volume === route.volume;
+    return stays || !uploading.current || confirm("Files are still uploading. Leave, and stop them?");
+  };
+  // Each history entry the app makes has its place among them as its state,
+  // so that the app can go back to the one it was on.
+  const place = useRef(placeOf(history.state));
   useEffect(() => {
     const onPop = (): void => {
-      setRoute(routeOf(location.pathname));
+      const next = routeOf(location.pathname);
+      const to = placeOf(history.state);
+      if (!mayShow(next)) {
+        // The browser has moved already, so it's moved back.
+        history.go(place.current - to);
+        return;
+      }
+      place.current = to;
+      setRoute(next);
     };
     addEventListener("popstate", onPop);
     return () => {
       removeEventListener("popstate", onPop);
     };
-  }, []);
+  }, [route]);
   const navigate: Navigate = (href) => {
-    history.pushState(null, "", href);
-    setRoute(routeOf(location.pathname));
+    const next = routeOf(new URL(href, location.href).pathname);
+    if (mayShow(next)) {
+      place.current++;
+      history.pushState(place.current, "", href);
+      setRoute(next);
+    }
   };
 
   switch (route.page) {
     case "start":
       return <StartPage navigate={navigate} />;
     case "folder":
-      return <VolumePage volume={route.volume} path={route.path} navigate={navigate} hiddenFiles={hiddenFiles} />;
+      return <VolumePage volume={route.volume} path={route.path} navigate={navigate} hiddenFiles={hiddenFiles} uploading={uploading} />;
     case "unknown":
       return (
         <main>
@@ -67,6 +94,11 @@ export function App(): JSX.Element {
       throw new Error(`unhandled route ${JSON.stringify(unhandled)}`);
     }
   }
+}
+
+/** A history entry's place among those the app made, from its state. The page's first has none. */
+function placeOf(state: unknown): number {
+  return typeof state === "number" ? state : 0;
 }
 
 /** The Volumes the user may use. */
@@ -141,16 +173,66 @@ function VolumePage({
   path,
   navigate,
   hiddenFiles,
+  uploading,
 }: {
   readonly volume: string;
   readonly path: readonly string[];
   readonly navigate: Navigate;
   readonly hiddenFiles: HiddenFiles;
+  /** Set while uploads are under way. */
+  readonly uploading: { current: boolean };
 }): JSX.Element {
   const [connection, setConnection] = useState<Connection>({ status: "connecting" });
   // Counts renewals that said the folder may have missed changes, each of
   // which loads it again.
   const [reloads, setReloads] = useState(0);
+  // Here rather than in the folder, so that uploads go on as the user moves
+  // between the Volume's folders.
+  const [items, setItems] = useState<readonly UploadItem[]>([]);
+  const uploads = useMemo(() => new Uploads(chunkStore(volume), setItems), [volume]);
+  useEffect(
+    () => () => {
+      uploads.stop();
+      setItems([]);
+    },
+    [uploads],
+  );
+  const busy = unfinished(items);
+  useEffect(() => {
+    if (!busy) {
+      return;
+    }
+    // The app asks whether to leave the Volume, and the browser whether to
+    // leave the page.
+    uploading.current = true;
+    const ask = (event: BeforeUnloadEvent): void => {
+      event.preventDefault();
+    };
+    addEventListener("beforeunload", ask);
+    return () => {
+      uploading.current = false;
+      removeEventListener("beforeunload", ask);
+    };
+  }, [busy]);
+  useEffect(() => {
+    // A browser leaves the page to open a file dropped on it. The folder
+    // takes those it can, and this stops the rest, such as while the Session
+    // reconnects and there's no folder to take them.
+    const refuse = (event: DragEvent): void => {
+      if (bringsFiles(event) && !event.defaultPrevented) {
+        event.preventDefault();
+        if (event.dataTransfer !== null) {
+          event.dataTransfer.dropEffect = "none";
+        }
+      }
+    };
+    document.addEventListener("dragover", refuse);
+    document.addEventListener("drop", refuse);
+    return () => {
+      document.removeEventListener("dragover", refuse);
+      document.removeEventListener("drop", refuse);
+    };
+  }, []);
   useEffect(() => {
     let stopped = false;
     // The current attempt's WebSocket, closed on leaving the page even while
@@ -162,8 +244,30 @@ function VolumePage({
     // The connected Session, closed with the page: that ends it, and drops
     // its listeners, at once, before the socket's close event arrives.
     let current: WebSocketSession | null = null;
+    // The last Session, if it held Handles when its connection dropped, for
+    // the next to take over and release them.
+    let dropped: Resumable | null = null;
+    // Who the last attempt was signed in as. Another tab can sign the browser
+    // in as someone else, who didn't choose the files waiting to upload.
+    let email: string | null = null;
+    const signedInAs = (now: string): void => {
+      if (email !== null && email !== now) {
+        uploads.changeAccount(now);
+      }
+      email = now;
+    };
+    // A page that goes with a Handle open would leave its file Locked for the
+    // Session's grace (ADR 0040), as a browser closes its WebSocket with
+    // another code. A page brought back reconnects.
+    const onPageHide = (): void => {
+      if (current?.resumable != null) {
+        current.close();
+      }
+    };
+    addEventListener("pagehide", onPageHide);
     const stop = (): void => {
       stopped = true;
+      removeEventListener("pagehide", onPageHide);
       clearTimeout(timer);
       stopRenewing();
       current?.close();
@@ -180,6 +284,7 @@ function VolumePage({
           if (stopped) {
             return;
           }
+          signedInAs(account.email);
           if (account.volumes.some((v) => v.id === volume)) {
             open();
           } else {
@@ -203,7 +308,7 @@ function VolumePage({
     const open = (): void => {
       const ws = new WebSocket(sessionUrl(location, volume));
       socket = ws;
-      WebSocketSession.open(ws, machineName(navigator.userAgent), (id) => renewSession(volume, id)).then(
+      WebSocketSession.open(ws, machineName(navigator.userAgent), (id) => renewSession(volume, id), dropped).then(
         (s) => {
           if (stopped) {
             s.close();
@@ -211,6 +316,7 @@ function VolumePage({
           }
           attempt = 0;
           current = s;
+          dropped = null;
           s.onSignedOut(() => {
             // Only while this is the page's Session.
             if (!stopped && socket === ws) {
@@ -225,7 +331,31 @@ function VolumePage({
           });
           stopRenewing = keepRenewed(s, browserPage());
           setConnection({ status: "connected", session: s });
+          if (uploads.items.every(({ state }) => state.status === "done")) {
+            uploads.connect(s);
+          } else {
+            // The browser can have signed in as someone else since the check
+            // before this Session, which is then theirs. So it's asked again
+            // before the Session takes uploads from before it.
+            fetchAccount().then(
+              (account) => {
+                if (!stopped && current === s) {
+                  signedInAs(account.email);
+                  uploads.connect(s);
+                }
+              },
+              () => {
+                // Reconnects, which checks the sign-in again.
+                if (!stopped && current === s) {
+                  s.close();
+                }
+              },
+            );
+          }
           s.onClose(() => {
+            current = null;
+            dropped = s.resumable;
+            uploads.connect(null);
             if (!stopped) {
               retry("The connection dropped.");
             }
@@ -245,7 +375,7 @@ function VolumePage({
     };
     connect();
     return stop;
-  }, [volume]);
+  }, [volume, uploads]);
 
   const label = connection.status === "connected" ? connection.session.label : volume;
   useEffect(() => {
@@ -288,6 +418,9 @@ function VolumePage({
           path={path}
           navigate={navigate}
           hiddenFiles={hiddenFiles}
+          upload={(folder, files) => {
+            uploads.add(folder, files);
+          }}
         />
       ) : connection.status === "unavailable" ? (
         <p role="alert">This Volume doesn't exist, or isn't on the web for you.</p>
@@ -296,6 +429,7 @@ function VolumePage({
       ) : (
         <p role="status">{connection.reason} Reconnecting…</p>
       )}
+      <UploadList uploads={uploads} items={items} />
     </main>
   );
 }
@@ -310,7 +444,8 @@ type OpenDialog =
 /**
  * A folder's listing, sorted as the user picks and kept up to date, without
  * its hidden files unless the user asks for them. The user picks items to
- * rename, move or delete, each through a dialog.
+ * rename, move or delete, each through a dialog, and chooses files to upload
+ * to it, or drags them onto it or a folder in it.
  */
 function FolderView({
   session,
@@ -320,6 +455,7 @@ function FolderView({
   path,
   navigate,
   hiddenFiles,
+  upload,
 }: {
   readonly session: WebSocketSession;
   /** Changes when the folder may have missed changes, and is to be read again. */
@@ -329,15 +465,22 @@ function FolderView({
   readonly path: readonly string[];
   readonly navigate: Navigate;
   readonly hiddenFiles: HiddenFiles;
+  /** Uploads files to the folder with this path. */
+  readonly upload: (folder: readonly string[], files: readonly File[]) => void;
 }): JSX.Element {
   const [state, setState] = useState<FolderState>({ status: "loading" });
   const [sort, setSort] = useState<Sort>({ key: "name", descending: false });
   const [selected, setSelected] = useState<ReadonlySet<bigint>>(new Set());
   const [dialog, setDialog] = useState<OpenDialog | null>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  // Where files dragged over the page would go: this folder, or one in it.
+  const [target, setTarget] = useState<"here" | bigint | null>(null);
+  const [droppedFolders, setDroppedFolders] = useState(false);
   const key = path.join("/");
   useEffect(() => {
     setSelected(new Set());
     setDialog(null);
+    setDroppedFolders(false);
   }, [session, key]);
   useEffect(() => {
     const folder = new Folder(session, path, setState);
@@ -349,6 +492,50 @@ function FolderView({
     // The path's joined form stands for the path, which is a new array on
     // each render.
   }, [session, key, reloads]);
+  // Files dropped anywhere on the page go in this folder, as a browser would
+  // otherwise leave the page to open them.
+  const ready = state.status === "ready" && dialog === null;
+  const drop = (event: DragEvent, folder: readonly string[]): void => {
+    event.preventDefault();
+    setTarget(null);
+    if (ready) {
+      const { files, folders } = droppedFiles(event.dataTransfer);
+      setDroppedFolders(folders);
+      if (files.length > 0) {
+        upload(folder, files);
+      }
+    }
+  };
+  useEffect(() => {
+    const onDragOver = (event: DragEvent): void => {
+      if (bringsFiles(event)) {
+        event.preventDefault();
+        if (event.dataTransfer !== null) {
+          event.dataTransfer.dropEffect = ready ? "copy" : "none";
+        }
+        setTarget(ready ? "here" : null);
+      }
+    };
+    const onDragLeave = (event: DragEvent): void => {
+      // Only on leaving the page, not one element for another.
+      if (event.relatedTarget === null) {
+        setTarget(null);
+      }
+    };
+    const onDrop = (event: DragEvent): void => {
+      if (bringsFiles(event)) {
+        drop(event, path);
+      }
+    };
+    document.addEventListener("dragover", onDragOver);
+    document.addEventListener("dragleave", onDragLeave);
+    document.addEventListener("drop", onDrop);
+    return () => {
+      document.removeEventListener("dragover", onDragOver);
+      document.removeEventListener("dragleave", onDragLeave);
+      document.removeEventListener("drop", onDrop);
+    };
+  }, [session, key, ready]);
   const { shown, show } = hiddenFiles;
   const entries = useMemo(
     () => (state.status === "ready" ? sortEntries(shown ? state.entries : state.entries.filter((e) => !isHidden(e)), sort) : []),
@@ -411,14 +598,19 @@ function FolderView({
       <div class="toolbar">
         <div role="toolbar" aria-label="Changes" class="buttons">
           {picked.length === 0 ? (
-            <button
-              type="button"
-              onClick={() => {
-                setDialog({ kind: "new-folder" });
-              }}
-            >
-              New folder
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setDialog({ kind: "new-folder" });
+                }}
+              >
+                New folder
+              </button>
+              <button type="button" onClick={() => picker.current?.click()}>
+                Upload
+              </button>
+            </>
           ) : (
             <>
               <span class="count">{picked.length} selected</span>
@@ -455,6 +647,19 @@ function FolderView({
             </>
           )}
         </div>
+        {/* It takes any kind of file, so a phone offers its photo library too. */}
+        <input
+          ref={picker}
+          type="file"
+          multiple
+          hidden
+          aria-label="Files to upload"
+          onChange={(event) => {
+            upload(path, [...(event.currentTarget.files ?? [])]);
+            // So that choosing the same file again is a change.
+            event.currentTarget.value = "";
+          }}
+        />
         <label class="show-hidden">
           <input
             type="checkbox"
@@ -466,7 +671,8 @@ function FolderView({
           Show hidden files
         </label>
       </div>
-      <table class="listing">
+      {droppedFolders ? <p role="alert">Folders can't be uploaded, only files.</p> : null}
+      <table class={target === "here" ? "listing target" : "listing"}>
         <thead>
           <tr>
             <th class="select">
@@ -504,6 +710,21 @@ function FolderView({
                 volume={volume}
                 path={path}
                 navigate={navigate}
+                target={target === e.id}
+                onDragOver={(event) => {
+                  if (ready && bringsFiles(event)) {
+                    event.preventDefault();
+                    // Before the page's own, which would take it for this folder.
+                    event.stopPropagation();
+                    setTarget(e.id);
+                  }
+                }}
+                onDrop={(event) => {
+                  if (bringsFiles(event)) {
+                    event.stopPropagation();
+                    drop(event, [...path, e.name]);
+                  }
+                }}
                 selected={selected.has(e.id)}
                 select={(on) => {
                   setSelected((before) => {
@@ -560,6 +781,9 @@ function Row({
   volume,
   path,
   navigate,
+  target,
+  onDragOver,
+  onDrop,
   selected,
   select,
 }: {
@@ -567,6 +791,11 @@ function Row({
   readonly volume: string;
   readonly path: readonly string[];
   readonly navigate: Navigate;
+  /** Whether files dragged over the page would go in it. */
+  readonly target: boolean;
+  /** Called as files are dragged over a folder, and dropped on it. */
+  readonly onDragOver: (event: DragEvent) => void;
+  readonly onDrop: (event: DragEvent) => void;
   readonly selected: boolean;
   readonly select: (selected: boolean) => void;
 }): JSX.Element {
@@ -575,7 +804,7 @@ function Row({
   const modified = formatTime(entry.writtenNs);
   const size = folder ? "" : formatSize(entry.size);
   return (
-    <tr class={folder ? "folder" : "file"}>
+    <tr class={`${folder ? "folder" : "file"}${target ? " target" : ""}`} {...(folder ? { onDragOver, onDrop } : {})}>
       <td class="select">
         <input
           type="checkbox"

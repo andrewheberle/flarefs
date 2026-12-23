@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { createExecutionContext, runDurableObjectAlarm, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
+import { createExecutionContext, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { serveAdmin, type AdminVolume, type RollbackReport, type RollbackSteps } from "../src/admin";
 import { Disposition, type HelloResult, type Resume } from "../src/gen/flarefs/v1/flarefs_pb";
@@ -12,6 +12,7 @@ import { putSettings } from "../src/volume/settings";
 import { finishRollback, finishedAs, holds, markerKey, newMarker, noteAttempt, readMarker, writeMarker, type Begun } from "../src/volume/rollback";
 import { GRANT_HEADER } from "../src/volume/object";
 import worker from "../src/worker";
+import { runAlarm } from "./alarm";
 import { TEST_PRINCIPAL, connect, type TestClient } from "./client";
 import { devAuth } from "./key";
 import { RETIRED_TOKEN, TEST_ADMIN_TOKEN } from "./token";
@@ -487,7 +488,7 @@ describe("a Rollback", () => {
     await leaveUnfinished(id, then);
     // Wakes the object, which schedules the run's next batch.
     await runInDurableObject(stubOf(id), () => undefined);
-    for (let i = 0; i < 10 && (await runDurableObjectAlarm(stubOf(id))); i++);
+    for (let i = 0; i < 10 && (await runAlarm(stubOf(id))); i++);
     expect(await runInDurableObject(stubOf(id), (_, { storage }) => storage.sql.exec("SELECT started_ns FROM gc").one().started_ns)).toBeNull();
     expect(await env.CHUNKS.head(key)).not.toBeNull();
   });

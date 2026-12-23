@@ -11,6 +11,11 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
 )
 
+// The methods that record what a reply says (Created, CreatedFolder,
+// Updated, Saved, Removed, Moved, Renamed) must be called as the reply
+// arrives, through session.WithRecord. Called once the call has returned,
+// they could overwrite a newer push, and nothing would correct it (#611).
+
 // EntryOf converts an entry from a reply.
 func EntryOf(e *flarefsv1.Entry) vfs.Entry { return toEntry(e) }
 
@@ -76,28 +81,16 @@ func (c *Cache) Created(e vfs.Entry) {
 	c.place(e)
 }
 
-// Moves returns how many changes to where names are the cache has
-// recorded, for CreatedFolder.
-func (c *Cache) Moves() uint64 {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.moves
-}
-
 // CreatedFolder records a folder this Session just created, as Created
 // does, with an empty listing, so a lookup in it is answered without
-// listing it (#514). since is Moves from before the call that made it.
-// Nothing can be in the folder before the reply, but a push about a name
-// put in it since, a reconnect, or another of this Session's calls may be
-// recorded before this runs. So the listing is left unknown if any name
-// moved since.
-func (c *Cache) CreatedFolder(e vfs.Entry, since uint64) {
+// listing it (#514). Nothing can be in the folder before the reply, and a
+// push about a name put in it since is applied after this.
+func (c *Cache) CreatedFolder(e vfs.Entry) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	moved := c.moves != since
 	c.epoch++
 	c.place(e)
-	if e.Folder && !moved && c.dirs[e.ID] == nil {
+	if e.Folder && c.dirs[e.ID] == nil {
 		c.dirs[e.ID] = &listing{byKey: map[string]uint64{}}
 	}
 }
@@ -255,7 +248,6 @@ func (c *Cache) childID(folder uint64, key string) (uint64, bool) {
 
 // place puts e under its name in its folder. c.mu is held.
 func (c *Cache) place(e vfs.Entry) {
-	c.moves++
 	if old := c.nodes[e.ID]; old != nil && old.name != "" && (old.parent != e.Parent || old.name != e.Name) {
 		c.unplace(old.parent, old.name)
 	}
@@ -282,7 +274,6 @@ func (c *Cache) place(e vfs.Entry) {
 
 // unplace removes the name from its folder. c.mu is held.
 func (c *Cache) unplace(parent uint64, name string) {
-	c.moves++
 	key := names.Key(name)
 	if l := c.dirs[parent]; l != nil {
 		if id, ok := l.byKey[key]; ok {

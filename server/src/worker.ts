@@ -2,7 +2,7 @@ import { ADMIN_PREFIX, serveAdmin } from "./admin";
 import { bearerToken, type Principal } from "./auth";
 import { serveExport, serveSealedChunk } from "./backup";
 import { authenticateBrowser, serveSignIn, signInHref, withCookies } from "./browser";
-import { CorruptChunkError, readChunk, reportLost, serveChunk } from "./chunks";
+import { CorruptChunkError, readChunk, reportLost, serveChunk, uploadChunk, type UploadStore } from "./chunks";
 import {
   ConfigError,
   allowed,
@@ -187,19 +187,10 @@ async function serveNative(request: Request, env: Env, ctx: ExecutionContext, co
       return serveChunk(
         request,
         {
+          ...uploadStore(env, ctx, volume, principal),
           bucket: env.CHUNKS,
           cache: caches.default,
-          keys: volumeKeys(env, volume),
-          store: (hash, sealed, keyId) =>
-            volumeObject(env, volume).storeSealedChunk(volume.id, hash, sealed, keyId, {
-              principal: principal.name,
-              grant: principal.grant ?? null,
-              device: principal.device ?? null,
-            }),
           lost: (hash, began) => volumeObject(env, volume).chunkLost(hash, began),
-          waitUntil: (promise) => {
-            ctx.waitUntil(promise);
-          },
         },
         volume.id,
         route.hash,
@@ -229,8 +220,8 @@ async function serveNative(request: Request, env: Env, ctx: ExecutionContext, co
 /**
  * Refuses requests from other sites, serves the sign-in routes and the app
  * itself, then authenticates a browser's request by its cookies, renewing
- * them if they need it, and serves the web app's API, a Session or a
- * download (ADR 0025, ADR 0026, ADR 0034). Every route that names a Volume
+ * them if they need it, and serves the web app's API, a Session, a chunk's
+ * upload or a download (ADR 0025, ADR 0026, ADR 0034). Every route that names a Volume
  * checks the user may use it from the web, and answers as if it didn't
  * exist if not.
  */
@@ -288,7 +279,7 @@ async function serveWeb(request: Request, env: Env, ctx: ExecutionContext, confi
   }
 }
 
-/** Serves a signed-in browser's request for the web app's API, a Session or a download. */
+/** Serves a signed-in browser's request for the web app's API, a Session, a chunk's upload or a download. */
 async function serveSignedIn(
   request: Request,
   env: Env,
@@ -327,11 +318,18 @@ async function serveSignedIn(
         volume.id,
         route.file,
       );
+    case "chunk":
+      // The app only uploads chunks (ADR 0025): a download goes by file ID.
+      if (request.method !== "PUT") {
+        return new Response("Method not allowed", { status: 405, headers: { Allow: "PUT" } });
+      }
+      annotate({ auth: "cookie" });
+      // The edge cache is keyed by hostname, and nothing reads chunks from
+      // it under this one.
+      return uploadChunk(request, { ...uploadStore(env, ctx, volume, principal), cache: null }, volume.id, route.hash);
     case "export":
     case "sealed chunk":
       // A Backup reads these from the API's hostname, with a key.
-    case "chunk":
-      // Uploads from the web come with a later slice (#212).
       return new Response("Not found", { status: 404 });
     default: {
       const unhandled: never = route;
@@ -564,6 +562,22 @@ async function readForDownload(env: Env, ctx: ExecutionContext, volume: VolumeCo
     }
     throw err;
   }
+}
+
+/** What storing a chunk that `principal` uploads to `volume` needs, but for the edge cache. */
+function uploadStore(env: Env, ctx: ExecutionContext, volume: VolumeConfig, principal: Principal): Omit<UploadStore, "cache"> {
+  return {
+    keys: volumeKeys(env, volume),
+    store: (hash, sealed, keyId) =>
+      volumeObject(env, volume).storeSealedChunk(volume.id, hash, sealed, keyId, {
+        principal: principal.name,
+        grant: principal.grant ?? null,
+        device: principal.device ?? null,
+      }),
+    waitUntil: (promise) => {
+      ctx.waitUntil(promise);
+    },
+  };
 }
 
 /** `volume`'s keys, which the isolate gets from the Volume's object once (ADR 0023). */

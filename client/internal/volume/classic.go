@@ -90,7 +90,17 @@ func (f *FS) Open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Hand
 	}
 	opened := f.beginOpen()
 	defer f.endOpen()
-	r, err := f.open(ctx, o)
+	// Overwritten or superseded, rather than made.
+	replaced := func(e vfs.Entry, r *flarefsv1.OpenResult) bool {
+		return !r.GetCreated() && !e.Folder && replaces(req.Disposition)
+	}
+	r, err := f.open(ctx, o, func(e vfs.Entry, r *flarefsv1.OpenResult) {
+		f.Created(e)
+		if replaced(e, r) {
+			// The content cached is gone.
+			f.extents.Apply([]*flarefsv1.Change{{Id: e.ID, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
+		}
+	})
 	if err != nil {
 		if code(err) == flarefsv1.Code_CODE_SHARING_VIOLATION && len(req.Path) > 0 {
 			// While the folder is still cached, so finding the file's ID
@@ -103,15 +113,12 @@ func (f *FS) Open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Hand
 		return vfs.Entry{}, nil, fmt.Errorf("opening %s: %w", tracing.Quote(strings.Join(req.Path, `\`)), err)
 	}
 	e := meta.EntryOf(r.GetEntry())
-	f.Created(e)
 	empty := r.GetCreated()
-	if !empty && !e.Folder && replaces(req.Disposition) {
-		// Overwritten or superseded: the content cached, and any this
-		// machine was writing to it, is gone, as on a local disk. Opens of a
-		// version from before the one overwritten keep theirs, and what they
-		// haven't saved.
+	if replaced(e, r) {
+		// Any content this machine was writing to it is gone too, as on a
+		// local disk. Opens of a version from before the one overwritten
+		// keep theirs, and what they haven't saved.
 		empty = true
-		f.extents.Apply([]*flarefsv1.Change{{Id: e.ID, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
 		f.work.Leave(e.ID, e.Generation-1)
 		if c := f.work.Peek(e.ID); c != nil {
 			c.Discard()
@@ -167,9 +174,13 @@ func (h *handle) SetDelete(ctx context.Context, pending bool) (vfs.Entry, error)
 	if err != nil {
 		return vfs.Entry{}, err
 	}
-	reply, err := h.fs.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_SetDelete{SetDelete: &flarefsv1.SetDelete{
+	reply, err := h.fs.callRecording(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_SetDelete{SetDelete: &flarefsv1.SetDelete{
 		Id: h.id, Handle: handle, DeletePending: pending,
-	}}})
+	}}}, func(reply *flarefsv1.Reply) {
+		if r := reply.GetSetDelete(); r != nil {
+			h.fs.Updated(meta.EntryOf(r))
+		}
+	})
 	if err != nil {
 		return vfs.Entry{}, fmt.Errorf("marking %d Delete pending (%t): %w", h.id, pending, err)
 	}
@@ -177,9 +188,7 @@ func (h *handle) SetDelete(ctx context.Context, pending bool) (vfs.Entry, error)
 	if r == nil {
 		return vfs.Entry{}, errors.New("the server answered SetDelete with something else")
 	}
-	e := meta.EntryOf(r)
-	h.fs.Updated(e)
-	return h.fs.overlay(e), nil
+	return h.fs.overlay(meta.EntryOf(r)), nil
 }
 
 // Rename implements vfs.Handle.
@@ -188,9 +197,13 @@ func (h *handle) Rename(ctx context.Context, to []string, replace bool) (vfs.Ent
 	if err != nil {
 		return vfs.Entry{}, err
 	}
-	reply, err := h.fs.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Rename{Rename: &flarefsv1.Rename{
+	reply, err := h.fs.callRecording(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Rename{Rename: &flarefsv1.Rename{
 		Id: h.id, Handle: handle, To: to, Replace: replace,
-	}}})
+	}}}, func(reply *flarefsv1.Reply) {
+		if r := reply.GetRename(); r != nil {
+			h.fs.Renamed(meta.EntryOf(r))
+		}
+	})
 	if err != nil {
 		return vfs.Entry{}, fmt.Errorf("renaming %d to %s: %w", h.id, tracing.Quote(strings.Join(to, `\`)), err)
 	}
@@ -199,7 +212,6 @@ func (h *handle) Rename(ctx context.Context, to []string, replace bool) (vfs.Ent
 		return vfs.Entry{}, errors.New("the server answered Rename with something else")
 	}
 	e := meta.EntryOf(r)
-	h.fs.Renamed(e)
 	if h.copy != nil && h.copy.HasContent() {
 		// For a Recovered copy, if it comes to that.
 		_ = h.copy.SetPath(to)
@@ -228,7 +240,13 @@ func (h *handle) Overwrite(ctx context.Context, supersede bool, attributes uint3
 	if supersede {
 		o.Disposition = flarefsv1.Disposition_DISPOSITION_SUPERSEDE
 	}
-	r, err := h.fs.open(ctx, o)
+	r, err := h.fs.open(ctx, o, func(e vfs.Entry, _ *flarefsv1.OpenResult) {
+		if e.ID != h.id {
+			return // another file's, which is refused below
+		}
+		h.fs.Updated(e)
+		h.fs.extents.Apply([]*flarefsv1.Change{{Id: e.ID, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
+	})
 	if err != nil {
 		return vfs.Entry{}, fmt.Errorf("overwriting %s: %w", tracing.Quote(strings.Join(path, `\`)), err)
 	}
@@ -237,8 +255,6 @@ func (h *handle) Overwrite(ctx context.Context, supersede bool, attributes uint3
 		h.fs.releaseQuietly(ctx, r.GetHandle())
 		return vfs.Entry{}, fmt.Errorf("overwriting %s: another file has its name: %w", tracing.Quote(strings.Join(path, `\`)), fs.ErrNotExist)
 	}
-	h.fs.Updated(e)
-	h.fs.extents.Apply([]*flarefsv1.Change{{Id: e.ID, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
 	// Another Session may have saved the file since it was opened here, as
 	// after a reconnect. Opens of a version from before the one overwritten
 	// keep theirs, as in Open, and this one goes on to the current one.
@@ -334,7 +350,7 @@ func (h *handle) openToSave(ctx context.Context) error {
 	if err == nil {
 		o := proto.CloneOf(reopen)
 		o.Path = path
-		r, err = h.fs.open(ctx, o)
+		r, err = h.fs.open(ctx, o, nil)
 	}
 	if err == nil && meta.EntryOf(r.GetEntry()).ID != h.id {
 		h.fs.releaseQuietly(ctx, r.GetHandle())

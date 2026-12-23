@@ -507,7 +507,7 @@ docs/
 
 **What the clean slate changes:**
 - **Local development runs the real backend.** `wrangler dev` runs the Worker, the VolumeDO (with SQLite) and an emulated R2 on the laptop. "Running locally" then means running the actual system, not a separate in-memory imitation, so the old in-memory registry, locker and directory manager go away entirely.
-- **The protobuf API is redesigned around inodes:** `Hello`, `Lookup`, `ReadDir`, `Open`, `Release`, `SetInfo`, `SetDelete`, `Rename`, `Unlink`, `GetExtents`, `MissingChunks`, `Commit`, and `ChangesSince` in Phase 3 (§4.3, ADR 0010). The current path-based `getattr`/`mkdir`/`readdir`/`read` messages are dropped.
+- **The protobuf API is redesigned around inodes:** `Hello`, `Lookup`, `ReadDir`, `Open`, `Release`, `SetInfo`, `SetDelete`, `Rename`, `Unlink`, `GetExtents`, `MissingChunks`, `Commit`, and `ChangesSince` in Phase 3 (§4.3, ADR 0010; built as part of `Hello` instead, ADR 0048). The current path-based `getattr`/`mkdir`/`readdir`/`read` messages are dropped.
 - **Server logic is testable on its own.** The VolumeDO is plain TypeScript + SQL. `@cloudflare/vitest-plugin` (formerly `vitest-pool-workers`) runs it on real workerd with SQLite, and its DO eviction helpers can check that state survives a DO restart.
 - **The client is tested against the real server running locally,** behind a fault-injecting proxy (added latency, dropped connections). Spike S3 needs the same harness.
 
@@ -555,7 +555,7 @@ Also decided:
 ### Phase 3: multi-user and Office locking
 Cloudflare Access auth, per-volume permissions, session grace and reconnect (with `ChangesSince` to catch up), lost-handle handling, and conflicted copies. **Exit criteria, on two machines:** the second person to open a document gets Office's "locked for editing by …" dialog, and Notify works. A Wi-Fi drop shorter than the grace period keeps the lock. A longer drop releases it, and the first person's later save becomes a conflicted copy rather than lost work. No view is stale for longer than a second or two.
 
-**Session grace and resume are built** (#414, ADR 0040). Catching up with `ChangesSince` isn't: a resumed client clears its caches, as after any reconnect.
+**Session grace and resume are built** (#414, ADR 0040). So is catching up after a reconnect (#555, ADR 0048), as part of `Hello` rather than a `ChangesSince` call.
 
 **Web access comes first for browsers.** A web app for a **Volume** (#209) signs browsers in through Access on a hostname of its own, with per-**Volume** email lists, ahead of the rest of this phase (ADR 0026). It's a client that opens a **Session**, with downloads streamed by the Worker (ADR 0025). Its read-only slice can ship before encryption at rest, and its uploads come after #188 and #179. The open questions below concern native clients; a browser's WebSocket carries Access's cookie to the same origin, which the web app's first slice confirms. *Added in the web access grilling, December 2026.*
 

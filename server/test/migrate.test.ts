@@ -2,7 +2,6 @@ import { env } from "cloudflare:workers";
 import {
   createExecutionContext,
   evictDurableObject,
-  runDurableObjectAlarm,
   runInDurableObject,
   waitOnExecutionContext,
 } from "cloudflare:test";
@@ -13,6 +12,7 @@ import { GRACE_NS, MARGIN_NS, RUN_INTERVAL_NS } from "../src/volume/gc";
 import { MIGRATION_LIMITS, needsPass, passInProgress, startPass, type MigrationLimits } from "../src/volume/migrate";
 import type { VolumeObject } from "../src/volume/object";
 import worker from "../src/worker";
+import { runAlarm } from "./alarm";
 import { devAuth } from "./key";
 
 const NS_PER_MS = 1_000_000n;
@@ -96,7 +96,7 @@ async function startPassWith(stub: DurableObjectStub<VolumeObject>, limits: Part
 /** Runs alarms until none is pending, and returns how many ran. */
 async function drain(stub: DurableObjectStub<VolumeObject>): Promise<number> {
   let alarms = 0;
-  while (await runDurableObjectAlarm(stub)) {
+  while (await runAlarm(stub)) {
     alarms++;
   }
   return alarms;
@@ -260,7 +260,7 @@ describe("chunk migration", () => {
     const { name, stub } = fresh();
     const chunks = await plaintext(stub, name, 6);
     await startPassWith(stub, { batchChunks: 2 });
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await runAlarm(stub)).toBe(true);
     // A restart loses the limits, and the alarm too here, which the object schedules again.
     await runInDurableObject(stub, (_, state) => state.storage.deleteAlarm());
     await evictDurableObject(stub);

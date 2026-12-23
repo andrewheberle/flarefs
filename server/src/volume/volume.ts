@@ -513,6 +513,30 @@ export function folderEntry(sql: SqlStorage, id: number): Entry | null {
   return entry?.kind === Kind.FOLDER ? entry : null;
 }
 
+/**
+ * Returns the entries with the IDs `ids`, by ID, read with one query. One
+ * there's none for is left out. The root and a file without a name are
+ * among them, with an empty name.
+ */
+export function entriesById(sql: SqlStorage, ids: Iterable<number>): Map<number, Entry> {
+  const distinct = [...new Set(ids)];
+  const [first] = distinct;
+  if (first === undefined) {
+    return new Map();
+  }
+  if (distinct.length === 1) {
+    // As for a push of one Commit: SQLite counts each ID it takes from a
+    // list as a row read.
+    const entry = findById(sql, first);
+    return new Map(entry === null ? [] : [[first, entry]]);
+  }
+  const rows = sql.exec(
+    `SELECT ${ENTRY_COLUMNS} FROM json_each(?) j CROSS JOIN inodes i ON i.ino = j.value LEFT JOIN dirents d ON d.ino = i.ino`,
+    JSON.stringify(distinct),
+  );
+  return new Map(rows.toArray().map(toEntry).map((entry) => [entry.id, entry]));
+}
+
 function findById(sql: SqlStorage, id: number): Entry | null {
   const row = sql
     .exec(`SELECT ${ENTRY_COLUMNS} FROM inodes i LEFT JOIN dirents d ON d.ino = i.ino WHERE i.ino = ?`, id)

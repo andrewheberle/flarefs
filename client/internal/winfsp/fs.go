@@ -31,6 +31,7 @@ const (
 	// CreateOptions' low 24 bits.
 	fileDirectoryFile    = 0x00000001
 	fileNonDirectoryFile = 0x00000040
+	fileDeleteOnClose    = 0x00001000
 
 	// Dispositions, in CreateOptions' high 8 bits.
 	fileSupersede   = 0
@@ -54,7 +55,8 @@ const (
 	attributeDirectory = 0x10
 	attributeNormal    = 0x80
 
-	// FspCleanupDelete: the last close of a file marked for deletion.
+	// FspCleanupDelete: the last close at a name marked for deletion, which
+	// may be of another file than the one marked (delete.go).
 	cleanupDelete = 0x01
 
 	// NTSTATUS values not in fserr.
@@ -101,6 +103,9 @@ type FS struct {
 	// allocs are the open files by ID, with the size allocated to each
 	// (#411).
 	allocs map[uint64]*allocation
+	// marked are the IDs of open files and folders marked for deletion on
+	// this machine (delete.go).
+	marked map[uint64]bool
 
 	linger lingering
 
@@ -130,6 +135,9 @@ type file struct {
 	h      vfs.Handle
 	// writes is set for an open that can write.
 	writes bool
+	// deleteOnClose is set for an open that marks the file for deletion at
+	// its Cleanup.
+	deleteOnClose bool
 
 	// The rest, up to mu, is guarded by FS.mu.
 
@@ -147,7 +155,7 @@ type file struct {
 	// unsaved is set when the commit at Cleanup failed, or something was
 	// written since Cleanup, so Close commits.
 	unsaved bool
-	// deleted is set once Cleanup was asked to delete the file, so nothing
+	// deleted is set once Cleanup has set out to delete the file, so nothing
 	// written since is to be saved.
 	deleted bool
 }
@@ -164,7 +172,8 @@ func NewFS(ctx context.Context, fsys vfs.Classic, logger *slog.Logger, obs Obser
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	return &FS{ctx: ctx, fsys: fsys, log: logger, obs: obs, files: map[uintptr]*file{}, allocs: map[uint64]*allocation{}}
+	return &FS{ctx: ctx, fsys: fsys, log: logger, obs: obs, files: map[uintptr]*file{}, allocs: map[uint64]*allocation{},
+		marked: map[uint64]bool{}}
 }
 
 // end ends a callback's span, recording *err, and tells the Observer how
@@ -243,7 +252,7 @@ func (f *FS) Open(name string, createOptions, grantedAccess, shareAccess uint32)
 		req.Access.Delete = true
 		describe = storedInfoOf
 	}
-	return f.open(ctx, req, describe)
+	return f.open(ctx, req, createOptions, describe)
 }
 
 // Create creates a file or folder that doesn't exist, and returns the file
@@ -281,7 +290,7 @@ func (f *FS) Create(name string, createOptions, grantedAccess, attributes, share
 		Access:      accessOf(grantedAccess),
 		Share:       shareOf(shareAccess),
 		Attributes:  attributesToStore(attributes, created),
-	}, infoOf)
+	}, createOptions, infoOf)
 	if err != nil {
 		return 0, Info{}, err
 	}
@@ -319,7 +328,7 @@ func (f *FS) allocateAfterOpen(ctx context.Context, fc uintptr, info Info, alloc
 // open makes req, and returns its file context and what describe makes of
 // the entry. It refuses a file whose name the driver still has attached to
 // another (attach.go).
-func (f *FS) open(ctx context.Context, req vfs.OpenRequest, describe func(vfs.Entry) Info) (uintptr, Info, error) {
+func (f *FS) open(ctx context.Context, req vfs.OpenRequest, createOptions uint32, describe func(vfs.Entry) Info) (uintptr, Info, error) {
 	e, h, err := f.fsys.Open(ctx, req)
 	if err != nil {
 		return 0, Info{}, err
@@ -339,7 +348,8 @@ func (f *FS) open(ctx context.Context, req vfs.OpenRequest, describe func(vfs.En
 	}
 	f.next++
 	f.files[f.next] = &file{id: e.ID, folder: e.Folder, h: h, writes: req.Access.Write,
-		name: winPath(req.Path), key: key, gone: make(chan struct{})}
+		deleteOnClose: createOptions&fileDeleteOnClose != 0,
+		name:          winPath(req.Path), key: key, gone: make(chan struct{})}
 	if !e.Folder {
 		a := f.allocs[e.ID]
 		if a == nil {
@@ -448,9 +458,10 @@ func (f *FS) Overwrite(fc uintptr, attributes uint32, replace bool, allocationSi
 }
 
 // Cleanup is the application's last close of a file context. It commits
-// what was written, and releases the Handle; with FspCleanupDelete in
-// flags, it deletes the file or folder instead. WinFsp can't be told if it
-// fails, so a failure is logged, and Close tries the commit again.
+// what was written, and releases the Handle, or deletes the file or folder
+// instead if it's marked for deletion and this is its last close
+// (delete.go). WinFsp can't be told if it fails, so a failure is logged, and
+// Close tries the commit again.
 func (f *FS) Cleanup(fc uintptr, name string, flags uint32) {
 	ctx, span := tracing.Start(f.ctx, "Cleanup")
 	var err error
@@ -461,14 +472,16 @@ func (f *FS) Cleanup(fc uintptr, name string, flags uint32) {
 		return
 	}
 	tracing.SetID(span, fl.id)
-	del := flags&cleanupDelete != 0
+	last := flags&cleanupDelete != 0
 	f.mu.Lock()
 	fl.cleaned = true
-	if del {
+	if last {
+		// Whichever file was marked, as the driver lets go of the name.
 		// Before the file is deleted, so a create that follows finds the
 		// name free.
 		f.deletedLocked(fl)
 	}
+	del := f.deletesLocked(fl, last)
 	f.mu.Unlock()
 	// Cleared before the commit, not after: a write that comes during it
 	// may miss it.
@@ -506,6 +519,7 @@ func (f *FS) Close(fc uintptr) {
 	var deallocate bool
 	if fl != nil {
 		detachLocked(fl)
+		f.forgetMarkLocked(fl.id)
 		if a := f.allocs[fl.id]; a != nil && !fl.folder {
 			if a.opens--; a.opens == 0 {
 				delete(f.allocs, fl.id)
@@ -751,8 +765,11 @@ func (f *FS) SetDelete(fc uintptr, del bool) (err error) {
 		return err
 	}
 	tracing.SetID(span, fl.id)
-	_, err = fl.h.SetDelete(ctx, del)
-	return err
+	if _, err = fl.h.SetDelete(ctx, del); err != nil {
+		return err
+	}
+	f.mark(fl.id, del)
+	return nil
 }
 
 // Rename moves the file or folder to target, replacing a file there if

@@ -14,6 +14,7 @@ import {
   type Reply,
 } from "./gen/flarefs/v1/flarefs_pb";
 import { SignedOut } from "./api";
+import type { Piece } from "./chunker";
 
 /** The protocol version the app speaks. */
 const PROTOCOL_VERSION = 1;
@@ -38,6 +39,13 @@ export type Renewal =
 /** Asks the Worker to renew the sign-in of the Session with ID `session`. */
 export type Renewer = (session: string) => Promise<Renewal>;
 
+/** A file open for writing, through a **Handle** that keeps other writers out until it's released. */
+export interface OpenFile {
+  /** The file as it was when it was opened. */
+  readonly entry: Entry;
+  readonly handle: bigint;
+}
+
 /**
  * What the app needs from a **Session** (ADR 0025): the calls it makes, and
  * the changes pushed to it. Tests give the app a fake.
@@ -56,6 +64,28 @@ export interface VolumeSession {
   rename(path: readonly string[], entry: Entry, to: readonly string[]): Promise<Entry>;
   /** Deletes `entry`, at `path`: a file, or a folder with nothing in it. */
   delete(path: readonly string[], entry: Entry): Promise<void>;
+  /**
+   * Creates the file `path`, empty, and opens it for writing. Refused with
+   * CODE_EXISTS if the name is taken.
+   */
+  createFile(path: readonly string[]): Promise<OpenFile>;
+  /**
+   * Opens the file `path` to replace its content, sharing read, as Office
+   * does. Refused with CODE_SHARING_VIOLATION if it's open elsewhere in a
+   * way that rules that out.
+   */
+  openToReplace(path: readonly string[]): Promise<OpenFile>;
+  /** Which of the chunks with these SHA-256s the Volume doesn't have. */
+  missingChunks(hashes: readonly Uint8Array[]): Promise<readonly Uint8Array[]>;
+  /**
+   * Makes `pieces`, whose chunks the Volume must have, the file's content.
+   * Refused with CODE_MISSING_CHUNK if it lacks one.
+   */
+  commit(file: OpenFile, pieces: readonly Piece[]): Promise<Entry>;
+  /** Releases the file's Handle. Never throws: one that fails means the Session has ended, and its Handles go with it. */
+  release(file: OpenFile): Promise<void>;
+  /** Deletes a file {@link createFile} made, whose content never came, and releases its Handle. Never throws, as {@link release}. */
+  discard(file: OpenFile): Promise<void>;
   /**
    * Calls `listener` with each batch of changes pushed to the Session, and
    * with those its own calls make, which the server doesn't push to it,
@@ -90,9 +120,19 @@ export class Disconnected extends Error {
 export interface Socket {
   binaryType: BinaryType;
   send(data: Uint8Array<ArrayBuffer>): void;
-  close(): void;
+  close(code?: number): void;
   addEventListener(type: "message", listener: (event: MessageEvent<unknown>) => void): void;
   addEventListener(type: "open" | "close" | "error", listener: () => void): void;
+}
+
+/** The close code that says the app is done with its Session, which ends it, and releases its Handles, at once (ADR 0040). */
+const NORMAL_CLOSE = 1000;
+
+/** What a new Session needs to take over one whose connection dropped (ADR 0040). */
+export interface Resumable {
+  readonly session: string;
+  readonly secret: Uint8Array;
+  readonly incarnation: Uint8Array;
 }
 
 type Call = MessageInitShape<typeof ClientMessageSchema>["call"];
@@ -127,6 +167,12 @@ export class WebSocketSession implements VolumeSession {
   private readonly listeners = new Set<(changes: readonly Change[]) => void>();
   private readonly closeListeners = new Set<() => void>();
   private closed = false;
+  /** How many Handles the server may hold for this Session, among them those of Opens not yet answered. */
+  private handles = 0;
+  /** The secret to resume the Session with, from the Hello. */
+  private secret = new Uint8Array(0);
+  /** The Volume's Incarnation, from the Hello. */
+  private incarnation = new Uint8Array(0);
 
   private constructor(
     private readonly socket: Socket,
@@ -151,10 +197,15 @@ export class WebSocketSession implements VolumeSession {
    * sign-in expires within {@link RENEW_MARGIN_MS}, and once more after a
    * call is refused with CODE_SIGN_IN_EXPIRED.
    *
+   * With `dropped`, it takes over that Session, listing none of its Handles,
+   * so that the server releases them now rather than when the dropped
+   * Session's grace ends (ADR 0040): an upload it interrupted would
+   * otherwise find its own file Locked when tried again.
+   *
    * @throws {@link Disconnected} if the socket closes first, or
    * {@link Refused} if the Hello is refused, having closed the socket.
    */
-  static async open(socket: Socket, machine: string, renewer?: Renewer): Promise<WebSocketSession> {
+  static async open(socket: Socket, machine: string, renewer?: Renewer, dropped?: Resumable | null): Promise<WebSocketSession> {
     const session = new WebSocketSession(socket, renewer);
     await new Promise<void>((resolve, reject) => {
       socket.addEventListener("open", () => {
@@ -167,13 +218,20 @@ export class WebSocketSession implements VolumeSession {
     try {
       const { result } = await session.send({
         case: "hello",
-        value: { protocolVersion: PROTOCOL_VERSION, machine, renewsSignIn: renewer !== undefined },
+        value: {
+          protocolVersion: PROTOCOL_VERSION,
+          machine,
+          renewsSignIn: renewer !== undefined,
+          ...(dropped == null ? {} : { resume: { ...dropped, handles: [] } }),
+        },
       });
       if (result.case !== "hello") {
         throw new Error(`the server answered Hello with ${String(result.case)}`);
       }
       session.label = result.value.volumeLabel;
       session.id = result.value.session;
+      session.secret = new Uint8Array(result.value.resumeSecret);
+      session.incarnation = new Uint8Array(result.value.incarnation);
       session.expiresMs = result.value.expiresMs === undefined ? null : Number(result.value.expiresMs);
       return session;
     } catch (err) {
@@ -243,38 +301,124 @@ export class WebSocketSession implements VolumeSession {
    * since `entry` was listed there, as the open is by path.
    */
   private async withDeleteHandle<T>(path: readonly string[], entry: Entry, change: (handle: bigint) => Promise<T>): Promise<T> {
-    const { result: opened } = await this.call({
-      case: "open",
-      value: {
-        path: [...path],
-        disposition: Disposition.OPEN,
-        want: entry.kind === Kind.FOLDER ? Want.FOLDER : Want.FILE,
-        access: { delete: true },
-        share: { read: true, write: true, delete: true },
-      },
+    const { file: opened } = await this.openHandle({
+      path: [...path],
+      disposition: Disposition.OPEN,
+      want: entry.kind === Kind.FOLDER ? Want.FOLDER : Want.FILE,
+      access: { delete: true },
+      share: { read: true, write: true, delete: true },
     });
-    if (opened.case !== "open") {
-      throw new Error(`the server answered Open with ${String(opened.case)}`);
-    }
-    const { handle } = opened.value;
     try {
-      if (opened.value.entry?.id !== entry.id) {
+      if (opened.entry.id !== entry.id) {
         throw new Replaced("another file or folder has taken its name since it was listed");
       }
-      return await change(handle);
+      return await change(opened.handle);
     } finally {
-      // Sent without renewing the sign-in first, as the server takes a
-      // Release from an expired Session. One that fails means the Session
-      // has ended, and its Handles go with it.
+      await this.release(opened);
+    }
+  }
+
+  async createFile(path: readonly string[]): Promise<OpenFile> {
+    const { file, folders } = await this.openHandle({
+      path: [...path],
+      disposition: Disposition.CREATE,
+      want: Want.FILE,
+      // Delete access, for discard.
+      access: { write: true, delete: true },
+      share: { read: true },
+    });
+    this.made(ChangeKind.CREATED, file.entry);
+    this.touched(folders);
+    return file;
+  }
+
+  async openToReplace(path: readonly string[]): Promise<OpenFile> {
+    const { file } = await this.openHandle({
+      path: [...path],
+      disposition: Disposition.OPEN,
+      want: Want.FILE,
+      access: { write: true },
+      share: { read: true },
+    });
+    return file;
+  }
+
+  async missingChunks(hashes: readonly Uint8Array[]): Promise<readonly Uint8Array[]> {
+    const { result } = await this.call({ case: "missingChunks", value: { hashes: [...hashes] } });
+    if (result.case !== "missingChunks") {
+      throw new Error(`the server answered MissingChunks with ${String(result.case)}`);
+    }
+    return result.value.missing;
+  }
+
+  async commit({ entry, handle }: OpenFile, pieces: readonly Piece[]): Promise<Entry> {
+    const { result } = await this.call({
+      case: "commit",
+      value: {
+        id: entry.id,
+        handle,
+        baseGeneration: entry.generation,
+        size: BigInt(pieces.reduce((sum, p) => sum + p.length, 0)),
+        extents: pieces.map((p) => ({ sha256: p.hash, length: p.length })),
+      },
+    });
+    if (result.case !== "commit") {
+      throw new Error(`the server answered Commit with ${String(result.case)}`);
+    }
+    this.made(ChangeKind.CONTENT, result.value);
+    return result.value;
+  }
+
+  async release({ handle }: OpenFile): Promise<void> {
+    // Sent without renewing the sign-in first, as the server takes a Release
+    // from an expired Session.
+    try {
+      const released = await this.send({ case: "release", value: { handle } });
+      this.handles--;
       // The Release is what removes a file marked Delete pending, and so what
       // changes its folder's times.
-      await this.send({ case: "release", value: { handle } }).then(
-        (released) => {
-          this.touched(released.folders);
-        },
-        () => undefined,
-      );
+      this.touched(released.folders);
+    } catch {
+      // The Session has ended.
     }
+  }
+
+  async discard(file: OpenFile): Promise<void> {
+    try {
+      const { result } = await this.call({ case: "setDelete", value: { id: file.entry.id, handle: file.handle, deletePending: true } });
+      if (result.case === "setDelete") {
+        this.made(ChangeKind.INFO, result.value);
+      }
+    } catch {
+      // It stays, empty, for the user to delete.
+    }
+    await this.release(file);
+  }
+
+  /** Makes an Open that registers a **Handle**, and returns it with the folders the Open changed. */
+  private async openHandle(open: Extract<Call, { case: "open" }>["value"]): Promise<{ readonly file: OpenFile; readonly folders: readonly Entry[] }> {
+    // Counted before the reply, as one that's lost can leave a Handle too.
+    this.handles++;
+    try {
+      const { result, folders } = await this.call({ case: "open", value: open });
+      if (result.case !== "open" || result.value.entry === undefined) {
+        throw new Error(`the server answered Open with ${String(result.case)}`);
+      }
+      return { file: { entry: result.value.entry, handle: result.value.handle }, folders };
+    } catch (err) {
+      if (err instanceof Refused) {
+        this.handles--;
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * What the next Session needs to take over this one once its connection
+   * has dropped, or `null` if it held no Handles, as the server then ended it.
+   */
+  get resumable(): Resumable | null {
+    return this.handles > 0 && this.secret.length > 0 ? { session: this.id, secret: this.secret, incarnation: this.incarnation } : null;
   }
 
   /** Tells the listeners of a change this Session made to `entry`. */
@@ -309,9 +453,9 @@ export class WebSocketSession implements VolumeSession {
     this.closeListeners.add(listener);
   }
 
-  /** Ends the Session. */
+  /** Ends the Session, which releases its Handles at once. */
   close(): void {
-    this.socket.close();
+    this.socket.close(NORMAL_CLOSE);
     this.end();
   }
 

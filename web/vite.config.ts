@@ -8,6 +8,9 @@ export default defineConfig({
     // The Worker serves dist/ through Workers Static Assets (server/wrangler.jsonc).
     outDir: "dist",
     sourcemap: true,
+    // Keeps the licence notices of code the app is built from, such as the
+    // chunker's.
+    rolldownOptions: { output: { comments: { legal: true } } },
   },
   test: {
     include: ["test/**/*.test.ts"],

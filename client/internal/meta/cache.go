@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -27,7 +28,8 @@ type Caller interface {
 // is fetched whole by ReadDir on the first lookup in it, so every name in it,
 // present or not, is answered locally after that. Entries stay valid while
 // the Session is up: a push from another Session updates or invalidates
-// what it changed, and a reconnect invalidates everything.
+// what it changed, and a reconnect applies the changes it missed, or
+// invalidates everything if it can't be sent them (ADR 0048).
 type Cache struct {
 	call Caller
 
@@ -37,10 +39,6 @@ type Cache struct {
 	// epoch counts invalidations, so a reply fetched before one isn't
 	// cached after it.
 	epoch uint64
-	// moves counts changes that can move names: pushes, resets, and this
-	// Session's own changes. Unlike epoch, a folder's new times, from the
-	// reply to this Session's call (Folders), don't count.
-	moves uint64
 	nodes map[uint64]*node
 	dirs  map[uint64]*listing
 	// fetches are the ReadDirs in flight, so concurrent lookups in one
@@ -388,7 +386,8 @@ func (c *Cache) fetchRoot(ctx context.Context) (vfs.Entry, error) {
 	return e, nil
 }
 
-// Apply brings the cache up to date with a push from another Session. A
+// Apply brings the cache up to date with a push from another Session, or
+// with the changes a reconnect missed, which can include this one's own. A
 // change that carries the file's entry updates the cached entry and moves
 // its name between the cached listings, and a removal takes the name out of
 // its folder's listing; any other change drops what it changed. It doesn't
@@ -406,7 +405,6 @@ func (c *Cache) Apply(changes []*flarefsv1.Change) {
 	// A listing fetched before the push mustn't be stored over what it
 	// patches.
 	c.epoch++
-	c.moves++
 	observer := c.observer
 	for _, ch := range changes {
 		id, parent, kind := ch.GetId(), ch.GetParent(), ch.GetKind()
@@ -440,7 +438,11 @@ func (c *Cache) Apply(changes []*flarefsv1.Change) {
 	c.mu.Unlock()
 
 	if observer != nil {
-		observer.Changed(observed)
+		// A catch-up can bring tens of thousands, and an observer may
+		// compare each with the rest it's told of at once.
+		for part := range slices.Chunk(observed, maxObserved) {
+			observer.Changed(part)
+		}
 	}
 	if inv == nil {
 		return
@@ -452,6 +454,9 @@ func (c *Cache) Apply(changes []*flarefsv1.Change) {
 		inv.InvalidateInode(id)
 	}
 }
+
+// maxObserved is the most changes an observer is told of at once.
+const maxObserved = 1000
 
 // folderLocked records the entry of a folder whose names changed, as the
 // server sent it with the change or the reply to the call that made it
@@ -559,14 +564,13 @@ func (c *Cache) dropLocked(ch *flarefsv1.Change, n *node, nameChanged bool) {
 	}
 }
 
-// Reset invalidates everything, for a reconnect: changes made while the
-// Session was down were never pushed. Where each file is stays known, so
+// Reset invalidates everything, for a reconnect that couldn't be sent the
+// changes made while the Session was down. Where each file is stays known, so
 // its attributes can be fetched again.
 func (c *Cache) Reset() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.epoch++
-	c.moves++
 	for _, n := range c.nodes {
 		n.entry = nil
 	}

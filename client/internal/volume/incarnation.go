@@ -235,9 +235,14 @@ func (c *eraCaller) Send(ctx context.Context, msg *flarefsv1.ClientMessage) (fun
 // dropped, and changes not yet saved are saved as Recovered copies in the
 // background. The first Incarnation seen is only remembered, as a server
 // from before Incarnations, which gives none, leaves things as they are.
+// Unless the Session catches up on the changes it missed (ADR 0048), the
+// caches are cleared.
 func (v *Volume) Hello(info session.Info) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	if !info.CaughtUp {
+		v.cur.Load().fs.Reset()
+	}
 	first := !v.greeted
 	v.greeted = true
 	if len(info.Incarnation) == 0 {
@@ -429,6 +434,9 @@ func (v *Volume) MetadataStats() meta.Stats {
 
 // Apply is for the Session's OnChanges: see FS.Apply.
 func (v *Volume) Apply(changes []*flarefsv1.Change) { v.cur.Load().fs.Apply(changes) }
+
+// CatchUp is for the Session's OnCatchUp: see FS.CatchUp.
+func (v *Volume) CatchUp(changes []*flarefsv1.Change) { v.cur.Load().fs.CatchUp(changes) }
 
 // Folders is for the Session's OnFolders.
 func (v *Volume) Folders(folders []*flarefsv1.Entry) { v.cur.Load().fs.Folders(folders) }
