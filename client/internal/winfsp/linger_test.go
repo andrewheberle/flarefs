@@ -131,7 +131,12 @@ func TestNotPrompted(t *testing.T) {
 		{"closed at once", fileReadData | fileWriteData, func(f *FS, fc uintptr) { f.Cleanup(fc, `\Docs\a.txt`, 0); f.Close(fc) }},
 		{"still open", fileReadData | fileWriteData, func(*FS, uintptr) {}},
 		{"only read", fileReadData, func(f *FS, fc uintptr) { f.Cleanup(fc, `\Docs\a.txt`, 0) }},
-		{"deleted", fileReadData | fileWriteData | accessDelete, func(f *FS, fc uintptr) { f.Cleanup(fc, `\Docs\a.txt`, cleanupDelete) }},
+		{"deleted", fileReadData | fileWriteData | accessDelete, func(f *FS, fc uintptr) {
+			if err := f.SetDelete(fc, true); err != nil {
+				panic(err)
+			}
+			f.Cleanup(fc, `\Docs\a.txt`, cleanupDelete)
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

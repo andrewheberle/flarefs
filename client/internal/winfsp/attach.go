@@ -25,7 +25,7 @@ import (
 // refuses such an open. A name is attached from an open until the driver
 // lets go of it, which it does at:
 //   - the open's Close, not its Cleanup, as a view can outlive its handle;
-//   - a Cleanup that deletes the file, for every open of it;
+//   - a Cleanup with FspCleanupDelete, for every open of the name;
 //   - a rename on this machine onto the name, for every open of the file
 //     that was there.
 //
@@ -83,8 +83,8 @@ func detachLocked(fl *file) {
 	}
 }
 
-// deletedLocked detaches every open of fl's name, as the driver does when a
-// Cleanup deletes the file, with f.mu held.
+// deletedLocked detaches every open of fl's name, as the driver does at a
+// Cleanup with FspCleanupDelete, with f.mu held.
 func (f *FS) deletedLocked(fl *file) {
 	if fl.detached {
 		return // the name may be another file's by now
