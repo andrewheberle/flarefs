@@ -125,11 +125,17 @@ func (f *FS) abandon(ctx context.Context, removed uint64) {
 	if removed == 0 {
 		return
 	}
-	if err := f.work.Abandon(ctx, removed); err != nil {
-		f.log.WarnContext(ctx, "can't note yet that a deleted file's changes aren't to be saved: a crash before it's closed could leave a Recovered copy",
-			slog.Uint64("id", removed), slog.Any("err", err))
-	}
+	f.noteAbandoned(ctx, removed, f.work.Abandon)
 	f.dropped(removed)
+}
+
+// noteAbandoned abandons Working copies of the deleted file id, with abandon,
+// and logs a failure.
+func (f *FS) noteAbandoned(ctx context.Context, id uint64, abandon func(context.Context, uint64) error) {
+	if err := abandon(ctx, id); err != nil {
+		f.log.WarnContext(ctx, "can't note yet that a deleted file's changes aren't to be saved: a crash before it's closed could leave a Recovered copy",
+			slog.Uint64("id", id), slog.Any("err", err))
+	}
 }
 
 // Rename implements vfs.FileSystem.

@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
+	"math"
 	"slices"
 	"sort"
 	"sync"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/andrewheberle/flarefs/client/internal/data"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/logattr"
 	"github.com/andrewheberle/flarefs/client/internal/meta"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
@@ -55,6 +58,9 @@ type handle struct {
 	// entry is the file as it was when it was opened, or as it last was in
 	// the open's version (noteVersion).
 	entry vfs.Entry
+	// path is where the application opened the file, or has moved it since,
+	// for a Classic open.
+	path []string
 	// gen is the file's Generation when it was opened, or overwritten: the
 	// base for a Working copy that starts empty.
 	gen     uint64
@@ -152,13 +158,19 @@ func (h *handle) checkStale() error {
 		return nil
 	}
 	h.mu.Lock()
-	stale := h.stale
+	stale, known := h.stale, h.content != nil
 	h.mu.Unlock()
-	if stale {
-		return h.errStale()
+	if !stale || h.late() && (known || h.copy.HasContent()) {
+		return nil
 	}
-	return nil
+	return h.errStale()
 }
+
+// late reports whether the application has closed the file, so that what
+// still reads and writes through h is a view of it (ADR 0047). The view keeps
+// to the version it shows, and its changes go to a Conflicted copy if the
+// file has moved on, so h isn't stale while it has that version.
+func (h *handle) late() bool { return h.cleaning.Load() }
 
 // beginCommit and endCommit bracket a Commit of the file id by this
 // Session. When the file's last one ends, an open that learned of a newer
@@ -397,37 +409,40 @@ func (h *handle) serverContent(ctx context.Context) (*data.File, error) {
 	return content, nil
 }
 
-// WriteAt implements vfs.File. A write refused after Cleanup because
-// another Session changed the file is logged, once: it came through a view,
-// and a program that doesn't flush the view isn't told (ADR 0047).
+// WriteAt implements vfs.File. A write that fails after the application has
+// closed the file is logged, once: it came through a view, and a program
+// that doesn't flush the view isn't told (ADR 0047).
 func (h *handle) WriteAt(ctx context.Context, p []byte, off int64) (int, error) {
 	n, err := h.writeAt(ctx, p, off)
-	if errors.Is(err, vfs.ErrChangedElsewhere) {
-		h.logLateWrite(ctx)
+	if err != nil && h.late() {
+		h.logLateWrite(ctx, err)
 	}
 	return n, err
 }
 
-// logLateWrite logs that a write made after Cleanup is lost, the first
-// time it's called after Cleanup.
-func (h *handle) logLateWrite(ctx context.Context) {
+// logLateWrite logs that a late write failed with err, the first time it's
+// called.
+func (h *handle) logLateWrite(ctx context.Context, err error) {
 	h.mu.Lock()
-	log := h.cleaned && !h.lateLogged
-	h.lateLogged = h.lateLogged || log
+	log := !h.lateLogged
+	h.lateLogged = true
+	path := h.path
 	h.mu.Unlock()
 	if !log {
 		return
 	}
-	attrs := []any{slog.Uint64("id", h.id)}
-	if path, err := h.fs.Path(ctx, h.id); err == nil {
-		attrs = append(attrs, tracing.LogPath("file", path))
-	}
-	h.fs.log.WarnContext(ctx, "another machine changed a file mapped into memory here: what a program wrote through its view of the file after its close is lost", attrs...)
+	h.fs.log.WarnContext(ctx, "can't keep what a program wrote through its view of a file after closing it: that's lost",
+		slog.Uint64("id", h.id), tracing.LogPath("file", path), logattr.Local("err", err))
 }
 
 func (h *handle) writeAt(ctx context.Context, p []byte, off int64) (int, error) {
 	if err := h.canWrite(); err != nil {
 		return 0, err
+	}
+	write := h.copy.WriteAt
+	if h.late() {
+		h.leaveIfMovedOn(ctx)
+		write = h.copy.WriteLateAt
 	}
 	if err := h.fill(ctx, false); err != nil {
 		return 0, err
@@ -441,15 +456,43 @@ func (h *handle) writeAt(ctx context.Context, p []byte, off int64) (int, error) 
 		return 0, err
 	}
 	defer done()
-	return h.copy.WriteAt(ctx, p, off)
+	return write(ctx, p, off)
 }
+
+// leaveIfMovedOn leaves the Working copy to the opens of its version if
+// another Session has saved or deleted the file since, as the file's next
+// open would: a late write is about to change it, and mustn't reach a newer
+// version, nor count as its growth.
+func (h *handle) leaveIfMovedOn(ctx context.Context) {
+	moved := func() uint64 {
+		e, err := h.fs.Cache.GetInfo(ctx, h.id)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return math.MaxUint64
+		case err != nil || e.Generation <= h.copy.Generation():
+			return 0 // if that isn't known, the save finds out
+		}
+		return e.Generation
+	}
+	gen := moved()
+	if gen > 0 && h.fs.committing(h.id) {
+		// It may be this Session's own Commit's Generation, which the
+		// Working copy hasn't gone on to yet.
+		h.fs.waitCommits(h.id)
+		gen = moved()
+	}
+	h.fs.work.LeaveCopy(h.copy, gen)
+}
+
+// older reports whether the Working copy is an older version's.
+func (h *handle) older() bool { return h.fs.work.Current(h.id) != h.copy }
 
 // reserve reserves the growth of the file that taking the Working copy to
 // size bytes may add, as FS.reserve does. An older version's is no growth of
 // the file: its changes go to a Conflicted copy, whose room the server
 // checks.
 func (h *handle) reserve(ctx context.Context, size int64) (done func(), err error) {
-	if h.fs.work.Current(h.id) != h.copy {
+	if h.older() {
 		return func() {}, nil
 	}
 	return h.fs.reserve(ctx, h.id, size, h.fs.growthOf(h.id), h.committedSize)
@@ -511,9 +554,14 @@ func (h *handle) fill(ctx context.Context, empty bool) (err error) {
 		return nil
 	}
 	h.mu.Lock()
-	created, gen := h.created, h.gen
+	created, gen, content := h.created, h.gen, h.content
+	st := work.State{Generation: gen, Path: h.path}
 	h.mu.Unlock()
-	st := work.State{Generation: gen}
+	if h.late() && content != nil && content.Content().Generation == h.copy.Generation() {
+		// The view's version, whatever has become of the file. The Commit
+		// gives it the path the file has by then, if it's still there.
+		return h.fillWith(ctx, st, content.Content())
+	}
 	if path, err := h.fs.Path(ctx, h.id); err == nil {
 		st.Path = path
 	}
@@ -532,9 +580,6 @@ func (h *handle) fill(ctx context.Context, empty bool) (err error) {
 	if empty || created {
 		return h.copy.Fill(st, nil)
 	}
-	ctx, span := tracing.Start(ctx, "fill")
-	defer tracing.End(span, &err)
-	tracing.SetID(span, h.id)
 	c, err := h.fs.extents.Get(ctx, h.id)
 	if err != nil {
 		return err
@@ -542,6 +587,14 @@ func (h *handle) fill(ctx context.Context, empty bool) (err error) {
 	if err := h.sameGeneration(c.Generation); err != nil {
 		return err
 	}
+	return h.fillWith(ctx, st, c)
+}
+
+// fillWith gives the Working copy the server's content c.
+func (h *handle) fillWith(ctx context.Context, st work.State, c data.Content) (err error) {
+	ctx, span := tracing.Start(ctx, "fill")
+	defer tracing.End(span, &err)
+	tracing.SetID(span, h.id)
 	st.Generation = c.Generation
 	if span.IsRecording() {
 		span.SetAttributes(attribute.Int64("flarefs.bytes", c.Size))
@@ -606,6 +659,16 @@ func (h *handle) Flush(ctx context.Context) error {
 	cleaned := h.cleaned
 	h.mu.Unlock()
 	if cleaned {
+		h.leaveIfMovedOn(ctx)
+		if h.older() {
+			// The server would refuse to save it on top of a newer version,
+			// or has no file to save it to.
+			_, err := h.fs.commit(ctx, h.copy, h.id, 0, true)
+			if errors.Is(err, errConflicted) {
+				return fmt.Errorf("%w: %w", vfs.ErrChangedElsewhere, err)
+			}
+			return err
+		}
 		if err := h.openToSave(ctx); err != nil {
 			return err
 		}
@@ -823,7 +886,9 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 			f.savedCopy(id, uint64(size), c)
 		}
 		if lost || code(err) == flarefsv1.Code_CODE_STALE_GENERATION {
-			if path, err := f.Path(ctx, id); err == nil {
+			path, err := f.Path(ctx, id)
+			gone := errors.Is(err, fs.ErrNotExist)
+			if err == nil {
 				st.Path = path
 			}
 			if c.Abandoned() {
@@ -834,7 +899,10 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 				return 0, err
 			}
 			msg := "another machine changed the file first: saved this machine's changes as a Conflicted copy"
-			if lost {
+			switch {
+			case lost && !counted && gone:
+				msg = "another machine deleted the file first: saved this machine's changes as a Conflicted copy"
+			case lost && counted:
 				msg = "the file couldn't be opened again to save it, after a reconnect or for writes made after its close: saved this machine's changes as a Conflicted copy"
 			}
 			f.log.WarnContext(ctx, msg, tracing.LogPath("file", st.Path), tracing.LogPath("conflicted_copy", where))

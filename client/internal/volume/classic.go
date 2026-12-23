@@ -76,7 +76,9 @@ func (f *FS) Open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Hand
 			if err := check(e, req.Want); err != nil {
 				return vfs.Entry{}, nil, fmt.Errorf("opening %s: %w", tracing.Quote(strings.Join(req.Path, `\`)), err)
 			}
-			return e, f.newHandle(e, 0, false, o, 0, keptShareMode(req)), nil
+			h := f.newHandle(e, 0, false, o, 0, keptShareMode(req))
+			h.path = req.Path
+			return e, h, nil
 		case missing && req.Disposition == vfs.DispositionOpenIf:
 			// The server creates it.
 		default:
@@ -131,6 +133,7 @@ func (f *FS) Open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Hand
 		}
 	}
 	h := f.newHandle(e, r.GetHandle(), empty, o, opened, keptShareMode(req))
+	h.path = req.Path
 	return f.overlay(e), h, nil
 }
 
@@ -212,6 +215,9 @@ func (h *handle) Rename(ctx context.Context, to []string, replace bool) (vfs.Ent
 		return vfs.Entry{}, errors.New("the server answered Rename with something else")
 	}
 	e := meta.EntryOf(r)
+	h.mu.Lock()
+	h.path = to
+	h.mu.Unlock()
 	if h.copy != nil && h.copy.HasContent() {
 		// For a Recovered copy, if it comes to that.
 		_ = h.copy.SetPath(to)
@@ -410,6 +416,8 @@ func (h *handle) cleanupDelete(ctx context.Context) {
 			h.copy.Discard()
 		}
 	}
+	// Nor is what was written to an earlier version saved.
+	h.fs.noteAbandoned(ctx, h.id, h.fs.work.AbandonOlder)
 	h.fs.dropped(h.id)
 	// The server says nothing to this Session when it removes the file.
 	h.releaseAtCleanup(ctx, func() { h.fs.Stale(h.id) })

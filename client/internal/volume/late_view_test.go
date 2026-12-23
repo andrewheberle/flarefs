@@ -1,0 +1,420 @@
+package volume
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+
+	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/session"
+	"github.com/andrewheberle/flarefs/client/internal/vfs"
+	"github.com/andrewheberle/flarefs/client/internal/winfsp"
+)
+
+const (
+	viewPath = `\Docs\a.txt`
+	pageSize = 4096
+
+	// What WinFsp's callbacks are given.
+	ntOpen          = 1 << 24 // FILE_OPEN, with no options
+	ntRead          = 0x0001
+	ntWrite         = 0x0002
+	ntDelete        = 0x00010000
+	ntShareAll      = 7
+	ntCleanupDelete = 0x01
+)
+
+// viewed is a file of 5,000 'o's, mapped here by a program that has closed
+// it: the adapter's callbacks, over this package's FS on a fake server. The
+// layers' own tests each fake the other, and so missed what the two do
+// together (#615, #616).
+type viewed struct {
+	t      *testing.T
+	s      *server
+	fsys   *FS
+	w      *winfsp.FS
+	fc     uintptr
+	logged logBuffer
+	// shows is what the view shows.
+	shows []byte
+}
+
+// newViewed opens the file, and has the kernel read it for the view. With
+// wrote, the program writes to it too. Then it closes the file.
+func newViewed(t *testing.T, wrote bool) *viewed {
+	t.Helper()
+	v := &viewed{t: t, s: newServer(), shows: bytes.Repeat([]byte("o"), 5000)}
+	v.s.mu.Lock()
+	v.s.put(3, v.shows)
+	v.s.mu.Unlock()
+	v.shows = bytes.Clone(v.shows)
+	v.fsys = newWriteFS(t, v.s, t.TempDir(), func(o *Options) { o.Logger = slog.New(slog.NewTextHandler(&v.logged, nil)) })
+	v.fsys.SetUsage(session.Usage{Limited: true, Size: 1 << 20, Used: 5000})
+	v.w = winfsp.NewFS(t.Context(), v.fsys, slog.New(slog.NewTextHandler(&v.logged, nil)), nil)
+	v.fc = v.open(ntRead | ntWrite)
+	if wrote {
+		v.write(v.fc, "mine")
+		copy(v.shows, "mine")
+	}
+	if got := v.read(v.fc); got != string(v.shows) {
+		t.Fatalf("the view shows %s, want %s", brief(got), brief(string(v.shows)))
+	}
+	v.w.Cleanup(v.fc, viewPath, 0)
+	return v
+}
+
+func (v *viewed) open(access uint32) uintptr {
+	v.t.Helper()
+	fc, _, err := v.w.Open(viewPath, ntOpen, access, ntShareAll)
+	if err != nil {
+		v.t.Fatal(err)
+	}
+	return fc
+}
+
+func (v *viewed) read(fc uintptr) string {
+	v.t.Helper()
+	b := make([]byte, 4*pageSize)
+	n, err := v.w.Read(fc, b, 0)
+	if err != nil && !errors.Is(err, io.EOF) {
+		v.t.Fatal(err)
+	}
+	return string(b[:n])
+}
+
+func (v *viewed) write(fc uintptr, s string) {
+	v.t.Helper()
+	if _, _, err := v.w.Write(fc, []byte(s), 0, false, false); err != nil {
+		v.t.Fatal(err)
+	}
+}
+
+// late has the program write "LATE" at the start of a page of the view, and
+// Windows write the page back: all of it, with zeros past the file's end.
+func (v *viewed) late(page int) winfsp.Info {
+	v.t.Helper()
+	off := page * pageSize
+	copy(v.shows[off:], "LATE")
+	b := make([]byte, pageSize)
+	want := copy(b, v.shows[off:])
+	n, info, err := v.w.Write(v.fc, b, uint64(off), false, true)
+	if err != nil || n != want {
+		v.t.Errorf("the late write = %d, %v; want %d bytes written", n, err, want)
+	}
+	return info
+}
+
+// changed has another Session save the file, and this one hear of it.
+func (v *viewed) changed(content string) {
+	v.s.commitElsewhere(3, []byte(content))
+	pushContent(v.s, v.fsys, 3)
+}
+
+// apply changes what's on the server, as another Session would, and has this
+// one hear of it.
+func (v *viewed) apply(kind flarefsv1.ChangeKind, id uint64, do func()) {
+	v.s.mu.Lock()
+	do()
+	ch := &flarefsv1.Change{Id: id, Parent: 2, Kind: kind}
+	if v.s.files[id] != nil {
+		ch.Entry = v.s.entry(id)
+	}
+	v.s.mu.Unlock()
+	v.fsys.Apply([]*flarefsv1.Change{ch})
+}
+
+func (v *viewed) deleted() {
+	v.apply(flarefsv1.ChangeKind_CHANGE_KIND_UNLINKED, 3, func() { delete(v.s.files, 3) })
+}
+
+// replaced has another Session save as Word does, up to deleting the
+// document it renamed out of the way.
+func (v *viewed) replaced() {
+	v.apply(flarefsv1.ChangeKind_CHANGE_KIND_RENAMED_FROM, 3, func() { v.s.files[3].name = "~WRL0001.tmp" })
+	v.apply(flarefsv1.ChangeKind_CHANGE_KIND_RENAMED_TO, 3, func() {})
+	v.apply(flarefsv1.ChangeKind_CHANGE_KIND_CREATED, 50, func() { v.s.files[50] = &sfile{parent: 2, name: "a.txt", gen: 1, content: []byte("new")} })
+}
+
+// brief describes s by its runs of one letter, so that a failure can be read.
+func brief(s string) string {
+	var out []string
+	for i := 0; i < len(s); {
+		j := i
+		for j < len(s) && s[j] == s[i] {
+			j++
+		}
+		if j-i < 4 {
+			out = append(out, s[i:j])
+		} else {
+			out = append(out, fmt.Sprintf("<%d %q>", j-i, s[i:i+1]))
+		}
+		i = j
+	}
+	return strings.Join(out, "")
+}
+
+// wantConflicted checks that the Conflicted copy has what the view shows.
+func (v *viewed) wantConflicted() {
+	v.t.Helper()
+	got, ok := v.s.named(2, conflictedA)
+	if !ok || got != string(v.shows) {
+		v.t.Errorf("the Conflicted copy has %s, %t; want what the view shows, %s", brief(got), ok, brief(string(v.shows)))
+	}
+	if log := v.logged.String(); strings.Contains(log, "lost") {
+		v.t.Errorf("logged that something was lost: %s", log)
+	}
+}
+
+// TestLateWriteAfterAnotherSessionsChange has another Session save the file,
+// in place, before a page of the view is written back. The view's version is
+// kept whole in a Conflicted copy, whatever size the file has now, and
+// programs here that open the newer version read and save that alone (#615).
+func TestLateWriteAfterAnotherSessionsChange(t *testing.T) {
+	for _, wrote := range []bool{false, true} {
+		for _, saved := range []struct{ name, content string }{
+			{"as long", strings.Repeat("t", 5000)}, {"shorter", "ttt"}, {"within the page", strings.Repeat("t", 4100)},
+			{"longer", strings.Repeat("t", 9000)}, {"empty", ""},
+		} {
+			for _, page := range []int{0, 1} {
+				for _, opened := range []string{"", "before", "after"} {
+					t.Run(fmt.Sprintf("wrote=%t, saved %s, page %d, opened=%s", wrote, saved.name, page, opened), func(t *testing.T) {
+						v := newViewed(t, wrote)
+						v.changed(saved.content)
+						var newer uintptr
+						open := func() {
+							newer = v.open(ntRead | ntWrite)
+							if got := v.read(newer); got != saved.content {
+								t.Errorf("the newer version reads %s, want %s", brief(got), brief(saved.content))
+							}
+						}
+						if opened == "before" {
+							open()
+						}
+						if info := v.late(page); info.FileSize != uint64(len(saved.content)) {
+							t.Errorf("the late write gives the file %d bytes, want the newest version's %d", info.FileSize, len(saved.content))
+						}
+						if opened == "after" {
+							open()
+						}
+						file := saved.content
+						if opened != "" {
+							v.write(newer, "NEW")
+							file = "NEW" + saved.content[min(3, len(saved.content)):]
+							if got := v.read(newer); got != file {
+								t.Errorf("the newer version reads %s once written, want %s", brief(got), brief(file))
+							}
+							if got := v.read(v.fc); got != string(v.shows) {
+								t.Errorf("the view's version reads %s, want %s", brief(got), brief(string(v.shows)))
+							}
+							v.w.Cleanup(newer, viewPath, 0)
+							v.w.Close(newer)
+						}
+						v.w.Close(v.fc)
+						v.wantConflicted()
+						if got, _ := v.s.content(3); got != file {
+							t.Errorf("the file has %s, want %s", brief(got), brief(file))
+						}
+						if n := v.fsys.work.Len(); n != 0 {
+							t.Errorf("%d Working copies left", n)
+						}
+					})
+				}
+			}
+		}
+	}
+}
+
+// TestLateWriteBeforeAnotherSessionsChange is for a page written back before
+// another Session saves the file. A program here that then opens the newer
+// version doesn't get the view's changes with it.
+func TestLateWriteBeforeAnotherSessionsChange(t *testing.T) {
+	for _, wrote := range []bool{false, true} {
+		t.Run(fmt.Sprintf("wrote=%t", wrote), func(t *testing.T) {
+			v := newViewed(t, wrote)
+			v.late(0)
+			v.changed("ttt")
+			newer := v.open(ntRead | ntWrite)
+			if got := v.read(newer); got != "ttt" {
+				t.Errorf("the newer version reads %s, want ttt", brief(got))
+			}
+			v.write(newer, "NEW")
+			v.late(1)
+			v.w.Cleanup(newer, viewPath, 0)
+			v.w.Close(newer)
+			v.w.Close(v.fc)
+			v.wantConflicted()
+			if got, _ := v.s.content(3); got != "NEW" {
+				t.Errorf("the file has %s, want NEW", brief(got))
+			}
+		})
+	}
+}
+
+// TestLateWriteToADeletedFile has another Session delete the file, or
+// replace it as Word does and then delete it. The view's version is kept in
+// a Conflicted copy, named after the file the program opened (#616).
+func TestLateWriteToADeletedFile(t *testing.T) {
+	for _, wrote := range []bool{false, true} {
+		for _, tt := range []struct {
+			name          string
+			before, after func(v *viewed) // the late write
+			file          string          // at its name in the end
+		}{
+			{"deleted", (*viewed).deleted, nil, ""},
+			{"deleted after", nil, (*viewed).deleted, ""},
+			{"replaced, then deleted", func(v *viewed) { v.replaced(); v.deleted() }, nil, "new"},
+			{"replaced, then deleted after", (*viewed).replaced, (*viewed).deleted, "new"},
+			{"changed, then deleted", func(v *viewed) { v.changed("ttt"); v.deleted() }, nil, ""},
+			{"changed, then deleted after", func(v *viewed) { v.changed("ttt") }, (*viewed).deleted, ""},
+		} {
+			t.Run(fmt.Sprintf("%s, wrote=%t", tt.name, wrote), func(t *testing.T) {
+				v := newViewed(t, wrote)
+				if tt.before != nil {
+					tt.before(v)
+				}
+				v.late(0)
+				if tt.after != nil {
+					tt.after(v)
+				}
+				if info := v.late(1); info.FileSize != 5000 {
+					t.Errorf("the late write gives the deleted file %d bytes, want the 5000 of the view's version", info.FileSize)
+				}
+				v.w.Close(v.fc)
+				v.wantConflicted()
+				if got, ok := v.s.named(2, "a.txt"); got != tt.file || ok != (tt.file != "") {
+					t.Errorf("a.txt has %q, %t; want %q", got, ok, tt.file)
+				}
+				if n := v.fsys.work.Len(); n != 0 {
+					t.Errorf("%d Working copies left", n)
+				}
+			})
+		}
+	}
+}
+
+// TestLateWriteToAFileDeletedHere has another program here delete the file
+// while the view lasts. What's written through the view goes nowhere, as on
+// a local disk, and nothing brings the file back (#402), whether or not the
+// view shows the version that's deleted.
+func TestLateWriteToAFileDeletedHere(t *testing.T) {
+	for _, tt := range []struct{ wrote, changed bool }{{false, false}, {true, false}, {false, true}, {true, true}} {
+		t.Run(fmt.Sprintf("%+v", tt), func(t *testing.T) {
+			v := newViewed(t, tt.wrote)
+			if tt.changed {
+				v.changed("ttt")
+			}
+			v.late(0)
+			d := v.open(ntDelete)
+			if err := v.w.SetDelete(d, true); err != nil {
+				t.Fatal(err)
+			}
+			v.w.Cleanup(d, viewPath, ntCleanupDelete)
+			v.w.Close(d)
+			v.late(1)
+			v.w.Close(v.fc)
+			for id, f := range v.s.files {
+				if f.parent == 2 {
+					t.Errorf("file %d, %q, is there with %s", id, f.name, brief(string(f.content)))
+				}
+			}
+			// One left here would be recovered at the next start.
+			if n := v.fsys.work.Len(); n != 0 {
+				t.Errorf("%d Working copies left", n)
+			}
+		})
+	}
+}
+
+// TestLateWriteDuringASaveHere writes through a view while another program
+// here saves the file. The save's Generation can be known before the Working
+// copy they share has gone on to it, which mustn't pass for another
+// Session's change.
+func TestLateWriteDuringASaveHere(t *testing.T) {
+	v := newViewed(t, false)
+	_, h := mustOpen(t, v.fsys, classicWrite)
+	mustWrite(t, h, "o", 0)
+	c := h.(*handle).copy
+	v.fsys.beginCommit(3)
+	v.changed(strings.Repeat("o", 5000))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		v.late(0)
+	}()
+	select {
+	case <-done:
+		t.Error("the late write didn't wait for the save")
+	case <-time.After(50 * time.Millisecond):
+	}
+	c.Advance(2)
+	v.fsys.endCommit(3)
+	<-done
+	if v.fsys.work.Current(3) != c {
+		t.Error("the view's version was taken for an older one")
+	}
+}
+
+// TestLateWriteAfterAnOverwriteHere has a program here overwrite the file
+// while a view of it lasts. The two share a Working copy, which is empty
+// then: the view's version mustn't go back into it.
+func TestLateWriteAfterAnOverwriteHere(t *testing.T) {
+	v := newViewed(t, false)
+	req := classicWrite
+	req.Disposition = vfs.DispositionOverwrite
+	_, h := mustOpen(t, v.fsys, req)
+	if _, _, err := v.w.Write(v.fc, []byte("LATE"), 0, false, true); err == nil {
+		t.Error("a write through the view of what was overwritten succeeded")
+	}
+	mustWrite(t, h, "over", 0)
+	if err := errors.Join(h.Cleanup(t.Context(), false), h.Close()); err != nil {
+		t.Fatal(err)
+	}
+	v.w.Close(v.fc)
+	if got, _ := v.s.content(3); got != "over" {
+		t.Errorf("the file has %s, want over", brief(got))
+	}
+	if n := strings.Count(v.logged.String(), "that's lost"); n != 1 {
+		t.Errorf("logged %d times that the write is lost, want once: %s", n, v.logged.String())
+	}
+}
+
+// TestLateWriteAfterAConflictedSave closes a file whose changes go to a
+// Conflicted copy, and then writes through its view. The view shows those
+// changes, so a second copy has them too, with what's written since.
+func TestLateWriteAfterAConflictedSave(t *testing.T) {
+	v := newViewed(t, false)
+	v.w.Close(v.fc)
+	v.fc = v.open(ntRead | ntWrite)
+	v.write(v.fc, "mine")
+	copy(v.shows, "mine")
+	v.changed("ttt")
+	v.w.Cleanup(v.fc, viewPath, 0)
+	if got, _ := v.s.named(2, conflictedA); got != string(v.shows) {
+		t.Fatalf("the save's Conflicted copy has %s", brief(got))
+	}
+	v.late(1)
+	v.w.Close(v.fc)
+	if got, ok := v.s.named(2, strings.Replace(conflictedA, "090507", "090508", 1)); !ok || got != string(v.shows) {
+		t.Errorf("the view's Conflicted copy has %s, %t; want %s", brief(got), ok, brief(string(v.shows)))
+	}
+}
+
+// TestLateWriteThatCantBeKept checks that a late write that fails for
+// another reason than a change elsewhere is logged, once.
+func TestLateWriteThatCantBeKept(t *testing.T) {
+	v := newViewed(t, false)
+	v.fsys.work.Close()
+	for range 3 {
+		if _, _, err := v.w.Write(v.fc, []byte("LATE"), 0, false, true); err == nil {
+			t.Error("a write that can't be kept succeeded")
+		}
+	}
+	if n := strings.Count(v.logged.String(), "lost"); n != 1 {
+		t.Errorf("logged %d times that it's lost, want once: %s", n, v.logged.String())
+	}
+}

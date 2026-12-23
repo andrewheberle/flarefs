@@ -480,12 +480,12 @@ func TestCommitSavedElsewhere(t *testing.T) {
 		// write writes during the Commit.
 		write bool
 	}{
-		{"drops the content", false},
+		{"leaves the content to the opens that have it", false},
 		{"keeps writes made meanwhile", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, c := filledCopy(t, "mine")
+			d, c := filledCopy(t, "mine")
 			conflicted := fmt.Errorf("conflicted: %w", ErrSavedElsewhere)
 			err := c.Commit(t.Context(), nil, func(io.ReaderAt, int64, []Piece, State) (uint64, error) {
 				if tt.write {
@@ -501,8 +501,11 @@ func TestCommitSavedElsewhere(t *testing.T) {
 				t.Fatalf("err = %v", err)
 			}
 			if !tt.write {
-				if c.HasContent() || c.State().Dirty {
-					t.Errorf("content kept, state %+v", c.State())
+				if got := readCopy(t, c); got != "mine" || c.State().Dirty {
+					t.Errorf("content %q, state %+v; want it as it was, with nothing to save", got, c.State())
+				}
+				if d.Current(1) == c {
+					t.Error("the file's next open would share it")
 				}
 				return
 			}

@@ -262,8 +262,9 @@ func TestLeftoversOfEveryCopy(t *testing.T) {
 }
 
 // TestSavedElsewhereKeepsReaders commits a Copy's changes to somewhere other
-// than the file. Whoever else has the Copy keeps the content, with nothing
-// left to save, and the file's next open gets another.
+// than the file. Those that have the Copy, if only the open that saved it,
+// keep the content, with nothing left to save, and the file's next open gets
+// another.
 func TestSavedElsewhereKeepsReaders(t *testing.T) {
 	for _, shared := range []bool{false, true} {
 		t.Run(fmt.Sprintf("shared=%t", shared), func(t *testing.T) {
@@ -283,31 +284,27 @@ func TestSavedElsewhereKeepsReaders(t *testing.T) {
 			if !errors.Is(err, ErrSavedElsewhere) {
 				t.Fatalf("Commit = %v", err)
 			}
-			want := "no content"
-			if shared {
-				want = "Mine"
-			}
-			if got := contentOf(t, c); got != want {
-				t.Errorf("content %q, want %q", got, want)
+			if got := contentOf(t, c); got != "Mine" {
+				t.Errorf("content %q, want %q", got, "Mine")
 			}
 			if c.State().Dirty {
 				t.Error("still has changes to save")
 			}
 			next := d.Acquire(7)
-			if (next == c) == shared {
-				t.Errorf("the next open shares it: %t, want %t", next == c, !shared)
+			if next == c {
+				t.Error("the next open shares it")
 			}
 			d.Release(next)
+			// A crash now leaves nothing to recover.
+			check, err := openKeyed(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			left, _, err := check.Leftovers(context.Background())
+			if err != nil || len(left) != 1 || left[0].Dirty {
+				t.Errorf("a crash would leave %+v, %v, want one with nothing to save", left, err)
+			}
 			if shared {
-				// A crash now leaves nothing to recover.
-				check, err := openKeyed(root)
-				if err != nil {
-					t.Fatal(err)
-				}
-				left, _, err := check.Leftovers(context.Background())
-				if err != nil || len(left) != 1 || left[0].Dirty {
-					t.Errorf("a crash would leave %+v, %v, want one with nothing to save", left, err)
-				}
 				d.Release(c)
 			}
 			d.Release(c)
@@ -453,5 +450,61 @@ func TestCloseDuringAFillKeepsOlderChanges(t *testing.T) {
 	left, _, err := again.Leftovers(t.Context())
 	if err != nil || len(left) != 1 || !left[0].Dirty {
 		t.Errorf("Leftovers = %+v, %v, want the older Copy's changes; the folder has %q", left, err, files(t, again))
+	}
+}
+
+// TestLateWritesArentForTheNextWriter checks which changes the file's next
+// open, at a newer Generation, is given to save: those of an open that can
+// still be written, but not those made only through a view after its close,
+// which the view's open saves.
+func TestLateWritesArentForTheNextWriter(t *testing.T) {
+	late := func(t *testing.T, c *Copy) {
+		if _, err := c.WriteLateAt(t.Context(), []byte("L"), 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	early := func(t *testing.T, c *Copy) { mustWriteAt(t, c, "E", 0) }
+	cut := func(t *testing.T, c *Copy) {
+		if err := c.Truncate(t.Context(), 3); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commit := func(t *testing.T, c *Copy) { commitAt(t, c, 1) }
+	for _, tt := range []struct {
+		name   string
+		do     []func(t *testing.T, c *Copy)
+		shares bool
+	}{
+		{"late", []func(*testing.T, *Copy){late, late}, false},
+		{"early", []func(*testing.T, *Copy){early}, true},
+		{"early, then late", []func(*testing.T, *Copy){early, late}, true},
+		{"late, then early", []func(*testing.T, *Copy){late, early}, true},
+		{"late, then cut", []func(*testing.T, *Copy){late, cut}, true},
+		{"early and saved, then late", []func(*testing.T, *Copy){early, commit, late}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d, err := openKeyed(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer d.Close()
+			c, _ := d.AcquireAt(7, 1)
+			fillWith(t, c, 1, "mine")
+			for _, do := range tt.do {
+				do(t, c)
+			}
+			if d.Behind(c, 2) == tt.shares {
+				t.Errorf("Behind = %t, want %t", !tt.shares, !tt.shares)
+			}
+			next, behind := d.AcquireAt(7, 2)
+			if (next == c) != tt.shares || behind != tt.shares {
+				t.Errorf("the next open shares it: %t, behind %t; want %t", next == c, behind, tt.shares)
+			}
+			if v, ok := c.View(); !ok || !v.Dirty {
+				t.Error("the changes are no longer to be saved")
+			}
+			d.Release(next)
+			d.Release(c)
+		})
 	}
 }

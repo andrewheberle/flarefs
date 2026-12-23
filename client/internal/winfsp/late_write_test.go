@@ -35,8 +35,8 @@ func TestCloseSavesWritesAfterCleanup(t *testing.T) {
 		// What Cleanup couldn't save and what came since go together.
 		{"written after Cleanup failed", "write cleanup write close", errors.New("offline"),
 			[]string{`write "ab" at 0`, "cleanup false", `write "ab" at 0`, "flush", "close"}},
-		// The file is gone, or going: there's nothing to save to.
-		{"written after a delete", "delete write close", nil, []string{"set delete true", "cleanup true", `write "ab" at 0`, "close"}},
+		// The file is gone, or going, so the write is too.
+		{"written after a delete", "delete write close", nil, []string{"set delete true", "cleanup true", "close"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

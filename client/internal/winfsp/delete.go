@@ -67,6 +67,24 @@ func (f *FS) unmark(ctx context.Context, id uint64) {
 	}
 }
 
+// deletedHere notes that by's Cleanup deletes its file, so that what's written
+// through views of it that other opens here left isn't saved either.
+func (f *FS) deletedHere(by *file) {
+	var views []*file
+	f.mu.Lock()
+	for _, fl := range f.files {
+		if fl.id == by.id && fl != by && fl.cleaned {
+			views = append(views, fl)
+		}
+	}
+	f.mu.Unlock()
+	for _, fl := range views {
+		fl.mu.Lock()
+		fl.deleted = true
+		fl.mu.Unlock()
+	}
+}
+
 // openLocked reports whether this machine has a handle to the file or folder
 // id, with f.mu held. A view that stays doesn't count: if the server refused
 // the delete, the file can be opened again meanwhile, and closing it then
@@ -210,6 +228,9 @@ func (f *FS) cleanUp(ctx context.Context, fl *file, name string, del bool) error
 	fl.mu.Lock()
 	fl.unsaved, fl.deleted = false, del
 	fl.mu.Unlock()
+	if del {
+		f.deletedHere(fl)
+	}
 	err := fl.h.Cleanup(ctx, del)
 	if err != nil && !del {
 		fl.mu.Lock()
