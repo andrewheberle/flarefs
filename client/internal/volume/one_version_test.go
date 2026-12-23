@@ -1056,6 +1056,13 @@ func TestAnOlderVersionsTimes(t *testing.T) {
 			if err := w.Close(); err != nil {
 				t.Fatal(err)
 			}
+			// Times are set without waiting for the reply, which then has the
+			// server's change time for the one noted ahead of it.
+			waitFor(t, func() bool {
+				fsys.times.mu.Lock()
+				defer fsys.times.mu.Unlock()
+				return len(fsys.times.files) == 0
+			}, "the server to answer")
 			before, err := fsys.GetInfo(t.Context(), 3)
 			if err != nil {
 				t.Fatal(err)
