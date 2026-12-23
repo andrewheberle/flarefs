@@ -801,8 +801,8 @@ func (f *FS) release(ctx context.Context, handle uint64) error {
 // releaseLater releases a Handle on the file with the ID id without waiting
 // for the reply, which would cost a round trip on every close (#125). The
 // Release is written before it returns, so this Session's later calls
-// reach the server after it. afterReply is called once the server has
-// answered. A Release that fails is logged. While the connection is down
+// reach the server after it. afterReply, if not nil, is called once the
+// server has answered. A Release that fails is logged. While the connection is down
 // it isn't sent: the server released the Session's Handles as it ended the
 // Session, and the reconnect doesn't register this one again.
 func (f *FS) releaseLater(ctx context.Context, id, handle uint64, afterReply func()) {
@@ -815,7 +815,9 @@ func (f *FS) releaseLater(ctx context.Context, id, handle uint64, afterReply fun
 	}
 	go func() {
 		_, err := wait(ctx)
-		afterReply()
+		if afterReply != nil {
+			afterReply()
+		}
 		if err != nil {
 			f.logRelease(ctx, id, handle, err)
 			f.releaseAfterReconnect(ctx, handle, err)

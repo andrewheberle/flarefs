@@ -285,7 +285,7 @@ func (h *handle) Overwrite(ctx context.Context, supersede bool, attributes uint3
 	if swapped {
 		// Without waiting for the reply, which would add a round trip to
 		// the overwrite (#511).
-		h.fs.releaseLater(ctx, h.id, first, func() {})
+		h.fs.releaseLater(ctx, h.id, first, nil)
 	} else {
 		// A reconnect is registering the Handle again meanwhile, and
 		// registers its own.

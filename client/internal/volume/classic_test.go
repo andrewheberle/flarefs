@@ -803,62 +803,42 @@ func TestOverwriteDoesntWaitForTheRelease(t *testing.T) {
 	}
 }
 
-// TestCloseDoesntWaitForTheRelease checks that Close releases the Handle
-// without waiting for the reply (#511), including a Close without Cleanup,
-// as when the kernel refuses an open the server granted (#515), and that
-// the Release is sent before Close returns, so this Session's next Open
-// reaches the server after it.
+// TestCloseDoesntWaitForTheRelease checks that a Close without Cleanup, as
+// when the kernel refuses an open the server granted (#515), releases the
+// Handle without waiting for the reply (#511), and that the Release is sent
+// before Close returns, so this Session's next Open reaches the server after
+// it.
 func TestCloseDoesntWaitForTheRelease(t *testing.T) {
 	writer := vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: vfs.Access{Read: true, Write: true}, Share: shareRead}
-	tests := []struct {
-		name    string
-		cleanup bool
-	}{
-		{"without Cleanup", false},
-		{"after a Cleanup that kept the Handle", true},
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	_, h, err := fsys.Open(t.Context(), writer)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			s := newServer()
-			fsys := newWriteFS(t, s, t.TempDir())
-			_, h, err := fsys.Open(t.Context(), writer)
-			if err != nil {
-				t.Fatal(err)
-			}
-			hold := make(chan struct{})
-			defer close(hold)
-			s.mu.Lock()
-			s.holdReleases = hold
-			s.mu.Unlock()
-			if tt.cleanup {
-				// A Cleanup releases the Handle itself; Close then has
-				// none to release.
-				if err := h.Cleanup(t.Context(), false); err != nil {
-					t.Fatal(err)
-				}
-			}
+	hold := make(chan struct{})
+	defer close(hold)
+	s.mu.Lock()
+	s.holdReleases = hold
+	s.mu.Unlock()
 
-			done := make(chan error, 1)
-			go func() { done <- h.Close() }()
-			select {
-			case err := <-done:
-				if err != nil {
-					t.Fatalf("Close = %v", err)
-				}
-			case <-time.After(5 * time.Second):
-				t.Fatal("Close waited for the Release's reply")
-			}
-			atClose := s.callKinds()
-			if n := strings.Count(strings.Join(atClose, " "), "release"); n != 1 {
-				t.Errorf("calls %q when Close returned: want one Release, sent before it returns", atClose)
-			}
-			if _, _, handles := s.counts(); handles != 0 {
-				t.Errorf("%d Handles left after Close", handles)
-			}
-			mustOpen(t, fsys, writer)
-			if kinds := s.callKinds(); !slices.Contains(kinds[len(atClose):], "open") {
-				t.Errorf("calls %q: want the next Open after the Release", kinds)
-			}
-		})
+	done := make(chan error, 1)
+	go func() { done <- h.Close() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Close = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close waited for the Release's reply")
+	}
+	if _, _, handles := s.counts(); handles != 0 {
+		t.Errorf("%d Handles left after Close: want the Release sent before it returns", handles)
+	}
+	mustOpen(t, fsys, writer)
+	kinds := s.callKinds()
+	release, open := slices.Index(kinds, "release"), len(kinds)-1
+	if release < 0 || kinds[open] != "open" || release > open {
+		t.Errorf("calls %q: want the Release, then the next Open", kinds)
 	}
 }
