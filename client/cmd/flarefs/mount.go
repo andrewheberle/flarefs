@@ -914,23 +914,56 @@ func newTraceOptions(flags mountFlags) (*tracing.Options, error) {
 	}, nil
 }
 
-// parseServerURL accepts an http or https URL of the Worker's root.
+// serverURLError is a server URL the client refuses. The process exits with
+// exitBadServer for one, as running the command again can't help.
+type serverURLError struct{ error }
+
+func (e serverURLError) Unwrap() error { return e.error }
+
+// parseServerURL accepts an https URL of the Worker's root, or an http one on
+// this machine, such as a local `wrangler dev`. Every request carries a
+// credential, which anyone on the way to another machine could read over
+// http, so nothing overrides that (#499).
 func parseServerURL(raw string) (*url.URL, error) {
+	u, err := parseAnyServerURL(raw)
+	if err != nil {
+		return nil, err
+	}
+	if !encryptedOrLocal(u) {
+		return nil, serverURLError{fmt.Errorf("server URL %q must start with https://, as http:// would send your credentials and files unencrypted: only a server on this machine can use it", raw)}
+	}
+	return u, nil
+}
+
+// parseAnyServerURL is parseServerURL for a URL nothing is sent to, so it
+// takes an http one on any machine.
+func parseAnyServerURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return nil, fmt.Errorf("parsing the server URL: %w", err)
+		return nil, serverURLError{fmt.Errorf("parsing the server URL: %w", err)}
 	}
 	if u.Scheme != "https" && u.Scheme != "http" {
-		return nil, fmt.Errorf("server URL %q must start with https:// or http://", raw)
+		return nil, serverURLError{fmt.Errorf("server URL %q must start with https://", raw)}
 	}
 	if u.Host == "" {
-		return nil, fmt.Errorf("server URL %q has no host", raw)
+		return nil, serverURLError{fmt.Errorf("server URL %q has no host", raw)}
 	}
 	if u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
-		return nil, fmt.Errorf("server URL %q must be only a scheme and host, such as https://flarefs.example.com", raw)
+		return nil, serverURLError{fmt.Errorf("server URL %q must be only a scheme and host, such as https://flarefs.example.com", raw)}
 	}
 	u.Path = ""
 	return u, nil
+}
+
+// encryptedOrLocal reports whether what's sent to server can't be read on the
+// way: it goes over https, or doesn't leave this machine.
+func encryptedOrLocal(server *url.URL) bool {
+	return server.Scheme == "https" || isLoopback(server.Hostname())
+}
+
+// isLoopback reports whether host is this machine.
+func isLoopback(host string) bool {
+	return host == "localhost" || net.ParseIP(host).IsLoopback()
 }
 
 // credentialHelp says where the commands that call the server find their credential.

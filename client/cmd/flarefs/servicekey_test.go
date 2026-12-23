@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -343,6 +344,7 @@ func TestExitStatus(t *testing.T) {
 	}{
 		{name: "a refused service key", err: errServiceKeyRefused, want: exitKeyRefused},
 		{name: "a refused service key, wrapped", err: errors.Join(errors.New("opening a session"), errServiceKeyRefused), want: exitKeyRefused},
+		{name: "a server URL it refuses, wrapped", err: fmt.Errorf("the config file: %w", serverURLError{errors.New("no")}), want: exitBadServer},
 		{name: "anything else", err: session.ErrRejected, want: 1},
 	}
 	for _, tt := range tests {

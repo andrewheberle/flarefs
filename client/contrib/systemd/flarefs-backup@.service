@@ -18,7 +18,8 @@
 #   systemctl enable --now flarefs-backup@builds.timer
 #
 # The override, with "systemctl edit". Neither setting has a default:
-# without both, the unit fails at once with exit status 78.
+# without both, or with a server that isn't https://, the unit fails at once
+# with exit status 78.
 #   [Service]
 #   Environment=FLAREFS_SERVER=https://flarefs.example.com
 #   Environment=FLAREFS_BACKUP_FOLDER=/mnt/backups/builds

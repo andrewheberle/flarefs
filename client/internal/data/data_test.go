@@ -1251,53 +1251,66 @@ func TestChunkRequestsCarryTheChunkPass(t *testing.T) {
 	}
 }
 
-// TestChunkPassStaysOnTheServer checks that a redirect to another host
-// doesn't carry the Chunk pass, as net/http copies custom headers, while one
-// back to the server does.
-func TestChunkPassStaysOnTheServer(t *testing.T) {
+// TestHTTPFetcherFollowsNoRedirect checks that a redirect, on the same host
+// or to another, never takes the credentials along, and that a transfer gets
+// through once the redirect stops.
+func TestHTTPFetcherFollowsNoRedirect(t *testing.T) {
 	chunk := []byte("redirected")
 	hash := sha256.Sum256(chunk)
-	var got atomic.Pointer[[]string]
-	serve := func(w http.ResponseWriter, r *http.Request) {
-		v := r.Header.Values(passHeader)
-		got.Store(&v)
-		_, _ = w.Write(chunk)
-	}
-	elsewhere := httptest.NewServer(http.HandlerFunc(serve))
+	var followed atomic.Int32
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { followed.Add(1) }))
 	t.Cleanup(elsewhere.Close)
-	var to string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Has("here") {
-			serve(w, r)
-			return
+	for _, to := range []struct{ name, url string }{
+		{"on the same host", "/elsewhere"},
+		{"to another host", elsewhere.URL},
+	} {
+		for _, tt := range []struct {
+			name string
+			// redirects is how many requests are redirected; -1 is all.
+			redirects int32
+			upload    bool
+		}{
+			{"a download, until it stops", 2, false},
+			{"an upload, until it stops", 2, true},
+			{"a download that gives up", -1, false},
+		} {
+			t.Run(to.name+", "+tt.name, func(t *testing.T) {
+				followed.Store(0)
+				var requests atomic.Int32
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/elsewhere" {
+						followed.Add(1)
+						return
+					}
+					if n := requests.Add(1); tt.redirects < 0 || n <= tt.redirects {
+						http.Redirect(w, r, to.url, http.StatusTemporaryRedirect)
+						return
+					}
+					_, _ = w.Write(chunk)
+				}))
+				t.Cleanup(srv.Close)
+				u, err := url.Parse(srv.URL)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f := HTTPFetcher{Server: u, Volume: "vol", Tokens: staticTokens("secret"), Passes: passes("the-pass"),
+					RetryFor: 500 * time.Millisecond, backoff: 10 * time.Millisecond}
+				if tt.upload {
+					err = f.Upload(t.Context(), hash, chunk)
+				} else {
+					_, err = f.Fetch(t.Context(), hash)
+				}
+				if tt.redirects >= 0 && err != nil {
+					t.Errorf("err = %v, want it to get through", err)
+				}
+				if tt.redirects < 0 && (!errors.Is(err, ErrTransferFailed) || !strings.Contains(err.Error(), "so check its URL")) {
+					t.Errorf("err = %v, want ErrTransferFailed, saying the server redirected", err)
+				}
+				if n := followed.Load(); n != 0 {
+					t.Errorf("the redirect's target got %d requests, want none", n)
+				}
+			})
 		}
-		http.Redirect(w, r, to, http.StatusFound)
-	}))
-	t.Cleanup(srv.Close)
-	u, err := url.Parse(srv.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tests := []struct {
-		name string
-		to   string
-		want []string
-	}{
-		{"to another host", elsewhere.URL + "/chunk", nil},
-		{"back to the server", srv.URL + "/chunk?here", []string{"the-pass"}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			to = tt.to
-			got.Store(nil)
-			f := HTTPFetcher{Server: u, Volume: "vol", Tokens: staticTokens("secret"), Passes: passes("the-pass")}
-			if _, err := f.Fetch(t.Context(), hash); err != nil {
-				t.Fatal(err)
-			}
-			if v := got.Load(); v == nil || !slices.Equal(*v, tt.want) {
-				t.Errorf("the redirect's target got %v, want %q", v, tt.want)
-			}
-		})
 	}
 }
 

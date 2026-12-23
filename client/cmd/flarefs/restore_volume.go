@@ -64,9 +64,6 @@ func newVolumeTarget(flags volumeRestoreFlags, recordedServer, recordedVolume st
 	if err != nil {
 		return volumeTarget{}, err
 	}
-	if server.Scheme != "https" && !isLoopback(server.Hostname()) {
-		return volumeTarget{}, fmt.Errorf("the server URL %s must start with https://, or the credentials and the files could be read on the way", server)
-	}
 	creds, err := readCredentials(flags.serviceKeyFile, server, env)
 	if err != nil {
 		return volumeTarget{}, err
