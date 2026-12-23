@@ -271,14 +271,25 @@ test("a file dropped while the connection is down doesn't replace the page", asy
   await expect(page.getByRole("toolbar")).toBeVisible();
   // Keeps it from reconnecting.
   await page.route(/\/api\/volumes$/, (route) => route.abort());
+  // Dropped as the folder gives way to "Reconnecting…", before the browser
+  // paints it, as the folder mustn't take the file even then (#625).
+  const dropped = await page.evaluateHandle(() => ({
+    opened: new Promise<boolean[]>((resolve) => {
+      const observer = new MutationObserver(() => {
+        if (!document.body.textContent.includes("Reconnecting…")) {
+          return;
+        }
+        observer.disconnect();
+        const dataTransfer = new DataTransfer();
+        dataTransfer.items.add(new File(["x"], "lost.txt"));
+        // False once a listener has stopped what the browser would do.
+        resolve(["dragover", "drop"].map((type) => document.body.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer }))));
+      });
+      observer.observe(document.body, { childList: true, characterData: true, subtree: true });
+    }),
+  }));
   await drop();
-  await expect(page.getByText("Reconnecting…")).toBeVisible();
-  const opened = await page.evaluate(() => {
-    const dataTransfer = new DataTransfer();
-    dataTransfer.items.add(new File(["x"], "lost.txt"));
-    // False once a listener has stopped what the browser would do.
-    return ["dragover", "drop"].map((type) => document.body.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer })));
-  });
+  const opened = await dropped.evaluate(({ opened }) => opened);
   expect(opened).toEqual([false, false]);
   await expect(page.getByRole("region", { name: "Uploads" })).toHaveCount(0);
 });
