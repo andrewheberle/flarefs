@@ -842,7 +842,11 @@ func (f *FS) uploadAndCommit(ctx context.Context, id, handle, base uint64, times
 // is refused with CODE_NO_HANDLE, and Flush commits through the Handle
 // registered in its place.
 func (f *FS) afterLostReply(ctx context.Context, id, handle, base uint64, times work.Times, size int64, pieces []work.Piece, upErr error) (vfs.Entry, error) {
-	gen, landed, err := f.landed(ctx, id, base, size, pieces)
+	gen, landed, err := f.landed(ctx, id, base, size, pieces, func(gen uint64) {
+		// The reply's entry is lost, so drop the cached one.
+		f.Apply([]*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
+		f.extents.Put(id, data.Content{Generation: gen, Size: size, Extents: cachedExtents(pieces)})
+	})
 	if err != nil {
 		return vfs.Entry{}, err
 	}
@@ -852,20 +856,19 @@ func (f *FS) afterLostReply(ctx context.Context, id, handle, base uint64, times 
 		}
 		return f.commitCall(ctx, id, handle, base, times, size, pieces, nil)
 	}
-	// It landed. The reply's entry is lost, so drop the cached one.
-	f.Apply([]*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
-	content := data.Content{Generation: gen, Size: size, Extents: make([]data.Extent, len(pieces))}
-	for i, p := range pieces {
-		content.Extents[i] = data.Extent{Hash: p.Hash, Offset: p.Offset, Length: p.Length}
-	}
-	f.extents.Put(id, content)
 	return vfs.Entry{ID: id, Generation: gen, Size: uint64(size)}, nil
 }
 
 // landed asks whether a Commit of pieces, of size bytes, to the file on top
-// of base landed, and returns the file's Generation.
-func (f *FS) landed(ctx context.Context, id, base uint64, size int64, pieces []work.Piece) (gen uint64, landed bool, err error) {
-	reply, err := f.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_GetExtents{GetExtents: &flarefsv1.GetExtents{Id: id}}})
+// of base landed, and returns the file's Generation. If it did, record, if
+// not nil, puts that in the caches, as callRecording's does.
+func (f *FS) landed(ctx context.Context, id, base uint64, size int64, pieces []work.Piece, record func(gen uint64)) (gen uint64, landed bool, err error) {
+	is := func(r *flarefsv1.GetExtentsResult) bool { return r.GetGeneration() > base && holds(r, size, pieces) }
+	reply, err := f.callRecording(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_GetExtents{GetExtents: &flarefsv1.GetExtents{Id: id}}}, func(reply *flarefsv1.Reply) {
+		if r := reply.GetGetExtents(); record != nil && r != nil && is(r) {
+			record(r.GetGeneration())
+		}
+	})
 	if err != nil {
 		return 0, false, fmt.Errorf("checking whether the Commit of %d landed: %w", id, err)
 	}
@@ -873,7 +876,16 @@ func (f *FS) landed(ctx context.Context, id, base uint64, size int64, pieces []w
 	if r == nil {
 		return 0, false, errors.New("the server answered GetExtents with something else")
 	}
-	return r.GetGeneration(), r.GetGeneration() > base && holds(r, size, pieces), nil
+	return r.GetGeneration(), is(r), nil
+}
+
+// cachedExtents returns pieces as the extent cache has them.
+func cachedExtents(pieces []work.Piece) []data.Extent {
+	extents := make([]data.Extent, len(pieces))
+	for i, p := range pieces {
+		extents[i] = data.Extent{Hash: p.Hash, Offset: p.Offset, Length: p.Length}
+	}
+	return extents
 }
 
 // holds says whether r's content is pieces, of size bytes.
@@ -902,6 +914,14 @@ func (f *FS) commitCall(ctx context.Context, id, handle, base uint64, times work
 			hashes[i] = p.Hash[:]
 		}
 	}
+	extents := cachedExtents(pieces)
+	record := func(reply *flarefsv1.Reply) {
+		if r := reply.GetCommit(); r != nil {
+			e := meta.EntryOf(r)
+			f.Saved(e)
+			f.extents.Put(id, data.Content{Generation: e.Generation, Size: size, Extents: extents})
+		}
+	}
 	send := func(delta *flarefsv1.Delta) (*flarefsv1.Reply, error) {
 		cm := &flarefsv1.Commit{
 			Id: id, Handle: handle, BaseGeneration: base, Size: uint64(size), Delta: delta,
@@ -912,7 +932,7 @@ func (f *FS) commitCall(ctx context.Context, id, handle, base uint64, times work
 			cm.Extents = extentsOf(pieces)
 		}
 		trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("flarefs.delta", delta != nil))
-		return f.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Commit{Commit: cm}})
+		return f.callRecording(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Commit{Commit: cm}}, record)
 	}
 	delta := f.deltaOf(id, base, pieces)
 	reply, err := send(delta)
@@ -929,14 +949,7 @@ func (f *FS) commitCall(ctx context.Context, id, handle, base uint64, times work
 	if r == nil {
 		return vfs.Entry{}, errors.New("the server answered Commit with something else")
 	}
-	e := meta.EntryOf(r)
-	f.Saved(e)
-	content := data.Content{Generation: e.Generation, Size: size, Extents: make([]data.Extent, len(pieces))}
-	for i, p := range pieces {
-		content.Extents[i] = data.Extent{Hash: p.Hash, Offset: p.Offset, Length: p.Length}
-	}
-	f.extents.Put(id, content)
-	return e, nil
+	return meta.EntryOf(r), nil
 }
 
 // askAbove is the most a Commit uploads of chunks it hasn't seen in the
@@ -1118,13 +1131,14 @@ func (f *FS) saveBeside(ctx context.Context, st work.State, naming func(name, ma
 	cname := naming(name, f.machine, f.now())
 	// A new slice: folder shares st.Path's array.
 	where := append(append([]string{}, folder...), cname)
+	created := func(e vfs.Entry, _ *flarefsv1.OpenResult) { f.Created(e) }
 	r, err := f.open(ctx, &flarefsv1.Open{
 		Path:        where,
 		Disposition: flarefsv1.Disposition_DISPOSITION_CREATE,
 		Want:        flarefsv1.Want_WANT_FILE,
 		Access:      &flarefsv1.Access{Write: true},
 		Posix:       true,
-	})
+	}, created)
 	if c := code(err); len(folder) > 0 && (c == flarefsv1.Code_CODE_PATH_NOT_FOUND || c == flarefsv1.Code_CODE_NOT_FOUND) {
 		where = []string{cname}
 		r, err = f.open(ctx, &flarefsv1.Open{
@@ -1133,13 +1147,12 @@ func (f *FS) saveBeside(ctx context.Context, st work.State, naming func(name, ma
 			Want:        flarefsv1.Want_WANT_FILE,
 			Access:      &flarefsv1.Access{Write: true},
 			Posix:       true,
-		})
+		}, created)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("creating %s: %w", tracing.Quote(cname), err)
 	}
 	e := meta.EntryOf(r.GetEntry())
-	f.Created(e)
 	_, err = f.commitPieces(ctx, e.ID, r.GetHandle(), e.Generation, st.Times, content, size, pieces, &plan)
 	if errors.Is(err, session.ErrConnectionLost) {
 		// It may have landed, and saving it again would make a second file.
@@ -1268,7 +1281,7 @@ func (f *FS) recoveredBefore(ctx context.Context, key leftover, size int64, piec
 	if !ok {
 		return nil, nil
 	}
-	_, landed, err := f.landed(ctx, saved.id, saved.base, size, pieces)
+	_, landed, err := f.landed(ctx, saved.id, saved.base, size, pieces, nil)
 	if err != nil && code(err) != flarefsv1.Code_CODE_NOT_FOUND {
 		return nil, err
 	}

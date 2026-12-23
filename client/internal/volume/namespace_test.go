@@ -34,7 +34,7 @@ var (
 	aTxt = &flarefsv1.Entry{Id: 3, Parent: 2, Name: "a.txt", Kind: flarefsv1.Kind_KIND_FILE, Size: 5, Generation: 4}
 )
 
-func (s *recordingSession) Call(_ context.Context, m *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+func (s *recordingSession) Call(ctx context.Context, m *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch c := m.GetCall().(type) {
@@ -55,6 +55,7 @@ func (s *recordingSession) Call(_ context.Context, m *flarefsv1.ClientMessage) (
 		return nil, err
 	}
 	if r := s.replies[kind]; r != nil {
+		session.Record(ctx, r)
 		return r, nil
 	}
 	return nil, errors.New("no reply set for " + kind)

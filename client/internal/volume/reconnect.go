@@ -211,7 +211,7 @@ func (f *FS) registerOne(ctx context.Context, round uint64, h *handle) error {
 		o := proto.CloneOf(h.reopen)
 		h.mu.Unlock()
 		o.Path = path
-		r, err = f.open(ctx, o)
+		r, err = f.open(ctx, o, nil)
 	}
 	if err == nil && meta.EntryOf(r.GetEntry()).ID != h.id {
 		f.releaseQuietly(ctx, r.GetHandle())
