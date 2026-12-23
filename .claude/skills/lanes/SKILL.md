@@ -19,7 +19,7 @@ GitHub holds all the state, so a round starts from nothing but the plan. You may
 
 1. **Plan.** Run `python3 <skill-dir>/scripts/lanes.py plan --json --preparing <issues>`, with the issues your running triage agents have. If the user is reading, run it without `--json` and show them that instead.
 
-2. **On a dry run, stop here.** Show the plan, and what you would do about each thing in it.
+2. **On a dry run (`dry_run` in the plan), stop here.** Show the plan, and what you would do about each thing in it. If its notes say this PC went back to a dry run, tell the user what it lacks first.
 
 3. **Act on every entry in `do`, in its order.** The round is done when each has an agent running or a reason why not. Skip an entry whose issue or PR one of your agents already has. If an agent you know from an earlier round built the PR, continue it with SendMessage, as it knows the code. Otherwise start a background agent.
 

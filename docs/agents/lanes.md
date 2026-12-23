@@ -52,7 +52,12 @@ A PR made by hand, on any other branch, keeps its files from other lanes, but no
    ln -s /workspace/flarefs/.claude/skills/lanes /workspace/flarefs/.claude/skills/coderabbit-loop ~/.claude/skills/
    ```
 
-2. Install the `mattpocock-skills` plugin, which the agents use.
-3. In `~/.claude/settings.json`, keep merging for the user: `"permissions": {"deny": ["Bash(gh pr merge *)"]}`. The script writes nothing to GitHub without it. It stops the usual command and not every way to merge, so it's a guardrail rather than a lock.
+2. Install the `mattpocock-skills` plugin, which the agents use for building test-first, reviewing their own work and grilling. It's installed per PC rather than copied into this repo, so it keeps its author's updates and the names the instructions call it by:
+
+   ```bash
+   claude plugin install mattpocock-skills@claude-plugins-official
+   ```
+
+3. In `~/.claude/settings.json`, keep merging for the user: `"permissions": {"deny": ["Bash(gh pr merge *)"]}`. It stops the usual command and not every way to merge, so it's a guardrail rather than a lock.
 4. Say what the PC does, for example `python3 ~/.claude/skills/lanes/scripts/lanes.py config --builders 2`. A new PC does nothing, on a dry run. One PC should be the lead: `--lead yes`.
-5. Run `/lanes` to see the plan. When it looks right, `config --dry-run no`, and `/loop /lanes`.
+5. Run `/lanes` to see the plan. When it looks right, `config --dry-run no`, and `/loop /lanes`. A PC can't go live without steps 2 and 3, and goes back to a dry run if either stops being true.

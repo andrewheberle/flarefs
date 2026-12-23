@@ -19,6 +19,7 @@ import cr  # noqa: E402  the review skill's reader of CodeRabbit
 DEFAULTS = {"dry_run": True, "lead": False, "builders": 0, "triage": 0, "max_waiting": 5, "max_prepared": 5}
 REVIEW_EVERY = dt.timedelta(minutes=60)
 CLAIM = "issue/"  # one branch name per issue, so only one PC can create it
+PLUGIN = "mattpocock-skills"  # BUILDER.md and TRIAGE.md use its skills
 
 # Labels that carry state GitHub doesn't have. docs/agents/triage-labels.md describes them.
 NEXT, GRILL, MERGE, DECIDE, REVIEW = "next", "ready-to-grill", "ready-to-merge", "needs-decision", "review-ready"
@@ -377,6 +378,25 @@ def merge_guard():
     return any(rule.startswith("Bash(gh pr merge") for rule in deny)
 
 
+def has_plugin():
+    """Whether Claude Code on this PC has the plugin that the agents' instructions rely on."""
+    try:
+        listed = json.loads(subprocess.run(["claude", "plugin", "list", "--json"], capture_output=True, text=True, check=True, timeout=30).stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+    return any(p["id"].startswith(PLUGIN + "@") and p["enabled"] for p in listed)
+
+
+def missing():
+    """What this PC lacks before agents may work on it for real."""
+    lacks = []
+    if not merge_guard():
+        lacks.append('~/.claude/settings.json has no "Bash(gh pr merge *)" deny rule, and only the user merges.')
+    if not has_plugin():
+        lacks.append(f"The {PLUGIN} plugin isn't installed and enabled. To add it: claude plugin install {PLUGIN}@claude-plugins-official")
+    return lacks
+
+
 def worktrees():
     """(path, branch) of each worktree of this clone, the main checkout first."""
     found = []
@@ -443,8 +463,8 @@ def show(p, cfg, now):
 def writable(cfg):
     if cfg["dry_run"]:
         sys.exit("This PC is on a dry run. The user turns it off with: lanes.py config --dry-run no")
-    if not merge_guard():
-        sys.exit('Refusing: ~/.claude/settings.json has no "Bash(gh pr merge *)" deny rule, and only the user merges.')
+    if lacks := missing():
+        sys.exit("Refusing. " + " ".join(lacks))
 
 
 def claim(args, cfg):
@@ -515,11 +535,17 @@ def main():
             cfg[key] = yes.get(value, value)
     if args.command == "config":
         if any(getattr(args, key) is not None for key in DEFAULTS):
+            if not cfg["dry_run"] and (lacks := missing()):
+                sys.exit("Nothing changed, as this PC isn't ready to go live. " + " ".join(lacks))
             config_path().parent.mkdir(parents=True, exist_ok=True)
             config_path().write_text(json.dumps(cfg, indent=2) + "\n")
         print(json.dumps(cfg, indent=2))
     elif args.command == "plan":
+        lacks = [] if cfg["dry_run"] else missing()
+        cfg["dry_run"] = cfg["dry_run"] or bool(lacks)
         result, now = make_plan(args, cfg)
+        result["dry_run"] = cfg["dry_run"]
+        result["notes"] = ["This PC is back on a dry run until this is fixed. " + problem for problem in lacks] + result["notes"]
         print(json.dumps(result, indent=1, default=str) if args.json else show(result, cfg, now))
     else:
         {"brief": brief, "claim": claim, "request-review": request_review}[args.command](args, cfg)
