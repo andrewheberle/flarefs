@@ -711,6 +711,28 @@ type opened struct {
 	f vfs.File
 }
 
+// Version implements vfs.Versioned.
+func (o *opened) Version() any {
+	if v, ok := o.f.(vfs.Versioned); ok {
+		return v.Version()
+	}
+	return o
+}
+
+// Superseded implements vfs.Versioned.
+func (o *opened) Superseded(gen uint64) bool {
+	v, ok := o.f.(vfs.Versioned)
+	return ok && v.Superseded(gen)
+}
+
+// At implements vfs.Versioned.
+func (o *opened) At(e vfs.Entry) vfs.Entry {
+	if v, ok := o.f.(vfs.Versioned); ok {
+		return v.At(e)
+	}
+	return e
+}
+
 // over returns vfs.ErrRolledBack once the open's era is.
 func (o *opened) over() error {
 	if o.e.call.ended() {

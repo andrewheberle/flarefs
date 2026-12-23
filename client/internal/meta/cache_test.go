@@ -263,15 +263,16 @@ func TestApply(t *testing.T) {
 			wantInodes:  []uint64{3, 1, 1, 3, 2},
 		},
 		{
-			name:   "content: the attributes are fetched again",
+			name:   "content: the attributes are fetched again, and the name is looked up again",
 			change: change(flarefsv1.ChangeKind_CHANGE_KIND_CONTENT, 3, 1),
 			after: func(v *fakeVolume) {
 				v.folders[1][1] = &flarefsv1.Entry{Id: 3, Parent: 1, Name: "Report.docx", Size: 300}
 			},
-			lookup:     "Report.docx",
-			wantFound:  true,
-			wantSize:   300,
-			wantInodes: []uint64{3},
+			lookup:      "Report.docx",
+			wantFound:   true,
+			wantSize:    300,
+			wantEntries: []string{"Report.docx"},
+			wantInodes:  []uint64{3},
 		},
 	}
 	for _, tt := range tests {

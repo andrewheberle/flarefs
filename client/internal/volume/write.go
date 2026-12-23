@@ -51,6 +51,9 @@ type handle struct {
 	// succeeded, so clashesWithOwn stops counting it from here.
 	cleaning atomic.Bool
 
+	// entry is the file as it was when it was opened (At).
+	entry vfs.Entry
+
 	mu sync.Mutex
 	// gen is the file's Generation when it was opened, or overwritten: the
 	// base for a Working copy that starts empty.
@@ -100,7 +103,7 @@ func (f *FS) handleOn(e vfs.Entry, h uint64, empty bool, o *flarefsv1.Open, kept
 		want = flarefsv1.Want_WANT_FOLDER
 	}
 	return &handle{
-		fs: f, id: e.ID, folder: e.Folder, writable: o.GetAccess().GetWrite(), gen: e.Generation, created: empty, kept: kept,
+		fs: f, id: e.ID, folder: e.Folder, entry: e, writable: o.GetAccess().GetWrite(), gen: e.Generation, created: empty, kept: kept,
 		reopen: &flarefsv1.Open{
 			Disposition: flarefsv1.Disposition_DISPOSITION_OPEN, Want: want,
 			Access: o.GetAccess(), Share: o.GetShare(), Posix: o.GetPosix(),
@@ -307,6 +310,44 @@ func (h *handle) endsBy(off int64) bool {
 // unread takes back a read that counted in h.followed, as its result was
 // thrown away. Counting, rather than marking, leaves the others' alone.
 func (h *handle) unread() { h.followed.Add(-1) }
+
+var _ vfs.Versioned = (*handle)(nil)
+
+// Version implements vfs.Versioned: opens of one version share a Working
+// copy.
+func (h *handle) Version() any { return h.copy }
+
+// Superseded implements vfs.Versioned.
+func (h *handle) Superseded(gen uint64) bool {
+	if h.folder || !h.fs.work.Behind(h.copy, gen) {
+		return false
+	}
+	// It may be this Session's own Commit, whose Generation the cache has
+	// before the Working copy does.
+	h.fs.waitCommits(h.id)
+	return h.fs.work.Behind(h.copy, gen)
+}
+
+// At implements vfs.Versioned. The size is that of what's read, and the
+// times are those at the open, or of this machine's last write since.
+func (h *handle) At(e vfs.Entry) vfs.Entry {
+	h.mu.Lock()
+	content, created := h.content, h.created
+	h.mu.Unlock()
+	e.Size, e.Written, e.Changed = h.entry.Size, h.entry.Written, h.entry.Changed
+	switch v, ok := h.copy.View(); {
+	case ok:
+		e.Size = uint64(v.Size)
+		if !v.Written.IsZero() {
+			e.Written, e.Changed = v.Written, v.Written
+		}
+	case content != nil:
+		e.Size = uint64(content.Size())
+	case created:
+		e.Size = 0
+	}
+	return e
+}
 
 // asOpened returns the server's content if it's all that has been read through
 // h: the version it opened, which needs nothing of this Session's. It

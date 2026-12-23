@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"runtime/debug"
 	"syscall"
 	"testing"
 	"time"
@@ -53,10 +54,10 @@ func TestTwoMountsANodeForEachVersion(t *testing.T) {
 				t.Errorf("%s: version %c has size %d, written %s, inode number %d; want %d, %s, %d",
 					when, v.letter, info.Size(), info.ModTime(), inode(info), v.size, v.written, v.inode)
 			}
-			if got, want := runs(v.mem), fmt.Sprintf("%d %c", v.size, v.letter); got != want {
+			if got, want := mapping(v.mem), fmt.Sprintf("%d %c", v.size, v.letter); got != want {
 				t.Errorf("%s: the mapping of version %c holds %s, want %s", when, v.letter, got, want)
 			}
-			if got, want := whole(v.f), fmt.Sprintf("%d %c", v.size, v.letter); got != want {
+			if got, want := whole(t, v.f), fmt.Sprintf("%d %c", v.size, v.letter); got != want {
 				t.Errorf("%s: the open of version %c reads %s, want %s", when, v.letter, got, want)
 			}
 		}
@@ -126,7 +127,7 @@ func TestTwoMountsANodeForEachVersion(t *testing.T) {
 		t.Errorf("after truncating the file by its name, the newest open has %v, %v; want %d bytes", info.Size(), err, page)
 	}
 	for _, v := range versions[:2] {
-		if got, want := whole(v.f), fmt.Sprintf("%d %c", v.size, v.letter); got != want {
+		if got, want := whole(t, v.f), fmt.Sprintf("%d %c", v.size, v.letter); got != want {
 			t.Errorf("after truncating the file by its name, version %c reads %s, want %s", v.letter, got, want)
 		}
 	}
@@ -136,4 +137,16 @@ func TestTwoMountsANodeForEachVersion(t *testing.T) {
 	if lost := lostConnection(a, b); lost != "" {
 		t.Fatalf("%s during the test, so its results are void; rerun it", lost)
 	}
+}
+
+// mapping describes what a mapping holds, or the fault reading it gets, as
+// past the end of a file that got shorter.
+func mapping(mem []byte) (got string) {
+	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
+	defer func() {
+		if err := recover(); err != nil {
+			got = fmt.Sprintf("a fault: %v", err)
+		}
+	}()
+	return runs(mem)
 }
