@@ -50,7 +50,7 @@ It's built in two steps: catching up at a reconnect (#555), then keeping listing
 
 - A reconnect or a restart leaves folders as quick to browse as before it, and a program watching a folder hears of changes made during a drop.
 - **A mistake in the caches lasts longer.** Every reconnect used to clear one. Now it can outlive the **Session** and the mount, until the first reconnect or start after 7 days. Unmounting and deleting the file clears it sooner, at no risk to unsaved work.
-- **A reconnecting client waits for its catch-up,** 1 to 3 s for 50,000 changes by the measurements below, plus the transfer of 6 to 8 MB. #555 confirms it on a deployment. Several clients catching up at once share the object, so each slice waits its turn.
+- **A reconnecting client waits for its catch-up,** 1 to 3 s for 50,000 changes by the measurements below, plus the transfer of 6 to 8 MB. On a deployment it was about 1.3 s, transfer included. Several clients catching up at once share the object, so each slice waits its turn.
 - `Hello` gains `since_seq` and `incarnation`, and `HelloResult` gains `seq` and `caches_stale`.
 
 ## Measurements
@@ -65,6 +65,8 @@ How long the object is busy reading and encoding a catch-up, the median of five 
 | 50,000 | 2.2 s | 0.93 s | 9.1 s | 2.9 s |
 
 `Renew` reads with a query an entry today, so its 10,000 changes can hold up the **Volume** for as long as that row says. In slices, no catch-up at `Hello` holds it for longer than the first row does.
+
+*Measured as built (#555):* on a deployment in December 2026, a reconnect that caught up on 49,048 or 49,049 changes took 1.22, 1.34 and 1.38 s, from dialling to caught up. The changes went round 1,000 files, each in a folder of its own, so nearly every change in a slice was to another file in another folder, as in "worst". The client logs the time as `took` on its `reconnected` line.
 
 ## Cost
 
