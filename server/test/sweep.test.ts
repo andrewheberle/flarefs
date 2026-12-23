@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { sealOf } from "./sealed";
-import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SEAL_OVERHEAD, chunkCipher, type ChunkCipher } from "../src/volume/cipher";
 import { ChunkState, chunkKey, recordChunk, sealedChunkKey, storeChunk } from "../src/volume/chunks";
@@ -20,6 +20,7 @@ import {
   type SweepLimits,
   type SweepStore,
 } from "../src/volume/sweep";
+import { runAlarm } from "./alarm";
 
 const NS_PER_MS = 1_000_000n;
 const NS_PER_DAY = 24n * 60n * 60n * 1000n * NS_PER_MS;
@@ -1130,7 +1131,7 @@ describe("garbage collection's deletion in a Volume's object", () => {
       );
     });
     await stub.download(1);
-    while (await runDurableObjectAlarm(stub)) {
+    while (await runAlarm(stub)) {
       // Each runs a batch.
     }
     expect(log).toHaveBeenCalledWith(

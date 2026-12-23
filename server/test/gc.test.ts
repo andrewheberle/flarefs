@@ -2,7 +2,6 @@ import { env } from "cloudflare:workers";
 import {
   createExecutionContext,
   evictDurableObject,
-  runDurableObjectAlarm,
   runInDurableObject,
   waitOnExecutionContext,
 } from "cloudflare:test";
@@ -31,6 +30,7 @@ import { GC_RETRY_MS, GC_START_MS, type VolumeObject } from "../src/volume/objec
 import { ALL, DELETE, READ, WRITE } from "../src/volume/share";
 import { open } from "../src/volume/volume";
 import worker from "../src/worker";
+import { runAlarm } from "./alarm";
 import { connect, hello, type TestClient } from "./client";
 import { devAuth } from "./key";
 
@@ -428,7 +428,7 @@ describe("garbage collection in a Volume's object", () => {
     await lastRunAgo(stub, RUN_INTERVAL_NS + 1n);
     await stub.download(1);
     let alarms = 0;
-    while (await runDurableObjectAlarm(stub)) {
+    while (await runAlarm(stub)) {
       alarms++;
     }
     expect(alarms).toBeGreaterThan(2);
@@ -449,7 +449,7 @@ describe("garbage collection in a Volume's object", () => {
     await runInDurableObject(stub, (_, state) => state.storage.deleteAlarm());
     await evictDurableObject(stub);
     expect(await alarm(stub)).not.toBeNull();
-    while (await runDurableObjectAlarm(stub)) {
+    while (await runAlarm(stub)) {
       // Each runs a batch.
     }
     expect(await running(stub)).toBe(false);
@@ -469,9 +469,9 @@ describe("garbage collection in a Volume's object", () => {
     });
     await lastRunAgo(stub, RUN_INTERVAL_NS + 1n);
     await stub.download(1);
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await runAlarm(stub)).toBe(true);
     const before = Date.now();
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await runAlarm(stub)).toBe(true);
     expect(error).toHaveBeenCalledWith(expect.objectContaining({ message: "garbage collection batch" }));
     expect(await alarm(stub) ?? 0).toBeGreaterThanOrEqual(before + GC_RETRY_MS);
     expect(await running(stub)).toBe(true);
@@ -479,7 +479,7 @@ describe("garbage collection in a Volume's object", () => {
     await runInDurableObject(stub, (_, state) => {
       state.storage.sql.exec("DELETE FROM extent_pages WHERE ino = 11");
     });
-    while (await runDurableObjectAlarm(stub)) {
+    while (await runAlarm(stub)) {
       // Each runs a batch.
     }
     expect(await running(stub)).toBe(false);
@@ -504,9 +504,9 @@ describe("garbage collection in a Volume's object", () => {
     await lastRunAgo(stub, RUN_INTERVAL_NS + 1n);
     await stub.download(1);
     // Reads the pages, which there are none of, and seals the set.
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await runAlarm(stub)).toBe(true);
     const before = Date.now();
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await runAlarm(stub)).toBe(true);
     expect(error).toHaveBeenCalledWith(expect.objectContaining({ message: "garbage collection batch" }));
     expect(await alarm(stub) ?? 0).toBeGreaterThanOrEqual(before + GC_RETRY_MS);
     // The batch's stamp of chunk 0 rolled back with it.
@@ -515,7 +515,7 @@ describe("garbage collection in a Volume's object", () => {
     await runInDurableObject(stub, (_, state) => {
       state.storage.sql.exec("UPDATE chunks SET unreferenced_since = NULL WHERE hash = ?", hashOf(1).slice().buffer);
     });
-    while (await runDurableObjectAlarm(stub)) {
+    while (await runAlarm(stub)) {
       // Each runs a batch.
     }
     expect(await running(stub)).toBe(false);
@@ -536,13 +536,13 @@ describe("garbage collection in a Volume's object", () => {
     await lastRunAgo(stub, RUN_INTERVAL_NS + 1n);
     await stub.download(1);
     // Reads the page, seals the set, then sweeps the first three chunks.
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await runAlarm(stub)).toBe(true);
+    expect(await runAlarm(stub)).toBe(true);
+    expect(await runAlarm(stub)).toBe(true);
 
     await evictDurableObject(stub);
     // The restarted object has the default limits: one batch reads, one seals and one sweeps.
-    while (await runDurableObjectAlarm(stub)) {
+    while (await runAlarm(stub)) {
       // Each runs a batch.
     }
     expect(await running(stub)).toBe(false);
@@ -639,15 +639,15 @@ describe("Commits to a Volume's object during a run", () => {
       await state.storage.setAlarm(Date.now());
     });
     // Reads every page, then seals the set: neither chunk is in it.
-    expect(await runDurableObjectAlarm(dev())).toBe(true);
-    expect(await runDurableObjectAlarm(dev())).toBe(true);
+    expect(await runAlarm(dev())).toBe(true);
+    expect(await runAlarm(dev())).toBe(true);
 
     expect((await (await commitTo(client, landed, false)).reply).result.case).toBe("commit");
     const committed = await commitTo(client, held, true);
     await upload(held);
     expect((await committed.reply).result.case).toBe("commit");
     // Sweeps every chunk in one batch, then finishes the run.
-    while (await runDurableObjectAlarm(dev())) {
+    while (await runAlarm(dev())) {
       // Each runs a batch.
     }
     client.close();
