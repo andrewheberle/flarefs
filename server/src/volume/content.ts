@@ -1,4 +1,4 @@
-import { ChangeKind, Code, Kind } from "../gen/flarefs/v1/flarefs_pb";
+import { ChangeKind, Code, Disposition, Kind, Want } from "../gen/flarefs/v1/flarefs_pb";
 import { MAX_CHUNK_LENGTH, chunkLength } from "./chunks";
 import {
   copyExtents,
@@ -40,7 +40,7 @@ import { Refusal } from "./refusal";
 import { WRITE } from "./share";
 import { lostChunks } from "./sweep";
 import { addUsed } from "./usage";
-import { ARCHIVE, entryById, namedEntry, recordChange, type Entry } from "./volume";
+import { ARCHIVE, entryById, namedEntry, open, recordChange, type Entry } from "./volume";
 
 /**
  * File content (design review §4.3): which chunks a Volume lacks, Commits of
@@ -319,23 +319,28 @@ export function checkCommit(request: CommitRequest): void {
     }
     checkDelta(delta);
   }
-  if (extents.length > MAX_EXTENTS) {
-    throw new Refusal(Code.INVALID_ARGUMENT, `a Commit carries at most ${String(MAX_EXTENTS)} extents`);
-  }
   if (uploading.length > MAX_EXTENTS) {
     throw new Refusal(Code.INVALID_ARGUMENT, `a Commit lists at most ${String(MAX_EXTENTS)} chunks uploading`);
   }
   for (const hash of uploading) {
     checkHash(hash);
   }
+  if (delta === undefined) {
+    checkContent(extents, request.size);
+  }
+}
+
+/** Refuses a file's whole content if its extents are malformed or too many, or don't add up to `size`. */
+function checkContent(extents: readonly Extent[], size: number): void {
+  if (extents.length > MAX_EXTENTS) {
+    throw new Refusal(Code.INVALID_ARGUMENT, `a file has at most ${String(MAX_EXTENTS)} extents`);
+  }
   let sum = 0;
   for (const extent of extents) {
     checkExtent(extent);
     sum += extent.length;
   }
-  if (delta === undefined) {
-    checkSize(sum, request.size);
-  }
+  checkSize(sum, size);
 }
 
 /** Refuses a delta whose splices are out of order, overlap, do nothing or carry too much, or whose extents are malformed. */
@@ -479,6 +484,45 @@ export function commit(sql: SqlStorage, request: CommitRequest, now: bigint): En
     // holds wasn't. A garbage collection run in progress learns of them from
     // the object (gc.ts's Mark.note).
     clearUnreferenced(sql, unheld);
+  });
+}
+
+/** What {@link createFile} is asked to do. */
+export interface CreateFileRequest {
+  readonly session: string;
+  readonly path: readonly string[];
+  readonly size: number;
+  /** The whole content, or none for an empty file. */
+  readonly extents: readonly Extent[];
+  /** Set to `now` unless given, as are the others. */
+  readonly writtenNs?: bigint;
+  readonly changedNs?: bigint;
+  readonly createdNs?: bigint;
+}
+
+/**
+ * Creates the file `path` with `extents` as its content (ADR 0050), and
+ * leaves it as an {@link open} that creates it, a {@link commit} and a
+ * release would. No other **Session** sees it empty, and it's held by no
+ * **Handle**.
+ *
+ * @throws {@link Refusal} as {@link open} does for a file it's to create,
+ * among them {@link Code.EXISTS} if the name is taken, and as {@link commit}
+ * does for its content.
+ */
+export function createFile(sql: SqlStorage, request: CreateFileRequest, now: bigint): Entry {
+  const { session, path, size, extents } = request;
+  checkContent(extents, size);
+  // It asks for no access, so it registers no Handle.
+  const { entry } = open(
+    sql,
+    { session, path, disposition: Disposition.CREATE, want: Want.FILE, attributes: 0, access: 0, share: 0, posix: false },
+    now,
+  );
+  requireChunks(sql, extents);
+  return supersede(sql, entry, request, now, (generation) => {
+    writeExtents(sql, entry.id, generation, extents);
+    clearUnreferenced(sql, extents);
   });
 }
 

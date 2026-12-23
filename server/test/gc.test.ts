@@ -622,7 +622,7 @@ describe("Commits to a Volume's object during a run", () => {
     }),
   );
 
-  it("adds their chunks to the run's set, whether they land at once or are held", async () => {
+  it("adds their chunks to the run's set, whether they land at once or are held, and a CreateFile's too", async () => {
     const client = await connect();
     await client.call(hello("gc"));
     // A file, so the run has a page to read.
@@ -630,19 +630,26 @@ describe("Commits to a Volume's object during a run", () => {
     await upload(page);
     expect((await (await commitTo(client, page, false)).reply).result.case).toBe("commit");
     const landed = await newChunk();
+    const created = await newChunk();
     const held = await newChunk();
     await upload(landed);
+    await upload(created);
     await runInDurableObject(dev(), async (instance, state) => {
       // Every page in one batch, and every chunk in one sweep.
       instance.gcLimits = { ...LIMITS, markExtents: 1e9, markPages: 1e9, sweepChunks: 1e9 };
       startRun(state.storage.sql, BigInt(Date.now()) * 1_000_000n);
       await state.storage.setAlarm(Date.now());
     });
-    // Reads every page, then seals the set: neither chunk is in it.
+    // Reads every page, then seals the set: none of the chunks is in it.
     expect(await runAlarm(dev())).toBe(true);
     expect(await runAlarm(dev())).toBe(true);
 
     expect((await (await commitTo(client, landed, false)).reply).result.case).toBe("commit");
+    const creating = await client.call({
+      case: "createFile",
+      value: { path: [`gc-${crypto.randomUUID()}`], size: 100n, extents: [{ sha256: created.sha256, length: 100 }] },
+    });
+    expect(creating.result.case).toBe("createFile");
     const committed = await commitTo(client, held, true);
     await upload(held);
     expect((await committed.reply).result.case).toBe("commit");
@@ -654,9 +661,10 @@ describe("Commits to a Volume's object during a run", () => {
 
     const after = await runInDurableObject(dev(), (_, state) => ({
       landed: sinceOf(state.storage.sql, landed.sha256),
+      created: sinceOf(state.storage.sql, created.sha256),
       held: sinceOf(state.storage.sql, held.sha256),
       running: state.storage.sql.exec<{ started: number | null }>("SELECT started_ns AS started FROM gc").one().started,
     }));
-    expect(after).toEqual({ landed: null, held: null, running: null });
+    expect(after).toEqual({ landed: null, created: null, held: null, running: null });
   });
 });

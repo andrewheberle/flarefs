@@ -60,7 +60,7 @@ function Item({ uploads, item }: { readonly uploads: Uploads; readonly item: Upl
               uploads.remove(id);
             }}
           >
-            {state.status === "done" || state.status === "failed" ? "Dismiss" : "Cancel"}
+            {state.status === "done" || state.status === "failed" || state.status === "checking" ? "Dismiss" : "Cancel"}
           </button>
         ) : null}
       </span>
@@ -81,6 +81,12 @@ function StateText({ name, state }: { readonly name: string; readonly state: Upl
         <span class="state">
           {state.phase === "reading" ? "Checking" : "Uploading"}… {state.percent}%
           <progress max={100} value={state.percent} aria-label={`${state.phase === "reading" ? "Checking" : "Uploading"} ${name}`} />
+        </span>
+      );
+    case "checking":
+      return (
+        <span class="state" role="status">
+          Checking whether it was uploaded…
         </span>
       );
     case "asking":
@@ -161,6 +167,7 @@ function choicesFor(state: UploadState): readonly Choice[] {
       return [{ label: "Try again" }];
     case "waiting":
     case "running":
+    case "checking":
     case "done":
       return [];
     default: {

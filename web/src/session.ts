@@ -10,6 +10,7 @@ import {
   Want,
   type Change,
   type Entry,
+  type GetExtentsResult,
   type LookupResult,
   type Reply,
 } from "./gen/flarefs/v1/flarefs_pb";
@@ -65,16 +66,19 @@ export interface VolumeSession {
   /** Deletes `entry`, at `path`: a file, or a folder with nothing in it. */
   delete(path: readonly string[], entry: Entry): Promise<void>;
   /**
-   * Creates the file `path`, empty, and opens it for writing. Refused with
-   * CODE_EXISTS if the name is taken.
+   * Creates the file `path` with `pieces`, whose chunks the Volume must have,
+   * as its content, in one call (ADR 0050). Refused with CODE_EXISTS if the
+   * name is taken, and with CODE_MISSING_CHUNK if the Volume lacks a chunk.
    */
-  createFile(path: readonly string[]): Promise<OpenFile>;
+  createFile(path: readonly string[], pieces: readonly Piece[]): Promise<Entry>;
   /**
    * Opens the file `path` to replace its content, sharing read, as Office
    * does. Refused with CODE_SHARING_VIOLATION if it's open elsewhere in a
    * way that rules that out.
    */
   openToReplace(path: readonly string[]): Promise<OpenFile>;
+  /** The chunks that make up the content of the file with ID `id`, and the Generation they're of. */
+  getExtents(id: bigint): Promise<GetExtentsResult>;
   /** Which of the chunks with these SHA-256s the Volume doesn't have. */
   missingChunks(hashes: readonly Uint8Array[]): Promise<readonly Uint8Array[]>;
   /**
@@ -84,8 +88,6 @@ export interface VolumeSession {
   commit(file: OpenFile, pieces: readonly Piece[]): Promise<Entry>;
   /** Releases the file's Handle. Never throws: one that fails means the Session has ended, and its Handles go with it. */
   release(file: OpenFile): Promise<void>;
-  /** Deletes a file {@link createFile} made, whose content never came, and releases its Handle. Never throws, as {@link release}. */
-  discard(file: OpenFile): Promise<void>;
   /**
    * Calls `listener` with each batch of changes pushed to the Session, and
    * with those its own calls make, which the server doesn't push to it,
@@ -135,6 +137,14 @@ export interface Resumable {
   readonly incarnation: Uint8Array;
 }
 
+/** `pieces` as a call gives a file's whole content. */
+function contentOf(pieces: readonly Piece[]): { size: bigint; extents: { sha256: Uint8Array<ArrayBuffer>; length: number }[] } {
+  return {
+    size: BigInt(pieces.reduce((sum, p) => sum + p.length, 0)),
+    extents: pieces.map((p) => ({ sha256: p.hash, length: p.length })),
+  };
+}
+
 type Call = MessageInitShape<typeof ClientMessageSchema>["call"];
 
 /** What a call the server didn't refuse was answered with. */
@@ -169,6 +179,8 @@ export class WebSocketSession implements VolumeSession {
   private closed = false;
   /** How many Handles the server may hold for this Session, among them those of Opens not yet answered. */
   private handles = 0;
+  /** How many files it has asked the server to create, and not been answered about. */
+  private creating = 0;
   /** The secret to resume the Session with, from the Hello. */
   private secret = new Uint8Array(0);
   /** The Volume's Incarnation, from the Hello. */
@@ -200,7 +212,9 @@ export class WebSocketSession implements VolumeSession {
    * With `dropped`, it takes over that Session, listing none of its Handles,
    * so that the server releases them now rather than when the dropped
    * Session's grace ends (ADR 0040): an upload it interrupted would
-   * otherwise find its own file Locked when tried again.
+   * otherwise find its own file Locked when tried again. The server also
+   * drops the old connection, if it still thinks it open, so no call left on
+   * it can take effect after the Hello (ADR 0050).
    *
    * @throws {@link Disconnected} if the socket closes first, or
    * {@link Refused} if the Hello is refused, having closed the socket.
@@ -318,18 +332,35 @@ export class WebSocketSession implements VolumeSession {
     }
   }
 
-  async createFile(path: readonly string[]): Promise<OpenFile> {
-    const { file, folders } = await this.openHandle({
-      path: [...path],
-      disposition: Disposition.CREATE,
-      want: Want.FILE,
-      // Delete access, for discard.
-      access: { write: true, delete: true },
-      share: { read: true },
-    });
-    this.made(ChangeKind.CREATED, file.entry);
+  async createFile(path: readonly string[], pieces: readonly Piece[]): Promise<Entry> {
+    // Counted until it's answered: after a drop, only taking over the Session
+    // stops a call that's still on its way from creating the file.
+    this.creating++;
+    let answer: Answer;
+    try {
+      answer = await this.call({ case: "createFile", value: { path: [...path], ...contentOf(pieces) } });
+    } catch (err) {
+      if (err instanceof Refused) {
+        this.creating--;
+      }
+      throw err;
+    }
+    this.creating--;
+    const { result, folders } = answer;
+    if (result.case !== "createFile") {
+      throw new Error(`the server answered CreateFile with ${String(result.case)}`);
+    }
+    this.made(ChangeKind.CREATED, result.value);
     this.touched(folders);
-    return file;
+    return result.value;
+  }
+
+  async getExtents(id: bigint): Promise<GetExtentsResult> {
+    const { result } = await this.call({ case: "getExtents", value: { id } });
+    if (result.case !== "getExtents") {
+      throw new Error(`the server answered GetExtents with ${String(result.case)}`);
+    }
+    return result.value;
   }
 
   async openToReplace(path: readonly string[]): Promise<OpenFile> {
@@ -358,8 +389,7 @@ export class WebSocketSession implements VolumeSession {
         id: entry.id,
         handle,
         baseGeneration: entry.generation,
-        size: BigInt(pieces.reduce((sum, p) => sum + p.length, 0)),
-        extents: pieces.map((p) => ({ sha256: p.hash, length: p.length })),
+        ...contentOf(pieces),
       },
     });
     if (result.case !== "commit") {
@@ -383,18 +413,6 @@ export class WebSocketSession implements VolumeSession {
     }
   }
 
-  async discard(file: OpenFile): Promise<void> {
-    try {
-      const { result } = await this.call({ case: "setDelete", value: { id: file.entry.id, handle: file.handle, deletePending: true } });
-      if (result.case === "setDelete") {
-        this.made(ChangeKind.INFO, result.value);
-      }
-    } catch {
-      // It stays, empty, for the user to delete.
-    }
-    await this.release(file);
-  }
-
   /** Makes an Open that registers a **Handle**, and returns it with the folders the Open changed. */
   private async openHandle(open: Extract<Call, { case: "open" }>["value"]): Promise<{ readonly file: OpenFile; readonly folders: readonly Entry[] }> {
     // Counted before the reply, as one that's lost can leave a Handle too.
@@ -415,10 +433,11 @@ export class WebSocketSession implements VolumeSession {
 
   /**
    * What the next Session needs to take over this one once its connection
-   * has dropped, or `null` if it held no Handles, as the server then ended it.
+   * has dropped, or `null` if it needn't, as this one held no Handles and has
+   * been answered about every file it asked to create.
    */
   get resumable(): Resumable | null {
-    return this.handles > 0 && this.secret.length > 0 ? { session: this.id, secret: this.secret, incarnation: this.incarnation } : null;
+    return this.handles + this.creating > 0 && this.secret.length > 0 ? { session: this.id, secret: this.secret, incarnation: this.incarnation } : null;
   }
 
   /** Tells the listeners of a change this Session made to `entry`. */

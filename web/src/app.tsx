@@ -244,8 +244,9 @@ function VolumePage({
     // The connected Session, closed with the page: that ends it, and drops
     // its listeners, at once, before the socket's close event arrives.
     let current: WebSocketSession | null = null;
-    // The last Session, if it held Handles when its connection dropped, for
-    // the next to take over and release them.
+    // The last Session, if it held Handles or was creating a file when its
+    // connection dropped, for the next to take over: that releases the
+    // Handles, and stops a call still on its way.
     let dropped: Resumable | null = null;
     // Who the last attempt was signed in as. Another tab can sign the browser
     // in as someone else, who didn't choose the files waiting to upload.

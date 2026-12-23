@@ -6,6 +6,7 @@ import {
   ChangesSchema,
   ClientMessageSchema,
   EntrySchema,
+  GetExtentsResultSchema,
   LostChunksSchema,
   MissingChunksResultSchema,
   OpenResultSchema,
@@ -309,21 +310,13 @@ describe("a WebSocketSession's uploads", () => {
   const file = entry(3, 2, "a.txt");
   const piece = { hash: new Uint8Array(32).fill(1), offset: 0, length: 5 };
 
-  it("creates a file only if its name is free, shares read, and tells its listeners", async () => {
-    const socket = new FakeSocket(answering({ open: openedAs(file) }, { open: [entry(2, 1, "Docs", Kind.FOLDER)] }));
+  it("creates a file with its content, and tells its listeners", async () => {
+    const socket = new FakeSocket(answering({ createFile: { case: "createFile", value: file } }, { createFile: [entry(2, 1, "Docs", Kind.FOLDER)] }));
     const session = await opened(socket);
     const seen = changesOf(session);
-    expect(await session.createFile(["Docs", "a.txt"])).toMatchObject({ entry: { id: 3n }, handle: 7n });
-    expect(socket.sent[1]?.call).toMatchObject({
-      case: "open",
-      value: {
-        path: ["Docs", "a.txt"],
-        disposition: Disposition.CREATE,
-        want: Want.FILE,
-        access: { read: false, write: true, delete: true },
-        share: { read: true, write: false, delete: false },
-      },
-    });
+    expect(await session.createFile(["Docs", "a.txt"], [piece, { ...piece, offset: 5 }])).toMatchObject({ id: 3n });
+    const extent = { sha256: piece.hash, length: 5 };
+    expect(socket.sent[1]?.call).toMatchObject({ case: "createFile", value: { path: ["Docs", "a.txt"], size: 10n, extents: [extent, extent] } });
     expect(seen.map((c) => [c.kind, c.id])).toEqual([
       [ChangeKind.CREATED, 3n],
       [ChangeKind.INFO, 2n],
@@ -359,14 +352,12 @@ describe("a WebSocketSession's uploads", () => {
     expect(seen).toMatchObject([{ kind: ChangeKind.CONTENT, entry: { size: 10n } }]);
   });
 
-  it("discards a file it made by deleting it as it releases it", async () => {
-    const socket = new FakeSocket(answering({ setDelete: { case: "setDelete", value: entry(3, 2, "a.txt", Kind.FILE, { deletePending: true }) } }));
+  it("reads a file's extents", async () => {
+    const extents = [{ sha256: piece.hash, length: 5 }];
+    const socket = new FakeSocket(answering({ getExtents: { case: "getExtents", value: create(GetExtentsResultSchema, { generation: 2n, size: 5n, extents }) } }));
     const session = await opened(socket);
-    await session.discard({ entry: file, handle: 7n });
-    expect(socket.sent.slice(1).map((m) => m.call)).toMatchObject([
-      { case: "setDelete", value: { id: 3n, handle: 7n, deletePending: true } },
-      { case: "release", value: { handle: 7n } },
-    ]);
+    expect(await session.getExtents(3n)).toMatchObject({ generation: 2n, extents });
+    expect(socket.sent[1]?.call).toMatchObject({ case: "getExtents", value: { id: 3n } });
   });
 });
 
@@ -401,6 +392,23 @@ describe("taking over a dropped WebSocketSession (ADR 0040)", () => {
     const open = lost.openToReplace(["a.txt"]);
     socket.emit("close");
     await expect(open).rejects.toBeInstanceOf(Disconnected);
+    expect(lost.resumable).not.toBeNull();
+  });
+
+  it("offers it while the server may still be creating a file for it", async () => {
+    const made = await opened(new FakeSocket(resumable({ createFile: { case: "createFile", value: entry(3, 2, "a.txt") } })));
+    const creating = made.createFile(["a.txt"], []);
+    expect(made.resumable).toEqual({ session: "s", secret, incarnation });
+    await creating;
+    expect(made.resumable).toBeNull();
+    const refused = await opened(new FakeSocket(resumable({ createFile: Code.EXISTS })));
+    await expect(refused.createFile(["a.txt"], [])).rejects.toBeInstanceOf(Refused);
+    expect(refused.resumable).toBeNull();
+    const socket = new FakeSocket(resumable({}));
+    const lost = await opened(socket);
+    const unanswered = lost.createFile(["a.txt"], []);
+    socket.emit("close");
+    await expect(unanswered).rejects.toBeInstanceOf(Disconnected);
     expect(lost.resumable).not.toBeNull();
   });
 

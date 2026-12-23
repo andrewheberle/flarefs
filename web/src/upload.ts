@@ -9,8 +9,8 @@ import { Disconnected, Refused, type OpenFile, type VolumeSession } from "./sess
 /** How many of a file's chunks are uploaded at once. Each is at most 1 MiB, held in memory meanwhile. */
 const CHUNKS_IN_FLIGHT = 4;
 
-/** How many times a Commit is tried again after the chunks it lacked are sent. */
-const COMMIT_RETRIES = 2;
+/** How many times saving a file is tried again after the chunks the Volume lacked are sent. */
+const SAVE_RETRIES = 2;
 
 /** How many names to try for a copy, before giving up. */
 const COPY_NAMES = 100;
@@ -43,9 +43,25 @@ export interface Asked {
   readonly generation: bigint;
 }
 
-/** The connection dropped before the Volume answered an upload's Commit, so the file may have been uploaded or not. */
+/** What an upload had asked the Volume to save when its connection dropped, for {@link settle} to look for. */
+export interface Sent {
+  /** The path of the file, which for a copy has the name it was trying. */
+  readonly path: readonly string[];
+  readonly pieces: readonly Piece[];
+  /** The file it was replacing, as it was when it was opened, or `null` if it was creating one. */
+  readonly replacing: Asked | null;
+}
+
+/** The connection dropped before the Volume answered an upload's CreateFile or Commit, so the file may have been uploaded or not. */
 export class Unconfirmed extends Error {
   override readonly name = "Unconfirmed";
+
+  constructor(
+    readonly sent: Sent,
+    options?: ErrorOptions,
+  ) {
+    super("the connection dropped before the Volume's answer", options);
+  }
 }
 
 /** What an upload came to, if it didn't fail. */
@@ -63,7 +79,8 @@ interface Stopped {
 export interface UploadProgress {
   /**
    * Cutting and hashing the file, sending the chunks the Volume lacks, or
-   * waiting for its Commit, which can't be called back once it's sent.
+   * waiting for the Volume to save it, which can't be called back once it's
+   * asked to.
    */
   readonly phase: "reading" | "sending" | "saving";
   readonly done: number;
@@ -104,18 +121,17 @@ export interface UploadRequest {
 }
 
 /**
- * Uploads a file as the Go client saves one: it cuts it into chunks, sends
- * those the **Volume** lacks, and makes them the file's content in one
- * Commit. Until that Commit the file stays as it was, so an upload that
- * stops or fails changes nothing, and one tried again sends only the chunks
+ * Uploads a file: it cuts it into chunks, as the Go client does, sends
+ * those the **Volume** lacks, and makes them the file's content in one call.
+ * Until that call nothing has changed, so an upload that stops or fails
+ * leaves everything as it was, and one tried again sends only the chunks
  * that didn't get there.
  *
  * A file being replaced is opened first, and held against other writers
- * throughout. A new one is created only once its chunks are there, so that
- * an interrupted upload leaves no empty file behind, unless its connection
- * drops between the Create and the Commit (#623).
+ * until its Commit. A new one is created with its content (ADR 0050), so it's
+ * never there empty, however the upload ends.
  *
- * It rejects with `signal`'s reason if it aborts before the Commit, with
+ * It rejects with `signal`'s reason if it aborts before that call, with
  * {@link Unconfirmed} if the connection drops during it, and otherwise with
  * what went wrong, for {@link uploadProblem}.
  */
@@ -131,9 +147,9 @@ export async function upload(request: UploadRequest, signal: AbortSignal, onProg
         return taken;
       }
       const pieces = await send(request, signal, onProgress);
-      const file = await created(session, path);
-      if (file !== null) {
-        return { kind: "done", entry: await fill(request, file, pieces, signal, onProgress, () => session.discard(file)) };
+      const entry = await created(request, path, pieces, signal, onProgress);
+      if (entry !== null) {
+        return { kind: "done", entry };
       }
       // Something took the name while the chunks were sent.
       return (await conflictAt(session, path)) ?? { kind: "conflict", conflict: "exists" };
@@ -154,27 +170,23 @@ export async function upload(request: UploadRequest, signal: AbortSignal, onProg
         }
         return { kind: "conflict", conflict };
       }
-      const now = askedOf(file.entry);
-      if (request.asked?.id !== now.id || request.asked.generation !== now.generation) {
-        await session.release(file);
-        return { kind: "conflict", conflict: "changed", asked: now };
-      }
-      let pieces: readonly Piece[];
       try {
-        pieces = await send(request, signal, onProgress);
-      } catch (err) {
+        const now = askedOf(file.entry);
+        if (request.asked?.id !== now.id || request.asked.generation !== now.generation) {
+          return { kind: "conflict", conflict: "changed", asked: now };
+        }
+        const pieces = await send(request, signal, onProgress);
+        return { kind: "done", entry: await save(request, { path, pieces, replacing: now }, signal, onProgress, () => session.commit(file, pieces)) };
+      } finally {
         await session.release(file);
-        throw err;
       }
-      return { kind: "done", entry: await fill(request, file, pieces, signal, onProgress, () => session.release(file)) };
     }
     case "copy": {
       const pieces = await send(request, signal, onProgress);
       for (let n = 2; n < 2 + COPY_NAMES; n++) {
-        signal.throwIfAborted();
-        const file = await created(session, [...folder, copyName(name, n)]);
-        if (file !== null) {
-          return { kind: "done", entry: await fill(request, file, pieces, signal, onProgress, () => session.discard(file)) };
+        const entry = await created(request, [...folder, copyName(name, n)], pieces, signal, onProgress);
+        if (entry !== null) {
+          return { kind: "done", entry };
         }
       }
       throw new Error("too many copies of it are here already");
@@ -214,10 +226,16 @@ async function conflictAt(session: VolumeSession, path: readonly string[]): Prom
   }
 }
 
-/** Creates the file `path`, or returns `null` if the name is taken. */
-async function created(session: VolumeSession, path: readonly string[]): Promise<OpenFile | null> {
+/** Creates the file `path` with `pieces` as its content, or returns `null` if the name is taken. */
+async function created(
+  request: UploadRequest,
+  path: readonly string[],
+  pieces: readonly Piece[],
+  signal: AbortSignal,
+  onProgress: (progress: UploadProgress) => void,
+): Promise<Entry | null> {
   try {
-    return await session.createFile(path);
+    return await save(request, { path, pieces, replacing: null }, signal, onProgress, () => request.session.createFile(path, pieces));
   } catch (err) {
     if (err instanceof Refused && err.code === Code.EXISTS) {
       return null;
@@ -279,51 +297,78 @@ async function sendMissing(
 }
 
 /**
- * Makes `pieces` the content of `file`, and releases it. If it can't, it
- * calls `undo`, which releases the file too.
+ * Has the Volume save the file through `call`, which makes `sent`'s pieces
+ * its content, sending again any chunk that has gone from the Volume since it
+ * was asked about.
  */
-async function fill(
+async function save(
   request: UploadRequest,
-  file: OpenFile,
-  pieces: readonly Piece[],
+  sent: Sent,
   signal: AbortSignal,
   onProgress: (progress: UploadProgress) => void,
-  undo: () => Promise<void>,
-): Promise<Entry> {
-  let entry: Entry;
-  try {
-    entry = await commit(request, file, pieces, signal, onProgress);
-  } catch (err) {
-    await undo();
-    throw err;
-  }
-  await request.session.release(file);
-  return entry;
-}
-
-/** Commits `pieces`, sending again any chunk that has gone from the Volume since it was asked about. */
-async function commit(
-  request: UploadRequest,
-  file: OpenFile,
-  pieces: readonly Piece[],
-  signal: AbortSignal,
-  onProgress: (progress: UploadProgress) => void,
+  call: () => Promise<Entry>,
 ): Promise<Entry> {
   for (let retries = 0; ; retries++) {
     signal.throwIfAborted();
     onProgress({ phase: "saving", done: request.content.file.size });
     try {
-      return await request.session.commit(file, pieces);
+      return await call();
     } catch (err) {
       if (err instanceof Disconnected) {
-        throw new Unconfirmed("the connection dropped before the Commit's reply", { cause: err });
+        throw new Unconfirmed(sent, { cause: err });
       }
-      if (!(err instanceof Refused) || err.code !== Code.MISSING_CHUNK || retries === COMMIT_RETRIES) {
+      if (!(err instanceof Refused) || err.code !== Code.MISSING_CHUNK || retries === SAVE_RETRIES) {
         throw err;
       }
     }
-    await sendMissing(request, pieces, signal, onProgress);
+    await sendMissing(request, sent.pieces, signal, onProgress);
   }
+}
+
+/** What {@link settle} found. */
+export type Settled =
+  /** The upload's content is there. */
+  | { readonly kind: "done"; readonly entry: Entry }
+  /** The Volume never saved it. */
+  | { readonly kind: "not-uploaded" }
+  /** It can't be told, as something else is there. */
+  | { readonly kind: "unknown" };
+
+/**
+ * Finds out, on the next **Session**, whether an upload whose connection
+ * dropped before the Volume's answer was saved, by comparing what's at its
+ * path with what it sent. It takes the same content for the upload's own,
+ * whoever put it there.
+ */
+export async function settle(session: VolumeSession, { path, pieces, replacing }: Sent): Promise<Settled> {
+  let entry: Entry | undefined;
+  try {
+    ({ entry } = await session.lookup(path));
+  } catch (err) {
+    if (err instanceof Refused && (err.code === Code.NOT_FOUND || err.code === Code.PATH_NOT_FOUND)) {
+      return { kind: "not-uploaded" };
+    }
+    throw err;
+  }
+  if (entry?.kind !== Kind.FILE || (replacing !== null && entry.id !== replacing.id)) {
+    return { kind: "unknown" };
+  }
+  if (entry.generation === replacing?.generation) {
+    return { kind: "not-uploaded" };
+  }
+  // The size is known already, and rules out most other content.
+  const size = pieces.reduce((sum, p) => sum + p.length, 0);
+  if (entry.deletePending || entry.size !== BigInt(size)) {
+    return { kind: "unknown" };
+  }
+  // Extents of a later Generation don't say what was at the path, as the file
+  // can have been moved since the lookup.
+  const { generation, extents } = await session.getExtents(entry.id);
+  const same =
+    generation === entry.generation &&
+    extents.length === pieces.length &&
+    pieces.every(({ hash, length }, i) => extents[i]?.length === length && hex(extents[i].sha256) === hex(hash));
+  return same ? { kind: "done", entry } : { kind: "unknown" };
 }
 
 /** The `n`th name for `name`'s file beside it: `<name> (n).<ext>`, cut to fit. */

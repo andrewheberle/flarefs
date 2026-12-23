@@ -1,7 +1,8 @@
+import { create, toBinary } from "@bufbuild/protobuf";
 import { env } from "cloudflare:workers";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Code, Disposition, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
+import { ClientMessageSchema, Code, Disposition, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
 import type { Principal } from "../src/auth";
 import { setSessionHeaders } from "../src/mcp/session";
 import { EXPIRED_CLOSE, MAX_RESUME_HANDLES, RESUME_SECRET_BYTES, SESSION_GRACE_MS, type VolumeObject } from "../src/volume/object";
@@ -418,6 +419,30 @@ describe("resuming a Session", () => {
     expect(await handleCount(v, a.session)).toBe(1);
     expect(codeOf(await again.client.call({ case: "lookup", value: { path: ["doc.docx"] } }))).toBe("ok");
     again.client.close();
+  });
+
+  it.each([
+    { name: "is refused once the Session has been resumed", resumes: true, want: "gone" },
+    // Which is why the web app resumes even without a Handle (ADR 0050).
+    { name: "takes effect if it hasn't", resumes: false, want: "ok" },
+  ] as const)("a call left on the old connection $name", async ({ resumes, want }) => {
+    const v = volume();
+    // Without a Handle, as an upload's Session is while it creates a file.
+    const a = await start(v);
+    const old = await runInDurableObject(v.stub, (_, state) => state.getWebSockets());
+    const again = await start(v, resumes ? { session: a.session, secret: a.secret } : undefined);
+    expect(again.resumed).toBe(resumes);
+    const late = create(ClientMessageSchema, { id: 9n, call: { case: "createFile", value: { path: ["late.txt"] } } });
+    await runInDurableObject(v.stub, async (instance) => {
+      for (const ws of old) {
+        // The refusal can't be sent on a connection the resume closed.
+        await instance.webSocketMessage(ws, toBinary(ClientMessageSchema, late).slice().buffer).catch(() => undefined);
+      }
+    });
+    const found = codeOf(await again.client.call({ case: "lookup", value: { path: ["late.txt"] } }));
+    expect(found).toBe(want === "gone" ? Code.NOT_FOUND : "ok");
+    again.client.close();
+    a.client.close();
   });
 
   it("refuses a resume listing too many Handles", async () => {
