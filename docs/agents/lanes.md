@@ -45,13 +45,13 @@ A PR made by hand, on any other branch, keeps its files from other lanes, but no
 
 ## The board
 
-A private claude.ai page shows the user what waits on them, each lane's progress, the review queue and what can start next. The lead writes it at the end of each round, from what GitHub says, so nothing depends on it. The page is `.claude/skills/lanes/board/index.html`.
+A private claude.ai page shows the user what waits on them, each lane's progress, the review queue and what can start next. One PC writes it at the end of each round, from what GitHub says, so nothing depends on it. That can be any PC whose loop is running, as each sees the same picture. The page is `.claude/skills/lanes/board/index.html`.
 
-To set it up, in a session on the account that will own it:
+To set it up, on a PC signed in to the account that will own it:
 
 1. Publish that file as an artifact, and declare `{"db": {"rules": [{"path": "", "read": "view", "write": "admin"}]}}`, so that only the owner and Editors can write to it.
-2. If the lead is signed in to another account, invite that account as an **Editor** from the page's Share menu. A Viewer from outside the owner's organization can read the board but not write it.
-3. On the lead, run `lanes.py config --board SLUG`, with the artifact's slug.
+2. Run `lanes.py config --board SLUG` there, with the artifact's slug. Use the owner's PC, even if it isn't the lead: `db_write_files`, which sends the data from a file, is refused on a page that another organization's account owns.
+3. To open the board from another account, invite that account as a **Viewer** from the page's Share menu.
 
 After a change to the page, publish it again to the same artifact. Its data stays.
 
