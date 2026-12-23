@@ -101,6 +101,23 @@ test("asks whether to replace a file or keep both", async ({ context, page }) =>
   expect((await writer.list(["Taken"])).find((e) => e.name === "notes.txt")?.id).toBe(old.id);
 });
 
+test("asks again when the file to replace has changed since it asked", async ({ context, page }) => {
+  const writer = await start(context, page);
+  const folder = await writer.mkdir(["Changed"]);
+  await writer.writeFile(["Changed", "notes.txt"], "old");
+  await page.goto("/v/dev/Changed/");
+  await choose(page, { name: "notes.txt", content: Buffer.from("mine") });
+  await expect(upload(page, "notes.txt")).toContainText('"notes.txt" already exists there.');
+  await writer.unlink(folder.id, "notes.txt");
+  await writer.writeFile(["Changed", "notes.txt"], "theirs");
+  await upload(page, "notes.txt").getByRole("button", { name: "Replace" }).click();
+  await expect(upload(page, "notes.txt").getByRole("alert")).toHaveText('"notes.txt" has changed there since you chose to replace it.');
+  expect((await download(page, "notes.txt")).toString()).toBe("theirs");
+  await upload(page, "notes.txt").getByRole("button", { name: "Replace" }).click();
+  await expect(upload(page, "notes.txt")).toContainText("Uploaded");
+  expect((await download(page, "notes.txt")).toString()).toBe("mine");
+});
+
 test("shows Locked for a file another Session is writing, and uploads a copy beside it", async ({ context, page }) => {
   const writer = await start(context, page);
   await writer.mkdir(["Shared"]);

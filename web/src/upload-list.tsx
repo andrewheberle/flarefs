@@ -114,6 +114,8 @@ function conflictText(name: string, conflict: Conflict): string {
   switch (conflict) {
     case "exists":
       return `"${name}" already exists there.`;
+    case "changed":
+      return `"${name}" has changed there since you chose to replace it.`;
     case "folder":
       return `A folder named "${name}" already exists there.`;
     case "locked":
@@ -139,6 +141,7 @@ function choicesFor(state: UploadState): readonly Choice[] {
     case "asking":
       switch (state.conflict) {
         case "exists":
+        case "changed":
           return [
             { label: "Replace", as: "replace" },
             { label: "Keep both", as: "copy" },

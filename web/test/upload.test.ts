@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { CHUNK_MAX } from "../src/chunker";
 import { Code, Kind } from "../src/gen/flarefs/v1/flarefs_pb";
 import { Disconnected, Refused } from "../src/session";
-import { Content, Unconfirmed, copyName, upload, uploadProblem, type UploadAs, type UploadOutcome, type UploadProgress } from "../src/upload";
+import { Content, Unconfirmed, copyName, upload, uploadProblem, type Asked, type UploadAs, type UploadOutcome, type UploadProgress } from "../src/upload";
 import { FakeSession, entry } from "./fake";
 
 const READONLY = 0x1;
@@ -27,8 +27,10 @@ function run(
   content = contentOf(1),
   signal = never,
   onProgress: (p: UploadProgress) => void = () => undefined,
+  // As if the user had just been asked about the file there.
+  asked: Asked | null = [...session.entries.values()].find((e) => e.parent === 2n && e.name === name) ?? null,
 ): Promise<UploadOutcome> {
-  return upload({ session, store: session.store, folder: ["Docs"], name, content, as }, signal, onProgress);
+  return upload({ session, store: session.store, folder: ["Docs"], name, content, as, asked }, signal, onProgress);
 }
 
 describe("upload", () => {
@@ -81,7 +83,7 @@ describe("upload", () => {
 
   it("asks before it replaces a file, whatever its case, having sent nothing", async () => {
     const session = tree();
-    expect(await run(session, "REPORT.txt", "new")).toEqual({ kind: "conflict", conflict: "exists" });
+    expect(await run(session, "REPORT.txt", "new")).toEqual({ kind: "conflict", conflict: "exists", asked: { id: 3n, generation: 0n } });
     expect(session.store.sent).toEqual([]);
   });
 
@@ -90,7 +92,7 @@ describe("upload", () => {
     session.store.before = () => {
       session.entries.set(9n, entry(9, 2, "new.bin", Kind.FILE, { size: 7n }));
     };
-    expect(await run(session, "new.bin", "new")).toEqual({ kind: "conflict", conflict: "exists" });
+    expect(await run(session, "new.bin", "new")).toMatchObject({ kind: "conflict", conflict: "exists" });
     expect(session.entries.get(9n)).toMatchObject({ size: 7n, generation: 0n });
   });
 
@@ -113,6 +115,19 @@ describe("upload", () => {
     expect(await run(session, "report.txt", "copy", content)).toMatchObject({ kind: "done", entry: { name: "report (2).txt" } });
     expect(session.entries.get(3n)).toMatchObject({ size: 3n, generation: 0n });
     expect(await run(session, "report.txt", "copy", content)).toMatchObject({ kind: "done", entry: { name: "report (3).txt" } });
+  });
+
+  it.each([
+    { why: "it has been saved since", asked: { id: 3n, generation: 1n } },
+    { why: "another file has its name", asked: { id: 9n, generation: 0n } },
+    { why: "the user was never asked about it", asked: null },
+  ])("asks again rather than replace a file when $why", async ({ asked }) => {
+    const session = tree();
+    const outcome = await run(session, "report.txt", "replace", undefined, never, undefined, asked);
+    expect(outcome).toEqual({ kind: "conflict", conflict: "changed", asked: { id: 3n, generation: 0n } });
+    expect(session.store.sent).toEqual([]);
+    expect(session.handles.size).toBe(0);
+    expect(session.entries.get(3n)).toMatchObject({ size: 3n, generation: 0n });
   });
 
   it("creates a file that has gone since the user chose to replace it", async () => {

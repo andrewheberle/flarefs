@@ -1,5 +1,6 @@
+import { create } from "@bufbuild/protobuf";
 import { describe, expect, it, vi } from "vitest";
-import { Kind } from "../src/gen/flarefs/v1/flarefs_pb";
+import { EntrySchema, Kind } from "../src/gen/flarefs/v1/flarefs_pb";
 import { Uploads, stoppable, unfinished, type UploadItem } from "../src/uploads";
 import { FakeSession, entry } from "./fake";
 
@@ -76,6 +77,35 @@ describe("Uploads", () => {
       expect(item("a").state).toEqual(want);
     });
     expect(session.paths).toEqual(paths);
+  });
+
+  it("asks again when the file changes before the user chooses to replace it, and replaces it once they have", async () => {
+    const session = new FakeSession([entry(3, 1, "a")]);
+    const { uploads, item } = page(session);
+    uploads.connect(session);
+    uploads.add([], [file("a")]);
+    await vi.waitFor(() => {
+      expect(item("a").state).toEqual({ status: "asking", conflict: "exists" });
+    });
+    // Someone else saves it.
+    session.entries.set(3n, create(EntrySchema, { ...entry(3, 1, "a"), generation: 1n }));
+    uploads.retry(item("a").id, "replace");
+    await vi.waitFor(() => {
+      expect(item("a").state).toEqual({ status: "asking", conflict: "changed" });
+    });
+    expect(session.entries.get(3n)?.generation).toBe(1n);
+    // Locked keeps what the user was asked about.
+    session.locked.add(3n);
+    uploads.retry(item("a").id, "replace");
+    await vi.waitFor(() => {
+      expect(item("a").state).toEqual({ status: "asking", conflict: "locked" });
+    });
+    session.locked.clear();
+    uploads.retry(item("a").id);
+    await vi.waitFor(() => {
+      expect(item("a").state).toEqual({ status: "done", name: "a" });
+    });
+    expect(session.entries.get(3n)?.generation).toBe(2n);
   });
 
   it("fails what's under way when the Session's connection ends, and carries on with the next", async () => {

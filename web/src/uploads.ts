@@ -1,6 +1,6 @@
 import type { ChunkStore } from "./chunkstore";
 import { Disconnected, type VolumeSession } from "./session";
-import { Content, upload, uploadProblem, type Conflict, type UploadAs, type UploadProgress } from "./upload";
+import { Content, upload, uploadProblem, type Asked, type Conflict, type UploadAs, type UploadProgress } from "./upload";
 
 /** How many files upload at once. */
 const FILES_IN_FLIGHT = 2;
@@ -35,6 +35,8 @@ interface Job {
   item: UploadItem;
   readonly content: Content;
   as: UploadAs;
+  /** The file the user was last asked about replacing. */
+  asked: Asked | null;
   /** Stops it while it runs. */
   abort: AbortController | null;
 }
@@ -77,7 +79,7 @@ export class Uploads {
       ...this.jobs,
       ...files.map((file): Job => {
         const item: UploadItem = { id: this.nextId++, folder, name: file.name, state: { status: "waiting" } };
-        return { item, content: new Content(file), as: "new", abort: null };
+        return { item, content: new Content(file), as: "new", asked: null, abort: null };
       }),
     ];
     this.publish();
@@ -109,7 +111,7 @@ export class Uploads {
       abort?.abort(new Error("the browser signed in as someone else"));
       const message = item.state.status === "failed" ? item.state.message : `"${item.name}" wasn't uploaded.`;
       // A job of its own, so that one still stopping doesn't change it.
-      return { item: { ...item, state: { status: "failed", message, nowAs: email } }, content, as: "new", abort: null };
+      return { item: { ...item, state: { status: "failed", message, nowAs: email } }, content, as: "new", asked: null, abort: null };
     });
     this.publish();
   }
@@ -164,7 +166,8 @@ export class Uploads {
     const { folder, name } = job.item;
     let state: UploadState;
     try {
-      const outcome = await upload({ session, store: this.store, folder, name, content: job.content, as: job.as }, abort.signal, ({ phase, done }) => {
+      const { content, as, asked } = job;
+      const outcome = await upload({ session, store: this.store, folder, name, content, as, asked }, abort.signal, ({ phase, done }) => {
         const { size } = job.content.file;
         const percent = size === 0 ? 100 : Math.floor((100 * done) / size);
         const now = job.item.state;
@@ -173,7 +176,13 @@ export class Uploads {
           this.set(job, { status: "running", phase, percent });
         }
       });
-      state = outcome.kind === "done" ? { status: "done", name: outcome.entry.name } : { status: "asking", conflict: outcome.conflict };
+      if (outcome.kind === "done") {
+        state = { status: "done", name: outcome.entry.name };
+      } else {
+        // One found Locked or read-only is still the file last asked about.
+        job.asked = outcome.asked ?? job.asked;
+        state = { status: "asking", conflict: outcome.conflict };
+      }
     } catch (err) {
       state = { status: "failed", message: uploadProblem(name, err) };
     }

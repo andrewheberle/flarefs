@@ -28,6 +28,8 @@ export type UploadAs = "new" | "replace" | "copy";
 export type Conflict =
   /** A file has the name. */
   | "exists"
+  /** The file to replace has changed, or another has its name, since the user chose. */
+  | "changed"
   /** A folder has the name, so the file can't replace it. */
   | "folder"
   /** The file to replace is open elsewhere: **Locked**. */
@@ -35,13 +37,27 @@ export type Conflict =
   /** The file to replace is read-only. */
   | "read-only";
 
+/** A file as the user was asked about it: which file, and which of its Generations. */
+export interface Asked {
+  readonly id: bigint;
+  readonly generation: bigint;
+}
+
 /** The connection dropped before the Volume answered an upload's Commit, so the file may have been uploaded or not. */
 export class Unconfirmed extends Error {
   override readonly name = "Unconfirmed";
 }
 
 /** What an upload came to, if it didn't fail. */
-export type UploadOutcome = { readonly kind: "done"; readonly entry: Entry } | { readonly kind: "conflict"; readonly conflict: Conflict };
+export type UploadOutcome = { readonly kind: "done"; readonly entry: Entry } | Stopped;
+
+/** An upload that stopped to ask the user. */
+interface Stopped {
+  readonly kind: "conflict";
+  readonly conflict: Conflict;
+  /** The file it asks about replacing, where it saw one. */
+  readonly asked?: Asked;
+}
 
 /** How far an upload has got, in bytes of its file. */
 export interface UploadProgress {
@@ -83,6 +99,8 @@ export interface UploadRequest {
   readonly name: string;
   readonly content: Content;
   readonly as: UploadAs;
+  /** To replace a file: the one the user chose to replace. If it's no longer that, the upload asks again. */
+  readonly asked: Asked | null;
 }
 
 /**
@@ -94,7 +112,8 @@ export interface UploadRequest {
  *
  * A file being replaced is opened first, and held against other writers
  * throughout. A new one is created only once its chunks are there, so that
- * an interrupted upload leaves no empty file behind.
+ * an interrupted upload leaves no empty file behind, unless its connection
+ * drops between the Create and the Commit (#623).
  *
  * It rejects with `signal`'s reason if it aborts before the Commit, with
  * {@link Unconfirmed} if the connection drops during it, and otherwise with
@@ -109,7 +128,7 @@ export async function upload(request: UploadRequest, signal: AbortSignal, onProg
       // sent to be told its name is taken.
       const taken = await conflictAt(session, path);
       if (taken !== null) {
-        return { kind: "conflict", conflict: taken };
+        return taken;
       }
       const pieces = await send(request, signal, onProgress);
       const file = await created(session, path);
@@ -117,7 +136,7 @@ export async function upload(request: UploadRequest, signal: AbortSignal, onProg
         return { kind: "done", entry: await fill(request, file, pieces, signal, onProgress, () => session.discard(file)) };
       }
       // Something took the name while the chunks were sent.
-      return { kind: "conflict", conflict: (await conflictAt(session, path)) ?? "exists" };
+      return (await conflictAt(session, path)) ?? { kind: "conflict", conflict: "exists" };
     }
     case "replace": {
       let file: OpenFile;
@@ -134,6 +153,11 @@ export async function upload(request: UploadRequest, signal: AbortSignal, onProg
           throw err;
         }
         return { kind: "conflict", conflict };
+      }
+      const now = askedOf(file.entry);
+      if (request.asked?.id !== now.id || request.asked.generation !== now.generation) {
+        await session.release(file);
+        return { kind: "conflict", conflict: "changed", asked: now };
       }
       let pieces: readonly Piece[];
       try {
@@ -169,14 +193,19 @@ const REPLACE_CONFLICTS: Partial<Record<Code, Conflict>> = {
   [Code.IS_A_FOLDER]: "folder",
 };
 
-/** What has the name `path`, or `null` if nothing has. */
-async function conflictAt(session: VolumeSession, path: readonly string[]): Promise<Conflict | null> {
+const askedOf = ({ id, generation }: Entry): Asked => ({ id, generation });
+
+/** Asks about what has the name `path`, or returns `null` if nothing has. */
+async function conflictAt(session: VolumeSession, path: readonly string[]): Promise<Stopped | null> {
   try {
     const { entry } = await session.lookup(path);
     if (entry?.deletePending === true) {
       throw new Refused(Code.DELETE_PENDING, "");
     }
-    return entry?.kind === Kind.FOLDER ? "folder" : "exists";
+    if (entry?.kind === Kind.FOLDER) {
+      return { kind: "conflict", conflict: "folder" };
+    }
+    return { kind: "conflict", conflict: "exists", ...(entry === undefined ? {} : { asked: askedOf(entry) }) };
   } catch (err) {
     if (err instanceof Refused && err.code === Code.NOT_FOUND) {
       return null;
