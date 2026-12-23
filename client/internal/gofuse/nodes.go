@@ -121,8 +121,12 @@ func (n *nodes) lookup(e vfs.Entry) uint64 {
 			n.mu.Unlock()
 			continue // another request has seen to it
 		}
-		// If the open has closed meanwhile, the node is free again.
-		if older && slices.Contains(n.opens[node], open) {
+		if older && !slices.Contains(n.opens[node], open) && len(n.opens[node]) > 0 {
+			n.mu.Unlock()
+			continue // the open has closed, so another has to stand for the rest
+		}
+		// With none left, the node is free again.
+		if older && len(n.opens[node]) > 0 {
 			n.leaveLocked(node)
 			node = n.nodeLocked(e.ID)
 		}
@@ -181,21 +185,23 @@ func (n *nodes) dropLocked(node uint64) {
 // have to see each other's changes, so all its opens are on one node.
 func (n *nodes) open(node uint64, f *openFile) bool {
 	n.mu.Lock()
-	left, other := n.left[node], n.openLocked(node)
-	if !left && (other == nil || sameVersion(other.File, f.File)) {
-		n.addLocked(node, f)
-		n.mu.Unlock()
-		return true
-	}
-	n.mu.Unlock()
-	// Asked without the lock, as in lookup.
-	if left || superseded(f.File, 0) {
-		return false
-	}
-	n.mu.Lock()
 	defer n.mu.Unlock()
-	if !n.left[node] && slices.Contains(n.opens[node], other) {
-		n.leaveLocked(node)
+	for !n.left[node] {
+		other := n.openLocked(node)
+		if other == nil || sameVersion(other.File, f.File) {
+			n.addLocked(node, f)
+			return true
+		}
+		// Asked without the lock, as in lookup.
+		n.mu.Unlock()
+		older := superseded(f.File, 0)
+		n.mu.Lock()
+		if older {
+			return false
+		}
+		if !n.left[node] && slices.Contains(n.opens[node], other) {
+			n.leaveLocked(node)
+		} // else it's been left, or other has closed and another stands for the rest
 	}
 	return false
 }

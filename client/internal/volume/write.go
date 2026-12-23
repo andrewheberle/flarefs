@@ -51,10 +51,10 @@ type handle struct {
 	// succeeded, so clashesWithOwn stops counting it from here.
 	cleaning atomic.Bool
 
-	// entry is the file as it was when it was opened (At).
-	entry vfs.Entry
-
 	mu sync.Mutex
+	// entry is the file as it was when it was opened, or as it last was in
+	// the open's version (noteVersion).
+	entry vfs.Entry
 	// gen is the file's Generation when it was opened, or overwritten: the
 	// base for a Working copy that starts empty.
 	gen     uint64
@@ -328,19 +328,29 @@ func (h *handle) Superseded(gen uint64) bool {
 	return h.fs.work.Behind(h.copy, gen)
 }
 
+// noteVersion notes e, the file as this Session last knew it, if that's in
+// the open's version.
+func (h *handle) noteVersion(e vfs.Entry) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.copy != nil && e.Generation == h.copy.Generation() {
+		h.entry = e
+	}
+}
+
 // At implements vfs.Versioned. The size is that of what's read, and the
-// times are those at the open, or of this machine's last write since.
+// times are the version's last, as far as they're known (noteVersion), or
+// those of what's still to be saved.
 func (h *handle) At(e vfs.Entry) vfs.Entry {
 	h.mu.Lock()
-	content, created := h.content, h.created
+	entry, content, created := h.entry, h.content, h.created
 	h.mu.Unlock()
-	e.Size, e.Written, e.Changed = h.entry.Size, h.entry.Written, h.entry.Changed
+	e.Size, e.Written, e.Changed = entry.Size, entry.Written, entry.Changed
 	switch v, ok := h.copy.View(); {
+	case ok && v.Dirty:
+		return withUnsaved(e, v)
 	case ok:
 		e.Size = uint64(v.Size)
-		if !v.Written.IsZero() {
-			e.Written, e.Changed = v.Written, v.Written
-		}
 	case content != nil:
 		e.Size = uint64(content.Size())
 	case created:

@@ -30,6 +30,25 @@ type versionedFS struct {
 	ahead bool
 	// newest is the latest Generation there has been an open of.
 	newest atomic.Uint64
+	// asked, if set, runs when an open of Generation gen is asked whether it's
+	// superseded. The others, if set, run once: when an open has its version
+	// but hasn't returned, and when a truncation by the file's ID is done.
+	asked                    func(gen uint64)
+	afterOpen, afterTruncate func()
+}
+
+// once runs *f, if it's set, the first time.
+func once(f *func()) {
+	if do := *f; do != nil {
+		*f = nil
+		do()
+	}
+}
+
+func (f *versionedFS) Truncate(ctx context.Context, id uint64, size int64) error {
+	err := f.fakeFS.Truncate(ctx, id, size)
+	once(&f.afterTruncate)
+	return err
 }
 
 type versionedFile struct {
@@ -40,6 +59,9 @@ type versionedFile struct {
 
 func (f *versionedFile) Version() any { return f.gen }
 func (f *versionedFile) Superseded(gen uint64) bool {
+	if f.fsys.asked != nil {
+		f.fsys.asked(f.gen)
+	}
 	return f.gen < max(gen, f.fsys.newest.Load())
 }
 func (f *versionedFile) At(e vfs.Entry) vfs.Entry {
@@ -68,6 +90,7 @@ func (f *versionedFS) version(id uint64, file vfs.File, err error) (vfs.File, er
 		}
 	}
 	runtime.Gosched() // others can open it before this open is known
+	once(&f.afterOpen)
 	return &versionedFile{ff, f, e.Generation}, nil
 }
 
@@ -368,6 +391,86 @@ func TestAnOlderNodeWithoutOpens(t *testing.T) {
 	k.r.Forget(3, 1)
 	if again := k.lookup(); again != third {
 		t.Errorf("once the kernel has forgotten them all, the file's node is %#x, want %#x still", again, third)
+	}
+}
+
+// TestAnOpenClosesAsTheNodeIsLeft has two opens on an older version's node,
+// and the one that's asked about it closes just then. The other still has
+// that version, so the node is left to it all the same.
+func TestAnOpenClosesAsTheNodeIsLeft(t *testing.T) {
+	for _, by := range []string{"a lookup", "an open ahead of the metadata"} {
+		t.Run(by, func(t *testing.T) {
+			k := newKernel(t)
+			first := k.lookup()
+			a, b := k.open(first), k.open(first)
+			closeWhenAsked := func(gen uint64) {
+				k.fsys.asked = func(asked uint64) {
+					if asked == gen {
+						k.fsys.asked = nil
+						k.close(first, a)
+					}
+				}
+			}
+			if by == "a lookup" {
+				k.fsys.saveElsewhere()
+				closeWhenAsked(0)
+			} else {
+				// Asked about itself, as it's not on the others' version.
+				k.fsys.ahead = true
+				closeWhenAsked(1)
+				if _, st := k.tryOpen(first, syscall.O_RDONLY); st != stale {
+					t.Fatalf("an open of a newer version = %v, want ESTALE", st)
+				}
+			}
+			second := k.lookup()
+			if second == first {
+				t.Fatal("the newer version has the node of the older one, which is still open")
+			}
+			k.wantShows("the open that's left", first, b, "10 a, size 10")
+		})
+	}
+}
+
+// TestALookupDuringAnOpen has another Session save the file, and the kernel
+// look it up, while an open is getting the version from before. The lookup
+// may have given the node the newer version's size, so the open can't have
+// the node with the older one.
+func TestALookupDuringAnOpen(t *testing.T) {
+	k := newKernel(t)
+	node := k.lookup()
+	var looked uint64
+	k.fsys.afterOpen = func() {
+		k.fsys.saveElsewhere()
+		looked = k.lookup()
+	}
+	if fh, st := k.tryOpen(node, syscall.O_RDONLY); st == fuse.OK && looked == node {
+		t.Errorf("the open got the node that the lookup gave the newer version's size: it shows %s", k.shows(node, fh))
+	}
+	again := k.lookup()
+	k.wantShows("the open tried again", again, k.open(again), "20 b, size 20")
+	if _, open := k.fsys.openCount(); open != 1 {
+		t.Errorf("%d files are open, want 1", open)
+	}
+}
+
+// TestTruncateByNameIsntRepeated changes a file's size by its name as another
+// Session saves it, and the last open of the older version closes. The change
+// has been made, to the newer version, so it isn't answered with ESTALE: the
+// kernel would make it again.
+func TestTruncateByNameIsntRepeated(t *testing.T) {
+	k := newKernel(t)
+	node := k.lookup()
+	a := k.open(node)
+	k.fsys.afterTruncate = func() {
+		k.fsys.saveElsewhere()
+		if k.lookup() == node {
+			t.Error("the newer version has the older one's node")
+		}
+		k.close(node, a)
+	}
+	in := &fuse.SetAttrIn{SetAttrInCommon: fuse.SetAttrInCommon{InHeader: fuse.InHeader{NodeId: node}, Valid: fuse.FATTR_SIZE, Size: 5}}
+	if st := k.r.SetAttr(nil, in, &fuse.AttrOut{}); st != fuse.OK {
+		t.Errorf("a size change that was made = %v, want OK", st)
 	}
 }
 

@@ -212,20 +212,22 @@ func (r *rawFS) GetAttr(cancel <-chan struct{}, in *fuse.GetAttrIn, out *fuse.At
 	if err != nil {
 		return o.fail(err)
 	}
-	return r.attrOut(out, in.NodeId, e)
+	open, older := r.nodes.older(in.NodeId, e)
+	if older && open == nil {
+		return errOlder
+	}
+	return r.attrOut(out, e, open, older)
 }
 
 // errOlder answers a request for a file that reached an older version's node.
 // The kernel looks the name up again, and gets the file's node.
 const errOlder = fuse.Status(syscall.ESTALE)
 
-// attrOut answers with the node's attributes, given e, its file as it is
-// now: an open's version has a size and times of its own.
-func (r *rawFS) attrOut(out *fuse.AttrOut, node uint64, e vfs.Entry) fuse.Status {
-	if open, older := r.nodes.older(node, e); older {
-		if open == nil {
-			return errOlder
-		}
+// attrOut answers with a node's attributes, given e, its file as it is now,
+// and what nodes.older says of it: an open's version has a size and times of
+// its own.
+func (r *rawFS) attrOut(out *fuse.AttrOut, e vfs.Entry, open *openFile, older bool) fuse.Status {
+	if older && open != nil {
 		if v, ok := open.File.(vfs.Versioned); ok {
 			e = v.At(e)
 		}

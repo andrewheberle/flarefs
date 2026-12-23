@@ -1016,6 +1016,106 @@ func TestAnOpenKnowsItsVersion(t *testing.T) {
 	}
 }
 
+// TestAnOlderVersionsTimes checks the times an older version is shown with
+// once another Session has saved the file: those it last had, whoever set
+// them here, and not those of the newer version.
+func TestAnOlderVersionsTimes(t *testing.T) {
+	past := time.Date(2020, 5, 17, 12, 0, 0, 0, time.UTC)
+	write := func(t *testing.T, _ *FS, w vfs.File) { mustWrite(t, w, "mine", 0) }
+	set := func(t *testing.T, fsys *FS, _ vfs.File) {
+		if _, err := fsys.SetInfo(t.Context(), 3, vfs.Info{Written: &past}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save := func(t *testing.T, _ *FS, w vfs.File) {
+		if err := w.Flush(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tt := range []struct {
+		name string
+		do   []func(*testing.T, *FS, vfs.File)
+		past bool // whether the time is the one that was set
+	}{
+		{"nothing's done here", nil, false},
+		{"the time is set", []func(*testing.T, *FS, vfs.File){set}, true},
+		{"written and saved", []func(*testing.T, *FS, vfs.File){write, save}, false},
+		{"written, the time is set, and saved", []func(*testing.T, *FS, vfs.File){write, set, save}, true},
+		{"written and saved, and the time is set", []func(*testing.T, *FS, vfs.File){write, save, set}, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newServer()
+			fsys := newWriteFS(t, s, t.TempDir())
+			w, err := fsys.OpenWrite(t.Context(), 3, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, err := fsys.OpenRead(t.Context(), 3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, do := range tt.do {
+				do(t, fsys, w)
+			}
+			if err := w.Close(); err != nil {
+				t.Fatal(err)
+			}
+			before, err := fsys.GetInfo(t.Context(), 3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if before.Written.Equal(past) != tt.past {
+				t.Fatalf("before the other Session's save, it was written at %v", before.Written)
+			}
+			s.mu.Lock()
+			s.files[3].written = time.Now().Add(time.Hour).UnixNano()
+			s.mu.Unlock()
+			theirs(s, fsys)
+			now, err := fsys.GetInfo(t.Context(), 3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if now.Written.Equal(before.Written) {
+				t.Fatal("the other Session's save left the time as it was, so this can't tell the two apart")
+			}
+			at := r.(vfs.Versioned).At(now)
+			if !at.Written.Equal(before.Written) || !at.Changed.Equal(before.Changed) {
+				t.Errorf("the reader's version was written at %v and changed at %v, want %v and %v", at.Written, at.Changed, before.Written, before.Changed)
+			}
+			if err := r.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
+// TestAVersionWithUnsavedChanges checks what a version is shown with while
+// there are changes to it still to be saved: their size and times, as a
+// listing shows them.
+func TestAVersionWithUnsavedChanges(t *testing.T) {
+	past := time.Date(2020, 5, 17, 12, 0, 0, 0, time.UTC)
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	w, err := fsys.OpenWrite(t.Context(), 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, ok := fsys.Known(3)
+	if !ok {
+		t.Fatal("the open file isn't known")
+	}
+	mustWrite(t, w, "mine, longer", 0)
+	if _, err := fsys.SetInfo(t.Context(), 3, vfs.Info{Written: &past}); err != nil {
+		t.Fatal(err)
+	}
+	if at := w.(vfs.Versioned).At(server); at.Size != 12 || !at.Written.Equal(past) {
+		t.Errorf("the version has %d bytes, written at %v; want 12, %v", at.Size, at.Written, past)
+	}
+	if err := errors.Join(w.Flush(t.Context()), w.Close()); err != nil {
+		t.Error(err)
+	}
+}
+
 // TestAnOwnCommitDoesntSupersede asks an open whether it's superseded while
 // this machine's own Commit is under way, when the file's new Generation is
 // known before the Working copy has moved on to it.

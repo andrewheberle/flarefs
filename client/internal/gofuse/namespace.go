@@ -44,8 +44,18 @@ func (r *rawFS) Open(cancel <-chan struct{}, in *fuse.OpenIn, out *fuse.OpenOut)
 		return o.fail(err)
 	}
 	of := &openFile{File: f}
-	if !r.nodes.open(in.NodeId, of) {
-		// It turned out newer than the node's other opens.
+	ok := r.nodes.open(in.NodeId, of)
+	if ok {
+		// Another Session may have saved the file since it was opened, and a
+		// lookup before the node had this open given it the newer version's
+		// size. One from now on gives the file another node.
+		if e, err := r.fsys.GetInfo(ctx, id); err == nil && superseded(f, e.Generation) {
+			r.nodes.close(of)
+			ok = false
+		}
+	}
+	if !ok {
+		// It's not on the version that the node is, or is about to be.
 		if err := f.Close(); err != nil {
 			o.record(err)
 			r.opts.Logger.Warn("closing a file", slog.Any("err", err))
@@ -206,7 +216,9 @@ func (r *rawFS) SetAttr(cancel <-chan struct{}, in *fuse.SetAttrIn, out *fuse.At
 			return o.fail(err)
 		}
 	}
-	return r.attrOut(out, in.NodeId, e)
+	// Never ESTALE, by now: the kernel would make the change again.
+	open, older := r.nodes.older(in.NodeId, e)
+	return r.attrOut(out, e, open, older)
 }
 
 // toucher is a file system that can set a file's times as a change to

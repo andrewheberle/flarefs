@@ -28,6 +28,20 @@ func (c *Cache) Hold(e vfs.Entry) {
 	c.held[e.ID] = &held{opens: 1, entry: e}
 }
 
+// Known returns the attributes of the file or folder id as they were last
+// known, if they are: unlike GetInfo, it never asks the server.
+func (c *Cache) Known(id uint64) (vfs.Entry, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if n := c.nodes[id]; n != nil && n.entry != nil {
+		return *n.entry, true
+	}
+	if h := c.held[id]; h != nil {
+		return h.entry, true
+	}
+	return vfs.Entry{}, false
+}
+
 // Unhold undoes a Hold. After the last, a file without a name is forgotten.
 func (c *Cache) Unhold(id uint64) {
 	c.mu.Lock()
