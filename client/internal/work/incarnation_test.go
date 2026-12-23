@@ -98,7 +98,7 @@ func TestSubs(t *testing.T) {
 	if _, err := os.Stat(subs[0].root); err != nil {
 		t.Errorf("a folder with a leftover was removed: %v", err)
 	}
-	if err := subs[0].RemoveLeftover(7); err != nil {
+	if err := subs[0].RemoveLeftover(State{ID: 7}); err != nil {
 		t.Fatal(err)
 	}
 	subs[0].RemoveIfEmpty()

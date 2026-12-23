@@ -107,16 +107,20 @@ func (f *FS) Open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Hand
 	empty := r.GetCreated()
 	if !empty && !e.Folder && replaces(req.Disposition) {
 		// Overwritten or superseded: the content cached, and any this
-		// machine was writing, is gone.
+		// machine was writing, is gone. Opens of a version from before the one
+		// overwritten keep theirs.
 		empty = true
 		f.extents.Apply([]*flarefsv1.Change{{Id: e.ID, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
+		f.work.Renew(e.ID, e.Generation-1)
 		if c := f.work.Peek(e.ID); c != nil {
 			c.Discard()
 			f.work.Release(c)
 		}
 		f.dropped(e.ID)
 		// This Session's own change: its other opens of the file go on.
-		f.advanced(e.ID, e.Generation, true)
+		if c := f.work.Current(e.ID); c != nil {
+			f.advanced(e.ID, e.Generation, true, c)
+		}
 	}
 	h := f.newHandle(e, r.GetHandle(), empty, o, opened, keptShareMode(req))
 	return f.overlay(e), h, nil
@@ -239,7 +243,7 @@ func (h *handle) Overwrite(ctx context.Context, supersede bool, attributes uint3
 	}
 	h.fs.dropped(h.id)
 
-	h.fs.advanced(h.id, e.Generation, true)
+	h.fs.advanced(h.id, e.Generation, true, h.copy)
 	h.mu.Lock()
 	swapped := h.reg.state == registered && h.reg.handle == first
 	if swapped {

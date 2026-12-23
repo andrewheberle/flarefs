@@ -88,38 +88,33 @@ func (f *FS) newHandle(e vfs.Entry, h uint64, empty bool, o *flarefsv1.Open, ope
 		reg: registration{handle: h},
 	}
 	if !e.Folder {
-		fh.copy = f.work.Acquire(e.ID)
+		c, behind := f.acquire(e.ID, e.Generation)
+		fh.copy = c
 		if o.GetPosix() {
 			f.Hold(e)
 		}
-		if !empty {
-			fh.stale = f.joinStale(fh.copy, e.ID, e.Generation)
-		}
+		fh.stale = behind && !empty
 	}
 	f.addHandle(fh, opened)
 	return fh
 }
 
-// joinStale decides whether a new open at Generation gen can use the
-// file's shared Working copy. A copy based on an earlier Generation with
-// nothing unsaved is dropped, so the open starts on the Generation it
-// opened. One with unsaved changes is no base for the open, which is stale
-// then; those changes go to a Conflicted copy when their open saves. While
-// this Session commits the file, which moves the copy on, the decision
-// waits for the Commit's outcome.
-func (f *FS) joinStale(c *work.Copy, id, gen uint64) bool {
-	v, ok := c.View()
-	if !ok || v.Generation >= gen {
-		return false
-	}
-	if v.Dirty && f.committing(id) {
+// acquire returns the Working copy for a new open of the file id at
+// Generation gen, which it shares with the opens at that Generation. Those
+// of an earlier one keep theirs, so each open reads one version of the file
+// throughout (ADR 0043). behind reports that there are unsaved changes based
+// on an earlier Generation: the open gets their copy, which is no base for
+// its own writes, so it's stale if it can write; they go to a Conflicted
+// copy when their open saves. While this Session commits the file, which
+// moves the copy on, the decision waits for the Commit's outcome.
+func (f *FS) acquire(id, gen uint64) (c *work.Copy, behind bool) {
+	c, behind = f.work.AcquireAt(id, gen)
+	if behind && f.committing(id) {
 		f.waitCommits(id)
+		f.work.Release(c)
+		c, behind = f.work.AcquireAt(id, gen)
 	}
-	if c.DiscardIfCleanBefore(gen) {
-		return false
-	}
-	v, ok = c.View()
-	return ok && v.Dirty && v.Generation < gen
+	return c, behind
 }
 
 // errStale is the error of a read or write through an open for writing
@@ -224,13 +219,19 @@ func markStale(hs []*handle, gen uint64) int {
 }
 
 // advanced records that this Session moved the file id's content on to
-// gen, through one of its own Handles, so its other opens don't take that
-// for another Session's change. With empty, the content is now empty.
-func (f *FS) advanced(id, gen uint64, empty bool) {
+// gen, through an open that shares the Working copy c, so the others that
+// share it don't take that for another Session's change. Those that don't
+// are reading an earlier version, and stay on it. With empty, the content is
+// now empty.
+func (f *FS) advanced(id, gen uint64, empty bool, c *work.Copy) {
+	c.Advance(gen)
 	f.hmu.Lock()
 	hs := slices.Clone(f.handles[id])
 	f.hmu.Unlock()
 	for _, h := range hs {
+		if h.copy != c {
+			continue
+		}
 		h.mu.Lock()
 		switch {
 		case h.stale || gen <= h.gen:
@@ -326,6 +327,11 @@ func (h *handle) writeAt(ctx context.Context, p []byte, off int64) (int, error) 
 	}
 	if err := h.fill(ctx, false); err != nil {
 		return 0, err
+	}
+	if h.fs.work.Current(h.id) != h.copy {
+		// An older version's, so this isn't growth of the file: it goes to a
+		// Conflicted copy, whose room the server checks.
+		return h.copy.WriteAt(ctx, p, off)
 	}
 	end := off + int64(len(p))
 	if v, ok := h.copy.View(); ok && v.Size > end {
@@ -675,6 +681,9 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 		tracing.End(span, &traced)
 	}()
 	tracing.SetID(span, id)
+	// Only the current Working copy counts as growth of the file. It may not
+	// be current once its changes are saved elsewhere.
+	counted := f.work.Current(id) == c
 	committed := int64(-1)
 	var gen uint64
 	err = c.Commit(ctx, f.obs, func(content io.ReaderAt, size int64, pieces []work.Piece, st work.State) (uint64, error) {
@@ -741,7 +750,9 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 		// Its changes are saved in the Conflicted copy, which the server
 		// counts. Writes made during the Commit are kept in the Working
 		// copy: count them against the file's size as it now is.
-		f.keptAfterConflict(ctx, id, c.View)
+		if counted {
+			f.keptAfterConflict(ctx, id, c.View)
+		}
 		return base, errConflicted
 	}
 	if committed >= 0 {
@@ -759,7 +770,7 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 		return 0, err
 	}
 	// This Session's own Commit: its other opens of the file go on.
-	f.advanced(id, gen, false)
+	f.advanced(id, gen, false, c)
 	// Times held while another Commit ran, too late for it.
 	if times, ok := c.TakeTimes(); ok {
 		if _, err := f.setInfoCall(ctx, id, vfs.Info{Created: timeOf(times.Created), Written: timeOf(times.Written), Changed: timeOf(times.Changed)}); err != nil {
@@ -1174,10 +1185,10 @@ type unsureError struct {
 func (e *unsureError) Error() string { return e.err.Error() }
 func (e *unsureError) Unwrap() error { return e.err }
 
-// leftover is a leftover of dir's, by its file's ID.
+// leftover is a leftover of dir's, by its name there.
 type leftover struct {
-	dir *work.Dir
-	id  uint64
+	dir  *work.Dir
+	name string
 }
 
 // Recover commits the Working copies a crash left with changes, each as a
@@ -1220,14 +1231,14 @@ func (f *FS) recoverOne(ctx context.Context, d *work.Dir, st work.State, why str
 			return err
 		}
 	}
-	if err := d.RemoveLeftover(st.ID); err != nil {
+	if err := d.RemoveLeftover(st); err != nil {
 		f.log.Warn("can't remove a leftover Working copy", tracing.LogPath("file", st.Path), slog.Any("err", err))
 	}
 	return nil
 }
 
 func (f *FS) recover(ctx context.Context, d *work.Dir, st work.State, why string) error {
-	content, err := d.OpenLeftover(ctx, st.ID)
+	content, err := d.OpenLeftover(ctx, st)
 	if err != nil {
 		return err
 	}
@@ -1236,7 +1247,7 @@ func (f *FS) recover(ctx context.Context, d *work.Dir, st work.State, why string
 	if err != nil {
 		return err
 	}
-	key := leftover{d, st.ID}
+	key := leftover{d, st.Name()}
 	where, err := f.recoveredBefore(ctx, key, content.Size(), pieces)
 	if err != nil {
 		return err

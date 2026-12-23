@@ -13,7 +13,7 @@ func TestFillSparseUsesNoDisk(t *testing.T) {
 	m := sparseModel(t, randomBytes(64<<20, 1))
 	m.truncate(128 << 20)
 	var st syscall.Stat_t
-	if err := syscall.Stat(m.c.dir.contentPath(1), &st); err != nil {
+	if err := syscall.Stat(m.c.dir.contentPath("1"), &st); err != nil {
 		t.Fatal(err)
 	}
 	if used := st.Blocks * 512; used > 64<<10 {

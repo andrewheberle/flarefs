@@ -91,10 +91,10 @@ func plantLegacy(t *testing.T, root string, st State, content string) {
 		t.Fatal(err)
 	}
 	d := &Dir{root: root}
-	if err := os.WriteFile(d.statePath(st.ID), b, 0o600); err != nil {
+	if err := os.WriteFile(d.statePath(st.Name()), b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(d.contentPath(st.ID), []byte(content), 0o600); err != nil {
+	if err := os.WriteFile(d.contentPath(st.Name()), []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -102,7 +102,7 @@ func plantLegacy(t *testing.T, root string, st State, content string) {
 // readLeftover returns a leftover's content.
 func readLeftover(t *testing.T, d *Dir, id uint64) string {
 	t.Helper()
-	l, err := d.OpenLeftover(t.Context(), id)
+	l, err := d.OpenLeftover(t.Context(), State{ID: id})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestLegacyLeftoverSealed(t *testing.T) {
 			}
 			t.Cleanup(d.Close)
 			if tt.sealedContent {
-				if err := d.sealContent(t.Context(), d.keys.Load(), st.ID, nil); err != nil {
+				if err := d.sealContent(t.Context(), d.keys.Load(), st.Name(), nil); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -181,7 +181,7 @@ func TestNoKey(t *testing.T) {
 	if _, _, err := d.Leftovers(t.Context()); !errors.Is(err, ErrNoKey) {
 		t.Errorf("Leftovers() error = %v, want ErrNoKey", err)
 	}
-	if _, err := d.OpenLeftover(t.Context(), 4); !errors.Is(err, ErrNoKey) {
+	if _, err := d.OpenLeftover(t.Context(), State{ID: 4}); !errors.Is(err, ErrNoKey) {
 		t.Errorf("OpenLeftover() error = %v, want ErrNoKey", err)
 	}
 	if err := d.Acquire(5).Fill(State{}, nil); !errors.Is(err, ErrNoKey) {
@@ -259,7 +259,7 @@ func TestCopyAlteredBlock(t *testing.T) {
 	if _, err := c.WriteAt(t.Context(), fill(1, 3*blockSize), 0); err != nil {
 		t.Fatal(err)
 	}
-	path := d.contentPath(3)
+	path := d.contentPath("3")
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -358,7 +358,7 @@ func TestTornLeftover(t *testing.T) {
 			if left, unreadable, err := d.Leftovers(t.Context()); err != nil || len(left) != 1 || unreadable != 0 {
 				t.Fatalf("Leftovers() = %+v, %d, %v", left, unreadable, err)
 			}
-			l, err := d.OpenLeftover(t.Context(), 6)
+			l, err := d.OpenLeftover(t.Context(), State{ID: 6})
 			if err != nil {
 				t.Fatal(err)
 			}
