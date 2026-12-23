@@ -184,6 +184,31 @@ class Starting(unittest.TestCase):
         self.assertEqual(done(plan([ready(1, A)], builders=0), "start"), [])
 
 
+class Board(unittest.TestCase):
+    def read(self, issues=(), prs=(), claims=(), merged=()):
+        snap = {"issues": {i["number"]: i for i in issues}, "prs": list(prs), "claims": set(claims), "used": None, "due": None, "merged": list(merged)}
+        return lanes.board(snap, lanes.DEFAULTS, NOW)
+
+    def test_shows_what_could_start_on_any_pc(self):
+        b = self.read([ready(1, A), ready(2, B), ready(3, A)])
+        self.assertEqual([n["issue"] for n in b["next"]], [1, 2])
+        self.assertEqual([h["issue"] for h in b["held"]], [3])
+
+    def test_a_claim_shows_before_it_has_a_pr(self):
+        b = self.read([ready(1, A), ready(2, B)], [pr(9, "issue/2", files=[B], draft=True)], claims=[1, 2])
+        self.assertEqual([(u.get("pr"), u["issues"]) for u in b["underway"]], [(9, [2]), (None, [1])])
+
+    def test_waiting_and_merged(self):
+        merged = [{"pr": 5, "title": "new", "at": ago(60).isoformat()}, {"pr": 4, "title": "old", "at": ago(60 * 25).isoformat()}]
+        b = self.read([issue(1, "needs-triage", lanes.GRILL)], [pr(9, files=["docs/x.md"])], merged=merged)
+        self.assertEqual(b["grill"], [{"issue": 1, "title": "issue 1"}])
+        self.assertEqual([y["pr"] for y in b["yours"]], [9])
+        self.assertEqual([m["pr"] for m in b["merged"]], [5])
+
+    def test_is_plain_json(self):
+        json.dumps(self.read([ready(1, A)], [pr(9, review="done", threads=1)]))
+
+
 class LocalWork(unittest.TestCase):
     """What the worktrees on this PC hold, against a stand-in for git and GitHub."""
 

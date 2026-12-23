@@ -43,6 +43,18 @@ Besides the triage labels (`triage-labels.md`):
 
 A PR made by hand, on any other branch, keeps its files from other lanes, but nothing is done to it. Label it `review-ready` to have it queued. If its branch is named after its issue, as in `fix/615-late-writes`, or its description closes it, the plan knows what it's for. Unpushed work in a worktree is seen only by the PC it's on.
 
+## The board
+
+A private claude.ai page shows the user what waits on them, each lane's progress, the review queue and what can start next. The lead writes it at the end of each round, from what GitHub says, so nothing depends on it. The page is `.claude/skills/lanes/board/index.html`.
+
+To set it up, in a session on the account that will own it:
+
+1. Publish that file as an artifact, and declare `{"db": {"rules": [{"path": "", "read": "view", "write": "admin"}]}}`, so that only the owner and Editors can write to it.
+2. If the lead is signed in to another account, invite that account as an **Editor** from the page's Share menu. A Viewer from outside the owner's organization can read the board but not write it.
+3. On the lead, run `lanes.py config --board SLUG`, with the artifact's slug.
+
+After a change to the page, publish it again to the same artifact. Its data stays.
+
 ## Setting up a PC
 
 1. Keep this repo at `/workspace/flarefs`, on `main`, and link the skills, so that a session started in `/workspace` has them:

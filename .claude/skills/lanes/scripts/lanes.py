@@ -4,10 +4,11 @@
   lanes.py plan               what to start, review and merge next
   lanes.py brief ISSUE        an issue as an agent may read it: trusted authors only
   lanes.py config [...]       show or change what this PC does
+  lanes.py board              write the board's data to a file, and print its path
   lanes.py claim ISSUE        take an issue: its branch on GitHub, and a worktree here
   lanes.py request-review PR  spend a CodeRabbit review on a PR
 
-plan, brief and config only read GitHub. claim and request-review write to it, only
+plan, brief, config and board only read GitHub. claim and request-review write to it, only
 when this PC isn't on a dry run, and only if the plan agrees.
 """
 import argparse, datetime as dt, json, os, pathlib, re, subprocess, sys
@@ -16,7 +17,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "coderabbit-loop" / "scripts"))
 import cr  # noqa: E402  the review skill's reader of CodeRabbit
 
-DEFAULTS = {"dry_run": True, "lead": False, "builders": 0, "triage": 0, "max_waiting": 5, "max_prepared": 5}
+DEFAULTS = {"dry_run": True, "lead": False, "builders": 0, "triage": 0, "max_waiting": 5, "max_prepared": 5, "board": ""}
 REVIEW_EVERY = dt.timedelta(minutes=60)
 CLAIM = "issue/"  # one branch name per issue, so only one PC can create it
 PLUGIN = "mattpocock-skills"  # BUILDER.md and TRIAGE.md use its skills
@@ -89,7 +90,7 @@ query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){
   head:commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{__typename
    ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}}
   ...rabbit}}
- recent:pullRequests(first:15,states:[MERGED,CLOSED],orderBy:{field:UPDATED_AT,direction:DESC}){nodes{number ...rabbit}}}}
+ recent:pullRequests(first:15,states:[MERGED,CLOSED],orderBy:{field:UPDATED_AT,direction:DESC}){nodes{number title mergedAt author{__typename} ...rabbit}}}}
 fragment rabbit on PullRequest{
  comments(last:50){nodes{author{login} createdAt updatedAt body}}
  commits(last:20){nodes{commit{checkSuites(first:5,filterBy:{checkName:"CodeRabbit"}){nodes{
@@ -194,6 +195,8 @@ def read_github(owner, repo, now):
         "prs": prs, "claims": claims,
         "used": max((r["used"] for r in seen if r["used"]), default=None),
         "due": max((r["due"] for r in seen if r["due"]), default=None),
+        "merged": [{"pr": p["number"], "title": p["title"], "at": p["mergedAt"]} for p in pulls["recent"]["nodes"]
+                   if p["mergedAt"] and (p["author"] or {}).get("__typename") != "Bot"],
     }
     # What main changed since each PR branched matters only once the PR could merge.
     for p in prs:
@@ -350,6 +353,23 @@ def plan(snap, cfg, now, here=(), preparing=(), unpushed=None):
         if not i["bot"] and not i["labels"] & {"needs-triage", "needs-info", "ready-for-agent", "ready-for-human", "wontfix"} and not i["had_subs"]:
             out["notes"].append(f"#{i['number']} has no triage label: {i['title']}")
     return out
+
+
+def board(snap, cfg, now):
+    """What the board shows: the whole picture, whatever this PC does itself."""
+    p = plan(snap, DEFAULTS | {"builders": 99, "max_waiting": cfg["max_waiting"]}, now)
+    issues, seen = snap["issues"], {n for u in p["underway"] + p["yours"] for n in u.get("issues", [])}
+    held = {n for pr in snap["prs"] for n in pr["issues"]} | seen
+    building = [{"issue": n, "title": issues[n]["title"], "stage": "building", "issues": [n], "by_hand": False}
+                for n in sorted(snap["claims"]) if n in issues and n not in held]
+    return {
+        "at": now.isoformat(timespec="seconds"), "slot": p["slot"].isoformat(timespec="seconds"),
+        "yours": p["yours"], "grill": [{"issue": n, "title": issues[n]["title"]} for n in p["prepared"]],
+        "underway": p["underway"] + building, "queue": p["queue"],
+        "next": [{"issue": a["issue"], "title": a["title"]} for a in p["do"] if a["action"] == "start"],
+        "held": p["held"], "to_prepare": p["to_prepare"], "notes": p["notes"],
+        "merged": sorted((m for m in snap["merged"] if when(m["at"]) > now - dt.timedelta(hours=24)), key=lambda m: m["at"], reverse=True),
+    }
 
 
 # --- This PC
@@ -511,6 +531,13 @@ def request_review(args, cfg):
     print(cr.gh("-X", "POST", f"repos/{args.repo}/issues/{args.number}/comments", "-f", "body=@coderabbitai review")["html_url"])
 
 
+def write_board(args, cfg):
+    now = dt.datetime.now(dt.timezone.utc)
+    path = pathlib.Path(worktrees()[0][0]) / ".claude" / "lanes-board.json"  # git ignores it there
+    path.write_text(json.dumps(board(read_github(*args.repo.split("/"), now), cfg, now), indent=1))
+    print(path)
+
+
 def brief(args, _cfg):
     owner, repo = args.repo.split("/")
     query = ISSUES.replace("$endCursor:String", "$num:Int!").replace("issues(first:50,after:$endCursor,states:OPEN){pageInfo{hasNextPage endCursor} nodes{", "issue(number:$num){").replace("}}}}}}", "}}}}}")
@@ -531,6 +558,7 @@ def main():
         s = sub.add_parser(name)
         s.add_argument("--dry-run", choices=yes, help="yes: only list what would be done")
         s.add_argument("--lead", choices=yes, help="whether this PC asks for the reviews")
+        s.add_argument("--board", help="the slug of the claude.ai page this PC keeps up to date")
         for number in ("builders", "triage", "max-waiting", "max-prepared"):
             s.add_argument("--" + number, type=int)
         if name == "plan":
@@ -539,6 +567,7 @@ def main():
         sub.add_parser(name).add_argument("number", type=int)
     for s in ("plan", "claim", "request-review"):
         sub.choices[s].add_argument("--preparing", default="", help="issues this session's triage agents have now, such as 630,626")
+    sub.add_parser("board")
     args = p.parse_args()
 
     cfg = load_config()
@@ -561,7 +590,7 @@ def main():
         result["notes"] = ["This PC is back on a dry run until this is fixed. " + problem for problem in lacks] + result["notes"]
         print(json.dumps(result, indent=1, default=str) if args.json else show(result, cfg, now))
     else:
-        {"brief": brief, "claim": claim, "request-review": request_review}[args.command](args, cfg)
+        {"brief": brief, "claim": claim, "request-review": request_review, "board": write_board}[args.command](args, cfg)
 
 
 if __name__ == "__main__":

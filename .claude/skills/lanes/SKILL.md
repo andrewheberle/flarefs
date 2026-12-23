@@ -33,7 +33,9 @@ GitHub holds all the state, so a round starts from nothing but the plan. You may
 
 4. **Tidy.** For each worktree `.claude/worktrees/issue-N` whose PR has merged, check that it has no uncommitted or unpushed work, then remove it and its local branch.
 
-5. **Tell the user what changed since the last round**, starting with what's waiting on them: PRs to merge, decisions, issues ready to grill. If nothing changed, say so in one line.
+5. **Update the board**, if this PC's `config` has one, even when nothing changed: the page shows how old it is. Run `lanes.py board`, which prints the path of a file. Write that file to the document `board/now` of the artifact in `config`, with the artifact database's `db_write_files` tool: `set`, and `ifVersion` from your last write. If you don't have that version, or it's refused, get the current one with `db_get` and `as_file`. If it still fails, say so and carry on, as the board is only a view.
+
+6. **Tell the user what changed since the last round**, starting with what's waiting on them: PRs to merge, decisions, issues ready to grill. If nothing changed, say so in one line.
 
 Under `/loop`, an agent that finishes wakes you, so the timer is only for what happens elsewhere. If the queue isn't empty and this PC is the lead, wake when the next review slot opens. Otherwise wake in 20 minutes.
 
