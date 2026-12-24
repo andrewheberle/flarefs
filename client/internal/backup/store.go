@@ -32,10 +32,10 @@ type store interface {
 
 // stored is a file or folder that a store lists.
 type stored struct {
-	name   string
-	folder bool
-	// size and modified are what a bucket says of a file. A folder on this
-	// machine leaves them out, as it would have to look at each file.
+	name string
+	// The rest is what a bucket says. A folder on this machine leaves it out,
+	// as it would have to look at each file.
+	folder   bool
 	size     int64
 	modified time.Time
 }

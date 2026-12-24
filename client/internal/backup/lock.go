@@ -23,7 +23,7 @@ import (
 // the second to write sees the other and stops. Both may.
 //
 // Each renewal is a new object, as a bucket that locks objects may refuse to
-// replace one. All ages are between times the bucket gave.
+// replace one. How old others' locks are is between times the bucket gave.
 const (
 	// locksDir holds the lock objects: <run>-<number>, <run>-done for a run
 	// that ended but couldn't remove the others, and <run>-time, which isn't

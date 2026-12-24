@@ -389,7 +389,7 @@ FlareFS never locks an object or changes a lock: the bucket does it, by a rule y
 
 #### Starting from a folder's Backup
 
-A **Backup** can be copied from a folder to a bucket or back with any tool, such as `aws s3 cp --recursive`, and runs then add to the copy. It saves downloading every chunk again. Copy it after a run that exited with 0, and with no run under way. For a bucket with a lock, the tool has to send a checksum with each upload, as the AWS CLI does.
+A **Backup** can be copied from a folder to a bucket or back with any tool, such as `aws s3 cp --recursive`, and runs then add to the copy. It saves downloading every chunk again. Copy it after a run that exited with 0, and with no run under way: a run into a bucket takes a chunk without a checksum as it is, where one into a folder downloads it again, so it wouldn't notice one that a power cut had damaged. For a bucket with a lock, the tool has to send a checksum with each upload, as the AWS CLI does.
 
 #### What the bucket costs
 
@@ -505,7 +505,7 @@ What comes back is every file and folder in the snapshot. **Generation history**
 
 ### Scheduling Backups
 
-Each way below runs one **Backup** and exits, so whatever schedules it sees the exit status. Two runs never use a folder at once: the second exits with an error. For a bucket, see also Running it on a schedule, below.
+Each way below runs one **Backup** and exits, so whatever schedules it sees the exit status. Two runs never use a folder at once: the second exits with an error. For a bucket, see also Backups in a bucket, above.
 
 **With systemd.** The `.deb` and `.rpm` install the `flarefs-backup@` service and a daily timer, neither enabled ([client/contrib/systemd](../client/contrib/systemd/flarefs-backup@.service), also in the `.tar.gz`). For the **Volume** `builds`, as root:
 

@@ -238,11 +238,107 @@ func TestBucketLists(t *testing.T) {
 		}
 		_, _ = io.WriteString(w, "</ListBucketResult>")
 	})
-	got, err := openS3(t, b).list(t.Context(), snapshotsDir)
+	s := openS3(t, b)
+	got, err := s.list(t.Context(), snapshotsDir)
 	at := time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)
 	want := []stored{{name: "a", size: 1, modified: at}, {name: "b", size: 2, modified: at}, {name: "c", folder: true}}
 	if err != nil || !slices.Equal(got, want) {
 		t.Errorf("listed %+v, %v; want %+v", got, err, want)
+	}
+}
+
+// TestBucketListsItsTop checks what a run asks to see whether a bucket, or a
+// prefix in it, has anything yet.
+func TestBucketListsItsTop(t *testing.T) {
+	for prefix, want := range map[string]string{"": "", "dev": "dev/"} {
+		_, b := newS3Server(t, func(w http.ResponseWriter, r *http.Request, _ int) {
+			if got := r.URL.Query().Get("prefix"); got != want {
+				t.Errorf("with the prefix %q, it asked for %q", prefix, got)
+			}
+			_, _ = fmt.Fprintf(w, "<ListBucketResult><Contents><Key>%sphoto.jpg</Key></Contents></ListBucketResult>", want)
+		})
+		b.Prefix = prefix
+		if got, err := openS3(t, b).list(t.Context(), "."); err != nil || len(got) != 1 || got[0].name != "photo.jpg" {
+			t.Errorf("with the prefix %q, it listed %+v, %v", prefix, got, err)
+		}
+	}
+}
+
+// TestBucketAnswerIsLost checks an upload that arrived but whose answer
+// didn't, to a bucket that refuses the second try.
+func TestBucketAnswerIsLost(t *testing.T) {
+	for _, tt := range []struct {
+		name, there string
+		refused     bool
+	}{
+		{"its own", "content", false},
+		{"another's", "coNtent", true},
+		{"another's of another size", "else", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, b := newS3Server(t, func(w http.ResponseWriter, r *http.Request, n int) {
+				switch {
+				case n == 1:
+					_, _ = io.Copy(io.Discard, r.Body)
+					panic(http.ErrAbortHandler)
+				case r.Method == http.MethodPut:
+					s3Error(w, http.StatusConflict, "ObjectLockedByBucketPolicy", "no")
+				default:
+					http.ServeContent(w, r, "", time.Unix(1, 0), strings.NewReader(tt.there))
+				}
+			})
+			if err := openS3(t, b).put(t.Context(), "a", strings.NewReader("content"), 7); errors.Is(err, errLocked) != tt.refused || (err != nil) != tt.refused {
+				t.Errorf("err = %v, want it refused: %v", err, tt.refused)
+			}
+		})
+	}
+}
+
+// TestBucketStalls checks that a request goes on over another connection once
+// the service has gone quiet, partway through a download or before it answers.
+func TestBucketStalls(t *testing.T) {
+	release := make(chan struct{})
+	server, b := newS3Server(t, func(w http.ResponseWriter, r *http.Request, n int) {
+		switch n {
+		case 1:
+			<-release
+		case 2:
+			w.Header().Set("Content-Length", "10")
+			w.Header().Set("Last-Modified", "Fri, 01 Jan 2027 00:00:00 GMT")
+			_, _ = io.WriteString(w, "0123")
+			_ = http.NewResponseController(w).Flush()
+			<-release
+		default:
+			http.ServeContent(w, r, "", time.Unix(1, 0), strings.NewReader("0123456789"))
+		}
+	})
+	t.Cleanup(func() { close(release) }) // Before the server's, which waits.
+	s := openS3(t, b)
+	s.stall, s.retryFor = 100*time.Millisecond, time.Minute
+	body, err := s.get(t.Context(), "a", 0, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = body.Close() }()
+	if got, err := io.ReadAll(body); err != nil || string(got) != "0123456789" {
+		t.Errorf("read %q, %v, in %d requests", got, err, server.count())
+	}
+}
+
+// TestBucketLeavesOutTheLength checks an answer that doesn't say how long it
+// is, as from some proxies.
+func TestBucketLeavesOutTheLength(t *testing.T) {
+	_, b := newS3Server(t, func(w http.ResponseWriter, r *http.Request, _ int) {
+		w.Header().Set("Last-Modified", "Fri, 01 Jan 2027 00:00:00 GMT")
+		if r.Method == http.MethodHead {
+			w.Header().Set("Content-Length", "10")
+			return
+		}
+		_ = http.NewResponseController(w).Flush()
+		_, _ = io.WriteString(w, "0123456789")
+	})
+	if got, err := readAll(t.Context(), openS3(t, b), "a", 100); err != nil || string(got) != "0123456789" {
+		t.Errorf("read %q, %v", got, err)
 	}
 }
 

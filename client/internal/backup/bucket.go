@@ -1,12 +1,15 @@
 package backup
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/url"
 	"path"
@@ -18,6 +21,7 @@ import (
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Bucket is where a Backup is kept in an S3-compatible bucket, and how to
@@ -55,8 +59,9 @@ type bucket struct {
 	api minio.Core
 	// answered is whether the service has answered a request.
 	answered atomic.Bool
-	// retryFor and backoff are the package's constants, except in tests.
-	retryFor, backoff time.Duration
+	// retryFor, backoff and stall are the package's constants, except in
+	// tests, which set them before the first request.
+	retryFor, backoff, stall time.Duration
 }
 
 // newBucket returns a store in b that makes up to conns requests at once.
@@ -67,12 +72,20 @@ func newBucket(b Bucket, conns int) (*bucket, error) {
 	}
 	transport = transport.Clone()
 	transport.MaxIdleConnsPerHost = conns
-	transport.ResponseHeaderTimeout = time.Minute
 	// An object has to arrive as it was stored.
 	transport.DisableCompression = true
 	// Uploads sharing one HTTP/2 connection would share its speed.
 	transport.Protocols = new(http.Protocols)
 	transport.Protocols.SetHTTP1(true)
+	s := &bucket{Bucket: b, retryFor: retryFor, backoff: firstBackoff, stall: stallAfter}
+	dial := transport.DialContext
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := dial(ctx, network, addr)
+		if err != nil {
+			return nil, err //nolint:wrapcheck // retry describes it.
+		}
+		return stallingConn{Conn: conn, stall: &s.stall}, nil
+	}
 	api, err := minio.NewCore(b.Endpoint.Host, &minio.Options{
 		Creds:  credentials.NewStaticV4(b.AccessKeyID, b.SecretAccessKey, b.SessionToken),
 		Secure: b.Endpoint.Scheme == "https",
@@ -80,7 +93,6 @@ func newBucket(b Bucket, conns int) (*bucket, error) {
 		// minio-go follows no redirects, which could take what's sent elsewhere.
 		Transport: transport,
 	})
-	s := &bucket{Bucket: b, retryFor: retryFor, backoff: firstBackoff}
 	if err != nil {
 		return nil, fmt.Errorf("setting up the bucket: %w", s.describe(err))
 	}
@@ -91,11 +103,31 @@ func newBucket(b Bucket, conns int) (*bucket, error) {
 // key is the object that holds the file name.
 func (b *bucket) key(name string) string { return path.Join(b.Prefix, name) }
 
+// stallingConn is a connection that fails once nothing has moved on it for a
+// while. Otherwise a service that went quiet would hold up a run for good,
+// which would go on renewing its lock.
+type stallingConn struct {
+	net.Conn
+
+	stall *time.Duration
+}
+
+func (c stallingConn) Read(p []byte) (int, error) {
+	_ = c.SetReadDeadline(time.Now().Add(*c.stall))
+	return c.Conn.Read(p) //nolint:wrapcheck // a connection's errors have to be its own.
+}
+
+// Write puts off the end of the read that's waiting for the answer too.
+func (c stallingConn) Write(p []byte) (int, error) {
+	_ = c.SetDeadline(time.Now().Add(*c.stall))
+	return c.Conn.Write(p) //nolint:wrapcheck // as above.
+}
+
 func (b *bucket) put(ctx context.Context, name string, body io.ReadSeeker, size int64) (err error) {
 	ctx, span := tracing.Start(ctx, "backup bucket PUT")
 	defer tracing.End(span, &err)
 	span.SetAttributes(attribute.Int64("flarefs.bytes", size))
-	return b.retry(ctx, "writing a file", func() error {
+	err = b.retry(ctx, "writing a file", func() error {
 		if _, err := body.Seek(0, io.SeekStart); err != nil {
 			return fmt.Errorf("reading what to write: %w", err)
 		}
@@ -107,14 +139,45 @@ func (b *bucket) put(ctx context.Context, name string, body io.ReadSeeker, size 
 		})
 		return err //nolint:wrapcheck // retry describes it.
 	})
+	// If the answer to an upload is lost, it's sent again, and a bucket that
+	// locks objects refuses that.
+	if errors.Is(err, errLocked) && b.holds(ctx, name, body, size) {
+		return nil
+	}
+	return err
+}
+
+// holds reports whether the file name has all of body, and nothing else.
+func (b *bucket) holds(ctx context.Context, name string, body io.ReadSeeker, size int64) bool {
+	if n, err := b.size(ctx, name); err != nil || n != size {
+		return false
+	}
+	if _, err := body.Seek(0, io.SeekStart); err != nil {
+		return false
+	}
+	there, err := b.get(ctx, name, 0, -1)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = there.Close() }()
+	want, got := sha256.New(), sha256.New()
+	if _, err := io.Copy(want, body); err != nil {
+		return false
+	}
+	if _, err := io.Copy(got, there); err != nil {
+		return false
+	}
+	return bytes.Equal(want.Sum(nil), got.Sum(nil))
 }
 
 func (b *bucket) get(ctx context.Context, name string, at, n int64) (io.ReadCloser, error) {
-	r := &bucketReader{ctx: ctx, bucket: b, name: name, at: at, left: n}
+	ctx, span := tracing.Start(ctx, "backup bucket GET")
+	r := &bucketReader{ctx: ctx, span: span, bucket: b, name: name, at: at, left: n}
 	if n == 0 {
 		return r, nil
 	}
 	if err := r.open(); err != nil {
+		tracing.End(span, &err)
 		return nil, err
 	}
 	return r, nil
@@ -123,7 +186,9 @@ func (b *bucket) get(ctx context.Context, name string, at, n int64) (io.ReadClos
 // bucketReader reads an object, and goes on from where it was if the
 // connection is lost.
 type bucketReader struct {
-	ctx    context.Context //nolint:containedctx // it's the one get was called with.
+	ctx context.Context //nolint:containedctx // it's the one get was called with.
+	// span lasts until the reader is closed.
+	span   trace.Span
 	bucket *bucket
 	name   string
 	at     int64
@@ -138,10 +203,8 @@ type bucketReader struct {
 // maxLost is how many connections in a row can be lost with nothing read.
 const maxLost = 5
 
-func (r *bucketReader) open() (err error) {
-	ctx, span := tracing.Start(r.ctx, "backup bucket GET")
-	defer tracing.End(span, &err)
-	return r.bucket.retry(ctx, "reading a file", func() error {
+func (r *bucketReader) open() error {
+	return r.bucket.retry(r.ctx, "reading a file", func() error {
 		opts := minio.GetObjectOptions{}
 		var err error
 		switch {
@@ -153,17 +216,36 @@ func (r *bucketReader) open() (err error) {
 		if err != nil {
 			return err //nolint:wrapcheck // retry describes it.
 		}
-		// Not the span's context, as the body is read after it ends.
 		body, info, _, err := r.bucket.api.GetObject(r.ctx, r.bucket.Name, r.bucket.key(r.name), opts)
 		if err != nil {
 			return err //nolint:wrapcheck // as above.
 		}
-		r.body, r.left = body, info.Size
+		if info.Size < 0 && r.left < 0 {
+			// A proxy can leave out how long the answer is.
+			size, err := r.bucket.size(r.ctx, r.name)
+			if err != nil {
+				_ = body.Close()
+				return err
+			}
+			info.Size = max(0, size-r.at)
+		}
+		r.body = body
+		if info.Size >= 0 {
+			r.left = info.Size
+		}
 		return nil
 	})
 }
 
 func (r *bucketReader) Read(p []byte) (int, error) {
+	n, err := r.read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		tracing.Record(r.span, err)
+	}
+	return n, err
+}
+
+func (r *bucketReader) read(p []byte) (int, error) {
 	for {
 		if r.left == 0 {
 			return 0, io.EOF
@@ -195,6 +277,7 @@ func (r *bucketReader) Read(p []byte) (int, error) {
 }
 
 func (r *bucketReader) Close() error {
+	r.span.End()
 	if r.body == nil {
 		return nil
 	}
@@ -227,9 +310,9 @@ func (b *bucket) delete(ctx context.Context, name string) (err error) {
 func (b *bucket) list(ctx context.Context, dir string) (files []stored, err error) {
 	ctx, span := tracing.Start(ctx, "backup bucket list")
 	defer tracing.End(span, &err)
-	prefix := b.key(dir)
-	if prefix != "" {
-		prefix += "/"
+	prefix := b.key(dir) + "/"
+	if prefix == "./" {
+		prefix = "" // The whole bucket.
 	}
 	err = b.retry(ctx, "listing files", func() error {
 		files = nil
