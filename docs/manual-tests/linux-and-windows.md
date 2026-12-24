@@ -2,7 +2,7 @@
 
 This test mounts one **Volume** on a Linux machine and a Windows machine at the same time. It checks what CI can't: a Linux open and a Windows open of the same file, against each other. CI runs each platform alone (`client/README.md`).
 
-Run it after changing how the client opens, deletes, renames or caches files, and before a release that changes them. The rules behind the expected results are in ADR 0006 (Share modes), ADR 0007 (deletes and renames), ADR 0009 (Conflicted copies) and ADR 0011 (names).
+Run it after changing how the client opens, deletes, renames or caches files, and before a release that changes them. The rules behind the expected results are in ADR 0006 (Share modes), ADR 0007 (deletes and renames), ADR 0009 (Conflicted copies), ADR 0011 (names) and ADR 0043 (one writer at a time).
 
 Work in a folder called `cross` on the Volume, and use throwaway content, because some checks deliberately make a save fail. The Office checks need Word and Excel on Windows, and OnlyOffice on Linux.
 
@@ -18,6 +18,11 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o flarefs.exe ./cmd/flarefs
 ```
 
 Copy `flarefs.exe` to the Windows machine. It needs WinFsp: if it's missing, run `winget install WinFsp.WinFsp`. The Linux machine needs `fusermount3`, from the `fuse3` package.
+
+**Upgrading, before a release.** A deployment updates its server before its clients, so check that a machine can go from the last release's client to the new one. Use an account that has never run a newer client than the last release, such as a new user account, as a newer one has already moved the **Device** ID. Do this on each machine:
+
+1. With the new server deployed, sign in and mount with the last release's client, using the commands below. Save a file on the mount, then unmount.
+2. Mount with the new client, without running `flarefs login` again. It mounts, and the file has what you saved. If the release's entry in [operating.md](../operating.md#upgrading-from-older-versions) says to do something first, do that.
 
 **Mount on Linux.** Leave this terminal running, and do the checks in a second one:
 
@@ -71,6 +76,7 @@ In these checks, PowerShell opens a file and holds it with a chosen Share mode, 
 | `echo x >> share.txt` | `Device or resource busy` |
 | `rm share.txt` | `Device or resource busy` |
 | `mv share.txt moved.txt` | `Device or resource busy` |
+| `flarefs holders https://<worker> cross-test cross/share.txt`, with the client you built | One holder: the Windows user's email, the Windows machine's name and `writing`. |
 
 Then on Windows run `$f.Close()`, and on Linux run `echo x >> share.txt` again. It works now.
 
@@ -83,9 +89,15 @@ Then on Windows run `$f.Close()`, and on Linux run `echo x >> share.txt` again. 
 
 Then on Windows run `$f.Close()`, with no error, and `Test-Path X:\cross\share.txt`, which prints `False`.
 
+**C3. A file replaced while Windows has it open.** On Linux: `echo old > replaced.txt; echo new > next.txt`. On Windows: `$f = [IO.File]::Open("X:\cross\replaced.txt", "Open", "Read", "ReadWrite, Delete")`. Then:
+
+1. On Linux, run `mv next.txt replaced.txt; cat replaced.txt`. It prints `new`.
+2. On Windows, run `Get-Content replaced.txt`. It fails with "being used by another process", because Windows could otherwise mix up the two files' content (ADR 0006).
+3. On Windows, run `$f.Close()`, then `Get-Content replaced.txt` again. It prints `new`. If it's still refused, try again a moment later, as Windows can take a little longer to let go of the old file.
+
 ## 5. Share modes: Linux holds the file
 
-A Linux open has no Share mode of its own. An open that writes registers a **Handle** that shares reading, writing and deleting, so it never blocks another Linux open. It does block a Windows open that denies writing.
+A Linux open has no Share mode of its own. An open that writes registers a **Handle** that shares reading, writing and deleting, so its **Share mode** never blocks another open. But only one machine at a time can write a file (ADR 0043), so it blocks another machine from opening the file for writing, deleting it or replacing it. It also blocks a Windows open that denies writing.
 
 **D1. Linux holds the file for writing.** On Linux: `echo base > held.txt; exec 3<>held.txt`. This keeps `held.txt` open for reading and writing on file descriptor 3. Then on Windows:
 
@@ -93,14 +105,15 @@ A Linux open has no Share mode of its own. An open that writes registers a **Han
 |---|---|
 | `[IO.File]::Open("X:\cross\held.txt", "Open", "Read", "ReadWrite, Delete").Close()` | Works. This open shares everything. |
 | `[IO.File]::Open("X:\cross\held.txt", "Open", "Read", "Read")` | Fails with "being used by another process". This open denies writing, and Linux is writing. |
-| `Remove-Item held.txt` | Works, but the file becomes delete pending. It isn't removed while Linux still has it open. |
+| `[IO.File]::Open("X:\cross\held.txt", "Open", "ReadWrite", "ReadWrite, Delete")` | Fails with "being used by another process". This open asks to write, and Linux is writing. |
+| `Remove-Item held.txt` | Fails, because Linux is writing the file. |
 
-Then on Linux:
+Then:
 
-1. `cat held.txt` fails with `No such file or directory`, though `ls` may still list it.
-2. `cat <&3` still reads `base` through the open descriptor.
-3. `exec 3>&-` closes it.
-4. `ls` no longer lists `held.txt`.
+1. On Linux, run `cat held.txt`. It still prints `base`.
+2. On Linux, run `exec 3>&-` to close the file.
+3. On Windows, run `Remove-Item held.txt` again. It works now.
+4. On Linux, run `ls`. It no longer lists `held.txt`.
 
 **D2. Linux holds the file only for reading.** This is the deliberate difference from NTFS (ADR 0006). On Linux: `echo base > read.txt; exec 4<read.txt`. On Windows: `[IO.File]::Open("X:\cross\read.txt", "Open", "ReadWrite", "None").Close()` works, even though it shares nothing. An open that only reads and shares everything doesn't register with the server, so other machines don't see it. Then on Linux: `exec 4<&-`.
 
@@ -129,15 +142,24 @@ Then on Linux:
 
 **F1. Conflicted copy.** The Linux client commits whenever a descriptor on the file is closed, including a copy of one. So keep one program writing, and don't use `echo >&5`: the shell copies descriptor 5 to run `echo`, and closing that copy commits.
 
+While Linux is connected, Windows can't write the file (ADR 0043). So this check cuts Linux off for long enough that the server releases its **Handle** (ADR 0040).
+
 1. On Linux, run `echo base > notes.txt; cat >> notes.txt`. Type `linux` and press Enter, then leave `cat` running. The line is written to the file, but not committed.
-2. On Windows, run:
+2. On Windows, run this. `Open` fails with "being used by another process", because Linux is writing:
 
    ```powershell
    $f = [IO.File]::Open("X:\cross\notes.txt", "Append", "Write", "ReadWrite, Delete")
+   ```
+
+3. Disconnect the Linux machine from the network, at the machine itself rather than over SSH.
+4. On Windows, run the same line again every 30 seconds or so until it works. The server keeps the file for Linux for 90 s after it notices that the connection has gone, so it takes at least that long. Then run:
+
+   ```powershell
    $w = [IO.StreamWriter]::new($f); $w.WriteLine("windows"); $w.Close()
    ```
 
-3. On Linux, press Ctrl-D to end `cat`, then run `ls; cat notes*`.
+5. Reconnect the Linux machine, and wait until its log says `reconnected`.
+6. On Linux, press Ctrl-D to end `cat`, which may report an error, as its save didn't reach the file. Then run `ls; cat notes*`.
 
 **Expected:** `notes.txt` holds `base` and `windows`. Beside it is `notes (<Linux hostname>'s conflicted copy <date time>).txt`, which holds `base` and `linux`. Linux's save started from the version before Windows' save, so it became a **Conflicted copy** rather than overwriting it. The Linux log has a WARN line naming the copy.
 
@@ -165,11 +187,34 @@ Now the reverse:
 2. On Linux, run `mv docs3 docs4`. It works, because a Linux rename isn't stopped by files open inside the folder.
 3. In Word, type another line and save. Word asks where to save, because the folder it opened from has been renamed under it. That's a consequence of ADR 0007, not a bug.
 
-## 8. Unmount and check the logs
+## 8. The web app
+
+Skip this if the deployment has no web app. Open the **Volume** in a browser, and go to `cross`. Each change shows on both machines within about a second.
+
+| # | In the browser | Expected on both machines |
+|---|---|---|
+| G1 | Upload a file. | It's there, with the same hash as the original. |
+| G2 | Make a folder, and move the file into it. | The file is in the folder, and gone from `cross`. |
+| G3 | Rename the file. | It has the new name. |
+| G4 | Delete the file. | It's gone. |
+
+## 9. Restart a client
+
+1. On Windows, run `Get-ChildItem X:\cross`, then press Ctrl-C in the client's window.
+2. On Linux, run `echo x > while-away.txt; rm renamed.txt`.
+3. On Windows, mount again with the same command, but with `2>> flarefs-windows.log` to keep the first log. `Get-ChildItem X:\cross` lists `while-away.txt`, and not `renamed.txt`.
+
+Then do the same the other way round: unmount on Linux, make and delete a file on Windows, and mount on Linux again. Before unmounting, run `cd` in any Linux shell whose current folder is on the mount.
+
+## 10. Unmount and check the logs
 
 Press Ctrl-C in each client's window, with no files open. Each client logs `unmounted`, and the mount goes: `~/flarefs` is empty again, and X: is gone.
 
-Look for `level=WARN` and `level=ERROR` lines in `flarefs-linux.log` and `flarefs-windows.log`. The only one expected is F1's WARN about the Conflicted copy, in the Linux log.
+Look for `level=WARN` and `level=ERROR` lines in `flarefs-linux.log` and `flarefs-windows.log`. The only ones expected are F1's, in the Linux log:
+
+- `connection lost`, and a `reconnect failed` for each try while it was disconnected
+- that `notes.txt` can't be written through its open any more, as another machine changed it or its **Handle** was lost
+- the **Conflicted copy**'s name
 
 ## Runs
 
