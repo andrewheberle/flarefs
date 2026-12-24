@@ -170,6 +170,9 @@ func (p *repair) one(ctx context.Context, chunk lostChunk) error {
 	if ctx.Err() != nil {
 		return context.Cause(ctx) //nolint:wrapcheck // as above.
 	}
+	if errors.Is(err, errStore) {
+		return err
+	}
 	if err != nil {
 		p.lacks(chunk, err)
 		return nil

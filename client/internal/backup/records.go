@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"slices"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
@@ -64,13 +63,13 @@ type recordRef struct {
 // spool collects the records of an export, in the order they come, in a
 // temporary file.
 type spool struct {
-	f    *os.File
+	f    tempFile
 	w    *bufio.Writer
 	at   int64
 	refs []recordRef
 }
 
-func newSpool(f *os.File) *spool {
+func newSpool(f tempFile) *spool {
 	return &spool{f: f, w: bufio.NewWriterSize(f, 1<<20)}
 }
 

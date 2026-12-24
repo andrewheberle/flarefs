@@ -35,12 +35,16 @@ const listTries = 3
 // on a read-only copy, and never stops a run. What it reads may go partway
 // through, which it returns as an error wrapping fs.ErrNotExist.
 type Reader struct {
-	// files is the Backup's folder. Any store of files can be one (#224), if
-	// those it opens can be read at an offset.
+	// files is the Backup's folder. Any store of files can be one, if those
+	// it opens can be read at an offset.
 	files fs.FS
 	dir   string
-	id    identity
-	log   *slog.Logger
+	// bucket is set if files is a bucket's, and temp is then the folder for
+	// temporary files, or empty for the system's.
+	bucket bool
+	temp   string
+	id     identity
+	log    *slog.Logger
 }
 
 // Open opens the Backup in the folder at dir for reading.
@@ -52,6 +56,28 @@ func Open(ctx context.Context, dir string, log *slog.Logger) (*Reader, error) {
 		return nil, fmt.Errorf("the folder %s doesn't exist", dir)
 	}
 	return newReader(os.DirFS(dir), dir, log)
+}
+
+// readersAtOnce is how many requests a Reader makes at once to list a bucket.
+const readersAtOnce = 8
+
+// OpenBucket opens the Backup in a bucket for reading. The Reader works until
+// ctx ends.
+func OpenBucket(ctx context.Context, b Bucket, log *slog.Logger) (*Reader, error) {
+	s, err := newBucket(b, readersAtOnce)
+	if err != nil {
+		return nil, err
+	}
+	return newBucketReader(ctx, s, b, log)
+}
+
+func newBucketReader(ctx context.Context, s store, b Bucket, log *slog.Logger) (*Reader, error) {
+	r, err := newReader(storeFS{ctx: ctx, store: s}, b.String(), log)
+	if err != nil {
+		return nil, err
+	}
+	r.bucket, r.temp = true, b.TempDir
+	return r, nil
 }
 
 func newReader(files fs.FS, dir string, log *slog.Logger) (*Reader, error) {
@@ -249,37 +275,71 @@ func (r *Reader) parseWrappedKey(b []byte) (wrappedKey, error) {
 	return w, nil
 }
 
-// listChunks returns the names of the chunks the folder has, in order.
-func (r *Reader) listChunks(ctx context.Context) ([]chunkName, error) {
+// listChunks returns the names of the chunks the folder has, in order. sizes
+// has their sizes if it's a bucket, whose listing says, and otherwise it's
+// nil.
+func (r *Reader) listChunks(ctx context.Context) (chunks []chunkName, sizes []int64, err error) {
 	dirs, err := fs.ReadDir(r.files, chunksDir)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("listing the chunks: %w", err)
+		return nil, nil, fmt.Errorf("listing the chunks: %w", err)
 	}
-	var chunks []chunkName
-	for _, dir := range dirs {
-		if err := ctx.Err(); err != nil {
-			return nil, fmt.Errorf("listing the chunks: %w", err)
-		}
-		if !dir.IsDir() {
-			continue
-		}
-		files, err := fs.ReadDir(r.files, path.Join(chunksDir, dir.Name()))
+	dirs = slices.DeleteFunc(dirs, func(d fs.DirEntry) bool { return !d.IsDir() })
+	atOnce := 1
+	if r.bucket {
+		atOnce = readersAtOnce
+	}
+	type listed struct {
+		name chunkName
+		size int64
+	}
+	found := make([][]listed, len(dirs))
+	if err := eachOf(ctx, len(dirs), atOnce, func(_ context.Context, i int) error {
+		dir := dirs[i].Name()
+		files, err := fs.ReadDir(r.files, path.Join(chunksDir, dir))
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return nil, fmt.Errorf("listing the chunks: %w", err)
+			return err //nolint:wrapcheck // it's wrapped below.
 		}
 		for _, file := range files {
 			b, err := hex.DecodeString(file.Name())
 			if err != nil || len(b) != len(chunkName{}) || file.IsDir() {
 				continue
 			}
-			name := chunkName(b)
-			if in, as := chunkPath(name); in == dir.Name() && as == file.Name() {
-				chunks = append(chunks, name)
+			chunk := listed{name: chunkName(b)}
+			if in, as := chunkPath(chunk.name); in != dir || as != file.Name() {
+				continue
 			}
+			if r.bucket {
+				chunk.size = sizeOfEntry(file)
+			}
+			found[i] = append(found[i], chunk)
+		}
+		return nil
+	}); err != nil {
+		return nil, nil, fmt.Errorf("listing the chunks: %w", err)
+	}
+	all := slices.Concat(found...)
+	slices.SortFunc(all, func(a, b listed) int { return compareNames(a.name, b.name) })
+	chunks = make([]chunkName, len(all))
+	if r.bucket {
+		sizes = make([]int64, len(all))
+	}
+	for i, chunk := range all {
+		chunks[i] = chunk.name
+		if r.bucket {
+			sizes[i] = chunk.size
 		}
 	}
-	slices.SortFunc(chunks, compareNames)
-	return chunks, nil
+	return chunks, sizes, nil
+}
+
+// openRecords opens the records file of the snapshot id. In a bucket, it's a
+// temporary copy, as its records are read one by one.
+func (r *Reader) openRecords(ctx context.Context, id string) (fs.File, error) {
+	name := path.Join(snapshotsDir, id+recordsSuffix)
+	if s, ok := r.files.(storeFS); ok {
+		return copyToTemp(ctx, s.store, name, r.temp)
+	}
+	return r.files.Open(name) //nolint:wrapcheck // the caller says what it's of.
 }
 
 // Entry is a file or folder in a snapshot.
@@ -334,7 +394,7 @@ func (r *Reader) Snapshot(ctx context.Context, id string, master MasterKey) (_ *
 	if m.KeyID != r.id.KeyID {
 		return nil, fmt.Errorf("the snapshot %s is of another Volume, as its key is a different one", m.ID)
 	}
-	file, err := r.files.Open(path.Join(snapshotsDir, m.ID+recordsSuffix))
+	file, err := r.openRecords(ctx, m.ID)
 	if err != nil {
 		return nil, fmt.Errorf("opening the records of the snapshot %s: %w", m.ID, err)
 	}

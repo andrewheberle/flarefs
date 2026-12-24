@@ -241,7 +241,7 @@ func (f *fixture) mustRun() manifest {
 
 func (f *fixture) manifests() []manifest {
 	f.t.Helper()
-	finished, _, err := (&folder{dir: f.dir, log: slog.New(slog.DiscardHandler)}).snapshots()
+	finished, _, err := f.onDisk().snapshots(f.t.Context())
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -271,7 +271,7 @@ func (f *fixture) files(pattern string) []string {
 // these labels, and that the folder has every chunk they need.
 func (f *fixture) wantSnapshot(m manifest, labels []string, chunks ...string) {
 	f.t.Helper()
-	file, refs, names, err := (&folder{dir: f.dir}).records(f.t.Context(), m)
+	file, refs, names, err := f.onDisk().records(f.t.Context(), m)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -442,7 +442,7 @@ func TestExportsInFull(t *testing.T) {
 			f.server.put("odd", true, []string{"list b 1"})
 			m := f.newest()
 			m.Next = strconv.Itoa(len(f.server.log) - 1)
-			if err := (&folder{dir: f.dir}).writeJSON(m, "snapshots", m.ID+".json"); err != nil {
+			if err := f.onDisk().writeJSON(t.Context(), m, snapshotsDir+"/"+m.ID+".json"); err != nil {
 				f.t.Fatal(err)
 			}
 			// The last snapshot, but without b.
@@ -474,7 +474,7 @@ func TestExportsInFull(t *testing.T) {
 // rewriteWithout writes the snapshot m again without the records labelled.
 func (f *fixture) rewriteWithout(m manifest, labels ...string) {
 	f.t.Helper()
-	d := &folder{dir: f.dir}
+	d := f.onDisk()
 	file, refs, _, err := d.records(f.t.Context(), m)
 	if err != nil {
 		f.t.Fatal(err)
@@ -490,7 +490,7 @@ func (f *fixture) rewriteWithout(m manifest, labels ...string) {
 	if err := os.WriteFile(filepath.Join(f.dir, "snapshots", m.ID+".records"), b.Bytes(), 0o600); err != nil {
 		f.t.Fatal(err)
 	}
-	if err := d.writeJSON(m, "snapshots", m.ID+".json"); err != nil {
+	if err := d.writeJSON(f.t.Context(), m, snapshotsDir+"/"+m.ID+".json"); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -925,7 +925,7 @@ func TestOldChecksumsComeBack(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	d, err := openFolder(f.dir, "dev", f.cfg.Logger)
+	d, err := openFolder(t.Context(), f.dir, "dev", f.cfg.Logger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -936,11 +936,11 @@ func TestOldChecksumsComeBack(t *testing.T) {
 	for _, content := range []string{"two", "three"} {
 		name, _ := chunkOf(content)
 		f.server.chunks[name] = []byte("sealed again: " + content)
-		if err := d.writeChunk(name, f.server.chunks[name]); err != nil {
+		if err := d.writeChunk(t.Context(), checksum{name: name}, f.server.chunks[name]); err != nil {
 			t.Fatal(err)
 		}
 	}
-	d.close()
+	d.close(t.Context())
 	for _, file := range old {
 		if err := os.Rename(filepath.Join(kept, filepath.Base(file)), file); err != nil {
 			t.Fatal(err)
@@ -1019,17 +1019,17 @@ func TestDamagedChecksums(t *testing.T) {
 // of one that was stopped within the same second.
 func TestRunsInTheSameSecond(t *testing.T) {
 	f := newFixture(t)
-	d, err := openFolder(f.dir, "dev", f.cfg.Logger)
+	d, err := openFolder(t.Context(), f.dir, "dev", f.cfg.Logger)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer d.close()
-	if err := d.bind("https://flarefs.example.com", "dev", "volume-key"); err != nil {
+	defer d.close(t.Context())
+	if err := d.bind(t.Context(), "https://flarefs.example.com", "dev", "volume-key"); err != nil {
 		t.Fatal(err)
 	}
 	for _, content := range []string{"one", "two"} {
 		name, b := chunkOf(content)
-		if err := d.writeSums("20270101T000000Z", []checksum{{sum: sha256.Sum256(b), name: name}}); err != nil {
+		if err := d.writeSums(t.Context(), "20270101T000000Z", []checksum{{sum: sha256.Sum256(b), name: name}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1099,7 +1099,7 @@ func TestInterruptedOnDisk(t *testing.T) {
 	m := f.mustRun()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	d := &folder{dir: f.dir}
+	d := f.onDisk()
 	file, refs, names, err := d.records(t.Context(), m)
 	if err != nil {
 		t.Fatal(err)
@@ -1198,7 +1198,7 @@ func TestDamagedSnapshots(t *testing.T) {
 		f := newFixture(t)
 		f.server.save("a", 1, "one")
 		m := f.mustRun()
-		if err := (&folder{dir: f.dir}).writeJSON(m, "snapshots", m.ID+".partial.json"); err != nil {
+		if err := f.onDisk().writeJSON(t.Context(), m, snapshotsDir+"/"+m.ID+".partial.json"); err != nil {
 			t.Fatal(err)
 		}
 		if next := f.mustRun(); next.ID == m.ID {
@@ -1272,11 +1272,11 @@ func TestFolderChecks(t *testing.T) {
 		}, "decoding a page"},
 		{"one in use", func(t *testing.T, f *fixture) {
 			f.mustRun()
-			held, err := openFolder(f.dir, "dev", f.cfg.Logger)
+			held, err := openFolder(t.Context(), f.dir, "dev", f.cfg.Logger)
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(held.close)
+			t.Cleanup(func() { held.close(context.Background()) })
 		}, "another flarefs backup"},
 	}
 	for _, tt := range tests {

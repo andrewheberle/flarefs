@@ -484,10 +484,10 @@ func (r *restore) publish(tmp, name string) error {
 }
 
 // unread returns the error for a file that the Backup can't give, which is
-// a reason to skip it, unless the restore is being stopped or the whole
-// snapshot has gone.
+// a reason to skip it, unless the restore is being stopped, a bucket can't be
+// read, or the whole snapshot has gone.
 func (w *walk) unread(ctx context.Context, err error) error {
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || errors.Is(err, errStore) {
 		return err
 	}
 	if !errors.Is(err, fs.ErrNotExist) {
