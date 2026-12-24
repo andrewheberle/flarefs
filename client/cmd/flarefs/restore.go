@@ -94,7 +94,7 @@ func (c *restoreCommand) Init(cd *simplecobra.Commandeer) error {
 	flags.StringVar(&c.flags.server, "server", "", "with --to-volume, the server's URL (default: the one the Backup was first taken from); needed with a service key")
 	flags.StringVar(&c.flags.volume, "volume", "", "with --to-volume, the ID of the Volume to restore to (default: the one the Backup is of); needed with a service key")
 	flags.StringVar(&c.flags.serviceKeyFile, "service-key-file", "", "with --to-volume, read a service account's key from this file instead of "+serviceKeyEnv)
-	flags.IntVar(&c.flags.concurrency, "concurrency", data.MaxTransfers, "with --to-volume, how many files to restore at once, and how many chunks to upload at once for all of them")
+	flags.IntVar(&c.flags.concurrency, "concurrency", data.BulkTransfers, "with --to-volume, how many files to restore at once, and how many chunks to upload at once for all of them")
 	flags.BoolVar(&c.flags.dryRun, "dry-run", false, "list what would be restored, and the files that lack chunks, and write nothing; it doesn't read the chunks, so it can't find every damaged one")
 	flags.StringVar(&c.flags.masterKeyFile, "master-key-file", "", "read the master key from this file instead of "+masterKeyEnv)
 	flags.StringVar(&c.flags.snapshot, "snapshot", "", "restore from the snapshot with this ID (default: the newest complete one)")
@@ -157,7 +157,7 @@ func newRestoreConfig(args []string, flags restoreFlags, env environment) (resto
 		return restoreConfig{}, errors.New("give only one of --to-folder and --to-volume")
 	case !flags.toVolume && flags.volumeRestoreFlags != volumeRestoreFlags{}:
 		return restoreConfig{}, errors.New("--beside, --into-existing, --server, --volume and --service-key-file are only for --to-volume")
-	case !flags.toVolume && flags.concurrency != data.MaxTransfers:
+	case !flags.toVolume && flags.concurrency != data.BulkTransfers:
 		return restoreConfig{}, errors.New("--concurrency is only for --to-volume")
 	case flags.concurrency < 1 || flags.concurrency > maxConcurrency:
 		return restoreConfig{}, fmt.Errorf("--concurrency must be 1 to %d, not %d", maxConcurrency, flags.concurrency)

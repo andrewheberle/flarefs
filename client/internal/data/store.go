@@ -22,16 +22,40 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 )
 
-// MaxTransfers is how many chunks download at once (milestone 3 grilling,
-// #64). Spike S4 puts 8 near where more in flight stops helping: an office
-// link was full by 4, and a home link gained about 17% from 8 to 16 (#127).
-const MaxTransfers = 8
+// MaxTransfers is how many chunks a mount downloads at once: the
+// ReadaheadTransfers, and 8 more kept for reads waiting on a chunk (#505).
+// It isn't the limit on uploads: that's BulkTransfers.
+const MaxTransfers = ReadaheadTransfers + 8
 
 // ReadaheadTransfers is how many of the MaxTransfers downloads readahead
 // may use at once, across every file. The rest are kept for reads waiting
 // on a chunk, so opening a document while a large file streams doesn't
 // queue behind the large file's readahead (#127).
-const ReadaheadTransfers = MaxTransfers - 2
+//
+// It's 16, up from 6 (#505): a download takes about 0.18 s, so filling a
+// 32 MiB/s link takes about 6 MiB in flight, about 20 chunks of 282 KiB, as
+// a 32 MiB file's chunks averaged. Spike S4 measured only about 17% more
+// from 8 to 16 in flight from home, and nothing past 4 from the office
+// (#127), so it stops at 16, which is about 4.4 MiB of such chunks, rather
+// than grow while throughput rises.
+const ReadaheadTransfers = 16
+
+// ReadaheadQueue is the most chunks readahead may have asked for and not
+// yet fetched, across every file, counting the ReadaheadTransfers
+// downloading (#505). Prefetch refuses a chunk past it rather than wait, so
+// a read never waits on readahead, and a reader's next read asks again.
+// It holds two files' full windows of the smallest chunks: a reader that
+// reads ahead of its downloads, such as one skipping to chunks already
+// cached, would otherwise queue another window with each read.
+const ReadaheadQueue = 2 * MaxReadaheadChunks
+
+// BulkTransfers is how many chunks move at once outside a mount's
+// downloads: a Commit's uploads, and by default the chunks `flarefs backup
+// run` downloads and `flarefs restore --to-volume` and `flarefs repair`
+// upload (milestone 3 grilling, #64). It stayed at 8 when MaxTransfers
+// rose (#505): more uploads at once haven't been measured, and could
+// crowd out an office's uplink (#563).
+const BulkTransfers = 8
 
 // openedLimit is the most bytes of opened chunks a Store keeps in memory,
 // so reads that walk a chunk in small pieces open it once rather than once
@@ -66,6 +90,9 @@ type Store struct {
 	// ahead holds a place for each chunk readahead is fetching, of
 	// ReadaheadTransfers.
 	ahead chan struct{}
+	// queued holds a place for each chunk readahead has asked for and not
+	// yet fetched, of ReadaheadQueue.
+	queued chan struct{}
 	// background tracks the goroutines that prefetch and download chunks,
 	// for Close to wait for. Start one with goBackground.
 	background sync.WaitGroup
@@ -176,6 +203,7 @@ func OpenStore(ctx context.Context, dir string, limit int64, f Fetcher, logger *
 		log:          logger,
 		slots:        make(chan struct{}, MaxTransfers),
 		ahead:        make(chan struct{}, ReadaheadTransfers),
+		queued:       make(chan struct{}, ReadaheadQueue),
 		lru:          list.New(),
 		byName:       map[[32]byte]*list.Element{},
 		flights:      map[[32]byte]*flight{},
@@ -639,15 +667,28 @@ func (s *Store) Put(hash [32]byte, b []byte) error {
 // Prefetch fetches the extent's chunk in the background, if it isn't cached,
 // once one of the ReadaheadTransfers places is free. The fetch carries on
 // after ctx ends, until Close, but is traced as part of its span.
-func (s *Store) Prefetch(ctx context.Context, e Extent) {
+//
+// It reports whether the chunk is cached or on its way. It refuses, without
+// waiting, a chunk past the ReadaheadQueue already waiting or downloading,
+// and once the Store is closed.
+func (s *Store) Prefetch(ctx context.Context, e Extent) bool {
 	k, err := s.key()
 	if err != nil {
-		return
+		return false
 	}
 	name := k.name(e.Hash)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.goBackground(ctx, func(ctx context.Context) {
+	if el, ok := s.byName[name]; ok && el.Value.(*chunk).verified {
+		return true
+	}
+	select {
+	case s.queued <- struct{}{}:
+	default:
+		return false
+	}
+	ok := s.goBackground(ctx, func(ctx context.Context) {
+		defer func() { <-s.queued }()
 		if s.cached(name) {
 			return
 		}
@@ -661,6 +702,10 @@ func (s *Store) Prefetch(ctx context.Context, e Extent) {
 			s.log.DebugContext(ctx, "prefetching a chunk", logattr.Local("chunk", hex.EncodeToString(e.Hash[:])), logattr.Local("err", err))
 		}
 	})
+	if !ok {
+		<-s.queued
+	}
+	return ok
 }
 
 // Want fetches the extent's chunk in the background, if it isn't cached,

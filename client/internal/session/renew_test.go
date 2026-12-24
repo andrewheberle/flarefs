@@ -498,3 +498,50 @@ func TestUnansweredRenewDoesNotWaitForTheConnection(t *testing.T) {
 		return !strings.Contains(string(buf[:runtime.Stack(buf, true)]), "(*Session).renewWith.func")
 	}, "the Renew's waiter to end")
 }
+
+// lockedTokens is a TokenSource whose Refresh waits for ctx to end, as one
+// waiting for another process's lock on the credentials does. It closes
+// entered as it starts waiting.
+type lockedTokens struct {
+	entered chan struct{}
+}
+
+func (lockedTokens) Token(context.Context) (string, error) { return "t1", nil }
+
+func (l lockedTokens) Refresh(ctx context.Context, _ string) (string, error) {
+	close(l.entered)
+	<-ctx.Done()
+	return "", ctx.Err()
+}
+
+// TestCloseEndsARenewalAfterASentMessage checks that the wait for a message
+// sent without waiting, refused as expired, ends once the Session closes,
+// even while its renewal waits for the credentials, as unmounting waits
+// for it (ADR 0048).
+func TestCloseEndsARenewalAfterASentMessage(t *testing.T) {
+	ctx := context.Background()
+	tokens := lockedTokens{entered: make(chan struct{})}
+	s, _, _, r := renewSetup(t, func(c *Config) { c.Tokens = tokens })
+	r.expired.Store(1)
+	wait, err := s.Send(ctx, lookup("a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waited := make(chan error, 1)
+	go func() {
+		_, err := wait(ctx)
+		waited <- err
+	}()
+	<-tokens.entered
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-waited:
+		if !expiredRefusal(err) {
+			t.Errorf("the sent message = %v, want its CODE_SIGN_IN_EXPIRED refusal", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the wait for the sent message didn't end once the Session closed")
+	}
+}
