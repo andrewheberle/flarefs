@@ -121,7 +121,9 @@ func TestInject(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			h := http.Header{}
-			Inject(trace.ContextWithSpanContext(t.Context(), trace.NewSpanContext(tt.sc)), h)
+			traced(t, Options{}, func() {
+				Inject(trace.ContextWithSpanContext(t.Context(), trace.NewSpanContext(tt.sc)), h)
+			})
 			if got := h.Get("traceparent"); got != tt.wantParent {
 				t.Errorf("traceparent = %q, want %q", got, tt.wantParent)
 			}
@@ -129,6 +131,18 @@ func TestInject(t *testing.T) {
 				t.Errorf("tracestate = %q, want %q", got, tt.wantState)
 			}
 		})
+	}
+}
+
+// A chunk transfer can outlast tracing, as tracing a Volume's Device settings
+// turned on stops before an unmount has waited for them all.
+func TestInjectAddsNothingOnceTracingStops(t *testing.T) {
+	var ctx context.Context
+	traced(t, Options{}, func() { ctx, _ = Start(t.Context(), "chunk PUT") })
+	h := http.Header{}
+	Inject(ctx, h)
+	if len(h) != 0 {
+		t.Errorf("Inject added %v after tracing stopped", h)
 	}
 }
 

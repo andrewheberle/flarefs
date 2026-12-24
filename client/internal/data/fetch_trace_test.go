@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
+	"go.opentelemetry.io/otel/trace"
 )
 
 func TestChunkSpansRecordTheConnectionAndRayID(t *testing.T) {
@@ -132,7 +133,7 @@ func TestChunkSpansRecordTheConnectionAndRayID(t *testing.T) {
 
 // sendTwice uploads or downloads a chunk through a server that fails the
 // first request, and returns the headers of both requests.
-func sendTwice(t *testing.T, method string) []http.Header {
+func sendTwice(ctx context.Context, t *testing.T, method string) []http.Header {
 	t.Helper()
 	chunk := []byte("chunk content")
 	hash := sha256.Sum256(chunk)
@@ -157,9 +158,9 @@ func sendTwice(t *testing.T, method string) []http.Header {
 	}
 	f := HTTPFetcher{Server: u, Volume: "vol", Tokens: staticTokens("secret"), RetryFor: time.Minute, backoff: time.Millisecond}
 	if method == http.MethodPut {
-		err = f.Upload(t.Context(), hash, chunk)
+		err = f.Upload(ctx, hash, chunk)
 	} else {
-		_, err = f.Fetch(t.Context(), hash)
+		_, err = f.Fetch(ctx, hash)
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -181,7 +182,18 @@ func TestChunkRequestsCarryTheirSpansTraceContext(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = shutdown(context.Background()) })
-			headers := sendTwice(t, method)
+			// The chunk span takes its trace state from its parent.
+			state, err := trace.ParseTraceState("vendor=value")
+			if err != nil {
+				t.Fatal(err)
+			}
+			parent := trace.NewSpanContext(trace.SpanContextConfig{
+				TraceID:    trace.TraceID{1},
+				SpanID:     trace.SpanID{1},
+				TraceFlags: trace.FlagsSampled,
+				TraceState: state,
+			})
+			headers := sendTwice(trace.ContextWithSpanContext(t.Context(), parent), t, method)
 			if err := shutdown(t.Context()); err != nil {
 				t.Fatal(err)
 			}
@@ -202,6 +214,9 @@ func TestChunkRequestsCarryTheirSpansTraceContext(t *testing.T) {
 				if got := h.Values("traceparent"); !slices.Equal(got, want) {
 					t.Errorf("try %d: traceparent = %q, want %q", i+1, got, want)
 				}
+				if got := h.Values("tracestate"); !slices.Equal(got, []string{"vendor=value"}) {
+					t.Errorf("try %d: tracestate = %q, want [vendor=value]", i+1, got)
+				}
 			}
 		})
 	}
@@ -210,7 +225,7 @@ func TestChunkRequestsCarryTheirSpansTraceContext(t *testing.T) {
 func TestChunkRequestsCarryNoTraceContextWithTracingOff(t *testing.T) {
 	for _, method := range []string{http.MethodGet, http.MethodPut} {
 		t.Run(method, func(t *testing.T) {
-			for i, h := range sendTwice(t, method) {
+			for i, h := range sendTwice(t.Context(), t, method) {
 				for _, name := range []string{"traceparent", "tracestate"} {
 					if got := h.Values(name); len(got) != 0 {
 						t.Errorf("try %d: %s = %q, want none", i+1, name, got)

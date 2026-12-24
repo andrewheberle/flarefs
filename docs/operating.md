@@ -179,7 +179,7 @@ Seen on one deployment, which serves the web app, on 2026-12-24:
 
 Not tested: whether the flag overrides the Worker's own `"head_sampling_rate"` too, how large the edge's spans are, and a real client's trace, as those requests were sent by hand.
 
-To see the client's spans and Cloudflare's as one trace, send both to the same OpenTelemetry service.
+To see the edge's spans in the client's trace, send both to the same OpenTelemetry service. The Worker's spans are in a trace of their own there too, found by Ray ID.
 
 ## Logs to watch
 

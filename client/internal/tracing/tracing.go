@@ -179,8 +179,12 @@ func Start(ctx context.Context, name string) (context.Context, trace.Span) {
 
 // Inject adds the trace context of ctx's span to a request's headers, as W3C
 // Trace Context: traceparent, and tracestate if it's set. Without a span in
-// ctx, as with tracing off, it adds nothing.
+// ctx it adds nothing, and nor does it with tracing off, even if ctx has a
+// span from before it stopped.
 func Inject(ctx context.Context, h http.Header) {
+	if !Enabled() {
+		return
+	}
 	propagation.TraceContext{}.Inject(ctx, propagation.HeaderCarrier(h))
 }
 
