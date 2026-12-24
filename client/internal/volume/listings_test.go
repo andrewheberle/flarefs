@@ -102,13 +102,18 @@ func TestKeptListingsThatDontOpen(t *testing.T) {
 	tests := []struct {
 		name   string
 		change func(t *testing.T, b []byte) []byte
-		key    []byte
+		// size, if set, is the size the file is made, with zeros.
+		size int64
+		key  []byte
 		// kept is whether the file's Cursor can be read.
 		kept bool
 	}{
 		{name: "not a kept file", change: func(*testing.T, []byte) []byte { return []byte("/home/me/.cache/flarefs") }},
 		{name: "cut short", change: func(_ *testing.T, b []byte) []byte { return b[:len(b)-1] }, kept: true},
 		{name: "sealed with another key", key: cacheKey(2), kept: true},
+		// Its header isn't read, so no damaged file can take all the
+		// memory there is.
+		{name: "larger than any kept", size: maxListingsSize + 1},
 		{
 			name: "a tampered cursor",
 			change: func(t *testing.T, b []byte) []byte {
@@ -134,6 +139,11 @@ func TestKeptListingsThatDontOpen(t *testing.T) {
 					t.Fatal(err)
 				}
 				if err := os.WriteFile(path, tt.change(t, b), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tt.size != 0 {
+				if err := os.Truncate(path, tt.size); err != nil {
 					t.Fatal(err)
 				}
 			}

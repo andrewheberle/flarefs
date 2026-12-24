@@ -120,7 +120,7 @@ go run ./cmd/flarefs-bench -a /mnt/flarefs -a-metrics 127.0.0.1:9464 -results re
 
 - It works in a new folder in the root of each mount, `flarefs-bench-` and the time unless `-folder` names one. It refuses a folder that already exists, and removes it at the end, even after a failure or Ctrl-C.
 - Scenarios with two **Sessions** run only with a second mount of the same **Volume**, given by `-b` and `-b-metrics`. That mount needs its own `--cache-dir`.
-- Cold-cache scenarios run only with `-restart`, a shell command that restarts every mount with an empty cache, such as a `systemctl --user restart` of the mount's unit. It must return once the old mounts have stopped, and each mount must serve metrics at the same address again.
+- Cold-cache scenarios run only with `-restart`, a shell command that restarts every mount with an empty cache. A clean unmount keeps the folder listings, so the command stops the mount's unit, removes its `volumes/<volume-id>/listings` under `--cache-dir`, and starts it again, as with `systemctl --user stop`, `rm` and `systemctl --user start`. It must return once the old mounts have stopped, and each mount must serve metrics at the same address again.
 - Differences from the budgets are reported, but don't fail the run, as a real **Volume** has other users and other latencies.
 - `-run` picks scenarios by a regular expression, and `-repeat` sets the number of runs. The results file has the same format as CI's.
 

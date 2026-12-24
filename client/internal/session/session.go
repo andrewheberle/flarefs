@@ -633,13 +633,31 @@ func (s *Session) Send(ctx context.Context, msg *flarefsv1.ClientMessage) (wait 
 		if expiredRefusal(err) && s.cfg.Tokens != nil {
 			// Renewed for the calls that follow, but not sent again: a
 			// later message, such as a newer change of the same times, may
-			// have landed since (ADR 0041).
-			if rerr := s.renewAfterExpiry(wctx, conn); rerr != nil && !errors.Is(rerr, errNotSent) {
+			// have landed since (ADR 0041). The renewal ends with the
+			// Session, as it can wait for another process's lock on the
+			// credentials, and unmounting waits for this (ADR 0048).
+			rctx, stop := s.untilClosed(wctx)
+			defer stop()
+			if rerr := s.renewAfterExpiry(rctx, conn); rerr != nil && !errors.Is(rerr, errNotSent) {
 				s.log.DebugContext(ctx, "renewing after a message was refused as expired", slog.Any("err", rerr))
 			}
 		}
 		return reply, err
 	}, nil
+}
+
+// untilClosed returns ctx, cancelled once the Session closes too. Call
+// stop once done with it.
+func (s *Session) untilClosed(ctx context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	go func() {
+		select {
+		case <-s.closed:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, cancel
 }
 
 // connect dials and says Hello, resuming the Session `prev` describes if

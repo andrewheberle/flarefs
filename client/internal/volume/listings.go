@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"math"
 	"os"
@@ -134,10 +135,15 @@ func listingsAEAD(cacheKey []byte) (cipher.AEAD, error) {
 	return aead, nil
 }
 
+// maxListingsSize is larger than any file of kept listings: 200,000
+// entries, each under 1 KiB with a name of 255 characters at most.
+const maxListingsSize = 256 << 20
+
 // readListings reads the listings kept at path, or returns nil if none
-// are.
+// are. A file larger than maxListingsSize isn't read, so a damaged one
+// can't take all the memory there is.
 func readListings(path string) (*keptListings, error) {
-	b, err := os.ReadFile(path)
+	b, err := readAtMost(path, maxListingsSize)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -213,4 +219,29 @@ func (v *Volume) discardListings() {
 	if err := os.Remove(v.opts.ListingsFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		v.log.Warn("can't remove the folder listings kept at the last unmount, which don't open", logattr.Local("err", err))
 	}
+}
+
+// readAtMost reads the file at path, unless it's larger than limit.
+func readAtMost(path string, limit int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if fi.Size() > limit {
+		return nil, fmt.Errorf("larger than %d bytes: %w", limit, errListings)
+	}
+	// It may have grown since.
+	b, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > limit {
+		return nil, fmt.Errorf("larger than %d bytes: %w", limit, errListings)
+	}
+	return b, nil
 }
