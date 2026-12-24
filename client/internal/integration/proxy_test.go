@@ -221,6 +221,9 @@ type proxy struct {
 	accepted int
 	down     bool
 	stalled  bool
+	// holding holds what the server sends on the Session's connections,
+	// and holdAtUpload sets it as the next chunk upload starts.
+	holding, holdAtUpload bool
 	// onUpload runs once, the next time a chunk upload starts.
 	onUpload func()
 	// served are the chunks the edge cache has, which answers their GETs:
@@ -477,6 +480,9 @@ func (p *proxy) pump(dst net.Conn, src io.Reader, srcConn net.Conn, l *link) {
 		// Writing in order keeps the delays from ever going backwards: a
 		// short draw after a long one waits for the long one to be sent.
 		time.Sleep(time.Until(pk.at.Add(p.delay(p.prof.oneWay))))
+		for l == p.downLink && p.isHolding() {
+			time.Sleep(10 * time.Millisecond)
+		}
 		if _, err := w.Write(pk.b); err != nil {
 			_ = srcConn.Close()
 			for range packets {
@@ -596,6 +602,10 @@ func (p *proxy) uploadSeen() {
 	p.mu.Lock()
 	fn := p.onUpload
 	p.onUpload = nil
+	if p.holdAtUpload {
+		// Before the upload goes on, so no reply after it gets through.
+		p.holding, p.holdAtUpload = true, false
+	}
 	p.mu.Unlock()
 	if fn != nil {
 		go fn()
@@ -620,6 +630,39 @@ func (p *proxy) stall(on bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.stalled = on
+}
+
+func (p *proxy) isHolding() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.holding
+}
+
+// loseRepliesAtUpload holds what the server sends on the Session's
+// connections from the moment the next chunk upload starts, before the
+// upload goes on, while what the client sends goes on. Once landed reports
+// true, or timeout passes, it cuts every connection: the server acted on
+// the calls sent meanwhile, and their replies are lost. Chunk requests and
+// their responses go on as usual. The channel reports whether landed did.
+func (p *proxy) loseRepliesAtUpload(landed func() bool, timeout time.Duration) <-chan bool {
+	done := make(chan bool, 1)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.holdAtUpload = true
+	p.onUpload = func() {
+		deadline := time.Now().Add(timeout)
+		ok := landed()
+		for !ok && time.Now().Before(deadline) {
+			time.Sleep(50 * time.Millisecond)
+			ok = landed()
+		}
+		p.cut()
+		p.mu.Lock()
+		p.holding = false
+		p.mu.Unlock()
+		done <- ok
+	}
+	return done
 }
 
 // cut closes every open connection.

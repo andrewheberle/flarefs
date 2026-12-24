@@ -334,9 +334,9 @@ func TestRollbackGivesUpOnEverythingKnownByID(t *testing.T) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// Only the Recovered copy's own.
-	if n := s.releases - releases; n != 1 {
-		t.Errorf("%d Handles released, want 1: a number from before may now be another open's", n)
+	// The Recovered copy has none of its own (ADR 0050).
+	if n := s.releases - releases; n != 0 {
+		t.Errorf("%d Handles released, want none: a number from before may now be another open's", n)
 	}
 	if f := s.files[3]; f == nil || f.deletePending || f.name != "other.txt" || f.parent != 2 {
 		t.Errorf("the file that now has the old ID was changed: %+v", f)
@@ -358,8 +358,8 @@ func TestFileWithAReusedIDIsWrittenAfterARollback(t *testing.T) {
 	mustWrite(t, w, "mine", 0)
 
 	let := make(chan struct{})
-	s.setOnOpen(func(o *flarefsv1.Open) error {
-		if p := o.GetPath(); p[len(p)-1] != recoveredA {
+	s.setOnCreate(func(cf *flarefsv1.CreateFile) error {
+		if p := cf.GetPath(); p[len(p)-1] != recoveredA {
 			return nil
 		}
 		select {
@@ -661,8 +661,8 @@ func TestDeleteCutShortByARollback(t *testing.T) {
 }
 
 // TestRecoveredOnceThoughRepliesAreLost checks that a connection lost around
-// the end of a recovery leaves one Recovered copy, though each has another
-// name.
+// the end of a recovery leaves one Recovered copy, and no empty one, though
+// the clock has moved on by each try.
 func TestRecoveredOnceThoughRepliesAreLost(t *testing.T) {
 	tests := []struct {
 		name string
@@ -671,11 +671,12 @@ func TestRecoveredOnceThoughRepliesAreLost(t *testing.T) {
 		lose   []string
 		landed bool
 	}{
-		{"the Commit's, which landed", []string{"commit"}, true},
-		{"the Commit's, which didn't", []string{"commit"}, false},
-		{"the Commit's, which landed, and the check's", []string{"commit", "get_extents"}, true},
-		{"the Commit's, which landed, and two checks'", []string{"commit", "get_extents", "get_extents"}, true},
-		{"the Release's", []string{"release"}, false},
+		{"the CreateFile's, which landed", []string{"create_file"}, true},
+		{"the CreateFile's, which didn't", []string{"create_file"}, false},
+		{"the CreateFile's, which landed, and the one sent again", []string{"create_file", "create_file"}, true},
+		{"the CreateFile's, which didn't, and the one sent again", []string{"create_file", "create_file"}, false},
+		{"the CreateFile's, which landed, and the check's", []string{"create_file", "lookup"}, true},
+		{"the CreateFile's, which landed, and the check of its content", []string{"create_file", "get_extents"}, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -691,9 +692,7 @@ func TestRecoveredOnceThoughRepliesAreLost(t *testing.T) {
 				}
 				lose = lose[1:]
 				if tt.landed {
-					if _, err := s.Call(ctx, m); err != nil {
-						return true, err
-					}
+					_, _ = s.Call(ctx, m)
 				}
 				return true, session.ErrConnectionLost
 			}}, s, root)
@@ -706,14 +705,7 @@ func TestRecoveredOnceThoughRepliesAreLost(t *testing.T) {
 			v.opts.Now = func() time.Time { return testTime.Add(time.Duration(seconds.Add(1)) * time.Second) }
 			rollBack(s, v, "two")
 			v.wg.Wait()
-			s.mu.Lock()
-			var copies []string
-			for _, f := range s.files {
-				if strings.Contains(f.name, "unsaved changes") {
-					copies = append(copies, f.name)
-				}
-			}
-			s.mu.Unlock()
+			copies := s.copies("unsaved changes")
 			if len(copies) != 1 {
 				t.Fatalf("Recovered copies %q, want one", copies)
 			}

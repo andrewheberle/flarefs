@@ -29,6 +29,12 @@ func (s *server) setOnOpen(fn func(*flarefsv1.Open) error) {
 	s.onOpen = fn
 }
 
+func (s *server) setOnCreate(fn func(*flarefsv1.CreateFile) error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onCreate = fn
+}
+
 const conflictedA = "a (test-host's conflicted copy 2026-12-03 090507).txt"
 
 func TestReconnectRegistersHandlesAgain(t *testing.T) {
@@ -78,8 +84,8 @@ func TestReconnectLosesHandles(t *testing.T) {
 		meanwhile func(s *server)
 		// original is the file's content after the save.
 		original string
-		// releases are the Releases expected: the Conflicted copy's
-		// Handle, and any registered on the wrong file.
+		// releases are the Releases expected: any Handle registered on the
+		// wrong file. The Conflicted copy has none (ADR 0050).
 		releases int
 	}{
 		{
@@ -93,7 +99,6 @@ func TestReconnectLosesHandles(t *testing.T) {
 				}
 			},
 			original: "original",
-			releases: 1,
 		},
 		{
 			name: "another file has its name",
@@ -102,12 +107,11 @@ func TestReconnectLosesHandles(t *testing.T) {
 				s.files[50] = &sfile{parent: 2, name: "a.txt", gen: 1}
 			},
 			original: "original",
-			releases: 2,
+			releases: 1,
 		},
 		{
 			name:      "it was deleted",
 			meanwhile: func(s *server) { delete(s.files, 3) },
-			releases:  1,
 		},
 	}
 	for _, tt := range tests {

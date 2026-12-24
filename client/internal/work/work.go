@@ -26,6 +26,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/andrewheberle/flarefs/client/internal/logattr"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"go.opentelemetry.io/otel/attribute"
 )
@@ -42,6 +43,12 @@ type State struct {
 	Path []string `json:"path"`
 	// Dirty is set when the content has changes not yet committed.
 	Dirty bool `json:"dirty"`
+	// Beside is where a try to save the changes beside the file, as a
+	// Conflicted copy or a Recovered copy, last created it or was about to:
+	// nil until one is tried, and again once one has saved them. A later
+	// try of the same changes, even after a restart, starts from it, so
+	// that one whose reply was lost makes no second copy (#629).
+	Beside *Beside `json:"beside,omitempty"`
 	// Times are those held for the Commit. They aren't saved, so a copy
 	// left by a crash has none.
 	Times Times `json:"-"`
@@ -66,6 +73,14 @@ func splitName(name string) (id uint64, ok bool) {
 	}
 	id, err := strconv.ParseUint(text, 10, 64)
 	return id, err == nil
+}
+
+// Beside is a copy of a Working copy's changes saved beside its file.
+type Beside struct {
+	// Path is the copy's, from the root.
+	Path []string `json:"path"`
+	// Recovered says it's a Recovered copy, rather than a Conflicted copy.
+	Recovered bool `json:"recovered,omitempty"`
 }
 
 // Times are times set on a file while it has changes not yet committed,
@@ -451,6 +466,19 @@ func (d *Dir) RemoveLeftover(st State) error {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("removing Working copy %d: %w", st.ID, err)
 		}
+	}
+	return nil
+}
+
+// SaveLeftover saves the State of a leftover Working copy that Leftovers
+// listed, such as with the Beside a try to recover it is about to use.
+func (d *Dir) SaveLeftover(st State) error {
+	k, err := d.key()
+	if err != nil {
+		return err
+	}
+	if err := d.saveState(k, st); err != nil {
+		return fmt.Errorf("saving Working copy %d's state: %w", st.ID, err)
 	}
 	return nil
 }
@@ -1528,6 +1556,9 @@ func (c *Copy) Commit(ctx context.Context, obs Observer, commit func(content io.
 	case c.replaced != snap.replaced:
 		return err
 	case errors.Is(err, ErrSavedElsewhere):
+		// The copy beside the file was made: the next one, of writes made
+		// meanwhile, has another name.
+		c.state.Beside = nil
 		if c.writes == snap.writes {
 			c.savedElsewhereLocked()
 			return err
@@ -1536,6 +1567,13 @@ func (c *Copy) Commit(ctx context.Context, obs Observer, commit func(content io.
 		if c.holds == snap.holds {
 			c.state.Times = Times{}
 		}
+		// If this fails, the next try of the writes made meanwhile starts
+		// from the copy just made, finds other content there, and takes
+		// another name.
+		if serr := c.saveLocked(); serr != nil {
+			_, log := c.dir.sources()
+			log.WarnContext(ctx, "can't save a Working copy's state after saving its changes beside the file", logattr.Local("err", serr))
+		}
 		return err
 	case err != nil:
 		return err
@@ -1543,6 +1581,7 @@ func (c *Copy) Commit(ctx context.Context, obs Observer, commit func(content io.
 	if c.holds == snap.holds {
 		c.state.Times = Times{}
 	}
+	c.state.Beside = nil
 	c.state.Generation = gen
 	c.state.Dirty = c.writes != snap.writes
 	c.late = c.early == snap.early
@@ -1921,6 +1960,25 @@ func (c *Copy) SetPath(path []string) error {
 		return nil
 	}
 	return c.saveLocked()
+}
+
+// SetBeside records where a try to save the changes beside the file is
+// about to create its copy, and saves it before it returns, so that a later
+// try, even after a crash, starts there. A Commit that saves the changes
+// clears it. A Copy whose content was dropped saves nothing.
+func (c *Copy) SetBeside(b *Beside) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.content == nil {
+		return nil
+	}
+	prev := c.state.Beside
+	c.state.Beside = b
+	if err := c.saveLocked(); err != nil {
+		c.state.Beside = prev
+		return err
+	}
+	return nil
 }
 
 // dirtyLocked marks the Copy dirty, saving that first so a crash leaves it
