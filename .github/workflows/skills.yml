@@ -45,8 +45,11 @@ jobs:
       - name: Install Claude Code
         env:
           PREFIX: ${{ runner.temp }}/claude-code
+        # The package's install script puts the native binary in place of a
+        # stub. npm 12 skips install scripts, so it runs on its own here.
         run: |
-          npm install --prefix "$PREFIX" --no-audit --no-fund "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
+          npm install --prefix "$PREFIX" --no-audit --no-fund --ignore-scripts "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
+          (cd "$PREFIX" && node node_modules/@anthropic-ai/claude-code/install.cjs)
           echo "$PREFIX/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Claude Code's validator
         env:
