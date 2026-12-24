@@ -281,7 +281,7 @@ func TestRollbackGivesUpOnEverythingKnownByID(t *testing.T) {
 		"reading its Working copy":        func() error { _, err := reader.ReadAt(ctx, make([]byte, 1), 0); return err },
 		"deleting through an open":        func() error { _, err := deleter.SetDelete(ctx, true); return err },
 		"deleting at Cleanup":             func() error { return deleter.Cleanup(ctx, true) },
-		"renaming through an open":        func() error { _, _, err := deleter.Rename(ctx, []string{"b.txt"}, false); return err },
+		"renaming through an open":        func() error { _, err := deleter.Rename(ctx, []string{"b.txt"}, false); return err },
 		"overwriting through an open":     func() error { _, err := deleter.Overwrite(ctx, false, 0); return err },
 		"the old ID's attributes":         func() error { _, err := v.GetInfo(ctx, old.ID); return err },
 		"opening the old ID":              func() error { _, err := v.OpenWrite(ctx, old.ID, true); return err },
@@ -817,11 +817,8 @@ func TestVolumeWorksAfterARollback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if e, replaced, err := h.Rename(ctx, []string{"Docs", "renamed.txt"}, false); err != nil || e.Parent != a.Parent || replaced != 0 {
-		t.Errorf("renaming through an open = %+v, replacing %x, %v", e, replaced, err)
-	}
-	if e, replaced, err := h.Rename(ctx, []string{"Docs", "a.txt"}, true); err != nil || e.Parent != a.Parent || replaced != a.ID {
-		t.Errorf("renaming through an open over a file = %+v, replacing %x, %v; want %x replaced", e, replaced, err, a.ID)
+	if e, err := h.Rename(ctx, []string{"Docs", "renamed.txt"}, false); err != nil || e.Parent != a.Parent {
+		t.Errorf("renaming through an open = %+v, %v", e, err)
 	}
 	if e, err := h.SetDelete(ctx, true); err != nil || e.Parent != a.Parent && e.Parent != 0 {
 		t.Errorf("SetDelete = %+v, %v", e, err)

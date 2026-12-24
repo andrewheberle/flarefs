@@ -39,8 +39,8 @@ func TestAbandon(t *testing.T) {
 				t.Fatal(err)
 			}
 			write("again")
-			if !c.Abandoned() {
-				t.Error("not abandoned")
+			if !c.Abandoned() || !c.Gone() {
+				t.Errorf("abandoned %t, gone %t, want both", c.Abandoned(), c.Gone())
 			}
 			if v, ok := c.View(); !ok || !v.Dirty || v.Size != 5 {
 				t.Errorf("View = %+v, %v, want 5 bytes, changed", v, ok)

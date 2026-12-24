@@ -166,8 +166,6 @@ type file struct {
 	// has set out to delete the file, so nothing written since is to be
 	// saved, unless another Session calls the delete off (deletedStill).
 	deleted bool
-	// replaced is set once a rename here has replaced the file, for good.
-	replaced bool
 }
 
 // Observer is told how long each callback took, by its name, such as
@@ -622,8 +620,8 @@ func (f *FS) Write(fc uintptr, buf []byte, off uint64, toEnd, constrained bool) 
 		}
 		buf = buf[:min(uint64(len(buf)), size-min(size, off))]
 		if len(buf) == 0 || f.deletedStill(ctx, fc, fl) {
-			// Past the end, or of a file deleted or replaced here, which is
-			// dropped as on a local disk.
+			// Past the end, or of a file deleted here, which is dropped as
+			// on a local disk.
 			info, err := f.infoAfterWrite(ctx, fl)
 			return len(buf), info, err
 		}
@@ -839,12 +837,8 @@ func (f *FS) Rename(fc uintptr, target string, replace bool) (err error) {
 	if err := checkNames(split(target)); err != nil {
 		return err
 	}
-	_, replaced, err := fl.h.Rename(ctx, split(target), replace)
-	if err != nil {
+	if _, err = fl.h.Rename(ctx, split(target), replace); err != nil {
 		return err
-	}
-	if replaced != 0 {
-		f.replacedHere(replaced)
 	}
 	f.renamed(fl, split(target))
 	return nil

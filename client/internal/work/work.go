@@ -913,6 +913,9 @@ func (d *Dir) abandon(ctx context.Context, id uint64, current bool) error {
 	d.mu.Unlock()
 	saved := make(chan error, len(copies))
 	for _, c := range copies {
+		if current {
+			c.gone.Store(true) // before abandoned, as Gone promises
+		}
 		c.abandoned.Store(true)
 		go func() {
 			err := c.saveAbandoned()
@@ -962,8 +965,9 @@ type Copy struct {
 	content *sealedFile
 	// filled says whether content isn't nil, for reading without mu.
 	filled atomic.Bool
-	// abandoned is set by Abandon, for good.
-	abandoned atomic.Bool
+	// abandoned is set by Abandon and AbandonOlder, and gone by Abandon
+	// alone. Both are for good.
+	abandoned, gone atomic.Bool
 	// based is a sparse Copy's base, as saved beside it, or nil, and
 	// unsaved says its horizon was lowered but couldn't be saved yet.
 	based   *base
@@ -1065,6 +1069,11 @@ func (c *Copy) hasContent() bool { return c.filled.Load() }
 
 // Abandoned says whether the Copy's changes aren't to be saved (Abandon).
 func (c *Copy) Abandoned() bool { return c.abandoned.Load() }
+
+// Gone says whether the file itself is gone for good (Abandon), rather than
+// one that may yet be opened again (AbandonOlder). Once Abandon has made the
+// Copy Abandoned, it's Gone too.
+func (c *Copy) Gone() bool { return c.gone.Load() }
 
 // HasContent says whether the Copy has been filled.
 func (c *Copy) HasContent() bool { return c.hasContent() }

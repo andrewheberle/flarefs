@@ -403,9 +403,9 @@ func TestLateWriteToAFileDeletedHere(t *testing.T) {
 }
 
 // replaceHere has another program here write a new file and rename it over
-// the one in view, as a program that saves through a temporary file does. It
+// the one at path, as a program that saves through a temporary file does. It
 // returns the rename's error.
-func (v *viewed) replaceHere(replace bool) error {
+func (v *viewed) replaceHere(path string, replace bool) error {
 	v.t.Helper()
 	const tmp = `\Docs\new.tmp`
 	fc, _, err := v.w.Create(tmp, 2<<24, ntRead|ntWrite, 0, ntShareAll, 0)
@@ -419,8 +419,8 @@ func (v *viewed) replaceHere(replace bool) error {
 	if err != nil {
 		v.t.Fatal(err)
 	}
-	err = v.w.Rename(fc, viewPath, replace)
-	v.w.Cleanup(fc, viewPath, 0)
+	err = v.w.Rename(fc, path, replace)
+	v.w.Cleanup(fc, path, 0)
 	v.w.Close(fc)
 	return err
 }
@@ -455,7 +455,7 @@ func TestLateWriteToAFileReplacedHere(t *testing.T) {
 					if late.before {
 						v.late(0)
 					}
-					if err := v.replaceHere(true); err != nil {
+					if err := v.replaceHere(viewPath, true); err != nil {
 						t.Fatal(err)
 					}
 					if late.after {
@@ -486,12 +486,35 @@ func TestLateWriteWhenTheReplacedFileIsKept(t *testing.T) {
 	v.s.mu.Lock()
 	v.s.handles[999] = 3
 	v.s.mu.Unlock()
-	if err := v.replaceHere(true); err != nil {
+	if err := v.replaceHere(viewPath, true); err != nil {
 		t.Fatal(err)
 	}
 	v.late(0)
 	v.w.Close(v.fc)
 	v.only("a.txt", "new")
+	if log := v.logged.String(); log != "" {
+		t.Errorf("logged %s", log)
+	}
+}
+
+// TestLateWriteAfterAnOpenOutlivesAReplacement has another Session move a
+// file that's open here, and a program here replace it at its new name, where
+// WinFsp's driver doesn't know it to be open. What's written through its view
+// after it's closed is dropped too.
+func TestLateWriteAfterAnOpenOutlivesAReplacement(t *testing.T) {
+	v := newViewed(t, false)
+	v.w.Close(v.fc)
+	v.fc = v.open(ntRead | ntWrite)
+	_ = v.read(v.fc)
+	v.apply(flarefsv1.ChangeKind_CHANGE_KIND_RENAMED_FROM, 3, func() { v.s.files[3].name = "b.txt" })
+	v.apply(flarefsv1.ChangeKind_CHANGE_KIND_RENAMED_TO, 3, func() {})
+	if err := v.replaceHere(`\Docs\b.txt`, true); err != nil {
+		t.Fatal(err)
+	}
+	v.w.Cleanup(v.fc, viewPath, 0)
+	v.late(0)
+	v.w.Close(v.fc)
+	v.only("b.txt", "new")
 	if log := v.logged.String(); log != "" {
 		t.Errorf("logged %s", log)
 	}
@@ -535,7 +558,7 @@ func TestLateWriteToAFileNotReplacedHere(t *testing.T) {
 				if late.before {
 					v.late(0)
 				}
-				if err := v.replaceHere(tt.replace); (err != nil) != tt.refused {
+				if err := v.replaceHere(viewPath, tt.replace); (err != nil) != tt.refused {
 					t.Fatalf("Rename = %v, want it refused: %t", err, tt.refused)
 				}
 				if late.after {
@@ -572,7 +595,7 @@ func TestReplacingHereDropsChangesLeftUnsaved(t *testing.T) {
 			s.mu.Lock()
 			s.refuseCommits = flarefsv1.Code_CODE_UNSPECIFIED
 			s.mu.Unlock()
-			if err := v.replaceHere(!refused); (err != nil) != refused {
+			if err := v.replaceHere(viewPath, !refused); (err != nil) != refused {
 				t.Fatalf("Rename = %v, want it refused: %t", err, refused)
 			}
 			v.fsys.work.Close() // as the client stops

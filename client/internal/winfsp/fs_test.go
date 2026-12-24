@@ -256,10 +256,9 @@ func (h *fakeHandle) SetDelete(_ context.Context, pending bool) (vfs.Entry, erro
 	return h.fs.GetInfo(context.Background(), h.id)
 }
 
-func (h *fakeHandle) Rename(_ context.Context, to []string, replace bool) (vfs.Entry, uint64, error) {
+func (h *fakeHandle) Rename(_ context.Context, to []string, replace bool) (vfs.Entry, error) {
 	h.fs.record(fmt.Sprintf("rename to %q %t", to, replace))
-	e, err := h.fs.GetInfo(context.Background(), h.id)
-	return e, 0, err
+	return h.fs.GetInfo(context.Background(), h.id)
 }
 
 func (h *fakeHandle) Overwrite(_ context.Context, supersede bool, attributes uint32) (vfs.Entry, error) {

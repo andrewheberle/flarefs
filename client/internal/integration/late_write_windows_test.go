@@ -290,8 +290,9 @@ func TestTwoMountsLateWriteAfterAReplacementHere(t *testing.T) {
 	// Windows can keep a replaced file open long after its view has gone, so
 	// the unmount is what's sure to close it. The next start would recover
 	// what that left.
-	log := a.logText()
+	first := a
 	a = a.remount(true)
+	log := first.logText()
 	if strings.Contains(log, "another machine") {
 		t.Error("the log blames another machine")
 	}
@@ -310,7 +311,7 @@ func TestTwoMountsLateWriteAfterAReplacementHere(t *testing.T) {
 			t.Errorf("%s has %s, %v; want %s", name, runs(got), err, runs(want))
 		}
 	}
-	if lost := lostConnection(a, b); lost != "" {
+	if lost := lostConnection(first, a, b); lost != "" {
 		t.Fatalf("%s during the test, so its results are void; rerun it", lost)
 	}
 }

@@ -653,7 +653,7 @@ func TestClassicRename(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, h := mustOpen(t, fsys, tt.req)
-			_, _, err := h.Rename(ctx, tt.to, tt.replace)
+			_, err := h.Rename(ctx, tt.to, tt.replace)
 			if code(err) != tt.wantErr || (err != nil) != (tt.wantErr != 0) {
 				t.Fatalf("Rename = %v, want %v", err, tt.wantErr)
 			}
@@ -680,7 +680,7 @@ func TestWritesFollowARename(t *testing.T) {
 	_, h := mustOpen(t, fsys, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: vfs.Access{Write: true, Delete: true},
 		Share: shareRead})
 	mustWrite(t, h, "mine", 0)
-	if _, _, err := h.Rename(ctx, []string{"Docs", "b.txt"}, false); err != nil {
+	if _, err := h.Rename(ctx, []string{"Docs", "b.txt"}, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.Cleanup(ctx, false); err != nil {
@@ -715,7 +715,7 @@ func TestReconnectRegistersClassicHandlesAgain(t *testing.T) {
 	if err := file.Flush(ctx); err != nil {
 		t.Fatalf("Flush after a reconnect: %v", err)
 	}
-	if _, _, err := folder.Rename(ctx, []string{"Papers"}, false); err != nil {
+	if _, err := folder.Rename(ctx, []string{"Papers"}, false); err != nil {
 		t.Fatalf("Rename after a reconnect: %v", err)
 	}
 	if got, gen := s.content(3); got != "new" || gen != 3 {
