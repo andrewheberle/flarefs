@@ -57,6 +57,9 @@ type server struct {
 	// onOpen, if set, runs before each Open, outside the lock; an error
 	// it returns is the Open's.
 	onOpen func(*flarefsv1.Open) error
+	// onCreate, if set, runs before each CreateFile, outside the lock; an
+	// error it returns is the call's.
+	onCreate func(*flarefsv1.CreateFile) error
 	// releaseErrs fails that many Release calls, as the Session would
 	// while its connection is down.
 	releaseErrs int
@@ -80,8 +83,14 @@ type server struct {
 	inUpload, mostInUpload atomic.Int32
 	// uploadErr, if set, fails every upload.
 	uploadErr error
-	// refuseCommits, if set, refuses every Commit with that code.
+	// refuseCommits, if set, refuses every Commit with that code, and
+	// refuseCreates every CreateFile whose name is free. With noCreateFile
+	// the server doesn't know CreateFile, as one before ADR 0050 doesn't.
+	// creates counts the files CreateFile made.
 	refuseCommits flarefsv1.Code
+	refuseCreates flarefsv1.Code
+	noCreateFile  bool
+	creates       int
 	// readDirErr, if set, fails every ReadDir.
 	readDirErr error
 	// onReadDir, if set, runs before each ReadDir, outside the lock.
@@ -479,6 +488,16 @@ func (s *server) answer(ctx context.Context, m *flarefsv1.ClientMessage) (*flare
 			}
 		}
 	}
+	if cf := m.GetCreateFile(); cf != nil {
+		s.mu.Lock()
+		hook := s.onCreate
+		s.mu.Unlock()
+		if hook != nil {
+			if err := hook(cf); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if m.GetListHolders() != nil {
 		s.mu.Lock()
 		hook := s.onListHolders
@@ -507,7 +526,17 @@ func (s *server) answer(ctx context.Context, m *flarefsv1.ClientMessage) (*flare
 		slices.SortFunc(entries, func(a, b *flarefsv1.Entry) int { return int(a.GetId()) - int(b.GetId()) })
 		return &flarefsv1.Reply{Result: &flarefsv1.Reply_ReadDir{ReadDir: &flarefsv1.ReadDirResult{Entries: entries}}}, nil
 	case *flarefsv1.ClientMessage_Lookup:
-		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Lookup{Lookup: &flarefsv1.LookupResult{Entry: s.entry(1)}}}, nil
+		path := c.Lookup.GetPath()
+		id, ok := s.find(path)
+		if !ok {
+			if _, ok := s.find(path[:len(path)-1]); !ok {
+				return nil, refusal(flarefsv1.Code_CODE_PATH_NOT_FOUND)
+			}
+			return nil, refusal(flarefsv1.Code_CODE_NOT_FOUND)
+		}
+		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Lookup{Lookup: &flarefsv1.LookupResult{Entry: s.entry(id)}}}, nil
+	case *flarefsv1.ClientMessage_CreateFile:
+		return s.createFile(c.CreateFile)
 	case *flarefsv1.ClientMessage_Open:
 		o := c.Open
 		s.opens = append(s.opens, proto.CloneOf(o))
@@ -695,6 +724,45 @@ func (s *server) answer(ctx context.Context, m *flarefsv1.ClientMessage) (*flare
 	return nil, errors.New("unexpected call")
 }
 
+// createFile makes a CreateFile, checked as the real server checks it
+// (ADR 0050): refused, leaving nothing, if the name is taken, the folder
+// has gone, a chunk is missing or refuseCreates says so. s.mu is held.
+func (s *server) createFile(cf *flarefsv1.CreateFile) (*flarefsv1.Reply, error) {
+	if s.noCreateFile {
+		return nil, refusal(flarefsv1.Code_CODE_INVALID_ARGUMENT)
+	}
+	path := cf.GetPath()
+	if _, exists := s.find(path); exists {
+		return nil, refusal(flarefsv1.Code_CODE_EXISTS)
+	}
+	parent, ok := s.find(path[:len(path)-1])
+	if !ok {
+		return nil, refusal(flarefsv1.Code_CODE_PATH_NOT_FOUND)
+	}
+	if s.refuseCreates != flarefsv1.Code_CODE_UNSPECIFIED {
+		return nil, refusal(s.refuseCreates)
+	}
+	var content []byte
+	var sum uint64
+	for _, e := range cf.GetExtents() {
+		b, ok := s.chunks[[32]byte(e.GetSha256())]
+		if !ok {
+			return nil, refusal(flarefsv1.Code_CODE_MISSING_CHUNK)
+		}
+		content = append(content, b...)
+		sum += uint64(e.GetLength())
+	}
+	if sum != cf.GetSize() {
+		return nil, refusal(flarefsv1.Code_CODE_INVALID_ARGUMENT)
+	}
+	s.nextID++
+	id := s.nextID
+	s.files[id] = &sfile{parent: parent, name: path[len(path)-1], gen: 1, content: content, extents: cf.GetExtents(),
+		written: cmp.Or(cf.GetWrittenNs(), serverNow), changed: cmp.Or(cf.GetChangedNs(), serverNow), created: cmp.Or(cf.GetCreatedNs(), serverNow)}
+	s.creates++
+	return &flarefsv1.Reply{Result: &flarefsv1.Reply_CreateFile{CreateFile: s.entry(id)}}, nil
+}
+
 // told is the ID a reply gives of the file a call removed: none from a server
 // older than that field. s.mu is held.
 func (s *server) told(id uint64) uint64 {
@@ -827,6 +895,21 @@ func (s *server) named(parent uint64, name string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// copies returns the names of the files whose names have what in them,
+// sorted.
+func (s *server) copies(what string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var names []string
+	for _, f := range s.files {
+		if strings.Contains(f.name, what) {
+			names = append(names, f.name)
+		}
+	}
+	slices.Sort(names)
+	return names
 }
 
 var testTime = time.Date(2026, 12, 3, 9, 5, 7, 0, time.Local)
@@ -2235,7 +2318,7 @@ func TestSaveBesideUploadsFirst(t *testing.T) {
 	before := len(s.files)
 	s.mu.Unlock()
 	st := work.State{ID: 3, Path: []string{"Docs", "a.txt"}}
-	if _, err := fsys.saveBeside(t.Context(), st, work.ConflictName, unreadable{}, int64(len(b)), pieces, nil); err == nil {
+	if _, err := fsys.saveBeside(t.Context(), st, false, unreadable{}, int64(len(b)), pieces, nil, func(*work.Beside) error { return nil }); err == nil {
 		t.Fatal("saved a Conflicted copy of content that can't be read")
 	}
 	s.mu.Lock()
@@ -2518,8 +2601,11 @@ func TestRecoverLeftovers(t *testing.T) {
 			if got, want := fsys.CommitStats().Recovered, map[bool]uint64{true: 1}[tt.dirty]; got != want {
 				t.Errorf("%d Recovered copies counted, want %d", got, want)
 			}
-			if commits, _, handles := s.counts(); handles != 0 || (commits != 0) != tt.dirty {
-				t.Errorf("%d Commits, %d Handles held", commits, handles)
+			s.mu.Lock()
+			creates, commits, handles := s.creates, s.commits, len(s.handles)
+			s.mu.Unlock()
+			if handles != 0 || commits != 0 || (creates != 0) != tt.dirty {
+				t.Errorf("%d files created, %d Commits, %d Handles held", creates, commits, handles)
 			}
 			check, err := work.OpenDir(root)
 			if err != nil {

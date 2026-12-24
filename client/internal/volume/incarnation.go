@@ -377,8 +377,7 @@ func (v *Volume) recoverOnce(d *work.Dir) (again bool) {
 		case err == nil:
 		case v.ctx.Err() != nil:
 			return false
-		case disconnected(err) || errors.Is(err, vfs.ErrRolledBack) || code(err) == flarefsv1.Code_CODE_NO_HANDLE:
-			// The last is the new file's Handle, lost in a reconnect.
+		case disconnected(err) || errors.Is(err, vfs.ErrRolledBack):
 			v.log.Info("can't recover changes made before the Volume was rolled back yet; will try again",
 				tracing.LogPath("file", st.Path), slog.Any("err", err))
 			again = true

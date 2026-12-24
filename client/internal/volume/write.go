@@ -949,7 +949,7 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 			if c.Abandoned() {
 				return 0, errAbandoned
 			}
-			where, err := f.saveBeside(ctx, st, work.ConflictName, content, size, pieces, c.Abandoned)
+			where, err := f.saveBeside(ctx, st, false, content, size, pieces, c.Abandoned, c.SetBeside)
 			if err != nil {
 				return 0, err
 			}
@@ -1351,13 +1351,22 @@ func (f *FS) missingOf(ctx context.Context, pieces []work.Piece) ([]work.Piece, 
 	return out, nil
 }
 
-// saveBeside commits content as a new file beside the file at st.Path,
-// named by naming: a Conflicted copy or a Recovered copy. It goes in the
-// same folder, or at the root if that has gone. It returns the new file's
-// path. gone, if not nil, says whether the file's changes aren't to be saved
+// saveBeside saves content as a new file beside the file at st.Path, in
+// one CreateFile (ADR 0050): a Conflicted copy, or a Recovered copy if
+// recovered. It goes in the same folder, or at the root if that has gone,
+// and it returns the copy's path. A refusal, or a failure, leaves no file.
+// gone, if not nil, says whether the file's changes aren't to be saved
 // after all: if so once the content is uploaded, saveBeside makes no file,
 // and returns errAbandoned.
-func (f *FS) saveBeside(ctx context.Context, st work.State, naming func(name, machine string, t time.Time) string, content io.ReaderAt, size int64, pieces []work.Piece, gone func() bool) (_ []string, err error) {
+//
+// Before each CreateFile, remember is given the copy's path, to save with
+// the changes, and a later try starts from st.Beside, the path an earlier
+// one saved (#629). A copy keeps its first kind. When the reply is lost,
+// the same call goes again once the connection is back. When a path that
+// a try used is taken, the copy counts as saved if what's there holds the
+// same content, whoever put it there; otherwise, and when any other path
+// is taken, it takes the next free name.
+func (f *FS) saveBeside(ctx context.Context, st work.State, recovered bool, content io.ReaderAt, size int64, pieces []work.Piece, gone func() bool, remember func(*work.Beside) error) (_ []string, err error) {
 	ctx, span := tracing.Start(ctx, "save beside")
 	defer tracing.End(span, &err)
 	var folder []string
@@ -1365,101 +1374,162 @@ func (f *FS) saveBeside(ctx context.Context, st work.State, naming func(name, ma
 	if n := len(st.Path); n > 0 {
 		folder, name = st.Path[:n-1], st.Path[n-1]
 	}
-	// What the Volume lacks is uploaded before the file is made, so that
-	// a read of the content that fails, as one past a partial snapshot of
-	// content written since can (#370), leaves no empty file behind.
+	if st.Beside != nil {
+		recovered = st.Beside.Recovered
+	}
+	naming := work.ConflictName
+	if recovered {
+		naming = work.RecoveredName
+	}
+	// What the Volume lacks is uploaded before the file is made, as
+	// CreateFile needs it there, and so that a read of the content that
+	// fails, as one past a partial snapshot of content written since can
+	// (#370), sends nothing.
 	plan, err := f.planUploads(ctx, 0, pieces, false)
 	if err != nil {
 		return nil, err
 	}
+	f.reused.Add(uint64(plan.reused))
 	if err := f.uploadChunks(ctx, content, plan); err != nil {
 		return nil, err
 	}
 	if gone != nil && gone() {
 		return nil, errAbandoned
 	}
-	plan.upload = nil
-	var cname string
-	var where []string
-	var r *flarefsv1.OpenResult
 	// The name has the time to the second, and there can be another copy
 	// from the same one, as of another version of the file. This one then
 	// takes the next second no copy has.
-	for t, tries := f.now(), 0; ; t, tries = t.Add(time.Second), tries+1 {
-		cname = naming(name, f.machine, t)
-		where, r, err = f.createBeside(ctx, folder, cname)
-		if code(err) != flarefsv1.Code_CODE_EXISTS || tries == maxBesideTries {
-			break
+	t := f.now()
+	// A new slice: folder shares the array of the path it's from.
+	where := append(slices.Clone(folder), naming(name, f.machine, t))
+	// tried says a try may have created the copy at where, and resent that
+	// this try has sent its call there again.
+	tried, resent, reuploaded := false, false, false
+	if st.Beside != nil && len(st.Beside.Path) > 0 {
+		where, tried = slices.Clone(st.Beside.Path), true
+		folder = where[:len(where)-1]
+	}
+	for names := 0; ; {
+		if err := remember(&work.Beside{Path: where, Recovered: recovered}); err != nil {
+			return nil, fmt.Errorf("remembering where the changes are saved beside the file: %w", err)
 		}
-	}
-	if err != nil {
-		return nil, fmt.Errorf("creating %s: %w", tracing.Quote(cname), err)
-	}
-	e := meta.EntryOf(r.GetEntry())
-	_, err = f.commitPieces(ctx, e.ID, r.GetHandle(), e.Generation, st.Times, content, size, pieces, &plan)
-	if errors.Is(err, session.ErrConnectionLost) {
-		// It may have landed, and saving it again would make a second file.
-		_, err = f.afterLostReply(ctx, e.ID, r.GetHandle(), e.Generation, st.Times, size, pieces, nil)
-		if disconnected(err) {
-			err = &unsureError{saved: besideFile{id: e.ID, base: e.Generation, path: where}, err: err}
+		_, err := f.createFile(ctx, where, st.Times, size, pieces)
+		c := code(err)
+		switch {
+		case err == nil:
+			return where, nil
+		case errors.Is(err, session.ErrConnectionLost) && !resent:
+			// It may have landed. Sent again, now the connection is back,
+			// it's refused for the name if it did.
+			tried, resent = true, true
+			continue
+		case c == flarefsv1.Code_CODE_MISSING_CHUNK && !reuploaded:
+			// A chunk seen in the Volume has gone from it, such as after
+			// garbage collection condemned it: ask about every chunk, and
+			// upload what's missing (ADR 0022).
+			reuploaded = true
+			if plan, err = f.planUploads(ctx, 0, pieces, true); err != nil {
+				return nil, err
+			}
+			if err := f.uploadChunks(ctx, content, plan); err != nil {
+				return nil, err
+			}
+			continue
+		case (c == flarefsv1.Code_CODE_PATH_NOT_FOUND || c == flarefsv1.Code_CODE_NOT_FOUND) && len(where) > 1:
+			// The folder has gone, and with it any copy a try made in it.
+			where, folder = where[len(where)-1:], nil
+			tried, resent = false, false
+			continue
+		case c == flarefsv1.Code_CODE_EXISTS:
+			if tried {
+				same, err := f.holdsAt(ctx, where, size, pieces)
+				if err != nil {
+					return nil, err
+				}
+				if same {
+					return where, nil
+				}
+			}
+			if names == maxBesideTries {
+				return nil, fmt.Errorf("creating %s: %w", tracing.Quote(where[len(where)-1]), err)
+			}
+			names++
+			t = t.Add(time.Second)
+			where = append(slices.Clone(folder), naming(name, f.machine, t))
+			tried, resent = false, false
+			continue
+		case c == flarefsv1.Code_CODE_NO_SPACE:
+			f.log.WarnContext(ctx, "the Volume is full: can't save this machine's changes beside the file, which are kept for its next save or the next start",
+				tracing.LogPath("file", st.Path))
+			return nil, fmt.Errorf("creating %s: %w: %w", tracing.Quote(where[len(where)-1]), vfs.ErrNoSpace, err)
 		}
+		return nil, fmt.Errorf("creating %s: %w", tracing.Quote(where[len(where)-1]), err)
 	}
-	// Whatever comes of this, the changes are saved or not by now. If the
-	// connection went, the server releases the Handle itself.
-	f.releaseQuietly(ctx, r.GetHandle())
-	if err != nil {
-		return nil, fmt.Errorf("committing %s: %w", tracing.Quote(cname), err)
-	}
-	return where, nil
 }
 
 // maxBesideTries is how many more names saveBeside tries, a second apart,
 // when the first is taken.
 const maxBesideTries = 10
 
-// createBeside creates the file name in folder, or at the root if that has
-// gone, and returns its path.
-func (f *FS) createBeside(ctx context.Context, folder []string, name string) ([]string, *flarefsv1.OpenResult, error) {
-	create := func(path []string) (*flarefsv1.OpenResult, error) {
-		return f.open(ctx, &flarefsv1.Open{
-			Path:        path,
-			Disposition: flarefsv1.Disposition_DISPOSITION_CREATE,
-			Want:        flarefsv1.Want_WANT_FILE,
-			Access:      &flarefsv1.Access{Write: true},
-			Posix:       true,
-		}, func(e vfs.Entry, _ *flarefsv1.OpenResult) { f.Created(e) })
+// createFile creates the file at path with the content pieces, of size
+// bytes, and the times set, and records it.
+func (f *FS) createFile(ctx context.Context, path []string, times work.Times, size int64, pieces []work.Piece) (vfs.Entry, error) {
+	extents := cachedExtents(pieces)
+	reply, err := f.callRecording(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_CreateFile{CreateFile: &flarefsv1.CreateFile{
+		Path: path, Size: uint64(size), Extents: extentsOf(pieces),
+		WrittenNs: nsOf(times.Written), ChangedNs: nsOf(times.Changed), CreatedNs: nsOf(times.Created),
+	}}}, func(reply *flarefsv1.Reply) {
+		if r := reply.GetCreateFile(); r != nil {
+			e := meta.EntryOf(r)
+			f.Created(e)
+			f.extents.Put(e.ID, data.Content{Generation: e.Generation, Size: size, Extents: extents})
+		}
+	})
+	if err != nil {
+		return vfs.Entry{}, err
 	}
-	// A new slice: folder shares the array of the path it's from.
-	where := append(append([]string{}, folder...), name)
-	r, err := create(where)
-	if c := code(err); len(folder) > 0 && (c == flarefsv1.Code_CODE_PATH_NOT_FOUND || c == flarefsv1.Code_CODE_NOT_FOUND) {
-		where = []string{name}
-		r, err = create(where)
+	r := reply.GetCreateFile()
+	if r == nil {
+		return vfs.Entry{}, errors.New("the server answered CreateFile with something else")
 	}
-	return where, r, err
+	return meta.EntryOf(r), nil
 }
 
-// besideFile is a file saveBeside made, whose content it was to commit on
-// top of base.
-type besideFile struct {
-	id, base uint64
-	path     []string
-}
-
-// unsureError is saveBeside's when the connection went before it could find
-// out whether its Commit landed in saved.
-type unsureError struct {
-	saved besideFile
-	err   error
-}
-
-func (e *unsureError) Error() string { return e.err.Error() }
-func (e *unsureError) Unwrap() error { return e.err }
-
-// leftover is a leftover of dir's, by its name there.
-type leftover struct {
-	dir  *work.Dir
-	name string
+// holdsAt says whether the file at path holds the content pieces, of size
+// bytes: whether a copy whose reply was lost is there, or another just
+// like it.
+func (f *FS) holdsAt(ctx context.Context, path []string, size int64, pieces []work.Piece) (bool, error) {
+	reply, err := f.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Lookup{Lookup: &flarefsv1.Lookup{Path: path}}})
+	if c := code(err); c == flarefsv1.Code_CODE_NOT_FOUND || c == flarefsv1.Code_CODE_PATH_NOT_FOUND {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("looking at what's at %s: %w", tracing.Quote(path[len(path)-1]), err)
+	}
+	r := reply.GetLookup().GetEntry()
+	if r == nil {
+		return false, errors.New("the server answered Lookup with something else")
+	}
+	e := meta.EntryOf(r)
+	if e.Folder || e.Size != uint64(size) {
+		return false, nil
+	}
+	reply, err = f.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_GetExtents{GetExtents: &flarefsv1.GetExtents{Id: e.ID}}})
+	if code(err) == flarefsv1.Code_CODE_NOT_FOUND {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("looking at what's at %s: %w", tracing.Quote(path[len(path)-1]), err)
+	}
+	x := reply.GetGetExtents()
+	if x == nil {
+		return false, errors.New("the server answered GetExtents with something else")
+	}
+	if !holds(x, size, pieces) {
+		return false, nil
+	}
+	f.Created(e)
+	return true, nil
 }
 
 // Recover commits the Working copies a crash left with changes, each as a
@@ -1508,6 +1578,9 @@ func (f *FS) recoverOne(ctx context.Context, d *work.Dir, st work.State, why str
 	return nil
 }
 
+// recover saves the leftover st of d beside its file: as a Recovered copy,
+// unless an earlier try began it as a Conflicted copy. Where it's saved is
+// kept in the leftover's State as it goes, for the next try.
 func (f *FS) recover(ctx context.Context, d *work.Dir, st work.State, why string) error {
 	content, err := d.OpenLeftover(ctx, st)
 	if err != nil {
@@ -1518,20 +1591,12 @@ func (f *FS) recover(ctx context.Context, d *work.Dir, st work.State, why string
 	if err != nil {
 		return err
 	}
-	key := leftover{d, st.Name()}
-	where, err := f.recoveredBefore(ctx, key, content.Size(), pieces)
+	where, err := f.saveBeside(ctx, st, true, content, content.Size(), pieces, nil, func(b *work.Beside) error {
+		st.Beside = b
+		return d.SaveLeftover(st)
+	})
 	if err != nil {
 		return err
-	}
-	if where == nil {
-		where, err = f.saveBeside(ctx, st, work.RecoveredName, content, content.Size(), pieces, nil)
-		var unsure *unsureError
-		if errors.As(err, &unsure) {
-			f.unsure[key] = unsure.saved
-		}
-		if err != nil {
-			return err
-		}
 	}
 	f.recovered.Add(1)
 	f.log.Warn(why,
@@ -1541,24 +1606,6 @@ func (f *FS) recover(ctx context.Context, d *work.Dir, st work.State, why string
 			tracing.LogPath("recovered_copy", where), slog.Int("blocks_lost", lost), slog.Int("block_size", 4096))
 	}
 	return nil
-}
-
-// recoveredBefore returns the path of the Recovered copy an earlier try made
-// of the leftover, if its Commit turns out to have landed, or nil.
-func (f *FS) recoveredBefore(ctx context.Context, key leftover, size int64, pieces []work.Piece) ([]string, error) {
-	saved, ok := f.unsure[key]
-	if !ok {
-		return nil, nil
-	}
-	_, landed, err := f.landed(ctx, saved.id, saved.base, size, pieces, nil)
-	if err != nil && code(err) != flarefsv1.Code_CODE_NOT_FOUND {
-		return nil, err
-	}
-	delete(f.unsure, key)
-	if !landed {
-		return nil, nil
-	}
-	return saved.path, nil
 }
 
 // chunk cuts the first size bytes of content into chunks, and tells the
