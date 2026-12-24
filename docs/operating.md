@@ -180,7 +180,7 @@ To go from a client's trace to the Worker's, take the Ray ID on the client's `ch
   - **Who:** the **Principal**, the **Device** (`null` for a sign-in without one) and the machine's name, as the client reported it.
   - **Which file:** `file` is the ID of the file restored into, as `flarefs history` shows it, and `extension` is its name's extension, such as `*.docx`, or `*` if it has none. The rest of the name, and the path, are left out on purpose, as a name that's been logged or exported can't be taken back. Everything after the name's last dot counts as its extension, so a file named `Dr. Smith payroll` is logged as `*. smith payroll`.
   - **What changed:** `generation` is the file's new **Generation**, `superseded` the one it replaced (`null` for a file never saved to before, such as a new one), and `from` the one restored, as `<id>:<generation>`.
-  - **Where it went:** `into` is `existing file`, `deleted file's old path`, or `another file`, such as a new one beside it.
+  - **Where it went:** `into` is `existing file`, `deleted file's old path`, or `another file`, such as a new one beside it. For a file restored within 15 seconds of its delete, `deleted file's old path` means the same name in the same folder, even if that folder was renamed or moved in the meantime.
 - `mcp tool call`: one per agent's call to the MCP server, with the **Principal**, the OAuth client (none for a **Service account**'s key), the tool, the **Volume**, the file's ID, the result and how long it took, and no file names (ADR 0035). An agent's **Grant** is listed and revoked like any other.
 
 ## Rolling a Volume back
