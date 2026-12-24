@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"slices"
@@ -32,6 +33,11 @@ type historyServer struct {
 	names map[string]uint64
 	// file is what Lookup finds, or nil for "Docs/report.docx".
 	file *flarefsv1.Entry
+	// commits is how many times another Session commits "Docs/report.docx"
+	// just before a ListGenerations, each making its Generation historic.
+	commits int
+	// committed holds the Generations those commits replaced, newest first.
+	committed []*flarefsv1.HistoricGeneration
 	// generations is what ListGenerations lists, or nil for the two that
 	// "Docs/report.docx" has.
 	generations []*flarefsv1.HistoricGeneration
@@ -50,18 +56,22 @@ func (s *historyServer) Call(_ context.Context, msg *flarefsv1.ClientMessage) (*
 			return &flarefsv1.Reply{Result: &flarefsv1.Reply_Lookup{Lookup: &flarefsv1.LookupResult{Entry: s.file}}}, nil
 		}
 		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Lookup{Lookup: &flarefsv1.LookupResult{Entry: &flarefsv1.Entry{
-			Id: 12, Parent: 3, Name: "report.docx", Kind: flarefsv1.Kind_KIND_FILE, Size: 300, Generation: 5,
+			Id: 12, Parent: 3, Name: "report.docx", Kind: flarefsv1.Kind_KIND_FILE, Size: 300, Generation: 5 + uint64(len(s.committed)),
 		}}}}, nil
 	case *flarefsv1.ClientMessage_ListGenerations:
 		if s.generations != nil {
 			return &flarefsv1.Reply{Result: &flarefsv1.Reply_ListGenerations{ListGenerations: &flarefsv1.ListGenerationsResult{Generations: s.generations}}}, nil
 		}
+		if len(s.committed) < s.commits {
+			replaced := &flarefsv1.HistoricGeneration{Id: 12, Generation: 5 + uint64(len(s.committed)), Size: 300, SupersededNs: 1_800_000_200e9, Name: "report.docx"}
+			s.committed = append([]*flarefsv1.HistoricGeneration{replaced}, s.committed...)
+		}
 		machine := "desk-1"
 		return &flarefsv1.Reply{Result: &flarefsv1.Reply_ListGenerations{ListGenerations: &flarefsv1.ListGenerationsResult{
-			Generations: []*flarefsv1.HistoricGeneration{
+			Generations: append(slices.Clone(s.committed), []*flarefsv1.HistoricGeneration{
 				{Id: 12, Generation: 4, Size: 200, WrittenNs: 1_800_000_000e9, SupersededNs: 1_800_000_100e9, Machine: &machine, Name: "report.docx"},
 				{Id: 9, Generation: 2, Size: 100, WrittenNs: 1_799_000_000e9, SupersededNs: 1_799_000_100e9, Name: "report.docx"},
-			},
+			}...),
 		}}}, nil
 	case *flarefsv1.ClientMessage_ListDeleted:
 		start := 0
@@ -753,6 +763,49 @@ func TestHistoryTablesStayAsTheyAre(t *testing.T) {
 			}
 			if out.String() != tt.want {
 				t.Errorf("printed\n%s\nwant\n%s", out.String(), tt.want)
+			}
+		})
+	}
+}
+
+// TestHistoryListsAFileThatIsBeingSaved checks that a commit between looking
+// the file up and listing its history doesn't list one Generation as both
+// current and earlier.
+func TestHistoryListsAFileThatIsBeingSaved(t *testing.T) {
+	tests := []struct {
+		name            string
+		commits         int
+		wantGenerations []string
+		wantCalls       int
+		wantErr         string
+	}{
+		{name: "one commit: looks again", commits: 1, wantGenerations: []string{"12:6 true", "12:5 false", "12:4 false", "9:2 false"}, wantCalls: 4},
+		{name: "a commit every time: gives up", commits: 100, wantCalls: 6, wantErr: "being saved"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &historyServer{commits: tt.commits}
+			var out bytes.Buffer
+			err := runHistory(context.Background(), s, historyConfig{path: []string{"Docs", "report.docx"}, json: true}, &out)
+			if tt.wantErr == "" && err != nil || tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)) {
+				t.Errorf("err = %v, want one mentioning %q", err, tt.wantErr)
+			}
+			var got []string
+			for _, line := range jsonLines(t, out.String()) {
+				var g struct {
+					Generation string
+					Current    bool
+				}
+				if err := json.Unmarshal([]byte(line), &g); err != nil {
+					t.Fatal(err)
+				}
+				got = append(got, fmt.Sprintf("%s %t", g.Generation, g.Current))
+			}
+			if !slices.Equal(got, tt.wantGenerations) {
+				t.Errorf("listed %v, want %v", got, tt.wantGenerations)
+			}
+			if len(s.calls) != tt.wantCalls {
+				t.Errorf("made %d calls, want %d", len(s.calls), tt.wantCalls)
 			}
 		})
 	}

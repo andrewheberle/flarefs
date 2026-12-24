@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/url"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -304,16 +305,12 @@ func runHistory(ctx context.Context, c caller, cfg historyConfig, out io.Writer)
 	if cfg.deleted != nil {
 		return runDeleted(ctx, c, cfg, out)
 	}
-	reply, err := c.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Lookup{Lookup: &flarefsv1.Lookup{Path: cfg.path}}})
-	if err != nil {
-		return fmt.Errorf("looking up %s: %w", strings.Join(cfg.path, "/"), err)
-	}
-	file := reply.GetLookup().GetEntry()
-	if file.GetKind() != flarefsv1.Kind_KIND_FILE {
-		return fmt.Errorf("%s is a folder", strings.Join(cfg.path, "/"))
-	}
 	if cfg.restore == nil {
-		return listHistory(ctx, c, file, cfg.json, out)
+		return listHistory(ctx, c, cfg.path, cfg.json, out)
+	}
+	file, err := lookUpFile(ctx, c, cfg.path)
+	if err != nil {
+		return err
 	}
 	ref := *cfg.restore
 	if ref.id == 0 {
@@ -331,21 +328,62 @@ func runHistory(ctx context.Context, c caller, cfg historyConfig, out io.Writer)
 	return printRestored(out, cfg.json, restoredLine{Generation: ref.String(), Path: strings.Join(target, "/")})
 }
 
-// listHistory prints file's current Generation, then those its history
-// keeps, newest first.
-func listHistory(ctx context.Context, c caller, file *flarefsv1.Entry, asJSON bool, out io.Writer) error {
-	reply, err := c.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_ListGenerations{ListGenerations: &flarefsv1.ListGenerations{Id: file.GetId()}}})
+// lookUpFile returns the file at path from the Volume's root.
+func lookUpFile(ctx context.Context, c caller, path []string) (*flarefsv1.Entry, error) {
+	reply, err := c.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Lookup{Lookup: &flarefsv1.Lookup{Path: path}}})
 	if err != nil {
-		return fmt.Errorf("listing the Generations: %w", err)
+		return nil, fmt.Errorf("looking up %s: %w", strings.Join(path, "/"), err)
+	}
+	file := reply.GetLookup().GetEntry()
+	if file.GetKind() != flarefsv1.Kind_KIND_FILE {
+		return nil, fmt.Errorf("%s is a folder", strings.Join(path, "/"))
+	}
+	return file, nil
+}
+
+// historyTries is how many times findHistory looks before it gives up.
+const historyTries = 3
+
+// findHistory returns the file at path and the earlier Generations its history
+// keeps, newest first. They take a call each, so if the history already holds
+// the Generation the file was found at, the file changed in between, and it
+// looks again.
+func findHistory(ctx context.Context, c caller, path []string) (*flarefsv1.Entry, []*flarefsv1.HistoricGeneration, error) {
+	for range historyTries {
+		file, err := lookUpFile(ctx, c, path)
+		if err != nil {
+			return nil, nil, err
+		}
+		reply, err := c.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_ListGenerations{ListGenerations: &flarefsv1.ListGenerations{Id: file.GetId()}}})
+		if err != nil {
+			return nil, nil, fmt.Errorf("listing the Generations: %w", err)
+		}
+		earlier := reply.GetListGenerations().GetGenerations()
+		// A later Generation counts too, as an empty one leaves no history when it's replaced.
+		if !slices.ContainsFunc(earlier, func(g *flarefsv1.HistoricGeneration) bool {
+			return g.GetId() == file.GetId() && g.GetGeneration() >= file.GetGeneration()
+		}) {
+			return file, earlier, nil
+		}
+	}
+	return nil, nil, fmt.Errorf("%s is being saved again and again, so its Generations can't be listed: try again later", strings.Join(path, "/"))
+}
+
+// listHistory prints the current Generation of the file at path, then those
+// its history keeps, newest first.
+func listHistory(ctx context.Context, c caller, path []string, asJSON bool, out io.Writer) error {
+	file, earlier, err := findHistory(ctx, c, path)
+	if err != nil {
+		return err
 	}
 	if asJSON {
-		return printGenerationsJSON(out, file, reply.GetListGenerations().GetGenerations())
+		return printGenerationsJSON(out, file, earlier)
 	}
 	// The tabwriter buffers, and any error writing to out comes back from Flush.
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintln(w, "GENERATION\tSIZE\tWRITTEN\tSUPERSEDED\tMACHINE\tNAME")
 	_, _ = fmt.Fprintf(w, "%d:%d (current)\t%d\t%s\t\t\t%s\n", file.GetId(), file.GetGeneration(), file.GetSize(), localTime(file.GetWrittenNs()), file.GetName())
-	for _, g := range reply.GetListGenerations().GetGenerations() {
+	for _, g := range earlier {
 		_, _ = fmt.Fprintf(w, "%d:%d\t%d\t%s\t%s\t%s\t%s\n",
 			g.GetId(), g.GetGeneration(), g.GetSize(), localTime(g.GetWrittenNs()), localTime(g.GetSupersededNs()), g.GetMachine(), g.GetName())
 	}
