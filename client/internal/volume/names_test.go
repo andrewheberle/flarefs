@@ -43,7 +43,7 @@ func TestErrorsQuoteNamesOnlyWithNames(t *testing.T) {
 			}},
 		{name: "a rename through a Handle", secret: "Q3 report.docx", ext: ".docx", fail: "rename", open: true,
 			do: func(ctx context.Context, _ *FS, h vfs.Handle) error {
-				_, err := h.Rename(ctx, []string{"Docs", "Q3 report.docx"}, false)
+				_, _, err := h.Rename(ctx, []string{"Docs", "Q3 report.docx"}, false)
 				return err
 			}},
 		{name: "an overwrite", secret: "a.txt", ext: ".txt", fail: "open", open: true,

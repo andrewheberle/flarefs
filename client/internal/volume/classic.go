@@ -213,10 +213,10 @@ func (h *handle) SetDelete(ctx context.Context, pending bool) (vfs.Entry, error)
 }
 
 // Rename implements vfs.Handle.
-func (h *handle) Rename(ctx context.Context, to []string, replace bool) (vfs.Entry, error) {
+func (h *handle) Rename(ctx context.Context, to []string, replace bool) (vfs.Entry, uint64, error) {
 	handle, err := h.through(ctx)
 	if err != nil {
-		return vfs.Entry{}, err
+		return vfs.Entry{}, 0, err
 	}
 	reply, err := h.fs.callRecording(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Rename{Rename: &flarefsv1.Rename{
 		Id: h.id, Handle: handle, To: to, Replace: replace,
@@ -226,11 +226,11 @@ func (h *handle) Rename(ctx context.Context, to []string, replace bool) (vfs.Ent
 		}
 	})
 	if err != nil {
-		return vfs.Entry{}, fmt.Errorf("renaming %d to %s: %w", h.id, tracing.Quote(strings.Join(to, `\`)), err)
+		return vfs.Entry{}, 0, fmt.Errorf("renaming %d to %s: %w", h.id, tracing.Quote(strings.Join(to, `\`)), err)
 	}
 	r := reply.GetRename()
 	if r == nil {
-		return vfs.Entry{}, errors.New("the server answered Rename with something else")
+		return vfs.Entry{}, 0, errors.New("the server answered Rename with something else")
 	}
 	e := meta.EntryOf(r)
 	h.mu.Lock()
@@ -240,7 +240,9 @@ func (h *handle) Rename(ctx context.Context, to []string, replace bool) (vfs.Ent
 		// For a Recovered copy, if it comes to that.
 		_ = h.copy.SetPath(to)
 	}
-	return h.fs.overlay(e), nil
+	replaced := reply.GetRemoved()
+	h.fs.abandon(ctx, replaced)
+	return h.fs.overlay(e), replaced, nil
 }
 
 // Overwrite implements vfs.Handle. It opens the file again, overwriting

@@ -200,8 +200,10 @@ type Handle interface {
 	SetDelete(ctx context.Context, pending bool) (Entry, error)
 	// Rename moves the file or folder to the path to, replacing a file
 	// there if replace is set (a classic rename, ADR 0007). The open needs
-	// delete access.
-	Rename(ctx context.Context, to []string, replace bool) (Entry, error)
+	// delete access. replaced is the ID of the file that was there, whose
+	// unsaved changes are given up, or 0 if there was none or the server
+	// doesn't say.
+	Rename(ctx context.Context, to []string, replace bool) (e Entry, replaced uint64, err error)
 	// Overwrite empties the file and gives it new attributes, for an open
 	// that overwrites, or with supersede set supersedes, once the kernel has
 	// let the open through. Until then, it opens the file as it is.

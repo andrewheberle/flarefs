@@ -859,12 +859,12 @@ func (o *openedHandle) SetDelete(ctx context.Context, pending bool) (vfs.Entry, 
 }
 
 // Rename implements vfs.Handle.
-func (o *openedHandle) Rename(ctx context.Context, to []string, replace bool) (vfs.Entry, error) {
+func (o *openedHandle) Rename(ctx context.Context, to []string, replace bool) (vfs.Entry, uint64, error) {
 	if err := o.over(); err != nil {
-		return vfs.Entry{}, err
+		return vfs.Entry{}, 0, err
 	}
-	en, err := o.h.Rename(ctx, to, replace)
-	return o.e.entry(en), o.e.failed(err)
+	en, replaced, err := o.h.Rename(ctx, to, replace)
+	return o.e.entry(en), o.e.tag(replaced), o.e.failed(err)
 }
 
 // Overwrite implements vfs.Handle.

@@ -197,7 +197,7 @@ func TestPushBehindAReplyWins(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			return func() error { _, err := h.Rename(t.Context(), []string{"Docs", "b.txt"}, false); return err }
+			return func() error { _, _, err := h.Rename(t.Context(), []string{"Docs", "b.txt"}, false); return err }
 		}},
 		{"rename", "posix_rename", []string{"Docs", "b.txt"}, func(t *testing.T, v *Volume, _ *server) func() error {
 			id := docs(t, v)

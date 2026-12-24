@@ -649,15 +649,17 @@ func (s *server) answer(ctx context.Context, m *flarefsv1.ClientMessage) (*flare
 		if !ok {
 			return nil, refusal(flarefsv1.Code_CODE_PATH_NOT_FOUND)
 		}
+		var replaced uint64
 		if target, exists := s.find(to); exists && target != r.GetId() {
 			if !r.GetReplace() {
 				return nil, refusal(flarefsv1.Code_CODE_EXISTS)
 			}
-			delete(s.files, target)
+			s.loseName(target)
+			replaced = target
 		}
 		f := s.files[r.GetId()]
 		f.parent, f.name = folder, to[len(to)-1]
-		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Rename{Rename: s.entry(r.GetId())}}, nil
+		return &flarefsv1.Reply{Removed: s.told(replaced), Result: &flarefsv1.Reply_Rename{Rename: s.entry(r.GetId())}}, nil
 	case *flarefsv1.ClientMessage_ListHolders:
 		return &flarefsv1.Reply{Result: &flarefsv1.Reply_ListHolders{ListHolders: &flarefsv1.ListHoldersResult{
 			Holders: s.holders[c.ListHolders.GetId()],

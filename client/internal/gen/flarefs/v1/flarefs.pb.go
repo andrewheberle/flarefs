@@ -1187,10 +1187,10 @@ type Reply struct {
 	//	*Reply_CreateFile
 	Result isReply_Result `protobuf_oneof:"result"`
 	// The file or folder whose name the call took: what Unlink removed, or what
-	// PosixRename replaced. 0 for other calls, if a rename replaced nothing, and
-	// from a server older than this field. The client discards that file's
-	// unsaved changes, so it must be told which file it was: its cache can be
-	// behind, and name another.
+	// PosixRename or Rename replaced. 0 for other calls, if a rename replaced
+	// nothing, and from a server older than this field, or for Rename, older
+	// than its use there. The client discards that file's unsaved changes, so it
+	// must be told which file it was: its cache can be behind, and name another.
 	Removed uint64 `protobuf:"varint,20,opt,name=removed,proto3" json:"removed,omitempty"`
 	// The folders the call added a name to or took one from, as they are
 	// after it: a folder's written and changed times move when a name in it

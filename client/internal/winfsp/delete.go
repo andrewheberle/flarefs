@@ -68,13 +68,17 @@ func (f *FS) unmark(ctx context.Context, id uint64) {
 	}
 }
 
-// deletedStill reports whether fl's file is one a Cleanup here deleted. If
-// another Session, which had it open, has called that off since, it isn't, and
-// what's written through fl from then on is to be saved again (ADR 0007).
+// deletedStill reports whether fl's file is one a Cleanup here deleted, or a
+// rename here replaced. If another Session, which had it open, has called the
+// delete off since, it isn't, and what's written through fl from then on is to
+// be saved again (ADR 0007). There's no calling off a replacement.
 func (f *FS) deletedStill(ctx context.Context, fc uintptr, fl *file) bool {
 	fl.mu.Lock()
-	deleted := fl.deleted
+	deleted, replaced := fl.deleted, fl.replaced
 	fl.mu.Unlock()
+	if replaced {
+		return true
+	}
 	if !deleted {
 		return false
 	}
@@ -96,19 +100,39 @@ func (f *FS) deletedStill(ctx context.Context, fc uintptr, fl *file) bool {
 // deletedHere notes that by's Cleanup deletes its file, so that what's written
 // through views of it that other opens here left isn't saved either.
 func (f *FS) deletedHere(by *file) {
-	var views []*file
-	f.mu.Lock()
-	for _, fl := range f.files {
-		if fl.id == by.id && fl != by && fl.cleaned {
-			views = append(views, fl)
+	for _, fl := range f.viewsOf(by.id) {
+		if fl == by {
+			continue
 		}
-	}
-	f.mu.Unlock()
-	for _, fl := range views {
 		fl.mu.Lock()
 		fl.deleted = true
 		fl.mu.Unlock()
 	}
+}
+
+// replacedHere notes that a rename here has replaced the file id, so that
+// what's written through views of it isn't saved either. Views are all that's
+// left of it: the driver refuses to replace a file that has a handle open.
+func (f *FS) replacedHere(id uint64) {
+	for _, fl := range f.viewsOf(id) {
+		fl.mu.Lock()
+		fl.replaced = true
+		fl.mu.Unlock()
+	}
+}
+
+// viewsOf returns the opens of the file id that have been cleaned up, and so
+// are there only for a view that may be left.
+func (f *FS) viewsOf(id uint64) []*file {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var views []*file
+	for _, fl := range f.files {
+		if fl.id == id && fl.cleaned {
+			views = append(views, fl)
+		}
+	}
+	return views
 }
 
 // openLocked reports whether this machine has a handle to the file or folder

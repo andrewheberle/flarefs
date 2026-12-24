@@ -263,6 +263,51 @@ describe("deletes and renames across Sessions", () => {
     expect(back).toMatchObject({ removed: 0n, result: { case: "posixRename", value: { id: source } } });
   });
 
+  describe("say which file a classic rename replaced", () => {
+    const access = { read: true, write: true, delete: true };
+    const share = { read: true, write: true, delete: true };
+
+    async function create(client: TestClient, name: string): Promise<{ id: bigint; handle: bigint }> {
+      return openResult(await client.call({ case: "open", value: { path: [name], disposition: Disposition.CREATE, access, share } }));
+    }
+
+    it("or that it replaced none", async () => {
+      const [a, b] = await sessions();
+      const [from, to] = [uniqueName(), uniqueName()];
+      const source = await create(a, from);
+      const target = await create(a, to);
+      await a.call({ case: "release", value: { handle: target.handle } });
+      const rename = async (name: string, replace: boolean): Promise<Reply> =>
+        a.call({ case: "rename", value: { id: source.id, handle: source.handle, to: [name], replace } });
+      const refused = await rename(to, false);
+      const replaced = await rename(to, true);
+      const recased = await rename(to.toUpperCase(), true);
+      const back = await rename(from, true);
+      a.close();
+      b.close();
+      expect(codeOf(refused)).toBe(Code.EXISTS);
+      expect(refused.removed).toBe(0n);
+      expect(replaced).toMatchObject({ removed: target.id, result: { case: "rename", value: { id: source.id } } });
+      expect(recased).toMatchObject({ removed: 0n, result: { case: "rename", value: { id: source.id } } });
+      expect(back).toMatchObject({ removed: 0n, result: { case: "rename", value: { id: source.id } } });
+    });
+
+    it("when another Session has just put a different one at the name", async () => {
+      const [a, b] = await sessions();
+      const [from, to] = [uniqueName(), uniqueName()];
+      const source = await create(a, from);
+      const first = await create(b, to);
+      await b.call({ case: "rename", value: { id: first.id, handle: first.handle, to: [uniqueName()] } });
+      const second = await create(b, to);
+      await b.call({ case: "release", value: { handle: second.handle } });
+      const renamed = await a.call({ case: "rename", value: { id: source.id, handle: source.handle, to: [to], replace: true } });
+      a.close();
+      b.close();
+      expect(second.id).not.toBe(first.id);
+      expect(renamed).toMatchObject({ removed: second.id, result: { case: "rename", value: { id: source.id } } });
+    });
+  });
+
   it("keep a file a POSIX delete removed reachable by ID while a Handle is open", async () => {
     const [a, b] = await sessions();
     const name = uniqueName();

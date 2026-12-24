@@ -46,7 +46,7 @@ func TestWritesAfterCleanupAreCommitted(t *testing.T) {
 			name: "renamed since", before: "mine",
 			since: func(t *testing.T, _ *server, fsys *FS) {
 				_, h := mustOpen(t, fsys, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: vfs.Access{Delete: true}, Share: vfs.ShareAll})
-				if _, err := h.Rename(t.Context(), []string{"Docs", "b.txt"}, false); err != nil {
+				if _, _, err := h.Rename(t.Context(), []string{"Docs", "b.txt"}, false); err != nil {
 					t.Fatal(err)
 				}
 				if err := errors.Join(h.Cleanup(t.Context(), false), h.Close()); err != nil {
