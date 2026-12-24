@@ -752,23 +752,50 @@ describe("logging restores over a Session", () => {
   });
 
   it.each([
-    { what: "moved away as another file's", back: false, into: "another file" },
-    { what: "moved away and back as to the deleted file's old path", back: true, into: "deleted file's old path" },
-  ])("logs a restore into a new file that took a deleted file's history and was $what", async ({ back, into }) => {
+    { what: "renamed as another file's", moves: [["", "Payroll old.docx"]], into: "another file" },
+    { what: "moved to another folder as another file's", moves: [["-2", "Payroll.docx"]], into: "another file" },
+    { what: "renamed and back as to the deleted file's old path", moves: [["", "Payroll old.docx"], ["", "Payroll.docx"]], into: "deleted file's old path" },
+  ])("logs a restore into a new file that took a deleted file's history and was $what", async ({ moves, into }) => {
     const lines = restoreLines();
     const a = await connect();
     await a.call(hello());
     const folder = `secret-${crypto.randomUUID()}`;
     const id = await deleteOne(a, folder, "Payroll.docx", randomSalt());
     const made = await target(a, [folder, "Payroll.docx"], Disposition.CREATE);
-    for (const name of back ? ["Payroll old.docx", "Payroll.docx"] : ["Payroll old.docx"]) {
-      resultOf(await a.call({ case: "rename", value: { ...made, to: [folder, name], replace: false } }), "rename");
+    await saveOne(a, `${folder}-2`, "other", randomSalt());
+    for (const [suffix, name] of moves) {
+      resultOf(await a.call({ case: "rename", value: { ...made, to: [`${folder}${suffix ?? ""}`, name ?? ""], replace: false } }), "rename");
     }
     resultOf(
       await a.call({ case: "restore", value: { ...made, baseGeneration: 0n, historyId: id, fromId: id, fromGeneration: 1n } }),
       "restore",
     );
     expect(lines()).toMatchObject([{ into, file: Number(made.id), generation: 1, superseded: null }]);
+    a.close();
+  });
+
+  it.each([
+    { name: "Dr. Smith payroll", extension: "*" },
+    { name: "payroll.smith-2026", extension: "*" },
+    { name: "payroll.müller", extension: "*" },
+    { name: "payroll.abcdefghijk", extension: "*" },
+    { name: "payroll.ABCDEFGH10", extension: "*.abcdefgh10" },
+    { name: "payroll.tar.7z", extension: "*.7z" },
+    { name: ".profile", extension: "*" },
+    // A short part of a name can't be told from an extension.
+    { name: "payroll.smith", extension: "*.smith" },
+  ])("logs $extension for a file named $name", async ({ name, extension }) => {
+    const lines = restoreLines();
+    const a = await connect();
+    await a.call(hello());
+    const folder = `secret-${crypto.randomUUID()}`;
+    const { id } = await saveOne(a, folder, name, randomSalt());
+    const into = await target(a, [folder, name], Disposition.OPEN);
+    resultOf(
+      await a.call({ case: "restore", value: { ...into, baseGeneration: 2n, historyId: id, fromId: id, fromGeneration: 1n } }),
+      "restore",
+    );
+    expect(lines()).toMatchObject([{ file: Number(id), extension }]);
     a.close();
   });
 
@@ -916,6 +943,18 @@ describe("restoring by a last ID whose record tunneling removed", () => {
       write(sql, ["doc"], [2], NOW + seconds(2));
       remove(sql, ROOT, "doc", NOW + seconds(3));
       return restoredAt(sql, a, "DOC", NOW + seconds(4));
+    });
+    expect(into).toBe("deleted file's old path");
+  });
+
+  it("tells its old path for a file first saved after its delete, while still open", async () => {
+    const into = await inVolume((sql) => {
+      const file = openAt(sql, ["doc"], NOW);
+      remove(sql, ROOT, "doc", NOW + seconds(1));
+      // The Generation its close captures has no name.
+      save(sql, file, 1, NOW + seconds(2));
+      release(sql, "a", file.handle, NOW + seconds(3));
+      return restoredAt(sql, file.entry.id, "doc", NOW + seconds(4));
     });
     expect(into).toBe("deleted file's old path");
   });

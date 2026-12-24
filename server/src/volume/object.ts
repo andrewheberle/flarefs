@@ -2706,12 +2706,14 @@ function parseExpiry(value: string | null): number | null {
 
 /**
  * What a log line gives of a file's name: its extension in lower case, as
- * "*.docx", or "*" for a name without one, as the client's logs do. A name
- * such as ".profile" has none.
+ * "*.docx", or "*" for a name without one. A name such as ".profile" has
+ * none. Only up to 10 ASCII letters and digits count as an extension, so
+ * most of what can follow a dot in an ordinary name, as in "Dr. Smith
+ * payroll", stays out of the logs.
  */
 function loggedExtension(name: string): string {
-  const dot = name.lastIndexOf(".");
-  return dot <= 0 ? "*" : `*${name.slice(dot).toLowerCase()}`;
+  const extension = /^.+(\.[a-z0-9]{1,10})$/is.exec(name)?.[1];
+  return `*${extension?.toLowerCase() ?? ""}`;
 }
 
 /** Converts a Generation a history keeps to its message. */
