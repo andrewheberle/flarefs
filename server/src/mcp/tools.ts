@@ -3,6 +3,10 @@ import { nameKey } from "../volume/names";
 import { Refusal } from "../volume/refusal";
 import { MAX_IMAGE_BYTES, MAX_TEXT_BYTES, decodeText, formatSize, sniff, type TextEncoding } from "./content";
 import { diffLines, hunks, splitLines } from "./diff";
+import { MAX_DOCUMENT_BYTES, MAX_UNZIPPED_BYTES, type Extraction } from "./documents/extract";
+import { DOCUMENT_TYPES, identify } from "./documents/identify";
+import type { DocumentReader } from "./documents/reader";
+import { MAX_DOCUMENT_CHARS, renderDocument } from "./documents/render";
 import { ask, type ResultOf, type WorkerSession } from "./session";
 
 /**
@@ -39,6 +43,8 @@ export interface ToolContext {
   open(volume: ToolVolume): Promise<WorkerSession>;
   /** Reads chunk `hash` (lowercase hex) of `volume`, or `null` if it's missing. */
   read(volume: ToolVolume, hash: string): Promise<Uint8Array | null>;
+  /** Takes the text out of documents, or `null` if the Worker has no Dynamic Workers to do it in. */
+  readonly documents: DocumentReader | null;
 }
 
 /** One piece of a tool's result, as MCP carries it. */
@@ -54,6 +60,16 @@ export interface ToolOutcome {
   readonly file: string | null;
   /** For the log: `ok`, or why the call failed, as a short code. */
   readonly result: string;
+  /** For the log: the document whose text a call took out, by its format and size, and how long that took. Never its text or metadata. */
+  readonly document: DocumentLog | null;
+}
+
+/** What a call's log line records of a document it read. */
+export interface DocumentLog {
+  readonly format: string;
+  readonly bytes: number;
+  readonly chars: number;
+  readonly ms: number;
 }
 
 /** A tool, as the MCP server registers it. */
@@ -82,6 +98,7 @@ export class ToolError extends Error {
 interface Answer {
   readonly content: ToolContent[];
   readonly file: number | bigint | null;
+  readonly document?: DocumentLog | null;
 }
 
 const VOLUME = { type: "string", description: "The Volume's ID, as list_volumes gives it." } as const;
@@ -94,7 +111,16 @@ const FILE_ID = {
   description: "A file's ID, as list_folder, list_history or list_deleted give it. Give this or path.",
 } as const;
 const CURSOR = { type: "string", description: "The next_cursor the previous page gave, to list the next one." } as const;
-const OFFSET = { type: "integer", minimum: 0, description: "For text: the byte to start reading at. 0 if not given." } as const;
+const OFFSET = {
+  type: "integer",
+  minimum: 0,
+  description: "For text: the byte to start reading at. For Word documents and Excel workbooks: the character of their text to start at. 0 if not given.",
+} as const;
+const PAGE = {
+  type: "integer",
+  minimum: 1,
+  description: "For PDFs and PowerPoint presentations: the page or slide to start at. 1 if not given.",
+} as const;
 const LENGTH = {
   type: "integer",
   minimum: 4,
@@ -102,8 +128,7 @@ const LENGTH = {
   description: `For text: how many bytes to read, at most ${String(MAX_TEXT_BYTES)}, which is also the default.`,
 } as const;
 
-const CONTENT_RULES =
-  "Returns UTF-8 text, and UTF-16 text with a byte order mark, up to 256 KiB a call, with offset and length to page through more, and PNG, JPEG, GIF and WebP images up to 5 MiB. Other files, such as Office documents, PDFs and archives, are refused with their type and size.";
+const CONTENT_RULES = `Returns UTF-8 text, and UTF-16 text with a byte order mark, up to 256 KiB a call, with offset and length to page through more, and PNG, JPEG, GIF and WebP images up to 5 MiB. Returns the text of PDF, Word (.docx, .docm), Excel (.xlsx, .xlsm) and PowerPoint (.pptx, .pptm) files of up to ${formatSize(MAX_DOCUMENT_BYTES)}, without layout or pictures, up to ${MAX_DOCUMENT_CHARS.toLocaleString("en")} characters a call, each page, slide and sheet labelled: page through PDFs and presentations with page, and Word and Excel files with offset, as the note after the text says. Other files, such as older Office formats (.doc, .xls, .ppt), OpenDocument files and archives, are refused with their type and size.`;
 
 /** The tools, in the order they're listed. */
 export const TOOLS: readonly Tool[] = [
@@ -197,7 +222,7 @@ export const TOOLS: readonly Tool[] = [
     name: "read_file",
     title: "Read a file",
     description: `Reads a file's current content. ${CONTENT_RULES}`,
-    inputSchema: schema({ volume: VOLUME, path: PATH, offset: OFFSET, length: LENGTH }, ["volume", "path"]),
+    inputSchema: schema({ volume: VOLUME, path: PATH, offset: OFFSET, length: LENGTH, page: PAGE }, ["volume", "path"]),
     run: (context, args) =>
       outcome(() =>
         withSession(context, args, async (session, a, volume) => {
@@ -218,7 +243,7 @@ export const TOOLS: readonly Tool[] = [
           const file = requireEntry(entry);
           return aboutFile(file.id, async () => {
             const content = await ask(session, { case: "getExtents", value: { id: file.id } });
-            return { content: await readContent(context, volume, content.extents, Number(content.size), a), file: file.id };
+            return { ...(await readContent(context, volume, content.extents, Number(content.size), a)), file: file.id };
           });
         }),
       ),
@@ -275,6 +300,7 @@ export const TOOLS: readonly Tool[] = [
         },
         offset: OFFSET,
         length: LENGTH,
+        page: PAGE,
       },
       ["volume", "generation"],
     ),
@@ -290,7 +316,7 @@ export const TOOLS: readonly Tool[] = [
               case: "getExtents",
               value: { id, fromId: from, fromGeneration: BigInt(generation) },
             });
-            return { content: await readContent(context, volume, content.extents, Number(content.size), a), file: id };
+            return { ...(await readContent(context, volume, content.extents, Number(content.size), a)), file: id };
           });
         }),
       ),
@@ -363,7 +389,13 @@ function schema(properties: Record<string, unknown>, required: readonly string[]
 async function outcome(body: () => Promise<Answer>): Promise<ToolOutcome> {
   try {
     const answer = await body();
-    return { content: answer.content, isError: false, file: answer.file === null ? null : String(answer.file), result: "ok" };
+    return {
+      content: answer.content,
+      isError: false,
+      file: answer.file === null ? null : String(answer.file),
+      result: "ok",
+      document: answer.document ?? null,
+    };
   } catch (thrown) {
     const file = thrown instanceof InFile ? String(thrown.file) : null;
     const err = thrown instanceof InFile ? thrown.cause : thrown;
@@ -379,7 +411,7 @@ async function outcome(body: () => Promise<Answer>): Promise<ToolOutcome> {
 }
 
 function failed(message: string, result: string, file: string | null): ToolOutcome {
-  return { content: [{ type: "text", text: message }], isError: true, file, result };
+  return { content: [{ type: "text", text: message }], isError: true, file, result, document: null };
 }
 
 /** A failure of a call that had found its file, which the log line still names. */
@@ -760,9 +792,16 @@ function capitalise(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+/** What a call returns of a file's content, and what its log line records of a document. */
+interface ReadContent {
+  readonly content: ToolContent[];
+  readonly document: DocumentLog | null;
+}
+
 /**
- * Reads a file's content for a call: an image whole, or a window of text,
- * reading only the chunks it needs, and refusing anything else.
+ * Reads a file's content for a call: an image whole, a window of text, or
+ * a document's text, reading only the chunks it needs, and refusing
+ * anything else.
  */
 async function readContent(
   context: ToolContext,
@@ -770,9 +809,10 @@ async function readContent(
   extents: readonly Extent[],
   size: number,
   a: Readonly<Record<string, unknown>>,
-): Promise<ToolContent[]> {
+): Promise<ReadContent> {
+  const content = (c: ToolContent[]): ReadContent => ({ content: c, document: null });
   if (size === 0) {
-    return [{ type: "text", text: "" }, { type: "text", text: "[FlareFS: the file is empty]" }];
+    return content([{ type: "text", text: "" }, { type: "text", text: "[FlareFS: the file is empty]" }]);
   }
   // The type is read from the first chunk, which a window from the start
   // reads again, so each chunk is read from R2 once a call.
@@ -796,8 +836,11 @@ async function readContent(
           "too-large",
         );
       }
-      return [{ type: "image", data: (await read(0, size)).toBase64(), mimeType: sniffed.type }];
+      return content([{ type: "image", data: (await read(0, size)).toBase64(), mimeType: sniffed.type }]);
     case "binary":
+      if (DOCUMENT_TYPES.has(sniffed.type)) {
+        return readDocument(context, readChunk, extents, size, sniffed.type, a);
+      }
       throw new ToolError(refusedType(sniffed.type, size), "refused-type");
     case "maybe-text": {
       // The file's start says whether it's text, whatever window is asked
@@ -825,7 +868,7 @@ async function readContent(
                 text: `[FlareFS: bytes ${String(window.start)} to ${String(window.end)} of ${String(size)}${window.end < size ? `; read on with offset ${String(window.end)}` : ""}]`,
               },
             ];
-      return [{ type: "text", text: window.text }, ...note];
+      return content([{ type: "text", text: window.text }, ...note]);
     }
     default: {
       const unhandled: never = sniffed;
@@ -835,7 +878,133 @@ async function readContent(
 }
 
 function refusedType(type: string, size: number): string {
-  return `The file is ${type}, ${formatSize(size)}. Only UTF-8 text, UTF-16 text with a byte order mark, and PNG, JPEG, GIF and WebP images can be read.`;
+  return `The file is ${type}, ${formatSize(size)}. Only UTF-8 text, UTF-16 text with a byte order mark, PNG, JPEG, GIF and WebP images, and PDF, Word, Excel and PowerPoint documents can be read.`;
+}
+
+/** The newer format to save a file in an older one as, by the older one's extension. */
+const NEWER: readonly (readonly [string, string])[] = [
+  ["(.doc)", ".docx"],
+  ["(.xls)", ".xlsx"],
+  ["(.ppt)", ".pptx"],
+];
+
+/**
+ * Reads a document's text for a call, taking it out in the Dynamic Worker
+ * from the whole file, from the page or offset the call asks for. Nothing
+ * of it is kept: each call takes it out again (ADR 0023).
+ */
+async function readDocument(
+  context: ToolContext,
+  readChunk: (hash: string) => Promise<Uint8Array | null>,
+  extents: readonly Extent[],
+  size: number,
+  type: string,
+  a: Readonly<Record<string, unknown>>,
+): Promise<ReadContent> {
+  const identified = await identify(type, size, (start, end) => readRange(readChunk, extents, start, end));
+  if (identified.kind === "other") {
+    throw new ToolError(refusedType(identified.type, size), "refused-type");
+  }
+  const what = identified.label;
+  if (size > MAX_DOCUMENT_BYTES) {
+    throw new ToolError(
+      `The file is ${what} of ${formatSize(size)}, over the ${formatSize(MAX_DOCUMENT_BYTES)} the text of a document can be read from.`,
+      "too-large",
+    );
+  }
+  if (context.documents === null) {
+    throw new ToolError(
+      `The file is ${what}, ${formatSize(size)}. This FlareFS server can't read documents' text, as it's deployed without the DOCUMENTS binding, for Dynamic Workers.`,
+      "no-document-reader",
+    );
+  }
+  const page = optionalInteger(a, "page", 1);
+  const offset = optionalInteger(a, "offset", 0);
+  const bytes = await readAll(readChunk, extents, size);
+  const began = Date.now();
+  const extraction = await context.documents.extract(bytes, { fromPage: page ?? 1, maxChars: MAX_DOCUMENT_CHARS });
+  const ms = Date.now() - began;
+  if (extraction.kind === "exhausted") {
+    throw new ToolError(
+      `Taking the text out of the file, ${what} of ${formatSize(size)}, used up the CPU or memory it's allowed, or failed: it may be too complex, or damaged.`,
+      "document-limits",
+    );
+  }
+  if (extraction.kind === "refused") {
+    throw documentRefusal(extraction, what, size);
+  }
+  const rendered = renderDocument(extraction, size, { page, offset });
+  if (rendered.kind === "bad-arguments") {
+    throw new ToolError(rendered.message, "bad-arguments");
+  }
+  return {
+    content: [
+      { type: "text", text: rendered.text },
+      { type: "text", text: rendered.note },
+    ],
+    document: { format: extraction.format, bytes: size, chars: rendered.text.length, ms },
+  };
+}
+
+/** What a caller is told of a document whose text can't be taken out. */
+function documentRefusal(refusal: Extract<Extraction, { kind: "refused" }>, what: string, size: number): ToolError {
+  const format = refusal.format ?? what;
+  switch (refusal.reason) {
+    case "encrypted":
+      return new ToolError(`The file is ${format}, ${formatSize(size)}, protected by a password, so its text can't be read.`, "encrypted");
+    case "damaged":
+      return new ToolError(`The file is ${format}, ${formatSize(size)}, but it's damaged, so its text can't be read.`, "damaged");
+    case "too-large":
+      return new ToolError(
+        `The file is ${format} of ${formatSize(size)}, over the ${formatSize(MAX_DOCUMENT_BYTES)} the text of a document can be read from.`,
+        "too-large",
+      );
+    case "too-large-unzipped":
+      return new ToolError(
+        `The file is ${format}, ${formatSize(size)}, whose text is over the ${formatSize(MAX_UNZIPPED_BYTES)} unzipped that can be read of a document.`,
+        "too-large-unzipped",
+      );
+    case "older-format": {
+      const newer = NEWER.find(([older]) => format.endsWith(older))?.[1] ?? "newer";
+      return new ToolError(
+        `The file is ${format}, ${formatSize(size)}, an older format whose text FlareFS can't read. Saved in the ${newer} format, as Office's Save As does, it can be read.`,
+        "older-format",
+      );
+    }
+    case "not-a-document":
+      return new ToolError(refusedType(format, size), "refused-type");
+    default: {
+      const unhandled: never = refusal.reason;
+      throw new Error(`unhandled refusal ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
+/** How many chunks a whole file is read in at once. */
+const PARALLEL_CHUNKS = 4;
+
+/** Reads the whole of the content `extents` make up, a few chunks at a time. */
+async function readAll(readChunk: (hash: string) => Promise<Uint8Array | null>, extents: readonly Extent[], size: number): Promise<Uint8Array> {
+  const out = new Uint8Array(size);
+  const starts: number[] = [];
+  let offset = 0;
+  for (const extent of extents) {
+    starts.push(offset);
+    offset += extent.length;
+  }
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < extents.length) {
+      const i = next++;
+      const start = starts[i] ?? 0;
+      const extent = extents[i];
+      if (extent !== undefined && start < size) {
+        out.set(await readRange(readChunk, [extent], 0, Math.min(extent.length, size - start)), start);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(PARALLEL_CHUNKS, extents.length) }, worker));
+  return out;
 }
 
 /** Reads bytes `start` to `end` (exclusive) of the content `extents` make up, reading only the chunks they fall in. */

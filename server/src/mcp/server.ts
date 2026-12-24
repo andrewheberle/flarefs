@@ -53,8 +53,9 @@ function mcpServer(principal: Principal, context: ToolContext): McpServer {
 
 /**
  * Runs `tool` and writes the call's log line: who, through which client,
- * which tool, Volume and file, the result and how long it took. No file
- * name reaches the log.
+ * which tool, Volume and file, the result and how long it took, and for a
+ * document, its format and sizes. No file name, and nothing of a
+ * document's text or metadata, reaches the log.
  */
 async function call(tool: Tool, principal: Principal, context: ToolContext, args: unknown): Promise<ToolOutcome> {
   const began = Date.now();
@@ -72,6 +73,7 @@ async function call(tool: Tool, principal: Principal, context: ToolContext, args
       isError: true,
       file: thrown instanceof InFile ? String(thrown.file) : null,
       result: "failed",
+      document: null,
     };
   }
   console.log({
@@ -82,6 +84,8 @@ async function call(tool: Tool, principal: Principal, context: ToolContext, args
     volume: volumeOf(context, args),
     file: outcome.file,
     result: outcome.result,
+    // A document's format and sizes, and how long its text took to take out: never its text or metadata.
+    ...(outcome.document === null ? {} : { document: outcome.document }),
     ms: Date.now() - began,
   });
   return outcome;

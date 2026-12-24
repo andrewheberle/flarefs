@@ -6,6 +6,9 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "flarefs",
   "main": "src/worker.ts",
+  // Bundles the Dynamic Worker documents are parsed in (ADR 0035), which the
+  // Worker imports as text.
+  "build": { "command": "npm run bundle", "watch_dir": "src/mcp/documents" },
   // Moves only when asked, after reading the compatibility flag changes
   // between the old and new dates (AGENTS.md).
   "compatibility_date": "2026-11-29",
@@ -20,6 +23,10 @@
     "bindings": [{ "name": "VOLUMES", "class_name": "VolumeObject" }]
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["VolumeObject"] }],
+  // Dynamic Workers, in which the MCP server takes the text out of PDF and
+  // Office documents, each with a CPU limit and no network or bindings (ADR
+  // 0035). Without it, the MCP server refuses documents and reads the rest.
+  "worker_loaders": [{ "binding": "DOCUMENTS" }],
   // Chunks, for every Volume, keyed vol/<volume ID>/c/<sha256> (design review
   // §3.2.6). Locally and in tests this is an emulated bucket; a deploy names
   // its own bucket in its untracked config.

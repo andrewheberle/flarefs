@@ -8,3 +8,5 @@ coverage/
 worker-configuration.d.ts
 # Real account config (README.md, "Deploy")
 wrangler.production.jsonc
+# The Dynamic Worker documents are parsed in, bundled by `npm run bundle`.
+build/
