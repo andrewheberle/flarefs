@@ -39,8 +39,8 @@ export const TUNNEL_KEPT_NS = 60n * 60n * 1_000_000_000n;
  * Captures file `ino`'s current Generation in its history, as superseded
  * at `now`, with the file's attributes, unless it's already captured or
  * it's empty. An empty one is captured too when `deleted`, as the file is
- * deleted, if its history holds nothing, so the delete has a Generation to
- * record and restore. Its extents stay where they are, and garbage
+ * deleted, if its history holds nothing and no other file with a name has
+ * it, so the delete has a Generation to record and restore. Its extents stay where they are, and garbage
  * collection's mark reads them with the rest.
  */
 export function capture(sql: SqlStorage, ino: number, now: bigint, deleted = false): void {
@@ -61,7 +61,10 @@ export function capture(sql: SqlStorage, ino: number, now: bigint, deleted = fal
      CROSS JOIN (SELECT COALESCE(lineage, ino) AS lineage FROM inodes WHERE ino = ?) l
      LEFT JOIN dirents d ON d.ino = i.ino
      WHERE i.ino = ? AND i.type = 1
-       AND (i.size > 0 OR (? AND NOT EXISTS (SELECT 1 FROM history h WHERE h.lineage = l.lineage)))`,
+       AND (i.size > 0 OR (? AND NOT EXISTS (SELECT 1 FROM history h WHERE h.lineage = l.lineage)
+         -- A file that took the history's name, as an Office save renames one onto it, keeps the history.
+         AND NOT EXISTS (SELECT 1 FROM inodes o JOIN dirents od ON od.ino = o.ino
+                         WHERE ((o.ino = l.lineage AND o.lineage IS NULL) OR o.lineage = l.lineage) AND o.ino <> i.ino)))`,
     now.toString(),
     ino,
     ino,

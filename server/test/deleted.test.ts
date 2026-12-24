@@ -1112,6 +1112,15 @@ describe("deleted empty files", () => {
       },
     },
     {
+      name: "an Office save that renames it away, renames a new file to its name and deletes it",
+      replace: (sql: SqlStorage, now: bigint) => {
+        write(sql, ["~WRL0002.tmp"], [2], now);
+        posixRename(sql, { session: "a", folder: ROOT, name: "doc", toFolder: ROOT, toName: "~WRD0001.tmp" }, now);
+        posixRename(sql, { session: "a", folder: ROOT, name: "~WRL0002.tmp", toFolder: ROOT, toName: "doc" }, now);
+        remove(sql, ROOT, "~WRD0001.tmp", now);
+      },
+    },
+    {
       name: "a POSIX rename while the empty file is open",
       replace: (sql: SqlStorage, now: bigint) => {
         const held = openAt(sql, ["doc"], now);
