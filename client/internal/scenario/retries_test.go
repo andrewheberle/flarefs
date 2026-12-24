@@ -22,6 +22,8 @@ func TestRetryCheck(t *testing.T) {
 	type mount struct {
 		session  string
 		down, up int
+		// logged is what the mount's log says of its retries.
+		logged []string
 	}
 	tests := []struct {
 		name   string
@@ -30,17 +32,21 @@ func TestRetryCheck(t *testing.T) {
 		want []string
 	}{
 		{"no mounts", nil, nil},
-		{"none", []mount{{"a", 0, 0}, {"b", 0, 0}}, nil},
-		{"an upload", []mount{{"a", 0, 1}, {"b", 0, 0}}, []string{"session a tried 1 upload"}},
-		{"on a mount replaced since", []mount{{"a", 2, 0}, {"a", 0, 0}}, []string{"session a tried 2 download"}},
-		{"on both a Session's mounts", []mount{{"a", 0, 1}, {"a", 0, 3}}, []string{"session a tried 4 upload"}},
-		{"on two Sessions", []mount{{"a", 1, 0}, {"b", 0, 1}}, []string{"session a tried 1 download", "session b tried 1 upload"}},
+		{"none", []mount{{"a", 0, 0, nil}, {"b", 0, 0, nil}}, nil},
+		{"an upload", []mount{{"a", 0, 1, nil}, {"b", 0, 0, nil}}, []string{"session a tried 1 upload"}},
+		{"on a mount replaced since", []mount{{"a", 2, 0, nil}, {"a", 0, 0, nil}}, []string{"session a tried 2 download"}},
+		{"on both a Session's mounts", []mount{{"a", 0, 1, nil}, {"a", 0, 3, nil}}, []string{"session a tried 4 upload"}},
+		{"on two Sessions", []mount{{"a", 1, 0, nil}, {"b", 0, 1, nil}}, []string{"session a tried 1 download", "session b tried 1 upload"}},
+		{"with its cause logged", []mount{{"a", 0, 1, []string{"cause=EOF"}}, {"b", 0, 0, nil}}, []string{"session a tried 1 upload requests again", "\n  session a: cause=EOF"}},
+		{"with causes from a mount replaced since", []mount{{"a", 1, 0, []string{"cause=one"}}, {"a", 0, 1, []string{"cause=two"}}},
+			[]string{"\n  session a: cause=one\n  session a: cause=two"}},
+		{"with no cause logged", []mount{{"a", 0, 1, nil}}, []string{"\n  session a: its log doesn't say why"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var c RetryCheck
 			for _, m := range tt.mounts {
-				if err := c.Add(t.Context(), http.DefaultClient, m.session, serve(t, m.down, m.up)); err != nil {
+				if err := c.Add(t.Context(), http.DefaultClient, m.session, serve(t, m.down, m.up), func() []string { return m.logged }); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -65,7 +71,7 @@ func TestRetryCheckNeedsTheSeries(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	var c RetryCheck
-	if err := c.Add(t.Context(), http.DefaultClient, "a", srv.URL); err == nil {
+	if err := c.Add(t.Context(), http.DefaultClient, "a", srv.URL, func() []string { return nil }); err == nil {
 		t.Error("Add took metrics that don't count retries")
 	}
 }
