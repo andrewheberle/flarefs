@@ -827,3 +827,76 @@ func TestStateWithoutBeside(t *testing.T) {
 		t.Fatalf("leftovers %+v, %v", left, err)
 	}
 }
+
+// TestCommitsInDoubt checks that a Commit whose outcome isn't known is
+// remembered, with what it sent, until another settles it (#605).
+func TestCommitsInDoubt(t *testing.T) {
+	lost := errors.New("the reply was lost")
+	inDoubt := func(base uint64) func(io.ReaderAt, int64, []Piece, State) (uint64, error) {
+		return func(io.ReaderAt, int64, []Piece, State) (uint64, error) {
+			return 0, &InDoubtError{Base: base, Err: lost}
+		}
+	}
+	tests := []struct {
+		name string
+		// then is what follows two Commits in doubt, and want the State
+		// after it.
+		then      func(t *testing.T, c *Copy)
+		wantGen   uint64
+		wantDirty bool
+		wantLeft  int
+	}{
+		{"until a Commit succeeds", func(t *testing.T, c *Copy) {
+			if err := c.Commit(t.Context(), nil, func(io.ReaderAt, int64, []Piece, State) (uint64, error) { return 9, nil }); err != nil {
+				t.Fatal(err)
+			}
+		}, 9, false, 0},
+		{"until the changes are saved elsewhere", func(t *testing.T, c *Copy) {
+			conflicted := fmt.Errorf("conflicted: %w", ErrSavedElsewhere)
+			if err := c.Commit(t.Context(), nil, func(io.ReaderAt, int64, []Piece, State) (uint64, error) { return 0, conflicted }); !errors.Is(err, conflicted) {
+				t.Fatal(err)
+			}
+		}, 3, false, 0},
+		{"until settled on the last, with nothing written since", func(t *testing.T, c *Copy) {
+			if !c.Settle(t.Context(), 8, c.State().Doubts[1]) {
+				t.Fatal("not settled")
+			}
+		}, 8, false, 0},
+		{"until settled on the first, with writes since", func(t *testing.T, c *Copy) {
+			if !c.Settle(t.Context(), 8, c.State().Doubts[0]) {
+				t.Fatal("not settled")
+			}
+		}, 8, true, 0},
+		{"through a Commit that fails for sure", func(t *testing.T, c *Copy) {
+			if err := c.Commit(t.Context(), nil, func(io.ReaderAt, int64, []Piece, State) (uint64, error) { return 0, lost }); !errors.Is(err, lost) {
+				t.Fatal(err)
+			}
+		}, 3, true, 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, c := filledCopy(t, "mine")
+			if err := c.Commit(t.Context(), nil, inDoubt(3)); !errors.Is(err, lost) {
+				t.Fatalf("err = %v", err)
+			}
+			if _, err := c.WriteAt(t.Context(), []byte("!"), 4); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Commit(t.Context(), nil, inDoubt(3)); !errors.Is(err, lost) {
+				t.Fatalf("err = %v", err)
+			}
+			st := c.State()
+			if !st.Dirty || !c.InDoubt() || len(st.Doubts) != 2 {
+				t.Fatalf("state %+v, want dirty with two Commits in doubt", st)
+			}
+			if d := st.Doubts[1]; d.Base != 3 || d.Size != 5 || len(d.Pieces) != 1 {
+				t.Errorf("the second doubt is %+v", d)
+			}
+			tt.then(t, c)
+			st = c.State()
+			if st.Generation != tt.wantGen || st.Dirty != tt.wantDirty || len(st.Doubts) != tt.wantLeft || c.InDoubt() != (tt.wantLeft > 0) {
+				t.Errorf("state %+v, want Generation %d, dirty %v, %d in doubt", st, tt.wantGen, tt.wantDirty, tt.wantLeft)
+			}
+		})
+	}
+}

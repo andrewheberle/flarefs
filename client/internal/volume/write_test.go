@@ -3585,7 +3585,7 @@ func TestCopyAtAPathChangedWhileChecked(t *testing.T) {
 	fsys := newWriteFS(t, s, root)
 	var once sync.Once
 	fsys.call = &interceptor{s, func(_ context.Context, m *flarefsv1.ClientMessage) (bool, error) {
-		if m.GetGetExtents() != nil {
+		if m.GetGetExtents().GetId() == 50 {
 			once.Do(func() { s.commitElsewhere(50, []byte("unsaved")) })
 		}
 		return false, nil
@@ -3595,5 +3595,282 @@ func TestCopyAtAPathChangedWhileChecked(t *testing.T) {
 	}
 	if got, ok := s.named(2, recoveredA); !ok || got != "unsaved" {
 		t.Errorf("%q holds %q, %v: want the copy saved under the next name", recoveredA, got, ok)
+	}
+}
+
+// disconnectedErr is a call's error once the reconnect timeout has passed.
+var disconnectedErr = fmt.Errorf("the reconnect timeout has passed: %w", session.ErrDisconnected)
+
+// wantSavedInTheFile checks that s has want in a.txt, and no Conflicted copy.
+func wantSavedInTheFile(t *testing.T, s *server, want string) {
+	t.Helper()
+	if got, _ := s.content(3); got != want {
+		t.Errorf("the file has %q, want %q", got, want)
+	}
+	if copies := s.copies("conflicted copy"); len(copies) > 0 {
+		t.Errorf("Conflicted copies %q", copies)
+	}
+}
+
+// TestNextSaveAfterALostReply loses the reply to a Commit that landed, in
+// each way the triage of #605 found, and checks that the save after it goes
+// to the file, not to a Conflicted copy that blames another machine.
+func TestNextSaveAfterALostReply(t *testing.T) {
+	tests := []struct {
+		name string
+		// held has the Commit sent alongside its uploads (ADR 0021).
+		held bool
+		lose []lose
+		// unsure says the first save fails, as whether it landed isn't
+		// known yet.
+		unsure bool
+	}{
+		{"plain, a short drop", false, []lose{{"commit", true, nil}}, false},
+		{"held, a short drop", true, []lose{{"commit", true, nil}}, false},
+		{"plain, a drop longer than the reconnect timeout", false, []lose{{"commit", true, nil}, {"get_extents", false, disconnectedErr}}, true},
+		{"held, a drop longer than the reconnect timeout", true, []lose{{"commit", true, nil}, {"get_extents", false, disconnectedErr}}, true},
+		{"plain, no reply on a live connection", false, []lose{{"commit", true, session.ErrNoReply}}, true},
+		{"held, no reply on a live connection", true, []lose{{"commit", true, session.ErrNoReply}}, true},
+		{"two in a row", false, []lose{{"commit", true, session.ErrNoReply}, {"commit", true, session.ErrNoReply}}, true},
+		{"the check's, too, which a reconnect answers", false, []lose{{"commit", true, nil}, {"get_extents", false, nil}}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newServer()
+			var opts []func(*Options)
+			if tt.held {
+				opts = append(opts, holding)
+			}
+			fsys := newWriteFS(t, s, t.TempDir(), opts...)
+			left := losing(fsys, s, tt.lose...)
+			h, err := fsys.OpenWrite(t.Context(), 3, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = h.Close() }()
+			mustWrite(t, h, "mine", 0)
+			err = h.Flush(t.Context())
+			if tt.unsure != (err != nil) {
+				t.Errorf("the first save = %v, want it to fail: %v", err, tt.unsure)
+			}
+			if tt.name == "two in a row" {
+				mustWrite(t, h, "!", 8)
+				if err := h.Flush(t.Context()); err == nil {
+					t.Error("the second save succeeded, though its reply was lost")
+				}
+			}
+			if l := left(); len(l) != 0 {
+				t.Fatalf("not lost: %v", l)
+			}
+			mustWrite(t, h, "more", 9)
+			if err := h.Flush(t.Context()); err != nil {
+				t.Fatalf("the next save = %v", err)
+			}
+			want := "mineinal"
+			if tt.name == "two in a row" {
+				want += "!"
+			} else {
+				want += "\x00"
+			}
+			wantSavedInTheFile(t, s, want+"more")
+			if _, err := h.ReadAt(t.Context(), make([]byte, 4), 0); err != nil {
+				t.Errorf("a read through the open = %v", err)
+			}
+		})
+	}
+}
+
+// landsLater loses the reply to the next Commit, which hasn't landed yet,
+// and the check of whether it did, and keeps it to land later.
+type landsLater struct {
+	*server
+	mu   sync.Mutex
+	held *flarefsv1.ClientMessage
+	// checks counts the GetExtents left to lose.
+	checks int
+}
+
+func (l *landsLater) Call(ctx context.Context, m *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	switch {
+	case m.GetCommit() != nil && l.held == nil:
+		l.held = m
+		return nil, session.ErrConnectionLost
+	case m.GetGetExtents() != nil && l.checks > 0:
+		l.checks--
+		return nil, disconnectedErr
+	}
+	return l.server.Call(ctx, m)
+}
+
+// land lands the Commit kept.
+func (l *landsLater) land(t *testing.T) {
+	t.Helper()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if _, err := l.server.Call(session.WithRecord(t.Context(), nil), l.held); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestCommitInDoubtSettled has a Commit in doubt settled by what follows:
+// it lands after the client has asked, or another machine changes the file
+// after it, which still makes a Conflicted copy.
+func TestCommitInDoubtSettled(t *testing.T) {
+	tests := []struct {
+		name string
+		// then runs after the first save fails.
+		then          func(t *testing.T, l *landsLater)
+		wantConflict  bool
+		want, wantCpy string
+	}{
+		{"it lands after the client asked", func(t *testing.T, l *landsLater) { l.land(t) }, false, "mineinal\x00more", ""},
+		{"it lands, then another machine changes the file", func(t *testing.T, l *landsLater) {
+			l.land(t)
+			l.commitElsewhere(3, []byte("theirs"))
+		}, true, "theirs", "mineinal\x00more"},
+		{"it never lands, and another machine changes the file", func(t *testing.T, l *landsLater) {
+			l.commitElsewhere(3, []byte("theirs"))
+		}, true, "theirs", "mineinal\x00more"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newServer()
+			fsys := newWriteFS(t, s, t.TempDir())
+			l := &landsLater{server: s, checks: 1}
+			fsys.call = l
+			h, err := fsys.OpenWrite(t.Context(), 3, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = h.Close() }()
+			mustWrite(t, h, "mine", 0)
+			if err := h.Flush(t.Context()); err == nil {
+				t.Fatal("the first save succeeded, though whether it landed isn't known")
+			}
+			tt.then(t, l)
+			mustWrite(t, h, "more", 9)
+			err = h.Flush(t.Context())
+			if tt.wantConflict != errors.Is(err, vfs.ErrChangedElsewhere) || !tt.wantConflict && err != nil {
+				t.Fatalf("the next save = %v, want a Conflicted copy: %v", err, tt.wantConflict)
+			}
+			if got, _ := s.content(3); got != tt.want {
+				t.Errorf("the file has %q, want %q", got, tt.want)
+			}
+			if !tt.wantConflict {
+				wantSavedInTheFile(t, s, tt.want)
+				return
+			}
+			wantOneCopy(t, s, "conflicted copy", tt.wantCpy)
+		})
+	}
+}
+
+// TestOpenAfterAFailedCloseSettlesTheDoubt fails a save at close, as whether
+// it landed isn't known, and opens the file for writing again: the open
+// finds that the save landed, and its first write works.
+func TestOpenAfterAFailedCloseSettlesTheDoubt(t *testing.T) {
+	for _, landed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("landed %v", landed), func(t *testing.T) {
+			s := newServer()
+			fsys := newWriteFS(t, s, t.TempDir())
+			losing(fsys, s, lose{"commit", landed, session.ErrNoReply})
+			h, err := fsys.OpenWrite(t.Context(), 3, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustWrite(t, h, "mine", 0)
+			if err := h.Flush(t.Context()); err == nil {
+				t.Fatal("the save at close succeeded, though its reply was lost")
+			}
+			if err := h.Close(); err != nil {
+				t.Fatal(err)
+			}
+			again, err := fsys.OpenWrite(t.Context(), 3, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = again.Close() }()
+			if _, err := again.WriteAt(t.Context(), []byte("more"), 8); err != nil {
+				t.Fatalf("the first write after the open = %v", err)
+			}
+			if err := again.Flush(t.Context()); err != nil {
+				t.Fatalf("the next save = %v", err)
+			}
+			wantSavedInTheFile(t, s, "mineinalmore")
+		})
+	}
+}
+
+// TestSettledSaveCountedOnce checks the Volume's free space once a save
+// whose reply was lost is found to have landed: its growth counts once, in
+// the Used space the server gives.
+func TestSettledSaveCountedOnce(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	fsys.SetUsage(session.Usage{Limited: true, Size: 1000, Used: 8})
+	losing(fsys, s, lose{"commit", true, session.ErrNoReply})
+	h, err := fsys.OpenWrite(t.Context(), 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, h, "and twelve more", 8)
+	if err := h.Flush(t.Context()); err == nil {
+		t.Fatal("the save succeeded, though its reply was lost")
+	}
+	_ = h.Close()
+	// The server counts what landed.
+	fsys.SetUsage(session.Usage{Limited: true, Size: 1000, Used: 23})
+	again, err := fsys.OpenWrite(t.Context(), 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = again.Close() }()
+	if got := fsys.Space().Free; got != 1000-23 {
+		t.Errorf("free space %d, want %d", got, 1000-23)
+	}
+}
+
+// TestRecoveryComparesWithTheFile leaves a Working copy with changes, and
+// checks what the next start does with it: nothing, if the file already
+// holds them, and a Recovered copy otherwise.
+func TestRecoveryComparesWithTheFile(t *testing.T) {
+	tests := []struct {
+		name string
+		// file sets the file's content, or removes it if nil.
+		file          []byte
+		wantRecovered bool
+	}{
+		{"the file holds the same", []byte("unsaved"), false},
+		{"the file differs", []byte("original"), true},
+		{"the file is gone", nil, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			leaveDirty(t, root, nil)
+			s := newServer()
+			fsys := newWriteFS(t, s, root)
+			if tt.file == nil {
+				s.mu.Lock()
+				delete(s.files, 3)
+				s.mu.Unlock()
+			} else {
+				s.commitElsewhere(3, tt.file)
+			}
+			if err := fsys.Recover(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if got := len(s.copies("unsaved changes")); got != map[bool]int{true: 1, false: 0}[tt.wantRecovered] {
+				t.Errorf("%d Recovered copies, want one: %v", got, tt.wantRecovered)
+			}
+			if got := fsys.CommitStats().Recovered; got != map[bool]uint64{true: 1, false: 0}[tt.wantRecovered] {
+				t.Errorf("%d recovered", got)
+			}
+			if left, _, err := fsys.work.Leftovers(t.Context()); err != nil || len(left) != 0 {
+				t.Errorf("leftovers after recovery: %+v, %v", left, err)
+			}
+		})
 	}
 }

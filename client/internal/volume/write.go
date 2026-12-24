@@ -93,11 +93,17 @@ type handle struct {
 // newHandle returns the open file or folder for a Handle h on e, made by
 // the Open o, which began in reconnect round opened (beginOpen); kept is
 // the Share mode the kernel keeps for it. A file that's empty starts its
-// Working copy empty, without fetching the content.
-func (f *FS) newHandle(e vfs.Entry, h uint64, empty bool, o *flarefsv1.Open, opened uint64, kept shareMode) *handle {
+// Working copy empty, without fetching the content. An open for writing
+// that finds unsaved changes from before e's Generation, with a Commit of
+// them in doubt, first finds out whether e's Generation is that Commit's
+// (#605).
+func (f *FS) newHandle(ctx context.Context, e vfs.Entry, h uint64, empty bool, o *flarefsv1.Open, opened uint64, kept shareMode) *handle {
 	fh := f.handleOn(e, h, empty, o, kept)
 	if !e.Folder {
 		c, behind := f.acquire(e.ID, e.Generation)
+		if behind && fh.writable && !empty && c.InDoubt() && f.settleDoubts(ctx, e.ID, e.Generation, c) {
+			behind = false
+		}
 		fh.copy, fh.stale = c, behind && !empty
 	}
 	f.addOpen(fh, e, opened)
@@ -221,15 +227,21 @@ func (f *FS) settleIfIdle(h *handle) {
 }
 
 // settleForeign marks h stale if it learned of a Generation newer than its
-// own from outside this Session. f.hmu is held, so no Commit of the file
-// starts meanwhile.
+// own from outside this Session, unless a Commit of its Working copy is in
+// doubt (ownMaybe). f.hmu is held, so no Commit of the file starts
+// meanwhile.
 func (h *handle) settleForeign() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.writable && h.foreign > h.gen {
+	if h.writable && h.foreign > h.gen && !h.ownMaybe() {
 		h.stale = true
 	}
 }
+
+// ownMaybe reports whether a newer Generation h learns of may be its own:
+// a Commit of its Working copy is in doubt. Its next save finds out, and
+// makes a Conflicted copy if it isn't (#605). h.mu is held.
+func (h *handle) ownMaybe() bool { return h.copy != nil && h.copy.InDoubt() }
 
 // isStale reports whether h is stale.
 func (h *handle) isStale() bool {
@@ -241,7 +253,8 @@ func (h *handle) isStale() bool {
 // changedElsewhere marks stale the opens for writing of the file id that
 // were opened before Generation gen: another Session's, or one that a
 // conflicted Commit was refused on top of. With sharing, it marks only those
-// that share that Working copy. It returns how many it marked.
+// that share that Working copy. It returns how many it marked. Unlike a
+// push's, the Generation is known not to be this Session's own.
 func (f *FS) changedElsewhere(id, gen uint64, sharing *work.Copy) int {
 	f.hmu.Lock()
 	hs := slices.Clone(f.handles[id])
@@ -253,19 +266,21 @@ func (f *FS) changedElsewhere(id, gen uint64, sharing *work.Copy) int {
 			return h.copy != sharing
 		})
 	}
-	return markStale(hs, gen)
+	return markStale(hs, gen, false)
 }
 
 // markStale marks stale those of hs that are opens for writing at a
-// Generation before gen, and returns how many.
-func markStale(hs []*handle, gen uint64) int {
+// Generation before gen, and returns how many. With maybeOwn, gen may be
+// this Session's own, so it only notes it for those whose Working copy has a
+// Commit in doubt (ownMaybe).
+func markStale(hs []*handle, gen uint64, maybeOwn bool) int {
 	marked := 0
 	for _, h := range hs {
 		h.mu.Lock()
 		if h.writable && gen > h.foreign {
 			h.foreign = gen
 		}
-		if h.writable && !h.stale && gen > h.gen {
+		if h.writable && !h.stale && gen > h.gen && !(maybeOwn && h.ownMaybe()) {
 			h.stale = true
 			marked++
 		}
@@ -529,6 +544,10 @@ func (h *handle) leaveIfMovedOn(ctx context.Context) {
 		h.fs.waitCommits(h.id)
 		gen = moved()
 	}
+	if gen > 0 && gen < math.MaxUint64 && h.copy.InDoubt() && h.fs.settleDoubts(ctx, h.id, gen, h.copy) {
+		// Its own Commit's, whose reply was lost.
+		return
+	}
 	h.fs.work.LeaveCopy(h.copy, gen)
 }
 
@@ -708,6 +727,10 @@ func (h *handle) Flush(ctx context.Context) error {
 	h.mu.Unlock()
 	if cleaned {
 		h.leaveIfMovedOn(ctx)
+		if !h.copy.State().Dirty {
+			// A save whose reply was lost had landed (settleDoubts).
+			return nil
+		}
 		if h.older() {
 			// The server would refuse to save it on top of a newer version,
 			// or has no file to save it to.
@@ -931,6 +954,9 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 		var err error
 		if !lost {
 			e, err = f.commitPieces(ctx, id, handle, st.Generation, st.Times, content, size, pieces, nil)
+			if code(err) == flarefsv1.Code_CODE_STALE_GENERATION && len(st.Doubts) > 0 {
+				e, base, err = f.commitOnOwn(ctx, id, handle, base, err, st, content, size, pieces)
+			}
 		}
 		if code(err) == flarefsv1.Code_CODE_NO_SPACE {
 			if path, err := f.Path(ctx, id); err == nil {
@@ -1065,7 +1091,12 @@ func (f *FS) uploadAndCommit(ctx context.Context, id, handle, base uint64, times
 		if err := f.uploadChunks(ctx, content, plan); err != nil {
 			return vfs.Entry{}, err
 		}
-		return f.commitCall(ctx, id, handle, base, times, size, pieces, nil)
+		e, err := f.commitCall(ctx, id, handle, base, times, size, pieces, nil)
+		if errors.Is(err, session.ErrConnectionLost) {
+			// The connection dropped before the Commit's reply arrived.
+			return f.afterLostReply(ctx, id, handle, base, times, size, pieces, nil)
+		}
+		return e, inDoubt(base, err)
 	}
 	trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("flarefs.alongside", true))
 	uploaded := make(chan error, 1)
@@ -1086,54 +1117,146 @@ func (f *FS) uploadAndCommit(ctx context.Context, id, handle, base uint64, times
 		// Refused for the chunk that failed to upload.
 		return vfs.Entry{}, upErr
 	}
-	return vfs.Entry{}, err
+	return vfs.Entry{}, inDoubt(base, err)
 }
 
-// afterLostReply finishes a Commit whose connection dropped while the
-// server held it, once its uploads have finished, upErr being their error.
-// The server drops a held Commit with its connection, but one that landed
-// just before may have lost only its reply, even if an upload reported
-// failure after storing its chunk. So if the file has moved on from base
-// to exactly this content, the Commit landed. Otherwise it returns upErr
-// if an upload failed, or commits again; after a reconnect, the old Handle
-// is refused with CODE_NO_HANDLE, and Flush commits through the Handle
-// registered in its place.
+// inDoubt returns err, a Commit's on top of base, as a work.InDoubtError
+// if it says the Commit was sent and whether it landed isn't known: its
+// connection dropped, or no reply came within the reply timeout. The
+// Working copy then remembers what it sent, for the next save or open to
+// find out (#605). One that failed with session.ErrDisconnected wasn't
+// sent.
+func inDoubt(base uint64, err error) error {
+	if errors.Is(err, session.ErrConnectionLost) || errors.Is(err, session.ErrNoReply) {
+		return &work.InDoubtError{Base: base, Err: err}
+	}
+	return err
+}
+
+// afterLostReply finishes a Commit whose connection dropped before its
+// reply arrived, once any uploads alongside it have finished, upErr being
+// their error. The server drops a held Commit with its connection, but one
+// that landed just before may have lost only its reply, even if an upload
+// reported failure after storing its chunk; a Commit the server didn't
+// hold may have landed too. So if the file has moved on from base to
+// exactly this content, the Commit landed. Otherwise it returns upErr if
+// an upload failed, or commits again; after a reconnect, the old Handle is
+// refused with CODE_NO_HANDLE, and Flush commits through the Handle
+// registered in its place. If the check fails, or the Commit sent again
+// loses its reply too, the Commit is in doubt (inDoubt).
 func (f *FS) afterLostReply(ctx context.Context, id, handle, base uint64, times work.Times, size int64, pieces []work.Piece, upErr error) (vfs.Entry, error) {
-	gen, landed, err := f.landed(ctx, id, base, size, pieces, func(gen uint64) {
-		// The reply's entry is lost, so drop the cached one.
-		f.Apply([]*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
-		f.extents.Put(id, data.Content{Generation: gen, Size: size, Extents: cachedExtents(pieces)})
-	})
+	gen, _, landed, err := f.landed(ctx, id, []work.Doubt{{Base: base, Size: size, Pieces: pieces}})
 	if err != nil {
-		return vfs.Entry{}, err
+		return vfs.Entry{}, &work.InDoubtError{Base: base, Err: err}
 	}
 	if !landed {
 		if upErr != nil {
 			return vfs.Entry{}, upErr
 		}
-		return f.commitCall(ctx, id, handle, base, times, size, pieces, nil)
+		e, err := f.commitCall(ctx, id, handle, base, times, size, pieces, nil)
+		return e, inDoubt(base, err)
 	}
 	return vfs.Entry{ID: id, Generation: gen, Size: uint64(size)}, nil
 }
 
-// landed asks whether a Commit of pieces, of size bytes, to the file on top
-// of base landed, and returns the file's Generation. If it did, record, if
-// not nil, puts that in the caches, as callRecording's does.
-func (f *FS) landed(ctx context.Context, id, base uint64, size int64, pieces []work.Piece, record func(gen uint64)) (gen uint64, landed bool, err error) {
-	is := func(r *flarefsv1.GetExtentsResult) bool { return r.GetGeneration() > base && holds(r, size, pieces) }
+// landed asks for the file's extents, and whether it holds what one of
+// the Commits sent, on top of its base: if so, that one landed, and the
+// file's Generation is this Session's own. It returns the file's
+// Generation, and the Commit that landed, which goes in the caches as
+// callRecording's does.
+func (f *FS) landed(ctx context.Context, id uint64, sent []work.Doubt) (gen uint64, which work.Doubt, landed bool, err error) {
+	match := func(r *flarefsv1.GetExtentsResult) (work.Doubt, bool) {
+		for _, d := range sent {
+			if r.GetGeneration() > d.Base && holds(r, d.Size, d.Pieces) {
+				return d, true
+			}
+		}
+		return work.Doubt{}, false
+	}
 	reply, err := f.callRecording(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_GetExtents{GetExtents: &flarefsv1.GetExtents{Id: id}}}, func(reply *flarefsv1.Reply) {
-		if r := reply.GetGetExtents(); record != nil && r != nil && is(r) {
-			record(r.GetGeneration())
+		r := reply.GetGetExtents()
+		if r == nil {
+			return
+		}
+		if d, ok := match(r); ok {
+			// The Commit's reply, with its entry, is lost, so drop the
+			// cached one.
+			f.Apply([]*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
+			f.extents.Put(id, data.Content{Generation: r.GetGeneration(), Size: d.Size, Extents: cachedExtents(d.Pieces)})
 		}
 	})
 	if err != nil {
-		return 0, false, fmt.Errorf("checking whether the Commit of %d landed: %w", id, err)
+		return 0, work.Doubt{}, false, fmt.Errorf("checking whether the Commit of %d landed: %w", id, err)
 	}
 	r := reply.GetGetExtents()
 	if r == nil {
-		return 0, false, errors.New("the server answered GetExtents with something else")
+		return 0, work.Doubt{}, false, errors.New("the server answered GetExtents with something else")
 	}
-	return r.GetGeneration(), is(r), nil
+	which, landed = match(r)
+	return r.GetGeneration(), which, landed, nil
+}
+
+// commitOnOwn is commitPieces again, for a Commit on top of base that was
+// refused as stale while earlier Commits of the changes are in doubt: the
+// file may have moved on through one of them (#605). If the file holds what
+// one of them sent, its Generation is this Session's own, and the content is
+// committed on top of it, or if it's that content, is saved already. It
+// returns the base the content went on, or base and refused, the refusal,
+// if none landed: another Session changed the file.
+func (f *FS) commitOnOwn(ctx context.Context, id, handle, base uint64, refused error, st work.State, content io.ReaderAt, size int64, pieces []work.Piece) (vfs.Entry, uint64, error) {
+	gen, d, landed, err := f.landed(ctx, id, st.Doubts)
+	if err != nil {
+		return vfs.Entry{}, base, err
+	}
+	if !landed {
+		return vfs.Entry{}, base, refused
+	}
+	f.log.InfoContext(ctx, "a save whose reply was lost had landed: carrying on from it", slog.Uint64("id", id), slog.Uint64("generation", gen))
+	if size != d.Size || !samePieces(pieces, d.Pieces) {
+		e, err := f.commitPieces(ctx, id, handle, gen, st.Times, content, size, pieces, nil)
+		return e, gen, err
+	}
+	// Nothing was written since: the save landed, with the times held then.
+	// Any held since go on their own.
+	if !st.Times.IsZero() {
+		if _, err := f.setInfoCall(ctx, id, vfs.Info{Created: timeOf(st.Times.Created), Written: timeOf(st.Times.Written), Changed: timeOf(st.Times.Changed)}); err != nil {
+			return vfs.Entry{}, gen, err
+		}
+	}
+	return vfs.Entry{ID: id, Generation: gen, Size: uint64(size)}, gen, nil
+}
+
+// settleDoubts finds out, if the Working copy c has Commits in doubt,
+// whether the file, at Generation gen as this Session last heard, holds
+// what one of them sent. If it does, that Generation is this Session's own:
+// c goes on to it, with the opens that share it, and settleDoubts reports
+// true. A check that fails is logged, and settles nothing: the next save
+// finds out.
+func (f *FS) settleDoubts(ctx context.Context, id, gen uint64, c *work.Copy) bool {
+	doubts := c.State().Doubts
+	if len(doubts) == 0 {
+		return false
+	}
+	got, d, landed, err := f.landed(ctx, id, doubts)
+	if err != nil {
+		f.log.DebugContext(ctx, "checking whether a save whose reply was lost landed", slog.Uint64("id", id), slog.Any("err", err))
+		return false
+	}
+	if !landed || got != gen || !c.Settle(ctx, got, d) {
+		return false
+	}
+	f.log.InfoContext(ctx, "a save whose reply was lost had landed: carrying on from it", slog.Uint64("id", id), slog.Uint64("generation", got))
+	// Counted once, now the server's Used space has it.
+	f.savedCopy(id, uint64(d.Size), c)
+	f.advanced(id, got, false, c)
+	return true
+}
+
+// samePieces says whether a and b are the same content.
+func samePieces(a, b []work.Piece) bool {
+	return slices.EqualFunc(a, b, func(x, y work.Piece) bool {
+		return x.Hash == y.Hash && x.Length == y.Length && x.Offset == y.Offset
+	})
 }
 
 // cachedExtents returns pieces as the extent cache has them.
@@ -1568,12 +1691,49 @@ func (f *FS) recoverCrashed(ctx context.Context, d *work.Dir) error {
 		f.log.Warn("kept Working copies left by a crash that can't be read: sealed with another key than this Device's, or damaged", slog.Int("count", unreadable))
 	}
 	for _, st := range leftovers {
+		if f.holdsLeftover(ctx, d, st) {
+			if err := d.RemoveLeftover(st); err != nil {
+				f.log.Warn("can't remove a leftover Working copy", tracing.LogPath("file", st.Path), slog.Any("err", err))
+			}
+			continue
+		}
 		if err := f.recoverOne(ctx, d, st, "the client stopped before these changes were saved: kept them as a Recovered copy beside the file"); err != nil {
 			f.log.Error("can't recover changes left by a crash; will try again at the next start",
 				tracing.LogPath("file", st.Path), slog.Any("err", err))
 		}
 	}
 	return nil
+}
+
+// holdsLeftover reports whether the file already holds the content of
+// st, a leftover of d with changes, whoever saved it: as when the client
+// stopped after a save landed and before it heard so (#605). It's logged if
+// so. If the file differs or is gone, or that can't be read, it reports
+// false.
+func (f *FS) holdsLeftover(ctx context.Context, d *work.Dir, st work.State) bool {
+	if !st.Dirty {
+		return false
+	}
+	content, err := d.OpenLeftover(ctx, st)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = content.Close() }()
+	reply, err := f.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_GetExtents{GetExtents: &flarefsv1.GetExtents{Id: st.ID}}})
+	r := reply.GetGetExtents()
+	if err != nil || r == nil || r.GetSize() != uint64(content.Size()) {
+		if err != nil && code(err) != flarefsv1.Code_CODE_NOT_FOUND {
+			f.log.Debug("comparing changes left by a crash with their file", tracing.LogPath("file", st.Path), slog.Any("err", err))
+		}
+		return false
+	}
+	pieces, err := f.chunk(ctx, content, content.Size())
+	if err != nil || content.Lost() > 0 || !holds(r, content.Size(), pieces) {
+		return false
+	}
+	f.log.Info("the client stopped before it heard that these changes were saved: the file has them, so no Recovered copy was made",
+		tracing.LogPath("file", st.Path))
+	return true
 }
 
 // recoverOne saves one leftover of d as a Recovered copy, if it has

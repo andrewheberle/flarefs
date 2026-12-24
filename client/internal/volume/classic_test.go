@@ -944,3 +944,31 @@ func TestConflictedCopyLostAtCleanup(t *testing.T) {
 	}
 	wantOneCopy(t, s, "conflicted copy", "mineinal")
 }
+
+// TestCommitInDoubtAtCleanup makes the calls the WinFsp adapter makes for
+// one save, a Cleanup and then, as it failed, a Flush and a Close at the
+// final close, with the reply to the Commit at Cleanup lost, though it
+// landed. The save is in the file, with no Conflicted copy (#605).
+func TestCommitInDoubtAtCleanup(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	losing(fsys, s, lose{"commit", true, session.ErrNoReply})
+	_, h := mustOpen(t, fsys, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen,
+		Access: vfs.Access{Read: true, Write: true}, Share: shareRead})
+	mustWrite(t, h, "mine", 0)
+	if err := h.Cleanup(t.Context(), false); err == nil {
+		t.Fatal("Cleanup succeeded, though the Commit's reply was lost")
+	}
+	if err := h.Flush(t.Context()); err != nil {
+		t.Errorf("Flush at the final close = %v", err)
+	}
+	if err := h.Close(); err != nil {
+		t.Error(err)
+	}
+	if got, _ := s.content(3); got != "mineinal" {
+		t.Errorf("the file has %q", got)
+	}
+	if copies := s.copies("conflicted copy"); len(copies) > 0 {
+		t.Errorf("Conflicted copies %q", copies)
+	}
+}

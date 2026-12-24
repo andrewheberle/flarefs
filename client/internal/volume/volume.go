@@ -398,7 +398,9 @@ func (f *FS) Apply(changes []*flarefsv1.Change) {
 		}
 		hs := slices.Clone(f.handles[id])
 		f.hmu.Unlock()
-		if markStale(hs, gen) > 0 {
+		// A Generation may be this Session's own, from a Commit whose reply
+		// was lost and that landed after it gave up waiting.
+		if markStale(hs, gen, true) > 0 {
 			f.log.Warn("another machine changed a file open for writing here: its reads and writes fail until it's opened again",
 				slog.Uint64("id", c.GetId()))
 		}
@@ -547,7 +549,7 @@ func (f *FS) addHandle(h *handle, opened uint64) {
 	defer f.hmu.Unlock()
 	f.handles[h.id] = append(f.handles[h.id], h)
 	if gen, ok := f.pushedDuring[h.id]; ok {
-		markStale([]*handle{h}, gen)
+		markStale([]*handle{h}, gen, true)
 	}
 	f.fenceLateOpen(h, opened)
 }

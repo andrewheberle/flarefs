@@ -52,6 +52,10 @@ type State struct {
 	// Times are those held for the Commit. They aren't saved, so a copy
 	// left by a crash has none.
 	Times Times `json:"-"`
+	// Doubts are the Commits of the changes that were sent, and whose
+	// outcome isn't known, oldest first (#605). They aren't saved: after a
+	// restart, the changes are recovered instead (ADR 0014).
+	Doubts []Doubt `json:"-"`
 	// name is what Name returns, or "" for the ID.
 	name string
 }
@@ -82,6 +86,32 @@ type Beside struct {
 	// Recovered says it's a Recovered copy, rather than a Conflicted copy.
 	Recovered bool `json:"recovered,omitempty"`
 }
+
+// Doubt is a Commit of a Copy's changes that was sent, and whose outcome
+// isn't known: its reply was lost, and nothing has said since whether it
+// landed (#605).
+type Doubt struct {
+	// Base is the Generation it was sent on top of, and Size and Pieces
+	// the content it sent.
+	Base   uint64
+	Size   int64
+	Pieces []Piece
+	// writes, holds and replaced are the Copy's counts at its snapshot.
+	writes, holds, replaced uint64
+}
+
+// InDoubtError is the error a Commit's function returns, wrapping its
+// cause, when it sent a Commit on top of Base and doesn't know whether it
+// landed. The Copy remembers what it sent, in State.Doubts, until a later
+// Commit succeeds or saves the changes elsewhere, or Settle.
+type InDoubtError struct {
+	Base uint64
+	Err  error
+}
+
+func (e *InDoubtError) Error() string { return e.Err.Error() }
+
+func (e *InDoubtError) Unwrap() error { return e.Err }
 
 // Times are times set on a file while it has changes not yet committed,
 // held to go with the Commit rather than sent at once (#135). A zero time
@@ -1009,6 +1039,8 @@ type Copy struct {
 	// mu, which a write to a sparse Copy holds while it fetches a chunk
 	// (#380). It's nil while the Copy has no content.
 	view atomic.Pointer[View]
+	// doubted says State.Doubts isn't empty, for reading without mu.
+	doubted atomic.Bool
 	// writes counts writes and truncations, replaced counts the times the
 	// content was replaced, and holds counts calls to HoldTimes, so that a
 	// Commit, which doesn't hold mu while it runs, can tell what happened
@@ -1099,6 +1131,48 @@ func (c *Copy) Gone() bool { return c.gone.Load() }
 // HasContent says whether the Copy has been filled.
 func (c *Copy) HasContent() bool { return c.hasContent() }
 
+// InDoubt says whether a Commit of the Copy's changes is in doubt
+// (State.Doubts). It never waits.
+func (c *Copy) InDoubt() bool { return c.doubted.Load() }
+
+// setDoubtsLocked replaces State.Doubts. c.mu is held, for writing.
+func (c *Copy) setDoubtsLocked(doubts []Doubt) {
+	c.state.Doubts = doubts
+	c.doubted.Store(len(doubts) > 0)
+}
+
+// Settle records that the file holds, at Generation gen, what the Commit
+// in doubt d sent, which is one of State.Doubts: it landed. The Copy is
+// based on gen from then on, and clean unless it was written since d's
+// snapshot, and no Commit is in doubt. It reports false, changing nothing,
+// if d is no longer in doubt, or the content was replaced since. The caller
+// moves the opens that share the Copy on to gen (Advance).
+func (c *Copy) Settle(ctx context.Context, gen uint64, d Doubt) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	defer c.publishLocked()
+	if c.content == nil || c.replaced != d.replaced || !slices.ContainsFunc(c.state.Doubts, func(x Doubt) bool {
+		return x.writes == d.writes && x.Base == d.Base && x.Size == d.Size
+	}) {
+		return false
+	}
+	c.setDoubtsLocked(nil)
+	c.state.Beside = nil
+	c.state.Generation = gen
+	if c.writes == d.writes {
+		c.state.Dirty = false
+		if c.holds == d.holds {
+			c.state.Times = Times{}
+		}
+	}
+	c.rebaseLocked(ctx, gen, d.Size, d.Pieces)
+	if err := c.saveLocked(); err != nil {
+		_, log := c.dir.sources()
+		log.WarnContext(ctx, "can't save a Working copy's state after finding its save landed", logattr.Local("err", err))
+	}
+	return true
+}
+
 // Fill gives the Copy content if it has none: fill writes the current
 // Generation's content, or with fill nil the Copy starts empty, as after an
 // overwrite. It does nothing if the Copy already has content. Filled with
@@ -1162,6 +1236,7 @@ func (c *Copy) FillSparse(ctx context.Context, st State, pieces []Piece, size in
 	st.Dirty = false
 	c.content, c.based = s, b
 	c.state = st
+	c.setDoubtsLocked(nil)
 	c.replaced++
 	c.forget()
 	if fits(pieces, size) {
@@ -1224,6 +1299,7 @@ func (c *Copy) FillFrom(st State, pieces []Piece, fill func(w io.Writer) error) 
 	st.Dirty = false
 	c.content, c.based = s, nil
 	c.state = st
+	c.setDoubtsLocked(nil)
 	c.replaced++
 	c.forget()
 	if fill == nil {
@@ -1582,12 +1658,20 @@ func (c *Copy) Commit(ctx context.Context, obs Observer, commit func(content io.
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.publishLocked()
+	var doubt *InDoubtError
 	switch {
 	case c.replaced != snap.replaced:
+		return err
+	case errors.As(err, &doubt):
+		c.setDoubtsLocked(append(slices.Clone(c.state.Doubts), Doubt{
+			Base: doubt.Base, Size: snap.size, Pieces: pieces,
+			writes: snap.writes, holds: snap.holds, replaced: snap.replaced,
+		}))
 		return err
 	case errors.Is(err, ErrSavedElsewhere):
 		// The copy beside the file was made: the next one, of writes made
 		// meanwhile, has another name.
+		c.setDoubtsLocked(nil)
 		c.state.Beside = nil
 		if c.writes == snap.writes {
 			c.savedElsewhereLocked()
@@ -1611,6 +1695,7 @@ func (c *Copy) Commit(ctx context.Context, obs Observer, commit func(content io.
 	if c.holds == snap.holds {
 		c.state.Times = Times{}
 	}
+	c.setDoubtsLocked(nil)
 	c.state.Beside = nil
 	c.state.Generation = gen
 	c.state.Dirty = c.writes != snap.writes
@@ -1975,6 +2060,7 @@ func (c *Copy) discardLocked() {
 	c.closeLocked()
 	c.based, c.unsaved = nil, false
 	c.state = State{}
+	c.doubted.Store(false)
 	c.written = time.Time{}
 	c.replaced++
 	c.forget()
