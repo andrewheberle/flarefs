@@ -22,11 +22,15 @@ var retried = counters{
 type RetryCheck struct {
 	// bySession holds the counts of each Session's mounts, by direction.
 	bySession map[string]Counts
+	// logged holds what each Session's mounts logged of their retries.
+	logged map[string][]string
 }
 
 // Add adds the retries counted by session's mount, from url, its /metrics
-// endpoint. Call it once for each mount, before it's unmounted.
-func (c *RetryCheck) Add(ctx context.Context, client *http.Client, session, url string) error {
+// endpoint. If there are any, it calls logged for the lines the mount logged
+// of them, which Err quotes. Call it once for each mount, before it's
+// unmounted.
+func (c *RetryCheck) Add(ctx context.Context, client *http.Client, session, url string, logged func() []string) error {
 	n, err := scrape(ctx, client, url, retried)
 	if err != nil {
 		return err
@@ -42,14 +46,27 @@ func (c *RetryCheck) Add(ctx context.Context, client *http.Client, session, url 
 	if c.bySession[session] == nil {
 		c.bySession[session] = Counts{}
 	}
+	var again bool
 	for direction, v := range n {
 		c.bySession[session][direction] += v
+		again = again || v > 0
 	}
+	if !again {
+		return nil
+	}
+	lines := logged()
+	if len(lines) == 0 {
+		lines = []string{"its log doesn't say why"}
+	}
+	if c.logged == nil {
+		c.logged = map[string][]string{}
+	}
+	c.logged[session] = append(c.logged[session], lines...)
 	return nil
 }
 
 // Err returns an error naming the Sessions whose mounts tried a chunk
-// request again, or nil if none did.
+// request again, with what they logged of it, or nil if none did.
 func (c *RetryCheck) Err() error {
 	var found []string
 	for _, session := range slices.Sorted(maps.Keys(c.bySession)) {
@@ -63,5 +80,11 @@ func (c *RetryCheck) Err() error {
 	if len(found) == 0 {
 		return nil
 	}
-	return fmt.Errorf("a chunk transfer stalled or failed: %s", strings.Join(found, "; "))
+	var lines strings.Builder
+	for _, session := range slices.Sorted(maps.Keys(c.logged)) {
+		for _, line := range c.logged[session] {
+			fmt.Fprintf(&lines, "\n  session %s: %s", session, line)
+		}
+	}
+	return fmt.Errorf("a chunk transfer stalled or failed: %s%s", strings.Join(found, "; "), lines.String())
 }

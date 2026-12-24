@@ -2,12 +2,21 @@ package data
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
 	"io"
+	"log/slog"
+	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+
+	"github.com/andrewheberle/flarefs/client/internal/logattr"
 )
 
 // TestUploadOnAClosedConnection checks that an upload whose reused
@@ -72,4 +81,84 @@ func TestUploadSendsNoIdempotencyKey(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestRetriesAreLogged checks that each request tried again is counted, and
+// logs its direction and cause at debug level, without the chunk's hash or
+// the URL, which holds it.
+func TestRetriesAreLogged(t *testing.T) {
+	chunk := bytes.Repeat([]byte("chunk"), 40_000)
+	drop := func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }
+	unavailable := func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}
+	stall := func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
+	tests := []struct {
+		name   string
+		upload bool
+		// bad answers the first two requests, or, if it's nil, the first two
+		// connections are refused.
+		bad  http.HandlerFunc
+		want string
+		// retries is how many there are.
+		retries int
+	}{
+		{"an upload whose connection is refused", true, nil, `direction=upload cause="dial tcp 192.0.2.1:443: connection refused"`, 2},
+		{"an upload whose connection drops", true, drop, `direction=upload cause=EOF`, 2},
+		{"a download whose connection drops", false, drop, `direction=download cause=EOF`, 2},
+		{"an upload answered 503", true, unavailable, `direction=upload cause="503 Service Unavailable"`, 2},
+		{"a download answered 503", false, unavailable, `direction=download cause="503 Service Unavailable"`, 2},
+		{"an upload that stalls", true, stall, `direction=upload cause="nothing was sent or received for 30s"`, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var tries atomic.Int32
+				fails := func() bool { return int(tries.Add(1)) <= tt.retries }
+				f, l := stallServer(t, false, func(w http.ResponseWriter, r *http.Request) {
+					if tt.bad != nil && fails() {
+						tt.bad(w, r)
+						return
+					}
+					serveChunk(w, r, chunk)
+				})
+				if tt.bad == nil {
+					f.Transport = NewTransport(&http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+						if fails() {
+							return nil, &net.OpError{Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 443}, Err: errors.New("connection refused")}
+						}
+						return l.dial(ctx, network, addr)
+					}})
+					t.Cleanup(func() { f.Transport.connections().CloseIdleConnections() })
+				}
+				var retries atomic.Int32
+				f.OnRetry = func(bool) { retries.Add(1) }
+				var local, pushed bytes.Buffer
+				debug := &slog.HandlerOptions{Level: slog.LevelDebug}
+				f.Logger = slog.New(slog.NewMultiHandler(slog.NewTextHandler(&local, debug), logattr.Redacting(slog.NewTextHandler(&pushed, debug))))
+
+				if err := transfer(t.Context(), f, tt.upload, chunk); err != nil {
+					t.Fatal(err)
+				}
+
+				if n := int(retries.Load()); n != tt.retries {
+					t.Errorf("OnRetry was told of %d retries, want %d", n, tt.retries)
+				}
+				line := `level=DEBUG msg="` + RetryMessage + `" `
+				if n := strings.Count(local.String(), line+tt.want+"\n"); n != tt.retries {
+					t.Errorf("%d lines say %s, want %d:\n%s", n, tt.want, tt.retries, local.String())
+				}
+				direction, _, _ := strings.Cut(tt.want, " ")
+				if n := strings.Count(pushed.String(), line+direction+" cause="+logattr.Redacted+"\n"); n != tt.retries {
+					t.Errorf("%d redacted lines, want %d:\n%s", n, tt.retries, pushed.String())
+				}
+				for _, secret := range []string{fmt.Sprintf("%x", sha256.Sum256(chunk)), f.Server.Host, "/chunks/"} {
+					if strings.Contains(local.String(), secret) {
+						t.Errorf("the log holds %q:\n%s", secret, local.String())
+					}
+				}
+			})
+		})
+	}
 }

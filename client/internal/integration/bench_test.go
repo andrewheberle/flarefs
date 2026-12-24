@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andrewheberle/flarefs/client/internal/data"
 	"github.com/andrewheberle/flarefs/client/internal/scenario"
 )
 
@@ -142,6 +143,29 @@ func TestScenariosRetryScrapeEnds(t *testing.T) {
 	}
 	if took := time.Since(start); took > 2*scrapeWithin {
 		t.Errorf("noteRetries took %s, want about %s", took, scrapeWithin)
+	}
+}
+
+// TestScenariosRetryQuotesTheLog checks that a retry fails the check with
+// the line the mount logged of it, and no other. Its name has CI run it
+// with TestScenarios.
+func TestScenariosRetryQuotesTheLog(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintln(w, `flarefs_chunk_transfer_retries_total{direction="upload"} 1`)
+	}))
+	t.Cleanup(srv.Close)
+	const line = `level=DEBUG msg="trying a chunk transfer again" direction=upload cause=EOF`
+	log := filepath.Join(t.TempDir(), "mount.log")
+	if err := os.WriteFile(log, []byte("level=INFO msg=mounted\n"+line+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := &mountsTarget{t: t, mounts: map[string]*mount{"a": {log: log}}, addrs: map[string]string{"a": srv.Listener.Addr().String()}}
+	if err := m.noteRetries(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	const want = "a chunk transfer stalled or failed: session a tried 1 upload requests again\n  session a: " + line
+	if err := m.retries.Err(); err == nil || err.Error() != want {
+		t.Errorf("Err = %v, want %s", err, want)
 	}
 }
 
@@ -343,18 +367,30 @@ const scrapeWithin = 5 * time.Second
 // called once for each mount, as it's replaced or the scenario ends.
 func (m *mountsTarget) noteRetries(ctx context.Context) error {
 	m.mu.Lock()
-	addrs := maps.Clone(m.addrs)
+	addrs, mounts := maps.Clone(m.addrs), maps.Clone(m.mounts)
 	m.mu.Unlock()
 	// The stall watchdog needs the lock to kill a mount that doesn't answer,
 	// and has stopped by the scenario's end.
 	ctx, cancel := context.WithTimeout(ctx, scrapeWithin)
 	defer cancel()
 	for s, addr := range addrs {
-		if err := m.retries.Add(ctx, http.DefaultClient, s, "http://"+addr+"/metrics"); err != nil {
+		if err := m.retries.Add(ctx, http.DefaultClient, s, "http://"+addr+"/metrics", mounts[s].retryLines); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// retryLines returns the lines m logged of the chunk requests it tried
+// again.
+func (m *mount) retryLines() []string {
+	var lines []string
+	for line := range strings.Lines(m.logText()) {
+		if strings.Contains(line, `msg="`+data.RetryMessage+`"`) {
+			lines = append(lines, strings.TrimSpace(line))
+		}
+	}
+	return lines
 }
 
 func (m *mountsTarget) all() []*mount {

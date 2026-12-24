@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/andrewheberle/flarefs/client/internal/logattr"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -54,6 +55,10 @@ const defaultStallAfter = 30 * time.Second
 
 // errStalled is why a try that stalled was cancelled.
 var errStalled = errors.New("nothing was sent or received")
+
+// RetryMessage is the message of the debug line logged for each request
+// tried again. The scenario suite looks for it.
+const RetryMessage = "trying a chunk transfer again"
 
 // Fetcher downloads chunks.
 type Fetcher interface {
@@ -106,9 +111,11 @@ type HTTPFetcher struct {
 	// anything before it's cancelled as stalled; zero means 30 s. Only
 	// tests set it.
 	StallAfter time.Duration
-	// Logger, if set, is warned of each try that stalls.
+	// Logger, if set, is warned of each try that stalls, and told at debug
+	// level why each request is tried again.
 	Logger *slog.Logger
-	// OnRetry, if set, is told of each request tried again.
+	// OnRetry, if set, is told of each request tried again. It isn't told
+	// when net/http replaces a reused connection that turned out to be closed.
 	OnRetry func(upload bool)
 	// backoff is the first wait between tries; zero means defaultBackoff.
 	backoff time.Duration
@@ -245,6 +252,7 @@ func (f HTTPFetcher) do(ctx context.Context, method string, hash [32]byte, body 
 			return answer{}, ctx.Err()
 		}
 		wait = min(wait*2, maxBackoff)
+		f.logRetry(ctx, method, cause)
 		if f.OnRetry != nil {
 			f.OnRetry(method == http.MethodPut)
 		}
@@ -257,11 +265,29 @@ func (f HTTPFetcher) warnStalled(ctx context.Context, method string) {
 	if f.Logger == nil {
 		return
 	}
-	direction := "download"
-	if method == http.MethodPut {
-		direction = "upload"
+	f.Logger.WarnContext(ctx, "a chunk transfer stalled", slog.String("direction", direction(method)), slog.Duration("waited", f.stallAfter()))
+}
+
+// logRetry logs that a request is tried again, and why. The cause stays on
+// the machine, as it can hold an address.
+func (f HTTPFetcher) logRetry(ctx context.Context, method string, cause error) {
+	if f.Logger == nil {
+		return
 	}
-	f.Logger.WarnContext(ctx, "a chunk transfer stalled", slog.String("direction", direction), slog.Duration("waited", f.stallAfter()))
+	// net/http's error names the URL, which holds the chunk's hash.
+	var withURL *url.Error
+	if errors.As(cause, &withURL) {
+		cause = withURL.Err
+	}
+	f.Logger.DebugContext(ctx, RetryMessage, slog.String("direction", direction(method)), logattr.Local("cause", cause))
+}
+
+// direction names which way a request with method carries its chunk.
+func direction(method string) string {
+	if method == http.MethodPut {
+		return "upload"
+	}
+	return "download"
 }
 
 func (f HTTPFetcher) stallAfter() time.Duration {
