@@ -506,11 +506,8 @@ function randomSalt(): number {
   return Math.floor(Math.random() * 2 ** 32);
 }
 
-/**
- * Through `client`, saves chunks 1 and 2 (salted) to a new file `name` in
- * `folder` as two Generations, closes it, and deletes it unless `unlink` is false.
- */
-async function deleteOne(client: TestClient, folder: string, name: string, salt: number, unlink = true): Promise<bigint> {
+/** Through `client`, saves chunks 1 and 2 (salted) to a new file `name` in `folder` as two Generations, and closes it. */
+async function saveOne(client: TestClient, folder: string, name: string, salt: number): Promise<{ id: bigint; folderId: bigint }> {
   const made = resultOf(
     await client.call({
       case: "open",
@@ -539,9 +536,13 @@ async function deleteOne(client: TestClient, folder: string, name: string, salt:
     );
   }
   resultOf(await client.call({ case: "release", value: { handle: opened.handle } }), "release");
-  if (unlink) {
-    resultOf(await client.call({ case: "unlink", value: { folder: made.entry?.id ?? 0n, name } }), "unlink");
-  }
+  return { id, folderId: made.entry?.id ?? 0n };
+}
+
+/** Saves a file as {@link saveOne} does, then deletes it. */
+async function deleteOne(client: TestClient, folder: string, name: string, salt: number): Promise<bigint> {
+  const { id, folderId } = await saveOne(client, folder, name, salt);
+  resultOf(await client.call({ case: "unlink", value: { folder: folderId, name } }), "unlink");
   return id;
 }
 
@@ -550,8 +551,7 @@ describe("listing and restoring deleted files over a Session", () => {
     const a = await connect();
     await a.call(hello());
     const folder = `d-${crypto.randomUUID()}`;
-    const salt = Math.floor(Math.random() * 2 ** 32);
-    const id = await deleteOne(a, folder, "report.docx", salt);
+    const id = await deleteOne(a, folder, "report.docx", randomSalt());
     const listed = resultOf(await a.call({ case: "listDeleted", value: { path: [folder] } }), "listDeleted");
     expect(listed.more).toBe(false);
     expect(listed.files).toHaveLength(1);
@@ -589,7 +589,7 @@ describe("listing and restoring deleted files over a Session", () => {
     const a = await connect();
     await a.call(hello());
     const folder = `d-${crypto.randomUUID()}`;
-    const id = await deleteOne(a, folder, "report.docx", Math.floor(Math.random() * 2 ** 32));
+    const id = await deleteOne(a, folder, "report.docx", randomSalt());
     const target = resultOf(
       await a.call({
         case: "open",
@@ -635,13 +635,6 @@ describe("logging restores over a Session", () => {
     return { id: opened.entry?.id ?? 0n, handle: opened.handle };
   }
 
-  /** Saves `name` in a new folder in two Generations, and closes it. */
-  async function saveOne(client: TestClient, name: string): Promise<{ folder: string; id: bigint }> {
-    const folder = `secret-${crypto.randomUUID()}`;
-    const id = await deleteOne(client, folder, name, randomSalt(), false);
-    return { folder, id };
-  }
-
   /** Makes every delete so far too long ago for a new file to take its history. */
   function endTunneling(): Promise<void> {
     return runInDurableObject(env.VOLUMES.get(env.VOLUMES.idFromName("dev")), (_, state) => {
@@ -653,7 +646,8 @@ describe("logging restores over a Session", () => {
     const lines = restoreLines();
     const a = await connect({}, toVolume("dev", "FlareFS dev", undefined, DEVICE));
     await a.call({ case: "hello", value: { protocolVersion: 1, machine: "desk-7", deviceId: DEVICE } });
-    const { folder, id } = await saveOne(a, "Payroll 2026.DOCX");
+    const folder = `secret-${crypto.randomUUID()}`;
+    const { id } = await saveOne(a, folder, "Payroll 2026.DOCX", randomSalt());
     const into = await target(a, [folder, "Payroll 2026.DOCX"], Disposition.OPEN);
     expect(lines()).toEqual([]);
     resultOf(
@@ -690,7 +684,9 @@ describe("logging restores over a Session", () => {
     const a = await connect();
     await a.call(hello());
     const folder = `secret-${crypto.randomUUID()}`;
-    const id = await deleteOne(a, folder, "Payroll", randomSalt(), deleted);
+    const id = deleted
+      ? await deleteOne(a, folder, "Payroll", randomSalt())
+      : (await saveOne(a, folder, "Payroll", randomSalt())).id;
     if (!tunnels) {
       await endTunneling();
     }
@@ -725,7 +721,7 @@ describe("logging restores over a Session", () => {
     const folder = `secret-${crypto.randomUUID()}`;
     const old = await deleteOne(a, folder, "Payroll.xlsx", randomSalt());
     // Saved again within 15 seconds, as Office replaces a document.
-    const id = await deleteOne(a, folder, "Payroll.xlsx", randomSalt(), false);
+    const { id } = await saveOne(a, folder, "Payroll.xlsx", randomSalt());
     const into = await target(a, [folder, "Payroll.xlsx"], Disposition.OPEN);
     resultOf(
       await a.call({ case: "restore", value: { ...into, baseGeneration: 2n, historyId: old, fromId: old, fromGeneration: 1n } }),
@@ -737,11 +733,29 @@ describe("logging restores over a Session", () => {
     a.close();
   });
 
+  it("logs a restore into a new file as another file's, though it took a name the file left moments ago", async () => {
+    const lines = restoreLines();
+    const a = await connect();
+    await a.call(hello());
+    const folder = `secret-${crypto.randomUUID()}`;
+    const { id } = await saveOne(a, folder, "Payroll.docx", randomSalt());
+    const old = await target(a, [folder, "Payroll.docx"], Disposition.OPEN);
+    resultOf(await a.call({ case: "rename", value: { ...old, to: [folder, "Payroll old.docx"], replace: false } }), "rename");
+    const made = await target(a, [folder, "Payroll.docx"], Disposition.CREATE);
+    resultOf(
+      await a.call({ case: "restore", value: { ...made, baseGeneration: 0n, historyId: id, fromId: id, fromGeneration: 1n } }),
+      "restore",
+    );
+    expect(lines()).toMatchObject([{ into: "another file", file: Number(made.id), generation: 1, superseded: null }]);
+    a.close();
+  });
+
   it("logs nothing for a refused restore", async () => {
     const lines = restoreLines();
     const a = await connect();
     await a.call(hello());
-    const { folder, id } = await saveOne(a, "Payroll.docx");
+    const folder = `secret-${crypto.randomUUID()}`;
+    const { id } = await saveOne(a, folder, "Payroll.docx", randomSalt());
     const into = await target(a, [folder, "Payroll.docx"], Disposition.OPEN);
     const stale = await a.call({ case: "restore", value: { ...into, baseGeneration: 1n, historyId: id, fromId: id, fromGeneration: 1n } });
     expect(resultOf(stale, "error").code).toBe(Code.STALE_GENERATION);
@@ -755,7 +769,8 @@ describe("logging restores over a Session", () => {
     const lines = restoreLines();
     const a = await connect();
     await a.call(hello());
-    const { folder, id } = await saveOne(a, "Payroll.docx");
+    const folder = `secret-${crypto.randomUUID()}`;
+    const { id } = await saveOne(a, folder, "Payroll.docx", randomSalt());
     const full = await connect({}, toVolume("dev", "FlareFS dev", 1));
     await full.call(hello());
     const made = await target(full, [folder, "Payroll (restored).docx"], Disposition.CREATE);

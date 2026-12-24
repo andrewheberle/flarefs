@@ -158,7 +158,7 @@ To go from a client's trace to the Worker's, take the Ray ID on the client's `ch
 
 **What they hold.** Treat both as personal data. Anyone with access to the account's observability data can read them:
 
-- Traces give the names of the KV keys the Worker uses, and the OAuth server's keys (ADR 0034) contain the user's email address. The logs name the **Principal** too, such as when someone signs in.
+- Traces give the names of the KV keys the Worker uses, and the OAuth server's keys (ADR 0034) contain the user's email address. The logs name the **Principal** too, such as when someone signs in, and a line for each restore gives the machine's name and the file's extension too.
 - Both give each request's city and the **Volume**'s ID.
 
 **Sending them elsewhere.** `"destinations"` in either block exports it to an OpenTelemetry service, such as Grafana Cloud, and `"persist": false` beside it stops Cloudflare keeping a copy: see [Cloudflare's guide](https://developers.cloudflare.com/workers/observability/opentelemetry-export/). An export sends those email addresses to that service, under its own retention and access. The Worker's spans don't join the client's traces there, as Cloudflare doesn't yet pass trace context to or from other services.
@@ -179,7 +179,7 @@ To go from a client's trace to the Worker's, take the Ray ID on the client's `ch
 - `restored a Generation`: one for each file `flarefs history` restored, whether an earlier **Generation** or a deleted file. It covers only those: files put back from a **Backup** with `flarefs restore --to-volume` look like any other save. To keep these lines past seven days, export the logs (Sending them elsewhere, above). It has:
   - **Who:** the **Principal**, the **Device** (`null` for a sign-in without one) and the machine's name, as the client reported it.
   - **Which file:** `file` is the ID of the file restored into, as `flarefs history` shows it, and `extension` is its name's extension, such as `*.docx`, or `*` if it has none. The name and path are left out on purpose, as a name that's been logged or exported can't be taken back.
-  - **What changed:** `generation` is the file's new **Generation**, `superseded` the one it replaced (`null` for a new file), and `from` the one restored, as `<id>:<generation>`.
+  - **What changed:** `generation` is the file's new **Generation**, `superseded` the one it replaced (`null` for a file never saved to before, such as a new one), and `from` the one restored, as `<id>:<generation>`.
   - **Where it went:** `into` is `existing file`, `deleted file's old path`, or `another file`, such as a new one beside it.
 - `mcp tool call`: one per agent's call to the MCP server, with the **Principal**, the OAuth client (none for a **Service account**'s key), the tool, the **Volume**, the file's ID, the result and how long it took, and no file names (ADR 0035). An agent's **Grant** is listed and revoked like any other.
 
