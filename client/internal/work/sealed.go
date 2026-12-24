@@ -440,7 +440,7 @@ func (s *sealedFile) WriteAt(p []byte, off int64) (int, error) {
 }
 
 // writeAt is WriteAt, with ctx for reading blocks never written from a
-// sparse file's src.
+// sparse file's src. If it fails partway, it puts the file back: see undo.
 func (s *sealedFile) writeAt(ctx context.Context, p []byte, off int64) (int, error) {
 	if off < 0 {
 		return 0, fmt.Errorf("writing at %d: negative offset", off)
@@ -448,14 +448,86 @@ func (s *sealedFile) writeAt(ctx context.Context, p []byte, off int64) (int, err
 	if len(p) == 0 {
 		return 0, nil
 	}
+	u := undo{size: s.size}
+	defer u.release()
 	if off > s.size {
-		if err := s.grow(ctx, off); err != nil {
+		if err := s.grow(ctx, off, &u); err != nil {
+			s.undo(&u)
 			return 0, err
 		}
 	}
+	if err := s.write(ctx, p, off, &u); err != nil {
+		s.undo(&u)
+		return 0, err
+	}
+	return len(p), nil
+}
+
+// undo is what a write or growth, which may take several steps, needs to
+// put the file back as it was, if it fails partway.
+type undo struct {
+	// size is the content's size before the call.
+	size int64
+	// old holds the content from before the call of each block within
+	// size that it seals again from what it read: those it covers only
+	// partly, and the last, if the call makes it longer.
+	old []oldBlock
+	// holes are the blocks of a sparse file, by index, that were holes
+	// before the call wrote them.
+	holes spans
+	// tried says the call tried to change the file.
+	tried bool
+}
+
+// oldBlock is block i's content from before a call, in a buffer from
+// buffers.
+type oldBlock struct {
+	i    int64
+	b    []byte
+	done func()
+}
+
+// has says whether u holds block i's old content.
+func (u *undo) has(i int64) bool {
+	for _, o := range u.old {
+		if o.i == i {
+			return true
+		}
+	}
+	return false
+}
+
+// keep returns a buffer to hold block i's old content, of n bytes.
+func (u *undo) keep(i int64, n int) []byte {
+	b, done := buffer(n)
+	u.old = append(u.old, oldBlock{i: i, b: b, done: done})
+	return b
+}
+
+// release gives back u's buffers.
+func (u *undo) release() {
+	for _, o := range u.old {
+		o.done()
+	}
+}
+
+// write writes p at off, which is within the content or at its end,
+// noting in u what's needed to undo it.
+func (s *sealedFile) write(ctx context.Context, p []byte, off int64, u *undo) error {
 	end := off + int64(len(p))
 	size := max(s.size, end)
 	first, last := off/blockSize, (end-1)/blockSize
+	var holes spans
+	if s.src != nil {
+		// Before present is changed: add may change its array.
+		holes = spans{{first, last + 1}}.without(s.present.within(first, last+1))
+	}
+	// The last block within the size before the call, which a write past
+	// it makes longer.
+	tail := int64(-1)
+	if u.size%blockSize > 0 && end > u.size {
+		tail = u.size / blockSize
+	}
 	out, done := buffer(int((last - first + 1) * slotSize))
 	defer done()
 	out = out[:0]
@@ -465,11 +537,23 @@ func (s *sealedFile) writeAt(ctx context.Context, p []byte, off int64) (int, err
 		start := i * blockSize
 		b := block[:min(blockSize, size-start)]
 		// A block p covers only part of keeps the rest of what it held,
-		// and is zeros past its old end.
-		if off > start || end < start+int64(len(b)) {
+		// and is zeros past its old end. One within the old size that
+		// isn't a hole keeps its old content, as does the old last block,
+		// if made longer: a hole goes back to being one instead.
+		partly := off > start || end < start+int64(len(b))
+		keep := (partly || i == tail) && start < u.size && !u.has(i) && !holes.overlaps(i, i+1)
+		switch {
+		case partly:
 			clear(b)
 			if err := s.readInto(ctx, i, b); err != nil {
-				return 0, err
+				return err
+			}
+			if keep {
+				copy(u.keep(i, int(min(blockSize, u.size-start))), b)
+			}
+		case keep:
+			if err := s.readInto(ctx, i, u.keep(i, int(u.size-start))); err != nil {
+				return err
 			}
 		}
 		copy(b[max(off-start, 0):], p[max(start-off, 0):])
@@ -482,23 +566,100 @@ func (s *sealedFile) writeAt(ctx context.Context, p []byte, off int64) (int, err
 		s.present = s.present.add(first, last+1)
 	}
 	if err := ctx.Err(); err != nil {
-		return 0, err
+		return err
 	}
 	s.changes++
-	if _, err := s.f.WriteAt(out, int64(headerSize)+first*slotSize); err != nil {
-		s.undoGrowth()
-		return 0, fmt.Errorf("writing blocks %d to %d: %w", first, last, err)
+	u.tried = true
+	at := int64(headerSize) + first*slotSize
+	for _, h := range holes {
+		u.holes = u.holes.add(h.start, h.end)
+	}
+	if _, err := s.f.WriteAt(out, at); err != nil {
+		return fmt.Errorf("writing blocks %d to %d: %w", first, last, err)
 	}
 	s.size = size
-	return len(p), nil
+	return nil
+}
+
+// undo puts the file back after a write or growth that failed partway,
+// such as on a full disk, so that it reads and can be committed. The file
+// is cut to its size from before the call, which removes the blocks added
+// past the old end, whole or torn. Each block the call sealed again from
+// what it read is sealed again from what it held, at its old length, in
+// the space it had. Each block of a sparse file that was a hole, and that
+// the failure tore, is made one again, by zeroing the bytes written to its
+// slot, which may be all the space it has. None of it fetches anything,
+// or needs more space.
+//
+// A block the call covered whole, at its old length, keeps what it holds:
+// its new content, if written whole, but if the failure tore it, it no
+// longer opens, as its old content isn't known. On a disk that writes in
+// place, overwriting needs no space, so a full one doesn't cause it.
+//
+// If the file can't be cut, its size is taken from it instead, and a block
+// that can't be put back stays as the failure left it.
+func (s *sealedFile) undo(u *undo) {
+	if !u.tried {
+		return
+	}
+	if err := s.f.Truncate(storedSize(u.size)); err != nil {
+		s.resync()
+		return
+	}
+	s.size = u.size
+	for _, o := range u.old {
+		_, _ = s.f.WriteAt(s.sealBlock(nil, o.i, o.b), int64(headerSize)+o.i*slotSize)
+	}
+	// Blocks past the old end are gone, and those that open were written
+	// whole: the rest are made holes again.
+	holes := u.holes.within(0, (u.size+blockSize-1)/blockSize)
+	gone := u.holes.without(holes)
+	for _, h := range holes {
+		for i := h.start; i < h.end; i++ {
+			if s.holeAgain(i) {
+				gone = gone.add(i, i+1)
+			}
+		}
+	}
+	s.present = s.present.without(gone)
+}
+
+// holeAgain makes block i, of a sparse file, a hole again after a call
+// that wrote it failed, unless it opens, being written whole: it zeros
+// the slot up to its last byte that isn't zero, as the rest of it may have
+// no space. It says whether block i is a hole now.
+func (s *sealedFile) holeAgain(i int64) bool {
+	raw, done := buffer(slotLen(i, s.size))
+	defer done()
+	at := int64(headerSize) + i*slotSize
+	n, err := s.f.ReadAt(raw, at)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return false
+	}
+	raw = raw[:n]
+	if n == slotLen(i, s.size) && !isZero(raw) {
+		nonce := s.aead.NonceSize()
+		aad := blockAAD(i)
+		if _, err := s.aead.Open(nil, raw[:nonce], raw[nonce:], aad[:]); err == nil {
+			return false
+		}
+	}
+	written := len(raw)
+	for written > 0 && raw[written-1] == 0 {
+		written--
+	}
+	if written == 0 {
+		return true
+	}
+	_, err = s.f.WriteAt(zeros[:written], at)
+	return err == nil
 }
 
 // undoGrowth cuts the file back to its size before a write that failed
 // partway, such as on a full disk: blocks it added past the old end, whole
 // or torn, would otherwise stay in the file, and a torn one would fail
-// every later read of it, or every snapshot of the file. A block inside
-// the old end the failure tore still doesn't open. If the file can't be
-// cut, the size is taken from it instead.
+// every later read of it, or every snapshot of the file. If the file can't
+// be cut, the size is taken from it instead.
 func (s *sealedFile) undoGrowth() {
 	if err := s.f.Truncate(storedSize(s.size)); err != nil {
 		s.resync()
@@ -528,15 +689,16 @@ func (s *sealedFile) sealBlock(out []byte, i int64, b []byte) []byte {
 	return s.aead.Seal(out, out[at:], b, aad[:])
 }
 
-// grow fills the content with zeros up to size, a megabyte at a time.
-// Unlike a plaintext file's, the gap isn't sparse: each block of it is
-// written, sealed. A sparse file's is: see growSparse.
-func (s *sealedFile) grow(ctx context.Context, size int64) error {
+// grow fills the content with zeros up to size, a megabyte at a time,
+// noting in u what's needed to undo it. Unlike a plaintext file's, the gap
+// isn't sparse: each block of it is written, sealed. A sparse file's is:
+// see growSparse.
+func (s *sealedFile) grow(ctx context.Context, size int64, u *undo) error {
 	if s.src != nil {
-		return s.growSparse(ctx, size)
+		return s.growSparse(ctx, size, u)
 	}
 	for s.size < size {
-		if _, err := s.writeAt(ctx, zeros[:min(int64(len(zeros)), size-s.size)], s.size); err != nil {
+		if err := s.write(ctx, zeros[:min(int64(len(zeros)), size-s.size)], s.size, u); err != nil {
 			return err
 		}
 	}
@@ -546,7 +708,7 @@ func (s *sealedFile) grow(ctx context.Context, size int64) error {
 // growSparse grows a sparse file to size, leaving the new blocks holes,
 // which read as zeros as they're past horizon. Only a last block cut short
 // that was written is sealed again, with zeros to its new end.
-func (s *sealedFile) growSparse(ctx context.Context, size int64) error {
+func (s *sealedFile) growSparse(ctx context.Context, size int64, u *undo) error {
 	if part := s.size % blockSize; part > 0 {
 		i := s.size / blockSize
 		hole, err := s.isHole(ctx, i)
@@ -555,7 +717,7 @@ func (s *sealedFile) growSparse(ctx context.Context, size int64) error {
 		}
 		if !hole {
 			stop := min((i+1)*blockSize, size)
-			if _, err := s.writeAt(ctx, zeros[:stop-s.size], s.size); err != nil {
+			if err := s.write(ctx, zeros[:stop-s.size], s.size, u); err != nil {
 				return err
 			}
 		}
@@ -564,8 +726,8 @@ func (s *sealedFile) growSparse(ctx context.Context, size int64) error {
 		return nil
 	}
 	s.changes++
+	u.tried = true
 	if err := s.f.Truncate(storedSize(size)); err != nil {
-		s.resync()
 		return fmt.Errorf("growing to %d: %w", size, err)
 	}
 	s.size = size
@@ -613,7 +775,13 @@ func (s *sealedFile) truncate(ctx context.Context, size int64) error {
 	case size < 0:
 		return fmt.Errorf("truncating to %d: negative size", size)
 	case size > s.size:
-		return s.grow(ctx, size)
+		u := undo{size: s.size}
+		defer u.release()
+		if err := s.grow(ctx, size, &u); err != nil {
+			s.undo(&u)
+			return err
+		}
+		return nil
 	case size == s.size:
 		return nil
 	}
