@@ -629,7 +629,11 @@ func (s *sealedFile) write(ctx context.Context, p []byte, off int64, u *undo) er
 // place, overwriting needs no space, so a full one doesn't cause it.
 //
 // If the file can't be cut, its size is taken from it instead, and a block
-// that can't be put back stays as the failure left it.
+// that can't be put back stays as the failure left it. An old last block
+// the call made longer doesn't open between its old slot being written
+// back and the file being cut, so if the client stops there, or the cut
+// fails, its changes since the last save are lost: the rest of them are
+// recovered on restart, as a Recovered copy (ADR 0014).
 func (s *sealedFile) restore(u *undo) {
 	if !u.tried {
 		return
