@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { formatNumber } from "../src/mcp/documents/excel";
+import sandbox from "../src/mcp/documents/sandbox";
+import { ZipArchive, ZipError } from "../src/mcp/documents/zip";
 import { EXTRACTION_VERSION, MAX_DOCUMENT_BYTES, MAX_UNZIPPED_BYTES, extractDocument, type Extraction } from "../src/mcp/documents/extract";
 import { compoundFile, docx, pdf, pptx, wordParagraph, xlsx, zip } from "./documents";
 
@@ -220,13 +222,13 @@ describe("taking the text out of a PDF", () => {
 
 describe("refusing what isn't a document it can read", () => {
   it.each([
-    { name: "a Word 97-2003 document", stream: "WordDocument", reason: "older-format", format: "a Word 97-2003 document (.doc)" },
-    { name: "an Excel 97-2003 workbook", stream: "Workbook", reason: "older-format", format: "an Excel 97-2003 workbook (.xls)" },
-    { name: "a PowerPoint 97-2003 presentation", stream: "PowerPoint Document", reason: "older-format", format: "a PowerPoint 97-2003 presentation (.ppt)" },
-    { name: "an Office document protected by a password", stream: "EncryptedPackage", reason: "encrypted", format: "an Office document" },
-    { name: "another compound file", stream: "__substg1.0_0037001F", reason: "not-a-document", format: "a compound file (application/x-ole-storage)" },
-  ])("tells $name by its streams", async ({ stream, reason, format }) => {
-    expect(await extractDocument(compoundFile(stream))).toEqual({ kind: "refused", reason, format });
+    { name: "a Word 97-2003 document", stream: "WordDocument", reason: "older-format", format: "a Word 97-2003 document (.doc)", newer: ".docx" },
+    { name: "an Excel 97-2003 workbook", stream: "Workbook", reason: "older-format", format: "an Excel 97-2003 workbook (.xls)", newer: ".xlsx" },
+    { name: "a PowerPoint 97-2003 presentation", stream: "PowerPoint Document", reason: "older-format", format: "a PowerPoint 97-2003 presentation (.ppt)", newer: ".pptx" },
+    { name: "an Office document protected by a password", stream: "EncryptedPackage", reason: "encrypted", format: "an Office document", newer: null },
+    { name: "another compound file", stream: "__substg1.0_0037001F", reason: "not-a-document", format: "a compound file (application/x-ole-storage)", newer: null },
+  ])("tells $name by its streams", async ({ stream, reason, format, newer }) => {
+    expect(await extractDocument(compoundFile(stream))).toEqual({ kind: "refused", reason, format, newer });
   });
 
   it("refuses a damaged compound file", async () => {
@@ -293,5 +295,23 @@ describe("refusing what isn't a document it can read", () => {
 
   it("refuses what isn't a PDF, an Office document or a compound file", async () => {
     expect(await extractDocument(new TextEncoder().encode("plain text"))).toMatchObject({ kind: "refused", reason: "not-a-document" });
+  });
+});
+
+describe("reading a ZIP archive within a budget", () => {
+  it("refuses a stored entry larger than what's left of the budget, whatever size it claims", () => {
+    const archive = new ZipArchive(zip([{ name: "a", data: "x".repeat(100), stored: true, claimedSize: 1 }]), 50);
+    expect(() => archive.read("a")).toThrow(new ZipError("too-large-unzipped"));
+  });
+});
+
+describe("the Dynamic Worker's entry point", () => {
+  it.each([
+    { name: "a page that isn't a number", query: "?fromPage=abc&maxChars=10" },
+    { name: "a page of 0", query: "?fromPage=0" },
+  ])("starts at the first page for $name", async ({ query }) => {
+    const response = await sandbox.fetch(new Request(`https://documents.flarefs.invalid/extract${query}`, { method: "POST", body: pdf([["One"], ["Two"]]) }));
+    const got = documentOf(await response.json<Extraction>());
+    expect(got.parts[0]?.number).toBe(1);
   });
 });

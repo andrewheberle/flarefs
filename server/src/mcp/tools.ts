@@ -125,7 +125,7 @@ const LENGTH = {
   type: "integer",
   minimum: 4,
   maximum: MAX_TEXT_BYTES,
-  description: `For text: how many bytes to read, at most ${String(MAX_TEXT_BYTES)}, which is also the default.`,
+  description: `For text only: how many bytes to read, at most ${String(MAX_TEXT_BYTES)}, which is also the default. A document's text comes ${MAX_DOCUMENT_CHARS.toLocaleString("en")} characters at a time, whatever this says.`,
 } as const;
 
 const CONTENT_RULES = `Returns UTF-8 text, and UTF-16 text with a byte order mark, up to 256 KiB a call, with offset and length to page through more, and PNG, JPEG, GIF and WebP images up to 5 MiB. Returns the text of PDF, Word (.docx, .docm), Excel (.xlsx, .xlsm) and PowerPoint (.pptx, .pptm) files of up to ${formatSize(MAX_DOCUMENT_BYTES)}, without layout or pictures, up to ${MAX_DOCUMENT_CHARS.toLocaleString("en")} characters a call, each page, slide and sheet labelled: page through PDFs and presentations with page, and Word and Excel files with offset, as the note after the text says. Other files, such as older Office formats (.doc, .xls, .ppt), OpenDocument files and archives, are refused with their type and size.`;
@@ -881,12 +881,14 @@ function refusedType(type: string, size: number): string {
   return `The file is ${type}, ${formatSize(size)}. Only UTF-8 text, UTF-16 text with a byte order mark, PNG, JPEG, GIF and WebP images, and PDF, Word, Excel and PowerPoint documents can be read.`;
 }
 
-/** The newer format to save a file in an older one as, by the older one's extension. */
-const NEWER: readonly (readonly [string, string])[] = [
-  ["(.doc)", ".docx"],
-  ["(.xls)", ".xlsx"],
-  ["(.ppt)", ".pptx"],
-];
+/** The refusal of a document over the size its text can be read from, giving its size and the limit, in bytes too when the two round the same. */
+function tooLarge(what: string, size: number): ToolError {
+  const exact = formatSize(size) === formatSize(MAX_DOCUMENT_BYTES) ? ` (${String(size)} bytes, over ${String(MAX_DOCUMENT_BYTES)})` : "";
+  return new ToolError(
+    `The file is ${what} of ${formatSize(size)}${exact}, over the ${formatSize(MAX_DOCUMENT_BYTES)} the text of a document can be read from.`,
+    "too-large",
+  );
+}
 
 /**
  * Reads a document's text for a call, taking it out in the Dynamic Worker
@@ -907,10 +909,7 @@ async function readDocument(
   }
   const what = identified.label;
   if (size > MAX_DOCUMENT_BYTES) {
-    throw new ToolError(
-      `The file is ${what} of ${formatSize(size)}, over the ${formatSize(MAX_DOCUMENT_BYTES)} the text of a document can be read from.`,
-      "too-large",
-    );
+    throw tooLarge(what, size);
   }
   if (context.documents === null) {
     throw new ToolError(
@@ -955,22 +954,17 @@ function documentRefusal(refusal: Extract<Extraction, { kind: "refused" }>, what
     case "damaged":
       return new ToolError(`The file is ${format}, ${formatSize(size)}, but it's damaged, so its text can't be read.`, "damaged");
     case "too-large":
-      return new ToolError(
-        `The file is ${format} of ${formatSize(size)}, over the ${formatSize(MAX_DOCUMENT_BYTES)} the text of a document can be read from.`,
-        "too-large",
-      );
+      return tooLarge(format, size);
     case "too-large-unzipped":
       return new ToolError(
         `The file is ${format}, ${formatSize(size)}, whose text is over the ${formatSize(MAX_UNZIPPED_BYTES)} unzipped that can be read of a document.`,
         "too-large-unzipped",
       );
-    case "older-format": {
-      const newer = NEWER.find(([older]) => format.endsWith(older))?.[1] ?? "newer";
+    case "older-format":
       return new ToolError(
-        `The file is ${format}, ${formatSize(size)}, an older format whose text FlareFS can't read. Saved in the ${newer} format, as Office's Save As does, it can be read.`,
+        `The file is ${format}, ${formatSize(size)}, an older format whose text FlareFS can't read. Saved in the ${refusal.newer ?? "newer"} format, as Office's Save As does, it can be read.`,
         "older-format",
       );
-    }
     case "not-a-document":
       return new ToolError(refusedType(format, size), "refused-type");
     default: {

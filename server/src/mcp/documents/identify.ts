@@ -41,7 +41,7 @@ export async function identify(type: string, size: number, read: (start: number,
     case "application/x-ole-storage":
       // Only its directory, which the Dynamic Worker reads, tells an older
       // Office format from a newer one protected by a password.
-      return { kind: "document", label: "an Office document in a compound file (an older format, or protected by a password)" };
+      return { kind: "document", label: "a compound file (application/x-ole-storage)" };
     case "application/zip":
       return identifyZip(size, read);
     default:

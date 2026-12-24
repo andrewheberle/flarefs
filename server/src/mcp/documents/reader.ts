@@ -1,5 +1,14 @@
 import SANDBOX from "../../../build/documents-sandbox.txt";
-import { EXTRACTION_VERSION, type DocumentPart, type ExtractOptions, type Extraction } from "./extract";
+import {
+  DOCUMENT_FORMATS,
+  EMPTY_REASONS,
+  EXTRACTION_VERSION,
+  PART_KINDS,
+  REFUSAL_REASONS,
+  type DocumentPart,
+  type ExtractOptions,
+  type Extraction,
+} from "./extract";
 
 /**
  * Takes the text out of documents in a Dynamic Worker (ADR 0035), so a
@@ -98,10 +107,11 @@ export function loaderReader(loader: WorkerLoader): DocumentReader {
   };
 }
 
-const FORMATS = new Set(["pdf", "docx", "docm", "xlsx", "xlsm", "pptx", "pptm"]);
-const KINDS = new Set(["page", "slide", "notes", "sheet", "body", "header", "footer", "footnotes", "endnotes", "comments"]);
-const EMPTY = new Set(["no-text", "not-cells"]);
-const REASONS = new Set(["encrypted", "damaged", "too-large", "too-large-unzipped", "older-format", "not-a-document"]);
+/** Reports whether `value` is one of `options`, narrowing it to their type. */
+function isOneOf<T extends string>(value: unknown, options: readonly T[]): value is T {
+  // Widened, as includes takes only the options' own type, which is what's being checked.
+  return typeof value === "string" && (options as readonly string[]).includes(value);
+}
 
 /**
  * Checks what the Dynamic Worker answered, which crosses a trust boundary,
@@ -114,19 +124,17 @@ export function parseExtraction(value: unknown): Extraction | null {
     return null;
   }
   if (value.kind === "refused") {
-    const { reason, format } = value;
-    if (typeof reason !== "string" || !REASONS.has(reason) || (format !== null && typeof format !== "string")) {
+    const { reason, format, newer } = value;
+    if (!isOneOf(reason, REFUSAL_REASONS) || !isNullableString(format) || !isNullableString(newer)) {
       return null;
     }
-    // Checked against the set of reasons above.
-    return { kind: "refused", reason: reason as Extract<Extraction, { kind: "refused" }>["reason"], format };
+    return { kind: "refused", reason, format, newer };
   }
   const { version, format, parts, count } = value;
   if (
     value.kind !== "document" ||
     typeof version !== "number" ||
-    typeof format !== "string" ||
-    !FORMATS.has(format) ||
+    !isOneOf(format, DOCUMENT_FORMATS) ||
     typeof count !== "number" ||
     !Number.isSafeInteger(count) ||
     !Array.isArray(parts)
@@ -141,8 +149,7 @@ export function parseExtraction(value: unknown): Extraction | null {
     }
     checked.push(part);
   }
-  // Checked against the set of formats above.
-  return { kind: "document", version, format: format as Extract<Extraction, { kind: "document" }>["format"], parts: checked, count };
+  return { kind: "document", version, format, parts: checked, count };
 }
 
 function parsePart(value: unknown): DocumentPart | null {
@@ -151,18 +158,20 @@ function parsePart(value: unknown): DocumentPart | null {
   }
   const { kind, number, name, text, hidden, empty } = value;
   if (
-    typeof kind !== "string" ||
-    !KINDS.has(kind) ||
+    !isOneOf(kind, PART_KINDS) ||
     (number !== null && (typeof number !== "number" || !Number.isSafeInteger(number))) ||
-    (name !== null && typeof name !== "string") ||
+    !isNullableString(name) ||
     typeof text !== "string" ||
     typeof hidden !== "boolean" ||
-    (empty !== null && (typeof empty !== "string" || !EMPTY.has(empty)))
+    (empty !== null && !isOneOf(empty, EMPTY_REASONS))
   ) {
     return null;
   }
-  // Checked against the sets of kinds and reasons above.
-  return { kind: kind as DocumentPart["kind"], number, name, text, hidden, empty: empty as DocumentPart["empty"] };
+  return { kind, number, name, text, hidden, empty };
+}
+
+function isNullableString(value: unknown): value is string | null {
+  return value === null || typeof value === "string";
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

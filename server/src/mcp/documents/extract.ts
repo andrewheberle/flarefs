@@ -29,10 +29,16 @@ export const MAX_DOCUMENT_BYTES = 5 * 1024 * 1024;
 export const MAX_UNZIPPED_BYTES = 16 * 1024 * 1024;
 
 /** The formats text is taken out of, by their usual extension. */
-export type DocumentFormat = "pdf" | "docx" | "docm" | "xlsx" | "xlsm" | "pptx" | "pptm";
+export const DOCUMENT_FORMATS = ["pdf", "docx", "docm", "xlsx", "xlsm", "pptx", "pptm"] as const;
 
-/** Where in a document a part's text comes from. */
-export type PartKind = "page" | "slide" | "notes" | "sheet" | "body" | "header" | "footer" | "footnotes" | "endnotes" | "comments";
+/** A format text is taken out of: one of {@link DOCUMENT_FORMATS}. */
+export type DocumentFormat = (typeof DOCUMENT_FORMATS)[number];
+
+/** Where in a document a part's text can come from. */
+export const PART_KINDS = ["page", "slide", "notes", "sheet", "body", "header", "footer", "footnotes", "endnotes", "comments"] as const;
+
+/** Where in a document a part's text comes from: one of {@link PART_KINDS}. */
+export type PartKind = (typeof PART_KINDS)[number];
 
 /** A part of a document, with its text. */
 export interface DocumentPart {
@@ -48,11 +54,17 @@ export interface DocumentPart {
   readonly empty: EmptyReason | null;
 }
 
-/** Why a part has no text: none was found, as on a scanned page; or a sheet that holds a chart rather than cells. */
-export type EmptyReason = "no-text" | "not-cells";
+/** Why a part can have no text: none was found, as on a scanned page; or a sheet that holds a chart rather than cells. */
+export const EMPTY_REASONS = ["no-text", "not-cells"] as const;
+
+/** Why a part has no text: one of {@link EMPTY_REASONS}. */
+export type EmptyReason = (typeof EMPTY_REASONS)[number];
 
 /** Why a file's text can't be taken out. */
-export type RefusalReason = "encrypted" | "damaged" | "too-large" | "too-large-unzipped" | "older-format" | "not-a-document";
+export const REFUSAL_REASONS = ["encrypted", "damaged", "too-large", "too-large-unzipped", "older-format", "not-a-document"] as const;
+
+/** Why a file's text can't be taken out: one of {@link REFUSAL_REASONS}. */
+export type RefusalReason = (typeof REFUSAL_REASONS)[number];
 
 /** What taking a file's text out gives. */
 export type Extraction =
@@ -70,6 +82,8 @@ export type Extraction =
       readonly reason: RefusalReason;
       /** What the file is, for people, such as "a Word 97-2003 document (.doc)", where it's known. */
       readonly format: string | null;
+      /** For an older format, the extension of the newer one to save it in, such as ".docx"; otherwise `null`. */
+      readonly newer: string | null;
     };
 
 /** Which of a PDF's pages to take out, as reading one from near its end needn't take out every page. */
@@ -98,8 +112,8 @@ export async function extractDocument(bytes: Uint8Array, options: ExtractOptions
 }
 
 /** A refusal, for `reason`. */
-export function refused(reason: RefusalReason, format: string | null = null): Extraction {
-  return { kind: "refused", reason, format };
+export function refused(reason: RefusalReason, format: string | null = null, newer: string | null = null): Extraction {
+  return { kind: "refused", reason, format, newer };
 }
 
 function startsWith(bytes: Uint8Array, magic: readonly number[]): boolean {
@@ -169,11 +183,11 @@ function officeParts(archive: ZipArchive, main: { path: string; format: Document
 }
 
 /** The streams that tell what a compound file is, by name. */
-const COMPOUND: readonly { readonly stream: string; readonly format: string }[] = [
-  { stream: "WordDocument", format: "a Word 97-2003 document (.doc)" },
-  { stream: "Workbook", format: "an Excel 97-2003 workbook (.xls)" },
-  { stream: "Book", format: "an Excel 5.0 workbook (.xls)" },
-  { stream: "PowerPoint Document", format: "a PowerPoint 97-2003 presentation (.ppt)" },
+const COMPOUND: readonly { readonly stream: string; readonly format: string; readonly newer: string }[] = [
+  { stream: "WordDocument", format: "a Word 97-2003 document (.doc)", newer: ".docx" },
+  { stream: "Workbook", format: "an Excel 97-2003 workbook (.xls)", newer: ".xlsx" },
+  { stream: "Book", format: "an Excel 5.0 workbook (.xls)", newer: ".xlsx" },
+  { stream: "PowerPoint Document", format: "a PowerPoint 97-2003 presentation (.ppt)", newer: ".pptx" },
 ];
 
 /**
@@ -191,7 +205,7 @@ function compoundFile(bytes: Uint8Array): Extraction {
   }
   const older = COMPOUND.find((c) => streams.includes(c.stream));
   if (older !== undefined) {
-    return refused("older-format", older.format);
+    return refused("older-format", older.format, older.newer);
   }
   return refused("not-a-document", "a compound file (application/x-ole-storage)");
 }

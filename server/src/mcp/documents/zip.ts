@@ -163,6 +163,10 @@ export class ZipArchive {
     let out: Uint8Array;
     switch (entry.method) {
       case 0:
+        // Stored as it is, so its real size is known before it's counted.
+        if (data.length > this.#budget) {
+          throw new ZipError("too-large-unzipped");
+        }
         out = data;
         break;
       case 8:
