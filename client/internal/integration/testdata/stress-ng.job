@@ -6,8 +6,8 @@
 # It checks correctness, not speed: --verify is on, each stressor ends on its
 # op count, and the timeout only stops a stressor that hangs. stress-ng counts
 # one it stopped as passed, so TestStressNG reads the timeout from this file
-# and fails if a stressor ran that long. Give the timeout a unit, and keep it
-# well above the slowest stressor's time. CI builds the stress-ng release
+# and fails if a stressor ran that long, on average over its instances. Give
+# the timeout a unit, and keep it well above the slowest stressor's time. CI builds the stress-ng release
 # STRESS_NG_COMMIT pins in .github/workflows/client.yml, but a run by hand may
 # use an older one, so keep to long-standing stressors and options.
 #
@@ -54,9 +54,9 @@ dirmany-ops 128
 dup 2
 dup-ops 16
 
-# Most of its time is a fixed cost, whatever the op count: before the first op,
-# each instance tries a name of every length, and one of every byte value. So
-# more ops add only random names, and fewer save less time than they seem to.
+# At this op count, most of its time is a fixed cost: before the first op, each
+# instance tries a name of every length, and one of every byte value. So the
+# time doesn't follow the count, and more ops check little that's new.
 filename 2
 filename-ops 16
 

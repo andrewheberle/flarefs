@@ -21,8 +21,8 @@ import (
 var stressFailure = regexp.MustCompile(`(?m)^stress-ng: (fail|error):.*$`)
 
 // stressMetric matches a stressor's line in the table metrics-brief prints,
-// for its name and its real time in seconds. The table's two header lines have
-// no numbers, so they don't match.
+// for its name and its real time in seconds. The table's two header lines
+// have no numbers in those columns, so they don't match.
 var stressMetric = regexp.MustCompile(`(?m)^stress-ng: metrc: \[\d+\] (\S+) +\d+ +(\d+\.\d+) `)
 
 // stressTimeout matches the timeout in a job file.
@@ -67,8 +67,8 @@ func stressJobTimeout(job []byte) (time.Duration, error) {
 // own: stress-ng.job, whose stressors end on their op counts, and
 // stress-ng-timed.job, whose stressors run to its timeout. It fails if
 // stress-ng exits non-zero or logs a failure or an error, or if a stressor in
-// stress-ng.job runs to that file's timeout, which stress-ng itself counts as
-// passed. With FLAREFS_POSIX_RESULTS set, it writes each job's output to a log
+// stress-ng.job runs to that file's timeout, on average over its instances,
+// which stress-ng itself counts as passed. With FLAREFS_POSIX_RESULTS set, it writes each job's output to a log
 // named after it in that folder.
 func TestStressNG(t *testing.T) {
 	stressNG, err := exec.LookPath("stress-ng")
