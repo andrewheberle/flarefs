@@ -642,13 +642,10 @@ func TestConflictedCopyWhoseReplyIsLost(t *testing.T) {
 	want := []byte("MINEoriginal content\n")
 	// Held until b, which reaches the server directly, sees the whole
 	// copy: its CreateFile has landed, and only then is its reply lost.
-	lost := make(chan bool, 1)
-	env.proxy.whenUploading(func() {
-		lost <- env.proxy.loseReplies(func() bool {
-			c := conflictedCopyOf(b.dir, name)
-			return c != "" && contentIs(b.path(c), want)
-		}, 30*time.Second)
-	})
+	lost := env.proxy.loseRepliesAtUpload(func() bool {
+		c := conflictedCopyOf(b.dir, name)
+		return c != "" && contentIs(b.path(c), want)
+	}, 30*time.Second)
 	if err := f.Sync(); err == nil {
 		t.Error("the sync succeeded: want it to fail, as the changes didn't reach the file")
 	}

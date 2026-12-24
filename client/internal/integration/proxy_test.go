@@ -221,8 +221,9 @@ type proxy struct {
 	accepted int
 	down     bool
 	stalled  bool
-	// holding holds what the server sends on the Session's connections.
-	holding bool
+	// holding holds what the server sends on the Session's connections,
+	// and holdAtUpload sets it as the next chunk upload starts.
+	holding, holdAtUpload bool
 	// onUpload runs once, the next time a chunk upload starts.
 	onUpload func()
 	// served are the chunks the edge cache has, which answers their GETs:
@@ -601,6 +602,10 @@ func (p *proxy) uploadSeen() {
 	p.mu.Lock()
 	fn := p.onUpload
 	p.onUpload = nil
+	if p.holdAtUpload {
+		// Before the upload goes on, so no reply after it gets through.
+		p.holding, p.holdAtUpload = true, false
+	}
 	p.mu.Unlock()
 	if fn != nil {
 		go fn()
@@ -633,26 +638,31 @@ func (p *proxy) isHolding() bool {
 	return p.holding
 }
 
-// loseReplies holds what the server sends on the Session's connections,
-// while what the client sends goes on, until landed reports true or
-// timeout passes, and then cuts every connection: the server acts on the
-// calls sent meanwhile, and their replies are lost. Chunk requests and
-// their responses go on as usual. It reports whether landed did.
-func (p *proxy) loseReplies(landed func() bool, timeout time.Duration) bool {
+// loseRepliesAtUpload holds what the server sends on the Session's
+// connections from the moment the next chunk upload starts, before the
+// upload goes on, while what the client sends goes on. Once landed reports
+// true, or timeout passes, it cuts every connection: the server acted on
+// the calls sent meanwhile, and their replies are lost. Chunk requests and
+// their responses go on as usual. The channel reports whether landed did.
+func (p *proxy) loseRepliesAtUpload(landed func() bool, timeout time.Duration) <-chan bool {
+	done := make(chan bool, 1)
 	p.mu.Lock()
-	p.holding = true
-	p.mu.Unlock()
-	deadline := time.Now().Add(timeout)
-	ok := landed()
-	for !ok && time.Now().Before(deadline) {
-		time.Sleep(50 * time.Millisecond)
-		ok = landed()
+	defer p.mu.Unlock()
+	p.holdAtUpload = true
+	p.onUpload = func() {
+		deadline := time.Now().Add(timeout)
+		ok := landed()
+		for !ok && time.Now().Before(deadline) {
+			time.Sleep(50 * time.Millisecond)
+			ok = landed()
+		}
+		p.cut()
+		p.mu.Lock()
+		p.holding = false
+		p.mu.Unlock()
+		done <- ok
 	}
-	p.cut()
-	p.mu.Lock()
-	p.holding = false
-	p.mu.Unlock()
-	return ok
+	return done
 }
 
 // cut closes every open connection.
