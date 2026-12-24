@@ -111,6 +111,13 @@ func TestNotificationsInvalidateTheKernelCache(t *testing.T) {
 // error, from its metrics.
 func opCount(t *testing.T, m *mount, op string) int {
 	t.Helper()
+	return metricCount(t, m, `flarefs_fs_operation_duration_seconds_count{op="`+op+`",outcome="ok"}`)
+}
+
+// metricCount returns the count of series, a name with any labels, from m's
+// metrics, or 0 if they don't have it.
+func metricCount(t *testing.T, m *mount, series string) int {
+	t.Helper()
 	found := metricsAddr.FindStringSubmatch(m.logText())
 	if found == nil {
 		t.Fatalf("no metrics address in the log:\n%s", m.logText())
@@ -124,8 +131,7 @@ func opCount(t *testing.T, m *mount, op string) int {
 	if err != nil {
 		t.Fatal(err)
 	}
-	count := regexp.MustCompile(`flarefs_fs_operation_duration_seconds_count\{op="` + regexp.QuoteMeta(op) + `",outcome="ok"\} (\d+)`)
-	match := count.FindSubmatch(body)
+	match := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(series) + ` (\d+)`).FindSubmatch(body)
 	if match == nil {
 		return 0
 	}

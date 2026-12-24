@@ -1,8 +1,11 @@
 package winfsp
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -280,6 +283,179 @@ func TestOpenWaitsForAClose(t *testing.T) {
 					}
 				}
 				f.Close(fc)
+			})
+		})
+	}
+}
+
+// TestCloseAsTheWaitEnds has the old open's Close come after an open has
+// stopped waiting for it, but before the open is refused. Nothing is in its
+// way any more, so it goes ahead. The wait is ended by its context here, as a
+// test can't stop between its timer and what follows.
+func TestCloseAsTheWaitEnds(t *testing.T) {
+	const path = `\Docs\a.txt`
+	for _, tt := range []struct {
+		name   string
+		change func(*fakeFS)
+	}{
+		{"replaced", (*fakeFS).replaceA},
+		{"saved elsewhere", func(fake *fakeFS) { fake.savedElsewhere("newer") }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			// Which of the two the wait sees first is random.
+			for range 20 {
+				synctest.Test(t, func(t *testing.T) {
+					ctx, cancel := context.WithCancel(t.Context())
+					defer cancel()
+					fake := newFakeFS()
+					f := NewFS(ctx, fake, nil, nil)
+					fake.savedElsewhere("older")
+					old := openToRead(t, f, path)
+					f.Cleanup(old, path, 0)
+					tt.change(fake)
+					status := make(chan uint32, 1)
+					go func() { status <- openStatus(f, path, fileOpen) }()
+					synctest.Wait()
+					f.mu.Lock()
+					cancel()
+					detachLocked(f.files[old])
+					f.mu.Unlock()
+					if got := <-status; got != fserr.StatusSuccess {
+						t.Errorf("status %#x, want it opened", got)
+					}
+					if got := f.Stats(); got != (Stats{}) {
+						t.Errorf("counted %+v, want no refusals", got)
+					}
+				})
+			}
+		})
+	}
+}
+
+// savedElsewhere has opens from now on be of the version called v, as once
+// another Session has saved the file.
+func (f *fakeFS) savedElsewhere(v string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.version = v
+}
+
+// TestOpenWhileAnOlderViewLasts checks which kinds of open are refused while
+// a view of an older version of the file may be left, as one mapped through
+// them would show that version (#630), and that none are once its open's
+// Close has come.
+func TestOpenWhileAnOlderViewLasts(t *testing.T) {
+	const path = `\Docs\a.txt`
+	tests := []struct {
+		name                       string
+		disposition, access, share uint32
+		refuse                     bool
+	}{
+		{"to read", fileOpen, fileReadData, shareEverything, true},
+		{"to read, sharing nothing", fileOpen, fileReadData, 0, true},
+		{"to execute", fileOpen, fileExecute, shareEverything, true},
+		{"to read and write", fileOpen, fileReadData | fileWriteData, shareEverything, true},
+		{"to read, or create", fileOpenIf, fileReadData, shareEverything, true},
+		{"for attributes", fileOpen, fileReadAttributes | synchronize, shareEverything, false},
+		{"to rename or delete", fileOpen, accessDelete | synchronize, shareEverything, false},
+		{"only to write", fileOpen, fileWriteData, shareEverything, false},
+		{"only to append", fileOpen, fileAppendData, shareEverything, false},
+		{"to overwrite", fileOverwrite, fileReadData | fileWriteData, shareEverything, false},
+		{"to overwrite, or create", fileOverwriteIf, fileReadData | fileWriteData, shareEverything, false},
+		{"to supersede", fileSupersede, fileReadData | fileWriteData, shareEverything, false},
+	}
+	for _, tt := range tests {
+		for _, mapped := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, mapped=%t", tt.name, mapped), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					p := &prompts{mapped: mapped}
+					f, fake := lingerFS(t, p)
+					fake.savedElsewhere("older")
+					old := openToRead(t, f, path)
+					p.purged = func() { f.Close(old) }
+					f.Cleanup(old, path, 0)
+					fake.savedElsewhere("newer")
+
+					start := time.Now()
+					fc, _, err := f.Open(path, tt.disposition<<24, tt.access, tt.share)
+					took := time.Since(start)
+					wantTook, wantRefusals := time.Duration(0), uint64(0)
+					if tt.refuse && mapped {
+						wantTook, wantRefusals = closeWait, 1
+						var r *session.RefusalError
+						if !errors.As(err, &r) || r.Code != flarefsv1.Code_CODE_SHARING_VIOLATION || !strings.Contains(r.Detail, "older version") {
+							t.Errorf("Open = %v, want a Sharing violation for the older version", err)
+						}
+						if got := fake.calls(); !slices.Equal(got, []string{"cleanup false", "close"}) {
+							t.Errorf("calls %q, want the refused open's Handle closed", got)
+						}
+					} else if err != nil {
+						t.Errorf("Open = %v, want it opened", err)
+					}
+					if took != wantTook {
+						t.Errorf("took %v, want %v", took, wantTook)
+					}
+					if got, want := f.Stats(), (Stats{OlderViewRefusals: wantRefusals}); got != want {
+						t.Errorf("counted %+v, want %+v", got, want)
+					}
+					f.Close(fc)
+					f.Close(old)
+				})
+			})
+		}
+	}
+}
+
+// TestOpensBesideAnOlderVersion checks when an older version of a file
+// that's open here, or was, keeps it from being read.
+func TestOpensBesideAnOlderVersion(t *testing.T) {
+	const path = `\Docs\a.txt`
+	tests := []struct {
+		name string
+		// do is called with a.txt open at the older version.
+		do     func(t *testing.T, f *FS, fake *fakeFS, fc uintptr)
+		open   string
+		refuse bool
+	}{
+		{"still open", func(_ *testing.T, _ *FS, fake *fakeFS, _ uintptr) {
+			fake.savedElsewhere("newer")
+		}, path, false},
+		{"one open closed, another not", func(t *testing.T, f *FS, fake *fakeFS, fc uintptr) {
+			openToRead(t, f, path)
+			f.Cleanup(fc, path, 0)
+			fake.savedElsewhere("newer")
+		}, path, true},
+		{"by the name in another case", func(_ *testing.T, f *FS, fake *fakeFS, fc uintptr) {
+			f.Cleanup(fc, path, 0)
+			fake.savedElsewhere("newer")
+		}, `\DOCS\A.TXT`, true},
+		{"saved here, or not at all", func(_ *testing.T, f *FS, _ *fakeFS, fc uintptr) {
+			f.Cleanup(fc, path, 0)
+		}, path, false},
+		{"moved by the other Session too", func(_ *testing.T, f *FS, fake *fakeFS, fc uintptr) {
+			f.Cleanup(fc, path, 0)
+			fake.savedElsewhere("newer")
+			fake.set(vfs.Entry{ID: 3, Parent: 2, Name: "b.txt"})
+		}, `\Docs\b.txt`, false},
+		{"closed", func(_ *testing.T, f *FS, fake *fakeFS, fc uintptr) {
+			f.Cleanup(fc, path, 0)
+			fake.savedElsewhere("newer")
+			f.Close(fc)
+		}, path, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f, fake := newTestFS(t)
+				fake.savedElsewhere("older")
+				tt.do(t, f, fake, openToRead(t, f, path))
+				want := uint32(fserr.StatusSuccess)
+				if tt.refuse {
+					want = fserr.StatusSharingViolation
+				}
+				if got := openStatus(f, tt.open, fileOpen); got != want {
+					t.Errorf("status %#x, want %#x", got, want)
+				}
 			})
 		})
 	}

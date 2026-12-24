@@ -3,10 +3,14 @@
 package integration
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -181,13 +185,17 @@ func TestTwoMountsLateWriteAfterAChange(t *testing.T) {
 	}
 }
 
-// TestTwoMountsNewViewAfterAChange opens and maps a file that the other mount
-// has saved in place, while an older view of it lasts here, and writes
-// through the new view. It only logs what happens: Windows keeps one set of
-// pages for a file, whichever version an open is on, so the new view shows
-// the older one's (#630).
+// olderViewRefusals counts the opens a mount refused because it might still
+// have had a view of an older version.
+const olderViewRefusals = "flarefs_older_view_refusals_total"
+
+// TestTwoMountsNewViewAfterAChange opens a file that the other mount has
+// saved in place, while an older view of it lasts here. Windows keeps one set
+// of pages for a file, whichever version an open is on, so a view mapped then
+// would show the older version. So the open is refused until the older view
+// has gone, and then reads and maps the new version (#630).
 func TestTwoMountsNewViewAfterAChange(t *testing.T) {
-	a := startMount(t, "")
+	a := startMount(t, "", "--metrics-addr", "127.0.0.1:0")
 	b := startMount(t, "")
 	const size = 64 << 10
 	original, theirs := bytes.Repeat([]byte("o"), size), bytes.Repeat([]byte("t"), size)
@@ -202,40 +210,245 @@ func TestTwoMountsNewViewAfterAChange(t *testing.T) {
 	eventually(t, 5*time.Second, "the other mount saves the file", func() bool { return writeFile(b.path(name), theirs) == nil })
 	// Long enough for this mount to hear of it.
 	time.Sleep(2 * time.Second)
-	f, err := os.OpenFile(a.path(name), os.O_RDWR, 0)
-	if err != nil {
-		t.Logf("a new open: %v", err)
-		return
+	for _, flag := range []int{os.O_RDONLY, os.O_RDWR} {
+		f, err := os.OpenFile(a.path(name), flag, 0)
+		if err == nil {
+			_ = f.Close()
+		}
+		if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+			t.Errorf("a new open with flags %#x while the older view lasts: %v, want a sharing violation", flag, err)
+		}
 	}
+	// By this mount for the view, not by the server for the other mount's open.
+	if n := metricCount(t, a, olderViewRefusals); n < 2 {
+		t.Errorf("counted %d refusals for the older view, want both opens", n)
+	}
+	if _, err := os.Stat(a.path(name)); err != nil {
+		t.Errorf("asking for the file's attributes while the older view lasts: %v", err)
+	}
+	if got := old.runs(size); got != runs(original) {
+		t.Errorf("the older view shows %s, want %s still", got, runs(original))
+	}
+
+	closeOld()
+	var f *os.File
+	took := eventually(t, 45*time.Second, "the file can be opened once the older view has gone", func() bool {
+		var err error
+		f, err = os.OpenFile(a.path(name), os.O_RDWR, 0)
+		return err == nil
+	})
+	t.Logf("opened %s after the older view was unmapped", took.Round(time.Millisecond))
 	closeFile := sync.OnceValue(f.Close)
 	defer func() { _ = closeFile() }()
 	got := make([]byte, size)
-	n, err := f.ReadAt(got, 0)
-	t.Logf("a new open reads %s, %v; the file has %s", runs(got[:n]), err, runs(theirs))
+	if n, err := f.ReadAt(got, 0); err != nil || !bytes.Equal(got, theirs) {
+		t.Errorf("the new open reads %s, %v; want %s", runs(got[:n]), err, runs(theirs))
+	}
 	v, err := mapFile(windows.Handle(f.Fd()), true)
 	if err != nil {
-		t.Logf("mapping it: %v", err)
-		return
+		t.Fatal(err)
 	}
 	closeView := sync.OnceFunc(v.close)
 	defer closeView()
-	t.Logf("its view shows %s, and the older view %s", v.runs(size), old.runs(size))
+	if got := v.runs(size); got != runs(theirs) {
+		t.Errorf("the new view shows %s, want %s", got, runs(theirs))
+	}
 
 	v.put(t, 0, []byte("NEW!"))
-	t.Logf("written through the new view, and flushed: %v", windows.FlushViewOfFile(v.addr, 0))
-	closeView()
-	t.Logf("the new open is closed: %v", closeFile())
-	time.Sleep(3 * time.Second)
-	describe := func(when string) {
-		file, err := os.ReadFile(b.path(name))
-		t.Logf("%s, the file has %s, %v", when, runs(file), err)
-		if c := conflictedCopyOf(b.path(""), name); c != "" {
-			content, err := os.ReadFile(b.path(c))
-			t.Logf("%s, the Conflicted copy %q has %s, %v", when, c, runs(content), err)
-		}
+	if err := windows.FlushViewOfFile(v.addr, 0); err != nil {
+		t.Errorf("FlushViewOfFile: %v", err)
 	}
-	describe("with the older view left")
-	closeOld()
-	time.Sleep(5 * time.Second)
-	describe("once that's gone too")
+	closeView()
+	if err := closeFile(); err != nil {
+		t.Errorf("closing the new open: %v", err)
+	}
+	want := append([]byte("NEW!"), theirs[4:]...)
+	eventually(t, 45*time.Second, "what's written through the new view is saved", func() bool { return contentIs(b.path(name), want) })
+	if c := conflictedCopyOf(b.path(""), name); c != "" {
+		t.Errorf("there's a Conflicted copy, %q", c)
+	}
+	if lost := lostConnection(a, b); lost != "" {
+		t.Fatalf("%s during the test, so its results are void; rerun it", lost)
+	}
+}
+
+// TestTwoMountsNewViewBesideAnOlderOpen maps a file that the other mount has
+// saved in place, while a program here still has the older version open. It
+// only logs what the new view shows, which is expected to be the older version
+// if that's mapped: a known bug (#648).
+func TestTwoMountsNewViewBesideAnOlderOpen(t *testing.T) {
+	a := startMount(t, "")
+	b := startMount(t, "")
+	const size = 64 << 10
+	original, theirs := bytes.Repeat([]byte("o"), size), bytes.Repeat([]byte("t"), size)
+	for _, mapped := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the older open mapped=%t", mapped), func(t *testing.T) {
+			name := fmt.Sprintf("older-open-%t.bin", mapped)
+			if err := writeFile(a.path(name), original); err != nil {
+				t.Fatal(err)
+			}
+			eventually(t, 5*time.Second, "the other mount reads the file", func() bool { return contentIs(b.path(name), original) })
+			older, err := os.Open(a.path(name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = older.Close() }()
+			var old view
+			if mapped {
+				if old, err = mapFile(windows.Handle(older.Fd()), false); err != nil {
+					t.Fatal(err)
+				}
+				defer old.close()
+				_ = old.runs(size)
+			}
+			eventually(t, 5*time.Second, "the other mount saves the file", func() bool { return writeFile(b.path(name), theirs) == nil })
+			// Long enough for this mount to hear of it.
+			time.Sleep(2 * time.Second)
+
+			newer, err := os.Open(a.path(name))
+			if err != nil {
+				t.Logf("a new open: %v", err)
+				return
+			}
+			defer func() { _ = newer.Close() }()
+			got := make([]byte, size)
+			n, err := newer.ReadAt(got, 0)
+			t.Logf("the file has %s, and a new open reads %s, %v", runs(theirs), runs(got[:n]), err)
+			v, err := mapFile(windows.Handle(newer.Fd()), false)
+			if err != nil {
+				t.Logf("mapping it: %v", err)
+				return
+			}
+			defer v.close()
+			t.Logf("its view shows %s", v.runs(size))
+			if mapped {
+				t.Logf("the older open's view shows %s", old.runs(size))
+			}
+		})
+	}
+	if lost := lostConnection(a, b); lost != "" {
+		t.Fatalf("%s during the test, so its results are void; rerun it", lost)
+	}
+}
+
+// versionProgram is a program that prints its version, and runs until its
+// input ends.
+const versionProgram = `package main
+
+import (
+	"fmt"
+	"io"
+	"os"
+)
+
+var version string
+
+func main() {
+	fmt.Println(version)
+	_, _ = io.Copy(io.Discard, os.Stdin)
+}
+`
+
+// buildVersion builds versionProgram as version, and returns the program.
+func buildVersion(t *testing.T, version string) []byte {
+	t.Helper()
+	dir := t.TempDir()
+	source, exe := filepath.Join(dir, "main.go"), filepath.Join(dir, "program.exe")
+	if err := writeFile(source, []byte(versionProgram)); err != nil {
+		t.Fatal(err)
+	}
+	build := exec.Command("go", "build", "-ldflags", "-s -w -X main.version="+version, "-o", exe, source)
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("building the program: %v\n%s", err, out)
+	}
+	b, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// startVersion starts the program at path, and returns the version it
+// prints, and what ends it.
+func startVersion(t *testing.T, path string) (version string, end func(), err error) {
+	t.Helper()
+	cmd := exec.Command(path)
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		return "", nil, err
+	}
+	end = sync.OnceFunc(func() {
+		_ = in.Close()
+		if err := cmd.Wait(); err != nil {
+			t.Errorf("the program ended with %v", err)
+		}
+	})
+	t.Cleanup(end)
+	line, err := bufio.NewReader(out).ReadString('\n')
+	if err != nil {
+		t.Errorf("reading the program's version: %v", err)
+	}
+	return strings.TrimSpace(line), end, nil
+}
+
+// TestTwoMountsNewVersionOfARunningProgram has the other mount save a new
+// version of a program over the one that's running here. Windows closes a
+// program's file once it's loaded, and keeps it mapped, so starting it again
+// would run the old version. It's refused instead until the first copy has
+// ended, and then runs the new one (#630).
+func TestTwoMountsNewVersionOfARunningProgram(t *testing.T) {
+	a := startMount(t, "", "--metrics-addr", "127.0.0.1:0")
+	b := startMount(t, "")
+	const name = "program.exe"
+	older := buildVersion(t, "older")
+	// Of another size, to tell when this mount has heard of it.
+	newer := append(buildVersion(t, "newer"), make([]byte, 4096)...)
+	if err := writeFile(a.path(name), older); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 10*time.Second, "the other mount reads the program", func() bool { return contentIs(b.path(name), older) })
+	version, end, err := startVersion(t, a.path(name))
+	if err != nil || version != "older" {
+		t.Fatalf("starting the program: version %q, %v", version, err)
+	}
+	eventually(t, 15*time.Second, "the other mount saves the new version", func() bool {
+		err := writeFile(b.path(name), newer)
+		if err != nil {
+			t.Logf("not yet: %v", err)
+		}
+		return err == nil
+	})
+	eventually(t, 10*time.Second, "this mount has heard of the new version", func() bool {
+		info, err := os.Stat(a.path(name))
+		return err == nil && info.Size() == int64(len(newer))
+	})
+
+	if version, _, err := startVersion(t, a.path(name)); !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+		t.Errorf("starting it again while the first copy runs: version %q, %v; want a sharing violation", version, err)
+	}
+	// By this mount for the view, not by the server for the other mount's open.
+	if n := metricCount(t, a, olderViewRefusals); n == 0 {
+		t.Error("counted no refusal for the older view")
+	}
+
+	end()
+	took := eventually(t, 45*time.Second, "the program starts once the first copy has ended", func() bool {
+		version, _, err = startVersion(t, a.path(name))
+		return err == nil
+	})
+	t.Logf("started %s after the first copy ended", took.Round(time.Millisecond))
+	if version != "newer" {
+		t.Errorf("version %q started, want the newer", version)
+	}
+	if lost := lostConnection(a, b); lost != "" {
+		t.Fatalf("%s during the test, so its results are void; rerun it", lost)
+	}
 }

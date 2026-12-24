@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andrewheberle/flarefs/client/internal/fserr"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
@@ -22,6 +23,7 @@ const (
 
 	// What WinFsp's callbacks are given.
 	ntOpen          = 1 << 24 // FILE_OPEN, with no options
+	ntOverwrite     = 4 << 24 // FILE_OVERWRITE
 	ntRead          = 0x0001
 	ntWrite         = 0x0002
 	ntDelete        = 0x00010000
@@ -75,6 +77,37 @@ func (v *viewed) open(access uint32) uintptr {
 		v.t.Fatal(err)
 	}
 	return fc
+}
+
+// refused checks that the file can't be opened to read it while the view of
+// an older version lasts, as it could be mapped then, and would show that
+// one (#630).
+func (v *viewed) refused() {
+	v.t.Helper()
+	fc, _, err := v.w.Open(viewPath, ntOpen, ntRead|ntWrite, ntShareAll)
+	if err == nil {
+		v.t.Errorf("the newer version, which reads %s, could be opened beside the view", brief(v.read(fc)))
+		v.w.Close(fc)
+	} else if got := winfsp.Status(err); got != fserr.StatusSharingViolation {
+		v.t.Errorf("opening the newer version beside the view: %v, want a Sharing violation", err)
+	}
+}
+
+// readAndSaved checks that the file, which has want, can be read and saved
+// now that the view has gone.
+func (v *viewed) readAndSaved(want string) {
+	v.t.Helper()
+	fc := v.open(ntRead | ntWrite)
+	if got := v.read(fc); got != want {
+		v.t.Errorf("once the view has gone, the file reads %s, want %s", brief(got), brief(want))
+	}
+	v.write(fc, "THEN")
+	v.w.Cleanup(fc, viewPath, 0)
+	v.w.Close(fc)
+	want = "THEN" + want[min(4, len(want)):]
+	if got, _ := v.s.content(3); got != want {
+		v.t.Errorf("once saved again, the file has %s, want %s", brief(got), brief(want))
+	}
 }
 
 func (v *viewed) read(fc uintptr) string {
@@ -172,8 +205,9 @@ func (v *viewed) wantConflicted() {
 
 // TestLateWriteAfterAnotherSessionsChange has another Session save the file,
 // in place, before a page of the view is written back. The view's version is
-// kept whole in a Conflicted copy, whatever size the file has now, and
-// programs here that open the newer version read and save that alone (#615).
+// kept whole in a Conflicted copy, whatever size the file has now (#615).
+// Programs here that open the newer version only to write it save that
+// alone, and can read it once the view has gone.
 func TestLateWriteAfterAnotherSessionsChange(t *testing.T) {
 	for _, wrote := range []bool{false, true} {
 		for _, saved := range []struct{ name, content string }{
@@ -183,14 +217,13 @@ func TestLateWriteAfterAnotherSessionsChange(t *testing.T) {
 			for _, page := range []int{0, 1} {
 				for _, opened := range []string{"", "before", "after"} {
 					t.Run(fmt.Sprintf("wrote=%t, saved %s, page %d, opened=%s", wrote, saved.name, page, opened), func(t *testing.T) {
+						t.Parallel() // a refused open waits for the view first
 						v := newViewed(t, wrote)
 						v.changed(saved.content)
 						var newer uintptr
 						open := func() {
-							newer = v.open(ntRead | ntWrite)
-							if got := v.read(newer); got != saved.content {
-								t.Errorf("the newer version reads %s, want %s", brief(got), brief(saved.content))
-							}
+							v.refused()
+							newer = v.open(ntWrite)
 						}
 						if opened == "before" {
 							open()
@@ -205,9 +238,6 @@ func TestLateWriteAfterAnotherSessionsChange(t *testing.T) {
 						if opened != "" {
 							v.write(newer, "NEW")
 							file = "NEW" + saved.content[min(3, len(saved.content)):]
-							if got := v.read(newer); got != file {
-								t.Errorf("the newer version reads %s once written, want %s", brief(got), brief(file))
-							}
 							if got := v.read(v.fc); got != string(v.shows) {
 								t.Errorf("the view's version reads %s, want %s", brief(got), brief(string(v.shows)))
 							}
@@ -219,6 +249,7 @@ func TestLateWriteAfterAnotherSessionsChange(t *testing.T) {
 						if got, _ := v.s.content(3); got != file {
 							t.Errorf("the file has %s, want %s", brief(got), brief(file))
 						}
+						v.readAndSaved(file)
 						if n := v.fsys.work.Len(); n != 0 {
 							t.Errorf("%d Working copies left", n)
 						}
@@ -231,17 +262,16 @@ func TestLateWriteAfterAnotherSessionsChange(t *testing.T) {
 
 // TestLateWriteBeforeAnotherSessionsChange is for a page written back before
 // another Session saves the file. A program here that then opens the newer
-// version doesn't get the view's changes with it.
+// version, to write it or once the view has gone, doesn't get the view's
+// changes with it.
 func TestLateWriteBeforeAnotherSessionsChange(t *testing.T) {
 	for _, wrote := range []bool{false, true} {
 		t.Run(fmt.Sprintf("wrote=%t", wrote), func(t *testing.T) {
 			v := newViewed(t, wrote)
 			v.late(0)
 			v.changed("ttt")
-			newer := v.open(ntRead | ntWrite)
-			if got := v.read(newer); got != "ttt" {
-				t.Errorf("the newer version reads %s, want ttt", brief(got))
-			}
+			v.refused()
+			newer := v.open(ntWrite)
 			v.write(newer, "NEW")
 			v.late(1)
 			v.w.Cleanup(newer, viewPath, 0)
@@ -250,6 +280,48 @@ func TestLateWriteBeforeAnotherSessionsChange(t *testing.T) {
 			v.wantConflicted()
 			if got, _ := v.s.content(3); got != "NEW" {
 				t.Errorf("the file has %s, want NEW", brief(got))
+			}
+			v.readAndSaved("NEW")
+		})
+	}
+}
+
+// TestOpenBesideAViewAfterAChangeHere has a program here save or overwrite
+// the file while a view of it lasts. That takes the view's open to the new
+// version too, so the file can still be opened to read it.
+func TestOpenBesideAViewAfterAChangeHere(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		disposition uint32
+		want        string
+	}{
+		{"saved", ntOpen, "HERE" + strings.Repeat("o", 4996)},
+		{"overwritten", ntOverwrite, "HERE"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			v := newViewed(t, false)
+			fc, _, err := v.w.Open(viewPath, tt.disposition, ntRead|ntWrite, ntShareAll)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.disposition == ntOverwrite {
+				if _, err := v.w.Overwrite(fc, 0, false, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			v.write(fc, "HERE")
+			// While it's still being changed, and once it's saved.
+			during := v.open(ntRead)
+			v.w.Cleanup(fc, viewPath, 0)
+			v.w.Close(fc)
+			after := v.open(ntRead)
+			for _, fc := range []uintptr{during, after} {
+				if got := v.read(fc); got != tt.want {
+					t.Errorf("reads %s, want %s", brief(got), brief(tt.want))
+				}
+			}
+			if got := v.w.Stats(); got != (winfsp.Stats{}) {
+				t.Errorf("counted %+v, want no refusals", got)
 			}
 		})
 	}
