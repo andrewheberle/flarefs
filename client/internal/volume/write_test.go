@@ -3171,3 +3171,359 @@ func TestCopiesSavedInOneSecond(t *testing.T) {
 		t.Errorf("leftovers after recovery: %+v, %v", left, err)
 	}
 }
+
+// lose is a call whose reply is lost, by its kind, made first if landed.
+type lose struct {
+	kind   string
+	landed bool
+}
+
+// losing makes fsys's calls through s, losing the replies to the calls in
+// order, and returns those not lost yet.
+func losing(fsys *FS, s *server, order ...lose) (left func() []lose) {
+	var mu sync.Mutex
+	fsys.call = &interceptor{s, func(ctx context.Context, m *flarefsv1.ClientMessage) (bool, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if len(order) == 0 || session.CallKind(m) != order[0].kind {
+			return false, nil
+		}
+		if order[0].landed {
+			_, _ = s.Call(ctx, m)
+		}
+		order = order[1:]
+		return true, session.ErrConnectionLost
+	}}
+	return func() []lose {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(order)
+	}
+}
+
+// conflicting opens a.txt through fsys, writes "mine" at its start, and has
+// another Session commit it first, so that the next Flush saves a
+// Conflicted copy.
+func conflicting(t *testing.T, fsys *FS, s *server) vfs.File {
+	t.Helper()
+	h, err := fsys.OpenWrite(t.Context(), 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.Close() })
+	mustWrite(t, h, "mine", 0)
+	s.commitElsewhere(3, []byte("theirs"))
+	return h
+}
+
+// flushUntilSaved flushes h until it says the changes went to a Conflicted
+// copy, at most tries times.
+func flushUntilSaved(t *testing.T, h vfs.File, tries int) {
+	t.Helper()
+	for i := range tries {
+		err := h.Flush(t.Context())
+		if errors.Is(err, vfs.ErrChangedElsewhere) {
+			return
+		}
+		if err == nil {
+			t.Fatalf("Flush %d succeeded, as if the changes were in the file", i+1)
+		}
+	}
+	t.Fatalf("not saved in %d Flushes", tries)
+}
+
+// wantOneCopy checks that s has one file whose name has what in it, in
+// Docs, holding want, and no empty file.
+func wantOneCopy(t *testing.T, s *server, what, want string) {
+	t.Helper()
+	copies := s.copies(what)
+	if len(copies) != 1 {
+		t.Fatalf("copies %q, want one", copies)
+	}
+	if got, ok := s.named(2, copies[0]); !ok || got != want {
+		t.Errorf("%q holds %q, %v; want %q", copies[0], got, ok, want)
+	}
+	wantNoEmptyFile(t, s)
+}
+
+// wantNoEmptyFile checks that s has no empty file but those it starts with.
+func wantNoEmptyFile(t *testing.T, s *server) {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, f := range s.files {
+		if id > 3 && !f.folder && len(f.content) == 0 {
+			t.Errorf("an empty file %q is left", f.name)
+		}
+	}
+}
+
+// TestConflictedCopySavedOnceThoughRepliesAreLost loses the replies to a
+// Conflicted copy's calls, before and after they take effect, and checks
+// that the saves that follow leave one whole copy (#629). The clock stands
+// still, so each try would make the same name first: only the name kept
+// from the try before tells the copy it made from another's.
+func TestConflictedCopySavedOnceThoughRepliesAreLost(t *testing.T) {
+	tests := []struct {
+		name string
+		lose []lose
+	}{
+		{"the CreateFile's, which landed", []lose{{"create_file", true}}},
+		{"the CreateFile's, which didn't", []lose{{"create_file", false}}},
+		// As when the drop outlasts the reconnect timeout, or no reply
+		// comes on a live connection: the save fails, and the next tries
+		// again.
+		{"the CreateFile's, which landed, and the one sent again", []lose{{"create_file", true}, {"create_file", true}}},
+		{"the CreateFile's, which didn't, and the one sent again", []lose{{"create_file", false}, {"create_file", false}}},
+		{"the CreateFile's, which landed, and the check's", []lose{{"create_file", true}, {"lookup", false}}},
+		{"the CreateFile's, which landed, and the check of its content", []lose{{"create_file", true}, {"get_extents", false}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newServer()
+			fsys := newWriteFS(t, s, t.TempDir())
+			left := losing(fsys, s, tt.lose...)
+			h := conflicting(t, fsys, s)
+			flushUntilSaved(t, h, 3)
+			if l := left(); len(l) != 0 {
+				t.Errorf("not lost: %v", l)
+			}
+			wantOneCopy(t, s, "conflicted copy", "mineinal")
+		})
+	}
+}
+
+// TestConflictedCopyAfterARestart loses the reply to a Conflicted copy's
+// CreateFile, which landed, and the next one's, and stops the client before
+// it finds out. The next start leaves one copy, still a Conflicted copy.
+func TestConflictedCopyAfterARestart(t *testing.T) {
+	for _, landed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("landed %v", landed), func(t *testing.T) {
+			s := newServer()
+			root := t.TempDir()
+			fsys := newWriteFS(t, s, root)
+			losing(fsys, s, lose{"create_file", landed}, lose{"create_file", landed})
+			h := conflicting(t, fsys, s)
+			if err := h.Flush(t.Context()); err == nil || errors.Is(err, vfs.ErrChangedElsewhere) {
+				t.Fatalf("Flush = %v, want it to fail unsure", err)
+			}
+			fsys.work.Close() // as the client stops
+
+			again := newWriteFS(t, s, root)
+			if err := again.Recover(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			wantOneCopy(t, s, "copy", "mineinal")
+			if copies := s.copies("conflicted copy"); len(copies) != 1 {
+				t.Errorf("the copy is %q, want it a Conflicted copy as first tried", s.copies("copy"))
+			}
+		})
+	}
+}
+
+// TestRecoveredCopyAfterARestart loses the reply to a Recovered copy's
+// CreateFile, and the next one's, so that the start fails to recover the
+// changes. The next start leaves one copy.
+func TestRecoveredCopyAfterARestart(t *testing.T) {
+	for _, landed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("landed %v", landed), func(t *testing.T) {
+			root := t.TempDir()
+			leaveDirty(t, root, nil)
+			s := newServer()
+			fsys := newWriteFS(t, s, root)
+			losing(fsys, s, lose{"create_file", landed}, lose{"create_file", landed})
+			if err := fsys.Recover(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if got := fsys.CommitStats().Recovered; got != 0 {
+				t.Fatalf("%d recovered, though every reply was lost", got)
+			}
+			fsys.work.Close()
+
+			again := newWriteFS(t, s, root)
+			if err := again.Recover(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			wantOneCopy(t, s, "unsaved changes", "unsaved")
+		})
+	}
+}
+
+// leaveDirty leaves a Working copy of a.txt in root that has "unsaved" in
+// it, never committed, as a crash would, with beside as where an earlier
+// try was saving it.
+func leaveDirty(t *testing.T, root string, beside *work.Beside) {
+	t.Helper()
+	wd, err := work.OpenDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wd.SetKey(make([]byte, work.KeyLength)); err != nil {
+		t.Fatal(err)
+	}
+	c := wd.Acquire(3)
+	if err := c.Fill(work.State{Generation: 1, Path: []string{"Docs", "a.txt"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.WriteAt(t.Context(), []byte("unsaved"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if beside != nil {
+		if err := c.SetBeside(beside); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wd.Close()
+}
+
+// TestCopyAtAPathTaken checks what saving a copy does when the path it
+// tries first is taken: by its own copy, someone else's with the same
+// content, or another file.
+func TestCopyAtAPathTaken(t *testing.T) {
+	const earlier = "a (test-host's unsaved changes 2026-12-01 120000).txt"
+	tests := []struct {
+		name string
+		// tried says an earlier try used the path, and there is what's
+		// at it.
+		tried bool
+		there string
+		// want is the copies left, and checked whether what's there was
+		// compared with the copy.
+		want    map[string]string
+		checked bool
+	}{
+		{"one a try used, with the same content", true, "unsaved",
+			map[string]string{earlier: "unsaved"}, true},
+		{"one a try used, with other content", true, "other",
+			map[string]string{earlier: "other", recoveredA: "unsaved"}, true},
+		{"one a try used, with the same size", true, "unsaveD",
+			map[string]string{earlier: "unsaveD", recoveredA: "unsaved"}, true},
+		{"one no try used, with the same content", false, "unsaved",
+			map[string]string{recoveredA: "unsaved", "a (test-host's unsaved changes 2026-12-03 090508).txt": "unsaved"}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			at := earlier
+			var beside *work.Beside
+			if tt.tried {
+				beside = &work.Beside{Path: []string{"Docs", earlier}, Recovered: true}
+			} else {
+				at = recoveredA
+			}
+			leaveDirty(t, root, beside)
+			s := newServer()
+			s.files[50] = &sfile{parent: 2, name: at, gen: 1}
+			s.put(50, []byte(tt.there))
+			fsys := newWriteFS(t, s, root)
+			if err := fsys.Recover(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if got := fsys.CommitStats().Recovered; got != 1 {
+				t.Fatalf("%d recovered, want 1", got)
+			}
+			got := map[string]string{}
+			for _, name := range s.copies("unsaved changes") {
+				got[name], _ = s.named(2, name)
+			}
+			if !maps.Equal(got, tt.want) {
+				t.Errorf("copies %q, want %q", got, tt.want)
+			}
+			if checked := slices.Contains(s.callKinds(), "lookup"); checked != tt.checked {
+				t.Errorf("what's there checked %v, want %v", checked, tt.checked)
+			}
+		})
+	}
+}
+
+// TestMoreWrittenAfterACopyLanded saves a Conflicted copy whose reply is
+// lost, writes more, and saves again: both versions are kept, each whole.
+func TestMoreWrittenAfterACopyLanded(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	losing(fsys, s, lose{"create_file", true}, lose{"create_file", true})
+	h := conflicting(t, fsys, s)
+	if err := h.Flush(t.Context()); err == nil || errors.Is(err, vfs.ErrChangedElsewhere) {
+		t.Fatalf("Flush = %v, want it to fail unsure", err)
+	}
+	mustWrite(t, h, "MORE", 0)
+	flushUntilSaved(t, h, 1)
+	got := map[string]string{}
+	for _, name := range s.copies("conflicted copy") {
+		got[name], _ = s.named(2, name)
+	}
+	want := map[string]string{conflictedA: "mineinal", "a (test-host's conflicted copy 2026-12-03 090508).txt": "MOREinal"}
+	if !maps.Equal(got, want) {
+		t.Errorf("copies %q, want %q", got, want)
+	}
+	wantNoEmptyFile(t, s)
+}
+
+// TestConflictedCopyOnAFullVolume checks that a full Volume leaves no copy,
+// however often the save is tried, and that the changes are saved once
+// there's room.
+func TestConflictedCopyOnAFullVolume(t *testing.T) {
+	s := newServer()
+	s.refuseCreates = flarefsv1.Code_CODE_NO_SPACE
+	fsys := newWriteFS(t, s, t.TempDir())
+	h := conflicting(t, fsys, s)
+	for range 3 {
+		if err := h.Flush(t.Context()); !errors.Is(err, vfs.ErrNoSpace) {
+			t.Fatalf("Flush = %v, want vfs.ErrNoSpace", err)
+		}
+	}
+	if copies := s.copies("conflicted copy"); len(copies) != 0 {
+		t.Errorf("copies %q on a full Volume", copies)
+	}
+	s.mu.Lock()
+	s.refuseCreates = flarefsv1.Code_CODE_UNSPECIFIED
+	s.mu.Unlock()
+	flushUntilSaved(t, h, 1)
+	wantOneCopy(t, s, "conflicted copy", "mineinal")
+}
+
+// TestConflictedCopyOnAServerWithoutCreateFile checks that a server before
+// ADR 0050 refuses the save, and that the changes stay in the Working copy
+// to be saved once it knows the call.
+func TestConflictedCopyOnAServerWithoutCreateFile(t *testing.T) {
+	s := newServer()
+	s.noCreateFile = true
+	fsys := newWriteFS(t, s, t.TempDir())
+	h := conflicting(t, fsys, s)
+	if err := h.Flush(t.Context()); err == nil || errors.Is(err, vfs.ErrChangedElsewhere) {
+		t.Fatalf("Flush = %v, want it refused", err)
+	}
+	if copies := s.copies("conflicted copy"); len(copies) != 0 {
+		t.Errorf("copies %q", copies)
+	}
+	if !fsys.work.Current(3).State().Dirty {
+		t.Error("the Working copy no longer has the changes")
+	}
+	s.mu.Lock()
+	s.noCreateFile = false
+	s.mu.Unlock()
+	flushUntilSaved(t, h, 1)
+	wantOneCopy(t, s, "conflicted copy", "mineinal")
+}
+
+// TestConflictedCopyWithAChunkGone has the Volume lose the copy's chunk
+// after it was uploaded: the copy is saved, with the chunk uploaded again.
+func TestConflictedCopyWithAChunkGone(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	var once sync.Once
+	s.setOnCreate(func(*flarefsv1.CreateFile) error {
+		once.Do(func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			s.chunks = map[[32]byte][]byte{} // as garbage collection might
+		})
+		return nil
+	})
+	h := conflicting(t, fsys, s)
+	flushUntilSaved(t, h, 1)
+	wantOneCopy(t, s, "conflicted copy", "mineinal")
+	if n := countOf(s.callKinds(), "create_file"); n != 2 {
+		t.Errorf("%d CreateFiles, want 2", n)
+	}
+}

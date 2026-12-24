@@ -1408,6 +1408,8 @@ func (f *FS) saveBeside(ctx context.Context, st work.State, recovered bool, cont
 	if st.Beside != nil && len(st.Beside.Path) > 0 {
 		where, tried = slices.Clone(st.Beside.Path), true
 		folder = where[:len(where)-1]
+		// The next name is the one a try made now would take first.
+		t = t.Add(-time.Second)
 	}
 	for names := 0; ; {
 		if err := remember(&work.Beside{Path: where, Recovered: recovered}); err != nil {

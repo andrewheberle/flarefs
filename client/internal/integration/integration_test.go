@@ -602,3 +602,78 @@ func TestSaveToAConflictedCopyFails(t *testing.T) {
 	}
 	eventually(t, 5*time.Second, "a reads b's change", func() bool { return contentIs(a.path(name), theirs) })
 }
+
+// TestConflictedCopyWhoseReplyIsLost saves a Conflicted copy, and loses
+// the reply to its CreateFile, which the server acts on: one copy is left,
+// whole (#629). The other mount holds the file open for writing as the
+// first reconnects, so the first's Handle is lost (ADR 0043), and its save
+// goes straight to the copy: the copy's chunk is the first it uploads, and
+// its CreateFile the next call.
+func TestConflictedCopyWhoseReplyIsLost(t *testing.T) {
+	a := startMount(t, "")
+	b := startMountAt(t, env.server, "")
+	const name = "lost-copy.txt"
+	original := []byte("the original content\n")
+	theirs := []byte("their newer contents\n")
+	if err := writeFile(a.path(name), original); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 5*time.Second, "b reads the file", func() bool { return contentIs(b.path(name), original) })
+
+	f, err := os.OpenFile(a.path(name), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteAt([]byte("MINE"), 0); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	var held *os.File
+	func() {
+		env.proxy.setDown(true)
+		defer env.proxy.setDown(false)
+		eventually(t, sessionGrace+15*time.Second, "b writes the file", func() bool { return overwriteAt(b.path(name), theirs) == nil })
+		if held, err = os.OpenFile(b.path(name), os.O_RDWR, 0); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	eventually(t, 30*time.Second, "a reconnects", func() bool { return strings.Contains(a.logText(), "msg=reconnected") })
+	dropped := strings.Count(a.logText(), `msg="connection lost"`)
+	lost := make(chan struct{})
+	env.proxy.whenUploading(func() {
+		env.proxy.loseReplies(2 * time.Second)
+		close(lost)
+	})
+	if err := f.Sync(); err == nil {
+		t.Error("the sync succeeded: want it to fail, as the changes didn't reach the file")
+	}
+	_ = f.Close()
+	_ = held.Close()
+	select {
+	case <-lost:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the copy uploaded nothing")
+	}
+	if n := strings.Count(a.logText(), `msg="connection lost"`); n <= dropped {
+		t.Error("a's connection wasn't cut while it saved the copy")
+	}
+
+	eventually(t, 10*time.Second, "b sees the Conflicted copy", func() bool { return conflictedCopyOf(b.dir, name) != "" })
+	time.Sleep(2 * time.Second) // for a second copy to show, if there were one
+	entries, err := os.ReadDir(b.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var copies []string
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "lost-copy (") {
+			copies = append(copies, e.Name())
+		}
+	}
+	if len(copies) != 1 {
+		t.Fatalf("copies %q, want one", copies)
+	}
+	if want := []byte("MINEoriginal content\n"); !contentIs(b.path(copies[0]), want) {
+		t.Errorf("the Conflicted copy %q doesn't hold a's changes", copies[0])
+	}
+}

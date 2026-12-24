@@ -920,3 +920,27 @@ func TestCloseForgetsADeletePendingFileReleasedOnceReconnected(t *testing.T) {
 		return errors.Is(err, fs.ErrNotExist)
 	}, "a lookup not to find the removed file")
 }
+
+// TestConflictedCopyLostAtCleanup makes the calls the WinFsp adapter makes
+// for one save, a Cleanup and then, as it failed, a Flush and a Close at the
+// final close, with the reply to the Conflicted copy's CreateFile lost at
+// Cleanup, though it landed. One copy is left (#629).
+func TestConflictedCopyLostAtCleanup(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	losing(fsys, s, lose{"create_file", true}, lose{"create_file", true})
+	_, h := mustOpen(t, fsys, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen,
+		Access: vfs.Access{Read: true, Write: true}, Share: shareRead})
+	mustWrite(t, h, "mine", 0)
+	s.commitElsewhere(3, []byte("theirs"))
+	if err := h.Cleanup(t.Context(), false); err == nil {
+		t.Fatal("Cleanup succeeded, though the copy's replies were lost")
+	}
+	if err := h.Flush(t.Context()); !errors.Is(err, vfs.ErrChangedElsewhere) {
+		t.Errorf("Flush at the final close = %v, want vfs.ErrChangedElsewhere", err)
+	}
+	if err := h.Close(); err != nil {
+		t.Error(err)
+	}
+	wantOneCopy(t, s, "conflicted copy", "mineinal")
+}

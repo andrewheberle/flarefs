@@ -221,6 +221,8 @@ type proxy struct {
 	accepted int
 	down     bool
 	stalled  bool
+	// holding holds what the server sends on the Session's connections.
+	holding bool
 	// onUpload runs once, the next time a chunk upload starts.
 	onUpload func()
 	// served are the chunks the edge cache has, which answers their GETs:
@@ -477,6 +479,9 @@ func (p *proxy) pump(dst net.Conn, src io.Reader, srcConn net.Conn, l *link) {
 		// Writing in order keeps the delays from ever going backwards: a
 		// short draw after a long one waits for the long one to be sent.
 		time.Sleep(time.Until(pk.at.Add(p.delay(p.prof.oneWay))))
+		for l == p.downLink && p.isHolding() {
+			time.Sleep(10 * time.Millisecond)
+		}
 		if _, err := w.Write(pk.b); err != nil {
 			_ = srcConn.Close()
 			for range packets {
@@ -620,6 +625,27 @@ func (p *proxy) stall(on bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.stalled = on
+}
+
+func (p *proxy) isHolding() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.holding
+}
+
+// loseReplies holds what the server sends on the Session's connections for
+// d, while what the client sends goes on, and then cuts every connection:
+// the server acts on the calls sent meanwhile, and their replies are lost.
+// Chunk requests and their responses go on as usual.
+func (p *proxy) loseReplies(d time.Duration) {
+	p.mu.Lock()
+	p.holding = true
+	p.mu.Unlock()
+	time.Sleep(d)
+	p.cut()
+	p.mu.Lock()
+	p.holding = false
+	p.mu.Unlock()
 }
 
 // cut closes every open connection.
