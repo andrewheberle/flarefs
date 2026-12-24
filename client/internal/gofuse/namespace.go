@@ -43,7 +43,7 @@ func (r *rawFS) Open(cancel <-chan struct{}, in *fuse.OpenIn, out *fuse.OpenOut)
 	if err != nil {
 		return o.fail(err)
 	}
-	of := &openFile{File: f}
+	of := &openFile{File: f, id: id}
 	ok := r.nodes.open(in.NodeId, of)
 	if ok {
 		// Another Session may have saved the file since it was opened, and a
@@ -91,7 +91,7 @@ func (r *rawFS) Create(cancel <-chan struct{}, in *fuse.CreateIn, name string, o
 	if err != nil {
 		return o.fail(err)
 	}
-	of := &openFile{File: f}
+	of := &openFile{File: f, id: e.ID}
 	r.entryOut(&out.EntryOut, e, r.nodes.create(e, of))
 	out.Fh = r.addFile(of)
 	out.OpenFlags = 0
@@ -346,6 +346,15 @@ func (r *rawFS) entryOut(out *fuse.EntryOut, e vfs.Entry, node uint64) {
 func (r *rawFS) addFile(f *openFile) uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.allocs == nil {
+		r.allocs = map[uint64]*allocation{}
+	}
+	a := r.allocs[f.id]
+	if a == nil {
+		a = &allocation{}
+		r.allocs[f.id] = a
+	}
+	a.opens++
 	r.nextFh++
 	r.files[r.nextFh] = f
 	return r.nextFh

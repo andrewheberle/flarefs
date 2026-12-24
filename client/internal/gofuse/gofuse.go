@@ -148,6 +148,9 @@ type rawFS struct {
 	dirs   map[uint64]*dir
 	files  map[uint64]*openFile
 	nextFh uint64
+	// allocs has the files open here, by ID, as an open of each version
+	// has a node of its own (nodes.go).
+	allocs map[uint64]*allocation
 
 	nodes nodes
 
@@ -160,6 +163,8 @@ type rawFS struct {
 // openFile is a file the kernel has open.
 type openFile struct {
 	vfs.File
+	// id is the file's ID.
+	id uint64
 	// node is the node it's an open of, set as it's added there.
 	node uint64
 	// unflushed is set while a write has come since the last flush began.
@@ -343,6 +348,9 @@ func (r *rawFS) Release(_ <-chan struct{}, in *fuse.ReleaseIn) {
 	r.mu.Lock()
 	f, ok := r.files[in.Fh]
 	delete(r.files, in.Fh)
+	if ok {
+		r.closedLocked(f.id)
+	}
 	r.mu.Unlock()
 	id := r.nodes.file(in.NodeId)
 	if ok {
