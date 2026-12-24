@@ -649,20 +649,36 @@ func (p *proxy) loseRepliesAtUpload(landed func() bool, timeout time.Duration) <
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.holdAtUpload = true
-	p.onUpload = func() {
-		deadline := time.Now().Add(timeout)
-		ok := landed()
-		for !ok && time.Now().Before(deadline) {
-			time.Sleep(50 * time.Millisecond)
-			ok = landed()
-		}
-		p.cut()
-		p.mu.Lock()
-		p.holding = false
-		p.mu.Unlock()
-		done <- ok
-	}
+	p.onUpload = func() { p.cutOnceLanded(landed, timeout, done) }
 	return done
+}
+
+// loseReplies is loseRepliesAtUpload from now on, for calls that upload
+// nothing, such as a Commit of chunks the Volume has.
+func (p *proxy) loseReplies(landed func() bool, timeout time.Duration) <-chan bool {
+	done := make(chan bool, 1)
+	p.mu.Lock()
+	p.holding = true
+	p.mu.Unlock()
+	go p.cutOnceLanded(landed, timeout, done)
+	return done
+}
+
+// cutOnceLanded waits until landed reports true, or timeout passes, then
+// cuts every connection and stops holding what the server sends, and
+// sends done whether landed did.
+func (p *proxy) cutOnceLanded(landed func() bool, timeout time.Duration, done chan<- bool) {
+	deadline := time.Now().Add(timeout)
+	ok := landed()
+	for !ok && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+		ok = landed()
+	}
+	p.cut()
+	p.mu.Lock()
+	p.holding = false
+	p.mu.Unlock()
+	done <- ok
 }
 
 // cut closes every open connection.

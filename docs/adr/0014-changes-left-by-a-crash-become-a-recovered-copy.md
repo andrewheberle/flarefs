@@ -9,5 +9,6 @@ When the client stops before committing a **Working copy**, killed or crashed, i
 
 ## Consequences
 
-- Recovering at startup makes a new file whenever the client stopped mid-save, even with nobody else editing.
+- Recovering at startup makes a new file whenever the client stopped mid-save, even with nobody else editing, unless the file already holds the leftover's content, whoever saved it: as when the client stopped after a **Commit** landed and before its reply came. The client compares the two first, at the cost of one `GetExtents` per leftover, and drops such a leftover with a log line (#605).
+- A **Commit** in doubt while the client runs, its reply lost, is remembered only in memory. It's settled at the next save or open for writing (#605), but after a restart its changes are recovered as above.
 - Future work: once per-file version history exists (Phase 4), the client can commit recovered changes to the file itself when its **Generation** hasn't changed, since the previous **Generation** can then be restored. Revisit this decision then.
