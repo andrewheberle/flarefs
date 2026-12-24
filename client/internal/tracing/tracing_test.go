@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -74,6 +75,7 @@ func TestOffDoesNothingAndAllocatesNothing(t *testing.T) {
 	}
 	ctx := context.Background()
 	err := errors.New("boom")
+	header := http.Header{}
 	allocs := testing.AllocsPerRun(100, func() {
 		c, span := Start(ctx, "Write")
 		if c != ctx {
@@ -82,11 +84,65 @@ func TestOffDoesNothingAndAllocatesNothing(t *testing.T) {
 		SetName(span, `dir\report.docx`)
 		SetTarget(span, "report.tmp")
 		SetID(span, 42)
+		Inject(c, header)
 		Record(span, err)
 		End(span, &err)
 	})
+	if len(header) != 0 {
+		t.Errorf("Inject added %v with tracing off", header)
+	}
 	if allocs != 0 {
 		t.Errorf("%v allocations a call with tracing off, want 0", allocs)
+	}
+}
+
+func TestInject(t *testing.T) {
+	state, err := trace.ParseTraceState("vendor=value")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := trace.SpanContextConfig{
+		TraceID:    trace.TraceID{0x4b, 0xf9, 0x2f, 0x35, 0x77, 0xb3, 0x4d, 0xa6, 0xa3, 0xce, 0x92, 0x9d, 0x0e, 0x0e, 0x47, 0x36},
+		SpanID:     trace.SpanID{0x00, 0xf0, 0x67, 0xaa, 0x0b, 0xa9, 0x02, 0xb7},
+		TraceFlags: trace.FlagsSampled,
+	}
+	withState := sc
+	withState.TraceState = state
+	const parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+	tests := []struct {
+		name                  string
+		sc                    trace.SpanContextConfig
+		wantParent, wantState string
+	}{
+		{"no span", trace.SpanContextConfig{}, "", ""},
+		{"a span", sc, parent, ""},
+		{"a span with trace state", withState, parent, "vendor=value"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := http.Header{}
+			traced(t, Options{}, func() {
+				Inject(trace.ContextWithSpanContext(t.Context(), trace.NewSpanContext(tt.sc)), h)
+			})
+			if got := h.Get("traceparent"); got != tt.wantParent {
+				t.Errorf("traceparent = %q, want %q", got, tt.wantParent)
+			}
+			if got := h.Get("tracestate"); got != tt.wantState {
+				t.Errorf("tracestate = %q, want %q", got, tt.wantState)
+			}
+		})
+	}
+}
+
+// A chunk transfer can outlast tracing, as tracing a Volume's Device settings
+// turned on stops before an unmount has waited for them all.
+func TestInjectAddsNothingOnceTracingStops(t *testing.T) {
+	var ctx context.Context
+	traced(t, Options{}, func() { ctx, _ = Start(t.Context(), "chunk PUT") })
+	h := http.Header{}
+	Inject(ctx, h)
+	if len(h) != 0 {
+		t.Errorf("Inject added %v after tracing stopped", h)
 	}
 }
 

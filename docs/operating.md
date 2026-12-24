@@ -161,7 +161,25 @@ To go from a client's trace to the Worker's, take the Ray ID on the client's `ch
 - Traces give the names of the KV keys the Worker uses, and the OAuth server's keys (ADR 0034) contain the user's email address. The logs name the **Principal** too, such as when someone signs in.
 - Both give each request's city and the **Volume**'s ID.
 
-**Sending them elsewhere.** `"destinations"` in either block exports it to an OpenTelemetry service, such as Grafana Cloud, and `"persist": false` beside it stops Cloudflare keeping a copy: see [Cloudflare's guide](https://developers.cloudflare.com/workers/observability/opentelemetry-export/). An export sends those email addresses to that service, under its own retention and access. The Worker's spans don't join the client's traces there, as Cloudflare doesn't yet pass trace context to or from other services.
+**Sending them elsewhere.** `"destinations"` in either block exports it to an OpenTelemetry service, such as Grafana Cloud, and `"persist": false` beside it stops Cloudflare keeping a copy: see [Cloudflare's guide](https://developers.cloudflare.com/workers/observability/opentelemetry-export/). An export sends those email addresses to that service, under its own retention and access.
+
+**Joining a client's traces.** A client that's tracing sends its trace context, as [W3C Trace Context](https://www.w3.org/TR/trace-context/), with each chunk it uploads or downloads. Cloudflare ignores it unless you turn on [Cloudflare Traces](https://developers.cloudflare.com/observability/traces/) for your domain and set its **Incoming trace context** to accept. The spans of Cloudflare's edge can then join the client's trace. Cloudflare Traces is apart from the Worker's `"traces"` above. Leave **Incoming trace context** at Reject, the default, unless you're looking into a problem, and set it back afterwards.
+
+From [Cloudflare's docs](https://developers.cloudflare.com/observability/traces/configuration/), as of 2026-12-24:
+
+- The setting applies to the whole domain, not only to FlareFS.
+- Cloudflare doesn't verify who sent the context, and says to treat a joined trace as untrusted. It follows that anyone who can reach the hostname can add spans to a trace.
+- The traces Cloudflare stores count towards your observability usage.
+- The Worker's own spans [stay in a separate trace](https://developers.cloudflare.com/observability/traces/spans/#workers-runtime-spans) when it serves static assets, as it does for the web app. Find them by Ray ID, as above.
+
+Seen on one deployment, which serves the web app, on 2026-12-24:
+
+- The caller's "sampled" flag overrode the domain's sampling rate for the edge's spans: at 10%, all 10 requests sent with it were recorded. The one looked at closely had 9 edge spans. A client that's tracing sets the flag, unless its `OTEL_TRACES_SAMPLER` says to sample less. So while the setting is on, every chunk request of such a client is recorded at your cost, and so is any request that anyone else who can reach the hostname sends with it.
+- In the one request checked for it, the edge's spans joined the caller's trace and the Worker's didn't, as Cloudflare's docs say.
+
+Not tested: whether the flag overrides the Worker's own `"head_sampling_rate"` too, how large the edge's spans are, and a real client's trace, as those requests were sent by hand.
+
+To see the edge's spans in the client's trace, send both to the same OpenTelemetry service. The Worker's spans are in a trace of their own there too, found by Ray ID.
 
 ## Logs to watch
 

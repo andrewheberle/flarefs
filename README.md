@@ -269,7 +269,6 @@ The design review's plan is in phases. Phases 0 and 1 (decisions and spikes) are
 - **Being considered:**
   - asynchronous commits ([#129](https://github.com/andrewheberle/flarefs/issues/129), [#138](https://github.com/andrewheberle/flarefs/issues/138));
   - a shared chunk cache for an office ([#152](https://github.com/andrewheberle/flarefs/issues/152));
-  - trace context from the client to the Worker ([#158](https://github.com/andrewheberle/flarefs/issues/158));
   - performance ideas held until real use shows they matter ([#130](https://github.com/andrewheberle/flarefs/issues/130));
   - change notifications upstream in go-winfsp ([#90](https://github.com/andrewheberle/flarefs/issues/90)).
 
