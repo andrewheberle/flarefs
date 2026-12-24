@@ -43,7 +43,7 @@ An operation line is an optional `&` (to run it in the background), an optional 
 | `mkdir` | path | `CreateDirectory` | `mkdir(2)` |
 | `seed` | path size | Writes a file of new content | The same |
 | `seeds` | folder count size | Setup only: writes `count` files named `f001` on, 8 at a time | The same |
-| `wait` | milliseconds | Only waits, and is always `ok` | The same |
+| `wait` | milliseconds | Only waits, for an hour at most, and is always `ok` | The same |
 
 - **Dispositions** are NtCreateFile's: `open`, `create`, `openif`, `overwrite`, `overwriteif` and `supersede`. On Linux:
   - `create` is `O_CREAT|O_EXCL`;
@@ -72,7 +72,7 @@ An action's operations run one after another, except that those marked `&` run i
 ```
 action list
 & write h 16777316 100 ok
-wait 50 ok
+wait 100 ok
 list docs ok
 ```
 

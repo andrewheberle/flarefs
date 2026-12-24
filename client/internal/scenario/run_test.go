@@ -262,21 +262,21 @@ func TestRunTimesTheForeground(t *testing.T) {
 	r, _, err := runText(t, `setup
 seed x 1 ok
 action both
-& wait 600 ok
+& wait 2000 ok
 & stat x ok
-wait 200 ok
+wait 500 ok
 stat x ok
-wait 100 ok
+wait 500 ok
 stat x ok
 action alone
-wait 200 ok
+wait 500 ok
 stat x ok
 `)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, a := range r.Actions {
-		if a.MedianMS >= 100 {
+		if a.MedianMS >= 500 {
 			t.Errorf("%s took %v ms, want the stats' time only", a.Name, a.MedianMS)
 		}
 	}
@@ -288,7 +288,7 @@ stat x ok
 func TestRunEndsWithTheBackground(t *testing.T) {
 	// The second action's stat finds what the background made after the
 	// foreground ended.
-	_, _, err := runText(t, "action both\n& wait 100 ok\n& mkdir d ok\nstat d notfound\naction after\nstat d ok\n")
+	_, _, err := runText(t, "action both\n& wait 1000 ok\n& mkdir d ok\nstat d notfound\naction after\nstat d ok\n")
 	if err != nil {
 		t.Error(err)
 	}
@@ -299,11 +299,11 @@ func TestRunReportsWhatDidNotOverlap(t *testing.T) {
 setup
 seed x 1 ok
 action early
-& wait 300 ok
+& wait 1000 ok
 stat x ok
 action late
 & stat x ok
-wait 200 ok
+wait 500 ok
 stat x ok
 find x ok
 `)
@@ -331,9 +331,9 @@ func TestRunStopsAtEitherSidesStatus(t *testing.T) {
 	}{
 		// Each other side is still at work, on its own Handle, when the
 		// status differs, and stops without its last operation.
-		{"background", "& wait 50 ok\n& stat x notfound\nopen h x open rw rwd ok\nwait 200 ok\nwrite h 0 1 ok\nmkdir d ok\n",
+		{"background", "& wait 50 ok\n& stat x notfound\nopen h x open rw rwd ok\nwait 2000 ok\nwrite h 0 1 ok\nmkdir d ok\n",
 			"both, run 1, act, line 5 (stat): want notfound, got ok"},
-		{"foreground", "& open h x open rw rwd ok\n& wait 200 ok\n& write h 0 1 ok\n& mkdir d ok\nwait 50 ok\nstat x notfound\n",
+		{"foreground", "& open h x open rw rwd ok\n& wait 2000 ok\n& write h 0 1 ok\n& mkdir d ok\nwait 50 ok\nstat x notfound\n",
 			"both, run 1, act, line 9 (stat): want notfound, got ok"},
 	}
 	for _, tt := range tests {

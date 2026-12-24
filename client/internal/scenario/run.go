@@ -191,7 +191,7 @@ func Run(ctx context.Context, sc *Scenario, tgt Target, opt Options) (*Result, e
 			counts = after
 		}
 		r.closeAll()
-		res.NotOverlapped = append(res.NotOverlapped, r.late...)
+		res.NotOverlapped = append(res.NotOverlapped, r.notOverlapped...)
 		if opt.Logf != nil {
 			state := "measured"
 			if !measured {
@@ -261,9 +261,9 @@ type run struct {
 	data, backgroundData *mrand.ChaCha8
 	// took is how long the last do's foreground took, without its waits.
 	took time.Duration
-	// late are the foreground operations that started after their
+	// notOverlapped are the foreground operations that started after their
 	// background had ended.
-	late []NotOverlapped
+	notOverlapped []NotOverlapped
 
 	// mu guards handles, which both sides of an action use. A Handle is
 	// used by one side only, so it needs no guard of its own.
@@ -307,7 +307,7 @@ func (r *run) do(ctx context.Context, action string, ops []Op, tgt Target, opt O
 		if op.Kind != OpWait {
 			select {
 			case <-ended:
-				r.late = append(r.late, NotOverlapped{Run: r.n, Action: action, Line: op.Line, Kind: op.Kind})
+				r.notOverlapped = append(r.notOverlapped, NotOverlapped{Run: r.n, Action: action, Line: op.Line, Kind: op.Kind})
 			default:
 			}
 		}
