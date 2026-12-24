@@ -24,7 +24,7 @@ if ($hash -ne $msiSha256) { throw "the MSI's SHA-256 is $hash, not $msiSha256" }
 # The SDK is the Developer feature, at install level 1000.
 $log = Join-Path ([System.IO.Path]::GetTempPath()) 'winfsp-install.log'
 $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList @('/i', "`"$msi`"", '/qn', '/norestart', 'INSTALLLEVEL=1000', '/l*v', "`"$log`"")
-if ($p.ExitCode -ne 0) { throw "msiexec failed with $($p.ExitCode); see $log" }
+if ($p.ExitCode -notin 0, 3010) { throw "msiexec failed with $($p.ExitCode); see $log" }
 $sdk = Join-Path ${env:ProgramFiles(x86)} 'WinFsp\lib\winfsp-x64.lib'
 if (-not (Test-Path $sdk)) { throw "WinFsp installed without its SDK; see $log" }
 

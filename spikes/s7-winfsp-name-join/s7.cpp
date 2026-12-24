@@ -16,7 +16,7 @@
  *   1. creates `rN` through the mount, with 5,000 bytes of 'o';
  *   2. opens it (the older open), and maps it and reads the view, unless
  *      the row is a control; and closes the handle if the row keeps only
- *      the view;
+ *      the view, or if it's the control with no older open;
  *   3. through the back door, either replaces the file (case 1: renames it
  *      to `rN.old`, and puts a new file with its own IndexNumber at `rN`) or
  *      changes its content in place (case 2), to 20,000 bytes of 'n', and
@@ -53,7 +53,7 @@ static const DWORD Settle = 250;  /* ms for the asynchronous notifications */
 static const DWORD Linger = 1000; /* ms for writes after the last close */
 
 enum Case { Replaced, InPlace };
-enum Older { HandleAndView, ViewOnly, HandleOnly };
+enum Older { HandleAndView, ViewOnly, HandleOnly, NoOlderOpen };
 enum Access { ReadWrite, ReadOnly };
 
 /*
@@ -307,7 +307,10 @@ struct Memfs : FileSystem
     }
 
     /* Holds memfs's operation guard exclusively, so that no operation
-     * that takes it runs while the back door changes the file table. */
+     * that takes it, such as an open or a rename, runs while the back door
+     * changes the file table. Reads and writes don't take it, but nothing
+     * reads or writes then: the program is between calls, and no view has
+     * been written. */
     struct Guard
     {
         SRWLOCK *Lock;
@@ -469,7 +472,8 @@ static const char *OlderName(Older O)
     {
     case HandleAndView: return "handle and view";
     case ViewOnly: return "view only";
-    default: return "handle only (control)";
+    case HandleOnly: return "handle only (control)";
+    default: return "none (control)";
     }
 }
 static const char *AccessName(Access A) { return ReadWrite == A ? "read-write" : "read"; }
@@ -501,7 +505,7 @@ static std::string Line(const Row &R)
     char Num[16];
     snprintf(Num, sizeof Num, "%d", R.N);
     return std::string("| ") + Num + " | " + CaseName(R.C) + " | " + R.Fs + " | " + R.Timeout +
-        " | " + OlderName(R.O) + " | " + AccessName(R.A) + " | " + R.Id + " | " + R.Read +
+        " | " + OlderName(R.O) + " | " + (NoOlderOpen == R.O ? "-" : AccessName(R.A)) + " | " + R.Id + " | " + R.Read +
         " | " + R.View + " | " + R.Flush + " | " + R.Doc + " | " + R.Old + " | " +
         (AsExpected(R) ? "yes" : "**no**") + " |";
 }
@@ -544,7 +548,7 @@ static Row Run(FileSystem &Fs, int N, Case C, Older O, Access A)
     }
     UINT64 OlderId = FileId(Older);
     PVOID OlderView = 0;
-    if (HandleOnly != O)
+    if (HandleAndView == O || ViewOnly == O)
     {
         HANDLE Mapping = CreateFileMappingW(Older, 0,
             ReadWrite == A ? PAGE_READWRITE : PAGE_READONLY, 0, 0, 0);
@@ -563,7 +567,7 @@ static Row Run(FileSystem &Fs, int N, Case C, Older O, Access A)
         std::string Seen(OldSize, '\0');
         CopyGuarded(&Seen[0], OlderView, OldSize);
     }
-    if (ViewOnly == O)
+    if (ViewOnly == O || NoOlderOpen == O)
     {
         CloseHandle(Older);
         Older = INVALID_HANDLE_VALUE;
@@ -647,9 +651,11 @@ static Row Run(FileSystem &Fs, int N, Case C, Older O, Access A)
 static void RunAll(FileSystem &Fs, int &N, std::vector<Row> &Rows)
 {
     for (Case C : { Replaced, InPlace })
-        for (Older O : { HandleAndView, ViewOnly, HandleOnly })
+        for (Older O : { HandleAndView, ViewOnly, HandleOnly, NoOlderOpen })
             for (Access A : { ReadWrite, ReadOnly })
             {
+                if (NoOlderOpen == O && ReadOnly == A)
+                    continue;
                 Row R = Run(Fs, ++N, C, O, A);
                 printf("%s\n", Line(R).c_str());
                 fflush(stdout);
@@ -702,10 +708,16 @@ static std::string WindowsVersion()
  * Expectations from FINDINGS.md.
  */
 
-static std::vector<std::string> RecordedRows(const char *Path)
+static std::vector<std::string> RecordedRows(const wchar_t *Path)
 {
     std::vector<std::string> Rows;
+#if defined(_MSC_VER)
     std::ifstream In(Path);
+#else
+    char Narrow[MAX_PATH];
+    WideCharToMultiByte(CP_UTF8, 0, Path, -1, Narrow, MAX_PATH, 0, 0);
+    std::ifstream In(Narrow);
+#endif
     std::string L;
     bool Inside = false;
     while (std::getline(In, L))
@@ -773,22 +785,14 @@ int wmain(int argc, wchar_t **argv)
         RunAll(Fs, N, Rows);
     }
 
-    for (bool Net : { false, true })
-        for (ULONG Timeout : { 0UL, 1000UL })
-        {
-            Memfs Fs(Net, Timeout);
-            NTSTATUS Result = Fs.Mount();
-            if (!NT_SUCCESS(Result))
-            {
-                fprintf(stderr, "s7: cannot mount %s: 0x%08lx\n", Fs.Name().c_str(), (unsigned long)Result);
-                return 2;
-            }
-            RunAll(Fs, N, Rows);
-            Fs.Unmount();
-        }
-
+    /* memfs with a context for each open, as a disk and a network file
+     * system, at both timeouts; then memfs as shipped. */
+    struct Config { bool Net; ULONG Timeout; bool Stock; };
+    for (const Config &Cf : std::vector<Config>{
+        { false, 0, false }, { false, 1000, false }, { true, 0, false }, { true, 1000, false },
+        { false, 1000, true } })
     {
-        Memfs Fs(false, 1000, true);
+        Memfs Fs(Cf.Net, Cf.Timeout, Cf.Stock);
         NTSTATUS Result = Fs.Mount();
         if (!NT_SUCCESS(Result))
         {
@@ -804,7 +808,7 @@ int wmain(int argc, wchar_t **argv)
 
     char Expect[MAX_PATH];
     WideCharToMultiByte(CP_UTF8, 0, ExpectW, -1, Expect, MAX_PATH, 0, 0);
-    std::vector<std::string> Recorded = RecordedRows(Expect);
+    std::vector<std::string> Recorded = RecordedRows(ExpectW);
     int Differ = 0;
     for (size_t I = 0; Rows.size() > I; I++)
     {
