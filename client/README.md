@@ -73,6 +73,8 @@ The deviations ADR 0006 and ADR 0007 document are allowed and logged by case: an
 
 They also mount the **Volume** twice with WinFsp caching metadata for a minute, through `--file-info-timeout`, a hidden flag for tests. They check that the cache is on, and that a change through one mount is seen through the other as soon as its change notification arrives. Two more mounts check that dotfiles show as hidden, can still be overwritten, and stop being hidden when they're renamed.
 
+On Linux, `TestBackupToBucket` keeps a **Backup** in buckets of [versitygw](https://github.com/versity/versitygw), an S3-compatible server that it starts on this machine: a plain one, one that refuses to change a locked object as R2 does, and one that keeps versions as S3 and B2 do. It runs the binary that `FLAREFS_VERSITYGW` names, and without one it's skipped, except in CI. CI takes the release that `VERSITYGW_VERSION` pins in `client.yml`, and checks it against `VERSITYGW_SHA256`.
+
 Without the `integration` tag, `go test ./...` stays off the network. CI runs them on Linux and Windows, where the share checks run as a job of their own. A Linux mount and a Windows mount of one **Volume** at once is tested by hand, with [`docs/manual-tests/linux-and-windows.md`](../docs/manual-tests/linux-and-windows.md).
 
 ### Scenario suite

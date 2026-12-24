@@ -23,6 +23,8 @@ const (
 	// backedUpVolume is a Volume of its own, so other tests' files and lost
 	// chunks aren't in its Backups.
 	backedUpVolume = "backed-up"
+	// bucketVolume is one that's backed up to buckets.
+	bucketVolume = "backed-up-to-buckets"
 	// backupAccount is the service account it lets read its export.
 	backupAccount = "integration-backup"
 )
@@ -43,20 +45,7 @@ type snapshotManifest struct {
 // each snapshot holds. A run with a key the server refuses exits with the
 // status for it. A chunk the Volume loses is put back from the Backup.
 func TestBackup(t *testing.T) {
-	var issued struct {
-		Key struct {
-			Key string `json:"key"`
-		} `json:"key"`
-	}
-	b := admin(t.Context(), t, http.MethodPost, "service-accounts", map[string]any{"name": backupAccount, "scopes": []string{"backup"}, "days": 1}, http.StatusCreated)
-	if err := json.Unmarshal(b, &issued); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		// Not t.Context, which has ended by the time a cleanup runs.
-		admin(context.Background(), t, http.MethodDelete, "service-accounts/"+backupAccount, nil, http.StatusOK)
-	})
-	key := issued.Key.Key
+	key := issueKey(t, backupAccount, "backup")
 
 	folder := t.TempDir()
 	backUp := func(want int) {
@@ -171,7 +160,7 @@ func TestBackup(t *testing.T) {
 		t.Error(err)
 	}
 
-	repairFromBackup(t, m, folder, "first-secret-name.bin", first, slices.Sorted(maps.Keys(before))[0])
+	repairFromBackup(t, m, backedUpVolume, folder, "first-secret-name.bin", first, slices.Sorted(maps.Keys(before))[0])
 
 	pruneBackup(t, folder, one.ID, two.ID, second)
 
@@ -263,8 +252,8 @@ func pruneBackup(t *testing.T, folder, first, last string, content []byte) {
 
 // repairFromBackup deletes the object of a chunk of the file name, whose
 // content is given, behind the server's back, has a mount find it lost, and
-// puts it back from the Backup in folder (ADR 0030).
-func repairFromBackup(t *testing.T, m *mount, folder, name string, content []byte, chunk string) {
+// puts it back from the Volume vol's Backup in folder (ADR 0030).
+func repairFromBackup(t *testing.T, m *mount, vol, folder, name string, content []byte, chunk string) {
 	t.Helper()
 	repair := func(want int, token string, args ...string) string {
 		t.Helper()
@@ -282,27 +271,27 @@ func repairFromBackup(t *testing.T, m *mount, folder, name string, content []byt
 		t.Errorf("with nothing lost, the repair printed\n%s", out)
 	}
 
-	_, _ = explorer(t, http.MethodDelete, "/r2/buckets/"+chunkBucket+"/objects/"+url.PathEscape("vol/"+backedUpVolume+"/c/"+chunk), nil)
+	_, _ = explorer(t, http.MethodDelete, "/r2/buckets/"+chunkBucket+"/objects/"+url.PathEscape("vol/"+vol+"/c/"+chunk), nil)
 	// A mount without the chunk cached, in another data centre than the one
 	// whose edge cache the upload filled, whose download tells the server.
 	env.proxy.forgetCache()
-	b := startMountOf(t, backedUpVolume, "")
+	b := startMountOf(t, vol, "")
 	if _, err := os.ReadFile(b.path(name)); err == nil {
 		t.Fatal("the file read back whole with a chunk's object deleted")
 	}
-	eventually(t, 10*time.Second, "the server marks the chunk lost", func() bool { return lostChunksIn(t, backedUpVolume) == 1 })
+	eventually(t, 10*time.Second, "the server marks the chunk lost", func() bool { return lostChunksIn(t, vol) == 1 })
 
 	repair(77, "not-the-admin-token")
 	if out := repair(0, env.adminToken, "--dry-run"); !strings.Contains(out, "lost chunks 1, can be repaired 1,") {
 		t.Errorf("the dry run printed\n%s", out)
 	}
-	if n := lostChunksIn(t, backedUpVolume); n != 1 {
+	if n := lostChunksIn(t, vol); n != 1 {
 		t.Errorf("%d chunks are lost after a dry run, not 1", n)
 	}
 	if out := repair(0, env.adminToken); !strings.Contains(out, "lost chunks 1, repaired 1,") || strings.Contains(out, env.adminToken) {
 		t.Errorf("the repair printed\n%s", out)
 	}
-	if n := lostChunksIn(t, backedUpVolume); n != 0 {
+	if n := lostChunksIn(t, vol); n != 0 {
 		t.Errorf("%d chunks are lost after the repair", n)
 	}
 	eventually(t, 10*time.Second, "the mount without the chunk reads the file", func() bool { return contentIs(b.path(name), content) })
@@ -311,10 +300,12 @@ func repairFromBackup(t *testing.T, m *mount, folder, name string, content []byt
 	}
 }
 
-// newestSnapshot reads the manifest of the folder's newest snapshot.
+// newestSnapshot reads the manifest of the folder's newest finished snapshot.
+// A bucket can keep an unfinished one's too, which ends in .partial.json.
 func newestSnapshot(t *testing.T, folder string) snapshotManifest {
 	t.Helper()
 	names, err := filepath.Glob(filepath.Join(folder, "snapshots", "*.json"))
+	names = slices.DeleteFunc(names, func(name string) bool { return strings.HasSuffix(name, ".partial.json") })
 	if err != nil || len(names) == 0 {
 		t.Fatalf("no snapshot: %v", err)
 	}
