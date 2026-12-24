@@ -639,10 +639,15 @@ func TestConflictedCopyWhoseReplyIsLost(t *testing.T) {
 	}()
 	eventually(t, 30*time.Second, "a reconnects", func() bool { return strings.Contains(a.logText(), "msg=reconnected") })
 	dropped := strings.Count(a.logText(), `msg="connection lost"`)
-	lost := make(chan struct{})
+	want := []byte("MINEoriginal content\n")
+	// Held until b, which reaches the server directly, sees the whole
+	// copy: its CreateFile has landed, and only then is its reply lost.
+	lost := make(chan bool, 1)
 	env.proxy.whenUploading(func() {
-		env.proxy.loseReplies(2 * time.Second)
-		close(lost)
+		lost <- env.proxy.loseReplies(func() bool {
+			c := conflictedCopyOf(b.dir, name)
+			return c != "" && contentIs(b.path(c), want)
+		}, 30*time.Second)
 	})
 	if err := f.Sync(); err == nil {
 		t.Error("the sync succeeded: want it to fail, as the changes didn't reach the file")
@@ -650,8 +655,11 @@ func TestConflictedCopyWhoseReplyIsLost(t *testing.T) {
 	_ = f.Close()
 	_ = held.Close()
 	select {
-	case <-lost:
-	case <-time.After(10 * time.Second):
+	case landed := <-lost:
+		if !landed {
+			t.Fatal("the copy didn't land while its reply was held")
+		}
+	case <-time.After(45 * time.Second):
 		t.Fatal("the copy uploaded nothing")
 	}
 	if n := strings.Count(a.logText(), `msg="connection lost"`); n <= dropped {
@@ -673,7 +681,7 @@ func TestConflictedCopyWhoseReplyIsLost(t *testing.T) {
 	if len(copies) != 1 {
 		t.Fatalf("copies %q, want one", copies)
 	}
-	if want := []byte("MINEoriginal content\n"); !contentIs(b.path(copies[0]), want) {
+	if !contentIs(b.path(copies[0]), want) {
 		t.Errorf("the Conflicted copy %q doesn't hold a's changes", copies[0])
 	}
 }

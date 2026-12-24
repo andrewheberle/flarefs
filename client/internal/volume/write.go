@@ -1500,9 +1500,16 @@ func (f *FS) createFile(ctx context.Context, path []string, times work.Times, si
 
 // holdsAt says whether the file at path holds the content pieces, of size
 // bytes: whether a copy whose reply was lost is there, or another just
-// like it.
+// like it. The content must be of the Generation the file had at the path,
+// so a file moved away and changed between the two calls doesn't count.
+// What the Lookup found is recorded as its reply arrives, so a push after
+// it isn't overwritten (#611).
 func (f *FS) holdsAt(ctx context.Context, path []string, size int64, pieces []work.Piece) (bool, error) {
-	reply, err := f.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Lookup{Lookup: &flarefsv1.Lookup{Path: path}}})
+	reply, err := f.callRecording(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Lookup{Lookup: &flarefsv1.Lookup{Path: path}}}, func(reply *flarefsv1.Reply) {
+		if r := reply.GetLookup().GetEntry(); r != nil {
+			f.Created(meta.EntryOf(r))
+		}
+	})
 	if c := code(err); c == flarefsv1.Code_CODE_NOT_FOUND || c == flarefsv1.Code_CODE_PATH_NOT_FOUND {
 		return false, nil
 	}
@@ -1528,11 +1535,7 @@ func (f *FS) holdsAt(ctx context.Context, path []string, size int64, pieces []wo
 	if x == nil {
 		return false, errors.New("the server answered GetExtents with something else")
 	}
-	if !holds(x, size, pieces) {
-		return false, nil
-	}
-	f.Created(e)
-	return true, nil
+	return x.GetGeneration() == e.Generation && holds(x, size, pieces), nil
 }
 
 // Recover commits the Working copies a crash left with changes, each as a

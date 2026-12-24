@@ -633,19 +633,26 @@ func (p *proxy) isHolding() bool {
 	return p.holding
 }
 
-// loseReplies holds what the server sends on the Session's connections for
-// d, while what the client sends goes on, and then cuts every connection:
-// the server acts on the calls sent meanwhile, and their replies are lost.
-// Chunk requests and their responses go on as usual.
-func (p *proxy) loseReplies(d time.Duration) {
+// loseReplies holds what the server sends on the Session's connections,
+// while what the client sends goes on, until landed reports true or
+// timeout passes, and then cuts every connection: the server acts on the
+// calls sent meanwhile, and their replies are lost. Chunk requests and
+// their responses go on as usual. It reports whether landed did.
+func (p *proxy) loseReplies(landed func() bool, timeout time.Duration) bool {
 	p.mu.Lock()
 	p.holding = true
 	p.mu.Unlock()
-	time.Sleep(d)
+	deadline := time.Now().Add(timeout)
+	ok := landed()
+	for !ok && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+		ok = landed()
+	}
 	p.cut()
 	p.mu.Lock()
 	p.holding = false
 	p.mu.Unlock()
+	return ok
 }
 
 // cut closes every open connection.

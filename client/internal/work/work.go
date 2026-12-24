@@ -26,6 +26,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/andrewheberle/flarefs/client/internal/logattr"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"go.opentelemetry.io/otel/attribute"
 )
@@ -1571,7 +1572,7 @@ func (c *Copy) Commit(ctx context.Context, obs Observer, commit func(content io.
 		// another name.
 		if serr := c.saveLocked(); serr != nil {
 			_, log := c.dir.sources()
-			log.WarnContext(ctx, "can't save a Working copy's state after saving its changes beside the file", slog.Any("err", serr))
+			log.WarnContext(ctx, "can't save a Working copy's state after saving its changes beside the file", logattr.Local("err", serr))
 		}
 		return err
 	case err != nil:

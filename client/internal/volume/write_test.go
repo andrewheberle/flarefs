@@ -3568,3 +3568,30 @@ func TestConflictedCopyWithAChunkGone(t *testing.T) {
 		t.Errorf("%d CreateFiles, want 2", n)
 	}
 }
+
+// TestCopyAtAPathChangedWhileChecked has the file at the path a try used
+// change to the copy's content between the check's Lookup and its
+// GetExtents, as one moved away and written would: what was at the path
+// didn't hold the copy, so it's saved under another name.
+func TestCopyAtAPathChangedWhileChecked(t *testing.T) {
+	const earlier = "a (test-host's unsaved changes 2026-12-01 120000).txt"
+	root := t.TempDir()
+	leaveDirty(t, root, &work.Beside{Path: []string{"Docs", earlier}, Recovered: true})
+	s := newServer()
+	s.files[50] = &sfile{parent: 2, name: earlier, gen: 1}
+	s.put(50, []byte("unsaveX"))
+	fsys := newWriteFS(t, s, root)
+	var once sync.Once
+	fsys.call = &interceptor{s, func(_ context.Context, m *flarefsv1.ClientMessage) (bool, error) {
+		if m.GetGetExtents() != nil {
+			once.Do(func() { s.commitElsewhere(50, []byte("unsaved")) })
+		}
+		return false, nil
+	}}
+	if err := fsys.Recover(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := s.named(2, recoveredA); !ok || got != "unsaved" {
+		t.Errorf("%q holds %q, %v: want the copy saved under the next name", recoveredA, got, ok)
+	}
+}
