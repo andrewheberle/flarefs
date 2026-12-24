@@ -64,7 +64,7 @@ The board shows what waits on the user, each lane's progress, the review queue a
 The Lanes board workflow (`.github/workflows/lanes-board.yml`) runs `lanes.py board --public` and pushes the result, as `board.json`, to the branch `lanes-board`. That branch holds one commit, replaced each time. A static page, `.claude/skills/lanes/public-board/`, reads the file straight from GitHub in the browser, so an update needs no build of the site.
 
 - **When it runs:** when an issue is opened, closed, reopened or labelled, on a comment by the owner or CodeRabbit, when a CI workflow finishes, on a pull request's labels, closing or readiness (through the Lanes PR events workflow, which has no permissions), every 15 minutes, and by hand. Updates are about 5 minutes apart, and GitHub's file server caches for 5 minutes, so a change shows within about 10, or 25 if only the timer catches it.
-- **What it costs GitHub:** a run uses about 30 of the 1,000 GraphQL points an hour that `GITHUB_TOKEN` has for the whole repo, and 2 REST requests, plus one for each PR ready to merge.
+- **What it costs GitHub:** a run uses about 34 of the 1,000 GraphQL points an hour that `GITHUB_TOKEN` has for the whole repo, and 2 REST requests, plus one for each PR ready to merge.
 - **What's public:** everything the private board shows, but an outside PR is only its number, in the file as on the page. It holds no PC's name, path or setting, as it's the same whoever writes it. The page asks search engines not to index it.
 - **When it's old:** after 45 minutes it says the workflow hasn't updated it. Look at the workflow's runs: a failed one leaves the last data in place.
 

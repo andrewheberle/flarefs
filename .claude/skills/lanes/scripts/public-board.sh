@@ -17,7 +17,9 @@ read -r graphql core <<< "$(used)"
 python3 "$(dirname "$0")/lanes.py" --repo "$REPO" board --public "$out" > /dev/null
 read -r graphql2 core2 <<< "$(used)"
 if [[ "$graphql$core$graphql2$core2" =~ ^[0-9]+$ ]]; then
-  # Other workflows share the allowance, so this is at most what the read used.
-  echo "Read the board with at most $((graphql2 - graphql)) GraphQL points and $((core2 - core)) REST requests, as other workflows share the allowance." \
+  # Other workflows share the allowance, and its count can lag, so this is
+  # only a rough guide. GraphQL's rateLimit(dryRun:true){cost} gives a
+  # query's own cost.
+  echo "While the board was read, the repo's allowance went down by $((graphql2 - graphql)) GraphQL points and $((core2 - core)) REST requests." \
     | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
 fi
