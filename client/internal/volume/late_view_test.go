@@ -497,6 +497,32 @@ func TestLateWriteWhenTheReplacedFileIsKept(t *testing.T) {
 	}
 }
 
+// TestViewClosedAsAReplacementReturns has Windows close the replaced file once
+// the rename's reply has arrived, and before the rename returns. Its changes
+// are given up by then, so saving them doesn't make a Conflicted copy.
+func TestViewClosedAsAReplacementReturns(t *testing.T) {
+	v := newViewed(t, true)
+	v.late(0)
+	p := &pushedBehind{server: v.s, kind: "rename"}
+	v.fsys.call = p
+	closed := false
+	p.arm(func() bool {
+		closed = true
+		v.w.Close(v.fc)
+		return true
+	}, nil)
+	if err := v.replaceHere(viewPath, true); err != nil {
+		t.Fatal(err)
+	}
+	if !closed {
+		t.Fatal("the file wasn't closed during the rename")
+	}
+	v.only("a.txt", "new")
+	if n := v.fsys.work.Len(); n != 0 {
+		t.Errorf("%d Working copies left", n)
+	}
+}
+
 // TestLateWriteAfterAnOpenOutlivesAReplacement has another Session move a
 // file that's open here, and a program here replace it at its new name, where
 // WinFsp's driver doesn't know it to be open. What's written through its view

@@ -901,6 +901,26 @@ func (d *Dir) AbandonOlder(ctx context.Context, id uint64) error {
 	return d.abandon(ctx, id, false)
 }
 
+// MarkGone starts Abandon for a caller that can't wait: what holds the file's
+// Copies finds them abandoned from now on. Abandon is still to be called, to
+// delete those nothing holds, and to save the rest as abandoned for a crash.
+func (d *Dir) MarkGone(id uint64) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, c := range d.older[id] {
+		c.markGone()
+	}
+	if c := d.copies[id]; c != nil {
+		c.markGone()
+	}
+}
+
+// markGone sets gone before abandoned, as Gone promises.
+func (c *Copy) markGone() {
+	c.gone.Store(true)
+	c.abandoned.Store(true)
+}
+
 func (d *Dir) abandon(ctx context.Context, id uint64, current bool) error {
 	d.mu.Lock()
 	copies := slices.Clone(d.older[id])
@@ -914,9 +934,10 @@ func (d *Dir) abandon(ctx context.Context, id uint64, current bool) error {
 	saved := make(chan error, len(copies))
 	for _, c := range copies {
 		if current {
-			c.gone.Store(true) // before abandoned, as Gone promises
+			c.markGone()
+		} else {
+			c.abandoned.Store(true)
 		}
-		c.abandoned.Store(true)
 		go func() {
 			err := c.saveAbandoned()
 			d.Release(c)
