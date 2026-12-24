@@ -29,9 +29,11 @@ const ProtocolVersion = 1
 const (
 	DefaultReconnectTimeout = 30 * time.Second
 	// DefaultPingInterval is also each ping's timeout, so a connection that
-	// has silently died is noticed within about twice this. Cloudflare
-	// answers protocol pings without waking the Volume's Durable Object, so
-	// they cost the server nothing.
+	// has silently died is noticed within about twice this. A server can
+	// answer a ping only after the calls sent before it, so a ping that
+	// times out while replies to calls arrive is sent again instead of
+	// dropping the connection. Cloudflare answers protocol pings without
+	// waking the Volume's Durable Object, so they cost the server nothing.
 	DefaultPingInterval = 5 * time.Second
 	// DefaultSlowReply is how long a call waits for its reply before its
 	// connection is pinged at once.
@@ -92,7 +94,9 @@ type Transport interface {
 	// Write sends one message. It may be called concurrently with Read and
 	// with other Writes.
 	Write(ctx context.Context, msg []byte) error
-	// Ping checks that the other end still answers.
+	// Ping checks that the other end still answers. If ctx ends before the
+	// answer comes, the error wraps ctx's, and the connection stays usable
+	// unless the ping was still being written.
 	Ping(ctx context.Context) error
 	// Close closes the connection, ending any Read.
 	Close() error
@@ -116,7 +120,8 @@ type Config struct {
 	// come back before failing with ErrDisconnected.
 	ReconnectTimeout time.Duration
 	// PingInterval is how often a connection is pinged, and how long each
-	// ping may take before the connection is dropped.
+	// ping may take before the connection is dropped, unless a reply to a
+	// call arrived meanwhile.
 	PingInterval time.Duration
 	// SlowReply is how long a call waits for its reply before its
 	// connection is pinged at once, rather than at the next interval.
@@ -962,9 +967,14 @@ func permanent(err error) bool {
 }
 
 // ping checks conn every PingInterval, and at once when a call has waited
-// SlowReply for its reply. It drops conn if a ping fails or takes longer
-// than PingInterval, so a dead connection is noticed even while no calls
-// are made.
+// SlowReply for its reply. It drops conn if a ping fails, or takes longer
+// than PingInterval with no reply to a call arriving meanwhile, so a dead
+// connection is noticed even while no calls are made.
+//
+// If a reply did arrive, it pings again at once instead: the server can
+// answer pings in turn with the calls before them, so it's only behind
+// (#693). What the server pushes doesn't count, as it could keep arriving
+// after the sending direction alone had died.
 func (s *Session) ping(conn *connection) {
 	ticker := time.NewTicker(s.cfg.PingInterval)
 	defer ticker.Stop()
@@ -975,12 +985,21 @@ func (s *Session) ping(conn *connection) {
 		case <-ticker.C:
 		case <-conn.slow:
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), s.cfg.PingInterval)
-		err := conn.t.Ping(ctx)
-		cancel()
-		if err != nil {
-			conn.fail(fmt.Errorf("ping: %w", err))
-			return
+		for {
+			before := conn.replies.Load()
+			ctx, cancel := context.WithTimeout(context.Background(), s.cfg.PingInterval)
+			err := conn.t.Ping(ctx)
+			cancel()
+			if err == nil {
+				break
+			}
+			replies := conn.replies.Load() - before
+			if !errors.Is(err, context.DeadlineExceeded) || replies == 0 {
+				conn.fail(fmt.Errorf("ping: %w", err))
+				return
+			}
+			s.log.Debug("ping timed out, but the server is answering calls, so pinging again",
+				slog.Duration("timeout", s.cfg.PingInterval), slog.Int64("replies", replies))
 		}
 	}
 }

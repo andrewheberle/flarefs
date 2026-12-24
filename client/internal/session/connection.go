@@ -68,6 +68,9 @@ type connection struct {
 	sent    string
 	// renews counts the Renews sent, each counted before it's written.
 	renews atomic.Int64
+	// replies counts the replies read, so a ping that times out can tell a
+	// server that is behind from a dead connection.
+	replies atomic.Int64
 
 	mu      sync.Mutex
 	pending map[uint64]waiting
@@ -261,6 +264,7 @@ func (c *connection) read() {
 		}
 		switch kind := msg.GetKind().(type) {
 		case *flarefsv1.ServerMessage_Reply:
+			c.replies.Add(1)
 			if h := kind.Reply.GetHello(); h != nil {
 				if c.pushes.hello != nil {
 					c.pushes.hello(h, ahead)
