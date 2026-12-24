@@ -212,8 +212,7 @@ func TestPushBehindAReplyWins(t *testing.T) {
 			mustWrite(t, h, "mine", 0)
 			return func() error { return h.Flush(t.Context()) }
 		}},
-		{"make a Conflicted copy", "open", []string{"Docs", conflictedA}, conflicted},
-		{"save a Conflicted copy", "commit", []string{"Docs", conflictedA}, conflicted},
+		{"save a Conflicted copy", "create_file", []string{"Docs", conflictedA}, conflicted},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

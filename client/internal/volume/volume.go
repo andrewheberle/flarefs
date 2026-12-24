@@ -122,10 +122,6 @@ type FS struct {
 
 	*counts
 
-	// unsure is the Recovered copies that may have been saved, by what
-	// they're of. Only recovery uses it, which runs one at a time.
-	unsure map[leftover]besideFile
-
 	// space is the Volume's size and Used space, and this machine's
 	// unsaved growth (ADR 0037).
 	space space
@@ -179,7 +175,6 @@ func New(c Caller, opts Options) *FS {
 	}
 	f := &FS{
 		counts: opts.counts,
-		unsure: map[leftover]besideFile{},
 
 		Cache:   meta.New(c),
 		call:    c,

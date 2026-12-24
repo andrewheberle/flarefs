@@ -70,16 +70,10 @@ func TestErrorsQuoteNamesOnlyWithNames(t *testing.T) {
 				_, err := f.Rename(ctx, 2, "a.txt", 2, "Q3 report.docx")
 				return err
 			}},
-		{name: "creating a Conflicted copy", secret: "Q3 report", ext: ".docx", fail: "open",
+		{name: "saving a Conflicted copy", secret: "Q3 report", ext: ".docx", fail: "create_file",
 			do: func(ctx context.Context, f *FS, _ vfs.Handle) error {
-				_, err := f.saveBeside(ctx, work.State{ID: 3, Path: []string{"Docs", "Q3 report.docx"}}, work.ConflictName,
-					strings.NewReader(""), 0, nil, nil)
-				return err
-			}},
-		{name: "committing a Conflicted copy", secret: "Q3 report", ext: ".docx", fail: "commit",
-			do: func(ctx context.Context, f *FS, _ vfs.Handle) error {
-				_, err := f.saveBeside(ctx, work.State{ID: 3, Path: []string{"Docs", "Q3 report.docx"}}, work.ConflictName,
-					strings.NewReader(""), 0, nil, nil)
+				_, err := f.saveBeside(ctx, work.State{ID: 3, Path: []string{"Docs", "Q3 report.docx"}}, false,
+					strings.NewReader(""), 0, nil, nil, func(*work.Beside) error { return nil })
 				return err
 			}},
 	}

@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -721,4 +722,108 @@ func openKeyed(root string) (*Dir, error) {
 		return nil, err
 	}
 	return d, nil
+}
+
+// TestBesideIsKeptUntilSaved checks that where a copy beside the file is
+// being saved is in the State a crash leaves, and that a Commit that saves
+// the changes, to the file or elsewhere, clears it (#629).
+func TestBesideIsKeptUntilSaved(t *testing.T) {
+	beside := &Beside{Path: []string{"a (conflicted copy).txt"}}
+	tests := []struct {
+		name string
+		// commit is the Commit's result, nil for none, and write whether
+		// it's written meanwhile.
+		commit error
+		write  bool
+		// want is what a crash then leaves.
+		want *Beside
+	}{
+		{"before any Commit", nil, false, beside},
+		{"after one that failed", errors.New("boom"), false, beside},
+		{"after one that saved them elsewhere", fmt.Errorf("conflicted: %w", ErrSavedElsewhere), false, nil},
+		{"after one that saved them elsewhere, written meanwhile", fmt.Errorf("conflicted: %w", ErrSavedElsewhere), true, nil},
+		{"after one that saved them", errSaved, false, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			d, err := openKeyed(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := d.Acquire(5)
+			if err := c.Fill(State{Path: []string{"a.txt"}}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.WriteAt(t.Context(), []byte("unsaved"), 0); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.SetBeside(beside); err != nil {
+				t.Fatal(err)
+			}
+			if tt.commit != nil {
+				_ = c.Commit(t.Context(), nil, func(io.ReaderAt, int64, []Piece, State) (uint64, error) {
+					if tt.write {
+						within(t, "a write", func() {
+							if _, err := c.WriteAt(t.Context(), []byte("!"), 7); err != nil {
+								t.Error(err)
+							}
+						})
+					}
+					if errors.Is(tt.commit, errSaved) {
+						return 2, nil
+					}
+					return 0, tt.commit
+				})
+			}
+			// Dirty again, so the crash leaves the State to read.
+			if _, err := c.WriteAt(t.Context(), []byte("u"), 0); err != nil {
+				t.Fatal(err)
+			}
+			d.Close()
+			again, err := openKeyed(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			left, _, err := again.Leftovers(t.Context())
+			if err != nil || len(left) != 1 {
+				t.Fatalf("leftovers %+v, %v", left, err)
+			}
+			if got := left[0].Beside; !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("Beside %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+// errSaved stands for a Commit that saved the changes to the file.
+var errSaved = errors.New("saved")
+
+// TestStateWithoutBeside checks that a State saved before Beside, and a
+// leftover's State saved with SaveLeftover, read as they were saved.
+func TestStateWithoutBeside(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "5.json"), []byte(`{"id":5,"generation":2,"path":["a.txt"],"dirty":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "5"), []byte("unsaved"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d, err := openKeyed(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	left, _, err := d.Leftovers(t.Context())
+	if err != nil || len(left) != 1 || left[0].Beside != nil || !left[0].Dirty || left[0].Generation != 2 {
+		t.Fatalf("leftovers %+v, %v", left, err)
+	}
+	st := left[0]
+	st.Beside = &Beside{Path: []string{"a (unsaved changes).txt"}, Recovered: true}
+	if err := d.SaveLeftover(st); err != nil {
+		t.Fatal(err)
+	}
+	left, _, err = d.Leftovers(t.Context())
+	if err != nil || len(left) != 1 || !reflect.DeepEqual(left[0].Beside, st.Beside) {
+		t.Fatalf("leftovers %+v, %v", left, err)
+	}
 }
