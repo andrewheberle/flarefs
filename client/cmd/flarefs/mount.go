@@ -448,6 +448,7 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 		AcceptsDeltas: caller.acceptsDeltas,
 		// Beside the chunk cache, as what both say is about this Volume.
 		IncarnationFile: filepath.Join(cfg.cacheDir, "volumes", cfg.volume, "incarnation"),
+		ListingsFile:    filepath.Join(cfg.cacheDir, "volumes", cfg.volume, "listings"),
 	})
 	defer fsys.Close()
 	m.WatchWork(fsys.WorkingCopies)
@@ -475,6 +476,8 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 		OnReconnect:      fsys.Reconnected,
 		Tokens:           sessionTokenSource(cfg),
 		OnCachesStale:    fsys.Reset,
+		Kept:             fsys.KeptCursor(),
+		Restore:          fsys.RestoreListings,
 	})
 	if err != nil {
 		if cause := refusedCredentials(ctx); cause != nil {
@@ -482,7 +485,16 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 		}
 		return fmt.Errorf("opening a session: %w", err)
 	}
-	defer func() { _ = s.Close() }()
+	// unmounted says the mount ended with a clean unmount, so the folder
+	// listings are kept for the next (ADR 0048), once the Session is
+	// closed and the last call has ended.
+	var unmounted bool
+	defer func() {
+		_ = s.Close()
+		if unmounted {
+			keepListings(s, fsys, logger)
+		}
+	}()
 	defer func() {
 		stopHealing()
 		healer.Wait()
@@ -512,7 +524,18 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 	if err := c.env.serve(ctx, cfg, fsys, logger, m); err != nil {
 		return err
 	}
+	unmounted = true
 	return refusedCredentials(ctx)
+}
+
+// keepListings keeps the folder listings for the next mount (ADR 0048).
+// Call it once s is closed. The cursor is taken before the listings, so no
+// push can move it past them.
+func keepListings(s *session.Session, fsys *volume.Volume, logger *slog.Logger) {
+	if err := fsys.KeepListings(s.Cursor(), s.Info().CacheKey); err != nil {
+		// Its text may hold the cache folder's path.
+		logger.Warn("can't keep the folder listings for the next mount", logattr.Local("err", err))
+	}
 }
 
 // applyDeviceTracing starts the tracing the first Hello's Device settings

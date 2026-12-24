@@ -58,6 +58,9 @@ type Options struct {
 	// IncarnationFile is where a Volume remembers its Incarnation across
 	// restarts (ADR 0027), or empty to remember it only while it runs.
 	IncarnationFile string
+	// ListingsFile is where a Volume keeps its folder listings across
+	// restarts (ADR 0048), or empty to keep none.
+	ListingsFile string
 
 	// counts, if set, are the counts to add to: those of the FS this one
 	// takes over from.
@@ -107,8 +110,11 @@ type FS struct {
 	log     *slog.Logger
 	now     func() time.Time
 	obs     Observer
-	// times are the SetInfos sent without waiting for their replies.
-	times sentTimes
+	// times are the SetInfos sent without waiting for their replies, and
+	// timesAnswered waits for those replies, each of which may undo what
+	// was recorded ahead of it.
+	times         sentTimes
+	timesAnswered sync.WaitGroup
 	// holdsCommits is Options.HoldsCommits.
 	holdsCommits func() bool
 	// acceptsDeltas is Options.AcceptsDeltas.

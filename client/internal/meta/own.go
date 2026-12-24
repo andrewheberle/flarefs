@@ -91,7 +91,9 @@ func (c *Cache) CreatedFolder(e vfs.Entry) {
 	c.epoch++
 	c.place(e)
 	if e.Folder && c.dirs[e.ID] == nil {
-		c.dirs[e.ID] = &listing{byKey: map[string]uint64{}}
+		l := &listing{byKey: map[string]uint64{}}
+		c.useLocked(l)
+		c.dirs[e.ID] = l
 	}
 }
 

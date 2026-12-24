@@ -366,6 +366,14 @@ func (c *connection) fail(err error) {
 	close(c.done)
 }
 
+// abandon fails the connection with err, and waits for reading to end, so
+// nothing it brings is handled after abandon returns, such as a Hello's
+// answer that moves the cursor (ADR 0048).
+func (c *connection) abandon(err error) {
+	c.fail(err)
+	<-c.readDone
+}
+
 // closeNormally closes the connection with err, telling the server it's
 // ending (WebSocket close code 1000) where the Transport can, so the server
 // ends its Session at once rather than as after a drop.

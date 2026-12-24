@@ -14,6 +14,7 @@ import (
 	"time"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/logattr"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -186,6 +187,15 @@ type Config struct {
 	OnCachesStale func()
 	// Now is the clock that says how old the caches are, time.Now if nil.
 	Now func() time.Time
+	// Kept, if set, is the Cursor of the caches an earlier mount kept on
+	// disk (ADR 0048), which the first Hello asks to catch them up from.
+	Kept *Cursor
+	// Restore, if set, loads the caches kept on disk, unsealing them with
+	// the Device's cache key, when the first Hello answered catches them up
+	// from Kept. It's called before that Hello's OnHello. If it fails, the
+	// caches start empty: the Info has no CaughtUp, and the changes are
+	// dropped. It must not block for long or make calls.
+	Restore func(cacheKey []byte) error
 }
 
 // Info describes the server's side of the current connection.
@@ -207,8 +217,8 @@ type Info struct {
 	// had (ADR 0040).
 	Resumed bool
 	// CaughtUp says the caches kept from the last connection can be, once
-	// OnCatchUp has any changes made since (ADR 0048). It's never set for
-	// the first connection.
+	// OnCatchUp has any changes made since (ADR 0048). For the first
+	// connection, it says Config.Restore restored those kept on disk.
 	CaughtUp bool
 	// Incarnation is the Volume's, which only a Rollback changes (ADR
 	// 0027), or empty from a server that has none.
@@ -255,6 +265,8 @@ type Session struct {
 	reconnects, changes atomic.Uint64
 	renewals            renewals
 	cursor              cursor
+	// restore is Config.Restore until the first Hello is answered.
+	restore atomic.Pointer[func([]byte) error]
 	// chunkPass is the Chunk pass the last Hello or Renew answered with
 	// (ADR 0046), held only in memory.
 	chunkPass atomic.Pointer[string]
@@ -317,6 +329,12 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 	if s.cursor.now == nil {
 		s.cursor.now = time.Now
 	}
+	if cfg.Kept != nil {
+		s.cursor.start(*cfg.Kept)
+	}
+	if cfg.Restore != nil {
+		s.restore.Store(&cfg.Restore)
+	}
 	onCachesStale := cfg.OnCachesStale
 	s.cfg.OnCachesStale = func() {
 		if onCachesStale != nil {
@@ -340,6 +358,14 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 	go s.supervise(conn)
 	return s, nil
 }
+
+// Cursor returns how far through the Volume's changes the caches reflect
+// it, to keep them on disk with (ADR 0048), or nil if they're not to be
+// kept: the cursor isn't known, as after a call that may have changed the
+// Volume got no reply, or the caches last started empty more than 7 days
+// ago. Take it once the Session is closed, and before the caches, so no
+// push moves it past them.
+func (s *Session) Cursor() *Cursor { return s.cursor.toKeep() }
 
 // Info returns the current connection's Session ID and the Volume's label.
 func (s *Session) Info() Info {
@@ -387,7 +413,9 @@ func (s *Session) Stats() Stats {
 }
 
 // Close ends the Session. Calls waiting for a reconnect fail with
-// ErrClosed, and so do later calls.
+// ErrClosed, and so do later calls. It returns once nothing a connection
+// brought is still being handled, so Cursor then gives where the caches
+// are.
 func (s *Session) Close() error {
 	s.closeOnce.Do(func() {
 		s.mu.Lock()
@@ -605,13 +633,31 @@ func (s *Session) Send(ctx context.Context, msg *flarefsv1.ClientMessage) (wait 
 		if expiredRefusal(err) && s.cfg.Tokens != nil {
 			// Renewed for the calls that follow, but not sent again: a
 			// later message, such as a newer change of the same times, may
-			// have landed since (ADR 0041).
-			if rerr := s.renewAfterExpiry(wctx, conn); rerr != nil && !errors.Is(rerr, errNotSent) {
+			// have landed since (ADR 0041). The renewal ends with the
+			// Session, as it can wait for another process's lock on the
+			// credentials, and unmounting waits for this (ADR 0048).
+			rctx, stop := s.untilClosed(wctx)
+			defer stop()
+			if rerr := s.renewAfterExpiry(rctx, conn); rerr != nil && !errors.Is(rerr, errNotSent) {
 				s.log.DebugContext(ctx, "renewing after a message was refused as expired", slog.Any("err", rerr))
 			}
 		}
 		return reply, err
 	}, nil
+}
+
+// untilClosed returns ctx, cancelled once the Session closes too. Call
+// stop once done with it.
+func (s *Session) untilClosed(ctx context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	go func() {
+		select {
+		case <-s.closed:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, cancel
 }
 
 // connect dials and says Hello, resuming the Session `prev` describes if
@@ -648,26 +694,32 @@ func (s *Session) connect(ctx context.Context, prev *Info) (*connection, Info, e
 	}
 	reply, err := s.callOn(ctx, conn, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Hello{Hello: hello}}, nil)
 	if err != nil {
-		conn.fail(err)
+		conn.abandon(err)
 		return nil, Info{}, fmt.Errorf("saying hello: %w", err)
 	}
 	h := reply.GetHello()
 	if h == nil {
 		err := errors.New("the server answered Hello with something else")
-		conn.fail(err)
+		conn.abandon(err)
 		return nil, Info{}, err
 	}
 	info, err := s.infoOf(h)
 	if err != nil {
-		conn.fail(err)
+		conn.abandon(err)
 		return nil, Info{}, err
 	}
 	info.CaughtUp, info.caught = caughtUp, caught
 	if info.Resumed {
 		s.log.Info("session resumed", slog.String("session", info.SessionID))
 	} else {
-		s.log.Info("session started", slog.String("session", info.SessionID), slog.String("volume_label", info.VolumeLabel),
-			slog.Bool("holds_commits", info.HoldsCommits), slog.Bool("accepts_deltas", info.AcceptsDeltas))
+		attrs := []any{slog.String("session", info.SessionID), slog.String("volume_label", info.VolumeLabel),
+			slog.Bool("holds_commits", info.HoldsCommits), slog.Bool("accepts_deltas", info.AcceptsDeltas)}
+		if prev == nil {
+			// Whether the caches kept on disk were caught up, as the
+			// reconnected line says for a reconnect.
+			attrs = append(attrs, slog.Bool("caught_up", info.CaughtUp), slog.Int("changes", caught))
+		}
+		s.log.Info("session started", attrs...)
 	}
 	go s.ping(conn)
 	return conn, info, nil
@@ -698,13 +750,22 @@ func (s *Session) infoOf(h *flarefsv1.HelloResult) (Info, error) {
 // hello hands a Hello's answer to Config.OnHello, unless the answer ends
 // the Session, then ahead, the changes sent before it, to Config.OnCatchUp
 // if they catch the caches up from since, which the Hello asked for. It
-// reports whether they do.
+// reports whether they do. The first answered restores the caches kept on
+// disk first, if they're caught up.
 func (s *Session) hello(h *flarefsv1.HelloResult, since *position, ahead []*flarefsv1.Change) bool {
 	info, err := s.infoOf(h)
 	if err != nil {
 		return false
 	}
 	info.CaughtUp = s.cursor.greeted(h, since)
+	if restore := s.restore.Swap(nil); restore != nil && info.CaughtUp {
+		if err := (*restore)(info.CacheKey); err != nil {
+			// Its text may hold the cache folder's path.
+			s.log.Warn("can't restore the folder listings kept at the last unmount, so they start empty", logattr.Local("err", err))
+			info.CaughtUp = false
+			s.cursor.restarted()
+		}
+	}
 	if s.cfg.OnHello != nil {
 		s.cfg.OnHello(info)
 	}
@@ -803,8 +864,7 @@ func (s *Session) supervise(conn *connection) {
 		select {
 		case <-conn.done:
 		case <-s.closed:
-			conn.fail(ErrClosed)
-			<-conn.done
+			conn.abandon(ErrClosed)
 			return
 		}
 		// A sign-in that has ended ends the Session (tokenFailed), with
@@ -817,9 +877,11 @@ func (s *Session) supervise(conn *connection) {
 		err := ended
 		if err == nil {
 			s.log.Warn("connection lost", slog.Any("err", conn.err()))
-			// So no push of the old connection's is handled after the new
-			// one's Hello.
-			<-conn.readDone
+		}
+		// So nothing the old connection brought is handled after the new
+		// one's Hello, or once the Session has ended.
+		<-conn.readDone
+		if err == nil {
 			next, info, err = s.reconnect()
 		}
 		if err != nil {

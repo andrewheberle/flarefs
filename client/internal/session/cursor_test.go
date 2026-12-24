@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -389,4 +391,216 @@ func TestReconnectLogsHowLongItTook(t *testing.T) {
 			t.Errorf("logged:\n%swant %q", got, want)
 		}
 	})
+}
+
+type restored string
+
+// TestFirstHelloCatchesUpKeptCaches checks the first Hello of a mount that
+// starts with the caches an earlier one kept on disk (ADR 0048): it asks to
+// catch up from their cursor, and they're restored, with the cache key it
+// gives, before the changes are applied, unless they can't be.
+func TestFirstHelloCatchesUpKeptCaches(t *testing.T) {
+	now := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC) // as caches.config sets it
+	tests := []struct {
+		name string
+		kept *Cursor
+		// restoreErr is what restoring them returns.
+		restoreErr error
+		// since is the since_seq the Hello must have, or nil.
+		since *uint64
+		want  []any
+	}{
+		{
+			name:  "kept caches",
+			kept:  &Cursor{Seq: 1, Incarnation: []byte("one"), Emptied: now.Add(-time.Hour)},
+			since: ptr(uint64(1)),
+			want:  []any{restored("device"), "kept", caughtUpOn("23")},
+		},
+		{
+			name: "none kept",
+			want: []any{"reset"},
+		},
+		{
+			name: "kept caches that started empty more than 7 days ago",
+			kept: &Cursor{Seq: 1, Incarnation: []byte("one"), Emptied: now.Add(-maxCacheAge - time.Second)},
+			want: []any{"reset"},
+		},
+		{
+			name:  "kept caches of another Incarnation",
+			kept:  &Cursor{Seq: 1, Incarnation: []byte("old"), Emptied: now.Add(-time.Hour)},
+			since: ptr(uint64(1)),
+			want:  []any{"reset"},
+		},
+		{
+			name:       "kept caches that can't be restored",
+			kept:       &Cursor{Seq: 1, Incarnation: []byte("one"), Emptied: now.Add(-time.Hour)},
+			restoreErr: errors.New("doesn't open"),
+			since:      ptr(uint64(1)),
+			want:       []any{restored("device"), "reset"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f, c := catchUpServer(), &caches{}
+			f.sendsCacheKey = true
+			f.ahead = [][]*flarefsv1.Change{at(2), at(3)}
+			cfg := testConfig(f)
+			cfg.DeviceID = "device"
+			c.config(&cfg)
+			cfg.Kept = tt.kept
+			var logs bytes.Buffer
+			cfg.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+			cfg.Restore = func(key []byte) error {
+				if !bytes.Equal(key, cacheKeyFor("device")) {
+					t.Errorf("restored with the key %x", key)
+				}
+				c.add(restored("device"))
+				return tt.restoreErr
+			}
+			s := open(t, cfg)
+			h := f.lastHello(t, 1)
+			if (h.SinceSeq == nil) != (tt.since == nil) || h.GetSinceSeq() != ptrOr0(tt.since) {
+				t.Errorf("the Hello has since_seq %v, want %v", h.SinceSeq, tt.since)
+			}
+			if tt.since != nil && !bytes.Equal(h.GetIncarnation(), tt.kept.Incarnation) {
+				t.Errorf("the Hello has Incarnation %q, want %q", h.GetIncarnation(), tt.kept.Incarnation)
+			}
+			if got := c.take(); !slices.Equal(got, tt.want) {
+				t.Errorf("did %v, want %v", got, tt.want)
+			}
+			caughtUp := slices.Contains(tt.want, any("kept"))
+			if got := s.Info().CaughtUp; got != caughtUp {
+				t.Errorf("Info().CaughtUp = %v, want %v", got, caughtUp)
+			}
+			changes := 0
+			if caughtUp {
+				changes = 2
+			}
+			if want := fmt.Sprintf("caught_up=%v changes=%d", caughtUp, changes); !strings.Contains(logs.String(), want) {
+				t.Errorf("logged:\n%swant %q", logs.String(), want)
+			}
+			// Restored only once, and the 7 days count from whenever the
+			// caches started empty.
+			f.mu.Lock()
+			f.ahead = nil
+			f.mu.Unlock()
+			c.pass(maxCacheAge - 30*time.Minute)
+			dropAndWait(t, s, nextConn(t, f), 1)
+			wantNext := "kept"
+			if tt.want[len(tt.want)-1] == caughtUpOn("23") {
+				wantNext = "reset"
+			}
+			if got := c.take(); !slices.Equal(got, []any{wantNext}) {
+				t.Errorf("the reconnect did %v, want %s", got, wantNext)
+			}
+		})
+	}
+}
+
+// TestCursorToKeep checks the Cursor a closed Session gives to keep the
+// caches on disk with, and that it gives none when a Hello wouldn't catch
+// them up from it.
+func TestCursorToKeep(t *testing.T) {
+	tests := []struct {
+		name string
+		// before runs once connected.
+		before func(t *testing.T, s *Session, conn *fakeConn, c *caches)
+		want   *Cursor
+	}{
+		{
+			name: "after a push",
+			before: func(t *testing.T, s *Session, conn *fakeConn, _ *caches) {
+				conn.push(at(4, 5)...)
+				call(t, s)
+			},
+			want: &Cursor{Seq: 5, Incarnation: []byte("one")},
+		},
+		{name: "nothing changed", want: &Cursor{Seq: 3, Incarnation: []byte("one")}},
+		{
+			name: "a call with no reply",
+			before: func(t *testing.T, s *Session, _ *fakeConn, _ *caches) {
+				msg := &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Unlink{Unlink: &flarefsv1.Unlink{}}}
+				if _, err := s.Call(t.Context(), msg); !errors.Is(err, ErrNoReply) {
+					t.Fatalf("Call = %v, want ErrNoReply", err)
+				}
+			},
+		},
+		{
+			name: "caches that started empty more than 7 days ago",
+			before: func(_ *testing.T, _ *Session, _ *fakeConn, c *caches) {
+				c.pass(maxCacheAge + time.Second)
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f, c := catchUpServer(), &caches{}
+			f.onCall = func(c *fakeConn, m *flarefsv1.ClientMessage) {
+				if m.GetLookup() != nil {
+					answerLookups(c, m)
+				}
+			}
+			cfg := testConfig(f)
+			cfg.ReplyTimeout = 50 * time.Millisecond
+			c.config(&cfg)
+			s := open(t, cfg)
+			opened := c.at
+			conn := nextConn(t, f)
+			if tt.before != nil {
+				tt.before(t, s, conn, c)
+			}
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			got := s.Cursor()
+			if tt.want != nil {
+				tt.want.Emptied = opened
+			}
+			if (got == nil) != (tt.want == nil) || got != nil && (got.Seq != tt.want.Seq || !bytes.Equal(got.Incarnation, tt.want.Incarnation) || !got.Emptied.Equal(tt.want.Emptied)) {
+				t.Errorf("Cursor() = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestCloseWaitsForWhatConnectionsBring closes a Session while a
+// reconnect's Hello answer is being handled: Close returns only once it
+// has been, so the Cursor it then gives can't be ahead of the caches.
+func TestCloseWaitsForWhatConnectionsBring(t *testing.T) {
+	f, c := catchUpServer(), &caches{}
+	cfg := testConfig(f)
+	c.config(&cfg)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var hellos atomic.Int32
+	onHello := cfg.OnHello
+	cfg.OnHello = func(i Info) {
+		if hellos.Add(1) == 2 {
+			close(entered)
+			<-release
+		}
+		onHello(i)
+	}
+	s := open(t, cfg)
+	nextConn(t, f).drop()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the reconnect's Hello wasn't answered")
+	}
+	closed := make(chan struct{})
+	go func() {
+		_ = s.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+		t.Error("Close returned while the Hello's answer was being handled")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close didn't return")
+	}
 }
