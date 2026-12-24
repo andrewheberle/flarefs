@@ -470,8 +470,14 @@ type undo struct {
 	size int64
 	// old holds the content from before the call of each block within
 	// size that it seals again from what it read: those it covers only
-	// partly, and the last, if the call makes it longer.
-	old []oldBlock
+	// partly, and the last, if the call makes it longer. No call has more
+	// than two: the first and last it writes, as each step of a growth
+	// after the first is past the old end.
+	old  [2]oldBlock
+	kept int
+	// buf holds old's content, a block each, from buffers.
+	buf  []byte
+	done func()
 	// holes are the blocks of a sparse file, by index, that were holes
 	// before the call wrote them.
 	holes spans
@@ -479,17 +485,15 @@ type undo struct {
 	tried bool
 }
 
-// oldBlock is block i's content from before a call, in a buffer from
-// buffers.
+// oldBlock is block i's content from before a call, of n bytes.
 type oldBlock struct {
-	i    int64
-	b    []byte
-	done func()
+	i int64
+	n int
 }
 
 // has says whether u holds block i's old content.
 func (u *undo) has(i int64) bool {
-	for _, o := range u.old {
+	for _, o := range u.old[:u.kept] {
 		if o.i == i {
 			return true
 		}
@@ -497,17 +501,30 @@ func (u *undo) has(i int64) bool {
 	return false
 }
 
-// keep returns a buffer to hold block i's old content, of n bytes.
+// keep returns where to hold block i's old content, of n bytes, or nil if
+// u has no room, which no call needs.
 func (u *undo) keep(i int64, n int) []byte {
-	b, done := buffer(n)
-	u.old = append(u.old, oldBlock{i: i, b: b, done: done})
+	if u.kept == len(u.old) {
+		return nil
+	}
+	if u.buf == nil {
+		u.buf, u.done = buffer(len(u.old) * blockSize)
+	}
+	b := u.buf[u.kept*blockSize:][:n]
+	u.old[u.kept] = oldBlock{i: i, n: n}
+	u.kept++
 	return b
 }
 
-// release gives back u's buffers.
+// content is the old content u.old[k] holds.
+func (u *undo) content(k int) []byte {
+	return u.buf[k*blockSize:][:u.old[k].n]
+}
+
+// release gives back u's buffer.
 func (u *undo) release() {
-	for _, o := range u.old {
-		o.done()
+	if u.done != nil {
+		u.done()
 	}
 }
 
@@ -607,8 +624,8 @@ func (s *sealedFile) undo(u *undo) {
 		return
 	}
 	s.size = u.size
-	for _, o := range u.old {
-		_, _ = s.f.WriteAt(s.sealBlock(nil, o.i, o.b), int64(headerSize)+o.i*slotSize)
+	for k, o := range u.old[:u.kept] {
+		_, _ = s.f.WriteAt(s.sealBlock(nil, o.i, u.content(k)), int64(headerSize)+o.i*slotSize)
 	}
 	// Blocks past the old end are gone, and those that open were written
 	// whole: the rest are made holes again.
