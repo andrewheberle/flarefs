@@ -196,6 +196,59 @@ flarefs history <server-url> <volume ID> --deleted <folder>
 
 lists the deleted files at or under that folder (`/` for the whole **Volume**) whose history is still kept, newest first, empty files included. `--restore <id>` as well restores a file's newest kept version to the path it had, recreating any folders that have gone, and is refused if that name is taken. The file gets its history back, and its times and attributes, as above. With `--beside` too, it goes into a new file beside that path instead. A file emptied before it was deleted restores its last content. Deleted folders aren't listed: a restore recreates those a file was in, but not empty ones (#674).
 
+### History in scripts: `--json`
+
+With `--json`, `history` prints one JSON object a line in place of its tables and messages, and nothing else on standard output. An empty listing prints nothing. Errors go to standard error, and the exit status is the same as without it. A long listing of deleted files prints as it arrives, so one that fails part way has printed some lines already: check the exit status before relying on the list being whole.
+
+A file's versions, the current one first:
+
+| Field | Value |
+|---|---|
+| `generation` | The version's ID, `"<id>:<generation>"`, as `--restore` takes it. The current version can't be restored, as it isn't in the history yet. |
+| `current` | `true` for the file's current version, `false` for earlier ones |
+| `size` | In bytes |
+| `created`, `written` | The file's times in that version |
+| `superseded` | When a save, a rename or a delete replaced it. The current version has none. |
+| `machine` | The machine that saved it, if known. The current version doesn't have it. |
+| `name` | The file's name in that version, if it had one |
+
+Deleted files, with `--deleted`:
+
+| Field | Value |
+|---|---|
+| `id` | The deleted file's ID, as `--restore` takes it with `--deleted` |
+| `path` | The path it had |
+| `deleted` | When it was deleted |
+| `generation` | Its newest kept version, which a restore brings back |
+| `size`, `created`, `written`, `machine` | That version's, as above |
+
+A restore, with `--restore`, once it's done:
+
+| Field | Value |
+|---|---|
+| `id` | The deleted file's ID. Only with `--deleted`. |
+| `generation` | The version restored |
+| `path` | Where it was restored to. For a file that's there, the path keeps the upper and lower case you gave it in. |
+
+- Times are RFC 3339 in UTC, always with nine decimals, such as `"2026-12-24T09:30:00.123000000Z"`, so they sort and compare as text. To compare one with a moment, leave the `Z` off the moment, as below.
+- A path is from the **Volume**'s root, with `/` between names.
+- A field whose value isn't known, or doesn't apply, is left out.
+- The field names are part of the command's interface. A release can add fields, so ignore those you don't know. Renaming or removing one is a breaking change, and the release notes say so.
+
+For example, to restore the spreadsheets deleted from `Projects` since 09:00 UTC on 24 December, using [`jq`](https://jqlang.org/):
+
+```sh
+flarefs history <server-url> <volume ID> --deleted /Projects --json > deleted.jsonl &&
+  jq -r 'select(.deleted >= "2026-12-24T09:00:00" and (.path | endswith(".xlsx"))) | .id, .path' deleted.jsonl |
+    while read -r id && IFS= read -r path; do
+      flarefs history <server-url> <volume ID> --deleted "$path" --restore "$id" --json
+    done
+```
+
+If the **Volume** is rolled back, discard any listing made before it and list again, as an ID can then belong to another file. Giving `--deleted` the file's own path, not the folder's, makes restoring the wrong file less likely, as the ID is then looked for only at or under that path.
+
+Each restore prints its line. One that's refused, such as when a file has the name again, prints its error, and the loop carries on.
+
 `history` signs in the same way `mount` does.
 
 ## Files FlareFS isn't suited for

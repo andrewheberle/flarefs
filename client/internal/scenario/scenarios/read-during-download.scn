@@ -1,0 +1,104 @@
+# Reading five 200 KiB files, one at a time, while a 64 MiB file downloads, as
+# opening documents beside a large copy does (#671). None of them is on the
+# machine yet. The time is the five files' together.
+#
+# The background reads the large file from start to end in 1 MiB reads, as
+# read-large-file-cold does, so readahead runs as it does for a copy. The
+# wait lets it reach its full pace first. The content is fixed, so the files'
+# chunks, and so the downloads, are the same every run.
+cache cold
+content fixed
+repeat 3
+
+setup
+mkdir docs ok
+seed docs/large.bin 67108864 ok
+seed docs/small1.bin 204800 ok
+seed docs/small2.bin 204800 ok
+seed docs/small3.bin 204800 ok
+seed docs/small4.bin 204800 ok
+seed docs/small5.bin 204800 ok
+
+action read
+& open h docs/large.bin open r rwd file ok
+& read h 0 1048576 ok
+& read h 1048576 1048576 ok
+& read h 2097152 1048576 ok
+& read h 3145728 1048576 ok
+& read h 4194304 1048576 ok
+& read h 5242880 1048576 ok
+& read h 6291456 1048576 ok
+& read h 7340032 1048576 ok
+& read h 8388608 1048576 ok
+& read h 9437184 1048576 ok
+& read h 10485760 1048576 ok
+& read h 11534336 1048576 ok
+& read h 12582912 1048576 ok
+& read h 13631488 1048576 ok
+& read h 14680064 1048576 ok
+& read h 15728640 1048576 ok
+& read h 16777216 1048576 ok
+& read h 17825792 1048576 ok
+& read h 18874368 1048576 ok
+& read h 19922944 1048576 ok
+& read h 20971520 1048576 ok
+& read h 22020096 1048576 ok
+& read h 23068672 1048576 ok
+& read h 24117248 1048576 ok
+& read h 25165824 1048576 ok
+& read h 26214400 1048576 ok
+& read h 27262976 1048576 ok
+& read h 28311552 1048576 ok
+& read h 29360128 1048576 ok
+& read h 30408704 1048576 ok
+& read h 31457280 1048576 ok
+& read h 32505856 1048576 ok
+& read h 33554432 1048576 ok
+& read h 34603008 1048576 ok
+& read h 35651584 1048576 ok
+& read h 36700160 1048576 ok
+& read h 37748736 1048576 ok
+& read h 38797312 1048576 ok
+& read h 39845888 1048576 ok
+& read h 40894464 1048576 ok
+& read h 41943040 1048576 ok
+& read h 42991616 1048576 ok
+& read h 44040192 1048576 ok
+& read h 45088768 1048576 ok
+& read h 46137344 1048576 ok
+& read h 47185920 1048576 ok
+& read h 48234496 1048576 ok
+& read h 49283072 1048576 ok
+& read h 50331648 1048576 ok
+& read h 51380224 1048576 ok
+& read h 52428800 1048576 ok
+& read h 53477376 1048576 ok
+& read h 54525952 1048576 ok
+& read h 55574528 1048576 ok
+& read h 56623104 1048576 ok
+& read h 57671680 1048576 ok
+& read h 58720256 1048576 ok
+& read h 59768832 1048576 ok
+& read h 60817408 1048576 ok
+& read h 61865984 1048576 ok
+& read h 62914560 1048576 ok
+& read h 63963136 1048576 ok
+& read h 65011712 1048576 ok
+& read h 66060288 1048576 ok
+& close h ok
+wait 1000 ok
+open s docs/small1.bin open r rwd file ok
+read s 0 204800 ok
+close s ok
+open s docs/small2.bin open r rwd file ok
+read s 0 204800 ok
+close s ok
+open s docs/small3.bin open r rwd file ok
+read s 0 204800 ok
+close s ok
+open s docs/small4.bin open r rwd file ok
+read s 0 204800 ok
+close s ok
+open s docs/small5.bin open r rwd file ok
+read s 0 204800 ok
+close s ok
