@@ -227,14 +227,33 @@ func moveFileOver(from, to string) error {
 // file it has closed, while a program on the same mount replaces the file.
 // As with a file deleted here, what's then written through the view goes
 // nowhere, with no Conflicted copy now and no Recovered copy at the next
-// start (#635, ADR 0047). If ReplaceFile keeps the old file under a backup
-// name, it has the view's changes.
+// start (#635, ADR 0047).
+//
+// ReplaceFile never renames over the old file. It moves it aside first, to the
+// backup name if there's one, and otherwise to a temporary name, by which it
+// then deletes it. Windows doesn't delete a file that's mapped, so then the
+// old file is still there, with the view's changes, as it is on NTFS.
 func TestTwoMountsLateWriteAfterAReplacementHere(t *testing.T) {
 	a := startMount(t, "")
 	b := startMount(t, "")
 	const size = 64 << 10
 	original, content := bytes.Repeat([]byte("o"), size), []byte("a new document")
 	files := map[string][]byte{} // each name that's to be there, and its content
+	local := t.TempDir()
+	// aside returns the names in dir that ReplaceFile moved the file name
+	// aside to.
+	aside := func(t *testing.T, dir, name string) []string {
+		t.Helper()
+		paths, err := filepath.Glob(filepath.Join(dir, name+"~RF*.TMP"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, path := range paths {
+			names = append(names, filepath.Base(path))
+		}
+		return names
+	}
 	for i, tt := range []struct {
 		name    string
 		backup  bool
@@ -276,7 +295,28 @@ func TestTwoMountsLateWriteAfterAReplacementHere(t *testing.T) {
 				if got := v.runs(size); got != runs(old) {
 					t.Errorf("the view shows %s after the replacement, want %s", got, runs(old))
 				}
+				left := aside(t, a.path(""), name)
 				closeView()
+				for _, tmp := range left {
+					files[tmp] = old
+				}
+				if tt.name == "ReplaceFile" {
+					// The same on a local disk, to compare with.
+					path, tmp := filepath.Join(local, name), filepath.Join(local, tmp)
+					if err := errors.Join(writeFile(path, original), writeFile(tmp, content)); err != nil {
+						t.Fatal(err)
+					}
+					v := viewAfterClose(t, path, wrote, size)
+					err := tt.replace(path, tmp, "")
+					onDisk := aside(t, local, name)
+					v.close()
+					if err != nil {
+						t.Fatalf("on a local disk: %v", err)
+					}
+					if len(left) != len(onDisk) {
+						t.Errorf("the old file is left as %q, but on a local disk as %q", left, onDisk)
+					}
+				}
 				if tt.backup {
 					files[backup] = old
 					took := eventually(t, 45*time.Second, "the backup has the view's changes", func() bool { return contentIs(b.path(backup), old) })
