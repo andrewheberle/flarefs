@@ -462,9 +462,10 @@ function historyRecord(sql: SqlStorage, lineage: number, part: number, parts: nu
       machine: string | null;
       parent: number | null;
       name: string | null;
+      win_attrs: number | null;
     }>(
       `SELECT ino, generation, size, CAST(btime_ns AS TEXT) AS btime, CAST(mtime_ns AS TEXT) AS mtime, CAST(ctime_ns AS TEXT) AS ctime,
-         CAST(superseded_ns AS TEXT) AS superseded, machine, parent, name
+         CAST(superseded_ns AS TEXT) AS superseded, machine, parent, name, win_attrs
        FROM history WHERE lineage = ? ORDER BY ino, generation LIMIT ? OFFSET ?`,
       lineage,
       limits.generations,
@@ -500,12 +501,14 @@ function historyRecord(sql: SqlStorage, lineage: number, part: number, parts: nu
           ...(g.machine === null ? {} : { machine: g.machine }),
           parent: BigInt(g.parent ?? 0),
           name: g.name ?? "",
+          ...(g.win_attrs === null ? {} : { attributes: g.win_attrs }),
         })),
         ...(deleted === undefined ? {} : { deleted: { id: BigInt(deleted.ino), path: deleted.path, deletedNs: BigInt(deleted.deleted) } }),
       },
     }),
     root: part === 0,
-    needs: [...rest, ...generations.map((g) => listLabel(g.ino, g.generation))],
+    // An empty Generation, as a deleted empty file's is, has no extent list.
+    needs: [...rest, ...generations.filter((g) => g.size > 0).map((g) => listLabel(g.ino, g.generation))],
     chunks: NO_CHUNKS,
   };
 }

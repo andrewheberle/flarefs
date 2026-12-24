@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
+import { keptGeneration } from "../src/volume/history";
 import { MIGRATIONS, migrate, type Migration } from "../src/volume/schema";
 
 // Two test steps after the real ones, which the object has already applied
@@ -61,6 +62,23 @@ describe("step 20, shared extent pages", () => {
       return [kept, phase()];
     });
     expect(phases).toEqual([2, 4]);
+  });
+});
+
+describe("step 26, attributes in Generation history", () => {
+  it("keeps the history from before it, with no attributes, which a restore reads as none recorded", async () => {
+    const stub = env.VOLUMES.get(env.VOLUMES.newUniqueId());
+    const result = await runInDurableObject(stub, async (_, { storage }) => {
+      await storage.deleteAll();
+      migrate(storage, MIGRATIONS.slice(0, 25));
+      storage.sql.exec(
+        `INSERT INTO history (lineage, ino, generation, size, btime_ns, mtime_ns, ctime_ns, superseded_ns, machine, parent, name)
+         VALUES (7, 7, 1, 100, 1, 2, 3, 4, NULL, 1, 'doc')`,
+      );
+      const applied = migrate(storage, MIGRATIONS);
+      return { applied, kept: keptGeneration(storage.sql, 7, 7, 1) };
+    });
+    expect(result).toEqual({ applied: 1, kept: { size: 100, createdNs: 1n, writtenNs: 2n, attributes: null } });
   });
 });
 

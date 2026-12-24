@@ -92,6 +92,14 @@ func TestBackup(t *testing.T) {
 	if err := writeFile(m.path(filepath.Join("folder", "second.bin")), second); err != nil {
 		t.Fatal(err)
 	}
+	// A deleted empty file's history has an empty Generation, which has no
+	// extent list, and the snapshot is still complete and verifies.
+	if err := writeFile(m.path(filepath.Join("folder", "empty")), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(m.path(filepath.Join("folder", "empty"))); err != nil {
+		t.Fatal(err)
+	}
 	backUp(0)
 	two := newestSnapshot(t, folder)
 	after := backedUpChunks(t, folder)

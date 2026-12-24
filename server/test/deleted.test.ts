@@ -16,6 +16,7 @@ import {
   releaseSession,
   rename,
   setDelete,
+  setInfo,
   unlink,
   type Entry,
   type OpenResult,
@@ -178,15 +179,15 @@ describe("recording deleted files", () => {
     expect(result.departed).toEqual([{ lineage: result.id, ino: result.id, path: "Docs/Reports/Q1.docx", deleted: NOW + seconds(1) }]);
   });
 
-  it("records nothing for a file that never had content, or a folder", async () => {
-    const rows = await inVolume((sql) => {
-      write(sql, ["empty"], [], NOW);
+  it("records a file that never had content, but not a folder", async () => {
+    const result = await inVolume((sql) => {
+      const id = write(sql, ["empty"], [], NOW).id;
       mkdir(sql, ["folder"], NOW);
       remove(sql, ROOT, "empty", NOW + seconds(1));
       remove(sql, ROOT, "folder", NOW + seconds(1), true);
-      return departed(sql);
+      return { id, departed: departed(sql) };
     });
-    expect(rows).toEqual([]);
+    expect(result.departed).toEqual([{ lineage: result.id, ino: result.id, path: "empty", deleted: NOW + seconds(1) }]);
   });
 
   it("records a file emptied before its delete, which has history", async () => {
@@ -269,7 +270,7 @@ describe("recording deleted files", () => {
     expect(rows).toHaveLength(1);
   });
 
-  it("records a file a POSIX delete leaves open at the delete, and drops it at the close if it never had content", async () => {
+  it("records a file a POSIX delete leaves open at the delete, and keeps it at the close, even if it never had content", async () => {
     const result = await inVolume((sql) => {
       const kept = openAt(sql, ["kept"], NOW);
       save(sql, kept, 1, NOW);
@@ -283,7 +284,12 @@ describe("recording deleted files", () => {
       return { kept: kept.entry.id, empty: empty.entry.id, open, closed: departed(sql) };
     });
     expect(result.open.sort()).toEqual([result.kept, result.empty].sort());
-    expect(result.closed).toEqual([{ lineage: result.kept, ino: result.kept, path: "kept", deleted: NOW + seconds(1) }]);
+    expect(result.closed).toEqual(
+      [
+        { lineage: result.kept, ino: result.kept, path: "kept", deleted: NOW + seconds(1) },
+        { lineage: result.empty, ino: result.empty, path: "empty", deleted: NOW + seconds(1) },
+      ].sort((x, y) => x.lineage - y.lineage),
+    );
   });
 });
 
@@ -1010,5 +1016,328 @@ describe("deleted files' records across expiry and tunnel cleanup", () => {
       return firstOf(sql, entry.id, entry.generation);
     });
     expect(result).toBe(1);
+  });
+});
+
+/** The size of each Generation the history of `lineage` keeps, newest first. */
+function keptSizes(sql: SqlStorage, lineage: number): number[] {
+  return sql
+    .exec<{ size: number }>("SELECT size FROM history WHERE lineage = ? ORDER BY superseded_ns DESC, generation DESC", lineage)
+    .toArray()
+    .map((r) => r.size);
+}
+
+/** Every deleted file in the Volume, as the first page lists them. */
+function listedAll(sql: SqlStorage): { id: number; path: string; size: number; generation: number }[] {
+  return deletedFiles(sql, { prefix: [], limit: 0, afterDeletedNs: 0n, afterId: 0 }).files.map((f) => ({
+    id: f.id,
+    path: f.path.join("/"),
+    size: f.newest.size,
+    generation: f.newest.generation,
+  }));
+}
+
+describe("deleted empty files", () => {
+  it.each([
+    { name: "a POSIX delete", del: (sql: SqlStorage, now: bigint) => { remove(sql, ROOT, "marker", now); } },
+    {
+      name: "a classic delete",
+      del: (sql: SqlStorage, now: bigint) => {
+        const file = openAt(sql, ["marker"], now);
+        setDelete(sql, { session: "a", id: file.entry.id, handle: file.handle, deletePending: true }, now);
+        release(sql, "a", file.handle, now);
+      },
+    },
+  ])("lists one deleted by $name, and restores it to its path", async ({ del }) => {
+    const result = await inVolume((sql) => {
+      const id = write(sql, ["marker"], [], NOW).id;
+      del(sql, NOW + seconds(1));
+      const listed = listedAll(sql);
+      const later = NOW + NS_PER_DAY;
+      const file = openAt(sql, ["marker"], later, { disposition: Disposition.CREATE });
+      const restored = restore(
+        sql,
+        { session: "a", id: file.entry.id, handle: file.handle, baseGeneration: 0, historyId: id, fromId: id, fromGeneration: 0, created: true },
+        later,
+      );
+      return { id, listed, restored, lineage: lineageOf(sql, file.entry.id), after: listedAll(sql) };
+    });
+    expect(result.listed).toEqual([{ id: result.id, path: "marker", size: 0, generation: 0 }]);
+    expect(result.restored.into).toBe("deleted file's old path");
+    expect(result.restored.entry).toMatchObject({ generation: 1, size: 0, createdNs: NOW, writtenNs: NOW });
+    expect(result.lineage).toBe(result.id);
+    expect(result.after).toEqual([]);
+  });
+
+  it("expires its record 30 days after the delete, with its history", async () => {
+    const result = await inVolume((sql) => {
+      const deleted = NOW - DELETED_KEPT_NS;
+      write(sql, ["marker"], [], deleted - seconds(1));
+      remove(sql, ROOT, "marker", deleted);
+      const early = expireAll(sql, NOW - seconds(1));
+      const listedEarly = listedAll(sql).length;
+      const late = expireAll(sql, NOW);
+      return { early, listedEarly, late, kept: sql.exec("SELECT 1 FROM history").toArray().length, departed: departed(sql) };
+    });
+    expect(result).toEqual({ early: 0, listedEarly: 1, late: 1, kept: 0, departed: [] });
+  });
+
+  it("lists a file emptied before its delete once, with its last content", async () => {
+    const result = await inVolume((sql) => {
+      const id = write(sql, ["doc"], [1], NOW).id;
+      const emptied = openAt(sql, ["doc"], NOW + seconds(1), { disposition: Disposition.OVERWRITE });
+      release(sql, "a", emptied.handle, NOW + seconds(1));
+      remove(sql, ROOT, "doc", NOW + seconds(2));
+      return { id, listed: listedAll(sql), sizes: keptSizes(sql, id) };
+    });
+    expect(result.listed).toEqual([{ id: result.id, path: "doc", size: 100, generation: 1 }]);
+    expect(result.sizes).toEqual([100]);
+  });
+
+  it.each([
+    {
+      name: "a classic rename",
+      replace: (sql: SqlStorage, now: bigint) => {
+        const temp = write(sql, ["doc.tmp"], [2], now);
+        const file = openAt(sql, ["doc.tmp"], now);
+        rename(sql, { session: "a", id: temp.id, handle: file.handle, to: ["doc"], replace: true }, now);
+        release(sql, "a", file.handle, now);
+      },
+    },
+    {
+      name: "a POSIX rename",
+      replace: (sql: SqlStorage, now: bigint) => {
+        write(sql, ["doc.tmp"], [2], now);
+        posixRename(sql, { session: "a", folder: ROOT, name: "doc.tmp", toFolder: ROOT, toName: "doc" }, now);
+      },
+    },
+    {
+      name: "an Office save that renames it away, renames a new file to its name and deletes it",
+      replace: (sql: SqlStorage, now: bigint) => {
+        write(sql, ["~WRL0002.tmp"], [2], now);
+        posixRename(sql, { session: "a", folder: ROOT, name: "doc", toFolder: ROOT, toName: "~WRD0001.tmp" }, now);
+        posixRename(sql, { session: "a", folder: ROOT, name: "~WRL0002.tmp", toFolder: ROOT, toName: "doc" }, now);
+        remove(sql, ROOT, "~WRD0001.tmp", now);
+      },
+    },
+    {
+      name: "a POSIX rename while the empty file is open",
+      replace: (sql: SqlStorage, now: bigint) => {
+        const held = openAt(sql, ["doc"], now);
+        write(sql, ["doc.tmp"], [2], now);
+        posixRename(sql, { session: "a", folder: ROOT, name: "doc.tmp", toFolder: ROOT, toName: "doc" }, now);
+        release(sql, "a", held.handle, now + seconds(30));
+      },
+    },
+  ])("doesn't record an empty file replaced by $name", async ({ replace }) => {
+    const result = await inVolume((sql) => {
+      write(sql, ["doc"], [], NOW);
+      replace(sql, NOW + seconds(1));
+      return { departed: departed(sql), empty: sql.exec("SELECT 1 FROM history WHERE size = 0").toArray().length };
+    });
+    expect(result).toEqual({ departed: [], empty: 0 });
+  });
+
+  it("captures no empty Generation that a create or an overwrite at Open makes, as the file is saved and deleted", async () => {
+    const result = await inVolume((sql) => {
+      const id = write(sql, ["doc"], [1], NOW).id;
+      const over = openAt(sql, ["doc"], NOW + seconds(1), { disposition: Disposition.OVERWRITE });
+      save(sql, over, 2, NOW + seconds(2));
+      release(sql, "a", over.handle, NOW + seconds(2));
+      remove(sql, ROOT, "doc", NOW + seconds(3));
+      return { listed: listedAll(sql), sizes: keptSizes(sql, id) };
+    });
+    expect(result.sizes).toEqual([100, 100]);
+    expect(result.listed).toHaveLength(1);
+  });
+
+  it("lists a file POSIX-deleted while open and empty, then saved, once with its content", async () => {
+    const result = await inVolume((sql) => {
+      const file = openAt(sql, ["doc"], NOW);
+      remove(sql, ROOT, "doc", NOW + seconds(1));
+      save(sql, file, 1, NOW + seconds(2));
+      release(sql, "a", file.handle, NOW + seconds(3));
+      return { id: file.entry.id, listed: listedAll(sql), sizes: keptSizes(sql, file.entry.id) };
+    });
+    expect(result.listed).toEqual([{ id: result.id, path: "doc", size: 100, generation: 1 }]);
+    expect(result.sizes).toEqual([100]);
+  });
+
+  it.each([
+    { name: "the replaced file closes first", replacedFirst: true },
+    { name: "the deleted file closes first", replacedFirst: false },
+  ])("captures only the deleted file's empty Generation, not that of the empty file it replaced, when $name", async ({ replacedFirst }) => {
+    const result = await inVolume((sql) => {
+      const replaced = openAt(sql, ["doc"], NOW);
+      const deleted = openAt(sql, ["doc.tmp"], NOW);
+      // The rename's file takes the replaced file's history, and is then deleted while open.
+      posixRename(sql, { session: "a", folder: ROOT, name: "doc.tmp", toFolder: ROOT, toName: "doc" }, NOW + seconds(1));
+      remove(sql, ROOT, "doc", NOW + seconds(2));
+      const order = replacedFirst ? [replaced, deleted] : [deleted, replaced];
+      for (const file of order) {
+        release(sql, "a", file.handle, NOW + seconds(3));
+      }
+      return {
+        deleted: deleted.entry.id,
+        kept: sql.exec<{ ino: number }>("SELECT ino FROM history").toArray().map((r) => r.ino),
+        listed: listedAll(sql).map((f) => f.id),
+      };
+    });
+    expect(result.kept).toEqual([result.deleted]);
+    expect(result.listed).toEqual([result.deleted]);
+  });
+
+  it("passes its history on to a file taking its name within 15 seconds", async () => {
+    const result = await inVolume((sql) => {
+      const id = write(sql, ["marker"], [], NOW).id;
+      remove(sql, ROOT, "marker", NOW + seconds(1));
+      const again = write(sql, ["marker"], [1], NOW + seconds(10));
+      return { id, lineage: lineageOf(sql, again.id), departed: departed(sql), listed: listedAll(sql) };
+    });
+    expect(result.lineage).toBe(result.id);
+    expect(result.departed).toEqual([]);
+    expect(result.listed).toEqual([]);
+  });
+});
+
+const READONLY = 0x1;
+const HIDDEN = 0x2;
+const SYSTEM = 0x4;
+const ARCHIVE = 0x20;
+const TEMPORARY = 0x100;
+
+describe("restoring attributes and times", () => {
+  const WRITTEN = NOW - 300n * NS_PER_DAY;
+  const CREATED = NOW - 400n * NS_PER_DAY;
+  const LATER = NOW + NS_PER_DAY;
+
+  /** Writes "doc" with Generations 1 and 2 (chunks 1 and 2), and gives it `attributes` and old times. */
+  function made(sql: SqlStorage, attributes: number): number {
+    const id = write(sql, ["doc"], [1, 2], NOW).id;
+    setInfo(sql, { id, attributes, createdNs: CREATED, writtenNs: WRITTEN }, NOW);
+    return id;
+  }
+
+  /** Restores Generation `generation` of file `from`, in the history of `historyId`, into `path` opened with `disposition`. */
+  function restoreTo(
+    sql: SqlStorage,
+    path: string[],
+    disposition: Disposition,
+    historyId: number,
+    from: number,
+    generation: number,
+    created: boolean | undefined,
+  ): Entry {
+    const file = openAt(sql, path, LATER, { disposition, access: WRITE | DELETE });
+    const { entry } = restore(
+      sql,
+      {
+        session: "a",
+        id: file.entry.id,
+        handle: file.handle,
+        baseGeneration: file.entry.generation,
+        historyId,
+        fromId: from,
+        fromGeneration: generation,
+        ...(created === undefined ? {} : { created }),
+      },
+      LATER,
+    );
+    release(sql, "a", file.handle, LATER);
+    return entry;
+  }
+
+  it("brings a deleted file back to its path with read-only, hidden and system set, its content, and its times", async () => {
+    const result = await inVolume((sql) => {
+      const id = made(sql, HIDDEN | SYSTEM | READONLY | ARCHIVE);
+      remove(sql, ROOT, "doc", NOW + seconds(1));
+      const entry = restoreTo(sql, ["doc"], Disposition.CREATE, id, id, 2, true);
+      return { entry, content: firstOf(sql, entry.id, entry.generation) };
+    });
+    expect(result.content).toBe(2);
+    expect(result.entry.attributes & (READONLY | HIDDEN | SYSTEM | ARCHIVE)).toBe(READONLY | HIDDEN | SYSTEM | ARCHIVE);
+    expect(result.entry).toMatchObject({ createdNs: CREATED, writtenNs: WRITTEN, changedNs: LATER });
+  });
+
+  it("puts the attributes on a file restored beside one, which keeps its own", async () => {
+    const result = await inVolume((sql) => {
+      const id = made(sql, HIDDEN);
+      save(sql, openAt(sql, ["doc"], NOW + seconds(1)), 3, NOW + seconds(1));
+      setInfo(sql, { id, attributes: ARCHIVE }, NOW + seconds(2));
+      const beside = restoreTo(sql, ["doc (restored)"], Disposition.CREATE, id, id, 2, true);
+      return { beside, doc: sql.exec<{ a: number }>("SELECT win_attrs AS a FROM inodes WHERE ino = ?", id).one().a };
+    });
+    expect(result.beside.attributes & HIDDEN).toBe(HIDDEN);
+    expect(result.beside).toMatchObject({ createdNs: CREATED, writtenNs: WRITTEN });
+    expect(result.doc & HIDDEN).toBe(0);
+  });
+
+  it.each([
+    { name: "a file with content", empty: false },
+    { name: "an empty file", empty: true },
+  ])("leaves the attributes of $name restored over alone, and gives it the Generation's times", async ({ empty }) => {
+    const result = await inVolume((sql) => {
+      const id = made(sql, HIDDEN | SYSTEM);
+      if (empty) {
+        release(sql, "a", openAt(sql, ["doc"], NOW + seconds(1), { disposition: Disposition.OVERWRITE, access: WRITE }).handle, NOW + seconds(1));
+      }
+      setInfo(sql, { id, attributes: TEMPORARY }, NOW + seconds(2));
+      // As the CLI asks: the file wasn't created for the restore.
+      return restoreTo(sql, ["doc"], Disposition.OPEN, id, id, 1, false);
+    });
+    expect(result.attributes & (READONLY | HIDDEN | SYSTEM | TEMPORARY)).toBe(TEMPORARY);
+    // Generation 1's, from before the times were changed.
+    expect(result).toMatchObject({ createdNs: NOW, writtenNs: NOW, changedNs: LATER });
+  });
+
+  it("leaves the attributes of a file that has been saved to alone, even if the client says it created it", async () => {
+    const result = await inVolume((sql) => {
+      const id = made(sql, HIDDEN);
+      remove(sql, ROOT, "doc", NOW + seconds(1));
+      // An empty file at the path, saved to and emptied since it was made.
+      write(sql, ["doc"], [5], NOW + seconds(30));
+      release(sql, "a", openAt(sql, ["doc"], NOW + seconds(31), { disposition: Disposition.OVERWRITE, access: WRITE }).handle, NOW + seconds(31));
+      return restoreTo(sql, ["doc"], Disposition.OPEN, id, id, 2, true);
+    });
+    expect(result.attributes & HIDDEN).toBe(0);
+  });
+
+  it("puts back no attributes for a client that doesn't say it created the file", async () => {
+    const result = await inVolume((sql) => {
+      const id = made(sql, HIDDEN | READONLY);
+      remove(sql, ROOT, "doc", NOW + seconds(1));
+      return restoreTo(sql, ["doc"], Disposition.CREATE, id, id, 2, undefined);
+    });
+    expect(result.attributes & (HIDDEN | READONLY)).toBe(0);
+    expect(result).toMatchObject({ createdNs: CREATED, writtenNs: WRITTEN });
+  });
+
+  it("puts back no attributes for a Generation captured before history kept them", async () => {
+    const result = await inVolume((sql) => {
+      const id = made(sql, HIDDEN);
+      remove(sql, ROOT, "doc", NOW + seconds(1));
+      sql.exec("UPDATE history SET win_attrs = NULL");
+      return restoreTo(sql, ["doc"], Disposition.CREATE, id, id, 2, true);
+    });
+    expect(result.attributes & HIDDEN).toBe(0);
+    expect(result).toMatchObject({ createdNs: CREATED, writtenNs: WRITTEN });
+  });
+
+  it("records the attributes and times with each Generation captured", async () => {
+    const rows = await inVolume((sql) => {
+      const id = made(sql, HIDDEN | ARCHIVE);
+      remove(sql, ROOT, "doc", NOW + seconds(1));
+      return sql
+        .exec<{ generation: number; win_attrs: number; btime: string; mtime: string; superseded: string }>(
+          `SELECT generation, win_attrs, CAST(btime_ns AS TEXT) AS btime, CAST(mtime_ns AS TEXT) AS mtime,
+             CAST(superseded_ns AS TEXT) AS superseded FROM history WHERE lineage = ? ORDER BY generation`,
+          id,
+        )
+        .toArray();
+    });
+    expect(rows).toEqual([
+      { generation: 1, win_attrs: ARCHIVE, btime: String(NOW), mtime: String(NOW), superseded: String(NOW) },
+      { generation: 2, win_attrs: HIDDEN | ARCHIVE, btime: String(CREATED), mtime: String(WRITTEN), superseded: String(NOW + seconds(1)) },
+    ]);
   });
 });

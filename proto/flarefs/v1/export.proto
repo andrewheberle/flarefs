@@ -109,7 +109,7 @@ message ExportedHistory {
 }
 
 // An earlier Generation. Its content is the ExportedExtents of its file ID
-// and Generation.
+// and Generation, or nothing for an empty one, which has no extent list.
 message ExportedGeneration {
   uint64 file_id = 1;
   uint64 generation = 2;
@@ -124,6 +124,10 @@ message ExportedGeneration {
   // Where the file was when it was superseded, if it had a name.
   uint64 parent = 9;
   string name = 10;
+  // The file's Windows attributes when it was superseded, as an
+  // ExportedEntry's; unset for a Generation captured before history kept
+  // them.
+  optional uint32 attributes = 11;
 }
 
 // The delete of a file whose history is kept.

@@ -438,6 +438,15 @@ export const MIGRATIONS: readonly Migration[] = [
       settings TEXT NOT NULL
     ) WITHOUT ROWID`);
   },
+
+  // 26: Attributes in Generation history (ADR 0022, history.ts). A `history`
+  // row's `win_attrs` are the file's Windows attributes when the Generation
+  // was superseded, which a restore into a new file puts back. NULL for a row
+  // from before this step, as they weren't kept. Adding the column writes no
+  // row.
+  (sql: SqlStorage): void => {
+    sql.exec("ALTER TABLE history ADD COLUMN win_attrs INTEGER");
+  },
 ];
 
 /**

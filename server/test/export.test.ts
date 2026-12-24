@@ -160,7 +160,7 @@ function contentsOf(records: readonly PlainRecord[]): Contents {
     histories[lineage] = {
       generations: held.flatMap((r) =>
         r.generations.map((g) =>
-          [g.fileId, g.generation, g.size, g.createdNs, g.writtenNs, g.changedNs, g.supersededNs, g.machine ?? null, g.parent, g.name].map(String),
+          [g.fileId, g.generation, g.size, g.createdNs, g.writtenNs, g.changedNs, g.supersededNs, g.machine ?? null, g.parent, g.name, g.attributes ?? null].map(String),
         ),
       ),
       deleted: deleted === undefined ? null : [deleted.id, deleted.path, deleted.deletedNs].map(String),
@@ -203,10 +203,13 @@ function contentsIn(sql: SqlStorage): Contents {
   for (const row of rowsOf(
     sql,
     `SELECT lineage, ino, generation, size, CAST(btime_ns AS TEXT), CAST(mtime_ns AS TEXT), CAST(ctime_ns AS TEXT), CAST(superseded_ns AS TEXT), machine,
-       COALESCE(parent, 0), COALESCE(name, '') FROM history ORDER BY lineage, ino, generation`,
+       COALESCE(parent, 0), COALESCE(name, ''), win_attrs FROM history ORDER BY lineage, ino, generation`,
   )) {
     generations.set(String(row[0]), [...(generations.get(String(row[0])) ?? []), row.slice(1).map(String)]);
-    list(row[1], row[2]);
+    // An empty Generation has no extent list.
+    if (Number(row[3]) > 0) {
+      list(row[1], row[2]);
+    }
   }
   const deleted = new Map(
     rowsOf(sql, "SELECT lineage, ino, path, CAST(deleted_ns AS TEXT) FROM departed").map((row) => [String(row[0]), row.slice(1).map(String)]),
@@ -305,6 +308,37 @@ describe("an export", () => {
       expect(destination.pages.at(-1)).toContain(`history ${String(id)}`);
       expect(destination.prune().map((r) => r.label)).toEqual(["entry 1"]);
       expect(contentsOf(destination.prune())).toEqual(contentsIn(sql));
+    });
+  });
+
+  it("gives a deleted empty file's history, which needs no extent list, with each Generation's attributes", async () => {
+    await inVolume((sql) => {
+      const list = listOf(0, 2);
+      store(sql, list);
+      const destination = new Destination();
+      const first = exportAll(sql, destination, FULL, () => NOW);
+      const empty = openAt(sql, ["marker"], NOW + HOUR);
+      setInfo(sql, { id: empty.entry.id, attributes: 0x2 }, NOW + HOUR);
+      release(sql, "a", empty.handle, NOW + HOUR);
+      const doc = write(sql, ["doc"], list, NOW + HOUR);
+      setInfo(sql, { id: doc, attributes: 0x1 | 0x20 }, NOW + HOUR);
+      unlink(sql, { session: "a", folder: ROOT, name: "marker", isFolder: false }, NOW + 2n * HOUR);
+      unlink(sql, { session: "a", folder: ROOT, name: "doc", isFolder: false }, NOW + 2n * HOUR);
+      exportAll(sql, destination, { kind: "since", finished: first }, () => NOW + 3n * HOUR);
+      const since = contentsOf(destination.prune());
+      const full = new Destination();
+      exportAll(sql, full, FULL, () => NOW + 3n * HOUR);
+      expect(since).toEqual(contentsIn(sql));
+      expect(contentsOf(full.prune())).toEqual(contentsIn(sql));
+      // The ID, Generation and size, times, machine, parent and name, and last the attributes.
+      // expect.any is typed any; as unknown keeps it from spreading.
+      const time = expect.any(String) as unknown;
+      expect(since.histories[String(empty.entry.id)]).toMatchObject({
+        generations: [[String(empty.entry.id), "0", "0", time, time, time, time, "null", time, "marker", "2"]],
+      });
+      expect(since.histories[String(doc)]).toMatchObject({
+        generations: [[String(doc), "1", "3", time, time, time, time, "null", time, "doc", "33"]],
+      });
     });
   });
 

@@ -89,9 +89,10 @@ func newHistoryCommand(env environment) *historyCommand {
 				"newest first, each as <id>:<generation>. History follows the file's name, so it can hold Generations of files that had the name before, "+
 				"such as those an Office save replaced.\n\n"+
 				"With --restore, makes that Generation the file's next one, so the content it replaces joins the history and the restore can be undone. "+
-				"With --beside as well, restores it into a new file beside the file instead, named \"<name> (restored <id>-<generation>)<extension>\".\n\n"+
+				"With --beside as well, restores it into a new file beside the file instead, named \"<name> (restored <id>-<generation>)<extension>\". "+
+				"Either way, the file takes the Generation's created and written times, and a new file its read-only, hidden and system attributes too.\n\n"+
 				"With --deleted <path-prefix> in place of <path>, lists the deleted files at or under that folder whose history is still kept, "+
-				"for 30 days after the delete, newest first, each by its last ID; / lists the whole Volume. "+
+				"for 30 days after the delete, newest first, each by its last ID, empty files included; / lists the whole Volume. "+
 				"With --restore <id> as well, restores that deleted file's newest kept Generation to the path it had, recreating its folders, "+
 				"and refuses if the name is taken. The restored file gets the deleted file's history back, so its earlier Generations can then be listed and restored as above. "+
 				"With --beside as well, restores it into a new file beside that path instead, leaving the history with the deleted file.\n\n"+
@@ -267,7 +268,8 @@ func splitPath(p string) []string {
 }
 
 // parseGenerationRef parses <id>:<generation>, or a bare <generation>,
-// whose ID is left 0 for the file's own.
+// whose ID is left 0 for the file's own. Generation 0, the empty one a
+// deleted empty file's history keeps, needs its ID, as the listing gives it.
 func parseGenerationRef(s string) (generationRef, error) {
 	id, gen, found := strings.Cut(s, ":")
 	if !found {
@@ -278,7 +280,7 @@ func parseGenerationRef(s string) (generationRef, error) {
 	if r.id, err = strconv.ParseUint(id, 10, 64); err != nil || (found && r.id == 0) {
 		return generationRef{}, fmt.Errorf("--restore %q must be <id>:<generation> or <generation>, as the listing shows", s)
 	}
-	if r.generation, err = strconv.ParseUint(gen, 10, 64); err != nil || r.generation == 0 {
+	if r.generation, err = strconv.ParseUint(gen, 10, 64); err != nil || (!found && r.generation == 0) {
 		return generationRef{}, fmt.Errorf("--restore %q must be <id>:<generation> or <generation>, as the listing shows", s)
 	}
 	return r, nil
@@ -350,9 +352,11 @@ func listHistory(ctx context.Context, c caller, file *flarefsv1.Entry, out io.Wr
 //
 // A file it creates is opened for delete as well, sharing only read, so no
 // other Session can write it, delete it or rename another file onto it
-// while it's open. If the server refuses the restore, the file is marked
-// Delete pending through the same Handle, by its ID, and goes as the Handle
-// is released.
+// while it's open. It takes the Generation's read-only, hidden and system
+// attributes, which the server sets with the content, so a read-only file
+// is never left empty. If the server refuses the restore, the file is
+// marked Delete pending through the same Handle, by its ID, and goes as the
+// Handle is released.
 func restoreInto(ctx context.Context, c caller, target []string, disposition flarefsv1.Disposition, history uint64, ref generationRef) (err error) {
 	creating := disposition == flarefsv1.Disposition_DISPOSITION_CREATE
 	share := &flarefsv1.Access{Read: true, Write: true, Delete: true}
@@ -383,6 +387,8 @@ func restoreInto(ctx context.Context, c caller, target []string, disposition fla
 		HistoryId:      history,
 		FromId:         ref.id,
 		FromGeneration: ref.generation,
+		// A file made for the restore takes the Generation's attributes too.
+		Created: creating && opened.GetCreated(),
 	}}}); err != nil {
 		err = fmt.Errorf("restoring %s: %w", ref, err)
 		// A refusal means the server changed nothing, so a file this open

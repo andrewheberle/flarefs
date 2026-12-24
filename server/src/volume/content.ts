@@ -538,7 +538,19 @@ export interface RestoreRequest {
   readonly historyId: number;
   readonly fromId: number;
   readonly fromGeneration: number;
+  /**
+   * The Open that gave the Handle created the file, for this restore, so it
+   * takes the Generation's attributes. Unset by a client from before them.
+   */
+  readonly created?: boolean;
 }
+
+/**
+ * The attributes a {@link restore} into a file it created puts back:
+ * read-only, hidden and system. The rest are the new file's, so archive is
+ * set, as on any file written.
+ */
+export const RESTORED_ATTRIBUTES = 0x1 | 0x2 | 0x4;
 
 /** Where a {@link restore} put a Generation, in the words its log line uses. */
 export type RestoredInto =
@@ -564,8 +576,12 @@ export interface Restored {
  * Makes an earlier Generation that file `historyId`'s history keeps file
  * `id`'s next Generation, as a {@link commit} of its extents would: the
  * Generation it supersedes joins the file's history, so the restore can be
- * undone, and the file's size follows. Its written and changed times are
- * `now`, as for a Commit that gives none.
+ * undone, and the file's size follows. Its created and written times are
+ * the Generation's, and its changed time is `now`. A file the request says
+ * was created for the restore, and that has never been saved to, also takes
+ * the Generation's {@link RESTORED_ATTRIBUTES}, in the same change, so a
+ * read-only one still has its content. Any other keeps its own, even an
+ * empty one, as does a Generation captured before history kept them.
  *
  * `historyId` can be a deleted file's last ID. A restore of one into a
  * file at the path it had gives that file its history, as a file taking
@@ -592,7 +608,15 @@ export function restore(sql: SqlStorage, request: RestoreRequest, now: bigint): 
   if (toDeletedPath) {
     inherit(sql, entry.id, history.lineage, now);
   }
-  const restored = supersede(sql, entry, { session: request.session, size: kept.size }, now, (generation) => {
+  const fresh = request.created === true && entry.generation === 0;
+  const content = {
+    session: request.session,
+    size: kept.size,
+    createdNs: kept.createdNs,
+    writtenNs: kept.writtenNs,
+    ...(fresh && kept.attributes !== null ? { attributes: kept.attributes } : {}),
+  };
+  const restored = supersede(sql, entry, content, now, (generation) => {
     copyExtents(sql, request.fromId, request.fromGeneration, entry.id, generation);
   });
   return {
@@ -749,12 +773,13 @@ function requireChunks(sql: SqlStorage, extents: readonly Extent[]): void {
  * Makes `content` file `entry`'s next Generation: the one it supersedes
  * joins the file's history, keeping its extents, `store` stores the new
  * Generation's, and the file's size, times, archive attribute and the
- * Session's machine follow.
+ * Session's machine follow, as do its {@link RESTORED_ATTRIBUTES} if
+ * `content` gives them.
  */
 function supersede(
   sql: SqlStorage,
   entry: Entry,
-  content: Pick<CommitRequest, "session" | "size" | "writtenNs" | "changedNs" | "createdNs">,
+  content: Pick<CommitRequest, "session" | "size" | "writtenNs" | "changedNs" | "createdNs"> & { readonly attributes?: number },
   now: bigint,
   store: (generation: number) => void,
 ): Entry {
@@ -762,13 +787,16 @@ function supersede(
   capture(sql, entry.id, now);
   store(generation);
   addUsed(sql, content.size - entry.size);
+  const replaced = content.attributes === undefined ? 0 : RESTORED_ATTRIBUTES;
   sql.exec(
-    `UPDATE inodes SET size = ?, generation = ?, win_attrs = win_attrs | ?,
+    `UPDATE inodes SET size = ?, generation = ?, win_attrs = (win_attrs & ~?) | ? | ?,
        machine = (SELECT machine FROM sessions WHERE session = ?),
        btime_ns = CAST(? AS INTEGER), mtime_ns = CAST(? AS INTEGER), ctime_ns = CAST(? AS INTEGER)
      WHERE ino = ?`,
     content.size,
     generation,
+    replaced,
+    (content.attributes ?? 0) & replaced,
     ARCHIVE,
     content.session,
     (content.createdNs ?? entry.createdNs).toString(),

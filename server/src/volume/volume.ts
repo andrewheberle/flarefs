@@ -4,6 +4,7 @@ import {
   arrive,
   capture,
   depart,
+  deletedHistory,
   departing,
   leave,
   lineageOf,
@@ -366,7 +367,7 @@ export function rename(sql: SqlStorage, request: RenameRequest, now: bigint): En
   if (source.kind === Kind.FOLDER && otherHasHandleInside(sql, session, source.id)) {
     throw new Refusal(Code.ACCESS_DENIED, `another Session has something inside "${source.name}" open`);
   }
-  const gone = target === null ? null : removeName(sql, target, now);
+  const gone = target === null ? null : removeName(sql, target, now, false);
   const moved = move(sql, source, folder, name, now);
   // After the move, as the file moved onto the name can inherit its history.
   depart(sql, gone, now);
@@ -418,7 +419,7 @@ export function posixRename(
     }
     checkWriter(sql, session, target, "replaced");
   }
-  const gone = target === null ? null : removeName(sql, target, now);
+  const gone = target === null ? null : removeName(sql, target, now, false);
   const moved = move(sql, source, request.toFolder, request.toName, now);
   depart(sql, gone, now);
   return { moved, replaced: target?.id ?? null };
@@ -459,7 +460,7 @@ export function unlink(sql: SqlStorage, request: UnlinkRequest, now: bigint): nu
     throw new Refusal(Code.SHARING_VIOLATION, `another Session's open of "${entry.name}" denies delete`);
   }
   checkWriter(sql, request.session, entry, "deleted");
-  depart(sql, removeName(sql, entry, now), now);
+  depart(sql, removeName(sql, entry, now, true), now);
   return entry.id;
 }
 
@@ -690,23 +691,27 @@ function move(sql: SqlStorage, source: Entry, folder: number, name: string, now:
  * Removes an entry's name. The file stays, by its ID, while any Handle refers
  * to it, and goes with the last one; see {@link collect}. A file's current
  * Generation joins its history, and a file taking the name moments later
- * inherits that history (history.ts).
+ * inherits that history (history.ts). When `deleted`, as for a delete rather
+ * than a rename onto the name, an empty file whose history holds nothing
+ * joins it too, if it goes now, so the delete is recorded.
  *
  * @returns Where a file was, for the caller to record its delete with
  * {@link depart} once nothing else in the call can give its history a
  * name, or `null` for a folder.
  */
-function removeName(sql: SqlStorage, entry: Entry, now: bigint): Departure | null {
+function removeName(sql: SqlStorage, entry: Entry, now: bigint, deleted: boolean): Departure | null {
   let departure: Departure | null = null;
+  const held = hasHandles(sql, entry.id);
   if (entry.kind === Kind.FILE) {
-    capture(sql, entry.id, now);
+    // A file a Handle keeps is captured as it goes, by then perhaps with content.
+    capture(sql, entry.id, now, deleted && !held);
     leave(sql, entry.id, entry.parent, entry.name, now);
     departure = departing(sql, entry.id);
   }
   sql.exec("DELETE FROM dirents WHERE ino = ?", entry.id);
   touchFolder(sql, entry.parent, now);
   recordChange(sql, entry.id, entry.parent, ChangeKind.UNLINKED, now);
-  if (!hasHandles(sql, entry.id)) {
+  if (!held) {
     removeInode(sql, entry.id);
   }
   return departure;
@@ -728,15 +733,16 @@ function collect(sql: SqlStorage, ino: number, now: bigint): void {
   // recorded as it lost it.
   if (entry.id !== ROOT && entry.parent === 0) {
     // A Commit since the file lost its name may have left a Generation its
-    // history doesn't have yet. If it never had any, its delete goes
-    // unrecorded after all.
+    // history doesn't have yet. If it stayed empty and its own delete was
+    // recorded, rather than it being replaced by a rename, its empty
+    // Generation is captured, so the delete stays recorded.
     const lineage = lineageOf(sql, entry.id);
-    capture(sql, entry.id, now);
+    capture(sql, entry.id, now, deletedHistory(sql, entry.id) !== null);
     removeInode(sql, entry.id);
     settle(sql, lineage);
     recordHistoryChange(sql, entry.id, lineage, now);
   } else if (entry.deletePending) {
-    depart(sql, removeName(sql, entry, now), now);
+    depart(sql, removeName(sql, entry, now, true), now);
   }
 }
 
