@@ -66,7 +66,7 @@ Or, for both cases at once: when a notification's purge fails because the sectio
 
 ### Getting the reproduction
 
-The program, with the commands to build and run it, is at [`62116a8`](https://github.com/andrewheberle/flarefs/tree/62116a866d25458a5d9faaaa8d281ed93199e19b/spikes/s7-winfsp-name-join). It needs Visual Studio with C++, WinFsp 2.2 with its Developer feature, and a checkout of WinFsp's v2.2 tag. Its `FINDINGS.md` has the result of each of its 84 rows, from a CI run.
+The program, with the commands to build and run it, is at [`62116a8`](https://github.com/andrewheberle/flarefs/tree/62116a866d25458a5d9faaaa8d281ed93199e19b/spikes/s7-winfsp-name-join). It needs Visual Studio with C++, WinFsp 2.2 with its Developer feature, and a checkout of WinFsp's v2.2 tag. It prints a table of its 84 rows as it runs, in a few minutes.
 
 ### Behaviors
 
