@@ -40,6 +40,15 @@ const MaxTransfers = ReadaheadTransfers + 8
 // than grow while throughput rises.
 const ReadaheadTransfers = 16
 
+// ReadaheadQueue is the most chunks readahead may have asked for and not
+// yet fetched, across every file, counting the ReadaheadTransfers
+// downloading (#505). Prefetch refuses a chunk past it rather than wait, so
+// a read never waits on readahead, and a reader's next read asks again.
+// It holds two files' full windows of the smallest chunks: a reader that
+// reads ahead of its downloads, such as one skipping to chunks already
+// cached, would otherwise queue another window with each read.
+const ReadaheadQueue = 2 * MaxReadaheadChunks
+
 // BulkTransfers is how many chunks move at once outside a mount's
 // downloads: a Commit's uploads, and by default the chunks `flarefs backup
 // run` downloads and `flarefs restore --to-volume` and `flarefs repair`
@@ -81,6 +90,9 @@ type Store struct {
 	// ahead holds a place for each chunk readahead is fetching, of
 	// ReadaheadTransfers.
 	ahead chan struct{}
+	// queued holds a place for each chunk readahead has asked for and not
+	// yet fetched, of ReadaheadQueue.
+	queued chan struct{}
 	// background tracks the goroutines that prefetch and download chunks,
 	// for Close to wait for. Start one with goBackground.
 	background sync.WaitGroup
@@ -191,6 +203,7 @@ func OpenStore(ctx context.Context, dir string, limit int64, f Fetcher, logger *
 		log:          logger,
 		slots:        make(chan struct{}, MaxTransfers),
 		ahead:        make(chan struct{}, ReadaheadTransfers),
+		queued:       make(chan struct{}, ReadaheadQueue),
 		lru:          list.New(),
 		byName:       map[[32]byte]*list.Element{},
 		flights:      map[[32]byte]*flight{},
@@ -654,15 +667,28 @@ func (s *Store) Put(hash [32]byte, b []byte) error {
 // Prefetch fetches the extent's chunk in the background, if it isn't cached,
 // once one of the ReadaheadTransfers places is free. The fetch carries on
 // after ctx ends, until Close, but is traced as part of its span.
-func (s *Store) Prefetch(ctx context.Context, e Extent) {
+//
+// It reports whether the chunk is cached or on its way. It refuses, without
+// waiting, a chunk past the ReadaheadQueue already waiting or downloading,
+// and once the Store is closed.
+func (s *Store) Prefetch(ctx context.Context, e Extent) bool {
 	k, err := s.key()
 	if err != nil {
-		return
+		return false
 	}
 	name := k.name(e.Hash)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.goBackground(ctx, func(ctx context.Context) {
+	if el, ok := s.byName[name]; ok && el.Value.(*chunk).verified {
+		return true
+	}
+	select {
+	case s.queued <- struct{}{}:
+	default:
+		return false
+	}
+	ok := s.goBackground(ctx, func(ctx context.Context) {
+		defer func() { <-s.queued }()
 		if s.cached(name) {
 			return
 		}
@@ -676,6 +702,10 @@ func (s *Store) Prefetch(ctx context.Context, e Extent) {
 			s.log.DebugContext(ctx, "prefetching a chunk", logattr.Local("chunk", hex.EncodeToString(e.Hash[:])), logattr.Local("err", err))
 		}
 	})
+	if !ok {
+		<-s.queued
+	}
+	return ok
 }
 
 // Want fetches the extent's chunk in the background, if it isn't cached,

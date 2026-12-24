@@ -1372,6 +1372,61 @@ func TestReadaheadLeavesTransfersForReads(t *testing.T) {
 	})
 }
 
+func TestReadaheadQueueIsBounded(t *testing.T) {
+	// A reader that skips to chunks already cached reads each at once, and
+	// each read asks readahead for the next 128 chunks while the last are
+	// still waiting to download. However many such reads, readahead holds
+	// at most ReadaheadQueue chunks waiting or downloading, and refuses the
+	// rest rather than hold up the read (#505). synctest.Wait returns once
+	// every fetch that can start has, so the counts are exact.
+	synctest.Test(t, func(t *testing.T) {
+		const reads, stride = 10, MaxReadaheadChunks
+		n := (reads+1)*stride + 1
+		// Each chunk is its index, so no two share a hash.
+		b := make([]byte, 4*n)
+		for i := range n {
+			binary.BigEndian.PutUint32(b[4*i:], uint32(i))
+		}
+		c, chunks := contentOf(b, slices.Repeat([]int{4}, n)...)
+		f := newFakeFetcher(chunks...)
+		f.gate = make(chan struct{})
+		s := openStore(t, t.TempDir(), 1<<20, f)
+		for i := 0; i < n; i += stride {
+			if err := s.Put(c.Extents[i].Hash, chunks[i]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		file := NewFile(s, c)
+		read := func(i int) {
+			t.Helper()
+			if _, err := file.ReadAt(t.Context(), make([]byte, 1), c.Extents[i].Offset); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		for i := range reads {
+			read(i * stride)
+		}
+		synctest.Wait()
+		if got := f.inFlight.Load(); got != ReadaheadTransfers {
+			t.Errorf("readahead has %d chunks in flight, want %d", got, ReadaheadTransfers)
+		}
+		close(f.gate)
+		s.background.Wait()
+		if got := f.total(); got != ReadaheadQueue {
+			t.Fatalf("readahead fetched %d chunks for %d reads, want the %d it may queue", got, reads, ReadaheadQueue)
+		}
+
+		// Once the queue has room, the reader's next read asks again: for
+		// the chunks after it, but the cached one.
+		read(reads * stride)
+		s.background.Wait()
+		if got, want := f.total(), ReadaheadQueue+stride-1; got != want {
+			t.Errorf("readahead fetched %d chunks after the next read, want %d", got, want)
+		}
+	})
+}
+
 func TestExactPrefetchUsesEveryTransfer(t *testing.T) {
 	// A Commit cutting a sparse Working copy prefetches what the cut
 	// needs and then waits on it, so its fetches aren't speculation: they

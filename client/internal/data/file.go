@@ -174,20 +174,20 @@ func (f *File) readahead(ctx context.Context, ss []span) {
 	f.read = max(f.read, readTo)
 	f.fetched = max(f.fetched, chunksTo)
 	// The chunks holding the window's bytes that aren't fetched yet, up to
-	// MaxReadaheadChunks past the one holding the furthest byte read.
-	var ahead []Extent
+	// MaxReadaheadChunks past the one holding the furthest byte read. It
+	// stops at the first the store refuses, its readahead queue full, and
+	// the next read asks again from there.
 	if horizon := min(f.read+f.window, f.content.Size); horizon > f.fetched {
 		from := f.content.locate(f.fetched)
 		to := min(f.content.locate(horizon-1), f.content.locate(f.read-1)+MaxReadaheadChunks)
-		if to >= from {
-			ahead = f.content.Extents[from : to+1]
-			end := ahead[len(ahead)-1]
-			f.fetched = end.Offset + int64(end.Length)
+		for i := from; i <= to; i++ {
+			e := f.content.Extents[i]
+			if !f.store.Prefetch(ctx, e) {
+				break
+			}
+			f.fetched = e.Offset + int64(e.Length)
 		}
 	}
 	f.window = min(f.window*2, MaxReadahead)
 	f.mu.Unlock()
-	for _, e := range ahead {
-		f.store.Prefetch(ctx, e)
-	}
 }
