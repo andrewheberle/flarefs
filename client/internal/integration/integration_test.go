@@ -344,19 +344,19 @@ func TestSaveIsTraced(t *testing.T) {
 // names of files and folders only with --trace-names (ADR 0024), wherever in
 // a span they could be: an attribute, or the text of an error.
 func TestTraceHasNamesOnlyWithTraceNames(t *testing.T) {
-	// The call that removes a folder, which the server refuses while the
-	// folder has a file in it.
-	refused := "rmdir"
+	// The span of the call that removes a folder, which the server
+	// refuses while the folder has a file in it.
+	refusedSpan := "rmdir"
 	if runtime.GOOS == "windows" {
-		refused = "SetDelete"
+		refusedSpan = "SetDelete"
 	}
 	for _, tt := range []struct {
 		name  string
 		flags []string
-		// The names, without extensions, which a trace always has. The two
-		// mounts share a Volume, so each has names of its own.
+		// The names without their extensions, as a trace has those either
+		// way. The two mounts share a Volume, so each has names of its own.
 		saved, renamed, folder, inner string
-		want                          bool
+		wantNames                     bool
 	}{
 		{
 			name:  "without",
@@ -366,7 +366,7 @@ func TestTraceHasNamesOnlyWithTraceNames(t *testing.T) {
 			name:  "with",
 			flags: []string{"--trace-names"},
 			saved: "numbatsaved", renamed: "numbatrenamed", folder: "numbatfolder", inner: "numbatinner",
-			want: true,
+			wantNames: true,
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -396,16 +396,16 @@ func TestTraceHasNamesOnlyWithTraceNames(t *testing.T) {
 				Status struct{ Code string }
 			}
 			if !slices.ContainsFunc(readSpans[span](t, traceFile), func(s span) bool {
-				return s.Name == refused && s.Status.Code == "Error"
+				return s.Name == refusedSpan && s.Status.Code == "Error"
 			}) {
-				t.Errorf("no %q span has the refused delete's error", refused)
+				t.Errorf("no %q span has the refused delete's error", refusedSpan)
 			}
 			b, err := os.ReadFile(traceFile)
 			if err != nil {
 				t.Fatal(err)
 			}
 			for _, name := range []string{tt.saved, tt.renamed, tt.folder, tt.inner} {
-				if tt.want {
+				if tt.wantNames {
 					if !bytes.Contains(b, []byte(name)) {
 						t.Errorf("%q isn't in the trace with --trace-names", name)
 					}
