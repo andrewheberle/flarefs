@@ -268,7 +268,7 @@ export const TOOLS: readonly Tool[] = [
         volume: VOLUME,
         path: PATH,
         file_id: FILE_ID,
-        generation: { type: "integer", minimum: 1, description: "The Generation, as list_history gives it." },
+        generation: { type: "integer", minimum: 0, description: "The Generation, as list_history gives it." },
         from_file_id: {
           type: "string",
           description: "The file_id list_history gives with the Generation, if it isn't the file's own.",
@@ -282,7 +282,7 @@ export const TOOLS: readonly Tool[] = [
       outcome(() =>
         withSession(context, args, async (session, a, volume) => {
           const id = await fileIdOf(session, a);
-          const generation = requiredInteger(a, "generation", 1);
+          const generation = requiredInteger(a, "generation", 0);
           const fromText = optionalString(a, "from_file_id");
           const from = fromText === undefined ? id : parseId(fromText, "from_file_id");
           return aboutFile(id, async () => {
@@ -342,9 +342,9 @@ export const TOOLS: readonly Tool[] = [
         volume: VOLUME,
         path: PATH,
         file_id: FILE_ID,
-        from_generation: { type: "integer", minimum: 1, description: "The earlier side's Generation, as list_history gives it. The Generation before the later side if not given." },
+        from_generation: { type: "integer", minimum: 0, description: "The earlier side's Generation, as list_history gives it. The Generation before the later side if not given." },
         from_file_id: { type: "string", description: "The file_id list_history gives with from_generation, if it isn't the file's own." },
-        to_generation: { type: "integer", minimum: 1, description: "The later side's Generation, as list_history gives it. The current content if not given." },
+        to_generation: { type: "integer", minimum: 0, description: "The later side's Generation, as list_history gives it. The current content if not given." },
         to_file_id: { type: "string", description: "The file_id list_history gives with to_generation, if it isn't the file's own." },
         context: { type: "integer", minimum: 0, maximum: MAX_DIFF_CONTEXT, description: `How many unchanged lines to show around each change: 3 if not given.` },
       },
@@ -561,7 +561,7 @@ async function diffGenerations(
  * @returns the side, or `null` if the call doesn't name one.
  */
 function sideArgument(a: Readonly<Record<string, unknown>>, prefix: "from" | "to", id: bigint): KeptRef | null {
-  const generation = optionalInteger(a, `${prefix}_generation`, 1);
+  const generation = optionalInteger(a, `${prefix}_generation`, 0);
   const fileText = optionalString(a, `${prefix}_file_id`);
   if (generation === undefined) {
     if (fileText !== undefined) {

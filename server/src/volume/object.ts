@@ -1916,6 +1916,7 @@ export class VolumeObject extends DurableObject<Env> {
       historyId: toId(call.historyId),
       fromId: toId(call.fromId),
       fromGeneration: toCount(call.fromGeneration, "Generation"),
+      created: call.created,
     };
     // Unlike a Commit's, its chunks need no note for a mark in progress: the
     // history it came from still references them, and only a run's last

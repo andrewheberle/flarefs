@@ -629,7 +629,7 @@ func (x *ExportedHistory) GetParts() uint32 {
 }
 
 // An earlier Generation. Its content is the ExportedExtents of its file ID
-// and Generation.
+// and Generation, or nothing for an empty one, which has no extent list.
 type ExportedGeneration struct {
 	state      protoimpl.MessageState `protogen:"open.v1"`
 	FileId     uint64                 `protobuf:"varint,1,opt,name=file_id,json=fileId,proto3" json:"file_id,omitempty"`
@@ -643,8 +643,12 @@ type ExportedGeneration struct {
 	SupersededNs int64   `protobuf:"varint,7,opt,name=superseded_ns,json=supersededNs,proto3" json:"superseded_ns,omitempty"`
 	Machine      *string `protobuf:"bytes,8,opt,name=machine,proto3,oneof" json:"machine,omitempty"`
 	// Where the file was when it was superseded, if it had a name.
-	Parent        uint64 `protobuf:"varint,9,opt,name=parent,proto3" json:"parent,omitempty"`
-	Name          string `protobuf:"bytes,10,opt,name=name,proto3" json:"name,omitempty"`
+	Parent uint64 `protobuf:"varint,9,opt,name=parent,proto3" json:"parent,omitempty"`
+	Name   string `protobuf:"bytes,10,opt,name=name,proto3" json:"name,omitempty"`
+	// The file's Windows attributes when it was superseded, as an
+	// ExportedEntry's; unset for a Generation captured before history kept
+	// them.
+	Attributes    *uint32 `protobuf:"varint,11,opt,name=attributes,proto3,oneof" json:"attributes,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -747,6 +751,13 @@ func (x *ExportedGeneration) GetName() string {
 		return x.Name
 	}
 	return ""
+}
+
+func (x *ExportedGeneration) GetAttributes() uint32 {
+	if x != nil && x.Attributes != nil {
+		return *x.Attributes
+	}
+	return 0
 }
 
 // The delete of a file whose history is kept.
@@ -1022,7 +1033,7 @@ const file_flarefs_v1_export_proto_rawDesc = "" +
 	"\vgenerations\x18\x02 \x03(\v2\x1e.flarefs.v1.ExportedGenerationR\vgenerations\x126\n" +
 	"\adeleted\x18\x03 \x01(\v2\x1c.flarefs.v1.ExportedDeletionR\adeleted\x12\x12\n" +
 	"\x04part\x18\x04 \x01(\rR\x04part\x12\x14\n" +
-	"\x05parts\x18\x05 \x01(\rR\x05parts\"\xba\x02\n" +
+	"\x05parts\x18\x05 \x01(\rR\x05parts\"\xee\x02\n" +
 	"\x12ExportedGeneration\x12\x17\n" +
 	"\afile_id\x18\x01 \x01(\x04R\x06fileId\x12\x1e\n" +
 	"\n" +
@@ -1039,9 +1050,13 @@ const file_flarefs_v1_export_proto_rawDesc = "" +
 	"\amachine\x18\b \x01(\tH\x00R\amachine\x88\x01\x01\x12\x16\n" +
 	"\x06parent\x18\t \x01(\x04R\x06parent\x12\x12\n" +
 	"\x04name\x18\n" +
-	" \x01(\tR\x04nameB\n" +
+	" \x01(\tR\x04name\x12#\n" +
 	"\n" +
-	"\b_machine\"U\n" +
+	"attributes\x18\v \x01(\rH\x01R\n" +
+	"attributes\x88\x01\x01B\n" +
+	"\n" +
+	"\b_machineB\r\n" +
+	"\v_attributes\"U\n" +
 	"\x10ExportedDeletion\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x12\n" +
 	"\x04path\x18\x02 \x01(\tR\x04path\x12\x1d\n" +

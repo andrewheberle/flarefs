@@ -189,7 +189,7 @@ func TestHistoryRestores(t *testing.T) {
 			beside:          true,
 			wantPath:        []string{"Docs", "report (restored 9-2).docx"},
 			wantDisposition: flarefsv1.Disposition_DISPOSITION_CREATE,
-			wantRestore:     &flarefsv1.Restore{Id: 40, Handle: 77, BaseGeneration: 0, HistoryId: 12, FromId: 9, FromGeneration: 2},
+			wantRestore:     &flarefsv1.Restore{Id: 40, Handle: 77, BaseGeneration: 0, HistoryId: 12, FromId: 9, FromGeneration: 2, Created: true},
 		},
 	}
 	for _, tt := range tests {
@@ -313,6 +313,7 @@ func TestNewHistoryConfig(t *testing.T) {
 		{name: "a bad Generation", args: valid, flags: historyFlags{restore: "9:x"}, wantErr: "--restore"},
 		{name: "a Generation 0", args: valid, flags: historyFlags{restore: "0"}, wantErr: "--restore"},
 		{name: "an ID 0", args: valid, flags: historyFlags{restore: "0:2"}, wantErr: "--restore"},
+		{name: "an empty Generation 0 with its ID", args: valid, flags: historyFlags{restore: "9:0"}, want: historyConfig{volume: "home", path: []string{"Docs", "report.docx"}, restore: &generationRef{9, 0}}},
 		{name: "beside without a restore", args: valid, flags: historyFlags{beside: true}, wantErr: "--beside needs --restore"},
 	}
 	for _, tt := range tests {
@@ -426,7 +427,8 @@ func TestHistoryRestoresDeleted(t *testing.T) {
 			if !slices.Equal(open.GetPath(), tt.wantPath) || open.GetDisposition() != flarefsv1.Disposition_DISPOSITION_CREATE || !open.GetAccess().GetWrite() {
 				t.Errorf("opened %v, want %v created for write", open, tt.wantPath)
 			}
-			want := &flarefsv1.Restore{Id: 40, Handle: 77, BaseGeneration: 0, HistoryId: 12, FromId: 9, FromGeneration: 3}
+			// The file was made for the restore, so it takes the Generation's attributes.
+			want := &flarefsv1.Restore{Id: 40, Handle: 77, BaseGeneration: 0, HistoryId: 12, FromId: 9, FromGeneration: 3, Created: true}
 			if got := s.find("restore").GetRestore(); !proto.Equal(got, want) {
 				t.Errorf("restore %v, want %v", got, want)
 			}

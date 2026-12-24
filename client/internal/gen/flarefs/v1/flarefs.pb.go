@@ -4104,8 +4104,14 @@ type Restore struct {
 	// The Generation to restore, as ListGenerations gives it.
 	FromId         uint64 `protobuf:"varint,5,opt,name=from_id,json=fromId,proto3" json:"from_id,omitempty"`
 	FromGeneration uint64 `protobuf:"varint,6,opt,name=from_generation,json=fromGeneration,proto3" json:"from_generation,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// The Open that gave the Handle created the file, for this restore. The
+	// file then takes the Generation's read-only, hidden and system
+	// attributes, where its history recorded them, in the same change as its
+	// content. A file that already existed keeps its own, even an empty one.
+	// Either way, the file takes the Generation's created and written times.
+	Created       bool `protobuf:"varint,7,opt,name=created,proto3" json:"created,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Restore) Reset() {
@@ -4178,6 +4184,13 @@ func (x *Restore) GetFromGeneration() uint64 {
 		return x.FromGeneration
 	}
 	return 0
+}
+
+func (x *Restore) GetCreated() bool {
+	if x != nil {
+		return x.Created
+	}
+	return false
 }
 
 // Lists the deleted files whose history is still kept (ADR 0022): those
@@ -4993,7 +5006,7 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\amachine\x18\b \x01(\tH\x00R\amachine\x88\x01\x01\x12\x12\n" +
 	"\x04name\x18\t \x01(\tR\x04nameB\n" +
 	"\n" +
-	"\b_machine\"\xbb\x01\n" +
+	"\b_machine\"\xd5\x01\n" +
 	"\aRestore\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x16\n" +
 	"\x06handle\x18\x02 \x01(\x04R\x06handle\x12'\n" +
@@ -5001,7 +5014,8 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\n" +
 	"history_id\x18\x04 \x01(\x04R\thistoryId\x12\x17\n" +
 	"\afrom_id\x18\x05 \x01(\x04R\x06fromId\x12'\n" +
-	"\x0ffrom_generation\x18\x06 \x01(\x04R\x0efromGeneration\"|\n" +
+	"\x0ffrom_generation\x18\x06 \x01(\x04R\x0efromGeneration\x12\x18\n" +
+	"\acreated\x18\a \x01(\bR\acreated\"|\n" +
 	"\vListDeleted\x12\x12\n" +
 	"\x04path\x18\x01 \x03(\tR\x04path\x12\x14\n" +
 	"\x05limit\x18\x02 \x01(\rR\x05limit\x12(\n" +

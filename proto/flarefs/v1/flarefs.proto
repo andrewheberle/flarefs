@@ -779,6 +779,12 @@ message Restore {
   // The Generation to restore, as ListGenerations gives it.
   uint64 from_id = 5;
   uint64 from_generation = 6;
+  // The Open that gave the Handle created the file, for this restore. The
+  // file then takes the Generation's read-only, hidden and system
+  // attributes, where its history recorded them, in the same change as its
+  // content. A file that already existed keeps its own, even an empty one.
+  // Either way, the file takes the Generation's created and written times.
+  bool created = 7;
 }
 
 // Lists the deleted files whose history is still kept (ADR 0022): those

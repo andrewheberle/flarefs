@@ -449,13 +449,31 @@ describe("the MCP server", () => {
     const id = await writeFile("gone.txt", utf8("was here"));
     await writeFile("gone.txt", utf8("was here twice"));
     await writer.call({ case: "unlink", value: { folder: await folderId(), name: "gone.txt", isFolder: false } });
-    const listed = jsonOf(await callTool("list_deleted", { volume: "dev", path: `/${FOLDER}` }));
+    // Another test deletes an empty file in the folder, which is listed too.
+    const listed = jsonOf(await callTool("list_deleted", { volume: "dev", path: `/${FOLDER}/gone.txt` }));
     const files = listed.files as { file_id: string; path: string }[];
     expect(files).toEqual([expect.objectContaining({ file_id: id.toString(), path: `/${FOLDER}/gone.txt` })]);
     const history = jsonOf(await callTool("list_history", { volume: "dev", file_id: id.toString() }));
     const newest = (history.generations as { generation: number; file_id: string }[])[0];
     const read = await callTool("read_generation", { volume: "dev", file_id: id.toString(), generation: newest?.generation, from_file_id: newest?.file_id });
     expect(textOf(read)).toBe("was here twice");
+  });
+
+  it("lists a deleted empty file, and says it's empty when its Generation is read", async () => {
+    await createFiles("dev", [[FOLDER, "gone-empty.txt"]]);
+    await writer.call({ case: "unlink", value: { folder: await folderId(), name: "gone-empty.txt", isFolder: false } });
+    const listed = jsonOf(await callTool("list_deleted", { volume: "dev", path: `/${FOLDER}/gone-empty.txt` }));
+    const files = listed.files as { file_id: string; size: number; generation: number }[];
+    expect(files).toEqual([expect.objectContaining({ size: 0, generation: 0 })]);
+    const id = files[0]?.file_id ?? "";
+    const history = jsonOf(await callTool("list_history", { volume: "dev", file_id: id }));
+    expect(history.generations).toEqual([expect.objectContaining({ generation: 0, file_id: id })]);
+    const read = await callTool("read_generation", { volume: "dev", file_id: id, generation: 0 });
+    expect(read.isError).not.toBe(true);
+    expect(JSON.stringify(read.content)).toContain("the file is empty");
+    // With only the one Generation, there's nothing to compare it with, as for any deleted file saved once.
+    const diff = await callTool("diff_generations", { volume: "dev", file_id: id });
+    expect(JSON.stringify(diff.content)).toContain("no Generation before generation 0");
   });
 
   it("logs one line a call, with the Principal, client, tool, Volume, file and result, and no file name", async () => {

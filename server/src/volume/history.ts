@@ -17,8 +17,11 @@ import { nameKey } from "./names";
  * a `departed` row records the delete: the file's last ID, its path and
  * when it went, so it can be listed and restored.
  *
- * An empty Generation is never captured: it holds no content, and the one
- * an overwrite at Open or a create makes is never content anyone saved.
+ * An empty Generation is captured only as a file whose history holds
+ * nothing is deleted, so the delete is recorded and the file can be
+ * restored. Otherwise it holds no content, and the one an overwrite at Open
+ * or a create makes is never content anyone saved. Each Generation is kept
+ * with the file's attributes as it was superseded.
  */
 
 /** How long after a file leaves a name another taking it inherits its history: 15 seconds, as NTFS's tunneling. */
@@ -34,29 +37,35 @@ export const TUNNEL_KEPT_NS = 60n * 60n * 1_000_000_000n;
 
 /**
  * Captures file `ino`'s current Generation in its history, as superseded
- * at `now`, unless it's empty or already captured. Its extents stay
- * where they are, and garbage collection's mark reads them with the rest.
+ * at `now`, with the file's attributes, unless it's already captured or
+ * it's empty. An empty one is captured too when `deleted`, as the file is
+ * deleted, if its history holds nothing, so the delete has a Generation to
+ * record and restore. Its extents stay where they are, and garbage
+ * collection's mark reads them with the rest.
  */
-export function capture(sql: SqlStorage, ino: number, now: bigint): void {
+export function capture(sql: SqlStorage, ino: number, now: bigint, deleted = false): void {
   // A file with no name, which a POSIX delete or a replacing rename left
   // open, is recorded under the name its own last entry had, not that of
   // another file sharing its lineage.
   sql.exec(
     `INSERT OR IGNORE INTO history
-       (lineage, ino, generation, size, btime_ns, mtime_ns, ctime_ns, superseded_ns, machine, parent, name)
+       (lineage, ino, generation, size, btime_ns, mtime_ns, ctime_ns, superseded_ns, machine, parent, name, win_attrs)
      SELECT l.lineage, i.ino, i.generation, i.size, i.btime_ns, i.mtime_ns, i.ctime_ns, CAST(? AS INTEGER),
        i.machine,
        COALESCE(d.parent, (SELECT h.parent FROM history h WHERE h.lineage = l.lineage AND h.ino = i.ino
                            ORDER BY h.superseded_ns DESC LIMIT 1)),
        COALESCE(d.name, (SELECT h.name FROM history h WHERE h.lineage = l.lineage AND h.ino = i.ino
-                         ORDER BY h.superseded_ns DESC LIMIT 1))
+                         ORDER BY h.superseded_ns DESC LIMIT 1)),
+       i.win_attrs
      FROM inodes i
      CROSS JOIN (SELECT COALESCE(lineage, ino) AS lineage FROM inodes WHERE ino = ?) l
      LEFT JOIN dirents d ON d.ino = i.ino
-     WHERE i.ino = ? AND i.type = 1 AND i.size > 0`,
+     WHERE i.ino = ? AND i.type = 1
+       AND (i.size > 0 OR (? AND NOT EXISTS (SELECT 1 FROM history h WHERE h.lineage = l.lineage)))`,
     now.toString(),
     ino,
     ino,
+    deleted ? 1 : 0,
   );
 }
 
@@ -199,21 +208,32 @@ export function listGenerations(sql: SqlStorage, lineage: number, limit = -1): H
     }));
 }
 
+/** What {@link keptGeneration} returns of a Generation a history keeps. */
+export interface KeptGeneration {
+  readonly size: number;
+  readonly createdNs: bigint;
+  readonly writtenNs: bigint;
+  /** The file's Windows attributes when it was superseded, or `null` for a Generation captured before history kept them. */
+  readonly attributes: number | null;
+}
+
 /**
- * Returns the size of Generation `generation` of file `from`, if the
- * history of `lineage` keeps it, or `null` if it doesn't.
+ * Returns the size, times and attributes of Generation `generation` of
+ * file `from`, if the history of `lineage` keeps it, or `null` if it doesn't.
  */
-export function keptGeneration(sql: SqlStorage, lineage: number, from: number, generation: number): { size: number } | null {
-  return (
-    sql
-      .exec<{ size: number }>(
-        "SELECT size FROM history WHERE lineage = ? AND ino = ? AND generation = ?",
-        lineage,
-        from,
-        generation,
-      )
-      .toArray()[0] ?? null
-  );
+export function keptGeneration(sql: SqlStorage, lineage: number, from: number, generation: number): KeptGeneration | null {
+  const row = sql
+    .exec<{ size: number; btime: string; mtime: string; win_attrs: number | null }>(
+      `SELECT size, CAST(btime_ns AS TEXT) AS btime, CAST(mtime_ns AS TEXT) AS mtime, win_attrs
+       FROM history WHERE lineage = ? AND ino = ? AND generation = ?`,
+      lineage,
+      from,
+      generation,
+    )
+    .toArray()[0];
+  return row === undefined
+    ? null
+    : { size: row.size, createdNs: BigInt(row.btime), writtenNs: BigInt(row.mtime), attributes: row.win_attrs };
 }
 
 const NS_PER_HOUR = 60n * 60n * 1_000_000_000n;
