@@ -1,0 +1,159 @@
+name: Lanes board
+
+# Writes the lanes board's data (docs/agents/lanes.md) to board.json on the
+# branch lanes-board, which the page in .claude/skills/lanes/public-board/
+# reads from GitHub in the browser (#698). The branch holds one commit,
+# replaced each time.
+#
+# Everything on the board comes from GitHub, so it runs on what changes it:
+# issues, comments by the owner or CodeRabbit, the CI workflows finishing,
+# and pull requests through lanes-pr-events.yml, which needs no write
+# access. A timer catches the rest, such as a blocking link added. GitHub
+# turns the timer off after 60 days without activity in the repo.
+#
+# It never checks out or runs a pull request's code, and uses no text from
+# an event in a command. The update job reads with the scripts on main.
+#
+# One update runs at a time, and each waits about 4 minutes after its push,
+# so updates are about 5 minutes apart: the first change after a quiet
+# spell shows at once. GitHub keeps one run waiting and drops older waiting
+# ones, which loses nothing, as each run reads everything again. The
+# GITHUB_TOKEN gets 1,000 GraphQL points an hour for the whole repo, and a
+# run costs about 34.
+#
+# A pull request that changes the lanes scripts or this workflow runs only
+# the read, with a read-only token, and pushes nothing.
+on:
+  issues:
+    types:
+      - opened
+      - closed
+      - reopened
+      - labeled
+      - unlabeled
+  issue_comment:
+    types:
+      - created
+      - edited
+  workflow_run:
+    workflows:
+      - Client
+      - Server
+      - Web
+      - Skills
+      - PR title
+      - Lanes PR events
+    types:
+      - completed
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/lanes-board.yml
+      - .claude/skills/lanes/scripts/**
+      - .claude/skills/coderabbit-loop/scripts/cr.py
+
+permissions: {}
+
+jobs:
+  update:
+    name: update the board
+    # A comment by anyone else is skipped before it joins the queue, so it
+    # can't take the place of a waiting update.
+    if: >-
+      github.event_name != 'pull_request' &&
+      (github.event_name != 'issue_comment' ||
+      github.event.comment.user.login == github.repository_owner ||
+      github.event.comment.user.login == 'coderabbitai[bot]')
+    concurrency:
+      group: lanes-board
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      issues: read
+      pull-requests: read
+      checks: read
+      statuses: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: .claude/skills
+      # CodeRabbit's comment saying a review found nothing can come a few
+      # seconds before its check finishes (#700).
+      - name: Let a check that a comment announces finish
+        if: github.event_name == 'issue_comment'
+        run: sleep 20
+      - name: Read the board from GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          before=$(gh api rate_limit --jq '[.resources.graphql.used, .resources.core.used] | @tsv')
+          python3 .claude/skills/lanes/scripts/lanes.py --repo "$REPO" board --public "$RUNNER_TEMP/board.json"
+          after=$(gh api rate_limit --jq '[.resources.graphql.used, .resources.core.used] | @tsv')
+          read -r graphql core <<< "$before"
+          read -r graphql2 core2 <<< "$after"
+          # Other workflows share the allowance, so this is at most what
+          # the read used.
+          echo "Read the board with $((graphql2 - graphql)) GraphQL points and $((core2 - core)) REST requests, or fewer, as other workflows share the allowance." | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Push it to lanes-board
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          mkdir board
+          mv board.json board/
+          cd board
+          git init -q -b lanes-board
+          git add board.json
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "The lanes board, as GitHub had it"
+          git push -q --force "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" HEAD:refs/heads/lanes-board
+      # Holds the queue, so the next update starts about 5 minutes after
+      # this one. raw.githubusercontent.com caches the file for 5 minutes,
+      # so more often would show little sooner.
+      - name: Space the updates
+        run: sleep 240
+
+  read:
+    name: read the board
+    # Proves the read works with a real GITHUB_TOKEN, before the scripts
+    # it runs reach main.
+    if: github.event_name == 'pull_request'
+    concurrency:
+      group: lanes-board-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+      checks: read
+      statuses: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .claude/skills
+      - name: Read the board from GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          before=$(gh api rate_limit --jq '[.resources.graphql.used, .resources.core.used] | @tsv')
+          python3 .claude/skills/lanes/scripts/lanes.py --repo "$REPO" board --public "$RUNNER_TEMP/board.json"
+          after=$(gh api rate_limit --jq '[.resources.graphql.used, .resources.core.used] | @tsv')
+          read -r graphql core <<< "$before"
+          read -r graphql2 core2 <<< "$after"
+          echo "Read the board with $((graphql2 - graphql)) GraphQL points and $((core2 - core)) REST requests, or fewer, as other workflows share the allowance." | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 -c 'import json, sys; b = json.load(open(sys.argv[1])); print({k: len(v) if isinstance(v, list) else v for k, v in b.items()})' "$RUNNER_TEMP/board.json" | tee -a "$GITHUB_STEP_SUMMARY"
