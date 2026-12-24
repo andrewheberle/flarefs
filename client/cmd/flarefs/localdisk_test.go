@@ -43,6 +43,16 @@ func localDiskWarnings(log string) int {
 	return strings.Count(log, `level=WARN msg="`+localDiskFullMessage+`"`)
 }
 
+// recordingOps keeps the errors it's told of, by operation.
+type recordingOps struct {
+	opObserver
+	errs map[string]error
+}
+
+func (r *recordingOps) ObserveOp(_ context.Context, op string, _ time.Duration, err error) {
+	r.errs[op] = err
+}
+
 func TestLocalDiskWarning(t *testing.T) {
 	const dir = "/home/u/.cache/flarefs"
 	full := errLocalDiskFull(dir)
@@ -90,6 +100,16 @@ func TestLocalDiskWarning(t *testing.T) {
 			want(t, log, 1)
 		})
 	})
+	t.Run("passing every operation on", func(t *testing.T) {
+		next := &recordingOps{errs: map[string]error{}}
+		obs := warnLocalDiskFull(next, dir, slog.New(slog.DiscardHandler))
+		for op, err := range map[string]error{"read": nil, "write": full, "flush": full} {
+			obs.ObserveOp(t.Context(), op, time.Millisecond, err)
+			if got, ok := next.errs[op]; !ok || got != err {
+				t.Errorf("%s was passed on %v with %v, want true with %v", op, ok, got, err)
+			}
+		}
+	})
 	t.Run("separately for each mount", func(t *testing.T) {
 		first, firstLog := mount()
 		second, secondLog := mount()
@@ -114,7 +134,7 @@ func TestLocalDiskWarning(t *testing.T) {
 
 // TestRunMountWarnsOfAFullLocalDisk checks that a mount warns through its
 // own log, naming the cache folder there and not in the push the Device
-// settings started, and still counts the operation.
+// settings started.
 func TestRunMountWarnsOfAFullLocalDisk(t *testing.T) {
 	logsEnv(t)
 	remote := otlptest.NewTLS(t)
