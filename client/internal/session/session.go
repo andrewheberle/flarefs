@@ -94,7 +94,9 @@ type Transport interface {
 	// Write sends one message. It may be called concurrently with Read and
 	// with other Writes.
 	Write(ctx context.Context, msg []byte) error
-	// Ping checks that the other end still answers.
+	// Ping checks that the other end still answers. If ctx ends before the
+	// answer comes, the error wraps ctx's, and the connection stays usable
+	// unless the ping was still being written.
 	Ping(ctx context.Context) error
 	// Close closes the connection, ending any Read.
 	Close() error
@@ -965,15 +967,14 @@ func permanent(err error) bool {
 }
 
 // ping checks conn every PingInterval, and at once when a call has waited
-// SlowReply for its reply. It drops conn if a ping fails or takes longer
-// than PingInterval, so a dead connection is noticed even while no calls
-// are made.
+// SlowReply for its reply. It drops conn if a ping fails, or takes longer
+// than PingInterval with no reply to a call arriving meanwhile, so a dead
+// connection is noticed even while no calls are made.
 //
-// A ping that takes too long is sent again at once, and conn kept, if a
-// reply to a call arrived meanwhile: the server can answer pings in turn
-// with the calls before them, so it's only behind (#693). What the server
-// pushes doesn't count, as it could keep arriving after the sending
-// direction alone had died.
+// If a reply did arrive, it pings again at once instead: the server can
+// answer pings in turn with the calls before them, so it's only behind
+// (#693). What the server pushes doesn't count, as it could keep arriving
+// after the sending direction alone had died.
 func (s *Session) ping(conn *connection) {
 	ticker := time.NewTicker(s.cfg.PingInterval)
 	defer ticker.Stop()

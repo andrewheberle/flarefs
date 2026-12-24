@@ -141,7 +141,7 @@ func TestWebSocketPingTimeoutKeepsTheConnection(t *testing.T) {
 	defer func() { _ = tr.Close() }()
 	go func() { _, _ = tr.Read(context.Background()) }() // takes the answers
 
-	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
 	defer cancel()
 	if err := tr.Ping(ctx); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("the unanswered ping: err = %v, want context.DeadlineExceeded", err)
