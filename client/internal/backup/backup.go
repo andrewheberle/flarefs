@@ -115,7 +115,7 @@ func Run(ctx context.Context, cfg Config) error {
 		cfg.client(r.client)
 	}
 
-	running := ctx
+	var running context.Context
 	if r.backup, running, err = openWriter(ctx, cfg); err != nil {
 		return err
 	}
@@ -150,7 +150,7 @@ func openWriter(ctx context.Context, cfg Config) (*writer, context.Context, erro
 
 func (r *run) run(ctx context.Context) error {
 	if id := r.backup.id; id != nil && id.Server != r.cfg.Server.String() {
-		r.log.Warn("the folder's Backups came from another address: going on, as the Volume's key says whether it's the same Volume",
+		r.log.Warn("the Backup's snapshots came from another address: going on, as the Volume's key says whether it's the same Volume",
 			slog.String("was", id.Server), slog.String("server", r.cfg.Server.String()))
 	}
 	finished, partial, err := r.backup.snapshots(ctx)
@@ -194,7 +194,7 @@ func (r *run) warnIfBehind(finished []manifest) {
 		return
 	}
 	at := finished[0].Started
-	message := "the folder has no complete snapshot"
+	message := "the Backup has no complete snapshot"
 	for _, m := range finished {
 		if m.Complete {
 			at, message = m.Started, "the last complete snapshot is old"

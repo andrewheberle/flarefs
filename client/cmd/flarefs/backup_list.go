@@ -73,7 +73,7 @@ func (c *backupListCommand) Init(cd *simplecobra.Commandeer) error {
 	}
 	cd.CobraCommand.Use = "list <folder> [<path>] [flags]"
 	flags := cd.CobraCommand.Flags()
-	c.flags.bucketFlags.add(flags)
+	c.flags.addPlace(flags)
 	flags.StringVar(&c.flags.masterKeyFile, "master-key-file", "", "read the master key from this file instead of "+masterKeyEnv)
 	flags.StringVar(&c.flags.snapshot, "snapshot", "", "list the files of the snapshot with this ID (default: the newest complete one)")
 	return nil

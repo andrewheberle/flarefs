@@ -87,7 +87,7 @@ func (c *restoreCommand) Init(cd *simplecobra.Commandeer) error {
 	}
 	cd.CobraCommand.Use = "restore <folder> <path> (--to-folder <dir> | --to-volume) [flags]"
 	flags := cd.CobraCommand.Flags()
-	c.flags.bucketFlags.add(flags)
+	c.flags.addPlace(flags)
 	flags.StringVar(&c.flags.toFolder, "to-folder", "", "restore into this folder, which must exist")
 	flags.BoolVar(&c.flags.toVolume, "to-volume", false, "restore into a Volume: the one that was backed up, unless --server or --volume names another")
 	flags.BoolVar(&c.flags.beside, "beside", false, "with --to-volume, restore to a new file or folder beside the old one, leaving it as it is")

@@ -70,7 +70,7 @@ type bucketFlags struct {
 	endpoint, region, tempDir string
 }
 
-func (f *bucketFlags) add(flags *pflag.FlagSet) {
+func (f *bucketFlags) addPlace(flags *pflag.FlagSet) {
 	flags.StringVar(&f.endpoint, "s3-endpoint", "", "for a Backup in a bucket, the service's https:// address, instead of "+s3EndpointEnv+" (default: AWS S3 in the region)")
 	flags.StringVar(&f.region, "s3-region", "", "for a Backup in a bucket, its region, instead of "+s3RegionEnv+" (default: us-east-1 if there's an endpoint)")
 	flags.StringVar(&f.tempDir, "temp-dir", "", "for a Backup in a bucket, the folder for temporary copies of a snapshot's records, which are encrypted (default: the system's temporary folder)")
@@ -96,7 +96,7 @@ func (f bucketFlags) place(folder string, env environment) (backupPlace, error) 
 	}
 	b.Name, b.Prefix = name, strings.TrimSuffix(prefix, "/")
 	if b.Prefix != "" && (!fs.ValidPath(b.Prefix) || b.Prefix == ".") {
-		return backupPlace{}, errors.New("the prefix in s3://<bucket>/<prefix> must be names with one / between them, without . or ..")
+		return backupPlace{}, errors.New("the prefix in s3://<bucket>/<prefix> must be names with one / between them, without . or .. among them")
 	}
 
 	region, endpoint := f.region, f.endpoint

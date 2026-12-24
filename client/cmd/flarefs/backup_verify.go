@@ -68,7 +68,7 @@ func (c *backupVerifyCommand) Init(cd *simplecobra.Commandeer) error {
 	}
 	cd.CobraCommand.Use = "verify <folder> [flags]"
 	flags := cd.CobraCommand.Flags()
-	c.flags.bucketFlags.add(flags)
+	c.flags.addPlace(flags)
 	flags.StringVar(&c.flags.masterKeyFile, "master-key-file", "", "read the master key from this file instead of "+masterKeyEnv)
 	flags.StringVar(&c.flags.snapshot, "snapshot", "", "check only the finished snapshot with this ID (default: all of them)")
 	flags.BoolVar(&c.flags.read, "read", false, "read every chunk too, and check it against its checksum")

@@ -83,7 +83,7 @@ func (c *repairCommand) Init(cd *simplecobra.Commandeer) error {
 	}
 	cd.CobraCommand.Use = "repair <folder> --server <server-url> [flags]"
 	flags := cd.CobraCommand.Flags()
-	c.flags.bucketFlags.add(flags)
+	c.flags.addPlace(flags)
 	flags.StringVar(&c.flags.server, "server", "", "the server's URL, which the admin token is sent to (required)")
 	flags.StringVar(&c.flags.adminTokenFile, "admin-token-file", "", "read the admin token from this file instead of "+adminTokenEnv)
 	flags.BoolVar(&c.flags.dryRun, "dry-run", false, "check which lost chunks the Backup can repair, and send nothing")

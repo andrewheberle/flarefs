@@ -91,7 +91,7 @@ func (c *backupRunCommand) Init(cd *simplecobra.Commandeer) error {
 	}
 	cd.CobraCommand.Use = "run <server-url> <volume-id> <folder> [flags]"
 	flags := cd.CobraCommand.Flags()
-	c.flags.bucketFlags.add(flags)
+	c.flags.addPlace(flags)
 	flags.StringVar(&c.flags.serviceKeyFile, "service-key-file", "", "read the service account's key from this file instead of "+serviceKeyEnv)
 	flags.IntVar(&c.flags.concurrency, "concurrency", data.BulkTransfers, "how many chunks to download at once")
 	flags.Var(&c.flags.limitRate, "limit-rate", "the most to download a second, such as 5Mi (default: no limit)")

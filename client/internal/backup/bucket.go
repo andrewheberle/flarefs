@@ -233,7 +233,7 @@ func (b *bucket) list(ctx context.Context, dir string) (files []stored, err erro
 	}
 	err = b.retry(ctx, "listing files", func() error {
 		files = nil
-		for o := range b.api.Client.ListObjectsIter(ctx, b.Name, minio.ListObjectsOptions{Prefix: prefix}) {
+		for o := range b.api.ListObjectsIter(ctx, b.Name, minio.ListObjectsOptions{Prefix: prefix}) {
 			if o.Err != nil {
 				return o.Err
 			}
