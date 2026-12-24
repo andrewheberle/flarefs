@@ -97,11 +97,11 @@ func TestRetriesAreLogged(t *testing.T) {
 	tests := []struct {
 		name   string
 		upload bool
-		// bad answers the first two requests, or, if it's nil, the first two
-		// connections are refused.
+		// bad answers the first retries requests, or, if it's nil, that many
+		// connections are refused first.
 		bad  http.HandlerFunc
 		want string
-		// retries is how many there are.
+		// retries is how many requests are tried again.
 		retries int
 	}{
 		{"an upload whose connection is refused", true, nil, `direction=upload cause="dial tcp 192.0.2.1:443: connection refused"`, 2},

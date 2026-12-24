@@ -115,7 +115,8 @@ type HTTPFetcher struct {
 	// level why each request is tried again.
 	Logger *slog.Logger
 	// OnRetry, if set, is told of each request tried again. It isn't told
-	// when net/http replaces a reused connection that turned out to be closed.
+	// of one that net/http itself sends again, as a reused connection had
+	// closed.
 	OnRetry func(upload bool)
 	// backoff is the first wait between tries; zero means defaultBackoff.
 	backoff time.Duration
@@ -348,9 +349,10 @@ func (f HTTPFetcher) try(ctx context.Context, method string, hash [32]byte, body
 		req.ContentLength = int64(len(body))
 		// Not a mistake: with this key in the map, net/http takes the PUT as
 		// safe to send again, and as it has no value, it isn't sent. So if a
-		// reused connection turns out to be closed, net/http replaces it at
-		// once, as it does for a GET (#639). It's safe, as a chunk is named by
-		// its hash.
+		// reused connection closes before any answer, net/http sends the PUT
+		// again at once on another, as it does a GET (#639). It's safe, as a
+		// chunk is named by its hash. If sending the body fails partway,
+		// net/http gives up, and do tries again.
 		req.Header["Idempotency-Key"] = nil
 	}
 	req.Header.Set("Authorization", "Bearer "+token)

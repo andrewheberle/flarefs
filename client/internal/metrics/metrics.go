@@ -130,7 +130,7 @@ func New(opts ...Option) *Metrics {
 		}, []string{"direction"}),
 		transferRetries: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: namespace, Name: "chunk_transfer_retries_total",
-			Help: "Chunk requests tried again after a network failure, a stall, a redirect, a 429 or a 5xx. One sent again at once, as its reused connection had closed, isn't counted.",
+			Help: "Chunk requests tried again after a network failure, a stall, a redirect, a 429 or a 5xx. One that Go's HTTP client sends again itself, as a reused connection had closed, isn't counted.",
 		}, []string{"direction"}),
 		commits: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Namespace: namespace, Name: "commit_duration_seconds",
