@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -181,6 +182,180 @@ func TestTwoMountsLateWriteAfterAChange(t *testing.T) {
 		}
 	}
 	if lost := lostConnection(a, b); lost != "" {
+		t.Fatalf("%s during the test, so its results are void; rerun it", lost)
+	}
+}
+
+var procReplaceFileW = windows.NewLazySystemDLL("kernel32.dll").NewProc("ReplaceFileW")
+
+// replaceFile calls ReplaceFile, with no backup if that's empty.
+func replaceFile(replaced, replacement, backup string) error {
+	var names [3]*uint16
+	for i, name := range []string{replaced, replacement, backup} {
+		if name == "" {
+			continue
+		}
+		var err error
+		if names[i], err = windows.UTF16PtrFromString(name); err != nil {
+			return err
+		}
+	}
+	ok, _, err := procReplaceFileW.Call(uintptr(unsafe.Pointer(names[0])), uintptr(unsafe.Pointer(names[1])), uintptr(unsafe.Pointer(names[2])), 0, 0, 0)
+	if ok == 0 {
+		return fmt.Errorf("ReplaceFile: %w", err)
+	}
+	return nil
+}
+
+// moveFileOver calls MoveFileEx to rename a file over another.
+func moveFileOver(from, to string) error {
+	old, err := windows.UTF16PtrFromString(from)
+	if err != nil {
+		return err
+	}
+	name, err := windows.UTF16PtrFromString(to)
+	if err != nil {
+		return err
+	}
+	if err := windows.MoveFileEx(old, name, windows.MOVEFILE_REPLACE_EXISTING); err != nil {
+		return fmt.Errorf("MoveFileEx: %w", err)
+	}
+	return nil
+}
+
+// onLocalDisk replaces a file under a view with ReplaceFile, on a local disk
+// and with no backup, and returns what the folder has then.
+func onLocalDisk(t *testing.T) []string {
+	t.Helper()
+	dir := t.TempDir()
+	path, tmp := filepath.Join(dir, "a.bin"), filepath.Join(dir, "a.bin.new")
+	original := bytes.Repeat([]byte("o"), 64<<10)
+	if err := errors.Join(writeFile(path, original), writeFile(tmp, []byte("new"))); err != nil {
+		t.Fatal(err)
+	}
+	v := viewAfterClose(t, path, nil, len(original))
+	defer v.close()
+	if err := replaceFile(path, tmp, ""); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+// TestTwoMountsLateWriteAfterAReplacementHere has a program keep a view of a
+// file it has closed, while a program on the same mount replaces the file.
+// As with a file deleted here, what's then written through the view goes
+// nowhere, with no Conflicted copy now and no Recovered copy at the next
+// start (#635, ADR 0047).
+//
+// ReplaceFile never renames over the old file. It moves it aside first, to the
+// backup name if there's one, and it then has the view's changes there. With
+// no backup, that's a temporary name, by which ReplaceFile then deletes it.
+// WinFsp's driver doesn't let a mapped file be deleted, so it's left behind,
+// again with the view's changes. NTFS leaves nothing.
+func TestTwoMountsLateWriteAfterAReplacementHere(t *testing.T) {
+	a := startMount(t, "")
+	b := startMount(t, "")
+	const size = 64 << 10
+	original, content := bytes.Repeat([]byte("o"), size), []byte("a new document")
+	files := map[string][]byte{} // each name that's to be there, and its content
+	for i, tt := range []struct {
+		name    string
+		backup  bool
+		replace func(path, tmp, backup string) error
+	}{
+		{"MoveFileEx", false, func(path, tmp, _ string) error { return moveFileOver(tmp, path) }},
+		{"ReplaceFile", false, func(path, tmp, _ string) error { return replaceFile(path, tmp, "") }},
+		{"ReplaceFile with a backup", true, replaceFile},
+	} {
+		for _, before := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, written before too=%t", tt.name, before), func(t *testing.T) {
+				name := fmt.Sprintf("replaced-%d-%t.bin", i, before)
+				tmp, backup := name+".new", name+".bak"
+				if err := errors.Join(writeFile(a.path(name), original), writeFile(a.path(tmp), content)); err != nil {
+					t.Fatal(err)
+				}
+				old := bytes.Clone(original)
+				var wrote []byte
+				if before {
+					wrote = []byte("mine")
+					copy(old, wrote)
+				}
+				v := viewAfterClose(t, a.path(name), wrote, size)
+				closeView := sync.OnceFunc(v.close)
+				defer closeView()
+				if before {
+					v.put(t, 4096, []byte("LATE"))
+					copy(old[4096:], "LATE")
+				}
+				if err := tt.replace(a.path(name), a.path(tmp), a.path(backup)); err != nil {
+					t.Fatal(err)
+				}
+				files[name] = content
+				v.put(t, size-4096, []byte("LATE"))
+				copy(old[size-4096:], "LATE")
+				if err := windows.FlushViewOfFile(v.addr, 0); err != nil {
+					t.Errorf("FlushViewOfFile: %v", err)
+				}
+				if got := v.runs(size); got != runs(old) {
+					t.Errorf("the view shows %s after the replacement, want %s", got, runs(old))
+				}
+				// The temporary name is ReplaceFile's own.
+				left, err := filepath.Glob(a.path(name + "~RF*.TMP"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				closeView()
+				for _, path := range left {
+					files[filepath.Base(path)] = old
+				}
+				if tt.name == "ReplaceFile" {
+					t.Logf("a known deviation: the old file is left as %q, and on a local disk the folder has %q", left, onLocalDisk(t))
+				} else if len(left) > 0 {
+					t.Errorf("the old file is left as %q", left)
+				}
+				if tt.backup {
+					files[backup] = old
+					took := eventually(t, 45*time.Second, "the backup has the view's changes", func() bool { return contentIs(b.path(backup), old) })
+					t.Logf("saved %s after the view was unmapped", took.Round(time.Millisecond))
+				}
+				eventually(t, 5*time.Second, "the other mount reads the new file", func() bool { return contentIs(b.path(name), content) })
+			})
+		}
+	}
+
+	// Windows can keep a replaced file open long after its view has gone, so
+	// the unmount is what's sure to close it. The next start would recover
+	// what that left.
+	first := a
+	a = a.remount(true)
+	log := first.logText()
+	if strings.Contains(log, "another machine") {
+		t.Error("the log blames another machine")
+	}
+	entries, err := os.ReadDir(b.path(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if _, ok := files[e.Name()]; !ok && strings.HasPrefix(e.Name(), "replaced-") {
+			got, err := os.ReadFile(b.path(e.Name()))
+			t.Errorf("%q was left behind, with %s, %v", e.Name(), runs(got), err)
+		}
+	}
+	for name, want := range files {
+		if got, err := os.ReadFile(b.path(name)); err != nil || !bytes.Equal(got, want) {
+			t.Errorf("%s has %s, %v; want %s", name, runs(got), err, runs(want))
+		}
+	}
+	if lost := lostConnection(first, a, b); lost != "" {
 		t.Fatalf("%s during the test, so its results are void; rerun it", lost)
 	}
 }

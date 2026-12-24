@@ -331,9 +331,14 @@ export interface RenameRequest {
  * anything, and isn't moved while another Session has a Handle on anything
  * inside it.
  *
+ * @returns The moved entry, and the ID of the file it replaced, or `null`.
  * @throws {@link Refusal} if any of those rules, or the Handle check, refuses.
  */
-export function rename(sql: SqlStorage, request: RenameRequest, now: bigint): Entry {
+export function rename(
+  sql: SqlStorage,
+  request: RenameRequest,
+  now: bigint,
+): { readonly moved: Entry; readonly replaced: number | null } {
   const { session, to } = request;
   checkPath(to);
   if (request.id === ROOT) {
@@ -371,7 +376,7 @@ export function rename(sql: SqlStorage, request: RenameRequest, now: bigint): En
   const moved = move(sql, source, folder, name, now);
   // After the move, as the file moved onto the name can inherit its history.
   depart(sql, gone, now);
-  return moved;
+  return { moved, replaced: target?.id ?? null };
 }
 
 /** What {@link posixRename} is asked to do. */

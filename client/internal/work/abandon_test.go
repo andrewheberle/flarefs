@@ -39,8 +39,8 @@ func TestAbandon(t *testing.T) {
 				t.Fatal(err)
 			}
 			write("again")
-			if !c.Abandoned() {
-				t.Error("not abandoned")
+			if !c.Abandoned() || !c.Gone() {
+				t.Errorf("abandoned %t, gone %t, want both", c.Abandoned(), c.Gone())
 			}
 			if v, ok := c.View(); !ok || !v.Dirty || v.Size != 5 {
 				t.Errorf("View = %+v, %v, want 5 bytes, changed", v, ok)
@@ -64,6 +64,35 @@ func TestAbandon(t *testing.T) {
 				t.Errorf("files left after the last Release: %+v, %v", states, err)
 			}
 		})
+	}
+}
+
+// TestMarkGone checks that every version's Copy is given up at once, even
+// while one is in use, and that another file's isn't.
+func TestMarkGone(t *testing.T) {
+	d, older := filledCopy(t, "changes")
+	d.Leave(older.id, 4) // as another Session saved it
+	current, _ := d.AcquireAt(older.id, 4)
+	other := d.Acquire(older.id + 1)
+	if current == older {
+		t.Fatal("the later open shares the older Copy")
+	}
+	older.mu.Lock() // as a read fetching a chunk does
+	d.MarkGone(older.id)
+	for name, c := range map[string]*Copy{"older": older, "current": current} {
+		if !c.Gone() || !c.Abandoned() {
+			t.Errorf("the %s Copy: gone %t, abandoned %t, want both", name, c.Gone(), c.Abandoned())
+		}
+	}
+	older.mu.Unlock()
+	if other.Gone() || other.Abandoned() {
+		t.Error("another file's Copy was given up")
+	}
+	d.Release(older)
+	d.Release(current)
+	d.Release(other)
+	if n := d.Len(); n != 0 {
+		t.Errorf("%d Copies after the last Release, want none", n)
 	}
 }
 

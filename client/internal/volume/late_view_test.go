@@ -402,6 +402,243 @@ func TestLateWriteToAFileDeletedHere(t *testing.T) {
 	}
 }
 
+// replaceHere has another program here write a new file and rename it over
+// the one at path, as a program that saves through a temporary file does. It
+// returns the rename's error.
+func (v *viewed) replaceHere(path string, replace bool) error {
+	v.t.Helper()
+	const tmp = `\Docs\new.tmp`
+	fc, _, err := v.w.Create(tmp, 2<<24, ntRead|ntWrite, 0, ntShareAll, 0)
+	if err != nil {
+		v.t.Fatal(err)
+	}
+	v.write(fc, "new")
+	v.w.Cleanup(fc, tmp, 0)
+	v.w.Close(fc)
+	fc, _, err = v.w.Open(tmp, ntOpen, ntDelete, ntShareAll)
+	if err != nil {
+		v.t.Fatal(err)
+	}
+	err = v.w.Rename(fc, path, replace)
+	v.w.Cleanup(fc, path, 0)
+	v.w.Close(fc)
+	return err
+}
+
+// only checks that the folder has just the one file, with the content.
+func (v *viewed) only(name, content string) {
+	v.t.Helper()
+	if got, ok := v.s.named(2, name); !ok || got != content {
+		v.t.Errorf("%s has %s, %t; want %s", name, brief(got), ok, brief(content))
+	}
+	v.s.mu.Lock()
+	defer v.s.mu.Unlock()
+	for id, f := range v.s.files {
+		if f.parent == 2 && f.name != name {
+			v.t.Errorf("file %d, %q, is there with %s", id, f.name, brief(string(f.content)))
+		}
+	}
+}
+
+// TestLateWriteToAFileReplacedHere has another program here rename a file
+// over the one in view. As with a file deleted here, what's written through
+// the view goes nowhere, and nothing blames another machine (#635).
+func TestLateWriteToAFileReplacedHere(t *testing.T) {
+	for _, wrote := range []bool{false, true} {
+		for _, changed := range []bool{false, true} {
+			for _, late := range []struct{ before, after bool }{{true, false}, {false, true}, {true, true}} {
+				t.Run(fmt.Sprintf("wrote=%t, older version=%t, late %+v", wrote, changed, late), func(t *testing.T) {
+					v := newViewed(t, wrote)
+					if changed {
+						v.changed("ttt")
+					}
+					if late.before {
+						v.late(0)
+					}
+					if err := v.replaceHere(viewPath, true); err != nil {
+						t.Fatal(err)
+					}
+					if late.after {
+						v.late(0)
+						v.late(1)
+					}
+					v.w.Close(v.fc)
+					v.only("a.txt", "new")
+					// One left here would be recovered at the next start.
+					if n := v.fsys.work.Len(); n != 0 {
+						t.Errorf("%d Working copies left", n)
+					}
+					if log := v.logged.String(); log != "" {
+						t.Errorf("logged %s", log)
+					}
+				})
+			}
+		}
+	}
+}
+
+// TestLateWriteWhenTheReplacedFileIsKept has the server keep the replaced
+// file for a while, as it does while this Session has a Handle on it. It can
+// still be asked about then, and isn't Delete pending, but it's gone from its
+// name for good.
+func TestLateWriteWhenTheReplacedFileIsKept(t *testing.T) {
+	v := newViewed(t, true)
+	v.s.mu.Lock()
+	v.s.handles[999] = 3
+	v.s.mu.Unlock()
+	if err := v.replaceHere(viewPath, true); err != nil {
+		t.Fatal(err)
+	}
+	v.late(0)
+	v.w.Close(v.fc)
+	v.only("a.txt", "new")
+	if log := v.logged.String(); log != "" {
+		t.Errorf("logged %s", log)
+	}
+}
+
+// TestViewClosedAsAReplacementReturns has Windows close the replaced file once
+// the rename's reply has arrived, and before the rename returns. Its changes
+// are given up by then, so saving them doesn't make a Conflicted copy.
+func TestViewClosedAsAReplacementReturns(t *testing.T) {
+	v := newViewed(t, true)
+	v.late(0)
+	p := &pushedBehind{server: v.s, kind: "rename"}
+	v.fsys.call = p
+	closed := false
+	p.arm(func() bool {
+		closed = true
+		v.w.Close(v.fc)
+		return true
+	}, nil)
+	if err := v.replaceHere(viewPath, true); err != nil {
+		t.Fatal(err)
+	}
+	if !closed {
+		t.Fatal("the file wasn't closed during the rename")
+	}
+	v.only("a.txt", "new")
+	if n := v.fsys.work.Len(); n != 0 {
+		t.Errorf("%d Working copies left", n)
+	}
+}
+
+// TestLateWriteAfterAnOpenOutlivesAReplacement has another Session move a
+// file that's open here, and a program here replace it at its new name, where
+// WinFsp's driver doesn't know it to be open. What's written through its view
+// after it's closed is dropped too.
+func TestLateWriteAfterAnOpenOutlivesAReplacement(t *testing.T) {
+	v := newViewed(t, false)
+	v.w.Close(v.fc)
+	v.fc = v.open(ntRead | ntWrite)
+	_ = v.read(v.fc)
+	v.apply(flarefsv1.ChangeKind_CHANGE_KIND_RENAMED_FROM, 3, func() { v.s.files[3].name = "b.txt" })
+	v.apply(flarefsv1.ChangeKind_CHANGE_KIND_RENAMED_TO, 3, func() {})
+	if err := v.replaceHere(`\Docs\b.txt`, true); err != nil {
+		t.Fatal(err)
+	}
+	v.w.Cleanup(v.fc, viewPath, 0)
+	v.late(0)
+	v.w.Close(v.fc)
+	v.only("b.txt", "new")
+	if log := v.logged.String(); log != "" {
+		t.Errorf("logged %s", log)
+	}
+}
+
+// TestLateWriteToAFileNotReplacedHere has a program here rename a file onto
+// the name of the one in view, without the server saying it replaced that
+// one: what's written through the view is kept, as it was before #635.
+func TestLateWriteToAFileNotReplacedHere(t *testing.T) {
+	// Another Session moves the file away, and gives its name to another.
+	movedAway := func(s *server) {
+		s.files[3].name = "moved.txt"
+		s.files[50] = &sfile{parent: 2, name: "a.txt", gen: 1, content: []byte("other")}
+	}
+	for _, tt := range []struct {
+		name string
+		// before is what happens first, and replace what the rename asks.
+		before  func(v *viewed)
+		replace bool
+		refused bool
+		// kept is the name of the file that has the view's changes.
+		kept string
+	}{
+		{"moved away by another Session", func(v *viewed) {
+			v.apply(flarefsv1.ChangeKind_CHANGE_KIND_RENAMED_FROM, 3, func() { movedAway(v.s) })
+			v.apply(flarefsv1.ChangeKind_CHANGE_KIND_RENAMED_TO, 3, func() {})
+			v.apply(flarefsv1.ChangeKind_CHANGE_KIND_CREATED, 50, func() {})
+		}, true, false, "moved.txt"},
+		{"moved away by another Session, unheard of", func(v *viewed) {
+			v.s.mu.Lock()
+			movedAway(v.s)
+			v.s.mu.Unlock()
+		}, true, false, conflictedA},
+		{"the rename refused", func(*viewed) {}, false, true, "a.txt"},
+		{"an older server", func(v *viewed) { v.s.hideRemoved = true }, true, false, conflictedA},
+	} {
+		for _, late := range []struct{ before, after bool }{{true, false}, {false, true}, {true, true}} {
+			t.Run(fmt.Sprintf("%s, late %+v", tt.name, late), func(t *testing.T) {
+				v := newViewed(t, true)
+				tt.before(v)
+				if late.before {
+					v.late(0)
+				}
+				if err := v.replaceHere(viewPath, tt.replace); (err != nil) != tt.refused {
+					t.Fatalf("Rename = %v, want it refused: %t", err, tt.refused)
+				}
+				if late.after {
+					v.late(1)
+				}
+				v.w.Close(v.fc)
+				if got, ok := v.s.named(2, tt.kept); !ok || got != string(v.shows) {
+					t.Errorf("%s has %s, %t; want what the view shows, %s", tt.kept, brief(got), ok, brief(string(v.shows)))
+				}
+			})
+		}
+	}
+}
+
+// TestReplacingHereDropsChangesLeftUnsaved has a save fail, a program here
+// replace the file, and the client start again: there's no Recovered copy of
+// what the save left (#635).
+func TestReplacingHereDropsChangesLeftUnsaved(t *testing.T) {
+	for _, refused := range []bool{false, true} {
+		t.Run(fmt.Sprintf("refused=%t", refused), func(t *testing.T) {
+			s, root := newServer(), t.TempDir()
+			v := &viewed{t: t, s: s, fsys: newWriteFS(t, s, root)}
+			v.w = winfsp.NewFS(t.Context(), v.fsys, slog.New(slog.DiscardHandler), nil)
+			s.mu.Lock()
+			s.refuseCommits = flarefsv1.Code_CODE_NO_SPACE
+			s.mu.Unlock()
+			fc := v.open(ntRead | ntWrite)
+			v.write(fc, "unsaved")
+			v.w.Cleanup(fc, viewPath, 0)
+			v.w.Close(fc)
+			if n := v.fsys.work.Len(); n != 1 {
+				t.Fatalf("%d Working copies, want the one the save left", n)
+			}
+			s.mu.Lock()
+			s.refuseCommits = flarefsv1.Code_CODE_UNSPECIFIED
+			s.mu.Unlock()
+			if err := v.replaceHere(viewPath, !refused); (err != nil) != refused {
+				t.Fatalf("Rename = %v, want it refused: %t", err, refused)
+			}
+			v.fsys.work.Close() // as the client stops
+
+			again := newWriteFS(t, s, root)
+			if err := again.Recover(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if refused {
+				wantOneCopy(t, s, "unsaved changes", "unsavedl")
+				return
+			}
+			v.only("a.txt", "new")
+		})
+	}
+}
+
 // TestLateWriteDuringASaveHere writes through a view while another program
 // here saves the file. The save's Generation can be known before the Working
 // copy they share has gone on to it, which mustn't pass for another

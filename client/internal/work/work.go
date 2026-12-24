@@ -901,6 +901,26 @@ func (d *Dir) AbandonOlder(ctx context.Context, id uint64) error {
 	return d.abandon(ctx, id, false)
 }
 
+// MarkGone starts Abandon for a caller that can't wait: what holds the file's
+// Copies finds them abandoned from now on. Abandon is still to be called, to
+// delete those nothing holds, and to save the rest as abandoned for a crash.
+func (d *Dir) MarkGone(id uint64) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, c := range d.older[id] {
+		c.markGone()
+	}
+	if c := d.copies[id]; c != nil {
+		c.markGone()
+	}
+}
+
+// markGone sets gone before abandoned, as Gone promises.
+func (c *Copy) markGone() {
+	c.gone.Store(true)
+	c.abandoned.Store(true)
+}
+
 func (d *Dir) abandon(ctx context.Context, id uint64, current bool) error {
 	d.mu.Lock()
 	copies := slices.Clone(d.older[id])
@@ -913,7 +933,11 @@ func (d *Dir) abandon(ctx context.Context, id uint64, current bool) error {
 	d.mu.Unlock()
 	saved := make(chan error, len(copies))
 	for _, c := range copies {
-		c.abandoned.Store(true)
+		if current {
+			c.markGone()
+		} else {
+			c.abandoned.Store(true)
+		}
 		go func() {
 			err := c.saveAbandoned()
 			d.Release(c)
@@ -962,8 +986,9 @@ type Copy struct {
 	content *sealedFile
 	// filled says whether content isn't nil, for reading without mu.
 	filled atomic.Bool
-	// abandoned is set by Abandon, for good.
-	abandoned atomic.Bool
+	// abandoned is set by Abandon and AbandonOlder, and gone by Abandon
+	// alone. Both are for good.
+	abandoned, gone atomic.Bool
 	// based is a sparse Copy's base, as saved beside it, or nil, and
 	// unsaved says its horizon was lowered but couldn't be saved yet.
 	based   *base
@@ -1065,6 +1090,11 @@ func (c *Copy) hasContent() bool { return c.filled.Load() }
 
 // Abandoned says whether the Copy's changes aren't to be saved (Abandon).
 func (c *Copy) Abandoned() bool { return c.abandoned.Load() }
+
+// Gone says whether the file itself is gone for good (Abandon), rather than
+// one that may yet be opened again (AbandonOlder). Once Abandon has made the
+// Copy Abandoned, it's Gone too.
+func (c *Copy) Gone() bool { return c.gone.Load() }
 
 // HasContent says whether the Copy has been filled.
 func (c *Copy) HasContent() bool { return c.hasContent() }

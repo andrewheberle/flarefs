@@ -433,10 +433,15 @@ func (h *handle) serverContent(ctx context.Context) (*data.File, error) {
 
 // WriteAt implements vfs.File. A write that fails after the application has
 // closed the file is logged, once: it came through a view, and a program
-// that doesn't flush the view isn't told (ADR 0047).
+// that doesn't flush the view isn't told (ADR 0047). One to a file that this
+// machine has replaced since is dropped, and succeeds, as on a local disk.
 func (h *handle) WriteAt(ctx context.Context, p []byte, off int64) (int, error) {
 	n, err := h.writeAt(ctx, p, off)
 	if err != nil && h.late() {
+		// Asked after the write, as the file can be replaced during it.
+		if h.copy != nil && h.copy.Gone() {
+			return len(p), nil
+		}
 		h.logLateWrite(ctx, err)
 	}
 	return n, err
@@ -483,8 +488,9 @@ func (h *handle) writeAt(ctx context.Context, p []byte, off int64) (int, error) 
 // doesn't extend the file (winfsp.FS.Write).
 func (h *handle) writeLate(ctx context.Context, p []byte, off int64) (int, error) {
 	if h.copy.Abandoned() {
-		// A program here deleted the file, and another Session has called that
-		// off since. What the view showed besides this went with the delete.
+		// A program here replaced the file, so WriteAt drops this. Or one
+		// deleted it, and another Session has called that off since: what the
+		// view showed besides this went with the delete.
 		return 0, fmt.Errorf("file %d: the version in view was deleted here: %w", h.id, fs.ErrNotExist)
 	}
 	h.mu.Lock()
