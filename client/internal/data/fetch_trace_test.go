@@ -2,6 +2,7 @@ package data
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 )
@@ -123,6 +125,97 @@ func TestChunkSpansRecordTheConnectionAndRayID(t *testing.T) {
 			colo, ok := attrs["flarefs.colo"]
 			if (st.wantColo == "") == ok || (ok && colo != st.wantColo) {
 				t.Errorf("flarefs.colo = %v (present %v), want %q", colo, ok, st.wantColo)
+			}
+		})
+	}
+}
+
+// sendTwice uploads or downloads a chunk through a server that fails the
+// first request, and returns the headers of both requests.
+func sendTwice(t *testing.T, method string) []http.Header {
+	t.Helper()
+	chunk := []byte("chunk content")
+	hash := sha256.Sum256(chunk)
+	var mu sync.Mutex
+	var got []http.Header
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		mu.Lock()
+		got = append(got, r.Header.Clone())
+		first := len(got) == 1
+		mu.Unlock()
+		if first {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write(chunk)
+	}))
+	defer srv.Close()
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := HTTPFetcher{Server: u, Volume: "vol", Tokens: staticTokens("secret"), RetryFor: time.Minute, backoff: time.Millisecond}
+	if method == http.MethodPut {
+		err = f.Upload(t.Context(), hash, chunk)
+	} else {
+		_, err = f.Fetch(t.Context(), hash)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 2 {
+		t.Fatalf("%d requests, want 2", len(got))
+	}
+	return got
+}
+
+func TestChunkRequestsCarryTheirSpansTraceContext(t *testing.T) {
+	for _, method := range []string{http.MethodGet, http.MethodPut} {
+		t.Run(method, func(t *testing.T) {
+			var out bytes.Buffer
+			shutdown, err := tracing.Setup(t.Context(), tracing.Options{File: "-", Stdout: &out})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = shutdown(context.Background()) })
+			headers := sendTwice(t, method)
+			if err := shutdown(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+
+			var span struct {
+				Name        string
+				SpanContext struct{ TraceID, SpanID string }
+			}
+			if err := json.Unmarshal(out.Bytes(), &span); err != nil {
+				t.Fatalf("decoding the one span in %q: %v", out.String(), err)
+			}
+			if want := "chunk " + method; span.Name != want {
+				t.Fatalf("span %q, want %q", span.Name, want)
+			}
+			// Version 00, and flags 01 for sampled.
+			want := []string{"00-" + span.SpanContext.TraceID + "-" + span.SpanContext.SpanID + "-01"}
+			for i, h := range headers {
+				if got := h.Values("traceparent"); !slices.Equal(got, want) {
+					t.Errorf("try %d: traceparent = %q, want %q", i+1, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestChunkRequestsCarryNoTraceContextWithTracingOff(t *testing.T) {
+	for _, method := range []string{http.MethodGet, http.MethodPut} {
+		t.Run(method, func(t *testing.T) {
+			for i, h := range sendTwice(t, method) {
+				for _, name := range []string{"traceparent", "tracestate"} {
+					if got := h.Values(name); len(got) != 0 {
+						t.Errorf("try %d: %s = %q, want none", i+1, name, got)
+					}
+				}
 			}
 		})
 	}

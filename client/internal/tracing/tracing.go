@@ -25,6 +25,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	"go.opentelemetry.io/otel/exporters/stdout/stdouttrace"
+	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
@@ -174,6 +175,13 @@ func Start(ctx context.Context, name string) (context.Context, trace.Span) {
 		return ctx, noSpan
 	}
 	return s.tracer.Start(ctx, name)
+}
+
+// Inject adds the trace context of ctx's span to a request's headers, as W3C
+// Trace Context: traceparent, and tracestate if it's set. With tracing off it
+// adds nothing.
+func Inject(ctx context.Context, h http.Header) {
+	propagation.TraceContext{}.Inject(ctx, propagation.HeaderCarrier(h))
 }
 
 // End ends span, recording *err as Record does. Defer it with a pointer to

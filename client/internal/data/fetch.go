@@ -273,7 +273,8 @@ func (f HTTPFetcher) stallAfter() time.Duration {
 
 // try sends one request for the chunk and reads the answer. If nothing is
 // sent or received for the stall timeout, it cancels the request, and
-// returns errStalled. On a recording span it notes whether the connection
+// returns errStalled. The request carries the trace context of ctx's span, the
+// same on every try of a transfer. On a recording span it notes whether the connection
 // was reused and the Cloudflare Ray ID of the reply, which names the request
 // in the Worker's traces (#156).
 func (f HTTPFetcher) try(ctx context.Context, method string, hash [32]byte, body []byte, token string) (_ answer, err error) {
@@ -326,6 +327,7 @@ func (f HTTPFetcher) try(ctx context.Context, method string, hash [32]byte, body
 			req.Header.Set(chunkPassHeader, pass)
 		}
 	}
+	tracing.Inject(ctx, req.Header)
 	// Cancelling the request doesn't always end it: over HTTP/2, reading and
 	// closing the response's body can wait to write to a connection that no
 	// longer takes writes, for as long as the system keeps it open. So a
