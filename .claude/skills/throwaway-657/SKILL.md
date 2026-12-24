@@ -1,7 +1,7 @@
 ---
-name: throwaway-657
+name: throwaway-0657
 description: Does nothing. A throwaway skill that shows what the Skills workflow checks, for pull request 657, and is never merged.
-disable-model-invokation: true
+disable-model-invocation: true
 ---
 
 # Throwaway
