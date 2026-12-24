@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -559,5 +560,47 @@ func TestCursorToKeep(t *testing.T) {
 				t.Errorf("Cursor() = %+v, want %+v", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestCloseWaitsForWhatConnectionsBring closes a Session while a
+// reconnect's Hello answer is being handled: Close returns only once it
+// has been, so the Cursor it then gives can't be ahead of the caches.
+func TestCloseWaitsForWhatConnectionsBring(t *testing.T) {
+	f, c := catchUpServer(), &caches{}
+	cfg := testConfig(f)
+	c.config(&cfg)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var hellos atomic.Int32
+	onHello := cfg.OnHello
+	cfg.OnHello = func(i Info) {
+		if hellos.Add(1) == 2 {
+			close(entered)
+			<-release
+		}
+		onHello(i)
+	}
+	s := open(t, cfg)
+	nextConn(t, f).drop()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the reconnect's Hello wasn't answered")
+	}
+	closed := make(chan struct{})
+	go func() {
+		_ = s.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+		t.Error("Close returned while the Hello's answer was being handled")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close didn't return")
 	}
 }

@@ -365,7 +365,7 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 // Volume got no reply, or the caches last started empty more than 7 days
 // ago. Take it once the Session is closed, and before the caches, so no
 // push moves it past them.
-func (s *Session) Cursor() *Cursor { return s.cursor.kept() }
+func (s *Session) Cursor() *Cursor { return s.cursor.toKeep() }
 
 // Info returns the current connection's Session ID and the Volume's label.
 func (s *Session) Info() Info {
@@ -413,7 +413,9 @@ func (s *Session) Stats() Stats {
 }
 
 // Close ends the Session. Calls waiting for a reconnect fail with
-// ErrClosed, and so do later calls.
+// ErrClosed, and so do later calls. It returns once nothing a connection
+// brought is still being handled, so Cursor then gives where the caches
+// are.
 func (s *Session) Close() error {
 	s.closeOnce.Do(func() {
 		s.mu.Lock()
@@ -674,18 +676,18 @@ func (s *Session) connect(ctx context.Context, prev *Info) (*connection, Info, e
 	}
 	reply, err := s.callOn(ctx, conn, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Hello{Hello: hello}}, nil)
 	if err != nil {
-		conn.fail(err)
+		conn.abandon(err)
 		return nil, Info{}, fmt.Errorf("saying hello: %w", err)
 	}
 	h := reply.GetHello()
 	if h == nil {
 		err := errors.New("the server answered Hello with something else")
-		conn.fail(err)
+		conn.abandon(err)
 		return nil, Info{}, err
 	}
 	info, err := s.infoOf(h)
 	if err != nil {
-		conn.fail(err)
+		conn.abandon(err)
 		return nil, Info{}, err
 	}
 	info.CaughtUp, info.caught = caughtUp, caught
@@ -844,8 +846,7 @@ func (s *Session) supervise(conn *connection) {
 		select {
 		case <-conn.done:
 		case <-s.closed:
-			conn.fail(ErrClosed)
-			<-conn.done
+			conn.abandon(ErrClosed)
 			return
 		}
 		// A sign-in that has ended ends the Session (tokenFailed), with
@@ -858,9 +859,11 @@ func (s *Session) supervise(conn *connection) {
 		err := ended
 		if err == nil {
 			s.log.Warn("connection lost", slog.Any("err", conn.err()))
-			// So no push of the old connection's is handled after the new
-			// one's Hello.
-			<-conn.readDone
+		}
+		// So nothing the old connection brought is handled after the new
+		// one's Hello, or once the Session has ended.
+		<-conn.readDone
+		if err == nil {
 			next, info, err = s.reconnect()
 		}
 		if err != nil {

@@ -476,7 +476,7 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 		OnReconnect:      fsys.Reconnected,
 		Tokens:           sessionTokenSource(cfg),
 		OnCachesStale:    fsys.Reset,
-		Kept:             fsys.Kept(),
+		Kept:             fsys.KeptCursor(),
 		Restore:          fsys.RestoreListings,
 	})
 	if err != nil {

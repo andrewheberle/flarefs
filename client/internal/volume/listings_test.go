@@ -16,6 +16,7 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/data"
 	"github.com/andrewheberle/flarefs/client/internal/logattr"
 	"github.com/andrewheberle/flarefs/client/internal/session"
+	"github.com/andrewheberle/flarefs/client/internal/vfs"
 	"github.com/andrewheberle/flarefs/client/internal/work"
 )
 
@@ -53,8 +54,8 @@ var keptCursor = &session.Cursor{Seq: 0x0102030405060708, Incarnation: []byte("o
 func keepListings(t *testing.T, s *server, path string) {
 	t.Helper()
 	v := keepingVolume(t, s, path, nil)
-	if c := v.Kept(); c != nil {
-		t.Errorf("Kept() = %+v before any were kept", c)
+	if c := v.KeptCursor(); c != nil {
+		t.Errorf("KeptCursor() = %+v before any were kept", c)
 	}
 	v.Hello(hello("one"))
 	find(t, v, "Docs", "a.txt")
@@ -80,9 +81,9 @@ func TestListingsKeptAcrossRestarts(t *testing.T) {
 	keepListings(t, s, path)
 
 	v := keepingVolume(t, s, path, nil)
-	got := v.Kept()
+	got := v.KeptCursor()
 	if got == nil || got.Seq != keptCursor.Seq || !bytes.Equal(got.Incarnation, keptCursor.Incarnation) || !got.Emptied.Equal(keptCursor.Emptied) {
-		t.Fatalf("Kept() = %+v, want %+v", got, keptCursor)
+		t.Fatalf("KeptCursor() = %+v, want %+v", got, keptCursor)
 	}
 	if err := v.RestoreListings(cacheKey(1)); err != nil {
 		t.Fatal(err)
@@ -142,8 +143,8 @@ func TestKeptListingsThatDontOpen(t *testing.T) {
 			}
 			var logs bytes.Buffer
 			v := keepingVolume(t, s, path, slog.New(logattr.Redacting(slog.NewTextHandler(&logs, nil))))
-			if got := v.Kept() != nil; got != tt.kept {
-				t.Fatalf("Kept() = %+v", v.Kept())
+			if got := v.KeptCursor() != nil; got != tt.kept {
+				t.Fatalf("KeptCursor() = %+v", v.KeptCursor())
 			}
 			if tt.kept {
 				if err := v.RestoreListings(key); err == nil {
@@ -178,5 +179,39 @@ func TestNoCursorKeepsNoListings(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("wrote %s: %v", path, err)
+	}
+}
+
+// TestKeptListingsWaitForTimesSentAhead keeps the listings while a change
+// of a file's times, recorded ahead of its reply, is unanswered. Once the
+// Session is closed it never will be, so what was recorded can't be relied
+// on, and the file's folder isn't kept.
+func TestKeptListingsWaitForTimesSentAhead(t *testing.T) {
+	s := newServer()
+	path := filepath.Join(t.TempDir(), "listings")
+	v := keepingVolume(t, s, path, nil)
+	v.Hello(hello("one"))
+	a := find(t, v, "Docs", "a.txt")
+	hold := make(chan struct{})
+	s.mu.Lock()
+	s.holdReplies, s.replyErr = hold, session.ErrClosed
+	s.mu.Unlock()
+	written := time.Unix(2_000, 0)
+	if _, err := v.SetInfo(t.Context(), a.ID, vfs.Info{Written: &written}); err != nil {
+		t.Fatal(err)
+	}
+	// The Session closes, and the reply never comes.
+	time.AfterFunc(50*time.Millisecond, func() { close(hold) })
+	if err := v.KeepListings(keptCursor, cacheKey(1)); err != nil {
+		t.Fatal(err)
+	}
+
+	next := keepingVolume(t, s, path, nil)
+	if err := next.RestoreListings(cacheKey(1)); err != nil {
+		t.Fatal(err)
+	}
+	next.Hello(caughtUp("one"))
+	if made := walked(t, s, next); !slices.Equal(made, []string{"read_dir"}) {
+		t.Errorf("the walk made %v, want a listing of Docs", made)
 	}
 }

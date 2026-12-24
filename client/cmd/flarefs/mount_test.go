@@ -752,22 +752,24 @@ func TestRunMountKeepsListings(t *testing.T) {
 	cacheRoot := t.TempDir()
 	env.userCacheDir = func() (string, error) { return cacheRoot, nil }
 	env.newDialer = func(mountConfig) session.Dialer { return d }
-	args := []string{"mount", "https://flarefs.example.com", "home", "/mnt"}
-	for _, tt := range []struct {
-		served error
-		since  string
-	}{
-		{served: errNotImplemented, since: "none"},
-		{since: "none"},
-		{since: "5 one"},
-	} {
-		env.serve = func(context.Context, mountConfig, *volume.Volume, *slog.Logger, opObserver) error { return tt.served }
-		if err := run(t.Context(), args, env); !errors.Is(err, tt.served) {
-			t.Fatalf("err = %v, want %v", err, tt.served)
+	// mount mounts once, serving as given, and returns what its Hello asked
+	// to catch up from.
+	mount := func(served error) any {
+		t.Helper()
+		env.serve = func(context.Context, mountConfig, *volume.Volume, *slog.Logger, opObserver) error { return served }
+		if err := run(t.Context(), []string{"mount", "https://flarefs.example.com", "home", "/mnt"}, env); !errors.Is(err, served) {
+			t.Fatalf("err = %v, want %v", err, served)
 		}
-		if got := d.since.Load(); got != tt.since {
-			t.Errorf("the Hello asked to catch up from %v, want %s", got, tt.since)
-		}
+		return d.since.Load()
+	}
+	if got := mount(errNotImplemented); got != "none" {
+		t.Errorf("the first mount asked to catch up from %v", got)
+	}
+	if got := mount(nil); got != "none" {
+		t.Errorf("the mount after one that failed asked to catch up from %v", got)
+	}
+	if got, want := mount(nil), "5 one"; got != want {
+		t.Errorf("the mount after a clean unmount asked to catch up from %v, want %s", got, want)
 	}
 }
 

@@ -54,9 +54,9 @@ func (c *cursor) start(k Cursor) {
 	c.emptied = k.Emptied
 }
 
-// kept returns the Cursor to keep the caches on disk with, or nil if
+// toKeep returns the Cursor to keep the caches on disk with, or nil if
 // they're not to be kept, as a Hello wouldn't catch them up.
-func (c *cursor) kept() *Cursor {
+func (c *cursor) toKeep() *Cursor {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	p := c.sinceLocked()

@@ -110,8 +110,11 @@ type FS struct {
 	log     *slog.Logger
 	now     func() time.Time
 	obs     Observer
-	// times are the SetInfos sent without waiting for their replies.
-	times sentTimes
+	// times are the SetInfos sent without waiting for their replies, and
+	// timesAnswered waits for those replies, each of which may undo what
+	// was recorded ahead of it.
+	times         sentTimes
+	timesAnswered sync.WaitGroup
 	// holdsCommits is Options.HoldsCommits.
 	holdsCommits func() bool
 	// acceptsDeltas is Options.AcceptsDeltas.

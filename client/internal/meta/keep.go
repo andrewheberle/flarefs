@@ -24,16 +24,22 @@ import (
 //
 // A change to it needs a new version of the file it's kept in.
 
-// MaxKept is the most entries ExportListings keeps. The limit stands
+// maxKept is the most entries ExportListings keeps. The limit stands
 // until the Cache itself is bounded (ADR 0048).
-const MaxKept = 200_000
+const maxKept = 200_000
 
 // errKept is kept listings that don't decode.
 var errKept = errors.New("the kept listings are damaged")
 
+// keptListing is a folder's listing as it's kept.
+type keptListing struct {
+	folder  uint64
+	entries []vfs.Entry
+}
+
 // ExportListings encodes the folder listings the Cache holds whole, with
 // their entries, and the root's entry, for ImportListings. It takes the
-// most recently used first, up to MaxKept entries, leaving out whole a
+// most recently used first, up to maxKept entries, leaving out whole a
 // listing that would pass the limit, as one with names missing would
 // answer "not found" wrongly.
 func (c *Cache) ExportListings() []byte {
@@ -43,27 +49,23 @@ func (c *Cache) ExportListings() []byte {
 		e := *n.entry
 		root = &e
 	}
-	type kept struct {
+	type cached struct {
 		folder uint64
 		l      *listing
 	}
-	all := make([]kept, 0, len(c.dirs))
+	byUse := make([]cached, 0, len(c.dirs))
 	for folder, l := range c.dirs {
-		all = append(all, kept{folder, l})
+		byUse = append(byUse, cached{folder, l})
 	}
-	slices.SortFunc(all, func(a, b kept) int { return cmp.Compare(b.l.used, a.l.used) })
-	type listed struct {
-		folder  uint64
-		entries []vfs.Entry
-	}
-	var listings []listed
+	slices.SortFunc(byUse, func(a, b cached) int { return cmp.Compare(b.l.used, a.l.used) })
+	var listings []keptListing
 	n := 0
-	for _, k := range all {
-		if n+len(k.l.order) > MaxKept {
+	for _, k := range byUse {
+		if n+len(k.l.order) > maxKept {
 			continue
 		}
 		if entries, ok := c.entriesLocked(k.folder, k.l); ok {
-			listings = append(listings, listed{k.folder, entries})
+			listings = append(listings, keptListing{k.folder, entries})
 			n += len(entries)
 		}
 	}
@@ -109,17 +111,13 @@ func (c *Cache) ImportListings(b []byte) error {
 		e := d.entry()
 		root = &e
 	}
-	type kept struct {
-		folder  uint64
-		entries []vfs.Entry
-	}
-	var listings []kept
+	var listings []keptListing
 	for d.err == nil && len(d.b) > 0 {
 		folder, count := d.uvarint(), d.uvarint()
 		if count > uint64(len(d.b)) {
 			d.fail()
 		}
-		l := kept{folder: folder}
+		l := keptListing{folder: folder}
 		for range count {
 			e := d.entry()
 			if d.err == nil && e.Parent != folder {

@@ -141,15 +141,18 @@ func readListings(path string) (*keptListings, error) {
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
-	if err != nil {
-		return nil, fmt.Errorf("reading the kept folder listings: %w", err)
+	if err == nil {
+		var k *keptListings
+		if k, err = parseListings(b); err == nil {
+			return k, nil
+		}
 	}
-	return parseListings(b)
+	return nil, fmt.Errorf("reading the kept folder listings: %w", err)
 }
 
-// Kept returns the Cursor of the folder listings an earlier mount kept, for
-// the Session's Config.Kept, or nil if it kept none.
-func (v *Volume) Kept() *session.Cursor {
+// KeptCursor returns the Cursor of the folder listings an earlier mount
+// kept, for the Session's Config.Kept, or nil if it kept none.
+func (v *Volume) KeptCursor() *session.Cursor {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if v.kept == nil {
@@ -185,13 +188,17 @@ func (v *Volume) RestoreListings(cacheKey []byte) error {
 // KeepListings writes the caches' folder listings to Options.ListingsFile,
 // sealed with the Device's cache key, with cur, the Cursor they reflect
 // the Volume up to, for the next mount to catch up. Call it at a clean
-// unmount, once the Session is closed and cur taken from it. With no cur,
-// it writes nothing.
+// unmount, once the Session is closed and cur taken from it. It waits for
+// the changes of times sent without waiting for their replies, which then
+// have none, to drop what was recorded ahead of them. With no cur, it
+// writes nothing.
 func (v *Volume) KeepListings(cur *session.Cursor, cacheKey []byte) error {
 	if v.opts.ListingsFile == "" || cur == nil {
 		return nil
 	}
-	b, err := sealListings(*cur, cacheKey, v.cur.Load().fs.ExportListings())
+	f := v.cur.Load().fs
+	f.timesAnswered.Wait()
+	b, err := sealListings(*cur, cacheKey, f.ExportListings())
 	if err == nil {
 		err = writeWhole(v.opts.ListingsFile, b)
 	}
