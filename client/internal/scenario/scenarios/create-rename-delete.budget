@@ -11,8 +11,8 @@ create windows a open 1
 create windows a release 1
 create windows a upload 1
 rename linux a posix_rename 1
-rename windows a open 2
-rename windows a release 2
+rename windows a open 1
+rename windows a release 1
 rename windows a rename 1
 delete linux a unlink 1
 delete windows a open 1

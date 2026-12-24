@@ -7,9 +7,9 @@ open windows a open 2
 open windows a release 1
 open windows a upload 1
 save windows a commit 1
-save windows a open 7
+save windows a open 5
 save windows a read_dir 2
-save windows a release 7
+save windows a release 5
 save windows a rename 2
 save windows a set_delete 1
 save windows a set_info 1

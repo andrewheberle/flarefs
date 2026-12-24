@@ -12,8 +12,6 @@ save windows a open 2
 save windows a release 2
 save windows a upload 1
 save windows b changes 2
-look windows b open 1
-look windows b release 1
 office-save linux a commit 1
 office-save linux a open 1
 office-save linux a posix_rename 1
@@ -21,10 +19,8 @@ office-save linux a release 1
 office-save linux a upload 1
 office-save linux b changes 5
 office-save windows a commit 1
-office-save windows a open 3
-office-save windows a release 3
+office-save windows a open 2
+office-save windows a release 2
 office-save windows a rename 1
 office-save windows a upload 1
 office-save windows b changes 5
-look-again windows b open 1
-look-again windows b release 1
