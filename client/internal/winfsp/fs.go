@@ -519,15 +519,6 @@ func (f *FS) Close(fc uintptr) {
 	ctx, span := tracing.Start(f.ctx, "Close")
 	var err error
 	defer f.end(ctx, span, "Close", time.Now(), &err)
-	// TEMPORARY, for #694: widens the gap ADR 0006 accepts, by holding up the
-	// Close of an open that never had a Cleanup, which is one WinFsp's kernel
-	// refused.
-	f.mu.Lock()
-	refused := f.files[fc] != nil && !f.files[fc].cleaned
-	f.mu.Unlock()
-	if refused {
-		time.Sleep(50 * time.Millisecond)
-	}
 	f.mu.Lock()
 	fl := f.files[fc]
 	delete(f.files, fc)
