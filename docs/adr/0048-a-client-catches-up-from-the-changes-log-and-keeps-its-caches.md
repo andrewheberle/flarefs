@@ -32,6 +32,7 @@ It's built in two steps: catching up at a reconnect (#555), then keeping listing
 - **At start, the changes wait for the key.** The client holds the catch-up in memory until `HelloResult`, unseals the file, then applies the changes to it. If the file can't be opened or unsealed, the client discards it and the changes, and starts empty.
 - **Written only at a clean unmount,** once the last call has ended. After a crash there's no file, or an older one, which is still sound: its cursor is as old as its listings, so it catches up or resets like any other.
 - **At most 200,000 entries,** taking the most recently used folders first and each folder whole, as a listing with names missing would answer "not found" wrongly. The limit stands until the metadata cache itself is bounded.
+- *As built (#556):* a folder that would pass the limit is left out, and less recently used ones that still fit are taken after it. A folder is used when a name is looked up in it or it's listed. The root's own entry is kept too. A file that doesn't open is removed, so a crash can't bring it back. The client takes the cursor once the **Session** is closed, and before the listings, so no push can move it past them.
 
 ## Considered options
 

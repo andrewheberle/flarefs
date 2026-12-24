@@ -39,6 +39,9 @@ type Cache struct {
 	// epoch counts invalidations, so a reply fetched before one isn't
 	// cached after it.
 	epoch uint64
+	// clock counts the uses of listings, so the most recently used can be
+	// kept (ADR 0048).
+	clock uint64
 	nodes map[uint64]*node
 	dirs  map[uint64]*listing
 	// fetches are the ReadDirs in flight, so concurrent lookups in one
@@ -66,6 +69,14 @@ type node struct {
 type listing struct {
 	byKey map[string]uint64
 	order []uint64
+	// used is the Cache's clock when it was last used.
+	used uint64
+}
+
+// useLocked notes that l is being used. c.mu is held.
+func (c *Cache) useLocked(l *listing) {
+	c.clock++
+	l.used = c.clock
 }
 
 type fetch struct {
@@ -174,6 +185,7 @@ func (c *Cache) Cached(path []string) (_ vfs.Entry, ok bool) {
 		if l == nil {
 			return vfs.Entry{}, false
 		}
+		c.useLocked(l)
 		if id, ok = l.byKey[names.Key(name)]; !ok {
 			return vfs.Entry{}, false
 		}
@@ -192,6 +204,7 @@ func (c *Cache) lookupCached(parent uint64, key, name string) (vfs.Entry, bool, 
 	if l == nil {
 		return vfs.Entry{}, false, nil
 	}
+	c.useLocked(l)
 	id, found := l.byKey[key]
 	if !found {
 		return vfs.Entry{}, true, notExist(name)
@@ -260,6 +273,7 @@ func (c *Cache) readDirCached(folder uint64) ([]vfs.Entry, bool) {
 	if l == nil {
 		return nil, false
 	}
+	c.useLocked(l)
 	entries := make([]vfs.Entry, 0, len(l.order))
 	for _, id := range l.order {
 		n := c.nodes[id]
@@ -359,6 +373,7 @@ func (c *Cache) storeListing(folder uint64, entries []vfs.Entry) {
 		c.nodes[e.ID] = &node{entry: &e, parent: folder, name: e.Name}
 		c.noteLocked(e)
 	}
+	c.useLocked(l)
 	c.dirs[folder] = l
 }
 

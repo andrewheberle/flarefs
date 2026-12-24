@@ -132,6 +132,12 @@ type helloDialer struct {
 	settings *flarefsv1.DeviceSettings
 	// incarnation is the Volume's Incarnation, a string, if it's set.
 	incarnation atomic.Value
+	// seq, if set, is the seq of the Volume's latest change, which each
+	// Hello is answered with (ADR 0048).
+	seq *uint64
+	// since is what the last Hello asked to catch up from: its since_seq
+	// and Incarnation, or "none".
+	since atomic.Value
 }
 
 func (d *helloDialer) Dial(context.Context) (session.Transport, error) {
@@ -167,11 +173,16 @@ func (t *helloTransport) Write(_ context.Context, b []byte) error {
 	if err := proto.Unmarshal(b, &m); err != nil {
 		return err
 	}
-	if m.GetHello() != nil {
-		t.d.machine.Store(m.GetHello().GetMachine())
-		t.d.device.Store(m.GetHello().GetDeviceId())
+	if h := m.GetHello(); h != nil {
+		t.d.machine.Store(h.GetMachine())
+		t.d.device.Store(h.GetDeviceId())
+		since := "none"
+		if h.SinceSeq != nil {
+			since = fmt.Sprintf("%d %s", h.GetSinceSeq(), h.GetIncarnation())
+		}
+		t.d.since.Store(since)
 	}
-	result := &flarefsv1.HelloResult{Session: "s1", VolumeLabel: "Home", DeviceSettings: t.d.settings}
+	result := &flarefsv1.HelloResult{Session: "s1", VolumeLabel: "Home", DeviceSettings: t.d.settings, Seq: t.d.seq}
 	if i, ok := t.d.incarnation.Load().(string); ok {
 		result.Incarnation = []byte(i)
 	}
@@ -727,6 +738,38 @@ func TestRunMountOpensSession(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestRunMountKeepsListings checks that a clean unmount keeps the folder
+// listings, which the next mount's Hello asks to catch up from (ADR 0048),
+// and that a mount that fails keeps none.
+func TestRunMountKeepsListings(t *testing.T) {
+	seq := uint64(5)
+	d := &helloDialer{seq: &seq}
+	d.incarnation.Store("one")
+	env := fakeEnv(true, &bytes.Buffer{})
+	cacheRoot := t.TempDir()
+	env.userCacheDir = func() (string, error) { return cacheRoot, nil }
+	env.newDialer = func(mountConfig) session.Dialer { return d }
+	// mount mounts once, serving as given, and returns what its Hello asked
+	// to catch up from.
+	mount := func(served error) any {
+		t.Helper()
+		env.serve = func(context.Context, mountConfig, *volume.Volume, *slog.Logger, opObserver) error { return served }
+		if err := run(t.Context(), []string{"mount", "https://flarefs.example.com", "home", "/mnt"}, env); !errors.Is(err, served) {
+			t.Fatalf("err = %v, want %v", err, served)
+		}
+		return d.since.Load()
+	}
+	if got := mount(errNotImplemented); got != "none" {
+		t.Errorf("the first mount asked to catch up from %v", got)
+	}
+	if got := mount(nil); got != "none" {
+		t.Errorf("the mount after one that failed asked to catch up from %v", got)
+	}
+	if got, want := mount(nil), "5 one"; got != want {
+		t.Errorf("the mount after a clean unmount asked to catch up from %v, want %s", got, want)
 	}
 }
 

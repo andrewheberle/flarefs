@@ -555,7 +555,7 @@ Also decided:
 ### Phase 3: multi-user and Office locking
 Cloudflare Access auth, per-volume permissions, session grace and reconnect (with `ChangesSince` to catch up), lost-handle handling, and conflicted copies. **Exit criteria, on two machines:** the second person to open a document gets Office's "locked for editing by …" dialog, and Notify works. A Wi-Fi drop shorter than the grace period keeps the lock. A longer drop releases it, and the first person's later save becomes a conflicted copy rather than lost work. No view is stale for longer than a second or two.
 
-**Session grace and resume are built** (#414, ADR 0040). So is catching up after a reconnect (#555, ADR 0048), as part of `Hello` rather than a `ChangesSince` call.
+**Session grace and resume are built** (#414, ADR 0040). So is catching up after a reconnect (#555, ADR 0048), as part of `Hello` rather than a `ChangesSince` call, and after a restart, from the folder listings kept at the last unmount (#556).
 
 **Web access comes first for browsers.** A web app for a **Volume** (#209) signs browsers in through Access on a hostname of its own, with per-**Volume** email lists, ahead of the rest of this phase (ADR 0026). It's a client that opens a **Session**, with downloads streamed by the Worker (ADR 0025). Its read-only slice can ship before encryption at rest, and its uploads come after #188 and #179. The open questions below concern native clients; a browser's WebSocket carries Access's cookie to the same origin, which the web app's first slice confirms. *Added in the web access grilling, December 2026.*
 

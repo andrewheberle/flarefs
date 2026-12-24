@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -55,6 +54,9 @@ type Volume struct {
 	// unwritten says incarnation is still to be written to
 	// Options.IncarnationFile.
 	unwritten bool
+	// kept are the folder listings an earlier mount kept, until the first
+	// Hello.
+	kept *keptListings
 	// usage, inval and observer are for the next FS.
 	usage    *session.Usage
 	inval    vfs.Invalidator
@@ -76,7 +78,8 @@ var _ vfs.Classic = (*Volume)(nil)
 
 // NewVolume returns the Volume, calling c. It reads the Incarnation an
 // earlier run remembered; if it can't, the next Hello's is taken as the
-// first seen.
+// first seen. It reads the folder listings an earlier mount kept, too; if
+// it can't, the caches start empty.
 func NewVolume(c Caller, opts Options) *Volume {
 	if opts.Logger == nil {
 		opts.Logger = slog.New(slog.DiscardHandler)
@@ -90,6 +93,15 @@ func NewVolume(c Caller, opts Options) *Volume {
 			v.log.Warn("can't read which Incarnation of the Volume this machine last used, so a Rollback since then won't be noticed", slog.Any("err", err))
 		}
 		v.incarnation = inc
+	}
+	if opts.ListingsFile != "" {
+		kept, err := readListings(opts.ListingsFile)
+		if err != nil {
+			// Its text may hold the cache folder's path.
+			v.log.Warn("can't read the folder listings kept at the last unmount, so they start empty", logattr.Local("err", err))
+			v.discardListings()
+		}
+		v.kept = kept
 	}
 	v.cur.Store(newEra(0, c, opts))
 	return v
@@ -236,13 +248,15 @@ func (c *eraCaller) Send(ctx context.Context, msg *flarefsv1.ClientMessage) (fun
 // background. The first Incarnation seen is only remembered, as a server
 // from before Incarnations, which gives none, leaves things as they are.
 // Unless the Session catches up on the changes it missed (ADR 0048), the
-// caches are cleared.
+// caches are cleared. The folder listings an earlier mount kept are
+// restored before the first, if they are at all.
 func (v *Volume) Hello(info session.Info) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if !info.CaughtUp {
 		v.cur.Load().fs.Reset()
 	}
+	v.kept = nil
 	first := !v.greeted
 	v.greeted = true
 	if len(info.Incarnation) == 0 {
@@ -900,15 +914,24 @@ func readIncarnation(path string) ([]byte, error) {
 
 // writeIncarnation remembers inc at path, replacing what's there whole.
 func writeIncarnation(path string, inc []byte) error {
+	if err := writeWhole(path, []byte(hex.EncodeToString(inc)+"\n")); err != nil {
+		return fmt.Errorf("saving the Volume's Incarnation: %w", err)
+	}
+	return nil
+}
+
+// writeWhole writes b to path, replacing what's there whole, so a crash
+// leaves one or the other.
+func writeWhole(path string, b []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("saving the Volume's Incarnation: %w", err)
+		return err
 	}
 	f, err := os.CreateTemp(dir, filepath.Base(path)+"-*.tmp")
 	if err != nil {
-		return fmt.Errorf("saving the Volume's Incarnation: %w", err)
+		return err
 	}
-	_, err = io.WriteString(f, hex.EncodeToString(inc)+"\n")
+	_, err = f.Write(b)
 	if err == nil {
 		err = f.Sync()
 	}
@@ -920,7 +943,6 @@ func writeIncarnation(path string, inc []byte) error {
 	}
 	if err != nil {
 		_ = os.Remove(f.Name())
-		return fmt.Errorf("saving the Volume's Incarnation: %w", err)
 	}
-	return nil
+	return err
 }

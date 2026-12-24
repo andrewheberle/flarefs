@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <title>FlareFS lanes</title>
-<meta name="claude:search" content="A live status board for work on the FlareFS repository. It lists what waits on the maintainer, each issue being worked on with its progress from build to merge, the CodeRabbit review queue with the next free slot, and what can start next. Bold white page with one solid vermilion block. Also a kanban, pipeline or agent dashboard.">
+<meta name="claude:search" content="A live status board for work on the FlareFS repository. It lists what waits on the maintainer, each issue being worked on with its progress from build to merge, the CodeRabbit review queue with the next free slot, and what can start next. Bold white page with one soft blue block, and orange only where something has gone wrong. Also a kanban, pipeline or agent dashboard.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;600&family=Sofia+Sans+Condensed:wght@800&display=swap">
 <style>
-:root{color-scheme:light dark;--bg:light-dark(#fff,#120d0b);--ink:light-dark(#141010,#f7efe9);--soft:light-dark(#6b615c,#ab9d94);--line:light-dark(#e4dedb,#372c27);--hot:#ff4a1c;--on-hot:#160703}
+:root{color-scheme:light dark;--bg:light-dark(#fff,#120d0b);--ink:light-dark(#141010,#f7efe9);--soft:light-dark(#6b615c,#ab9d94);--line:light-dark(#e4dedb,#372c27);--todo:light-dark(#e3ecff,#1b2745);--now:light-dark(#2f5fd0,#8fb0ff);--wrong:#ff4a1c}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Instrument Sans",system-ui,sans-serif;overflow-x:clip}
@@ -19,14 +19,14 @@ p{margin:0}.soft{color:var(--soft)}
 a{color:inherit;text-underline-offset:3px;text-decoration-thickness:1px;overflow-wrap:anywhere}
 a:focus-visible,summary:focus-visible{outline:3px solid currentColor;outline-offset:3px}
 #stale{background:var(--ink);color:var(--bg);font-weight:600}#stale .wrap{padding-block:12px}
-#you{background:var(--hot);color:var(--on-hot)}
+#you{background:var(--todo)}
 #you .wrap{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px clamp(20px,5vw,64px);align-items:center;padding-block:clamp(24px,4vw,44px)}
-.count{font-size:clamp(96px,22vw,220px);line-height:.8;letter-spacing:-.02em}
+.count{color:var(--now);font-size:clamp(64px,14vw,132px);line-height:.8;letter-spacing:-.02em}
 #you ul{list-style:none;margin:0;padding:0}
-#you li{padding:11px 0;border-top:1px solid #16070340}#you li:first-child{border:0}
+#you li{padding:11px 0;border-top:1px solid color-mix(in srgb,var(--ink) 25%,transparent)}#you li:first-child{border:0}
 #you b{display:block;font-size:14px}
 #you a{font-size:18px;font-weight:600;line-height:1.3}
-#you.calm{background:var(--bg);color:var(--ink);border-block:1px solid var(--line)}
+#you.calm{background:var(--bg);border-block:1px solid var(--line)}
 #you.calm .wrap{display:block}
 #board{padding-block:clamp(28px,4vw,48px) 64px}
 section+section,.cols{margin-top:clamp(32px,5vw,56px)}
@@ -35,7 +35,8 @@ section+section,.cols{margin-top:clamp(32px,5vw,56px)}
 .track{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;font-size:13px;list-style:none;margin:0;padding:0;color:var(--soft)}
 .track li{border-top:10px solid var(--line);padding-top:5px}
 .track .done{border-color:var(--ink)}
-.track .now{border-color:var(--hot);color:var(--ink);font-weight:600}
+.track .now{border-color:var(--now);color:var(--ink);font-weight:600}
+.track .wrong{border-color:var(--wrong)}
 .cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(32px,5vw,56px) clamp(24px,5vw,64px)}
 .cols section{margin:0}
 .rows{list-style:none;margin:0;padding:0}.rows li{padding:12px 0;border-top:1px solid var(--line)}
@@ -56,9 +57,9 @@ summary::before{content:"+";font-size:22px;width:16px}details[open] summary::bef
 {
 const REPO = "https://github.com/andrewheberle/flarefs/";
 const STEPS = ["Build", "Checks", "Queue", "Review", "Merge"];
-// The step each stage of lanes.py is at, and how to say it
+// The step each stage of lanes.py is at, how to say it, and whether something has gone wrong
 const STAGE = {
-  building: [0, "Being built"], checks: [1, "Waiting for CI"], fix: [1, "Checks failing"],
+  building: [0, "Being built"], checks: [1, "Waiting for CI"], fix: [1, "Checks failing", true],
   queue: [2, "Queued for CodeRabbit"], unqueued: [2, "Not queued for review"],
   reviewing: [3, "CodeRabbit is reviewing"], loop: [3, "Working through its review"],
   update: [4, "Taking in main"], stacked: [4, "Waits for the PR it's stacked on"],
@@ -85,11 +86,11 @@ const rows = (items, more) => h("ul", { className: "rows" }, items.map((x) => h(
 const fold = (label, ...kids) => h("details", {}, h("summary", {}, label), kids);
 
 function lane(x) {
-  const [at, said] = STAGE[x.stage] ?? [0, String(x.stage)];
+  const [at, said, wrong] = STAGE[x.stage] ?? [0, String(x.stage)];
   const issues = list(x.issues).filter((n) => x.pr && n !== x.pr).map((n) => `#${Number(n)}`).join(", ");
   return h("div", { className: "lane" },
     h("div", {}, link(x), h("p", { className: "soft" }, said, issues && `, for ${issues}`, x.by_hand && " (by hand)")),
-    h("ol", { className: "track", ariaLabel: said }, STEPS.map((s, i) => h("li", { className: i < at ? "done" : i === at ? "now" : "" }, s))));
+    h("ol", { className: "track", ariaLabel: said }, STEPS.map((s, i) => h("li", { className: i < at ? "done" : i === at ? (wrong ? "now wrong" : "now") : "" }, s))));
 }
 
 function draw() {

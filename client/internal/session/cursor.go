@@ -35,11 +35,47 @@ type position struct {
 	incarnation []byte
 }
 
+// Cursor is how far through the Volume's changes caches kept on disk
+// reflect it (ADR 0048), so a later mount's first Hello asks only for what
+// came after.
+type Cursor struct {
+	// Seq is the last change's they reflect, in the Incarnation.
+	Seq         uint64
+	Incarnation []byte
+	// Emptied is when the caches last started empty.
+	Emptied time.Time
+}
+
+// start puts the cursor where k, caches kept on disk, left it.
+func (c *cursor) start(k Cursor) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.at = &position{seq: k.Seq, incarnation: k.Incarnation}
+	c.emptied = k.Emptied
+}
+
+// toKeep returns the Cursor to keep the caches on disk with, or nil if
+// they're not to be kept, as a Hello wouldn't catch them up.
+func (c *cursor) toKeep() *Cursor {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p := c.sinceLocked()
+	if p == nil {
+		return nil
+	}
+	return &Cursor{Seq: p.seq, Incarnation: p.incarnation, Emptied: c.emptied}
+}
+
 // since returns where a Hello is to catch up from, or nil if the caches
 // are to start empty instead.
 func (c *cursor) since() *position {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.sinceLocked()
+}
+
+// sinceLocked is since with c.mu held.
+func (c *cursor) sinceLocked() *position {
 	if c.at == nil {
 		return nil
 	}

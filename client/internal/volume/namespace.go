@@ -261,13 +261,13 @@ func (f *FS) setTimesLater(ctx context.Context, id uint64, info vfs.Info) (vfs.E
 		e.Changed = *info.Changed
 	}
 	sent.unanswered(func() { f.Updated(e) })
-	go func() {
+	f.timesAnswered.Go(func() {
 		if _, err := wait(ctx); err != nil {
 			sent.failed()
 			f.log.WarnContext(ctx, "changing a file's times", slog.Uint64("id", id), slog.Any("err", err))
 			f.Apply([]*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_INFO}})
 		}
-	}()
+	})
 	return f.overlay(e), nil
 }
 

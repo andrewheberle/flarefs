@@ -6,16 +6,37 @@ import (
 	"sync"
 )
 
-// Readahead is how many chunks past the one being read a sequential reader
-// first fetches ahead (milestone 3 grilling, #64). Each sequential read
-// doubles it, up to MaxReadahead, and a read that isn't sequential puts it
-// back (#127).
-const Readahead = 2
+// Readahead is how many bytes past what it has read a sequential reader
+// first fetches ahead: two chunks of the average size (milestone 3
+// grilling, #64; ADR 0016). Each sequential read doubles it, up to
+// MaxReadahead, and a read that isn't sequential puts it back (#127).
+const Readahead = 512 << 10
 
-// MaxReadahead is the most chunks a sequential reader fetches ahead: as
-// many as readahead may download at once across every file, so readahead
-// alone can fill its share of the transfers.
-const MaxReadahead = ReadaheadTransfers
+// MaxReadahead is the most bytes a sequential reader fetches ahead (#505).
+// The window is in bytes, not chunks, as what keeps a link full is the
+// bytes in flight, whatever the chunks' sizes. It's how far ahead
+// readahead asks for chunks, not how much downloads at once:
+// ReadaheadTransfers limits that, and the window's other chunks wait for
+// a place. At 8 MiB it stays ahead of the ReadaheadTransfers, about 6 MiB
+// at a 32 MiB file's average chunk, as the reader moves.
+const MaxReadahead = 8 << 20
+
+// MaxReadaheadChunks is the most chunks readahead fetches ahead of a
+// reader, however small they are (#505). The window holds 128 of the
+// smallest chunk FastCDC cuts (64 KiB, internal/work), so this binds only
+// on a file of smaller chunks, such as one another client cut differently.
+// Without it, a file of 1-byte chunks would queue a fetch, and its
+// goroutine, for each of 8 million.
+const MaxReadaheadChunks = 128
+
+// ReadFetchesAhead is how many of its later chunks a read spanning several
+// fetches while it waits on one (#505). With that one, a read takes at most
+// 4 of the 8 transfers kept for reads, so another file's read still finds
+// one while readahead fills its share. However many chunks one large read
+// spans, as a read on Windows can, it fetches at most 12 MiB early even at
+// MaxChunkLength, well within the smallest cache of 64 MiB, so a chunk it
+// fetched early isn't evicted before it's read.
+const ReadFetchesAhead = 3
 
 // span is the part of one extent a read covers.
 type span struct {
@@ -49,21 +70,22 @@ type File struct {
 	content Content
 
 	mu sync.Mutex
-	// read is the index of the extent holding the furthest byte a
-	// sequential run of reads has reached, or -1 before any read.
-	read int
-	// window is how many chunks past read the next sequential read fetches
+	// read is the offset just past the furthest byte a sequential run of
+	// reads has reached, 0 before any read.
+	read int64
+	// window is how many bytes past read the next sequential read fetches
 	// ahead.
-	window int
-	// fetched is the highest extent index read or prefetched so far.
-	fetched int
+	window int64
+	// fetched is the offset just past the furthest chunk read or
+	// prefetched so far.
+	fetched int64
 	// exact is set for a File that fetches nothing ahead of its reads.
 	exact bool
 }
 
 // NewFile returns a File reading content from the store.
 func NewFile(store *Store, content Content) *File {
-	return &File{store: store, content: content, read: -1, window: Readahead, fetched: -1}
+	return &File{store: store, content: content, window: Readahead}
 }
 
 // NewExactFile returns a File reading content from the store that fetches
@@ -102,7 +124,14 @@ func (f *File) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 		f.readahead(ctx, ss)
 	}
 	n := 0
-	for _, s := range ss {
+	// The read waits on its chunks in turn, so before it waits on each it
+	// starts fetching the next few: wanted is how many it has asked for,
+	// the first by reading it (#505).
+	wanted := 1
+	for i, s := range ss {
+		for ; wanted < len(ss) && wanted <= i+ReadFetchesAhead; wanted++ {
+			f.store.Want(ctx, f.content.Extents[ss[wanted].extent])
+		}
 		got, err := f.store.ReadAt(ctx, f.content.Extents[s.extent], p[n:n+int(s.to-s.from)], s.from)
 		n += got
 		if err != nil {
@@ -115,11 +144,11 @@ func (f *File) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 	return n, nil
 }
 
-// readahead prefetches the chunks after a sequential read, and widens the
-// window for the next.
+// readahead prefetches the chunks holding the window's bytes past a
+// sequential read, and widens the window for the next.
 //
 // A read is sequential if it starts within the window around where the
-// reader has got to: from window chunks before it to whatever is already
+// reader has got to: from window bytes before it to whatever is already
 // prefetched. The kernel sends a file's reads concurrently, and they can
 // arrive out of order, so a read that starts exactly where the last one
 // ended is too narrow a test: it switched readahead off for a few reads of
@@ -128,21 +157,37 @@ func (f *File) readahead(ctx context.Context, ss []span) {
 	if len(ss) == 0 {
 		return
 	}
-	first, last := ss[0].extent, ss[len(ss)-1].extent
+	first, last := ss[0], ss[len(ss)-1]
+	lastChunk := f.content.Extents[last.extent]
+	// The bytes the read covers, and the end of the last chunk it reads:
+	// the read fetches its own chunks, so readahead starts after them.
+	readFrom := f.content.Extents[first.extent].Offset + first.from
+	readTo := lastChunk.Offset + last.to
+	chunksTo := lastChunk.Offset + int64(lastChunk.Length)
 	f.mu.Lock()
-	sequential := first >= f.read-f.window && first <= max(f.fetched, f.read+f.window)
+	sequential := readFrom >= f.read-f.window && readFrom <= max(f.fetched, f.read+f.window)
 	if !sequential {
-		f.read, f.window, f.fetched = last, Readahead, last
+		f.read, f.window, f.fetched = readTo, Readahead, chunksTo
 		f.mu.Unlock()
 		return
 	}
-	f.read = max(f.read, last)
-	from := max(f.read+1, f.fetched+1)
-	to := min(f.read+f.window, len(f.content.Extents)-1)
-	f.fetched = max(f.fetched, to, last)
+	f.read = max(f.read, readTo)
+	f.fetched = max(f.fetched, chunksTo)
+	// The chunks holding the window's bytes that aren't fetched yet, up to
+	// MaxReadaheadChunks past the one holding the furthest byte read. It
+	// stops at the first the store refuses, its readahead queue full, and
+	// the next read asks again from there.
+	if horizon := min(f.read+f.window, f.content.Size); horizon > f.fetched {
+		from := f.content.locate(f.fetched)
+		to := min(f.content.locate(horizon-1), f.content.locate(f.read-1)+MaxReadaheadChunks)
+		for i := from; i <= to; i++ {
+			e := f.content.Extents[i]
+			if !f.store.Prefetch(ctx, e) {
+				break
+			}
+			f.fetched = e.Offset + int64(e.Length)
+		}
+	}
 	f.window = min(f.window*2, MaxReadahead)
 	f.mu.Unlock()
-	for i := from; i <= to; i++ {
-		f.store.Prefetch(ctx, f.content.Extents[i])
-	}
 }
