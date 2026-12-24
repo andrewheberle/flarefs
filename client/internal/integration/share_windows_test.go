@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unsafe"
@@ -74,6 +75,13 @@ func (o open) accessMask() uint32 {
 // access, or overwrites or supersedes it.
 func (o open) writes() bool {
 	return o.access&bitWrite != 0 || o.disposition != windows.FILE_OPEN
+}
+
+// onlyReads reports whether the open asks to read an existing file and
+// nothing more, as readsAlone does in the client, which checks such opens
+// against its Session's own (ADR 0006).
+func (o open) onlyReads() bool {
+	return o.access == bitRead && o.disposition == windows.FILE_OPEN
 }
 
 // skipsServer reports whether the client answers the open without
@@ -337,7 +345,10 @@ func TestShareModesMatchNTFS(t *testing.T) {
 // pairs with both opens through one mount, so one Session. The client
 // refuses an open that only reads and clashes with its own opens itself,
 // before asking the server (#515), and WinFsp's kernel refuses the rest
-// once the server has answered, so every pair must match NTFS.
+// once the server has answered, so every pair must match NTFS. An open the
+// kernel has just refused still counts in the client until its Close
+// arrives, which ADR 0006 accepts, so openPair tries a first open again
+// where that can be why it's refused (#694).
 func TestShareModesOfOneSessionMatchNTFS(t *testing.T) {
 	m := startMountAt(t, env.server, "")
 	ntfs, vol := sides{a: t.TempDir()}, sides{a: m.dir, b: m.dir, mounts: []*mount{m}}
@@ -374,7 +385,9 @@ func pairNames(pairs [][2]open) []string {
 }
 
 // runPairs makes each pair on NTFS and then on the Volume, with openPair,
-// and returns how they went on each.
+// and returns how they went on each. With one mount it logs how many first
+// opens were tried again, as a rise in that count can be a fault that the
+// retry hides.
 func runPairs(t *testing.T, ntfs, vol sides, pairs [][2]open) (ntfsResults, volResults []string) {
 	t.Helper()
 	// Workers each have a file of their own, as Share modes are per file.
@@ -389,15 +402,25 @@ func runPairs(t *testing.T, ntfs, vol sides, pairs [][2]open) (ntfsResults, volR
 
 	run := func(s sides) []string {
 		results := make([]string, len(pairs))
+		var retries atomic.Int64
 		var wg sync.WaitGroup
 		for w := range workers {
 			wg.Go(func() {
+				afterRefusal := false
 				for i := w; i < len(pairs); i += workers {
-					results[i] = openPair(s, files[w], pairs[i][0], pairs[i][1])
+					var retried bool
+					results[i], retried = openPair(s, files[w], pairs[i][0], pairs[i][1], afterRefusal)
+					if retried {
+						retries.Add(1)
+					}
+					afterRefusal = results[i] == "second "+status(uint32(windows.STATUS_SHARING_VIOLATION))
 				}
 			})
 		}
 		wg.Wait()
+		if len(s.mounts) == 1 {
+			t.Logf("Volume: %d first opens tried again, after a refused second open", retries.Load())
+		}
 		return results
 	}
 	start := time.Now()
@@ -414,22 +437,41 @@ func runPairs(t *testing.T, ntfs, vol sides, pairs [][2]open) (ntfsResults, volR
 // side b, closes both, and returns how they went. Side b catches up after
 // its close, so the next pair's first open reaches the server after the
 // Release.
-func openPair(s sides, name string, first, second open) string {
+//
+// afterRefusal says that the pair before on name ended with its second open
+// refused with a Sharing violation. With one mount, WinFsp's kernel can be
+// what refused it, after the client let it through. The kernel posts that
+// open's Close without waiting for it, and until the client handles it, the
+// client counts the open, and can refuse one that only reads for clashing
+// with it. ADR 0006 accepts that gap, so such a first open is tried again
+// for up to a second, and retried reports that it was. One refused for
+// longer fails the pair. Catching up wouldn't do, as a round trip to the
+// server doesn't wait for the Close. Two mounts can't meet the gap: WinFsp
+// checks each mount's opens apart, so the server refuses the second open,
+// and nothing is left to count.
+func openPair(s sides, name string, first, second open, afterRefusal bool) (result string, retried bool) {
 	pa, pb := s.paths(name)
 	h1, s1 := openFile(pa, first)
+	if len(s.mounts) == 1 && afterRefusal && first.onlyReads() {
+		for start := time.Now(); s1 == uint32(windows.STATUS_SHARING_VIOLATION) && time.Since(start) < time.Second; {
+			retried = true
+			time.Sleep(time.Millisecond)
+			h1, s1 = openFile(pa, first)
+		}
+	}
 	if s1 != 0 {
-		return "first " + status(s1)
+		return "first " + status(s1), retried
 	}
 	defer func() { _ = windows.CloseHandle(h1) }()
 	h2, s2 := openFile(pb, second)
-	result := "second " + status(s2)
+	result = "second " + status(s2)
 	if s2 == 0 {
 		_ = windows.CloseHandle(h2)
 		if c := catchUp(s.b); c != "ok" {
 			result += ", catch up " + c
 		}
 	}
-	return result
+	return result, retried
 }
 
 // noConflictedCopies checks that the folder holds no conflicted or
