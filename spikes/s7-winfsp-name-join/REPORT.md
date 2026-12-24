@@ -1,6 +1,6 @@
 # A new open joins the FileNode of an older open by name, so a file changed behind the driver is mapped with the older data section
 
-*A draft for WinFsp's issue tracker, for the maintainer of FlareFS to post (#584). Nothing here has been sent.*
+*A draft for WinFsp's issue tracker, for the maintainer of FlareFS to post (#584). Nothing here has been sent. Post only what's below the line, and check that the commit link is the one to share.*
 
 ---
 
@@ -25,14 +25,14 @@ The reproduction is one program, which builds against the WinFsp SDK and include
 
 | | NTFS | memfs |
 |---|---|---|
-| Case 1: the new open's file ID | the new file's | the **old** file's, even when the old file was never mapped |
+| Case 1: the new open's file ID | the new file's | the **old** file's, while the old file is open, even if it was never mapped |
 | Case 1: `ReadFile` | the new file | the new file |
 | Case 1: the new view | the new file | the **old** file's 5,000 bytes, then 15,000 NULs |
 | Case 1: after the write and flush | the new file has `NEW!` | the flush succeeds, the **old** file has `NEW!`, and the new file is unchanged |
 | Case 2: the new view | the new content | the **old** content in the two pages the old view had read, then the new content |
 | Case 2: after the write and flush | `NEW!`, then the new content | `NEW!`, then **4,092 bytes of the old content**, then the new content |
 
-It's the same with memfs as a disk or a network file system, with a `FileInfoTimeout` of 0 or 1,000 ms, and whether the first open's handle is kept or closed with only its view left. With the first open only able to read, the write still reaches the file system, through that read-only open. Without the old view, every memfs result matches NTFS's, except case 1's file ID.
+It's the same with memfs as a disk or a network file system, with a `FileInfoTimeout` of 0 or 1,000 ms, and whether the first open's handle is kept or closed with only its view left. With the first open only able to read, the write still reaches the file system, with that read-only open's file context, and memfs writes it to the old file. Without the old view, and with a file context for each open, every result matches NTFS's, except case 1's file ID while the old file is still open.
 
 These results are with memfs's file context set to `UserContext2`, one for each open. With memfs as shipped, a context for each FileNode, the joined open is also handed the old file's context, so in case 1 even `ReadFile` reads the old file.
 
@@ -66,7 +66,7 @@ Or, for both cases at once: when a notification's purge fails because the sectio
 
 ### Getting the reproduction
 
-The program, with the commands to build and run it, is at [@COMMIT@](https://github.com/andrewheberle/flarefs/tree/@COMMIT@/spikes/s7-winfsp-name-join). It needs Visual Studio with C++, WinFsp 2.2 with its Developer feature, and a checkout of WinFsp's v2.2 tag. Its `FINDINGS.md` has the result of each of its 72 rows, from a CI run.
+The program, with the commands to build and run it, is at [`62116a8`](https://github.com/andrewheberle/flarefs/tree/62116a866d25458a5d9faaaa8d281ed93199e19b/spikes/s7-winfsp-name-join). It needs Visual Studio with C++, WinFsp 2.2 with its Developer feature, and a checkout of WinFsp's v2.2 tag. Its `FINDINGS.md` has the result of each of its 84 rows, from a CI run.
 
 ### Behaviors
 

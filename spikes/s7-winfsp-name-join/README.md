@@ -35,9 +35,9 @@ The WinFsp SDK is the MSI's **Developer** feature, which isn't installed by defa
 ## What each row does
 
 1. Creates `rN` through the mount, with 5,000 bytes of `o`.
-2. Opens it, the **older open**, with read-write or only read access, and maps it and reads the view. The handle is kept, or closed with only the view kept, or (the control) the file isn't mapped at all.
+2. Opens it, the **older open**, with read-write or only read access, and maps it and reads the view. The handle is kept, or closed with only the view kept. In the two controls the file isn't mapped at all: the handle is kept, or closed at once.
 3. Changes the file behind the driver, through the back door, while nothing is calling the file system:
-   - **Case 1, replaced:** renames `rN` to `rN.old`, and puts a new file with its own `IndexNumber` at `rN`. Then calls `FspFileSystemNotify` as FlareFS's client does for those changes: `\rN` removed (`FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME`), and `\rN.old` and `\rN` added (`FILE_NOTIFY_CHANGE_FILE_NAME`), in one call between `FspFileSystemNotifyBegin` and `End`.
+   - **Case 1, replaced:** renames `rN` to `rN.old`, and puts a new file with its own `IndexNumber` at `rN`. Then calls `FspFileSystemNotify` as FlareFS's client does for those changes: `\rN` removed (`FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME`), and `\rN.old` and `\rN` added (`FILE_NOTIFY_CHANGE_FILE_NAME`), in one call between `FspFileSystemNotifyBegin` and `End`. The client would also notify the folder modified, but not the root, where these files are.
    - **Case 2, in place:** gives the same file new content. Then notifies `\rN` modified (`FILE_NOTIFY_CHANGE_ATTRIBUTES | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE`).
 
    The new content is 20,000 bytes of `n`. The program then waits 250 ms, as the driver handles notifications on a work item of its own.
