@@ -185,13 +185,17 @@ func TestTwoMountsLateWriteAfterAChange(t *testing.T) {
 	}
 }
 
+// olderViewRefusals counts the opens a mount refused because it might still
+// have had a view of an older version.
+const olderViewRefusals = "flarefs_older_view_refusals_total"
+
 // TestTwoMountsNewViewAfterAChange opens a file that the other mount has
 // saved in place, while an older view of it lasts here. Windows keeps one set
 // of pages for a file, whichever version an open is on, so a view mapped then
 // would show the older version. So the open is refused until the older view
 // has gone, and then reads and maps the new version (#630).
 func TestTwoMountsNewViewAfterAChange(t *testing.T) {
-	a := startMount(t, "")
+	a := startMount(t, "", "--metrics-addr", "127.0.0.1:0")
 	b := startMount(t, "")
 	const size = 64 << 10
 	original, theirs := bytes.Repeat([]byte("o"), size), bytes.Repeat([]byte("t"), size)
@@ -214,6 +218,10 @@ func TestTwoMountsNewViewAfterAChange(t *testing.T) {
 		if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
 			t.Errorf("a new open with flags %#x while the older view lasts: %v, want a sharing violation", flag, err)
 		}
+	}
+	// By this mount for the view, not by the server for the other mount's open.
+	if n := metricCount(t, a, olderViewRefusals); n < 2 {
+		t.Errorf("counted %d refusals for the older view, want both opens", n)
 	}
 	if _, err := os.Stat(a.path(name)); err != nil {
 		t.Errorf("asking for the file's attributes while the older view lasts: %v", err)
@@ -318,6 +326,9 @@ func TestTwoMountsNewViewBesideAnOlderOpen(t *testing.T) {
 			}
 		})
 	}
+	if lost := lostConnection(a, b); lost != "" {
+		t.Fatalf("%s during the test, so its results are void; rerun it", lost)
+	}
 }
 
 // versionProgram is a program that prints its version, and runs until its
@@ -394,7 +405,7 @@ func startVersion(t *testing.T, path string) (version string, end func(), err er
 // would run the old version. It's refused instead until the first copy has
 // ended, and then runs the new one (#630).
 func TestTwoMountsNewVersionOfARunningProgram(t *testing.T) {
-	a := startMount(t, "")
+	a := startMount(t, "", "--metrics-addr", "127.0.0.1:0")
 	b := startMount(t, "")
 	const name = "program.exe"
 	older := buildVersion(t, "older")
@@ -422,6 +433,10 @@ func TestTwoMountsNewVersionOfARunningProgram(t *testing.T) {
 
 	if version, _, err := startVersion(t, a.path(name)); !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
 		t.Errorf("starting it again while the first copy runs: version %q, %v; want a sharing violation", version, err)
+	}
+	// By this mount for the view, not by the server for the other mount's open.
+	if n := metricCount(t, a, olderViewRefusals); n == 0 {
+		t.Error("counted no refusal for the older view")
 	}
 
 	end()

@@ -345,11 +345,11 @@ func (f *FS) open(ctx context.Context, req vfs.OpenRequest, createOptions uint32
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !e.Folder {
-		var mapped vfs.Handle
+		var mayMap vfs.Handle
 		if mappable(req.Access, createOptions) {
-			mapped = h
+			mayMap = h
 		}
-		if err := f.awaitDetachedLocked(ctx, req.Path, key, e.ID, mapped); err != nil {
+		if err := f.awaitDetachedLocked(ctx, req.Path, key, e.ID, mayMap); err != nil {
 			f.mu.Unlock()
 			if err := h.Close(); err != nil {
 				f.log.DebugContext(ctx, "releasing a Handle", slog.Uint64("id", e.ID), slog.Any("err", err))

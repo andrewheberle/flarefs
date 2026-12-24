@@ -96,8 +96,8 @@ func (f *FS) olderViewsLocked(key string, id uint64, h vfs.Handle) []uintptr {
 	}
 	var out []uintptr
 	for fc, fl := range f.files {
-		// An open that hasn't had its Cleanup can still go on to another
-		// version, by an Overwrite, so only the others are asked for theirs.
+		// Opens that haven't had their Cleanup don't count (#648). Nor are
+		// they asked for their version, which an Overwrite could be changing.
 		if !fl.cleaned || fl.detached || fl.folder || fl.id != id || fl.key != key {
 			continue
 		}
@@ -203,10 +203,9 @@ func (f *FS) checkVacant(ctx context.Context, path []string) error {
 // awaitDetachedLocked returns once key is attached to no file but id, or
 // refuses the open of path with a Sharing violation. If h isn't nil, it's a
 // new open of id that could be mapped, which waits for the views of other
-// versions to go as well. It waits only for
-// opens that have been cleaned up, and for no longer than closeWait. It's
-// called with f.mu held, and returns with it held, but lets go of it to
-// wait.
+// versions to go as well. It waits only for opens that have been cleaned up,
+// and for no longer than closeWait. It's called with f.mu held, and returns
+// with it held, but lets go of it to wait.
 func (f *FS) awaitDetachedLocked(ctx context.Context, path []string, key string, id uint64, h vfs.Handle) error {
 	var timeout <-chan time.Time
 	for {
@@ -214,7 +213,7 @@ func (f *FS) awaitDetachedLocked(ctx context.Context, path []string, key string,
 		refusals, detail := &f.replacedRefusals, "this machine still has the file that was here before open or mapped (#580)"
 		if len(fcs) == 0 && h != nil {
 			fcs = f.olderViewsLocked(key, id, h)
-			refusals, detail = &f.olderViewRefusals, "this machine still has an older version of the file mapped (#630)"
+			refusals, detail = &f.olderViewRefusals, "this machine may still have an older version of the file mapped (#630)"
 		}
 		if len(fcs) == 0 {
 			return nil
