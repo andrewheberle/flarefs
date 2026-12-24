@@ -411,8 +411,9 @@ func (f *FS) Apply(changes []*flarefsv1.Change) {
 }
 
 // prefetchLimit is the most bytes of new chunks a push of another Session's
-// change to a file open here fetches ahead of a read (#508). Past it, the
-// rest are fetched when they're read.
+// change to a file open here fetches ahead of a read (#508). Past it, or
+// past readahead's queue (data.ReadaheadQueue), the rest are fetched when
+// they're read.
 const prefetchLimit = 8 << 20
 
 // refreshTimeout bounds a refresh's GetExtents call.

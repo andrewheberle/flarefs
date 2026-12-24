@@ -58,7 +58,7 @@ func TestNewRepairConfig(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if cfg.folder != "/backups/dev" || cfg.token != token || cfg.server.String() != tt.flags.server || cfg.dryRun != tt.flags.dryRun {
+			if cfg.folder != "/backups/dev" || cfg.token != token || cfg.server.String() != tt.flags.server || cfg.dryRun != tt.flags.dryRun || cfg.concurrency != 8 {
 				t.Errorf("config %+v", cfg)
 			}
 		})
