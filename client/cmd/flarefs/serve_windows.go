@@ -31,6 +31,7 @@ func serve(ctx context.Context, cfg mountConfig, fsys *volume.Volume, logger *sl
 		slog.Duration("file_info_timeout", cmp.Or(cfg.fileInfoTimeout, winfsp.DefaultFileInfoTimeout))},
 		cfg.deviceAttrs()...)...)
 	obs.WatchReplacedFiles(func() uint64 { return m.Stats().ReplacedRefusals })
+	obs.WatchOlderViews(func() uint64 { return m.Stats().OlderViewRefusals })
 	fsys.SetObserver(m.Observer())
 	<-ctx.Done()
 	fsys.SetObserver(nil)

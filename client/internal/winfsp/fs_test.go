@@ -50,6 +50,8 @@ type fakeFS struct {
 	handles []*fakeHandle
 	// unplaced are IDs Path fails to place.
 	unplaced []uint64
+	// version, if set, is the version new opens are on (vfs.Versioned).
+	version any
 }
 
 func newFakeFS() *fakeFS {
@@ -140,7 +142,11 @@ func (f *fakeFS) Open(_ context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Ha
 	h := &fakeHandle{fs: f, id: e.ID}
 	f.mu.Lock()
 	f.handles = append(f.handles, h)
+	version := f.version
 	f.mu.Unlock()
+	if version != nil {
+		return e, &versionedHandle{fakeHandle: h, version: version}, nil
+	}
 	return e, h, nil
 }
 
@@ -187,6 +193,16 @@ type fakeHandle struct {
 	flushErr     error
 	setDeleteErr error
 }
+
+// versionedHandle is a fakeHandle on a version of its file.
+type versionedHandle struct {
+	*fakeHandle
+	version any
+}
+
+func (h *versionedHandle) Version() any             { return h.version }
+func (h *versionedHandle) Superseded(uint64) bool   { return false }
+func (h *versionedHandle) At(e vfs.Entry) vfs.Entry { return e }
 
 func (h *fakeHandle) ReadAt(_ context.Context, p []byte, off int64) (int, error) {
 	if off >= int64(len(h.content)) {

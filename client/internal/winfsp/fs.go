@@ -110,7 +110,7 @@ type FS struct {
 
 	linger lingering
 
-	replacedRefusals atomic.Uint64
+	replacedRefusals, olderViewRefusals atomic.Uint64
 }
 
 // allocation is a file's opens on this machine, and the largest size
@@ -335,7 +335,7 @@ func (f *FS) allocateAfterOpen(ctx context.Context, fc uintptr, info Info, alloc
 
 // open makes req, and returns its file context and what describe makes of
 // the entry. It refuses a file whose name the driver still has attached to
-// another (attach.go).
+// another, or an open that could show an older version's view (attach.go).
 func (f *FS) open(ctx context.Context, req vfs.OpenRequest, createOptions uint32, describe func(vfs.Entry) Info) (uintptr, Info, error) {
 	e, h, err := f.fsys.Open(ctx, req)
 	if err != nil {
@@ -345,7 +345,11 @@ func (f *FS) open(ctx context.Context, req vfs.OpenRequest, createOptions uint32
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !e.Folder {
-		if err := f.awaitDetachedLocked(ctx, req.Path, key, e.ID); err != nil {
+		var mapped vfs.Handle
+		if mappable(req.Access, createOptions) {
+			mapped = h
+		}
+		if err := f.awaitDetachedLocked(ctx, req.Path, key, e.ID, mapped); err != nil {
 			f.mu.Unlock()
 			if err := h.Close(); err != nil {
 				f.log.DebugContext(ctx, "releasing a Handle", slog.Uint64("id", e.ID), slog.Any("err", err))

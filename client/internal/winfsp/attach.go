@@ -30,6 +30,15 @@ import (
 //     that was there.
 //
 // A rename on this machine takes its attached opens to the new name.
+//
+// The opens of one file share its data section too, whichever version of it
+// each is on. So once another Session has saved a file, a view of it mapped
+// here shows the older version for as long as a view of that one is left
+// (#630). WinFsp doesn't say what's mapped, but an open that has had its
+// Cleanup and not its Close may have left a view, so the FS refuses an open
+// that could be mapped while there's one of another version. An older open
+// that hasn't had its Cleanup may be mapped as well, but new opens are let
+// through beside it, as most aren't (#648).
 
 // closeWait is how long an open that would be refused waits for the Close
 // of opens that have been cleaned up. The driver reports a Close some time
@@ -42,11 +51,14 @@ type Stats struct {
 	// ReplacedRefusals is how many opens were refused because their name
 	// was still attached to a file that has been replaced or moved away.
 	ReplacedRefusals uint64
+	// OlderViewRefusals is how many opens were refused because a view of an
+	// older version of their file may still have been mapped.
+	OlderViewRefusals uint64
 }
 
 // Stats returns the FS's counts.
 func (f *FS) Stats() Stats {
-	return Stats{ReplacedRefusals: f.replacedRefusals.Load()}
+	return Stats{ReplacedRefusals: f.replacedRefusals.Load(), OlderViewRefusals: f.olderViewRefusals.Load()}
 }
 
 // nameKey is the name path has in the driver's table, which ignores case.
@@ -72,6 +84,39 @@ func (f *FS) attachedLocked(key string, id uint64) []uintptr {
 		}
 	}
 	return out
+}
+
+// olderViewsLocked returns the attached opens of the file id at key that a
+// view may have outlived, and that are on another version than h, a new open
+// of it, with f.mu held.
+func (f *FS) olderViewsLocked(key string, id uint64, h vfs.Handle) []uintptr {
+	v, ok := h.(vfs.Versioned)
+	if !ok {
+		return nil
+	}
+	var out []uintptr
+	for fc, fl := range f.files {
+		// An open that hasn't had its Cleanup can still go on to another
+		// version, by an Overwrite, so only the others are asked for theirs.
+		if !fl.cleaned || fl.detached || fl.folder || fl.id != id || fl.key != key {
+			continue
+		}
+		if old, ok := fl.h.(vfs.Versioned); ok && old.Version() != v.Version() {
+			out = append(out, fc)
+		}
+	}
+	return out
+}
+
+// mappable reports whether a file can be mapped through an open for access
+// with createOptions: one that reads or executes it. The driver decides on
+// one that overwrites or supersedes it, as it knows what's mapped.
+func mappable(access vfs.Access, createOptions uint32) bool {
+	switch createOptions >> 24 {
+	case fileOverwrite, fileOverwriteIf, fileSupersede:
+		return false
+	}
+	return access.Read
 }
 
 // detachLocked notes that the driver has let go of fl's name, with f.mu
@@ -152,18 +197,25 @@ func (f *FS) checkVacant(ctx context.Context, path []string) error {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.awaitDetachedLocked(ctx, path, key, 0)
+	return f.awaitDetachedLocked(ctx, path, key, 0, nil)
 }
 
 // awaitDetachedLocked returns once key is attached to no file but id, or
-// refuses the open of path with a Sharing violation. It waits only for
+// refuses the open of path with a Sharing violation. If h isn't nil, it's a
+// new open of id that could be mapped, which waits for the views of other
+// versions to go as well. It waits only for
 // opens that have been cleaned up, and for no longer than closeWait. It's
 // called with f.mu held, and returns with it held, but lets go of it to
 // wait.
-func (f *FS) awaitDetachedLocked(ctx context.Context, path []string, key string, id uint64) error {
+func (f *FS) awaitDetachedLocked(ctx context.Context, path []string, key string, id uint64, h vfs.Handle) error {
 	var timeout <-chan time.Time
 	for {
 		fcs := f.attachedLocked(key, id)
+		refusals, detail := &f.replacedRefusals, "this machine still has the file that was here before open or mapped (#580)"
+		if len(fcs) == 0 && h != nil {
+			fcs = f.olderViewsLocked(key, id, h)
+			refusals, detail = &f.olderViewRefusals, "this machine still has an older version of the file mapped (#630)"
+		}
 		if len(fcs) == 0 {
 			return nil
 		}
@@ -192,10 +244,10 @@ func (f *FS) awaitDetachedLocked(ctx context.Context, path []string, key string,
 			f.mu.Lock()
 		}
 		if !cleaned {
-			f.replacedRefusals.Add(1)
+			refusals.Add(1)
 			return fmt.Errorf("opening %s: %w", tracing.Quote(strings.Join(path, `\`)), &session.RefusalError{
 				Code:   flarefsv1.Code_CODE_SHARING_VIOLATION,
-				Detail: "this machine still has the file that was here before open or mapped (#580)",
+				Detail: detail,
 			})
 		}
 	}

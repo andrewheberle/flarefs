@@ -268,6 +268,14 @@ func (m *Metrics) WatchReplacedFiles(refusals func() uint64) {
 		"Opens refused with a Sharing violation because this machine still had the file another machine replaced or moved away open or mapped.", nil, refusals))
 }
 
+// WatchOlderViews reads the count of opens refused because this machine
+// might still have had an older version of their file mapped, which refusals
+// returns, at each scrape. Only the Windows client refuses them (ADR 0006).
+func (m *Metrics) WatchOlderViews(refusals func() uint64) {
+	m.reg.MustRegister(counterFunc("older_view_refusals_total",
+		"Opens refused with a Sharing violation because this machine might still have had a version of the file mapped from before another machine saved it.", nil, refusals))
+}
+
 func counterFunc(name, help string, labels prometheus.Labels, f func() uint64) prometheus.Collector {
 	return prometheus.NewCounterFunc(prometheus.CounterOpts{Namespace: namespace, Name: name, Help: help, ConstLabels: labels},
 		func() float64 { return float64(f()) })

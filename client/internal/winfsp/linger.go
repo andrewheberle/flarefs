@@ -23,7 +23,8 @@ const (
 
 // lingering keeps the files that WinFsp has cleaned up but not closed, and
 // prompts it to close them: those open for writing, and those that keep a
-// file another Session put at their name from being opened (attach.go).
+// file another Session put at their name, or a newer version of their own,
+// from being opened (attach.go).
 //
 // Windows holds a file open while a view of it is mapped, and afterwards
 // for as long as it keeps the file's pages cached, which has no limit. The
