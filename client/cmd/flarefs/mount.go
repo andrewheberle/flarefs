@@ -448,6 +448,7 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 		AcceptsDeltas: caller.acceptsDeltas,
 		// Beside the chunk cache, as what both say is about this Volume.
 		IncarnationFile: filepath.Join(cfg.cacheDir, "volumes", cfg.volume, "incarnation"),
+		ListingsFile:    filepath.Join(cfg.cacheDir, "volumes", cfg.volume, "listings"),
 	})
 	defer fsys.Close()
 	m.WatchWork(fsys.WorkingCopies)
@@ -475,6 +476,8 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 		OnReconnect:      fsys.Reconnected,
 		Tokens:           sessionTokenSource(cfg),
 		OnCachesStale:    fsys.Reset,
+		Kept:             fsys.Kept(),
+		Restore:          fsys.RestoreListings,
 	})
 	if err != nil {
 		if cause := refusedCredentials(ctx); cause != nil {
@@ -512,7 +515,19 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 	if err := c.env.serve(ctx, cfg, fsys, logger, m); err != nil {
 		return err
 	}
+	keepListings(s, fsys, logger)
 	return refusedCredentials(ctx)
+}
+
+// keepListings keeps the folder listings for the next mount (ADR 0048), at
+// a clean unmount: once the Session is closed, so the last call has ended,
+// with the cursor taken before them, so no push moves it past them.
+func keepListings(s *session.Session, fsys *volume.Volume, logger *slog.Logger) {
+	_ = s.Close()
+	if err := fsys.KeepListings(s.Cursor(), s.Info().CacheKey); err != nil {
+		// Its text may hold the cache folder's path.
+		logger.Warn("can't keep the folder listings for the next mount", logattr.Local("err", err))
+	}
 }
 
 // applyDeviceTracing starts the tracing the first Hello's Device settings
