@@ -1569,7 +1569,10 @@ func (c *Copy) Commit(ctx context.Context, obs Observer, commit func(content io.
 		// If this fails, the next try of the writes made meanwhile starts
 		// from the copy just made, finds other content there, and takes
 		// another name.
-		_ = c.saveLocked()
+		if serr := c.saveLocked(); serr != nil {
+			_, log := c.dir.sources()
+			log.WarnContext(ctx, "can't save a Working copy's state after saving its changes beside the file", slog.Any("err", serr))
+		}
 		return err
 	case err != nil:
 		return err

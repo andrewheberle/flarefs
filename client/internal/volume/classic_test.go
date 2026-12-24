@@ -928,7 +928,7 @@ func TestCloseForgetsADeletePendingFileReleasedOnceReconnected(t *testing.T) {
 func TestConflictedCopyLostAtCleanup(t *testing.T) {
 	s := newServer()
 	fsys := newWriteFS(t, s, t.TempDir())
-	losing(fsys, s, lose{"create_file", true}, lose{"create_file", true})
+	losing(fsys, s, lose{"create_file", true, nil}, lose{"create_file", true, nil})
 	_, h := mustOpen(t, fsys, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen,
 		Access: vfs.Access{Read: true, Write: true}, Share: shareRead})
 	mustWrite(t, h, "mine", 0)

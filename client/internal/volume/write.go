@@ -1420,8 +1420,8 @@ func (f *FS) saveBeside(ctx context.Context, st work.State, recovered bool, cont
 		switch {
 		case err == nil:
 			return where, nil
-		case errors.Is(err, session.ErrConnectionLost) && !resent:
-			// It may have landed. Sent again, now the connection is back,
+		case (errors.Is(err, session.ErrConnectionLost) || errors.Is(err, session.ErrNoReply)) && !resent:
+			// It may have landed. Sent again, once the connection is back,
 			// it's refused for the name if it did.
 			tried, resent = true, true
 			continue
@@ -1433,6 +1433,7 @@ func (f *FS) saveBeside(ctx context.Context, st work.State, recovered bool, cont
 			if plan, err = f.planUploads(ctx, 0, pieces, true); err != nil {
 				return nil, err
 			}
+			f.reused.Add(uint64(plan.reused))
 			if err := f.uploadChunks(ctx, content, plan); err != nil {
 				return nil, err
 			}
