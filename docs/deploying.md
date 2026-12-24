@@ -135,6 +135,7 @@ Then fill in, as its comments point out:
   - `users`: the emails that may use it, or `["*"]` for everyone who signs in, and any **Service accounts**, as `svc:<name>`, which `"*"` doesn't include ([operating.md](operating.md#service-accounts)). A **Volume** without a list is used by no one who signs in.
   - `size` (optional): the **Volume size**, which caps its **Used space**, the total size of its live files (ADR 0037). Give it in bytes, or with a KiB, MiB, GiB or TiB suffix, such as `"500 GiB"`. Without one, the **Volume** is unlimited. Changing it is a deploy, and each **Session** gets the new size when it next connects. A size below what's used is accepted: the **Volume** is then full until users free space, but files can still shrink and be deleted.
 - `FLAREFS_OIDC`: `origin` is `https://` and `API_HOST`, and `provider` takes the issuer and client ID from step 5.
+- `worker_loaders`: the `DOCUMENTS` binding, to Dynamic Workers, in which the MCP server takes the text out of PDF and Office documents for agents (ADR 0035). Each document is parsed in one with a CPU limit of 5 seconds, no network and no bindings or keys. Dynamic Workers are only on the **Workers Paid** plan, and are billed for each one created a day: FlareFS uses about one a day (the repo's [README.md](../README.md#estimated-running-cost)). Delete the line to refuse documents over MCP and read everything else.
 
 The web app is optional and comes last (step 11). Until then, delete the parts the example marks as the web app's: the second route, `FLAREFS_WEB` and the `assets` block.
 

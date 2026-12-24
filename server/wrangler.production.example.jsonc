@@ -7,6 +7,8 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "flarefs",
   "main": "src/worker.ts",
+  // Bundles the Dynamic Worker documents are parsed in.
+  "build": { "command": "npm run bundle", "watch_dir": "src/mcp/documents" },
   "compatibility_date": "2026-11-29",
   "compatibility_flags": ["global_fetch_strictly_public", "nodejs_compat"],
   "rules": [{ "type": "Text", "globs": ["**/*.svg"], "fallthrough": true }],
@@ -14,6 +16,10 @@
     "bindings": [{ "name": "VOLUMES", "class_name": "VolumeObject" }]
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["VolumeObject"] }],
+  // Step 6: Dynamic Workers, in which the MCP server takes the text out of
+  // PDF and Office documents for agents. Delete this line to refuse
+  // documents and read everything else.
+  "worker_loaders": [{ "binding": "DOCUMENTS" }],
   // Step 2: your bucket, $BUCKET.
   "r2_buckets": [{ "binding": "CHUNKS", "bucket_name": "flarefs-chunks" }],
   // Step 3: your KV namespace's ID, for the OAuth server's clients, Grants

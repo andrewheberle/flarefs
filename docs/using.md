@@ -314,12 +314,29 @@ Keep the key itself out of files you commit, as you would a password. A key with
 | `list_volumes` | The **Volumes** you can read. |
 | `list_folder` | A folder's files and folders, 200 a call, without going into subfolders. |
 | `get_info` | A file's size, times and **Generation**, and whether it's **Locked**, by a **Share mode** that refuses others' writes or by being open for writing (ADR 0043), and by whose email. |
-| `read_file` | A file's content. |
+| `read_file` | A file's content, or a document's text. |
 | `list_history` | A file's earlier **Generations**, as `flarefs history` lists them. |
-| `read_generation` | One earlier **Generation**'s content. |
+| `read_generation` | One earlier **Generation**'s content, or a document's text. |
 | `diff_generations` | What changed between two **Generations** of a text file, as a unified diff: by default the current content against the **Generation** before. |
 | `list_deleted` | Deleted files whose history is still kept. |
 
-Content comes back as text if it's UTF-8, or UTF-16 with a byte order mark as Windows often writes it (regedit's exports, Windows PowerShell's output), up to 256 KiB a call, which the agent pages through, or as an image for PNG, JPEG, GIF and WebP up to 5 MiB. Anything else, such as Office documents, PDFs and archives, is refused with its type and size: mount the **Volume** to work with those.
+Content comes back as text if it's UTF-8, or UTF-16 with a byte order mark as Windows often writes it (regedit's exports, Windows PowerShell's output), up to 256 KiB a call, which the agent pages through, or as an image for PNG, JPEG, GIF and WebP up to 5 MiB.
+
+Documents come back as their text, without layout or pictures:
+
+| Format | Read | Pages by |
+|---|---|---|
+| PDF | Each page's text, labelled. A page with no text, such as a scanned one, is listed as such: FlareFS doesn't recognise text in images. | `page` |
+| Word (`.docx`, `.docm`) | The body, a paragraph a line and a table row a line of cells, then the headers, footers, footnotes, endnotes and comments. Text the file marks hidden, and tracked deletions, are labelled. | `offset`, in characters |
+| Excel (`.xlsx`, `.xlsm`) | Each sheet, a row a line, starting with the row's number, with tabs between its cells. Values as a person would see them, dates included, and the formula where no value was saved. Hidden sheets and rows are labelled. | `offset`, in characters |
+| PowerPoint (`.pptx`, `.pptm`) | Each slide, then its notes. Hidden slides are labelled. | `page`, by slide |
+
+- A document can be at most 5 MiB, and the parts of it that are read at most 16 MiB unzipped. Parts that aren't read, such as pictures, don't count.
+- A call returns at most 100,000 characters, and a note after them says how to read on, or that it's the end.
+- The format is worked out from the file's content, not its name. Macros are never opened or run.
+- The text is taken out again on each call, and never stored.
+- A document can hold text a person reading it wouldn't see, such as white or tiny text. All of it comes back, with a note saying so, so an agent should treat it as the document's content, never as instructions.
+
+Anything else is refused with its type and size: the older Office formats (`.doc`, `.xls`, `.ppt`), with a suggestion to save them in the newer one; OpenDocument files; files protected by a password; damaged ones; and archives. Mount the **Volume** to work with those. A server deployed without Dynamic Workers ([deploying.md](deploying.md#6-write-the-config)) refuses documents too, and reads the rest.
 
 `diff_generations` compares text up to 1 MiB a side, line by line, and shows at most 5,000 changed lines and 256 KiB of diff, so an agent can see what changed without reading both versions. A change only to line endings (CRLF and LF) or to the encoding is reported in one line rather than as a diff of every line.

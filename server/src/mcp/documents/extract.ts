@@ -62,7 +62,7 @@ export type Extraction =
       readonly format: DocumentFormat;
       /** The parts, in the document's order: for a PDF, only the pages asked for. */
       readonly parts: readonly DocumentPart[];
-      /** How many pages, slides or sheets the document has. */
+      /** How many pages, slides or sheets the document has: 0 for a Word document. */
       readonly count: number;
     }
   | {
