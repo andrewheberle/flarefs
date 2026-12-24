@@ -636,7 +636,8 @@ func TestPlainDeleteIsDeletePending(t *testing.T) {
 	const name = `plain\file`
 	makeFiles(t, ntfs, []string{name, syncFile})
 	makeFiles(t, vol, []string{name, syncFile})
-	run := func(s sides) string {
+	run := func(t *testing.T, s sides) string {
+		t.Helper()
 		pa, pb := s.paths(name)
 		h1, s1 := openFile(pa, open{access: bitRead, share: bitRead | bitDelete, disposition: windows.FILE_OPEN})
 		if s1 != 0 {
@@ -649,11 +650,7 @@ func TestPlainDeleteIsDeletePending(t *testing.T) {
 		// The first side's close is the last release only once the server
 		// has had the delete's, and it has to know the file is delete
 		// pending, to forget it once its close removes it.
-		for _, dir := range []string{s.b, s.a} {
-			if c := catchUp(dir); c != "ok" {
-				result += ", catch up " + c
-			}
-		}
+		requireCaughtUp(t, s.b, s.a)
 		result += ", probe b " + probe(pb)
 		_ = windows.CloseHandle(h1)
 		return result + ", at the end: probe a " + probe(pa)
@@ -668,7 +665,7 @@ func TestPlainDeleteIsDeletePending(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := run(tt.s)
+			got := run(t, tt.s)
 			requireConnected(t, tt.s)
 			if got != tt.want {
 				t.Errorf("got %q, want %q", got, tt.want)
