@@ -77,20 +77,20 @@ def blocked_by(texts):
 ISSUES = """
 query($owner:String!,$repo:String!,$endCursor:String){repository(owner:$owner,name:$repo){
  issues(first:50,after:$endCursor,states:OPEN){pageInfo{hasNextPage endCursor} nodes{
-  number title body author{login} labels(first:20){nodes{name}} parent{number state}
+  number title body author{login __typename} labels(first:20){nodes{name}} parent{number state}
   subIssues(first:50){nodes{number state}} blockedBy(first:20){nodes{number state}}
   comments(last:50){nodes{author{login} body}}}}}}"""
 
 PULLS = """
 query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){
  open:pullRequests(first:50,states:OPEN){nodes{
-  number title body isDraft mergeable baseRefName headRefName headRefOid author{login __typename} labels(first:20){nodes{name}}
+  number title body isDraft mergeable baseRefName headRefName headRefOid isCrossRepository author{login __typename} labels(first:20){nodes{name}}
   files(first:100){totalCount nodes{path}} closingIssuesReferences(first:10){nodes{number}}
   reviewThreads(first:100){nodes{isResolved}}
   head:commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{__typename
    ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}}
   ...rabbit}}
- recent:pullRequests(first:15,states:[MERGED,CLOSED],orderBy:{field:UPDATED_AT,direction:DESC}){nodes{number title mergedAt author{__typename} ...rabbit}}}}
+ recent:pullRequests(first:15,states:[MERGED,CLOSED],orderBy:{field:UPDATED_AT,direction:DESC}){nodes{number title mergedAt isCrossRepository author{login __typename} ...rabbit}}}}
 fragment rabbit on PullRequest{
  comments(last:50){nodes{author{login} createdAt updatedAt body}}
  commits(last:20){nodes{commit{checkSuites(first:5,filterBy:{checkName:"CodeRabbit"}){nodes{
@@ -102,7 +102,21 @@ def when(text):
 
 
 def login(node):
-    return (node.get("author") or {}).get("login", "")
+    return cr.login(node) or "ghost"  # GitHub's name for a deleted account
+
+
+def bot(node):
+    return (node.get("author") or {}).get("__typename") == "Bot"
+
+
+def outside(pr, owner):
+    """A PR from a fork, or by anyone but the owner or a bot. The user handles these, and lanes leave them be."""
+    return pr["isCrossRepository"] or not (cr.by_owner(pr, owner) or bot(pr))
+
+
+def title(node, owner):
+    """An issue's or PR's title, if agents may read it. Its author can change it at any time."""
+    return node["title"] if cr.by_owner(node, owner) or bot(node) else f"(opened by {login(node)})"
 
 
 def named(branch):
@@ -120,13 +134,13 @@ def names(node):
     return {l["name"] for l in node["labels"]["nodes"]}
 
 
-def rabbit(pr, now):
+def rabbit(pr, now, owner):
     """CodeRabbit on one PR: its status, when it last used a review, and when it said the next is due."""
     runs = [r for c in pr["commits"]["nodes"] for s in c["commit"]["checkSuites"]["nodes"] for r in s["checkRuns"]["nodes"]]
     # A skipped or rate limited run spends nothing.
     real = [r for r in runs if r["status"] != "COMPLETED" or (r["conclusion"] == "SUCCESS" and "limit" not in (r["title"] or "").lower())]
     used = max((when(r["startedAt"]) for r in real if r["startedAt"]), default=None)
-    asked = max((when(c["createdAt"]) for c in pr["comments"]["nodes"] if not cr.is_bot(c) and cr.REQUEST.fullmatch(c["body"])), default=None)
+    asked = max((when(c["createdAt"]) for c in pr["comments"]["nodes"] if cr.asks_for_review(c, owner)), default=None)
     due = None
     for c in pr["comments"]["nodes"]:
         m = cr.is_bot(c) and re.search(r"review available in\s+(?:(\d+)\s*hours?)?(?:\s*(?:and)?\s*(\d+)\s*min)?", c["body"])
@@ -169,34 +183,37 @@ def read_github(owner, repo, now):
                 for c in r["parameters"]["required_status_checks"]]
     claims = {int(m[1]) for r in cr.gh(f"{base}/git/matching-refs/heads/{CLAIM}") if (m := re.fullmatch(rf"refs/heads/{CLAIM}(\d+)", r["ref"]))}
 
-    prs = []
+    prs, others, seen = [], [], [rabbit(p, now, owner) for p in pulls["recent"]["nodes"]]
     for p in pulls["open"]["nodes"]:
+        seen.append(rabbit(p, now, owner))  # a review that ran counts towards the limit, whoever's PR it was
+        if outside(p, owner):
+            others.append({"pr": p["number"], "author": login(p)})
+            continue
         files = {f["path"] for f in p["files"]["nodes"]}
         if p["files"]["totalCount"] > len(files):
             files = {f["filename"] for n in range(1, 31) for f in cr.gh(f"{base}/pulls/{p['number']}/files?per_page=100&page={n}")}
         prs.append({
             "number": p["number"], "title": p["title"], "draft": p["isDraft"], "branch": p["headRefName"],
-            "bot": (p["author"] or {}).get("__typename") == "Bot", "labels": names(p), "files": files,
+            "bot": bot(p), "labels": names(p), "files": files,
             "issues": {i["number"] for i in p["closingIssuesReferences"]["nodes"]} | named(p["headRefName"]) | closes(p["body"] or ""),
             "threads": sum(not t["isResolved"] for t in p["reviewThreads"]["nodes"]),
             "checks": checks(p, required), "conflicts": p["mergeable"] == "CONFLICTING", "head": p["headRefOid"], "stacked": p["baseRefName"] != "main",
-            "rabbit": rabbit(p, now), "behind": set(),
+            "rabbit": seen[-1], "behind": set(),
         })
-    seen = [p["rabbit"] for p in prs] + [rabbit(p, now) for p in pulls["recent"]["nodes"]]
     snapshot = {
         "issues": {i["number"]: {
-            "number": i["number"], "title": i["title"], "labels": names(i), "bot": login(i) in ("renovate", "dependabot"),
+            "number": i["number"], "title": title(i, owner), "labels": names(i), "bot": login(i) in ("renovate", "dependabot"),
             "parent": i["parent"]["number"] if i["parent"] and i["parent"]["state"] == "OPEN" else None,
             "subs": {s["number"] for s in i["subIssues"]["nodes"] if s["state"] == "OPEN"}, "had_subs": bool(i["subIssues"]["nodes"]),
             "blockers": {b["number"] for b in i["blockedBy"]["nodes"] if b["state"] == "OPEN"},
             "claims_blocker": blocked_by(trusted(i, owner)) & {o["number"] for o in issues} - {b["number"] for b in i["blockedBy"]["nodes"]},
             "touches": touches(trusted(i, owner)),
         } for i in issues},
-        "prs": prs, "claims": claims,
+        "prs": prs, "outside": others, "claims": claims,
         "used": max((r["used"] for r in seen if r["used"]), default=None),
         "due": max((r["due"] for r in seen if r["due"]), default=None),
-        "merged": [{"pr": p["number"], "title": p["title"], "at": p["mergedAt"]} for p in pulls["recent"]["nodes"]
-                   if p["mergedAt"] and (p["author"] or {}).get("__typename") != "Bot"],
+        "merged": [{"pr": p["number"], "title": title(p, owner), "at": p["mergedAt"]} for p in pulls["recent"]["nodes"]
+                   if p["mergedAt"] and not bot(p)],
     }
     # What main changed since each PR branched matters only once the PR could merge.
     for p in prs:
@@ -207,8 +224,8 @@ def read_github(owner, repo, now):
 
 def trusted(issue, owner):
     """The text of an issue that agents may act on: anyone can write on a public repo."""
-    body = [issue["body"] or ""] if login(issue) == owner else []
-    return body + [c["body"] for c in issue["comments"]["nodes"] if login(c) == owner]
+    body = [issue["body"] or ""] if cr.by_owner(issue, owner) else []
+    return body + [c["body"] for c in issue["comments"]["nodes"] if cr.by_owner(c, owner)]
 
 
 # --- Deciding
@@ -346,6 +363,8 @@ def plan(snap, cfg, now, here=(), preparing=(), unpushed=None):
     for k in todo[:max(room, 0)]:
         out["do"].append({"action": "prepare", "issue": k, "title": issues[k]["title"], "with": sorted(i["number"] for i in groups[k] if i["number"] != k)})
 
+    for o in snap["outside"]:
+        out["notes"].append(f"PR #{o['pr']} by {o['author']} comes from outside, so it's yours to handle. Lanes leave it be, and it holds no issue back.")
     for i in issues.values():
         if i["claims_blocker"]:
             others = sorted(i["claims_blocker"])
@@ -544,7 +563,7 @@ def brief(args, _cfg):
     issue = cr.gh("graphql", "-f", "query=" + query, "-f", "owner=" + owner, "-f", "repo=" + repo, "-F", f"num={args.number}")["data"]["repository"]["issue"]
     texts = trusted(issue, owner)
     left = 1 + len(issue["comments"]["nodes"]) - len(texts)
-    print(f"# #{issue['number']} {issue['title']}\n\n" + "\n\n---\n\n".join(texts))
+    print(f"# #{issue['number']} {title(issue, owner)}\n\n" + "\n\n---\n\n".join(texts))
     if left:
         print(f"\n---\n\n({left} by other people left out)")
 
