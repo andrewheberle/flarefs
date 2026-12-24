@@ -130,7 +130,7 @@ The control (rows 17 and 18) shows the join is there even without a view, as the
 
 ### Case 2: content changed in place
 
-The ID is the same file's, as it should be. With an older view (rows 19 to 22, and the same rows after them), the new open's view shows `o*5000 + NUL*3192` in its first 8 KiB, the two pages the older view had read, and `n` after them. The driver's notification does try to purge the cached pages, but a section that's mapped can't be purged, and nothing reports that. WinFsp's #702 is about the same dropped result.
+The ID is the same file's, as it should be. With an older view (rows 19 to 22, and the same rows after them), the new open's view shows `o*5000 + NUL*3192` in its first 8 KiB, the two pages the older view had read, and `n` after them. The driver's notification does try to purge the cached pages, but a section that's mapped can't be purged, and nothing reports that. winfsp/winfsp#702 is about the same dropped result.
 
 Writing `NEW!` through the new view makes page 0 dirty, and the flush writes all of it: `rN` becomes `NEW! + o*4092 + n*15904`. So 4,092 bytes of the new content are replaced with the older content, and the program is told the write succeeded. FlareFS keeps each open's version apart (#617), so there the write went to a copy of the older version (#630). memfs has one version of a file, so the stale page overwrites the current one, which is worse.
 
@@ -150,7 +150,7 @@ They make no difference, except that with a timeout of 0, a replaced file writte
 
 memfs keeps its file context for each of the driver's FileNodes, rather than for each open. Then a joined open is handed the older file's context as well as its FileNode, so in case 1 even `ReadFile` reads the replaced file, with or without a view (rows 61 to 66). Case 2 is the same as with a context for each open.
 
-memfs's own reference counts then go wrong, as the joined open's Close releases the older file, which it never opened. The program keeps a reference of its own to the older file, or memfs would free it while it's still in memfs's table. That may be the wild pointer in memfs that WinFsp's #513 reports after renames and new files of the same names.
+memfs's own reference counts then go wrong, as the joined open's Close releases the older file, which it never opened. The program keeps a reference of its own to the older file, or memfs would free it while it's still in memfs's table. That may be the wild pointer in memfs that winfsp/winfsp#513 reports after renames and new files of the same names.
 
 ## Why
 
