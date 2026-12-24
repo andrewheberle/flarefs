@@ -1,5 +1,61 @@
 # Changelog
 
+## [0.9.0](https://github.com/andrewheberle/flarefs/compare/v0.8.1...v0.9.0) (2026-12-24)
+
+
+### ⚠ BREAKING CHANGES
+
+* **client:** an http:// server URL on another machine is refused, with exit status 78. Change it to https:// in scripts, systemd units and config.json, then run flarefs login with the https:// address. The old credential was sent unencrypted, so remove the old sign-in with flarefs logout, and ask your operator to revoke its Grant, or to replace the Service account key.
+* **client:** --cache-dir is no longer a flag of login, history and restore. With an ordinary sign-in, a mount with a custom cache folder becomes the machine's Device: unmount it cleanly before upgrading, as unsaved changes left in that folder can't be opened afterwards, then run flarefs login. Device settings given to that folder's own Device no longer apply to it. Mounts with the default cache folder or a service key carry on as before.
+
+### Features
+
+* **client:** list who has a file open with flarefs holders ([#600](https://github.com/andrewheberle/flarefs/issues/600)) ([9901a79](https://github.com/andrewheberle/flarefs/commit/9901a799bc1fcea8574388efae0d8fd839e25cf8))
+* **client:** refuse plain HTTP to another machine for every server URL ([70b9db2](https://github.com/andrewheberle/flarefs/commit/70b9db23e9466f6d782b3173bc48e8cb097678ad))
+* **client:** send W3C trace context with each chunk request ([#672](https://github.com/andrewheberle/flarefs/issues/672)) ([bbb10c7](https://github.com/andrewheberle/flarefs/commit/bbb10c70979bc4a0ffc101f81e1124e72baae1ce))
+* **server:** describe calls and chunk requests in the Worker's traces ([#553](https://github.com/andrewheberle/flarefs/issues/553)) ([88a78ec](https://github.com/andrewheberle/flarefs/commit/88a78ec5bdfb454a6e5cb06ec917bdfce1a8f282))
+* **web:** create folders, and rename, move and delete ([#599](https://github.com/andrewheberle/flarefs/issues/599)) ([3857087](https://github.com/andrewheberle/flarefs/commit/3857087c51155abb293c7fad8b232e17aa0c30de))
+* **web:** upload files ([#604](https://github.com/andrewheberle/flarefs/issues/604)) ([fae2c55](https://github.com/andrewheberle/flarefs/commit/fae2c55b845d0922e828d7d3fe12d05df4397827))
+
+
+### Bug Fixes
+
+* **client:** commit writes made through a mapping after the file's close on Linux ([#588](https://github.com/andrewheberle/flarefs/issues/588)) ([b939bc2](https://github.com/andrewheberle/flarefs/commit/b939bc29296c2cbec0ee88274224f234bfeabda5))
+* **client:** commit writes made through a view after the file's close on Windows ([#590](https://github.com/andrewheberle/flarefs/issues/590)) ([dc6127b](https://github.com/andrewheberle/flarefs/commit/dc6127b243b4fa5899b1690d3e92c0e03d5aceaa))
+* **client:** delete only the file that was marked for deletion ([#614](https://github.com/andrewheberle/flarefs/issues/614)) ([716da03](https://github.com/andrewheberle/flarefs/commit/716da03c84d7409b2e9a7905e22b8cca9fef7fc1))
+* **client:** download a cached chunk again when its file is missing ([#568](https://github.com/andrewheberle/flarefs/issues/568)) ([ac13503](https://github.com/andrewheberle/flarefs/commit/ac1350389f9a90426e59055c8092b3073538ac79))
+* **client:** keep a deleted file for the programs here that still have it open ([#620](https://github.com/andrewheberle/flarefs/issues/620)) ([3fefd89](https://github.com/andrewheberle/flarefs/commit/3fefd894fdd3e8a8ff5dd21434cb9b7074033412))
+* **client:** keep open versions of a file apart in Linux's cache ([#622](https://github.com/andrewheberle/flarefs/issues/622)) ([8d8ad16](https://github.com/andrewheberle/flarefs/commit/8d8ad16897b47372e55cf9a5ce09675f2d42e7ab))
+* **client:** keep two mounts of a Volume from sharing a cache folder ([#595](https://github.com/andrewheberle/flarefs/issues/595)) ([28cf567](https://github.com/andrewheberle/flarefs/commit/28cf5678315cd364302b2010e0f4c1cd87ef89f5))
+* **client:** keep what's written through a view of an older version ([#628](https://github.com/andrewheberle/flarefs/issues/628)) ([9a78296](https://github.com/andrewheberle/flarefs/commit/9a78296918170656ad74a6c38e6c1f1fa5cc80c1))
+* **client:** put a Working copy back after a write cut short ([#683](https://github.com/andrewheberle/flarefs/issues/683)) ([9351f43](https://github.com/andrewheberle/flarefs/commit/9351f433a75c6744e4a96e5527ad90268f1c5ec2))
+* **client:** read one version of a file through each open ([#618](https://github.com/andrewheberle/flarefs/issues/618)) ([731f65d](https://github.com/andrewheberle/flarefs/commit/731f65d54caa1b3f058e009f1039d416c1cfb7e5))
+* **client:** record a call's reply in the caches before a newer push ([#612](https://github.com/andrewheberle/flarefs/issues/612)) ([8353fc2](https://github.com/andrewheberle/flarefs/commit/8353fc2785f2e9a8134754a73410b507edf550f5))
+* **client:** refuse opens on Windows that could show an older version's mapped pages ([#667](https://github.com/andrewheberle/flarefs/issues/667)) ([0061d03](https://github.com/andrewheberle/flarefs/commit/0061d0308433b934d8c27a1709419afc5922db8c))
+* **client:** refuse to open a file another machine replaced while the old one is open here ([#596](https://github.com/andrewheberle/flarefs/issues/596)) ([3cb3c4a](https://github.com/andrewheberle/flarefs/commit/3cb3c4adf795a0dd19339448f89682a1128eac8f))
+* **client:** show open readers on Linux what this machine saves ([#621](https://github.com/andrewheberle/flarefs/issues/621)) ([187ad8d](https://github.com/andrewheberle/flarefs/commit/187ad8d7d8521d20c526cb5496f3b82d1e216b36))
+* **client:** time out a stalled chunk transfer and retry it ([#591](https://github.com/andrewheberle/flarefs/issues/591)) ([e69763a](https://github.com/andrewheberle/flarefs/commit/e69763ab54226ab5d7cf02897b200b20675cbbe6))
+* **client:** use one Device for every cache folder on a machine ([4b886c1](https://github.com/andrewheberle/flarefs/commit/4b886c1fd17f8d256da07ba495127da5abcb3fca))
+* **deps:** update module github.com/prometheus/common to v0.75.0 ([#643](https://github.com/andrewheberle/flarefs/issues/643)) ([2efdaf0](https://github.com/andrewheberle/flarefs/commit/2efdaf04e594010b966d71b1eacb98d7fedd7a0e))
+* **server:** record a held Commit's wait on its own span ([#561](https://github.com/andrewheberle/flarefs/issues/561)) ([6152ecf](https://github.com/andrewheberle/flarefs/commit/6152ecfaf0cf68584dc8aec3c44e352fd60c1865))
+* **web:** leave no empty file when an upload's connection drops ([#632](https://github.com/andrewheberle/flarefs/issues/632)) ([d8bd2f2](https://github.com/andrewheberle/flarefs/commit/d8bd2f287cddfe7b70d84166c41029547adc18b9))
+* **web:** refuse a file dropped just as the connection goes ([#627](https://github.com/andrewheberle/flarefs/issues/627)) ([5e89c07](https://github.com/andrewheberle/flarefs/commit/5e89c0757d4e6a8847aad10f875ca89361112f2e))
+
+
+### Performance Improvements
+
+* catch up from the changes log when a client reconnects ([#606](https://github.com/andrewheberle/flarefs/issues/606)) ([d87aa10](https://github.com/andrewheberle/flarefs/commit/d87aa10f98715fefb08b8e6d4f23de6250f6bbea))
+* **client:** answer Windows folder opens from the cache unless they ask for delete access ([#646](https://github.com/andrewheberle/flarefs/issues/646)) ([ac89ba5](https://github.com/andrewheberle/flarefs/commit/ac89ba509c519e5a725d4d16ea35292cdeedb276))
+* **client:** fetch only the chunks a re-cut needs around a change ([#562](https://github.com/andrewheberle/flarefs/issues/562)) ([abb9993](https://github.com/andrewheberle/flarefs/commit/abb99939d7cb83b36cde31fe970345bdd960afc6))
+* **client:** give a folder this Session just created an empty listing ([#565](https://github.com/andrewheberle/flarefs/issues/565)) ([a4754e7](https://github.com/andrewheberle/flarefs/commit/a4754e7544a6b2f8c35321ab036f54ad2ba867d9))
+* **client:** keep folder listings across restarts ([#649](https://github.com/andrewheberle/flarefs/issues/649)) ([51a8312](https://github.com/andrewheberle/flarefs/commit/51a8312126ad250cdca1ba210a410dcb601b6493))
+* **client:** let a Commit's chunk fetches use every transfer slot ([#560](https://github.com/andrewheberle/flarefs/issues/560)) ([f0ebf04](https://github.com/andrewheberle/flarefs/commit/f0ebf04ed68db08afbfaa642c5ca340ee74447f2))
+* **client:** measure readahead in bytes, not in chunks ([#647](https://github.com/andrewheberle/flarefs/issues/647)) ([7e92f60](https://github.com/andrewheberle/flarefs/commit/7e92f60e76040a8cfceed0c99f36604389aaf676))
+* **client:** prefetch a file open here when another Session changes it ([#641](https://github.com/andrewheberle/flarefs/issues/641)) ([40fe465](https://github.com/andrewheberle/flarefs/commit/40fe465b04fcbac75e6bda0789e39f77ca7e2bec))
+* **client:** refuse a clash with this Session's own Share modes before asking the server ([#571](https://github.com/andrewheberle/flarefs/issues/571)) ([5d5f7a8](https://github.com/andrewheberle/flarefs/commit/5d5f7a81d9eb111d618e5d74edf08d74862ee7b5))
+* **client:** release a Handle at an overwrite or a close without waiting ([#636](https://github.com/andrewheberle/flarefs/issues/636)) ([e580df9](https://github.com/andrewheberle/flarefs/commit/e580df9e03bcd34e9538d28d22365fab61ec21da))
+* **server:** put an uploaded chunk in the edge cache ([#564](https://github.com/andrewheberle/flarefs/issues/564)) ([89c7825](https://github.com/andrewheberle/flarefs/commit/89c782582ac4fe23a92b8a78a1059db659fc1c65))
+
 ## [0.8.1](https://github.com/andrewheberle/flarefs/compare/v0.8.0...v0.8.1) (2026-12-20)
 
 
