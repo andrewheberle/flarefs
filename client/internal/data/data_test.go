@@ -1114,13 +1114,37 @@ func TestStoreCancelledReaderLeavesFetch(t *testing.T) {
 	}
 }
 
-// chunksFrom returns the indexes from to to, inclusive.
-func chunksFrom(from, to int) []int {
+// chunksFrom returns the chunk indexes first to last, both included.
+func chunksFrom(first, last int) []int {
 	var out []int
-	for i := from; i <= to; i++ {
+	for i := first; i <= last; i++ {
 		out = append(out, i)
 	}
 	return out
+}
+
+// TestScatteredReadsFetchOnlyTheirChunks replays read-scattered-cold's
+// reads, a few small ones far apart in a 32 MiB file, and checks they
+// fetch only the chunks they read, as its budget of 4 downloads needs
+// (#127, #505).
+func TestScatteredReadsFetchOnlyTheirChunks(t *testing.T) {
+	const avg = 256 << 10
+	lengths := slices.Repeat([]int{avg}, 128)
+	c, chunks := contentOf(pattern(avg*len(lengths)), lengths...)
+	f := newFakeFetcher(chunks...)
+	s := openStore(t, t.TempDir(), 64<<20, f)
+	file := NewFile(s, c)
+	for _, off := range []int64{3158073, 11563008, 19923943, 28508160} {
+		if _, err := file.ReadAt(t.Context(), make([]byte, 4096), off); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Every prefetch is registered before ReadAt returns, so this waits
+	// for any stray one too.
+	s.background.Wait()
+	if got := f.total(); got != 4 {
+		t.Errorf("fetched %d chunks, want only the 4 read", got)
+	}
 }
 
 func TestReadahead(t *testing.T) {

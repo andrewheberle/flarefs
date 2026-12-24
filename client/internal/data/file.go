@@ -12,11 +12,13 @@ import (
 // MaxReadahead, and a read that isn't sequential puts it back (#127).
 const Readahead = 512 << 10
 
-// MaxReadahead is the most bytes a sequential reader fetches ahead. The
-// window is in bytes, not chunks, as what keeps a link full is the bytes
-// in flight: 32 MiB/s at about 0.18 s a download needs about 6 MiB (#505).
-// ReadaheadTransfers limits how many of the window's chunks download at
-// once.
+// MaxReadahead is the most bytes a sequential reader fetches ahead (#505).
+// The window is in bytes, not chunks, as what keeps a link full is the
+// bytes in flight, whatever the chunks' sizes. It's how far ahead
+// readahead asks for chunks, not how much downloads at once:
+// ReadaheadTransfers limits that, and the window's other chunks wait for
+// a place. At 8 MiB it stays ahead of the ReadaheadTransfers, about 6 MiB
+// at a 32 MiB file's average chunk, as the reader moves.
 const MaxReadahead = 8 << 20
 
 // span is the part of one extent a read covers.
@@ -139,29 +141,31 @@ func (f *File) readahead(ctx context.Context, ss []span) {
 		return
 	}
 	first, last := ss[0], ss[len(ss)-1]
-	start := f.content.Extents[first.extent].Offset + first.from
-	end := f.content.Extents[last.extent].Offset + last.to
-	// The read fetches its own chunks, so readahead starts after them.
-	lastEnd := f.content.Extents[last.extent].Offset + int64(f.content.Extents[last.extent].Length)
+	lastChunk := f.content.Extents[last.extent]
+	// The bytes the read covers, and the end of the last chunk it reads:
+	// the read fetches its own chunks, so readahead starts after them.
+	readFrom := f.content.Extents[first.extent].Offset + first.from
+	readTo := lastChunk.Offset + last.to
+	chunksTo := lastChunk.Offset + int64(lastChunk.Length)
 	f.mu.Lock()
-	sequential := start >= f.read-f.window && start <= max(f.fetched, f.read+f.window)
+	sequential := readFrom >= f.read-f.window && readFrom <= max(f.fetched, f.read+f.window)
 	if !sequential {
-		f.read, f.window, f.fetched = end, Readahead, lastEnd
+		f.read, f.window, f.fetched = readTo, Readahead, chunksTo
 		f.mu.Unlock()
 		return
 	}
-	f.read = max(f.read, end)
-	f.fetched = max(f.fetched, lastEnd)
-	horizon := min(f.read+f.window, f.content.Size)
-	from, to := len(f.content.Extents), -1
-	if horizon > f.fetched {
-		from, to = f.content.locate(f.fetched), f.content.locate(horizon-1)
-		e := f.content.Extents[to]
-		f.fetched = e.Offset + int64(e.Length)
+	f.read = max(f.read, readTo)
+	f.fetched = max(f.fetched, chunksTo)
+	// The chunks holding the window's bytes that aren't fetched yet.
+	var ahead []Extent
+	if horizon := min(f.read+f.window, f.content.Size); horizon > f.fetched {
+		ahead = f.content.Extents[f.content.locate(f.fetched) : f.content.locate(horizon-1)+1]
+		end := ahead[len(ahead)-1]
+		f.fetched = end.Offset + int64(end.Length)
 	}
 	f.window = min(f.window*2, MaxReadahead)
 	f.mu.Unlock()
-	for i := from; i <= to; i++ {
-		f.store.Prefetch(ctx, f.content.Extents[i])
+	for _, e := range ahead {
+		f.store.Prefetch(ctx, e)
 	}
 }

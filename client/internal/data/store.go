@@ -24,9 +24,6 @@ import (
 
 // MaxTransfers is how many chunks a mount downloads at once: the
 // ReadaheadTransfers, and 8 more kept for reads waiting on a chunk (#505).
-// Spike S4 found an office link full by 4 in flight, and a home link
-// gaining about 17% from 8 to 16 (#127), but readahead sized in bytes
-// needs about 20 of the average chunk in flight to fill a 32 MiB/s link.
 // It isn't the limit on uploads: that's BulkTransfers.
 const MaxTransfers = ReadaheadTransfers + 8
 
@@ -34,6 +31,13 @@ const MaxTransfers = ReadaheadTransfers + 8
 // may use at once, across every file. The rest are kept for reads waiting
 // on a chunk, so opening a document while a large file streams doesn't
 // queue behind the large file's readahead (#127).
+//
+// It's 16, up from 6 (#505): a download takes about 0.18 s, so filling a
+// 32 MiB/s link takes about 6 MiB in flight, about 20 chunks of 282 KiB, as
+// a 32 MiB file's chunks averaged. Spike S4 measured only about 17% more
+// from 8 to 16 in flight from home, and nothing past 4 from the office
+// (#127), so it stops at 16, which is about 4.4 MiB of such chunks, rather
+// than grow while throughput rises.
 const ReadaheadTransfers = 16
 
 // BulkTransfers is how many chunks move at once outside a mount's
