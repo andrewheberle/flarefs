@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -298,26 +299,16 @@ func TestSaveIsTraced(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.stop() // flushes the spans not yet written
-	b, err := os.ReadFile(traceFile)
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	// span is the part of the exporter's JSON this test reads.
 	type span struct {
 		Name        string
 		SpanContext struct{ SpanID string }
 		Parent      struct{ SpanID string }
-		Attributes  []struct{ Key string }
 	}
-	var spans []span
+	spans := readSpans[span](t, traceFile)
 	byID := map[string]span{}
-	for line := range strings.Lines(string(b)) {
-		var s span
-		if err := json.Unmarshal([]byte(line), &s); err != nil {
-			t.Fatalf("decoding %q: %v", line, err)
-		}
-		spans = append(spans, s)
+	for _, s := range spans {
 		byID[s.SpanContext.SpanID] = s
 	}
 	// root follows s up to its root span.
@@ -332,11 +323,6 @@ func TestSaveIsTraced(t *testing.T) {
 	}
 	found := map[string]string{} // span name to its root's name
 	for _, s := range spans {
-		for _, a := range s.Attributes {
-			if a.Key == "flarefs.name" {
-				t.Errorf("span %q has a file name without --trace-names", s.Name)
-			}
-		}
 		if s.Name == "call commit" || s.Name == "chunk PUT" {
 			found[s.Name] = root(s).Name
 		}
@@ -351,6 +337,87 @@ func TestSaveIsTraced(t *testing.T) {
 			t.Errorf("%q's root span is %q, want a file system callback", name, r)
 		}
 		t.Logf("%q is under %q", name, r)
+	}
+}
+
+// TestTraceHasNamesOnlyWithTraceNames checks that a mount's trace has the
+// names of files and folders only with --trace-names (ADR 0024), wherever in
+// a span they could be: an attribute, or the text of an error.
+func TestTraceHasNamesOnlyWithTraceNames(t *testing.T) {
+	// The span of the call that removes a folder, which the server
+	// refuses while the folder has a file in it.
+	refusedSpan := "rmdir"
+	if runtime.GOOS == "windows" {
+		refusedSpan = "SetDelete"
+	}
+	for _, tt := range []struct {
+		name  string
+		flags []string
+		// The names without their extensions, as a trace has those either
+		// way. The two mounts share a Volume, so each has names of its own.
+		saved, renamed, folder, inner string
+		wantNames                     bool
+	}{
+		{
+			name:  "without",
+			saved: "quokkasaved", renamed: "quokkarenamed", folder: "quokkafolder", inner: "quokkainner",
+		},
+		{
+			name:  "with",
+			flags: []string{"--trace-names"},
+			saved: "numbatsaved", renamed: "numbatrenamed", folder: "numbatfolder", inner: "numbatinner",
+			wantNames: true,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			traceFile := filepath.Join(t.TempDir(), "trace.json")
+			// Keeps the short spans too, which a slower machine would.
+			flags := append([]string{"--trace-file", traceFile, "--trace-min-duration", "0"}, tt.flags...)
+			m := startMount(t, "", flags...)
+			if err := writeFile(m.path(tt.saved+".docx"), randomBytes(1000)); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(m.path(tt.saved+".docx"), m.path(tt.renamed+".xlsx")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(m.path(tt.folder), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeFile(filepath.Join(m.path(tt.folder), tt.inner+".txt"), randomBytes(1000)); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(m.path(tt.folder)); err == nil {
+				t.Fatal("removing a folder with a file in it worked")
+			}
+			m.stop() // flushes the spans not yet written
+
+			type span struct {
+				Name   string
+				Status struct{ Code string }
+			}
+			if !slices.ContainsFunc(readSpans[span](t, traceFile), func(s span) bool {
+				return s.Name == refusedSpan && s.Status.Code == "Error"
+			}) {
+				t.Errorf("no %q span has the refused delete's error", refusedSpan)
+			}
+			b, err := os.ReadFile(traceFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{tt.saved, tt.renamed, tt.folder, tt.inner} {
+				if tt.wantNames {
+					if !bytes.Contains(b, []byte(name)) {
+						t.Errorf("%q isn't in the trace with --trace-names", name)
+					}
+					continue
+				}
+				for line := range strings.Lines(string(b)) {
+					if strings.Contains(line, name) {
+						t.Errorf("%q is in the trace without --trace-names: %s", name, line)
+					}
+				}
+			}
+		})
 	}
 }
 
@@ -413,19 +480,12 @@ func TestLargeFileSavesSendWhatChanged(t *testing.T) {
 // file with the given name, in the order they ended.
 func spanAttribute[T any](t *testing.T, path, span, attribute string) []T {
 	t.Helper()
-	b, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
+	type attributes struct {
+		Name       string
+		Attributes []map[string]any
 	}
 	var values []T
-	for line := range strings.Lines(string(b)) {
-		var s struct {
-			Name       string
-			Attributes []map[string]any
-		}
-		if err := json.Unmarshal([]byte(line), &s); err != nil {
-			t.Fatalf("decoding %q: %v", line, err)
-		}
+	for _, s := range readSpans[attributes](t, path) {
 		for _, attr := range s.Attributes {
 			if v, ok := attr[attribute].(T); ok && s.Name == span {
 				values = append(values, v)
@@ -433,6 +493,25 @@ func spanAttribute[T any](t *testing.T, path, span, attribute string) []T {
 		}
 	}
 	return values
+}
+
+// readSpans decodes each span of a trace file into an S, which has the parts
+// of the exporter's JSON that the caller reads.
+func readSpans[S any](t *testing.T, path string) []S {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spans []S
+	for line := range strings.Lines(string(b)) {
+		var s S
+		if err := json.Unmarshal([]byte(line), &s); err != nil {
+			t.Fatalf("decoding %q: %v", line, err)
+		}
+		spans = append(spans, s)
+	}
+	return spans
 }
 
 // metricsAddr matches the log line that says where metrics are served.
