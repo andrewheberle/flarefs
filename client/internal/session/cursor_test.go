@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -446,6 +447,8 @@ func TestFirstHelloCatchesUpKeptCaches(t *testing.T) {
 			cfg.DeviceID = "device"
 			c.config(&cfg)
 			cfg.Kept = tt.kept
+			var logs bytes.Buffer
+			cfg.Logger = slog.New(slog.NewTextHandler(&logs, nil))
 			cfg.Restore = func(key []byte) error {
 				if !bytes.Equal(key, cacheKeyFor("device")) {
 					t.Errorf("restored with the key %x", key)
@@ -464,8 +467,16 @@ func TestFirstHelloCatchesUpKeptCaches(t *testing.T) {
 			if got := c.take(); !slices.Equal(got, tt.want) {
 				t.Errorf("did %v, want %v", got, tt.want)
 			}
-			if got, want := s.Info().CaughtUp, slices.Contains(tt.want, any("kept")); got != want {
-				t.Errorf("Info().CaughtUp = %v, want %v", got, want)
+			caughtUp := slices.Contains(tt.want, any("kept"))
+			if got := s.Info().CaughtUp; got != caughtUp {
+				t.Errorf("Info().CaughtUp = %v, want %v", got, caughtUp)
+			}
+			changes := 0
+			if caughtUp {
+				changes = 2
+			}
+			if want := fmt.Sprintf("caught_up=%v changes=%d", caughtUp, changes); !strings.Contains(logs.String(), want) {
+				t.Errorf("logged:\n%swant %q", logs.String(), want)
 			}
 			// Restored only once, and the 7 days count from whenever the
 			// caches started empty.

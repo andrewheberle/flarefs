@@ -692,8 +692,14 @@ func (s *Session) connect(ctx context.Context, prev *Info) (*connection, Info, e
 	if info.Resumed {
 		s.log.Info("session resumed", slog.String("session", info.SessionID))
 	} else {
-		s.log.Info("session started", slog.String("session", info.SessionID), slog.String("volume_label", info.VolumeLabel),
-			slog.Bool("holds_commits", info.HoldsCommits), slog.Bool("accepts_deltas", info.AcceptsDeltas))
+		attrs := []any{slog.String("session", info.SessionID), slog.String("volume_label", info.VolumeLabel),
+			slog.Bool("holds_commits", info.HoldsCommits), slog.Bool("accepts_deltas", info.AcceptsDeltas)}
+		if prev == nil {
+			// Whether the caches kept on disk were caught up, as the
+			// reconnected line says for a reconnect.
+			attrs = append(attrs, slog.Bool("caught_up", info.CaughtUp), slog.Int("changes", caught))
+		}
+		s.log.Info("session started", attrs...)
 	}
 	go s.ping(conn)
 	return conn, info, nil

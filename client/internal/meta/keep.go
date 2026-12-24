@@ -62,7 +62,7 @@ func (c *Cache) ExportListings() []byte {
 		if n+len(k.l.order) > MaxKept {
 			continue
 		}
-		if entries, ok := c.entriesLocked(k.l); ok {
+		if entries, ok := c.entriesLocked(k.folder, k.l); ok {
 			listings = append(listings, listed{k.folder, entries})
 			n += len(entries)
 		}
@@ -85,13 +85,13 @@ func (c *Cache) ExportListings() []byte {
 	return b
 }
 
-// entriesLocked returns the entries of the listing l, if it has every one.
-// c.mu is held.
-func (c *Cache) entriesLocked(l *listing) ([]vfs.Entry, bool) {
+// entriesLocked returns the entries of the folder's listing l, if it has
+// every one, each placed in it. c.mu is held.
+func (c *Cache) entriesLocked(folder uint64, l *listing) ([]vfs.Entry, bool) {
 	entries := make([]vfs.Entry, 0, len(l.order))
 	for _, id := range l.order {
 		n := c.nodes[id]
-		if n == nil || n.entry == nil {
+		if n == nil || n.entry == nil || n.entry.Parent != folder || n.entry.Name != n.name {
 			return nil, false
 		}
 		entries = append(entries, *n.entry)

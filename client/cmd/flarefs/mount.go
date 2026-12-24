@@ -485,7 +485,16 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 		}
 		return fmt.Errorf("opening a session: %w", err)
 	}
-	defer func() { _ = s.Close() }()
+	// unmounted says the mount ended with a clean unmount, so the folder
+	// listings are kept for the next (ADR 0048), once the Session is
+	// closed and the last call has ended.
+	var unmounted bool
+	defer func() {
+		_ = s.Close()
+		if unmounted {
+			keepListings(s, fsys, logger)
+		}
+	}()
 	defer func() {
 		stopHealing()
 		healer.Wait()
@@ -515,15 +524,14 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 	if err := c.env.serve(ctx, cfg, fsys, logger, m); err != nil {
 		return err
 	}
-	keepListings(s, fsys, logger)
+	unmounted = true
 	return refusedCredentials(ctx)
 }
 
-// keepListings keeps the folder listings for the next mount (ADR 0048), at
-// a clean unmount: once the Session is closed, so the last call has ended,
-// with the cursor taken before them, so no push moves it past them.
+// keepListings keeps the folder listings for the next mount (ADR 0048).
+// Call it once s is closed. The cursor is taken before the listings, so no
+// push can move it past them.
 func keepListings(s *session.Session, fsys *volume.Volume, logger *slog.Logger) {
-	_ = s.Close()
 	if err := fsys.KeepListings(s.Cursor(), s.Info().CacheKey); err != nil {
 		// Its text may hold the cache folder's path.
 		logger.Warn("can't keep the folder listings for the next mount", logattr.Local("err", err))
