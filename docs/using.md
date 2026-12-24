@@ -176,7 +176,7 @@ The server keeps earlier versions of each file, its **Generations**:
 - always the 10 newest;
 - a deleted file's history for 30 days after the delete.
 
-Empty versions aren't kept.
+An empty version is kept only when an empty file is deleted, so the deleted file can be restored. Each version is kept with the file's read-only, hidden and system attributes, from this release on.
 
 ```sh
 flarefs history <server-url> <volume ID> <path>
@@ -186,6 +186,7 @@ lists the file's earlier versions, newest first, each with its size, when it was
 
 - `--restore <id>:<generation>` makes that version the file's newest. The content it replaces joins the history, so a restore can be undone. It's refused while someone else has the file open in a way that denies writing.
 - `--restore <id>:<generation> --beside` puts that version in a new file beside it instead, named `<name> (restored <id>-<generation>)<extension>`, and leaves the file as it is.
+- Either way, the file gets the version's created and written times back, so sorting a folder by date still shows when the work was done. A new file also gets its read-only, hidden and system attributes, where the history has them. A restore over a file that's there leaves its attributes as they are.
 
 To find and restore deleted files:
 
@@ -193,7 +194,7 @@ To find and restore deleted files:
 flarefs history <server-url> <volume ID> --deleted <folder>
 ```
 
-lists the deleted files at or under that folder (`/` for the whole **Volume**) whose history is still kept, newest first. `--restore <id>` as well restores a file's newest kept version to the path it had, recreating any folders that have gone, and is refused if that name is taken. The file gets its history back. With `--beside` too, it goes into a new file beside that path instead.
+lists the deleted files at or under that folder (`/` for the whole **Volume**) whose history is still kept, newest first, empty files included. `--restore <id>` as well restores a file's newest kept version to the path it had, recreating any folders that have gone, and is refused if that name is taken. The file gets its history back, and its times and attributes, as above. With `--beside` too, it goes into a new file beside that path instead. A file emptied before it was deleted restores its last content. Deleted folders aren't listed: a restore recreates those a file was in, but not empty ones (#674).
 
 `history` signs in the same way `mount` does.
 

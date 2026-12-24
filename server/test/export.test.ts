@@ -330,8 +330,15 @@ describe("an export", () => {
       exportAll(sql, full, FULL, () => NOW + 3n * HOUR);
       expect(since).toEqual(contentsIn(sql));
       expect(contentsOf(full.prune())).toEqual(contentsIn(sql));
-      expect(since.histories[String(empty.entry.id)]).toMatchObject({ generations: [[String(empty.entry.id), "0", "0", ...Array(7).fill(expect.any(String)), "2"]] });
-      expect(since.histories[String(doc)]).toMatchObject({ generations: [expect.arrayContaining(["33"])] });
+      // The ID, Generation and size, times, machine, parent and name, and last the attributes.
+      // expect.any is typed any; as unknown keeps it from spreading.
+      const time = expect.any(String) as unknown;
+      expect(since.histories[String(empty.entry.id)]).toMatchObject({
+        generations: [[String(empty.entry.id), "0", "0", time, time, time, time, "null", time, "marker", "2"]],
+      });
+      expect(since.histories[String(doc)]).toMatchObject({
+        generations: [[String(doc), "1", "3", time, time, time, time, "null", time, "doc", "33"]],
+      });
     });
   });
 
