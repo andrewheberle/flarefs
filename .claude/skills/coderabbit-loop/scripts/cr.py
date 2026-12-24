@@ -4,9 +4,13 @@
   cr.py state <PR url>                      print the state as JSON
   cr.py wait  <PR url>                      block until CodeRabbit has answered, then print it
 
+Anyone can comment on a public repo, so only the comments of the account that
+owns the repo, and CodeRabbit's, are given in full. Other people's are counted,
+with links, and other bots' are left out.
+
 wait returns when no review is requested or running, every open thread that
-someone replied to has been answered or resolved, and every PR comment addressed
-to @coderabbitai has been answered.
+the owner replied to has been answered or resolved, and every PR comment the
+owner addressed to @coderabbitai has been answered.
 Exit status: 0 done, 8 timed out (the state is still printed), 1 error.
 """
 import argparse, html, json, re, subprocess, sys, time
@@ -17,12 +21,12 @@ QUERY = """
 query($owner:String!,$repo:String!,$num:Int!,$endCursor:String){
  repository(owner:$owner,name:$repo){pullRequest(number:$num){
   state isDraft labels(first:50){nodes{name}} headRefName headRefOid baseRefName isCrossRepository maintainerCanModify
-  reviews(last:100){nodes{author{login} submittedAt url commit{oid} body}}
-  comments(last:100){nodes{author{login} createdAt url body}}
+  reviews(last:100){nodes{author{login __typename} submittedAt url commit{oid} body}}
+  comments(last:100){nodes{author{login __typename} createdAt url body}}
   reviewThreads(first:50,after:$endCursor){pageInfo{hasNextPage endCursor}
    nodes{id isResolved isOutdated path line
     first:comments(first:1){nodes{databaseId url}}
-    comments(last:30){totalCount nodes{databaseId author{login} createdAt body}}}}
+    comments(last:30){totalCount nodes{databaseId url author{login __typename} createdAt body}}}}
  }}}"""
 
 
@@ -33,8 +37,29 @@ def gh(*args):
     return json.loads(r.stdout)
 
 
+def login(node):
+    return (node.get("author") or {}).get("login") or ""
+
+
+def by_owner(node, owner):
+    """Whether the account that owns the repo wrote it. It's the one account agents take decisions and
+    requests from, as anyone can write on a public repo. In an organization's repo no account matches."""
+    return login(node).lower() == owner.lower()
+
+
+def by_bot(node):
+    """Whether an app wrote it, such as CodeRabbit or Renovate, rather than a person."""
+    return (node.get("author") or {}).get("__typename") == "Bot"
+
+
 def is_bot(node):
-    return bool(BOT.match((node.get("author") or {}).get("login", "")))
+    """Whether CodeRabbit wrote it."""
+    return bool(BOT.match(login(node)))
+
+
+def asks_for_review(comment, owner):
+    """Whether a comment asks CodeRabbit for a review. Only the owner's do, as each spends the allowance."""
+    return by_owner(comment, owner) and bool(REQUEST.fullmatch(comment["body"]))
 
 
 def clean(body):
@@ -66,7 +91,7 @@ def body_findings(body):
     return "\n\n".join(kept)
 
 
-def review_status(comments, runs, reviews):
+def review_status(comments, runs, reviews, owner):
     """none, requested, in_progress or done."""
     # The marker also covers a push made during a review, when the check is on the old commit.
     if any(r["status"] != "completed" for r in runs) or any(
@@ -76,7 +101,7 @@ def review_status(comments, runs, reviews):
     # The check appears some seconds after the request. One that never starts is
     # given up on after ten minutes, as without the right label none will.
     recent = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 600))
-    asked = max((c["createdAt"] for c in comments if not is_bot(c) and REQUEST.fullmatch(c["body"])), default="")
+    asked = max((c["createdAt"] for c in comments if asks_for_review(c, owner)), default="")
     started = any(
         (r["started_at"] or "") >= asked and (r["conclusion"] != "skipped" or "rate limit" in (r["title"] or "").lower())
         for r in runs
@@ -109,6 +134,14 @@ def state(owner, repo, num):
     ]
     reviews = [r for r in pr["reviews"]["nodes"] if is_bot(r) and r["body"].strip()]
 
+    def readable(node):
+        return is_bot(node) or by_owner(node, owner)
+
+    def stranger(node):
+        return not readable(node) and not by_bot(node)
+
+    comments = pr["comments"]["nodes"]
+    left_out = [c["url"] for c in comments if stranger(c)] + [r["url"] for r in pr["reviews"]["nodes"] if stranger(r) and r["body"].strip()]
     open_threads, others = [], []
     for t in threads:
         notes = t["comments"]["nodes"]
@@ -119,11 +152,13 @@ def state(owner, repo, num):
             continue
         if t["isResolved"]:
             continue
+        left_out += [n["url"] for n in notes if stranger(n)]
+        notes = [n for n in notes if readable(n)]  # CodeRabbit's are among them, so it's never empty
         open_threads.append({
             "status": "needs_action" if is_bot(notes[-1]) else "awaiting_coderabbit",
             "path": t["path"], "line": t["line"], "outdated": t["isOutdated"],
             "reply_to": t["first"]["nodes"][0]["databaseId"], "url": t["first"]["nodes"][0]["url"],
-            "comments": [{"author": (n["author"] or {}).get("login"), "at": n["createdAt"], "body": clean(n["body"])} for n in notes],
+            "comments": [{"author": login(n), "at": n["createdAt"], "body": clean(n["body"])} for n in notes],
         })
 
     return {
@@ -131,7 +166,7 @@ def state(owner, repo, num):
         "labels": [l["name"] for l in pr["labels"]["nodes"]],
         "head_branch": pr["headRefName"], "head_sha": head, "base_branch": pr["baseRefName"],
         "from_fork": pr["isCrossRepository"], "maintainer_can_modify": pr["maintainerCanModify"],
-        "review": review_status(pr["comments"]["nodes"], runs, reviews),
+        "review": review_status(comments, runs, reviews, owner),
         "coderabbit_checks_on_head": runs,
         "open_threads": open_threads,
         "resolved_threads": sum(t["isResolved"] for t in threads),
@@ -140,13 +175,13 @@ def state(owner, repo, num):
             {"at": r["submittedAt"], "url": r["url"], "commit": (r["commit"] or {}).get("oid"), "text": f}
             for r in reviews if (f := body_findings(r["body"]))
         ],
-        # Everything but the walkthrough: answers to body findings, and CodeRabbit's replies.
+        # The owner's and CodeRabbit's, but for the walkthrough: answers to body findings, and CodeRabbit's replies.
         "pr_comments": [
-            {"author": (c["author"] or {}).get("login"), "at": c["createdAt"], "url": c["url"], "body": clean(c["body"])[:3000]}
-            for c in pr["comments"]["nodes"]
-            if "summarize by coderabbit.ai" not in c["body"]
-            and (is_bot(c) or "coderabbit" in c["body"].lower() or not (c["author"] or {}).get("login", "").endswith(("codecov", "[bot]", "socket-security")))
+            {"author": login(c), "at": c["createdAt"], "url": c["url"], "body": clean(c["body"])[:3000]}
+            for c in comments if readable(c) and "summarize by coderabbit.ai" not in c["body"]
         ],
+        # Other people's, on the PR, in its reviews and in CodeRabbit's open threads: to mention, not to read.
+        "comments_by_others": {"count": len(left_out), "links": left_out},
     }
 
 

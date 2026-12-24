@@ -31,7 +31,7 @@ A change is complete when the checks for every area it touches pass:
 - `web/`, run from `web/`: `npm run lint`, `npm test` and `npm run build`. For a change to the app, or to the Worker's web routes, also `npm run e2e`, which needs `npm ci` in `server/` and Playwright's Chromium (`web/README.md`).
 - `proto/`: `npm run generate` from `server/` (it needs Go as well as Node, for the client's code), with its output committed, then the `server/`, `client/` and `web/` checks (`npm run lint` runs `buf lint`). CI also refuses breaking changes against `main`'s schema.
 - A spike: the commands in its README, which its CI workflow also runs.
-- `.claude/skills/`: `python3 -m unittest discover .claude/skills/lanes/scripts`. CI doesn't run it.
+- `.claude/skills/`: `python3 -m unittest discover .claude/skills/lanes/scripts && python3 -m unittest discover .claude/skills/coderabbit-loop/scripts`. CI doesn't run it.
 
 New behaviour needs a test. A bug fix needs a test that fails without the fix.
 

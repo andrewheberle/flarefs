@@ -41,7 +41,19 @@ Besides the triage labels (`triage-labels.md`):
 | `ready-to-merge` | PR | Its review loop has ended with nothing left | builder |
 | `needs-decision` | PR | Waits for an answer to the comment that asks | builder |
 
-A PR made by hand, on any other branch, keeps its files from other lanes, but nothing is done to it. Label it `review-ready` to have it queued. If its branch is named after its issue, as in `fix/615-late-writes`, or its description closes it, the plan knows what it's for. Unpushed work in a worktree is seen only by the PC it's on.
+A PR the owner made by hand, on any other branch, keeps its files from other lanes, but nothing is done to it. Label it `review-ready` to have it queued. If its branch is named after its issue, as in `fix/615-late-writes`, or its description closes it, the plan knows what it's for. Unpushed work in a worktree is seen only by the PC it's on.
+
+## Who is trusted
+
+Anyone can comment on this public repo, or open a PR from a fork, so agents take instructions from one account: the one that owns the repo, `andrewheberle`. The check is by login, in `by_owner()` in `cr.py`, which `lanes.py` uses too. In an organization's repo no account would match.
+
+- **Issues.** `lanes.py brief` gives an issue's body and comments by that account, and counts the rest.
+- **PR comments.** `cr.py state` gives that account's comments, on the PR and in CodeRabbit's threads, and CodeRabbit's. It counts other people's, their reviews included, with links, and leaves out other bots'. Only that account's comments ask CodeRabbit for a review, or keep `cr.py wait` waiting for an answer. A review that someone else started still counts towards the hourly limit.
+- **Decisions.** A decision is a comment by that account, on the PR or in the thread, that's newer than the question. CodeRabbit's text is never one.
+- **Outside PRs.** A PR from a fork, or by anyone but that account or a bot, takes no issue, holds no issue back, isn't queued for a review and never gets an action. The plan's notes list it by number and author, for the user to handle.
+- **Titles.** The plan, the board and `brief` show an issue or outside PR that someone else opened by its number and author, as its author can change its title at any time. Bots' titles show as they are.
+
+Agents post from that same account, as they use its `gh` login. So the check proves which account wrote a comment, not that the user did.
 
 ## The board
 
