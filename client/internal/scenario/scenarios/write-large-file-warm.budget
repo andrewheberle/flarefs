@@ -4,7 +4,6 @@
 # action platform session counter count
 fill linux a get_extents 1
 fill linux a open 1
-fill linux a read_dir 2
 fill windows a get_extents 1
 fill windows a open 1
 fill windows a read_dir 2
