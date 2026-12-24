@@ -3598,8 +3598,8 @@ func TestCopyAtAPathChangedWhileChecked(t *testing.T) {
 	}
 }
 
-// disconnectedErr is a call's error once the reconnect timeout has passed.
-var disconnectedErr = fmt.Errorf("the reconnect timeout has passed: %w", session.ErrDisconnected)
+// errPastReconnect is a call's error once the reconnect timeout has passed.
+var errPastReconnect = fmt.Errorf("the reconnect timeout has passed: %w", session.ErrDisconnected)
 
 // wantSavedInTheFile checks that s has want in a.txt, and no Conflicted copy.
 func wantSavedInTheFile(t *testing.T, s *server, want string) {
@@ -3627,8 +3627,8 @@ func TestNextSaveAfterALostReply(t *testing.T) {
 	}{
 		{"plain, a short drop", false, []lose{{"commit", true, nil}}, false},
 		{"held, a short drop", true, []lose{{"commit", true, nil}}, false},
-		{"plain, a drop longer than the reconnect timeout", false, []lose{{"commit", true, nil}, {"get_extents", false, disconnectedErr}}, true},
-		{"held, a drop longer than the reconnect timeout", true, []lose{{"commit", true, nil}, {"get_extents", false, disconnectedErr}}, true},
+		{"plain, a drop longer than the reconnect timeout", false, []lose{{"commit", true, nil}, {"get_extents", false, errPastReconnect}}, true},
+		{"held, a drop longer than the reconnect timeout", true, []lose{{"commit", true, nil}, {"get_extents", false, errPastReconnect}}, true},
 		{"plain, no reply on a live connection", false, []lose{{"commit", true, session.ErrNoReply}}, true},
 		{"held, no reply on a live connection", true, []lose{{"commit", true, session.ErrNoReply}}, true},
 		{"two in a row", false, []lose{{"commit", true, session.ErrNoReply}, {"commit", true, session.ErrNoReply}}, true},
@@ -3699,7 +3699,7 @@ func (l *landsLater) Call(ctx context.Context, m *flarefsv1.ClientMessage) (*fla
 		return nil, session.ErrConnectionLost
 	case m.GetGetExtents() != nil && l.checks > 0:
 		l.checks--
-		return nil, disconnectedErr
+		return nil, errPastReconnect
 	}
 	return l.server.Call(ctx, m)
 }

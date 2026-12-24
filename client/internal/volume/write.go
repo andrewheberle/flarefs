@@ -101,8 +101,10 @@ func (f *FS) newHandle(ctx context.Context, e vfs.Entry, h uint64, empty bool, o
 	fh := f.handleOn(e, h, empty, o, kept)
 	if !e.Folder {
 		c, behind := f.acquire(e.ID, e.Generation)
-		if behind && fh.writable && !empty && c.InDoubt() && f.settleDoubts(ctx, e.ID, e.Generation, c) {
-			behind = false
+		if behind && fh.writable && !empty && c.InDoubt() {
+			f.settleDoubts(ctx, e.ID, e.Generation, c)
+			// Settled here, or by another open meanwhile.
+			behind = c.Generation() < e.Generation
 		}
 		fh.copy, fh.stale = c, behind && !empty
 	}
@@ -280,7 +282,7 @@ func markStale(hs []*handle, gen uint64, maybeOwn bool) int {
 		if h.writable && gen > h.foreign {
 			h.foreign = gen
 		}
-		if h.writable && !h.stale && gen > h.gen && !(maybeOwn && h.ownMaybe()) {
+		if h.writable && !h.stale && gen > h.gen && (!maybeOwn || !h.ownMaybe()) {
 			h.stale = true
 			marked++
 		}
