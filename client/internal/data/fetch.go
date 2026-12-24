@@ -320,6 +320,12 @@ func (f HTTPFetcher) try(ctx context.Context, method string, hash [32]byte, body
 		req.Body, _ = req.GetBody()
 		// The server requires it.
 		req.ContentLength = int64(len(body))
+		// Not a mistake: with this key in the map, net/http takes the PUT as
+		// safe to send again, and as it has no value, it isn't sent. So if a
+		// reused connection turns out to be closed, net/http replaces it at
+		// once, as it does for a GET (#639). It's safe, as a chunk is named by
+		// its hash.
+		req.Header["Idempotency-Key"] = nil
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	if f.Passes != nil {
