@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
@@ -387,6 +388,177 @@ func TestExtentCacheChangesDuringCall(t *testing.T) {
 			if _, ok := x.Peek(id); ok {
 				t.Error("the content was cached as current, though something happened during the call")
 			}
+		})
+	}
+}
+
+// TestExtentCacheRefresh checks that a refresh after a push brings the
+// file's extents up to date, by asking only for what changed, and gives the
+// extents whose chunks the content held before the push didn't have, once
+// each, so they can be fetched before they're read: even if a read brought
+// the new content first.
+func TestExtentCacheRefresh(t *testing.T) {
+	ext := func(name byte, length uint32) *flarefsv1.Extent {
+		return &flarefsv1.Extent{Sha256: bytes.Repeat([]byte{name}, 32), Length: length}
+	}
+	const id = 7
+	first := &flarefsv1.GetExtentsResult{Generation: 1, Size: 6, Extents: []*flarefsv1.Extent{ext('a', 1), ext('b', 2), ext('c', 3)}}
+	content := []*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}}
+	tests := []struct {
+		name string
+		// held says whether the cache held the first content before the push.
+		held  bool
+		delta *flarefsv1.GetExtentsResult
+		whole *flarefsv1.GetExtentsResult
+		push  bool
+		// readFirst has a read bring the new content before the refresh.
+		readFirst bool
+		// want names the new extents, and calls says since what each call
+		// asked, after the first.
+		want  string
+		calls []uint64
+	}{
+		{
+			name: "one chunk replaced", held: true, push: true,
+			delta: &flarefsv1.GetExtentsResult{Generation: 2, Size: 9, Delta: &flarefsv1.Delta{Extents: 3, Splices: []*flarefsv1.Splice{{At: 1, Remove: 1, Insert: []*flarefsv1.Extent{ext('x', 5)}}}}},
+			want:  "x", calls: []uint64{1},
+		},
+		{
+			name: "a chunk moved and one added twice", held: true, push: true,
+			delta: &flarefsv1.GetExtentsResult{Generation: 2, Size: 8, Delta: &flarefsv1.Delta{Extents: 5, Splices: []*flarefsv1.Splice{{At: 0, Remove: 1}, {At: 3, Insert: []*flarefsv1.Extent{ext('y', 1), ext('a', 1), ext('y', 1)}}}}},
+			want:  "y", calls: []uint64{1},
+		},
+		{
+			name: "a read first", held: true, push: true, readFirst: true,
+			delta: &flarefsv1.GetExtentsResult{Generation: 2, Size: 9, Delta: &flarefsv1.Delta{Extents: 3, Splices: []*flarefsv1.Splice{{At: 1, Remove: 1, Insert: []*flarefsv1.Extent{ext('x', 5)}}}}},
+			want:  "x", calls: nil,
+		},
+		{
+			name: "no push since", held: true,
+			want: "", calls: nil,
+		},
+		{
+			name: "nothing held", push: true,
+			whole: &flarefsv1.GetExtentsResult{Generation: 2, Size: 3, Extents: []*flarefsv1.Extent{ext('p', 1), ext('q', 2)}},
+			want:  "pq", calls: []uint64{0},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &fakeCaller{results: map[uint64]*flarefsv1.GetExtentsResult{id: first}, deltas: map[uint64]*flarefsv1.GetExtentsResult{id: tt.delta}}
+			x := NewExtentCache(f, nil)
+			if tt.held {
+				if _, err := x.Get(t.Context(), id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tt.whole != nil {
+				f.results[id] = tt.whole
+			}
+			before := x.Held(id)
+			if tt.push {
+				x.Apply(content)
+			}
+			if tt.readFirst {
+				if _, err := x.Get(t.Context(), id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.since = nil
+			c, fresh, err := x.Refresh(t.Context(), id, before)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got string
+			for _, e := range fresh {
+				got += string(e.Hash[:1])
+				if i := c.locate(e.Offset); i == len(c.Extents) || c.Extents[i] != e {
+					t.Errorf("extent %q at %d isn't the content's", e.Hash[:1], e.Offset)
+				}
+			}
+			if got != tt.want {
+				t.Errorf("new extents %q, want %q", got, tt.want)
+			}
+			if !slices.Equal(f.since, tt.calls) {
+				t.Errorf("calls since %v, want %v", f.since, tt.calls)
+			}
+			if p, ok := x.Peek(id); !ok || p.Generation != c.Generation {
+				t.Errorf("Peek found Generation %d (%v), want %d, as current", p.Generation, ok, c.Generation)
+			}
+		})
+	}
+}
+
+// gatedCaller answers GetExtents with result, once gate is closed, and
+// counts the calls.
+type gatedCaller struct {
+	gate   chan struct{}
+	calls  atomic.Int32
+	result func() *flarefsv1.GetExtentsResult
+}
+
+func (g *gatedCaller) Call(ctx context.Context, _ *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+	g.calls.Add(1)
+	select {
+	case <-g.gate:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return &flarefsv1.Reply{Result: &flarefsv1.Reply_GetExtents{GetExtents: g.result()}}, nil
+}
+
+// TestExtentCacheSharesCalls checks that a Get while another asks for the
+// same file's changes, such as a reread during the refresh a push started,
+// waits for that call rather than making its own, unless a push or a
+// reconnect came since that call was made, or its caller gave up.
+func TestExtentCacheSharesCalls(t *testing.T) {
+	const id = 7
+	content := []*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}}
+	tests := []struct {
+		name string
+		// between runs once the first call is under way, before the Get.
+		between   func(x *ExtentCache, cancel context.CancelFunc)
+		wantCalls int32
+	}{
+		{"nothing", func(*ExtentCache, context.CancelFunc) {}, 2},
+		{"another push", func(x *ExtentCache, _ context.CancelFunc) { x.Apply(content) }, 3},
+		{"a reconnect", func(x *ExtentCache, _ context.CancelFunc) { x.Reset() }, 3},
+		{"the first caller gave up", func(_ *ExtentCache, cancel context.CancelFunc) { cancel() }, 3},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var gen atomic.Uint64
+				g := &gatedCaller{gate: make(chan struct{}), result: func() *flarefsv1.GetExtentsResult {
+					return &flarefsv1.GetExtentsResult{Generation: gen.Add(1), Size: 3, Extents: []*flarefsv1.Extent{{Sha256: make([]byte, 32), Length: 3}}}
+				}}
+				x := NewExtentCache(g, nil)
+				close(g.gate)
+				if _, err := x.Get(t.Context(), id); err != nil {
+					t.Fatal(err)
+				}
+				g.gate = make(chan struct{})
+				x.Apply(content)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				go func() { _, _, _ = x.Refresh(ctx, id, x.Held(id)) }()
+				synctest.Wait()
+				tt.between(x, cancel)
+				got := make(chan Content)
+				go func() {
+					c, err := x.Get(t.Context(), id)
+					if err != nil {
+						t.Error(err)
+					}
+					got <- c
+				}()
+				synctest.Wait()
+				close(g.gate)
+				<-got
+				if n := g.calls.Load(); n != tt.wantCalls {
+					t.Errorf("%d calls, want %d", n, tt.wantCalls)
+				}
+			})
 		})
 	}
 }

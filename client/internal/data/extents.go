@@ -124,6 +124,17 @@ type ExtentCache struct {
 	// may be used to ask from.
 	resets uint64
 	byID   map[uint64]cachedContent
+	// asking holds, by file ID, the call under way for a file's content
+	// that a Get may wait for: until a push or a Reset, which may make its
+	// answer out of date before it's made.
+	asking map[uint64]*asking
+}
+
+// asking is one call for a file's content, which Gets share.
+type asking struct {
+	done chan struct{}
+	c    Content
+	err  error
 }
 
 // cachedContent is a file's content in the cache: stale if a push has said
@@ -138,28 +149,90 @@ func NewExtentCache(c Caller, log *slog.Logger) *ExtentCache {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	return &ExtentCache{call: c, log: log, byID: map[uint64]cachedContent{}}
+	return &ExtentCache{call: c, log: log, byID: map[uint64]cachedContent{}, asking: map[uint64]*asking{}}
 }
 
-// Get returns the file's current content.
+// Get returns the file's current content. While another Get asks the
+// server for it, it waits for that call's answer rather than making its own,
+// unless that call fails, as when its caller gives up.
 func (x *ExtentCache) Get(ctx context.Context, id uint64) (Content, error) {
-	x.mu.Lock()
-	held, ok := x.byID[id]
-	epoch, resets := x.epoch, x.resets
-	x.mu.Unlock()
-	if ok && !held.stale {
-		return held.Content, nil
+	for {
+		x.mu.Lock()
+		held, ok := x.byID[id]
+		if ok && !held.stale {
+			x.mu.Unlock()
+			return held.Content, nil
+		}
+		if a := x.asking[id]; a != nil {
+			x.mu.Unlock()
+			select {
+			case <-a.done:
+			case <-ctx.Done():
+				return Content{}, ctx.Err()
+			}
+			if a.err == nil {
+				return a.c, nil
+			}
+			continue
+		}
+		a := &asking{done: make(chan struct{})}
+		x.asking[id] = a
+		epoch, resets := x.epoch, x.resets
+		x.mu.Unlock()
+
+		a.c, a.err = x.fetch(ctx, id, held.Content, resets)
+		x.mu.Lock()
+		if a.err == nil && x.epoch == epoch {
+			x.byID[id] = cachedContent{Content: a.c}
+		}
+		if x.asking[id] == a {
+			delete(x.asking, id)
+		}
+		x.mu.Unlock()
+		close(a.done)
+		if a.err != nil {
+			return Content{}, a.err
+		}
+		return a.c, nil
 	}
-	c, err := x.fetch(ctx, id, held.Content, resets)
+}
+
+// Refresh brings the file's content up to date, as Get does, for a file
+// whose content a push said changed. It also returns the extents of chunks
+// before didn't have, in the content's order and once each, which a read of
+// the file would have to fetch: every extent, if before has none. before is
+// what Held gave just before the push was applied, so a read that brings the
+// new content first doesn't hide what the push changed.
+func (x *ExtentCache) Refresh(ctx context.Context, id uint64, before Content) (Content, []Extent, error) {
+	c, err := x.Get(ctx, id)
 	if err != nil {
-		return Content{}, err
+		return Content{}, nil, err
 	}
+	return c, c.newSince(before), nil
+}
+
+// Held returns the file's content as cached, even if a push has said it
+// changed since, without a call; none if nothing is cached.
+func (x *ExtentCache) Held(id uint64) Content {
 	x.mu.Lock()
-	if x.epoch == epoch {
-		x.byID[id] = cachedContent{Content: c}
+	defer x.mu.Unlock()
+	return x.byID[id].Content
+}
+
+// newSince returns c's extents of chunks before has none of, once each.
+func (c Content) newSince(before Content) []Extent {
+	seen := make(map[[32]byte]bool, len(before.Extents))
+	for _, e := range before.Extents {
+		seen[e.Hash] = true
 	}
-	x.mu.Unlock()
-	return c, nil
+	var fresh []Extent
+	for _, e := range c.Extents {
+		if !seen[e.Hash] {
+			seen[e.Hash] = true
+			fresh = append(fresh, e)
+		}
+	}
+	return fresh
 }
 
 // fetch asks the server for the file's current content: only for what
@@ -237,6 +310,7 @@ func (x *ExtentCache) Put(id uint64, c Content) {
 	defer x.mu.Unlock()
 	x.epoch++
 	x.byID[id] = cachedContent{Content: c}
+	delete(x.asking, id)
 }
 
 // Apply marks stale the extents of files whose content a push or a catch-up
@@ -250,12 +324,14 @@ func (x *ExtentCache) Apply(changes []*flarefsv1.Change) {
 	for _, ch := range changes {
 		switch ch.GetKind() {
 		case flarefsv1.ChangeKind_CHANGE_KIND_CONTENT:
+			delete(x.asking, ch.GetId())
 			if c, ok := x.byID[ch.GetId()]; ok && (ch.GetEntry() == nil || ch.GetEntry().GetGeneration() != c.Generation) {
 				c.stale = true
 				x.byID[ch.GetId()] = c
 			}
 		case flarefsv1.ChangeKind_CHANGE_KIND_UNLINKED:
 			delete(x.byID, ch.GetId())
+			delete(x.asking, ch.GetId())
 		}
 	}
 }
@@ -269,4 +345,5 @@ func (x *ExtentCache) Reset() {
 	x.epoch++
 	x.resets++
 	x.byID = map[uint64]cachedContent{}
+	x.asking = map[uint64]*asking{}
 }

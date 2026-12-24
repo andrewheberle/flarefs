@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/data"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
@@ -24,6 +25,7 @@ type fakeServer struct {
 	gen     uint64
 	chunks  map[[32]byte][]byte
 	extents int // GetExtents calls
+	fetches int // chunk downloads
 }
 
 func newFakeServer(content string) *fakeServer {
@@ -79,11 +81,18 @@ func sendByCall(ctx context.Context, c meta.Caller, m *flarefsv1.ClientMessage) 
 func (s *fakeServer) Fetch(_ context.Context, hash [32]byte) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.fetches++
 	b, ok := s.chunks[hash]
 	if !ok {
 		return nil, data.ErrNoChunk
 	}
 	return b, nil
+}
+
+func (s *fakeServer) fetchCalls() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fetches
 }
 
 func (s *fakeServer) extentCalls() int {
@@ -98,6 +107,8 @@ func newFS(t *testing.T, s *fakeServer) *FS {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Close stops the prefetches a push starts, before the folder goes.
+	t.Cleanup(store.Close)
 	if err := store.SetKey(make([]byte, data.KeyLength)); err != nil {
 		t.Fatal(err)
 	}
@@ -167,6 +178,117 @@ func TestOpenRead(t *testing.T) {
 			}
 			if err := first.Close(); err != nil {
 				t.Error(err)
+			}
+		})
+	}
+}
+
+// serverCounts are the GetExtents calls and chunk downloads a fakeServer
+// answered.
+type serverCounts struct{ extents, fetches int }
+
+// TestPushPrefetchesOpenFile checks that a push of another Session's change
+// to a file open here brings its extents and new chunks in the background,
+// so reading it again makes no call and downloads nothing (#508). A file
+// that isn't open is left until it's read.
+func TestPushPrefetchesOpenFile(t *testing.T) {
+	tests := []struct {
+		name string
+		// open keeps the file open across the push of content.
+		open    bool
+		content string
+		// before is what the server was asked for once the push is
+		// handled, and after once the file is read again.
+		before, after serverCounts
+	}{
+		{"open here", true, "second", serverCounts{extents: 2, fetches: 2}, serverCounts{extents: 2, fetches: 2}},
+		{"closed", false, "second", serverCounts{extents: 1, fetches: 1}, serverCounts{extents: 2, fetches: 2}},
+		// As Windows truncates a file it overwrites, before the Commit's
+		// push: there's nothing to prefetch.
+		{"emptied", true, "", serverCounts{extents: 1, fetches: 1}, serverCounts{extents: 2, fetches: 1}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newFakeServer("first")
+			fsys := newFS(t, s)
+			first, err := fsys.OpenRead(t.Context(), 3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			read(t, first)
+			if !tt.open {
+				if err := first.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s.set(tt.content)
+			fsys.Apply([]*flarefsv1.Change{{Id: 3, Parent: 1, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT, Entry: &flarefsv1.Entry{
+				Id: 3, Parent: 1, Name: "a.txt", Kind: flarefsv1.Kind_KIND_FILE, Size: uint64(len(tt.content)), Generation: 2,
+			}}})
+			fsys.refreshes.Wait()
+			counts := func() serverCounts { return serverCounts{extents: s.extentCalls(), fetches: s.fetchCalls()} }
+			// The prefetch runs in the Store's background.
+			for deadline := time.Now().Add(5 * time.Second); counts() != tt.before && time.Now().Before(deadline); {
+				time.Sleep(time.Millisecond)
+			}
+			if got := counts(); got != tt.before {
+				t.Errorf("after the push, %+v, want %+v", got, tt.before)
+			}
+			again, err := fsys.OpenRead(t.Context(), 3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := read(t, again); got != tt.content {
+				t.Errorf("read %q again, want %q", got, tt.content)
+			}
+			if got := counts(); got != tt.after {
+				t.Errorf("after reading again, %+v, want %+v", got, tt.after)
+			}
+			if err := again.Close(); err != nil {
+				t.Error(err)
+			}
+			if tt.open {
+				if err := first.Close(); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}
+}
+
+// TestPrefetchLimit checks that a push prefetches the new chunks that
+// aren't cached, in the file's order, up to prefetchLimit, and leaves the
+// rest from the first that would pass it.
+func TestPrefetchLimit(t *testing.T) {
+	const mib = 1 << 20
+	tests := []struct {
+		name    string
+		lengths []uint32
+		// cached says which chunks are cached already.
+		cached []bool
+		want   int
+	}{
+		{"none", nil, nil, 0},
+		{"under", []uint32{mib, 2 * mib}, nil, 2},
+		{"exactly", []uint32{4 * mib, 4 * mib}, nil, 2},
+		{"over", []uint32{4 * mib, 3 * mib, 2 * mib, 1}, nil, 2},
+		{"the first over", []uint32{4 * mib, 4 * mib, 1}, nil, 2},
+		{"cached chunks don't count", []uint32{4 * mib, 4 * mib, 4 * mib}, []bool{false, true, false}, 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var fresh []data.Extent
+			cached := map[[32]byte]bool{}
+			var off int64
+			for i, n := range tt.lengths {
+				e := data.Extent{Hash: [32]byte{byte(i + 1)}, Offset: off, Length: n}
+				fresh = append(fresh, e)
+				cached[e.Hash] = i < len(tt.cached) && tt.cached[i]
+				off += int64(n)
+			}
+			got := toPrefetch(fresh, func(h [32]byte) bool { return cached[h] })
+			if len(got) != tt.want {
+				t.Errorf("prefetches %d chunks, want %d", len(got), tt.want)
 			}
 		})
 	}

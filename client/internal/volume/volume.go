@@ -16,6 +16,7 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/data"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/meta"
+	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
 	"github.com/andrewheberle/flarefs/client/internal/work"
 )
@@ -137,6 +138,10 @@ type FS struct {
 	// came between an Open's reply and its handle being added.
 	opening      int
 	pushedDuring map[uint64]uint64
+
+	// refreshes tracks the refreshes of open files' extents that pushes
+	// started, for tests to wait for.
+	refreshes sync.WaitGroup
 
 	// holdersLogged limits how often a refused open logs who holds a file.
 	holdersLogged holdersLogged
@@ -375,8 +380,10 @@ func (f *FS) Truncate(ctx context.Context, id uint64, size int64) error {
 // doesn't block.
 func (f *FS) Apply(changes []*flarefsv1.Change) {
 	f.noteVersions(changes)
+	held := f.heldBefore(changes)
 	f.extents.Apply(changes)
 	f.Cache.Apply(changes)
+	f.prefetchOpen(changes, held)
 	for _, c := range changes {
 		if c.GetKind() != flarefsv1.ChangeKind_CHANGE_KIND_CONTENT || c.GetEntry() == nil {
 			continue
@@ -395,6 +402,99 @@ func (f *FS) Apply(changes []*flarefsv1.Change) {
 				slog.Uint64("id", c.GetId()))
 		}
 	}
+}
+
+// prefetchLimit is the most bytes of new chunks a push of another Session's
+// change to a file open here fetches ahead of a read (#508). Past it, the
+// rest are fetched when they're read.
+const prefetchLimit = 8 << 20
+
+// refreshTimeout bounds a refresh's GetExtents call.
+const refreshTimeout = 30 * time.Second
+
+// prefetchOpen starts, for each file open here whose content changes say
+// another Session changed, unless to empty, a refresh of its extents in the background,
+// asking only for what changed (ADR 0039), and prefetches the new chunks,
+// up to prefetchLimit, through readahead's places, so they queue behind
+// reads. A read of the file again then makes no call, and finds the chunks
+// cached or on their way, as the server pushes no extents: it doesn't know
+// who has a file open to read (ADR 0006).
+// held is the content each change found cached, from heldBefore.
+func (f *FS) prefetchOpen(changes []*flarefsv1.Change, held []data.Content) {
+	if f.chunks == nil {
+		return
+	}
+	for i, c := range changes {
+		if c.GetKind() != flarefsv1.ChangeKind_CHANGE_KIND_CONTENT {
+			continue
+		}
+		if e := c.GetEntry(); e != nil && e.GetSize() == 0 {
+			// Nothing to prefetch, as when Windows truncates a file it
+			// overwrites, a push before the one of the content written.
+			continue
+		}
+		id := c.GetId()
+		f.hmu.Lock()
+		open := len(f.handles[id]) > 0
+		f.hmu.Unlock()
+		if !open {
+			continue
+		}
+		before := held[i]
+		f.refreshes.Go(func() {
+			// Apply has no context: a push isn't any call's.
+			ctx, cancel := context.WithTimeout(context.Background(), refreshTimeout)
+			defer cancel()
+			f.refresh(ctx, id, before)
+		})
+	}
+}
+
+// heldBefore returns, for each change, the content of the file it's about
+// as cached before the push is applied: what the push's new chunks are new
+// to, though a read may bring them before its refresh runs.
+func (f *FS) heldBefore(changes []*flarefsv1.Change) []data.Content {
+	held := make([]data.Content, len(changes))
+	for i, c := range changes {
+		if c.GetKind() == flarefsv1.ChangeKind_CHANGE_KIND_CONTENT {
+			held[i] = f.extents.Held(c.GetId())
+		}
+	}
+	return held
+}
+
+// refresh is prefetchOpen's work for the file id, whose content before the
+// push was before.
+func (f *FS) refresh(ctx context.Context, id uint64, before data.Content) {
+	ctx, span := tracing.Start(ctx, "refresh pushed extents")
+	tracing.SetID(span, id)
+	var err error
+	defer tracing.End(span, &err)
+	var fresh []data.Extent
+	if _, fresh, err = f.extents.Refresh(ctx, id, before); err != nil {
+		f.log.DebugContext(ctx, "refreshing the extents of a file another Session changed", slog.Uint64("id", id), slog.Any("err", err))
+		return
+	}
+	for _, e := range toPrefetch(fresh, f.chunks.Has) {
+		f.chunks.Prefetch(ctx, e)
+	}
+}
+
+// toPrefetch returns the first of the new extents whose chunks aren't
+// cached, up to prefetchLimit bytes.
+func toPrefetch(fresh []data.Extent, cached func([32]byte) bool) []data.Extent {
+	var out []data.Extent
+	var n int64
+	for _, e := range fresh {
+		if cached(e.Hash) {
+			continue
+		}
+		if n += int64(e.Length); n > prefetchLimit {
+			break
+		}
+		out = append(out, e)
+	}
+	return out
 }
 
 // CatchUp brings both caches up to date with the changes made while the

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,10 +17,14 @@ import (
 
 // pushedBehind is the server, with a push that arrives right behind the
 // reply to a call of a kind: after the reply is recorded, and before the
-// call returns.
+// call returns. Calls can come at once, as a push starts a refresh of a file
+// open here in the background, so each callback is claimed under mu and run
+// without it.
 type pushedBehind struct {
 	*server
 	kind string
+
+	mu sync.Mutex
 	// push reports whether it pushed. Until it has, it's tried behind each
 	// reply of the kind.
 	push func() bool
@@ -27,14 +32,46 @@ type pushedBehind struct {
 	next func()
 }
 
+// arm sets the push, and next, if not nil, to run before the call after it.
+func (p *pushedBehind) arm(push func() bool, next func()) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.push, p.next = push, next
+}
+
+// pending reports whether the push hasn't been made, and takes next if it
+// hasn't run.
+func (p *pushedBehind) pending() (push bool, next func()) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	next, p.next = p.next, nil
+	return p.push != nil, next
+}
+
 func (p *pushedBehind) Call(ctx context.Context, m *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
-	if next := p.next; next != nil && p.push == nil {
-		p.next = nil
+	p.mu.Lock()
+	var next func()
+	if p.push == nil {
+		next, p.next = p.next, nil
+	}
+	p.mu.Unlock()
+	if next != nil {
 		next()
 	}
 	reply, err := p.server.Call(ctx, m)
-	if err == nil && p.push != nil && session.CallKind(m) == p.kind && p.push() {
-		p.push = nil
+	if err != nil || session.CallKind(m) != p.kind {
+		return reply, err
+	}
+	p.mu.Lock()
+	push := p.push
+	p.push = nil
+	p.mu.Unlock()
+	if push != nil && !push() {
+		p.mu.Lock()
+		if p.push == nil {
+			p.push = push
+		}
+		p.mu.Unlock()
 	}
 	return reply, err
 }
@@ -188,7 +225,7 @@ func TestPushBehindAReplyWins(t *testing.T) {
 			if _, err := v.ReadDir(t.Context(), id); err != nil {
 				t.Fatal(err)
 			}
-			c.push = func() bool {
+			push := func() bool {
 				s.mu.Lock()
 				_, ok := s.find(tt.path)
 				s.mu.Unlock()
@@ -204,16 +241,16 @@ func TestPushBehindAReplyWins(t *testing.T) {
 					t.Errorf("the cache has attributes %#x, want the push's %#x", e.Attributes, theirs)
 				}
 			}
-			c.next = check
+			c.arm(push, check)
 			if err := call(); err != nil {
 				t.Fatal(err)
 			}
-			if c.push != nil {
+			pushing, next := c.pending()
+			if pushing {
 				t.Fatalf("no %s call was made", tt.kind)
 			}
-			if c.next != nil {
-				c.next = nil
-				check()
+			if next != nil {
+				next()
 			}
 		})
 	}
@@ -229,14 +266,14 @@ func TestPushedNameBehindARemovalStays(t *testing.T) {
 	if _, err := v.ReadDir(t.Context(), docs); err != nil {
 		t.Fatal(err)
 	}
-	c.push = func() bool {
+	c.arm(func() bool {
 		s.mu.Lock()
 		s.files[50] = &sfile{parent: 2, name: "a.txt", gen: 1}
 		e := s.entry(50)
 		s.mu.Unlock()
 		v.Apply([]*flarefsv1.Change{{Id: 50, Parent: 2, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CREATED, Entry: e}})
 		return true
-	}
+	}, nil)
 	if err := v.Unlink(t.Context(), docs, "a.txt", false); err != nil {
 		t.Fatal(err)
 	}
@@ -259,14 +296,14 @@ func TestFolderRemovedElsewhereBehindItsCreateGoes(t *testing.T) {
 	if _, err := v.ReadDir(t.Context(), docs); err != nil {
 		t.Fatal(err)
 	}
-	c.push = func() bool {
+	c.arm(func() bool {
 		id := s.idOf(t, "Docs", "New")
 		s.mu.Lock()
 		delete(s.files, id)
 		s.mu.Unlock()
 		v.Apply([]*flarefsv1.Change{{Id: id, Parent: 2, Kind: flarefsv1.ChangeKind_CHANGE_KIND_UNLINKED}})
 		return true
-	}
+	}, nil)
 	if _, err := v.Mkdir(t.Context(), docs, "New"); err != nil {
 		t.Fatal(err)
 	}
@@ -312,15 +349,15 @@ func TestCommitBehindASaveIsRead(t *testing.T) {
 				s.loseHeld = landedThenLost
 				s.mu.Unlock()
 			}
-			c.push = func() bool {
+			c.arm(func() bool {
 				s.commitElsewhere(3, []byte("theirs, newer"))
 				v.Apply([]*flarefsv1.Change{s.contentChange(3)})
 				return true
-			}
+			}, nil)
 			// The open is told that another machine changed the file.
 			_ = h.Flush(ctx)
 			_ = h.Close()
-			if c.push != nil {
+			if pushing, _ := c.pending(); pushing {
 				t.Fatalf("no %s call was made", tt.kind)
 			}
 			check := func(when string) {
