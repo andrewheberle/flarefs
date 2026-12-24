@@ -3,11 +3,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/url"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -41,6 +43,7 @@ type historyFlags struct {
 	deleted        string
 	// deletedSet is whether --deleted was given, as "" lists the whole Volume.
 	deletedSet bool
+	json       bool
 }
 
 // historyConfig is a validated history request.
@@ -59,6 +62,8 @@ type historyConfig struct {
 	// deleted is set to list deleted files, or restore one, instead of a
 	// file's Generations.
 	deleted *deletedConfig
+	// json is set to print JSON objects, one a line, for scripts.
+	json bool
 }
 
 // deletedConfig is a validated request about deleted files.
@@ -96,6 +101,8 @@ func newHistoryCommand(env environment) *historyCommand {
 				"With --restore <id> as well, restores that deleted file's newest kept Generation to the path it had, recreating its folders, "+
 				"and refuses if the name is taken. The restored file gets the deleted file's history back, so its earlier Generations can then be listed and restored as above. "+
 				"With --beside as well, restores it into a new file beside that path instead, leaving the history with the deleted file.\n\n"+
+				"With --json, prints each Generation, deleted file or restore as one JSON object a line, with times in UTC. "+
+				"docs/using.md lists the fields.\n\n"+
 				"<path> and <path-prefix> are from the Volume's root, with / or \\ between names. "+
 				credentialHelp),
 			simplecommand.WithArgs(cobra.RangeArgs(2, 3)),
@@ -115,6 +122,7 @@ func (c *historyCommand) Init(cd *simplecobra.Commandeer) error {
 	flags.StringVar(&c.flags.restore, "restore", "", "restore this Generation, as <id>:<generation> from the listing, or <generation> for one of the file's own; with --deleted, the deleted file with this <id>")
 	flags.BoolVar(&c.flags.beside, "beside", false, "with --restore, restore into a new file beside the file, leaving it as it is")
 	flags.StringVar(&c.flags.deleted, "deleted", "", "list the deleted files at or under this folder, or / for the whole Volume, instead of a file's Generations")
+	flags.BoolVar(&c.flags.json, "json", false, "print one JSON object a line, for scripts, instead of a table or a message")
 	return nil
 }
 
@@ -238,7 +246,7 @@ func newHistoryConfig(args []string, flags historyFlags, env environment) (histo
 	if err != nil {
 		return historyConfig{}, err
 	}
-	return historyConfig{server: server, volume: args[1], creds: creds, path: p, restore: ref, beside: flags.beside}, nil
+	return historyConfig{server: server, volume: args[1], creds: creds, path: p, restore: ref, beside: flags.beside, json: flags.json}, nil
 }
 
 // newDeletedConfig validates a request about deleted files, and reads
@@ -258,7 +266,7 @@ func newDeletedConfig(server *url.URL, volume string, flags historyFlags, env en
 	if err != nil {
 		return historyConfig{}, err
 	}
-	return historyConfig{server: server, volume: volume, creds: creds, beside: flags.beside, deleted: d}, nil
+	return historyConfig{server: server, volume: volume, creds: creds, beside: flags.beside, deleted: d, json: flags.json}, nil
 }
 
 // splitPath splits a path from the Volume's root into its names, with / or
@@ -297,16 +305,12 @@ func runHistory(ctx context.Context, c caller, cfg historyConfig, out io.Writer)
 	if cfg.deleted != nil {
 		return runDeleted(ctx, c, cfg, out)
 	}
-	reply, err := c.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Lookup{Lookup: &flarefsv1.Lookup{Path: cfg.path}}})
-	if err != nil {
-		return fmt.Errorf("looking up %s: %w", strings.Join(cfg.path, "/"), err)
-	}
-	file := reply.GetLookup().GetEntry()
-	if file.GetKind() != flarefsv1.Kind_KIND_FILE {
-		return fmt.Errorf("%s is a folder", strings.Join(cfg.path, "/"))
-	}
 	if cfg.restore == nil {
-		return listHistory(ctx, c, file, out)
+		return listHistory(ctx, c, cfg.path, cfg.json, out)
+	}
+	file, err := lookUpFile(ctx, c, cfg.path)
+	if err != nil {
+		return err
 	}
 	ref := *cfg.restore
 	if ref.id == 0 {
@@ -321,23 +325,65 @@ func runHistory(ctx context.Context, c caller, cfg historyConfig, out io.Writer)
 	if err := restoreInto(ctx, c, target, disposition, file.GetId(), ref); err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(out, "Restored %s to %s\n", ref, strings.Join(target, "/")); err != nil {
-		return fmt.Errorf("printing the result: %w", err)
-	}
-	return nil
+	return printRestored(out, cfg.json, restoredLine{Generation: ref.String(), Path: strings.Join(target, "/")})
 }
 
-// listHistory prints the Generations file's history keeps, newest first.
-func listHistory(ctx context.Context, c caller, file *flarefsv1.Entry, out io.Writer) error {
-	reply, err := c.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_ListGenerations{ListGenerations: &flarefsv1.ListGenerations{Id: file.GetId()}}})
+// lookUpFile returns the file at path from the Volume's root.
+func lookUpFile(ctx context.Context, c caller, path []string) (*flarefsv1.Entry, error) {
+	reply, err := c.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Lookup{Lookup: &flarefsv1.Lookup{Path: path}}})
 	if err != nil {
-		return fmt.Errorf("listing the Generations: %w", err)
+		return nil, fmt.Errorf("looking up %s: %w", strings.Join(path, "/"), err)
+	}
+	file := reply.GetLookup().GetEntry()
+	if file.GetKind() != flarefsv1.Kind_KIND_FILE {
+		return nil, fmt.Errorf("%s is a folder", strings.Join(path, "/"))
+	}
+	return file, nil
+}
+
+// historyTries is how many times findHistory looks before it gives up.
+const historyTries = 3
+
+// findHistory returns the file at path and the earlier Generations its history
+// keeps, newest first. They take a call each, so if the history already holds
+// the Generation the file was found at, the file changed in between, and it
+// looks again.
+func findHistory(ctx context.Context, c caller, path []string) (*flarefsv1.Entry, []*flarefsv1.HistoricGeneration, error) {
+	for range historyTries {
+		file, err := lookUpFile(ctx, c, path)
+		if err != nil {
+			return nil, nil, err
+		}
+		reply, err := c.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_ListGenerations{ListGenerations: &flarefsv1.ListGenerations{Id: file.GetId()}}})
+		if err != nil {
+			return nil, nil, fmt.Errorf("listing the Generations: %w", err)
+		}
+		earlier := reply.GetListGenerations().GetGenerations()
+		// A later Generation counts too, as an empty one leaves no history when it's replaced.
+		if !slices.ContainsFunc(earlier, func(g *flarefsv1.HistoricGeneration) bool {
+			return g.GetId() == file.GetId() && g.GetGeneration() >= file.GetGeneration()
+		}) {
+			return file, earlier, nil
+		}
+	}
+	return nil, nil, fmt.Errorf("%s is being saved again and again, so its Generations can't be listed: try again later", strings.Join(path, "/"))
+}
+
+// listHistory prints the current Generation of the file at path, then those
+// its history keeps, newest first.
+func listHistory(ctx context.Context, c caller, path []string, asJSON bool, out io.Writer) error {
+	file, earlier, err := findHistory(ctx, c, path)
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		return printGenerationsJSON(out, file, earlier)
 	}
 	// The tabwriter buffers, and any error writing to out comes back from Flush.
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintln(w, "GENERATION\tSIZE\tWRITTEN\tSUPERSEDED\tMACHINE\tNAME")
 	_, _ = fmt.Fprintf(w, "%d:%d (current)\t%d\t%s\t\t\t%s\n", file.GetId(), file.GetGeneration(), file.GetSize(), localTime(file.GetWrittenNs()), file.GetName())
-	for _, g := range reply.GetListGenerations().GetGenerations() {
+	for _, g := range earlier {
 		_, _ = fmt.Fprintf(w, "%d:%d\t%d\t%s\t%s\t%s\t%s\n",
 			g.GetId(), g.GetGeneration(), g.GetSize(), localTime(g.GetWrittenNs()), localTime(g.GetSupersededNs()), g.GetMachine(), g.GetName())
 	}
@@ -414,6 +460,9 @@ func restoreInto(ctx context.Context, c caller, target []string, disposition fla
 func runDeleted(ctx context.Context, c caller, cfg historyConfig, out io.Writer) error {
 	d := cfg.deleted
 	if d.restore == 0 {
+		if cfg.json {
+			return listDeletedJSON(ctx, c, d.prefix, out)
+		}
 		return listDeleted(ctx, c, d.prefix, out)
 	}
 	var found *flarefsv1.DeletedFile
@@ -448,10 +497,7 @@ func runDeleted(ctx context.Context, c caller, cfg historyConfig, out io.Writer)
 		}
 		return err
 	}
-	if _, err := fmt.Fprintf(out, "Restored deleted file %d, as %s, to %s\n", found.GetId(), ref, strings.Join(target, "/")); err != nil {
-		return fmt.Errorf("printing the result: %w", err)
-	}
-	return nil
+	return printRestored(out, cfg.json, restoredLine{ID: found.GetId(), Generation: ref.String(), Path: strings.Join(target, "/")})
 }
 
 // listDeleted prints the deleted files under prefix, newest first.
@@ -469,6 +515,33 @@ func listDeleted(ctx context.Context, c caller, prefix []string, out io.Writer) 
 	}
 	if err := w.Flush(); err != nil {
 		return fmt.Errorf("printing the deleted files: %w", err)
+	}
+	return nil
+}
+
+// listDeletedJSON prints the deleted files under prefix as JSON lines,
+// newest first, each page as it arrives.
+func listDeletedJSON(ctx context.Context, c caller, prefix []string, out io.Writer) error {
+	var printErr error
+	err := eachDeleted(ctx, c, prefix, func(f *flarefsv1.DeletedFile) bool {
+		n := f.GetNewest()
+		printErr = printJSON(out, deletedLine{
+			ID:         f.GetId(),
+			Path:       strings.Join(f.GetPath(), "/"),
+			Deleted:    jsonTime(f.GetDeletedNs()),
+			Generation: generationRef{id: n.GetId(), generation: n.GetGeneration()}.String(),
+			Size:       n.GetSize(),
+			Created:    jsonTime(n.GetCreatedNs()),
+			Written:    jsonTime(n.GetWrittenNs()),
+			Machine:    n.GetMachine(),
+		})
+		return printErr == nil
+	})
+	if err != nil {
+		return err
+	}
+	if printErr != nil {
+		return fmt.Errorf("printing the deleted files: %w", printErr)
 	}
 	return nil
 }
@@ -538,4 +611,108 @@ func localTime(ns int64) string {
 		return ""
 	}
 	return time.Unix(0, ns).Local().Format("2006-01-02 15:04:05")
+}
+
+// The lines --json prints. Their field names are part of the command's
+// interface, listed in docs/using.md: adding one is fine, and renaming or
+// removing one breaks scripts. A value that isn't known is left out. Every
+// time a Generation or a deleted file has is known, so a time of 0 is 1970.
+
+// generationLine is one Generation of a file.
+type generationLine struct {
+	// Generation is what --restore takes.
+	Generation string `json:"generation"`
+	Current    bool   `json:"current"`
+	Size       uint64 `json:"size"`
+	Created    string `json:"created"`
+	Written    string `json:"written"`
+	// Superseded is left out for the current Generation.
+	Superseded string `json:"superseded,omitempty"`
+	Machine    string `json:"machine,omitempty"`
+	Name       string `json:"name,omitempty"`
+}
+
+// deletedLine is one deleted file.
+type deletedLine struct {
+	// ID is what --restore takes with --deleted.
+	ID      uint64 `json:"id"`
+	Path    string `json:"path,omitempty"`
+	Deleted string `json:"deleted"`
+	// Generation is the newest its history keeps, which a restore gives, and
+	// the fields after it are that Generation's.
+	Generation string `json:"generation"`
+	Size       uint64 `json:"size"`
+	Created    string `json:"created"`
+	Written    string `json:"written"`
+	Machine    string `json:"machine,omitempty"`
+}
+
+// restoredLine is the result of a restore.
+type restoredLine struct {
+	// ID is the deleted file's, left out when a file's Generation was restored.
+	ID uint64 `json:"id,omitempty"`
+	// Generation is the one restored.
+	Generation string `json:"generation"`
+	// Path is where it was restored to.
+	Path string `json:"path"`
+}
+
+// printGenerationsJSON prints file's current Generation, then its earlier
+// ones, as JSON lines.
+func printGenerationsJSON(out io.Writer, file *flarefsv1.Entry, earlier []*flarefsv1.HistoricGeneration) error {
+	if err := printJSON(out, generationLine{
+		Generation: generationRef{id: file.GetId(), generation: file.GetGeneration()}.String(),
+		Current:    true,
+		Size:       file.GetSize(),
+		Created:    jsonTime(file.GetCreatedNs()),
+		Written:    jsonTime(file.GetWrittenNs()),
+		Name:       file.GetName(),
+	}); err != nil {
+		return fmt.Errorf("printing the Generations: %w", err)
+	}
+	for _, g := range earlier {
+		if err := printJSON(out, generationLine{
+			Generation: generationRef{id: g.GetId(), generation: g.GetGeneration()}.String(),
+			Size:       g.GetSize(),
+			Created:    jsonTime(g.GetCreatedNs()),
+			Written:    jsonTime(g.GetWrittenNs()),
+			Superseded: jsonTime(g.GetSupersededNs()),
+			Machine:    g.GetMachine(),
+			Name:       g.GetName(),
+		}); err != nil {
+			return fmt.Errorf("printing the Generations: %w", err)
+		}
+	}
+	return nil
+}
+
+// printRestored prints the result of a restore, as a JSON line or a message.
+func printRestored(out io.Writer, asJSON bool, line restoredLine) error {
+	var err error
+	switch {
+	case asJSON:
+		err = printJSON(out, line)
+	case line.ID != 0:
+		_, err = fmt.Fprintf(out, "Restored deleted file %d, as %s, to %s\n", line.ID, line.Generation, line.Path)
+	default:
+		_, err = fmt.Fprintf(out, "Restored %s to %s\n", line.Generation, line.Path)
+	}
+	if err != nil {
+		return fmt.Errorf("printing the result: %w", err)
+	}
+	return nil
+}
+
+// printJSON prints v to out as one line of JSON, with <, > and & in names as
+// they are.
+func printJSON(out io.Writer, v any) error {
+	enc := json.NewEncoder(out)
+	enc.SetEscapeHTML(false)
+	return enc.Encode(v)
+}
+
+// jsonTime formats nanoseconds since the Unix epoch as RFC 3339 in UTC, always
+// with nine decimals, so that times sort as text.
+func jsonTime(ns int64) string {
+	return time.Unix(0, ns).UTC().Format("2006-01-02T15:04:05.000000000Z07:00")
 }
