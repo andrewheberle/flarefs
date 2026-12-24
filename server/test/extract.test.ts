@@ -1,9 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { formatNumber } from "../src/mcp/documents/excel";
 import sandbox from "../src/mcp/documents/sandbox";
+import { wordText } from "../src/mcp/documents/word";
 import { ZipArchive, ZipError } from "../src/mcp/documents/zip";
 import { EXTRACTION_VERSION, MAX_DOCUMENT_BYTES, MAX_UNZIPPED_BYTES, extractDocument, type Extraction } from "../src/mcp/documents/extract";
 import { compoundFile, docx, pdf, pptx, wordParagraph, xlsx, zip } from "./documents";
+
+/** The entries of the archive `bytes`, each read whole. */
+function entriesOf(bytes: Uint8Array): { name: string; data: Uint8Array }[] {
+  const archive = new ZipArchive(bytes, MAX_UNZIPPED_BYTES);
+  return [...archive.entries.keys()].map((name) => ({ name, data: archive.read(name) ?? new Uint8Array() }));
+}
 
 /** The extraction, which must be a document's. */
 function documentOf(extraction: Extraction): Extract<Extraction, { kind: "document" }> {
@@ -313,5 +320,81 @@ describe("the Dynamic Worker's entry point", () => {
     const response = await sandbox.fetch(new Request(`https://documents.flarefs.invalid/extract${query}`, { method: "POST", body: pdf([["One"], ["Two"]]) }));
     const got = documentOf(await response.json<Extraction>());
     expect(got.parts[0]?.number).toBe(1);
+  });
+});
+
+describe("reading the XML of Office parts", () => {
+  it("reads CDATA, character references and comments, and never expands a DTD's entities", async () => {
+    const body =
+      '<!-- a comment with <w:t>no text</w:t> -->' +
+      "<w:p><w:r><w:t><![CDATA[a<b]]></w:t></w:r><w:r><w:t> &#x41;&#66;&amp;&lt;&bogus;</w:t></w:r></w:p>";
+    const got = documentOf(await extractDocument(docx({ body: body + wordParagraph("&lol;") })));
+    expect(got.parts[0]?.text).toBe("a<b AB&<&bogus;\n&lol;");
+    // A DOCTYPE with an internal subset, ahead of the part's root, whose entity stays as it's written.
+    const doctype = '<!DOCTYPE w:document [<!ENTITY lol "lololol">]>';
+    expect(wordText(`<?xml version="1.0"?>${doctype}<w:document><w:body><w:p><w:r><w:t>&lol;</w:t></w:r></w:p></w:body></w:document>`)).toBe("&lol;\n");
+  });
+
+  it.each([
+    { name: "an unclosed comment", body: "<!-- never closed" },
+    { name: "an unclosed CDATA section", body: "<w:p><w:r><w:t><![CDATA[never closed</w:t></w:r></w:p>" },
+  ])("refuses a part with $name as damaged", async ({ body }) => {
+    expect(await extractDocument(docx({ body }))).toMatchObject({ kind: "refused", reason: "damaged" });
+  });
+});
+
+describe("taking the rest of a Word document's text out", () => {
+  it("gives line breaks, tabs, non-breaking hyphens and moved-away text as a reader sees them, and endnotes", async () => {
+    const body =
+      '<w:p><w:r><w:t>One</w:t><w:br/><w:t>Two</w:t><w:tab/><w:t>Three</w:t><w:noBreakHyphen/><w:t>four</w:t></w:r></w:p>' +
+      '<w:p><w:moveFrom><w:r><w:t>Moved</w:t></w:r></w:moveFrom></w:p>';
+    const got = documentOf(await extractDocument(docx({ body, endnotes: ["An endnote."] })));
+    expect(got.parts.map((p) => [p.kind, p.text])).toEqual([
+      ["body", "One\nTwo\tThree-four\n[deleted: Moved]"],
+      ["endnotes", "[1] An endnote."],
+    ]);
+  });
+
+  it("orders headers by their number, so header10 comes after header2", async () => {
+    const headers = Array.from({ length: 10 }, (_, i) => `Header ${String(i + 1)}`);
+    const got = documentOf(await extractDocument(docx({ body: wordParagraph("x"), headers })));
+    expect(got.parts.filter((p) => p.kind === "header").map((p) => p.text)).toEqual(headers);
+  });
+});
+
+describe("taking the rest of a presentation's text out", () => {
+  it("gives a table a row a line, with tabs between cells, line breaks, and leaves out what a fallback repeats", async () => {
+    const NS = 'xmlns:a="a" xmlns:p="p" xmlns:r="r" xmlns:mc="mc"';
+    const cell = (text: string): string => `<a:tc><a:txBody><a:p><a:r><a:t>${text}</a:t></a:r></a:p></a:txBody></a:tc>`;
+    const slide = `<p:sld ${NS}><p:cSld><p:spTree>
+      <p:graphicFrame><a:graphic><a:graphicData><a:tbl><a:tr>${cell("Name")}${cell("Age")}</a:tr><a:tr>${cell("Alice")}${cell("42")}</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>
+      <p:sp><p:txBody><a:p><a:r><a:t>Line one</a:t></a:r><a:br/><a:r><a:t>line two</a:t></a:r></a:p></p:txBody></p:sp>
+      <mc:AlternateContent><mc:Choice><p:sp><p:txBody><a:p><a:r><a:t>Once</a:t></a:r></a:p></p:txBody></p:sp></mc:Choice><mc:Fallback><p:sp><p:txBody><a:p><a:r><a:t>Once</a:t></a:r></a:p></p:txBody></p:sp></mc:Fallback></mc:AlternateContent>
+    </p:spTree></p:cSld></p:sld>`;
+    const bytes = pptx([{ paragraphs: [] }]);
+    const replaced = zip(entriesOf(bytes).map((e) => (e.name === "ppt/slides/slide1.xml" ? { name: e.name, data: slide } : e)));
+    const got = documentOf(await extractDocument(replaced));
+    expect(got.parts[0]?.text).toBe("Name\tAge\nAlice\t42\nLine one\nline two\nOnce");
+  });
+});
+
+describe("taking the rest of a workbook's text out", () => {
+  it("says a chart sheet has no cells", async () => {
+    const bytes = xlsx([{ name: "Data", cells: [{ ref: "A1", string: "a" }] }]);
+    const entries = entriesOf(bytes).map(({ name, data: raw }) => {
+      let data = new TextDecoder().decode(raw);
+      if (name === "xl/workbook.xml") {
+        data = data.replace("</sheets>", '<sheet name="Chart1" sheetId="9" r:id="rIdC"/></sheets>');
+      }
+      if (name === "xl/_rels/workbook.xml.rels") {
+        data = data.replace(
+          "</Relationships>",
+          '<Relationship Id="rIdC" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartsheet" Target="chartsheets/sheet1.xml"/></Relationships>',
+        );
+      }
+      return { name, data };
+    });
+    const got = documentOf(await extractDocument(zip(entries)));
+    expect(got.parts.at(-1)).toEqual({ kind: "sheet", number: 2, name: "Chart1", text: "", hidden: false, empty: "not-cells" });
   });
 });

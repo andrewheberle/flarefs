@@ -134,6 +134,7 @@ export interface WordContent {
   readonly headers?: readonly string[];
   readonly footers?: readonly string[];
   readonly footnotes?: readonly string[];
+  readonly endnotes?: readonly string[];
   readonly comments?: readonly { readonly author: string; readonly text: string }[];
   readonly macros?: boolean;
   readonly title?: string;
@@ -169,12 +170,16 @@ export function docx(content: WordContent): Uint8Array<ArrayBuffer> {
       data: part("footnotes", `<w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>${notes}`),
     });
   }
+  if (content.endnotes !== undefined) {
+    const notes = content.endnotes.map((n, i) => `<w:endnote w:id="${String(i + 1)}">${wordParagraph(n)}</w:endnote>`).join("");
+    entries.push({ name: "word/endnotes.xml", data: part("endnotes", notes) });
+  }
   if (content.comments !== undefined) {
     const comments = content.comments.map((c, i) => `<w:comment w:id="${String(i)}" w:author="${xmlText(c.author)}">${wordParagraph(c.text)}</w:comment>`).join("");
     entries.push({ name: "word/comments.xml", data: part("comments", comments) });
   }
   const related = entries
-    .map((e) => /^word\/(header|footer|footnotes|comments)\d*\.xml$/.exec(e.name))
+    .map((e) => /^word\/(header|footer|footnotes|endnotes|comments)\d*\.xml$/.exec(e.name))
     .filter((m) => m !== null)
     .map((m, i) => ({ id: `rId${String(i + 1)}`, type: m[1] ?? "", target: m[0].slice("word/".length) }));
   entries.push({ name: "word/_rels/document.xml.rels", data: rels(related) });

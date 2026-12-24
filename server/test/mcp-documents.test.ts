@@ -266,6 +266,30 @@ describe("reading documents' text", () => {
     expect(text.split("\n").filter((l) => l !== "" && !l.startsWith("---"))).toHaveLength(3000);
   });
 
+  it("cuts a page longer than a call returns, and says so", async () => {
+    await writeFile("dense.pdf", pdf([Array.from({ length: 1500 }, () => "d".repeat(100)), ["Next page"]]));
+    const first = documentOf(await readFile("dense.pdf"));
+    expect(first.text.length).toBe(100_000);
+    expect(first.note).toContain("page 1; read on with page 2.");
+    expect(first.note).toContain("Page 1 was cut at 100,000 characters, and the rest of it isn't returned.");
+  });
+
+  it("labels a Word document, a sheet and a slide with no text as empty", async () => {
+    await writeFile("blank.docx", docx({ body: "<w:p/>" }));
+    await writeFile("blank.xlsx", xlsx([{ name: "Nothing", cells: [] }]));
+    await writeFile("blank.pptx", pptx([{ paragraphs: [] }]));
+    expect(documentOf(await readFile("blank.docx")).text).toBe("--- Document: no text ---\n");
+    expect(documentOf(await readFile("blank.xlsx")).text).toBe("--- Sheet 1: Nothing, empty ---\n");
+    expect(documentOf(await readFile("blank.pptx")).text).toBe("--- Slide 1: no text ---\n");
+  });
+
+  it("refuses an offset past a document's text", async () => {
+    await writeFile("short.docx", docx({ body: wordParagraph("Short.") }));
+    const read = await readFile("short.docx", { offset: 1000 });
+    expect(read.isError).toBe(true);
+    expect(textOf(read)).toMatch(/^The offset is past the text's end, at \d+ characters\.$/);
+  });
+
   it("refuses page for a Word document, and offset for a PDF", async () => {
     await writeFile("args.docx", docx({ body: wordParagraph("x") }));
     await writeFile("args.pdf", pdf([["x"]]));
