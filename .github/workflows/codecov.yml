@@ -2,9 +2,9 @@ name: Coverage
 
 # Runs the client's tests on Linux and Windows, and the server's on workerd,
 # with coverage, and uploads the reports to Codecov. The Client and Server
-# workflows hold the required checks; this one only reports, so a
-# docs-only pull request skips it outright. The paths are the docs-only
-# files in changes.yml.
+# workflows hold the required checks; this one only reports, so a pull
+# request that changes only docs and skills skips it outright. The paths
+# are the docs and skills in changes.yml.
 on:
   pull_request:
     paths-ignore:
@@ -15,6 +15,7 @@ on:
       - server/README.md
       - web/README.md
       - docs/**
+      - .claude/skills/**
   push:
     branches:
       - main

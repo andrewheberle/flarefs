@@ -4,8 +4,8 @@ name: Server
 # no breaking changes against main, and server/src/gen matching the schema.
 # It runs on every pull request, so server-ok can be a required check.
 #
-# A pull request that changes only docs skips every job but server-ok, which
-# passes on the skips (changes.yml).
+# A pull request that changes only docs and skills skips every job but
+# server-ok, which passes on the skips (changes.yml).
 on:
   pull_request:
   push:
@@ -84,7 +84,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions: {}
     steps:
-      - name: Every server job passed, or the pull request is docs-only
+      - name: Every server job passed, or the pull request changes only docs and skills
         env:
           CHANGES: ${{ needs.changes.result }}
           CODE: ${{ needs.changes.outputs.code }}
@@ -93,7 +93,7 @@ jobs:
           echo "Results: $RESULTS"
           [ "$CHANGES" = success ] || exit 1
           if [ "$CODE" = false ]; then
-            echo "Docs-only: the server checks were skipped."
+            echo "Only docs and skills changed: the server checks were skipped."
             exit 0
           fi
           for result in $RESULTS; do
