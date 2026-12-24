@@ -482,6 +482,34 @@ export function tunneledFrom(sql: SqlStorage, ino: number): number | null {
 }
 
 /**
+ * Whether `name` in folder `parent` is where file `ino`, which has lost its
+ * name, last had one: the newer of what its newest Generation in the history
+ * of `lineage` and the `tunnels` table record. Neither is enough alone, as a
+ * file emptied before its delete has no Generation captured by it, and
+ * another file leaving the same name replaces the `tunnels` row. A folder is
+ * compared by its ID, so one that has moved since still counts.
+ */
+export function wasLastAt(sql: SqlStorage, ino: number, lineage: number, parent: number, name: string): boolean {
+  const last = sql
+    .exec<{ parent: number | null; name_key: string | null; name: string | null }>(
+      `SELECT parent, name_key, name FROM (
+         SELECT * FROM (SELECT parent, NULL AS name_key, name, superseded_ns AS at_ns, 1 AS captured
+                        FROM history WHERE lineage = ? AND ino = ? ORDER BY generation DESC LIMIT 1)
+         UNION ALL
+         SELECT parent, name_key, NULL, left_ns, 0 FROM tunnels WHERE ino = ?
+       ) ORDER BY at_ns DESC, captured DESC LIMIT 1`,
+      lineage,
+      ino,
+      ino,
+    )
+    .toArray()[0];
+  if (last?.parent !== parent) {
+    return false;
+  }
+  return (last.name_key ?? (last.name === null ? null : nameKey(last.name))) === nameKey(name);
+}
+
+/**
  * Returns the lineage whose history keeps Generations of file `ino`, once
  * no file has that ID, or `null` while one does or if no history keeps
  * any. A file's Generations are all in one history. Without an index by

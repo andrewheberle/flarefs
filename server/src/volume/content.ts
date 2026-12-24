@@ -33,6 +33,7 @@ import {
   pathOf,
   type DeletedFile,
   tunneledFrom,
+  wasLastAt,
   type HistoricGeneration,
 } from "./history";
 import { nameProblem } from "./names";
@@ -607,7 +608,8 @@ export function restore(sql: SqlStorage, request: RestoreRequest, now: bigint): 
  * named, puts a Generation, if not at the path a record of a delete gives.
  * A new file, never saved to, can have that history already, as it took a
  * name moments after a file left it. That's how a file deleted moments ago
- * is restored to its path, when `historyId` no longer has a name.
+ * is restored to its path, when `historyId` no longer has a name. The new
+ * file can have been moved since, so where it is now is checked too.
  */
 function restoringInto(sql: SqlStorage, entry: Entry, historyId: number, lineage: number): RestoredInto {
   if (lineageOf(sql, entry.id) !== lineage) {
@@ -616,7 +618,10 @@ function restoringInto(sql: SqlStorage, entry: Entry, historyId: number, lineage
   if (entry.id === historyId || entry.generation > 0) {
     return "existing file";
   }
-  return namedEntry(sql, historyId) === null ? "deleted file's old path" : "another file";
+  const deleted = namedEntry(sql, historyId) === null;
+  return deleted && entry.name !== "" && wasLastAt(sql, historyId, lineage, entry.parent, entry.name)
+    ? "deleted file's old path"
+    : "another file";
 }
 
 /**

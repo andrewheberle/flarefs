@@ -13,6 +13,7 @@ import {
   open,
   posixRename,
   release,
+  releaseSession,
   rename,
   setDelete,
   unlink,
@@ -750,6 +751,27 @@ describe("logging restores over a Session", () => {
     a.close();
   });
 
+  it.each([
+    { what: "moved away as another file's", back: false, into: "another file" },
+    { what: "moved away and back as to the deleted file's old path", back: true, into: "deleted file's old path" },
+  ])("logs a restore into a new file that took a deleted file's history and was $what", async ({ back, into }) => {
+    const lines = restoreLines();
+    const a = await connect();
+    await a.call(hello());
+    const folder = `secret-${crypto.randomUUID()}`;
+    const id = await deleteOne(a, folder, "Payroll.docx", randomSalt());
+    const made = await target(a, [folder, "Payroll.docx"], Disposition.CREATE);
+    for (const name of back ? ["Payroll old.docx", "Payroll.docx"] : ["Payroll old.docx"]) {
+      resultOf(await a.call({ case: "rename", value: { ...made, to: [folder, name], replace: false } }), "rename");
+    }
+    resultOf(
+      await a.call({ case: "restore", value: { ...made, baseGeneration: 0n, historyId: id, fromId: id, fromGeneration: 1n } }),
+      "restore",
+    );
+    expect(lines()).toMatchObject([{ into, file: Number(made.id), generation: 1, superseded: null }]);
+    a.close();
+  });
+
   it("logs nothing for a refused restore", async () => {
     const lines = restoreLines();
     const a = await connect();
@@ -875,6 +897,44 @@ describe("restoring by a last ID whose record tunneling removed", () => {
     });
     expect(result.listed).toEqual([result.b]);
     expect(result.content).toBe(1);
+  });
+
+  /** Restores Generation 1 of the deleted file `id` into a new file at `name`, and says where it went. */
+  function restoredAt(sql: SqlStorage, id: number, name: string, now: bigint): string {
+    const made = openAt(sql, [name], now, { disposition: Disposition.CREATE });
+    return restore(
+      sql,
+      { session: "a", id: made.entry.id, handle: made.handle, baseGeneration: 0, historyId: id, fromId: id, fromGeneration: 1 },
+      now,
+    ).into;
+  }
+
+  it("tells its old path after another file took the name and was deleted too", async () => {
+    const into = await inVolume((sql) => {
+      const a = write(sql, ["doc"], [1], NOW).id;
+      remove(sql, ROOT, "doc", NOW + seconds(1));
+      write(sql, ["doc"], [2], NOW + seconds(2));
+      remove(sql, ROOT, "doc", NOW + seconds(3));
+      return restoredAt(sql, a, "DOC", NOW + seconds(4));
+    });
+    expect(into).toBe("deleted file's old path");
+  });
+
+  it.each([
+    { name: "old", into: "another file" },
+    { name: "new", into: "deleted file's old path" },
+  ])("tells its old path from a name it had before, for a file emptied, renamed and deleted: $name", async ({ name, into }) => {
+    const result = await inVolume((sql) => {
+      const file = openAt(sql, ["old"], NOW);
+      save(sql, file, 1, NOW);
+      // Emptied, so its delete captures no Generation under its last name.
+      openAt(sql, ["old"], NOW + seconds(1), { disposition: Disposition.OVERWRITE });
+      rename(sql, { session: "a", id: file.entry.id, handle: file.handle, to: ["new"], replace: false }, NOW + seconds(2));
+      remove(sql, ROOT, "new", NOW + seconds(3));
+      releaseSession(sql, "a", NOW + seconds(3));
+      return restoredAt(sql, file.entry.id, name, NOW + seconds(4));
+    });
+    expect(result).toBe(into);
   });
 });
 
