@@ -500,10 +500,16 @@ func TestRenameAndDeleteMatchNTFS(t *testing.T) {
 					strings.HasPrefix(ntfsResults[i], "mark ok") &&
 					volResults[i] == "mark "+status(uint32(windows.STATUS_SHARING_VIOLATION))+
 						", probe a ok, probe b ok, after the mark closes: probe a ok, at the end: probe a ok"
-				// A folder's open registers no Handle unless it asks for
-				// delete access (#510).
-				folderSkips := k.folder && firsts[i].access&bitDelete == 0
-				return firsts[i].skipsServer() || oneWriter || folderSkips
+				if k.folder {
+					// A folder's open registers no Handle unless it asks
+					// for delete access (#510), so a rename NTFS refuses
+					// for its Share mode goes through. Nothing else may
+					// differ.
+					return firsts[i].access&bitDelete == 0 &&
+						ntfsResults[i] == "open folder "+status(uint32(windows.STATUS_SHARING_VIOLATION)) &&
+						volResults[i] == "rename ok"
+				}
+				return firsts[i].skipsServer() || oneWriter
 			})
 		})
 	}
