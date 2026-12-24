@@ -22,16 +22,27 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 )
 
-// MaxTransfers is how many chunks download at once (milestone 3 grilling,
-// #64). Spike S4 puts 8 near where more in flight stops helping: an office
-// link was full by 4, and a home link gained about 17% from 8 to 16 (#127).
-const MaxTransfers = 8
+// MaxTransfers is how many chunks a mount downloads at once: the
+// ReadaheadTransfers, and 8 more kept for reads waiting on a chunk (#505).
+// Spike S4 found an office link full by 4 in flight, and a home link
+// gaining about 17% from 8 to 16 (#127), but readahead sized in bytes
+// needs about 20 of the average chunk in flight to fill a 32 MiB/s link.
+// It isn't the limit on uploads: that's BulkTransfers.
+const MaxTransfers = ReadaheadTransfers + 8
 
 // ReadaheadTransfers is how many of the MaxTransfers downloads readahead
 // may use at once, across every file. The rest are kept for reads waiting
 // on a chunk, so opening a document while a large file streams doesn't
 // queue behind the large file's readahead (#127).
-const ReadaheadTransfers = MaxTransfers - 2
+const ReadaheadTransfers = 16
+
+// BulkTransfers is how many chunks move at once outside a mount's
+// downloads: a Commit's uploads, and by default the chunks `flarefs backup
+// run` downloads and `flarefs restore --to-volume` and `flarefs repair`
+// upload (milestone 3 grilling, #64). It stayed at 8 when MaxTransfers
+// rose (#505): more uploads at once haven't been measured, and could
+// crowd out an office's uplink (#563).
+const BulkTransfers = 8
 
 // openedLimit is the most bytes of opened chunks a Store keeps in memory,
 // so reads that walk a chunk in small pieces open it once rather than once

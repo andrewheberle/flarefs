@@ -6,16 +6,18 @@ import (
 	"sync"
 )
 
-// Readahead is how many chunks past the one being read a sequential reader
-// first fetches ahead (milestone 3 grilling, #64). Each sequential read
-// doubles it, up to MaxReadahead, and a read that isn't sequential puts it
-// back (#127).
-const Readahead = 2
+// Readahead is how many bytes past what it has read a sequential reader
+// first fetches ahead: two chunks of the average size (milestone 3
+// grilling, #64; ADR 0016). Each sequential read doubles it, up to
+// MaxReadahead, and a read that isn't sequential puts it back (#127).
+const Readahead = 512 << 10
 
-// MaxReadahead is the most chunks a sequential reader fetches ahead: as
-// many as readahead may download at once across every file, so readahead
-// alone can fill its share of the transfers.
-const MaxReadahead = ReadaheadTransfers
+// MaxReadahead is the most bytes a sequential reader fetches ahead. The
+// window is in bytes, not chunks, as what keeps a link full is the bytes
+// in flight: 32 MiB/s at about 0.18 s a download needs about 6 MiB (#505).
+// ReadaheadTransfers limits how many of the window's chunks download at
+// once.
+const MaxReadahead = 8 << 20
 
 // span is the part of one extent a read covers.
 type span struct {
@@ -49,21 +51,22 @@ type File struct {
 	content Content
 
 	mu sync.Mutex
-	// read is the index of the extent holding the furthest byte a
-	// sequential run of reads has reached, or -1 before any read.
-	read int
-	// window is how many chunks past read the next sequential read fetches
+	// read is the offset just past the furthest byte a sequential run of
+	// reads has reached, 0 before any read.
+	read int64
+	// window is how many bytes past read the next sequential read fetches
 	// ahead.
-	window int
-	// fetched is the highest extent index read or prefetched so far.
-	fetched int
+	window int64
+	// fetched is the offset just past the furthest chunk read or
+	// prefetched so far.
+	fetched int64
 	// exact is set for a File that fetches nothing ahead of its reads.
 	exact bool
 }
 
 // NewFile returns a File reading content from the store.
 func NewFile(store *Store, content Content) *File {
-	return &File{store: store, content: content, read: -1, window: Readahead, fetched: -1}
+	return &File{store: store, content: content, window: Readahead}
 }
 
 // NewExactFile returns a File reading content from the store that fetches
@@ -101,6 +104,13 @@ func (f *File) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 	if !f.exact {
 		f.readahead(ctx, ss)
 	}
+	// The read waits on its chunks in turn, so it starts fetching the rest
+	// before it waits on the first (#505).
+	if len(ss) > 1 {
+		for _, s := range ss[1:] {
+			f.store.Want(ctx, f.content.Extents[s.extent])
+		}
+	}
 	n := 0
 	for _, s := range ss {
 		got, err := f.store.ReadAt(ctx, f.content.Extents[s.extent], p[n:n+int(s.to-s.from)], s.from)
@@ -115,11 +125,11 @@ func (f *File) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 	return n, nil
 }
 
-// readahead prefetches the chunks after a sequential read, and widens the
-// window for the next.
+// readahead prefetches the chunks holding the window's bytes past a
+// sequential read, and widens the window for the next.
 //
 // A read is sequential if it starts within the window around where the
-// reader has got to: from window chunks before it to whatever is already
+// reader has got to: from window bytes before it to whatever is already
 // prefetched. The kernel sends a file's reads concurrently, and they can
 // arrive out of order, so a read that starts exactly where the last one
 // ended is too narrow a test: it switched readahead off for a few reads of
@@ -128,18 +138,27 @@ func (f *File) readahead(ctx context.Context, ss []span) {
 	if len(ss) == 0 {
 		return
 	}
-	first, last := ss[0].extent, ss[len(ss)-1].extent
+	first, last := ss[0], ss[len(ss)-1]
+	start := f.content.Extents[first.extent].Offset + first.from
+	end := f.content.Extents[last.extent].Offset + last.to
+	// The read fetches its own chunks, so readahead starts after them.
+	lastEnd := f.content.Extents[last.extent].Offset + int64(f.content.Extents[last.extent].Length)
 	f.mu.Lock()
-	sequential := first >= f.read-f.window && first <= max(f.fetched, f.read+f.window)
+	sequential := start >= f.read-f.window && start <= max(f.fetched, f.read+f.window)
 	if !sequential {
-		f.read, f.window, f.fetched = last, Readahead, last
+		f.read, f.window, f.fetched = end, Readahead, lastEnd
 		f.mu.Unlock()
 		return
 	}
-	f.read = max(f.read, last)
-	from := max(f.read+1, f.fetched+1)
-	to := min(f.read+f.window, len(f.content.Extents)-1)
-	f.fetched = max(f.fetched, to, last)
+	f.read = max(f.read, end)
+	f.fetched = max(f.fetched, lastEnd)
+	horizon := min(f.read+f.window, f.content.Size)
+	from, to := len(f.content.Extents), -1
+	if horizon > f.fetched {
+		from, to = f.content.locate(f.fetched), f.content.locate(horizon-1)
+		e := f.content.Extents[to]
+		f.fetched = e.Offset + int64(e.Length)
+	}
 	f.window = min(f.window*2, MaxReadahead)
 	f.mu.Unlock()
 	for i := from; i <= to; i++ {

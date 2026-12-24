@@ -1114,29 +1114,45 @@ func TestStoreCancelledReaderLeavesFetch(t *testing.T) {
 	}
 }
 
+// chunksFrom returns the indexes from to to, inclusive.
+func chunksFrom(from, to int) []int {
+	var out []int
+	for i := from; i <= to; i++ {
+		out = append(out, i)
+	}
+	return out
+}
+
 func TestReadahead(t *testing.T) {
+	// Chunks average 256 KiB (ADR 0016). The window starts at 512 KiB,
+	// doubles with each sequential read, and stops at 8 MiB (#505).
+	const avg = 256 << 10
 	tests := []struct {
 		name string
+		// chunk is the length of each of count chunks.
+		chunk, count int
 		// reads are the extents read in order, by a 1-byte read at each's
 		// start.
 		reads []int
 		want  []int // chunks fetched
 	}{
-		{"the first read fetches 2 ahead", []int{0}, []int{0, 1, 2}},
-		{"sequential reads double the window", []int{0, 1}, []int{0, 1, 2, 3, 4, 5}},
-		{"the window stops at 6", []int{0, 1, 2, 3, 4, 5}, []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}},
-		{"a read inside the window is sequential", []int{0, 2}, []int{0, 1, 2, 3, 4, 5, 6}},
-		{"reads out of order are sequential", []int{1, 0, 2}, []int{0, 1, 2, 3, 4, 5, 6, 7, 8}},
-		{"a jump fetches nothing ahead and starts again at 2", []int{0, 15, 16}, []int{0, 1, 2, 15, 16, 17, 18}},
-		{"a first read further in fetches nothing ahead", []int{17}, []int{17}},
-		{"nothing past the end", []int{14, 15, 16, 17, 18, 19}, []int{14, 15, 16, 17, 18, 19}},
+		{"the first read fetches 512 KiB ahead", avg, 48, []int{0}, chunksFrom(0, 2)},
+		{"sequential reads double the window", avg, 48, []int{0, 1}, chunksFrom(0, 5)},
+		{"the window stops at 8 MiB", avg, 48, chunksFrom(0, 5), chunksFrom(0, 37)},
+		{"the window is bytes, so small chunks fetch more of them", 64 << 10, 48, []int{0}, chunksFrom(0, 8)},
+		{"the window is bytes, so large chunks fetch fewer of them", 1 << 20, 16, chunksFrom(0, 5), chunksFrom(0, 13)},
+		{"a read inside the window is sequential", avg, 48, []int{0, 2}, chunksFrom(0, 6)},
+		{"reads out of order are sequential", avg, 48, []int{1, 0, 2}, chunksFrom(0, 10)},
+		{"a jump fetches nothing ahead and starts again at 512 KiB", avg, 48, []int{0, 15, 16}, []int{0, 1, 2, 15, 16, 17, 18}},
+		{"a first read further in fetches nothing ahead", avg, 48, []int{17}, []int{17}},
+		{"nothing past the end", avg, 48, chunksFrom(42, 47), chunksFrom(42, 47)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			lengths := slices.Repeat([]int{4}, 20)
-			c, chunks := contentOf(pattern(80), lengths...)
+			lengths := slices.Repeat([]int{tt.chunk}, tt.count)
+			c, chunks := contentOf(pattern(tt.chunk*tt.count), lengths...)
 			f := newFakeFetcher(chunks...)
-			file := NewFile(openStore(t, t.TempDir(), 1<<20, f), c)
+			file := NewFile(openStore(t, t.TempDir(), 64<<20, f), c)
 			for _, i := range tt.reads {
 				if _, err := file.ReadAt(t.Context(), make([]byte, 1), c.Extents[i].Offset); err != nil {
 					t.Fatal(err)
@@ -1206,12 +1222,73 @@ func TestExactFile(t *testing.T) {
 	}
 }
 
-func TestReadaheadLeavesTransfersForReads(t *testing.T) {
-	lengths := slices.Repeat([]int{4}, 21)
-	c, chunks := contentOf(pattern(84), lengths...)
+// TestReadFetchesItsChunksAtOnce checks that a read spanning several
+// chunks it lacks fetches them all at once, rather than each in turn
+// (#505). An exact File, so no readahead runs beside it.
+func TestReadFetchesItsChunksAtOnce(t *testing.T) {
+	data := pattern(40)
+	c, chunks := contentOf(data, 10, 10, 10, 10)
 	f := newFakeFetcher(chunks...)
 	f.gate = make(chan struct{})
 	s := openStore(t, t.TempDir(), 1<<20, f)
+	var open sync.Once
+	release := func() { open.Do(func() { close(f.gate) }) }
+	t.Cleanup(release)
+	file := NewExactFile(s, c)
+
+	type result struct {
+		n   int
+		err error
+	}
+	done := make(chan result, 1)
+	p := make([]byte, 25)
+	go func() {
+		n, err := file.ReadAt(t.Context(), p, 5)
+		done <- result{n, err}
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for f.inFlight.Load() < 3 {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d of the read's 3 chunks in flight, want all of them at once", f.inFlight.Load())
+		}
+		time.Sleep(time.Millisecond)
+	}
+	release()
+	r := <-done
+	if r.err != nil || r.n != len(p) || !bytes.Equal(p, data[5:30]) {
+		t.Fatalf("read %d bytes, %v: %v, want %v", r.n, r.err, p[:r.n], data[5:30])
+	}
+	s.background.Wait()
+	for i, ch := range chunks {
+		want := 1
+		if i == 3 {
+			want = 0
+		}
+		if n := f.count(sha256.Sum256(ch)); n != want {
+			t.Errorf("chunk %d fetched %d times, want %d", i, n, want)
+		}
+	}
+	// A chunk whose fetch finished before the read got to it counts as a
+	// hit, as one readahead fetched does.
+	if st := s.Stats(); st.Hits+st.Misses != 3 || st.Misses == 0 || st.Readaheads != 0 {
+		t.Errorf("stats %+v: want the read's 3 chunks counted once each, the first a miss, and none as readahead", st)
+	}
+}
+
+func TestReadaheadLeavesTransfersForReads(t *testing.T) {
+	// Readahead downloads up to 16 chunks at once across every file, and
+	// leaves 8 of the 24 transfers for reads waiting on a chunk (#505).
+	const ahead, reads, asked = 16, 8, 30
+	lengths := slices.Repeat([]int{4}, asked+reads)
+	c, chunks := contentOf(pattern(4*len(lengths)), lengths...)
+	f := newFakeFetcher(chunks...)
+	f.gate = make(chan struct{})
+	s := openStore(t, t.TempDir(), 1<<20, f)
+	// Cleanups run last first, so a failure opens the gate before the
+	// store waits for its fetches.
+	var open sync.Once
+	release := func() { open.Do(func() { close(f.gate) }) }
+	t.Cleanup(release)
 	waitFor := func(what string, cond func() bool) {
 		t.Helper()
 		deadline := time.Now().Add(5 * time.Second)
@@ -1223,35 +1300,40 @@ func TestReadaheadLeavesTransfersForReads(t *testing.T) {
 		}
 	}
 
-	// Readahead from many files at once asks for 20 chunks.
-	for _, e := range c.Extents[:20] {
+	// Readahead from many files at once asks for more chunks than it may
+	// download at once.
+	for _, e := range c.Extents[:asked] {
 		s.Prefetch(t.Context(), e)
 	}
-	waitFor("readahead to fill its transfers", func() bool { return f.inFlight.Load() == ReadaheadTransfers })
+	waitFor("readahead to fill its transfers", func() bool { return f.inFlight.Load() == ahead })
 	time.Sleep(20 * time.Millisecond)
-	if n := f.inFlight.Load(); n != ReadaheadTransfers {
-		t.Fatalf("readahead has %d chunks in flight, want %d", n, ReadaheadTransfers)
+	if n := f.inFlight.Load(); n != ahead {
+		t.Fatalf("readahead has %d chunks in flight, want %d", n, ahead)
 	}
 
-	// A read still gets a transfer at once.
-	read := make(chan error, 1)
-	go func() {
-		_, err := s.ReadAt(t.Context(), c.Extents[20], make([]byte, 4), 0)
-		read <- err
-	}()
-	waitFor("the read's download to start", func() bool { return f.inFlight.Load() == ReadaheadTransfers+1 })
+	// Reads still get a transfer at once.
+	read := make(chan error, reads)
+	for _, e := range c.Extents[asked:] {
+		go func() {
+			_, err := s.ReadAt(t.Context(), e, make([]byte, 4), 0)
+			read <- err
+		}()
+	}
+	waitFor("the reads' downloads to start", func() bool { return f.inFlight.Load() == ahead+reads })
 
-	close(f.gate)
-	if err := <-read; err != nil {
-		t.Fatal(err)
+	release()
+	for range reads {
+		if err := <-read; err != nil {
+			t.Fatal(err)
+		}
 	}
-	waitFor("readahead to finish", func() bool { return f.total() == 21 })
-	if got := f.maxSeen.Load(); got > ReadaheadTransfers+1 {
-		t.Errorf("%d chunks were in flight at once, want at most %d", got, ReadaheadTransfers+1)
+	waitFor("readahead to finish", func() bool { return f.total() == asked+reads })
+	if got := f.maxSeen.Load(); got > ahead+reads {
+		t.Errorf("%d chunks were in flight at once, want at most %d", got, ahead+reads)
 	}
-	waitFor("the readahead count", func() bool { return s.Stats().Readaheads == 20 })
-	if st := s.Stats(); st.Misses != 1 {
-		t.Errorf("stats %+v: want the read counted as a miss", st)
+	waitFor("the readahead count", func() bool { return s.Stats().Readaheads == asked })
+	if st := s.Stats(); st.Misses != reads {
+		t.Errorf("stats %+v: want the %d reads counted as misses", st, reads)
 	}
 }
 

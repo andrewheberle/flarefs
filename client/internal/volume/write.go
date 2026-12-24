@@ -1278,7 +1278,7 @@ func (f *FS) noteSeen(asked, missing []work.Piece) {
 	}
 }
 
-// uploadChunks uploads plan's chunks, up to data.MaxTransfers at once.
+// uploadChunks uploads plan's chunks, up to data.BulkTransfers at once.
 // Each chunk uploaded goes into the chunk cache too, so reading it back
 // needs no download.
 func (f *FS) uploadChunks(ctx context.Context, content io.ReaderAt, plan uploadPlan) (err error) {
@@ -1291,7 +1291,7 @@ func (f *FS) uploadChunks(ctx context.Context, content io.ReaderAt, plan uploadP
 
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	slots := make(chan struct{}, data.MaxTransfers)
+	slots := make(chan struct{}, data.BulkTransfers)
 	var wg sync.WaitGroup
 	for _, p := range plan.upload {
 		select {

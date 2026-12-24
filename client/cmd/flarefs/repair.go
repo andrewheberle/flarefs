@@ -105,7 +105,7 @@ func (c *repairCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args
 	if err := announceRepair(c.env.stderr, cfg, volume); err != nil {
 		return err
 	}
-	done, err := r.Repair(ctx, backup.RepairConfig{Server: cfg.server, AdminToken: cfg.token, Concurrency: data.MaxTransfers, DryRun: cfg.dryRun})
+	done, err := r.Repair(ctx, backup.RepairConfig{Server: cfg.server, AdminToken: cfg.token, Concurrency: data.BulkTransfers, DryRun: cfg.dryRun})
 	if err != nil {
 		err = fmt.Errorf("repairing the Volume %s at %s: %w", volume, cfg.server, err)
 	}

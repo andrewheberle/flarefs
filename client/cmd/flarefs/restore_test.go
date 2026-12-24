@@ -15,6 +15,8 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/data"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/oauth"
+	"github.com/bep/simplecobra"
+	"github.com/spf13/cobra"
 )
 
 func TestNewRestoreConfig(t *testing.T) {
@@ -34,7 +36,7 @@ func TestNewRestoreConfig(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if tt.flags.concurrency == 0 {
-				tt.flags.concurrency = data.MaxTransfers
+				tt.flags.concurrency = data.BulkTransfers
 			}
 			cfg, err := newRestoreConfig(tt.args, tt.flags, keyEnv(tt.vars, nil, &bytes.Buffer{}))
 			if tt.wantErr != "" {
@@ -48,6 +50,30 @@ func TestNewRestoreConfig(t *testing.T) {
 			}
 			if cfg.folder != "/backups/dev" || !slices.Equal(cfg.files.path, []string{"Docs", "a"}) || cfg.files.snapshot != list.snapshot || cfg.toFolder != "/out" || !cfg.dryRun {
 				t.Errorf("config %+v", cfg)
+			}
+		})
+	}
+}
+
+// TestConcurrencyDefaults checks that --concurrency defaults to 8 for
+// backup run and restore, as docs/operating.md says: a mount downloads more
+// chunks at once since #505, but these commands don't.
+func TestConcurrencyDefaults(t *testing.T) {
+	env := keyEnv(nil, nil, &bytes.Buffer{})
+	for _, tt := range []struct {
+		name string
+		cmd  simplecobra.Commander
+	}{
+		{"backup run", newBackupRunCommand(env)},
+		{"restore", newRestoreCommand(env)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cd := &simplecobra.Commandeer{Command: tt.cmd, CobraCommand: &cobra.Command{}}
+			if err := tt.cmd.Init(cd); err != nil {
+				t.Fatal(err)
+			}
+			if got := cd.CobraCommand.Flags().Lookup("concurrency").DefValue; got != "8" {
+				t.Errorf("--concurrency defaults to %s, want 8", got)
 			}
 		})
 	}
@@ -114,7 +140,7 @@ func TestRestoreToVolumeFlags(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if tt.flags.concurrency == 0 {
-				tt.flags.concurrency = data.MaxTransfers
+				tt.flags.concurrency = data.BulkTransfers
 			}
 			_, err := newRestoreConfig([]string{"/backups/dev", "/a"}, tt.flags, keyEnv(withKey, nil, &bytes.Buffer{}))
 			if tt.wantErr == "" && err != nil || tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)) {

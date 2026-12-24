@@ -72,6 +72,11 @@ type server struct {
 	onUpload func()
 	// onFetch, if set, runs before each Fetch, outside the lock.
 	onFetch func()
+	// uploadGate, if set, holds every upload until it's closed.
+	// inUpload counts the uploads under way, and mostInUpload the most at
+	// once.
+	uploadGate             chan struct{}
+	inUpload, mostInUpload atomic.Int32
 	// uploadErr, if set, fails every upload.
 	uploadErr error
 	// refuseCommits, if set, refuses every Commit with that code.
@@ -760,7 +765,22 @@ func (s *server) Fetch(_ context.Context, hash [32]byte) ([]byte, error) {
 	return slices.Clone(b), nil
 }
 
-func (s *server) Upload(_ context.Context, hash [32]byte, b []byte) error {
+func (s *server) Upload(ctx context.Context, hash [32]byte, b []byte) error {
+	n := s.inUpload.Add(1)
+	defer s.inUpload.Add(-1)
+	for {
+		most := s.mostInUpload.Load()
+		if n <= most || s.mostInUpload.CompareAndSwap(most, n) {
+			break
+		}
+	}
+	if s.uploadGate != nil {
+		select {
+		case <-s.uploadGate:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	s.mu.Lock()
 	hook := s.onUpload
 	s.onUpload = nil
@@ -1481,6 +1501,56 @@ func TestCommitGoesAlongsideItsUploads(t *testing.T) {
 				t.Errorf("the server has %d bytes, want %d", len(got), len(content))
 			}
 		})
+	}
+}
+
+// TestCommitUploadsEightAtOnce checks that a Commit uploads up to 8
+// chunks at once, and no more: a mount downloads more at once (#505), but
+// more uploads haven't been measured, and could crowd out an office's
+// uplink (#563).
+func TestCommitUploadsEightAtOnce(t *testing.T) {
+	const want = 8
+	s := newServer()
+	s.uploadGate = make(chan struct{})
+	var open sync.Once
+	release := func() { open.Do(func() { close(s.uploadGate) }) }
+	fsys := newWriteFS(t, s, t.TempDir())
+	// Cleanups run last first, so a failure opens the gate before the
+	// file system's cleanups wait for its uploads.
+	t.Cleanup(release)
+	content := randomBytes(9, 12<<20)
+	e, h, err := fsys.Create(t.Context(), 2, "big.bin", vfs.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for off := 0; off < len(content); off += 128 << 10 {
+		mustWrite(t, h, string(content[off:off+128<<10]), int64(off))
+	}
+	flushed := make(chan error, 1)
+	go func() { flushed <- h.Flush(t.Context()) }()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for s.inUpload.Load() < want {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d uploads at once, want %d", s.inUpload.Load(), want)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	// Give any more uploads time to start.
+	time.Sleep(50 * time.Millisecond)
+	release()
+	if err := <-flushed; err != nil {
+		t.Fatal(err)
+	}
+	_ = h.Close()
+	if got := s.mostInUpload.Load(); got != want {
+		t.Errorf("%d uploads at once, want %d", got, want)
+	}
+	if _, uploads, _ := s.counts(); uploads <= want {
+		t.Errorf("%d chunks uploaded, want more than %d, so they had to wait", uploads, want)
+	}
+	if got, _ := s.content(e.ID); got != string(content) {
+		t.Error("the server's content differs")
 	}
 }
 
