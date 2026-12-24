@@ -1,6 +1,6 @@
 # The server's metrics go to Analytics Engine, in one fixed layout
 
-The server's only signals are its logs and traces, which Cloudflare keeps for seven days, and the example config traces a tenth of requests. So nobody can see whether refusals have been rising for a month, or how a **Volume**'s storage has grown. The client's metrics cover native clients that push them, but not the web app or agents. So the server now records metrics of its own, as data points in Workers Analytics Engine, which keeps them for three months. #684 builds it.
+The only signals the server sends of its own are logs and traces, which Cloudflare keeps for seven days, and the example config traces a tenth of requests. So nobody can see whether refusals have been rising for a month, or how a **Volume**'s storage has grown. The client's metrics cover native clients whose metrics are collected, but not the web app or agents. So the server will record metrics of its own, as data points in Workers Analytics Engine, which keeps them for three months. This describes the result: #684 builds it.
 
 - **It records what nothing else keeps.** Cloudflare's own metrics already cover requests, errors, CPU time, R2 and KV, for about a month, so those aren't recorded again. These are:
   - calls, by kind and outcome, those from the web app and agents included;
@@ -8,9 +8,9 @@ The server's only signals are its logs and traces, which Cloudflare keeps for se
   - chunk uploads, by result;
   - chunk downloads, by edge cache hit or miss;
   - each **Volume**'s storage, once a day.
-- **A tenth of calls and downloads, and everything else in full.** Every **Commit**, held **Commit**, upload and garbage collection run is recorded. Of the other calls, and of downloads, a tenth are, chosen at random for each one. Each point says how many events it stands for, 10 or 1, so totals come out right on average.
+- **A tenth of calls and downloads, and everything else in full.** Every **Commit**, held **Commit** and upload is recorded, and one storage point for each garbage collection run. Of the other calls, and of downloads, a tenth are, chosen at random for each one. Each point says how many events it stands for, 10 or 1, so totals come out right on average. A held **Commit** gives two points: a `call`, as every **Commit** does, and a `held_commit` with its wait and its outcome, such as the refusal's code if its chunks never came.
 - **The Volume's ID is the only identifier.** Every other text value comes from a small fixed set, as for spans. No **Principal**, **Device**, file name, chunk hash or error text is recorded.
-- **One dataset, where each position means the same in every data point.** Analytics Engine has numbered columns, not named ones. A field that doesn't apply is left empty, which for a double is 0, so a query picks the kind of point by `blob1` first.
+- **One dataset, where each position means the same in every data point.** Analytics Engine has numbered columns, not named ones. A field that doesn't apply is left empty. An empty double reads as 0, the same as a real 0, so a query first picks the kind of point by `blob1`.
 
   | Field | Holds |
   |---|---|
@@ -39,7 +39,7 @@ Checked in Cloudflare's docs on 2026-12-24, and not on a deployment:
 
 - Analytics Engine keeps data for [three months](https://developers.cloudflare.com/analytics/analytics-engine/limits/#data-retention). A point holds [up to 20 blobs, 20 doubles and one index of at most 96 bytes](https://developers.cloudflare.com/analytics/analytics-engine/limits/), and one Worker invocation writes at most 250 points.
 - On Workers Paid, [10M data points a month are included, then $0.25/M, and 1M queries, then $1.00/M](https://developers.cloudflare.com/analytics/analytics-engine/pricing/). Cloudflare isn't billing for either yet, and says it will "in the coming months".
-- It has [no fixed rule for when it starts thinning out points](https://developers.cloudflare.com/analytics/faq/wae-faqs/#how-much-traffic-will-trigger-sampling), but has seen it from about 100 a second for each index value. The README's office makes about 10 calls a second in working hours, of which about one is recorded. It can also [thin them out as a query reads them](https://developers.cloudflare.com/analytics/analytics-engine/sampling/#adaptive-bit-rate-sampling-at-read-time).
+- It has [no fixed rule for when it starts thinning out points](https://developers.cloudflare.com/analytics/faq/wae-faqs/#how-much-traffic-will-trigger-sampling), but has noticed it from about 100 a second for each index value on workloads spread around its network. It says others may start higher or lower, and one **Volume**'s calls all come from one object. The README's office makes about 10 calls a second in working hours, of which about one is recorded. It can also [thin them out as a query reads them](https://developers.cloudflare.com/analytics/analytics-engine/sampling/#adaptive-bit-rate-sampling-at-read-time).
 - The dataset [is created at the first write](https://developers.cloudflare.com/analytics/analytics-engine/get-started/#1-name-your-dataset-and-add-it-to-your-worker), so the binding is the only setup.
 - The **Metrics** tab can [chart a dataset](https://developers.cloudflare.com/workers/observability/metrics-and-analytics/#customize-the-metrics-tab), [alerts can watch one](https://blog.cloudflare.com/one-observability-platform/) (in beta), and Grafana can [query it](https://developers.cloudflare.com/analytics/analytics-engine/grafana/).
 - Cloudflare's own metrics go back [32 days for Workers](https://developers.cloudflare.com/workers/observability/metrics-and-analytics/#metrics-retention), and 31 for [R2](https://developers.cloudflare.com/r2/platform/metrics-analytics/) and [KV](https://developers.cloudflare.com/kv/observability/metrics-analytics/).
@@ -47,7 +47,7 @@ Checked in Cloudflare's docs on 2026-12-24, and not on a deployment:
 
 ## Cost
 
-For the README's office, which makes about 12.7M events a month: 8M calls, 4.2M downloads (edge cache hits, prefetches and the daily **Backup** included), 0.38M uploads and 0.13M others.
+For the README's office, which makes about 12.7M events a month: 8M calls, 4.2M downloads (edge cache hits, prefetches and the daily **Backup** included), 0.38M uploads and 0.13M others, by triage's count. Recording a tenth of the first two gives 0.8M and 0.42M points, and the **Commits** among the calls, recorded in full, about 0.05M more.
 
 | What's recorded | Data points a month, of 10M included | Extra cost a month, once billed |
 |---|---|---|
@@ -61,11 +61,11 @@ Queries count too: ten charts refreshed every minute, all month, are 0.43M of th
 
 - **Waiting for longer retention of logs and traces.** It needs no code, but the date isn't known. Keeping history that way also means keeping the logs for as long, and they hold users' email addresses.
 - **Pushing to an outside metrics store over OTLP.** Workers [can't export metrics of their own](https://developers.cloudflare.com/workers/observability/opentelemetry-export/#known-limitations), so it would take our own code, and every operator would need such a store and its credentials in the Worker. Worker instances share no memory, so each would push totals of its own, or hand its counts to the **Volume**'s object. That adds DO requests, the meter closest to its limit (88%).
-- **A log line for each event instead.** At 0.9 KB a line it costs $0 too, but takes the office's logs and traces to 23-35 GB of the included 50 GB, and lasts seven days.
+- **A log line for each event instead.** At 0.9 KB a line it costs $0 too, but would take the office's logs and traces from 23 GB a month to as much as 35 GB, of the included 50 GB, and lasts seven days.
 - **Recording every event.** Exact totals, but one office would use up an amount the whole account shares.
 - **Recording requests, errors and CPU time too,** to have everything in one place for three months. Cloudflare already keeps them for about a month, for nothing.
 - **Recording storage only,** and leaving the rest to traces. Refusals, waits and the cache's hit rate would still be gone after seven days.
-- **Recording the Device's ID,** to find the machine behind a spike. It points to a person's machine, and would be kept for three months. The client's metrics already tell **Devices** apart.
+- **Recording the Device's ID,** to find which one is behind a spike. It points to a person, and would be kept for three months. The client's metrics already tell **Devices** apart.
 - **Leaving the binding commented out in the example.** The numbers stay in the operator's own account at no cost, and history that wasn't recorded can't be had later.
 - **No promise about names until they settle.** Dashboards break the same way whichever side renames a metric, and one rule for both is easier to keep.
 - **Waking each Volume daily for its storage.** It would close the gaps for unused **Volumes**, but add billable requests and duration to report a number that hasn't changed.
@@ -78,4 +78,5 @@ Queries count too: ten charts refreshed every minute, all month, are 0.43M of th
 - **Most calls can be counted but not timed.** A Worker's clock [stands still between I/O](https://developers.cloudflare.com/workers/observability/traces/known-limitations/#non-io-operations-may-report-time-of-0-ms), and SQLite does none. Only a wait, such as a held **Commit**'s, can be timed. The client's metrics time every call.
 - **History can't be filled in later.** It starts when a deployment gets the binding, and goes back three months at most.
 - **A Volume nobody uses shows a gap,** as garbage collection runs only while its object is awake. Its storage hasn't changed meanwhile, except for what the next run deletes.
-- **The storage figures don't add up to what R2 holds.** "Chunks that files use" includes those only **Generation history** uses. "Live chunks nothing uses any more" are those the run has just found, as the same run then condemns them (ADR 0022). Chunks already condemned, which R2 keeps for 30 days more, are in neither: about 100 GB for the README's office. Cloudflare's R2 metrics have the bucket's total.
+- **The storage figures don't add up to what R2 holds.** "Chunks that files use" includes those only **Generation history** uses. "Live chunks nothing uses any more" are those the run has just found, as the same run then condemns them (ADR 0022). Chunks already condemned, which R2 keeps for at least 30 days more, are in neither: about 100 GB for the README's office. Cloudflare's R2 metrics have the bucket's total.
+- **A held Commit that's dropped has no outcome yet.** When its connection closes before its chunks arrive, the object drops it with no refusal (ADR 0021), and `blob4` has no value for that. #684 adds one, which isn't a breaking change, or leaves those points out.
