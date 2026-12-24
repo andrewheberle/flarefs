@@ -5,6 +5,7 @@
   lanes.py brief ISSUE        an issue as an agent may read it: trusted authors only
   lanes.py config [...]       show or change what this PC does
   lanes.py board              write the board's data to a file, and print its path
+  lanes.py board --public F   write the data of the public board, which no PC's setup changes, to F
   lanes.py claim ISSUE        take an issue: its branch on GitHub, and a worktree here
   lanes.py request-review PR  spend a CodeRabbit review on a PR
 
@@ -91,10 +92,12 @@ query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){
    ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}}
   ...rabbit}}
  recent:pullRequests(first:15,states:[MERGED,CLOSED],orderBy:{field:UPDATED_AT,direction:DESC}){nodes{number title mergedAt isCrossRepository author{login __typename} ...rabbit}}}}
+# Few check suites and runs on each commit: they cost GraphQL points, and the workflow that writes the
+# public board has 1,000 an hour for the whole repo. A finished review can be several commits back.
 fragment rabbit on PullRequest{
  comments(last:50){nodes{author{login} createdAt updatedAt body}}
- commits(last:20){nodes{commit{checkSuites(first:5,filterBy:{checkName:"CodeRabbit"}){nodes{
-  checkRuns(first:10,filterBy:{checkName:"CodeRabbit",checkType:ALL}){nodes{status conclusion startedAt title}}}}}}}}"""
+ commits(last:20){nodes{commit{checkSuites(first:1,filterBy:{checkName:"CodeRabbit"}){nodes{
+  checkRuns(first:5,filterBy:{checkName:"CodeRabbit",checkType:ALL}){nodes{status conclusion startedAt title}}}}}}}}"""
 
 
 def when(text):
@@ -208,7 +211,7 @@ def read_github(owner, repo, now):
         "prs": prs, "outside": others, "claims": claims,
         "used": max((r["used"] for r in seen if r["used"]), default=None),
         "due": max((r["due"] for r in seen if r["due"]), default=None),
-        "merged": [{"pr": p["number"], "title": title(p, owner), "at": p["mergedAt"]} for p in pulls["recent"]["nodes"]
+        "merged": [{"pr": p["number"], "title": title(p, owner), "at": p["mergedAt"], "outside": outside(p, owner)} for p in pulls["recent"]["nodes"]
                    if p["mergedAt"] and not cr.by_bot(p)],
     }
     # What main changed since each PR branched matters only once the PR could merge.
@@ -360,7 +363,8 @@ def plan(snap, cfg, now, here=(), preparing=(), unpushed=None):
         out["do"].append({"action": "prepare", "issue": k, "title": issues[k]["title"], "with": sorted(i["number"] for i in groups[k] if i["number"] != k)})
 
     for o in snap["outside"]:
-        out["notes"].append(f"PR #{o['pr']} by {o['author']} comes from outside, so it's yours to handle. Lanes give it no issue, files or review.")
+        by = f" by {o['author']}" if o.get("author") else ""
+        out["notes"].append(f"PR #{o['pr']}{by} comes from outside, so it's yours to handle. Lanes give it no issue, files or review.")
     for i in issues.values():
         if i["claims_blocker"]:
             others = sorted(i["claims_blocker"])
@@ -370,8 +374,13 @@ def plan(snap, cfg, now, here=(), preparing=(), unpushed=None):
     return out
 
 
-def board(snap, cfg, now):
-    """What the board shows: the whole picture, whatever this PC does itself."""
+def board(snap, cfg, now, public=False):
+    """What the board shows: the whole picture, whatever this PC does itself.
+
+    public: for anyone to read, so an outside PR is only its number, without its author or title.
+    """
+    if public:
+        snap = {**snap, "outside": [{"pr": o["pr"]} for o in snap["outside"]]}
     p = plan(snap, DEFAULTS | {"builders": 99, "max_waiting": cfg["max_waiting"]}, now)
     issues, seen = snap["issues"], {n for u in p["underway"] + p["yours"] for n in u.get("issues", [])}
     held = {n for pr in snap["prs"] for n in pr["issues"]} | seen
@@ -383,7 +392,8 @@ def board(snap, cfg, now):
         "underway": p["underway"] + building, "queue": p["queue"],
         "next": [{"issue": a["issue"], "title": a["title"]} for a in p["do"] if a["action"] == "start"],
         "held": p["held"], "to_prepare": p["to_prepare"], "notes": p["notes"],
-        "merged": sorted((m for m in snap["merged"] if when(m["at"]) > now - dt.timedelta(hours=24)), key=lambda m: m["at"], reverse=True),
+        "merged": sorted(({"pr": m["pr"], "title": "" if public and m.get("outside") else m["title"], "at": m["at"]}
+                          for m in snap["merged"] if when(m["at"]) > now - dt.timedelta(hours=24)), key=lambda m: m["at"], reverse=True),
     }
 
 
@@ -548,8 +558,13 @@ def request_review(args, cfg):
 
 def write_board(args, cfg):
     now = dt.datetime.now(dt.timezone.utc)
-    path = pathlib.Path(worktrees()[0][0]) / ".claude" / "lanes-board.json"  # git ignores it there
-    path.write_text(json.dumps(board(read_github(*args.repo.split("/"), now), cfg, now), indent=1))
+    if args.public:
+        # The same whichever PC or workflow writes it, as the defaults stand in for this PC's settings.
+        path, data = pathlib.Path(args.public), board(read_github(*args.repo.split("/"), now), DEFAULTS, now, public=True)
+    else:
+        path = pathlib.Path(worktrees()[0][0]) / ".claude" / "lanes-board.json"  # git ignores it there
+        data = board(read_github(*args.repo.split("/"), now), cfg, now)
+    path.write_text(json.dumps(data, indent=1))
     print(path)
 
 
@@ -582,7 +597,7 @@ def main():
         sub.add_parser(name).add_argument("number", type=int)
     for s in ("plan", "claim", "request-review"):
         sub.choices[s].add_argument("--preparing", default="", help="issues this session's triage agents have now, such as 630,626")
-    sub.add_parser("board")
+    sub.add_parser("board").add_argument("--public", metavar="FILE", help="write the public board's data to FILE")
     args = p.parse_args()
 
     cfg = load_config()
