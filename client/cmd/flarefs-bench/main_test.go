@@ -127,6 +127,20 @@ func TestRunRestartsForAColdCache(t *testing.T) {
 	isEmpty(t, mount)
 }
 
+func TestRunReportsWhatDidNotOverlap(t *testing.T) {
+	// Against a plain folder, the background's write is over at once.
+	mount := t.TempDir()
+	out, err := bench(t.Context(), "-a", mount, "-a-metrics", metricsServer(t, nil),
+		"-run", "^list-during-write$", "-restart", "echo restarted")
+	if err != nil {
+		t.Fatalf("run = %v, want the run to succeed\n%s", err, out)
+	}
+	if !strings.Contains(out, "  didn't overlap: run 1, list, line ") {
+		t.Errorf("the output doesn't say that the list didn't overlap:\n%s", out)
+	}
+	isEmpty(t, mount)
+}
+
 func TestRunWithTwoSessions(t *testing.T) {
 	// Against a plain folder, both Sessions are the same folder.
 	mount := t.TempDir()

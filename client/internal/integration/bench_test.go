@@ -90,6 +90,12 @@ func TestScenarios(t *testing.T) {
 			if err := tgt.retries.Err(); err != nil {
 				t.Fatal(err)
 			}
+			if len(r.NotOverlapped) > 0 {
+				for _, n := range r.NotOverlapped {
+					t.Errorf("didn't overlap: %s", n)
+				}
+				return
+			}
 			mu.Lock()
 			results.Scenarios = append(results.Scenarios, r)
 			mu.Unlock()

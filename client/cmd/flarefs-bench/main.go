@@ -83,7 +83,8 @@ func parseFlags(args []string, stderr io.Writer) (*config, error) {
 Runs the scenario suite against running mounts of a Volume, in a new folder
 in the root of each mount, and removes the folder at the end. Cold-cache
 scenarios run only with -restart, and two-Session scenarios only with -b.
-Differences from the committed budgets are reported, but don't fail the run.
+Differences from the committed budgets, and operations that didn't overlap
+their action's background, are reported, but don't fail the run.
 
 `)
 		fs.PrintDefaults()
@@ -230,6 +231,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		results.Scenarios = append(results.Scenarios, r)
 		if err := scenario.Report(stdout, r); err != nil {
 			return err
+		}
+		for _, n := range r.NotOverlapped {
+			_, _ = fmt.Fprintf(stdout, "  didn't overlap: %s\n", n)
 		}
 		budget, err := scenario.LoadBudget(sc.Name)
 		if err != nil {

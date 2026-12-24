@@ -1,0 +1,29 @@
+# Listing a folder while a write to a large file in it fetches a chunk, as
+# Explorer does beside a program that saves into a PST or a database. The
+# listing answers from the cache, so it takes about 1 ms unless it waits for
+# the write, when it takes a round trip or more (#380).
+#
+# The background's write covers part of a 4 KiB block never written, so it
+# fetches the chunk under it, which the cold cache lacks. The first write to
+# a file also asks the server for its extents, before it fetches, and a
+# listing during that call waits for nothing. So the open action writes to
+# the file first, whole blocks somewhere else, which fetches nothing.
+#
+# The file is left open, so its Commit and Release, which the client sends
+# without waiting, stay out of the counts.
+cache cold
+content fixed
+repeat 3
+
+setup
+mkdir docs ok
+seed docs/large.bin 33554432 ok
+
+action open
+open h docs/large.bin open rw rwd file ok
+write h 0 4096 ok
+
+action list
+& write h 16777316 100 ok
+wait 50 ok
+list docs ok
